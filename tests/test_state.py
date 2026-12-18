@@ -1,0 +1,138 @@
+from __future__ import annotations
+
+import json
+import stat
+import sys
+import threading
+from pathlib import Path
+
+import pytest
+
+from ssd_studio.models import SshHost
+from ssd_studio.services.paths import HOME_ENV, make_private_dir, resolve_data_dir
+from ssd_studio.services.state import StateStore, StoredProject, StudioState
+
+
+def _add_project(state: StudioState, project_id: str) -> None:
+    state.projects.append(StoredProject(id=project_id, name=project_id, path=f"/p/{project_id}"))
+
+
+def test_missing_file_starts_empty(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "studio.json")
+    assert store.snapshot() == StudioState()
+    assert not (tmp_path / "studio.json").exists()
+
+
+def test_update_persists_and_reloads(tmp_path: Path) -> None:
+    path = tmp_path / "nested" / "studio.json"
+    store = StateStore(path)
+    store.update(lambda s: _add_project(s, "a"))
+    data = json.loads(path.read_text(encoding="utf-8"))
+    assert data["projects"] == [{"id": "a", "name": "a", "path": "/p/a"}]
+    assert StateStore(path).snapshot().projects[0].id == "a"
+    # 임시 파일이 남지 않는다
+    assert [p.name for p in path.parent.iterdir()] == ["studio.json"]
+
+
+def test_snapshot_is_a_copy(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "studio.json")
+    store.update(lambda s: _add_project(s, "a"))
+    snapshot = store.snapshot()
+    snapshot.projects.clear()
+    assert len(store.snapshot().projects) == 1
+
+
+def test_failed_update_changes_nothing(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    store = StateStore(path)
+    store.update(lambda s: _add_project(s, "a"))
+    before = path.read_bytes()
+
+    def broken(state: StudioState) -> None:
+        _add_project(state, "b")
+        raise RuntimeError("boom")
+
+    with pytest.raises(RuntimeError):
+        store.update(broken)
+    assert [p.id for p in store.snapshot().projects] == ["a"]
+    assert path.read_bytes() == before
+
+
+def test_corrupt_file_is_backed_up(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    path.write_text("{not json", encoding="utf-8")
+    store = StateStore(path)
+    assert store.snapshot().projects == []
+    backups = list(tmp_path.glob("studio.json.corrupt-*"))
+    assert len(backups) == 1
+    assert backups[0].read_text(encoding="utf-8") == "{not json"
+
+
+def test_non_utf8_file_is_treated_as_corrupt(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    path.write_bytes('{"projects": "한글"}'.encode("cp949"))
+    assert StateStore(path).snapshot() == StudioState()
+    assert len(list(tmp_path.glob("studio.json.corrupt-*"))) == 1
+
+
+def test_utf8_bom_is_accepted(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    store = StateStore(path)
+    store.update(lambda s: _add_project(s, "a"))
+    path.write_bytes(b"\xef\xbb\xbf" + path.read_bytes())
+    assert [p.id for p in StateStore(path).snapshot().projects] == ["a"]
+    assert not list(tmp_path.glob("studio.json.*-*"))
+
+
+def test_invalid_items_are_dropped_with_backup(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    host = SshHost(id="h", name="n", host="example.com").model_dump()
+    path.write_text(
+        json.dumps({"projects": [{"id": "x"}], "ssh_hosts": [host], "future_field": 1}),
+        encoding="utf-8",
+    )
+    store = StateStore(path)
+    snapshot = store.snapshot()
+    assert snapshot.projects == []
+    assert [h.id for h in snapshot.ssh_hosts] == ["h"]
+    assert list(tmp_path.glob("studio.json.invalid-*"))
+
+
+def test_concurrent_updates_are_serialized(tmp_path: Path) -> None:
+    store = StateStore(tmp_path / "studio.json")
+
+    def worker(index: int) -> None:
+        for j in range(10):
+            store.update(lambda s, i=index, j=j: _add_project(s, f"{i}-{j}"))
+
+    threads = [threading.Thread(target=worker, args=(i,)) for i in range(5)]
+    for thread in threads:
+        thread.start()
+    for thread in threads:
+        thread.join()
+    assert len(store.snapshot().projects) == 50
+    assert len(StateStore(tmp_path / "studio.json").snapshot().projects) == 50
+
+
+def test_data_dir_is_private(tmp_path: Path) -> None:
+    created = tmp_path / "nested" / "data"
+    make_private_dir(created)
+    make_private_dir(created)  # 이미 있어도 된다
+    assert created.is_dir()
+    if sys.platform == "win32":
+        return  # Windows는 상속 ACL을 그대로 쓴다
+    assert stat.S_IMODE(created.stat().st_mode) == 0o700
+    loose = tmp_path / "loose"
+    loose.mkdir()
+    loose.chmod(0o755)  # 이전에 더 넓은 권한으로 만들어진 디렉터리
+    make_private_dir(loose)
+    assert stat.S_IMODE(loose.stat().st_mode) == 0o700
+
+
+def test_data_dir_resolution(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    assert resolve_data_dir(tmp_path / "x") == (tmp_path / "x").absolute()
+    monkeypatch.setenv(HOME_ENV, str(tmp_path / "home"))
+    assert resolve_data_dir() == (tmp_path / "home").absolute()
+    monkeypatch.delenv(HOME_ENV)
+    default = resolve_data_dir()
+    assert default.name in ("SSDStudio", "ssd-studio")

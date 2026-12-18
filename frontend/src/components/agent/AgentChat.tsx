@@ -1,0 +1,311 @@
+import {
+  ChatChip,
+  ChatPanel,
+  createHttpAgentClient,
+  RuntimePicker,
+  useRuntimeOptions,
+  type AgentClient,
+  type AgentEvent,
+  type ClientContext,
+  type RunOptions,
+  type UseRuntimeOptionsResult,
+} from "@agent-loom/chat-ui";
+import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import type { AgentProvider, Terminal, Workspace } from "../../api";
+import type { AgentActivity } from "../../state/agentActivity";
+import { usePreferences } from "../../state/preferences";
+import { useProjects } from "../../state/projects";
+import { useStudioDeps } from "../../state/StudioContext";
+
+/** Tools that cannot change the repository (SSD Studio read tools, Claude Code read tools). */
+const READ_ONLY_TOOL = /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite)$/;
+const WORKSPACE_RELOAD_DELAY_MS = 500;
+
+/** agent-loom API mounted per (workspace, provider) (architecture.md §4.4). */
+export function agentBaseUrl(workspaceId: string, providerId: string): string {
+  return `/agent/${encodeURIComponent(workspaceId)}/${encodeURIComponent(providerId)}`;
+}
+
+/** Where chat-ui's `useRuntimeOptions` keeps a provider's model selection. */
+export function runOptionsStorageKey(providerId: string): string {
+  return `ssd-studio.run-options.${providerId}`;
+}
+
+export interface AgentChatProps {
+  workspace: Workspace;
+  provider: AgentProvider;
+  /**
+   * The panel on screen. Hidden panels stay mounted (unmounting cancels the run), so a run and
+   * its approval requests go on while the user looks at another workspace.
+   */
+  active: boolean;
+  sessionId: string | undefined;
+  onSessionChange: (sessionId: string | null) => void;
+  activeTerminal: Terminal | null;
+  /** Called whenever the panel starts or stops running or waiting for a tool approval. */
+  onActivity?: (activity: AgentActivity) => void;
+}
+
+/** The auth layer's 403 (`{error: {code: "forbidden"}}`), as opposed to an agent-level denial. */
+async function isForbidden(response: Response): Promise<boolean> {
+  try {
+    const body = (await response.clone().json()) as { error?: { code?: unknown } } | null;
+    return body?.error?.code === "forbidden";
+  } catch {
+    return false;
+  }
+}
+
+/** Runs `onStart` when iteration begins and `onEnd` however it ends (done, thrown, abandoned). */
+async function* trackStream<T>(events: AsyncIterable<T>, onStart: () => void, onEnd: () => void): AsyncGenerator<T> {
+  onStart();
+  try {
+    yield* events;
+  } finally {
+    onEnd();
+  }
+}
+
+const RUN_OPTION_FIELDS = ["model", "effort", "permission_mode", "auth", "fast"] as const;
+
+/**
+ * The saved selection as a complete patch (unset fields `undefined`), read like chat-ui does:
+ * anything unreadable or malformed counts as not chosen.
+ */
+function readStoredRunOptions(storageKey: string): Partial<RunOptions> {
+  let parsed: Record<string, unknown> = {};
+  try {
+    const value: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
+    if (typeof value === "object" && value !== null && !Array.isArray(value)) parsed = value as Record<string, unknown>;
+  } catch {
+    // Unreadable: nothing chosen.
+  }
+  const text = (field: string) => (typeof parsed[field] === "string" ? (parsed[field] as string) : undefined);
+  return {
+    model: text("model"),
+    effort: text("effort"),
+    permission_mode: text("permission_mode"),
+    auth: text("auth"),
+    fast: typeof parsed.fast === "boolean" ? parsed.fast : undefined,
+  };
+}
+
+function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean {
+  return RUN_OPTION_FIELDS.every((field) => (a[field] ?? null) === (b[field] ?? null));
+}
+
+/** Model picker, or its loading/failed state; nothing when the provider takes no run options. */
+function runtimeActions(runtime: UseRuntimeOptionsResult): ReactNode {
+  if (runtime.status === "ready" && runtime.catalog) {
+    return (
+      <RuntimePicker
+        catalog={runtime.catalog}
+        options={runtime.options}
+        onChange={runtime.setOptions}
+        onOpen={runtime.refresh}
+      />
+    );
+  }
+  if (runtime.status === "loading") {
+    return (
+      <ChatChip icon={<Sparkles size={14} aria-hidden />} disabled onClick={() => {}}>
+        모델 설정 불러오는 중…
+      </ChatChip>
+    );
+  }
+  if (runtime.status === "error") {
+    return (
+      <ChatChip
+        className="alc-chip--warning"
+        icon={<RotateCw size={14} aria-hidden />}
+        title={runtime.error?.message}
+        onClick={runtime.refresh}
+      >
+        모델 설정을 불러오지 못했어요 · 다시 시도
+      </ChatChip>
+    );
+  }
+  return undefined;
+}
+
+/**
+ * chat-ui `ChatPanel` bound to one workspace + provider. Mount with a `key` per pair: the client,
+ * run options and session all belong to that pair.
+ */
+export function AgentChat({
+  workspace,
+  provider,
+  active,
+  sessionId,
+  onSessionChange,
+  activeTerminal,
+  onActivity,
+}: AgentChatProps) {
+  const { fetch: fetchOverride, session } = useStudioDeps();
+  const { resolvedTheme } = usePreferences();
+
+  // ---- Activity: a run in progress or waiting for a tool approval ----
+  // Events say when a run starts and ends; the stream wrapper below covers the ends no event
+  // reports (the user stops it, the stream breaks), when chat-ui just abandons the stream.
+  const onActivityRef = useRef(onActivity);
+  useEffect(() => {
+    onActivityRef.current = onActivity;
+  });
+  const tracker = useRef({ streams: 0, run: false, approvals: new Set<string>(), mounted: true });
+  const publish = useCallback(() => {
+    const state = tracker.current;
+    if (!state.mounted) return;
+    onActivityRef.current?.({ running: state.streams > 0 || state.run, awaitingApproval: state.approvals.size > 0 });
+  }, []);
+  useEffect(() => {
+    const state = tracker.current;
+    state.mounted = true;
+    return () => {
+      state.mounted = false;
+      onActivityRef.current?.({ running: false, awaitingApproval: false });
+    };
+  }, []);
+
+  const client = useMemo<AgentClient>(() => {
+    const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    // A 401/403 from the agent mount comes from the same session check as the REST API
+    // (`auth.protect`), so it means the same thing: the browser session is over.
+    const fetchWithSession: typeof fetch = async (input, init) => {
+      const response = await baseFetch(input, init);
+      if (response.status === 401) session.expire("expired");
+      else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
+      return response;
+    };
+    const base = createHttpAgentClient({ baseUrl: agentBaseUrl(workspace.id, provider.id), fetch: fetchWithSession });
+    return {
+      ...base,
+      sendMessage: (id, input, signal) =>
+        trackStream(
+          base.sendMessage(id, input, signal),
+          () => {
+            tracker.current.streams += 1;
+            publish();
+          },
+          () => {
+            const state = tracker.current;
+            state.streams -= 1;
+            // Whatever the reason the stream ended, this client no longer follows the run (the
+            // server cancels a run whose stream disconnects).
+            state.run = false;
+            state.approvals.clear();
+            publish();
+          },
+        ),
+    };
+  }, [fetchOverride, session, workspace.id, provider.id, publish]);
+
+  const storageKey = runOptionsStorageKey(provider.id);
+  const runtime = useRuntimeOptions({ client, storageKey });
+  const { refresh, selection, setOptions } = runtime;
+
+  // Coming back to the window picks up login and provider setting changes (the visible panel).
+  useEffect(() => {
+    if (!active) return undefined;
+    window.addEventListener("focus", refresh);
+    return () => window.removeEventListener("focus", refresh);
+  }, [active, refresh]);
+
+  // Another panel of the same provider may have changed the model while this one was hidden.
+  const selectionRef = useRef(selection);
+  useEffect(() => {
+    selectionRef.current = selection;
+  });
+  useEffect(() => {
+    if (!active) return;
+    const stored = readStoredRunOptions(storageKey);
+    if (!sameSelection(stored, selectionRef.current)) setOptions(stored);
+  }, [active, storageKey, setOptions]);
+
+  // Read at send time: what the user is looking at right now.
+  const context = useRef<ClientContext>({});
+  useEffect(() => {
+    context.current = {
+      active_workspace_id: workspace.id,
+      active_terminal_id: activeTerminal?.id ?? null,
+    };
+  });
+  const getClientContext = useMemo(() => () => context.current, []);
+
+  // Terminal and artifact lists already follow the events socket (`terminals_changed`, ...).
+  // Git state has no event, and a shell command or `terminal_run` may have switched the branch or
+  // added a worktree, so the project's workspaces are re-read after such tool calls.
+  const { reloadWorkspaces } = useProjects();
+  const projectId = workspace.project_id;
+  const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
+  useEffect(
+    () => () => {
+      if (reloadTimer.current) clearTimeout(reloadTimer.current);
+    },
+    [],
+  );
+  const handleEvent = useCallback(
+    (event: AgentEvent) => {
+      const state = tracker.current;
+      switch (event.type) {
+        case "run_started":
+          state.run = true;
+          publish();
+          return;
+        case "run_completed":
+        case "run_failed":
+        case "run_cancelled":
+          state.run = false;
+          state.approvals.clear();
+          publish();
+          return;
+        case "tool_approval_requested":
+          state.approvals.add(event.request_id);
+          publish();
+          return;
+        case "tool_approval_resolved":
+          state.approvals.delete(event.request_id);
+          publish();
+          return;
+        case "tool_call_completed":
+          if (READ_ONLY_TOOL.test(event.tool_name)) return;
+          if (reloadTimer.current) clearTimeout(reloadTimer.current);
+          reloadTimer.current = setTimeout(() => reloadWorkspaces(projectId), WORKSPACE_RELOAD_DELAY_MS);
+          return;
+        default:
+          return;
+      }
+    },
+    [reloadWorkspaces, projectId, publish],
+  );
+
+  const model = runtime.catalog?.models.find((item) => item.id === runtime.options.model);
+
+  return (
+    <ChatPanel
+      client={client}
+      sessionId={sessionId}
+      onSessionChange={onSessionChange}
+      onEvent={handleEvent}
+      title={`${provider.label} 에이전트`}
+      placeholder="에이전트에게 요청 · Enter 전송, Shift+Enter 줄바꿈"
+      theme={resolvedTheme}
+      className="ss-chat"
+      contextWindow={model?.context_window ?? undefined}
+      modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
+      getRunOptions={runtime.requestOptions}
+      getClientContext={getClientContext}
+      composerToolbar={
+        activeTerminal ? (
+          <ChatChip
+            icon={<SquareTerminal size={14} aria-hidden />}
+            title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}
+          >
+            {activeTerminal.title}
+          </ChatChip>
+        ) : undefined
+      }
+      composerActions={runtimeActions(runtime)}
+    />
+  );
+}

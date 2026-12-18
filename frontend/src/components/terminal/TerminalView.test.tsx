@@ -1,0 +1,202 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import { Terminal as FakeXTerm } from "../../test/fakeXterm";
+import {
+  FakeWebSocket,
+  projectFixture,
+  renderStudio,
+  terminalFixture,
+  workspaceFixture,
+} from "../../test/harness";
+import { TerminalView } from "./TerminalView";
+import { TerminalWorkspace } from "./TerminalWorkspace";
+
+vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
+vi.mock("@xterm/addon-fit", () => import("../../test/fakeXterm"));
+vi.mock("@xterm/addon-web-links", () => import("../../test/fakeXterm"));
+
+function terminalSocket(terminalId: string): FakeWebSocket {
+  const sockets = FakeWebSocket.instances.filter((socket) => socket.url.endsWith(`/terminals/${terminalId}/ws`));
+  const socket = sockets[sockets.length - 1];
+  if (!socket) throw new Error(`no socket for ${terminalId}`);
+  return socket;
+}
+
+function sentInput(socket: FakeWebSocket): string[] {
+  return socket
+    .sentMessages()
+    .filter((message): message is { type: "input"; data: string } => (message as { type: string }).type === "input")
+    .map((message) => message.data);
+}
+
+beforeEach(() => {
+  FakeWebSocket.reset();
+  FakeXTerm.reset();
+});
+
+describe("TerminalView replay", () => {
+  const terminal = terminalFixture();
+
+  function renderView() {
+    const onOutput = vi.fn();
+    renderStudio(
+      <TerminalView
+        terminal={terminal}
+        active
+        focusRequest={0}
+        fontSize={13}
+        theme="dark"
+        onState={vi.fn()}
+        onOutput={onOutput}
+        onConnectionChange={vi.fn()}
+        onSize={vi.fn()}
+      />,
+      { routes: {} },
+    );
+    return { onOutput, xterm: FakeXTerm.last(), socket: terminalSocket(terminal.id) };
+  }
+
+  it("drops xterm's answers to queries in the replayed scrollback but not keystrokes or live answers", () => {
+    const { xterm, socket, onOutput } = renderView();
+    act(() => socket.open());
+    // The reset goes through the write queue (in-band RIS), not the immediate reset() API.
+    expect(xterm.writes).toEqual(["\x1bc"]);
+    expect(xterm.resets).toBe(0);
+
+    act(() => {
+      socket.receive({ type: "state", terminal });
+      socket.receive({ type: "output", data: "PS> vim\r\n\x1b[?2004$p" });
+    });
+    expect(xterm.writes).toEqual(["\x1bc", "PS> vim\r\n\x1b[?2004$p"]);
+    expect(onOutput).not.toHaveBeenCalled();
+
+    // Parsing the replay makes xterm answer the DECRQM query left in it: not for the shell.
+    xterm.emitData("\x1b[?2004;2$y");
+    xterm.emitData("\x1bP1$r0m\x1b\\");
+    // The user typing meanwhile is not dropped.
+    xterm.emitData("l");
+    expect(sentInput(socket)).toEqual(["l"]);
+
+    // Once the replay is parsed, answers are for live queries again (ConPTY's cursor query).
+    xterm.parse();
+    act(() => socket.receive({ type: "output", data: "\x1b[6n" }));
+    xterm.emitData("\x1b[3;5R");
+    expect(sentInput(socket)).toEqual(["l", "\x1b[3;5R"]);
+  });
+
+  it("resets in-band again on every reconnect", () => {
+    vi.useFakeTimers();
+    try {
+      const { xterm, socket } = renderView();
+      act(() => {
+        socket.open();
+        socket.receive({ type: "state", terminal });
+        socket.receive({ type: "output", data: "one" });
+      });
+      xterm.parse();
+      act(() => {
+        socket.drop(1013);
+        vi.advanceTimersByTime(1_000);
+      });
+      const second = terminalSocket(terminal.id);
+      expect(second).not.toBe(socket);
+      act(() => {
+        second.open();
+        second.receive({ type: "state", terminal });
+        second.receive({ type: "output", data: "one" });
+      });
+      expect(xterm.writes).toEqual(["\x1bc", "one", "\x1bc", "one"]);
+      // A reply produced while the second replay is parsed is dropped like the first time.
+      xterm.emitData("\x1b[?1;2c");
+      expect(sentInput(second)).toEqual([]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("TerminalView session check", () => {
+  it("ends the session when a REST check after failed handshakes answers 401", async () => {
+    vi.useFakeTimers();
+    try {
+      const { session, calls } = renderStudio(
+        <TerminalView
+          terminal={terminalFixture()}
+          active
+          focusRequest={0}
+          fontSize={13}
+          theme="dark"
+          onState={vi.fn()}
+          onOutput={vi.fn()}
+          onConnectionChange={vi.fn()}
+          onSize={vi.fn()}
+        />,
+        {
+          routes: {
+            "GET /api/studio/bootstrap": () =>
+              new Response(JSON.stringify({ error: { code: "unauthenticated", message: "x" } }), { status: 401 }),
+          },
+        },
+      );
+      // The server refuses the handshake; the browser only reports 1006.
+      const first = terminalSocket("t1");
+      act(() => first.drop(1006));
+      act(() => vi.advanceTimersByTime(1_000)); // the first retry (500 ms ± jitter)
+      const second = terminalSocket("t1");
+      expect(second).not.toBe(first);
+      act(() => second.drop(1006));
+      await act(async () => {
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(calls.filter((call) => call.path === "/api/studio/bootstrap")).toHaveLength(1);
+      expect(session.reason()).toBe("expired");
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+});
+
+describe("TerminalWorkspace focus", () => {
+  beforeEach(() => {
+    window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+  });
+
+  it("keeps focus on the tab strip while arrow keys switch tabs; Enter or a click moves it into the terminal", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+        "GET /api/studio/terminals": [
+          terminalFixture({ id: "t1", title: "PowerShell" }),
+          terminalFixture({ id: "t2", title: "Ubuntu" }),
+        ],
+      },
+    });
+    const first = await screen.findByRole("tab", { name: /PowerShell/ });
+    const second = screen.getByRole("tab", { name: /Ubuntu/ });
+    const input = (terminalId: string) =>
+      within(document.getElementById(`ss-terminal-panel-${terminalId}`)!).getByLabelText("Terminal input");
+
+    // A click asks for the terminal's focus.
+    await user.click(second);
+    await waitFor(() => expect(input("t2")).toHaveFocus());
+
+    // Back on the tab strip, arrows show the other terminal without moving focus into it (it would
+    // type the following keys into the shell).
+    act(() => second.focus());
+    await user.keyboard("{ArrowLeft}");
+    expect(first).toHaveAttribute("aria-selected", "true");
+    expect(first).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
+    expect(second).toHaveAttribute("aria-selected", "true");
+    expect(second).toHaveFocus();
+    await user.keyboard("{ArrowLeft}");
+    expect(first).toHaveFocus();
+
+    // Enter is the explicit request.
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(input("t1")).toHaveFocus());
+  });
+});

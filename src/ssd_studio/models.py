@@ -1,0 +1,117 @@
+"""SSD Studio 도메인 모델. docs/architecture.md 3.3의 계약이며 REST 응답 형식과 같다.
+
+필드를 바꿀 때는 문서를 먼저 고친다. 이 모듈은 pydantic 외에 의존하지 않는다.
+"""
+
+from __future__ import annotations
+
+from dataclasses import dataclass, field
+from datetime import datetime
+from typing import Literal
+
+from pydantic import BaseModel, ConfigDict
+
+EnvironmentKind = Literal["powershell", "cmd", "gitbash", "wsl", "ssh", "bash"]
+# 실행 대상 구분. UI와 에이전트 Context가 모두 이 값으로 로컬/원격을 구별한다. (향후 "vm")
+Location = Literal["local", "wsl", "remote"]
+ShellFamily = Literal["posix", "powershell", "cmd"]
+Controller = Literal["none", "user", "agent"]
+
+
+class _Model(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+
+
+class Project(_Model):
+    id: str
+    name: str
+    path: str
+    is_git: bool
+    exists: bool
+
+
+class Workspace(_Model):
+    id: str
+    project_id: str
+    path: str
+    kind: Literal["root", "worktree"]
+    branch: str | None = None
+    head: str | None = None
+    is_main: bool = True
+    locked: bool = False
+    prunable: bool = False
+
+
+class Environment(_Model):
+    id: str
+    kind: EnvironmentKind
+    label: str
+    location: Location
+    detail: str = ""
+    available: bool = True
+
+
+class SshHost(_Model):
+    id: str
+    name: str
+    host: str
+    port: int = 22
+    user: str | None = None
+    identity_file: str | None = None
+    remote_shell: ShellFamily = "posix"
+
+
+class Terminal(_Model):
+    id: str
+    title: str
+    environment: Environment
+    workspace_id: str | None = None
+    cwd: str | None = None
+    status: Literal["running", "exited"] = "running"
+    exit_code: int | None = None
+    created_at: datetime
+    controller: Controller = "none"
+    agent_command: str | None = None
+
+
+class Artifact(_Model):
+    id: str
+    project_id: str
+    name: str
+    path: str
+    environment_id: str
+    args: list[str] = []
+    cwd: str | None = None
+    description: str | None = None
+
+
+class ExecResult(_Model):
+    exit_code: int | None
+    stdout: str
+    stderr: str
+    duration_ms: int
+    timed_out: bool = False
+    truncated: bool = False
+
+
+class CommandResult(_Model):
+    """공유 터미널에서 에이전트가 실행한 명령의 결과. PTY라 stdout/stderr가 합쳐진다."""
+
+    output: str
+    exit_code: int | None
+    timed_out: bool = False
+    interrupted: bool = False  # 사용자가 제어권을 가져감
+    truncated: bool = False
+
+
+@dataclass(frozen=True)
+class LaunchSpec:
+    """프로세스 실행 명세. EnvironmentService가 만들고 terminal/exec 계층이 소비한다."""
+
+    argv: list[str]
+    shell_family: ShellFamily
+    cwd: str | None = None
+    env: dict[str, str] = field(default_factory=dict)  # 기본 환경에 덧붙일 변수
+    # 상속받은 환경에서 뺄 변수 이름. Provider API 키가 셸과 에이전트 Tool 출력으로 새지 않게 한다.
+    # Windows에서는 대소문자를 구분하지 않고 비교한다.
+    unset_env: tuple[str, ...] = ()

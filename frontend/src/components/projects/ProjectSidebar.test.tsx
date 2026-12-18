@@ -1,0 +1,245 @@
+import { screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it } from "vitest";
+import { jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
+import { initials, ProjectSidebar } from "./ProjectSidebar";
+
+const gitProject = projectFixture();
+const plainProject = projectFixture({ id: "p2", name: "scripts", path: "D:\\scripts", is_git: false });
+const missingProject = projectFixture({ id: "p3", name: "old-fw", path: "D:\\gone", exists: false });
+const main = workspaceFixture();
+const worktree = workspaceFixture({
+  id: "w2",
+  path: "D:\\work\\firmware-x",
+  kind: "worktree",
+  branch: "feature/x",
+  is_main: false,
+});
+
+function removal(leftover_path: string | null = null) {
+  return { removed: true, already_removed: false, leftover_path };
+}
+
+function baseRoutes() {
+  return {
+    "GET /api/studio/projects": [gitProject, plainProject, missingProject],
+    "GET /api/studio/projects/p1/workspaces": [main, worktree],
+    "GET /api/studio/projects/p2/workspaces": [workspaceFixture({ id: "w9", project_id: "p2", path: "D:\\scripts", branch: null, head: null })],
+  };
+}
+
+describe("ProjectSidebar", () => {
+  it("shows projects with their workspaces and status flags, and selects a workspace", async () => {
+    const user = userEvent.setup();
+    renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });
+
+    const feature = await screen.findByRole("button", { name: "feature/x worktree" });
+    expect(screen.getByRole("button", { name: "firmware" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("경로 없음")).toBeInTheDocument();
+    expect(screen.getByText("Git 아님")).toBeInTheDocument();
+    expect(screen.getByText("루트")).toBeInTheDocument();
+    // p3's workspace request fails (no route): the row explains why.
+    expect(await screen.findByText("폴더가 없어 Workspace를 확인할 수 없습니다")).toBeInTheDocument();
+
+    await user.click(feature);
+    expect(feature).toHaveAttribute("aria-current", "true");
+    expect(JSON.parse(window.localStorage.getItem("ssd-studio.selection") ?? "{}")).toMatchObject({
+      projectId: "p1",
+      workspaceId: "w2",
+    });
+  });
+
+  it("unregisters a project after a confirmation that files stay on disk", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<ProjectSidebar hidden={false} />, {
+      routes: { ...baseRoutes(), "DELETE /api/studio/projects/p1": () => new Response(null, { status: 204 }) },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "firmware 작업" }));
+    await user.click(screen.getByRole("menuitem", { name: /등록 해제/ }));
+    const dialog = screen.getByRole("dialog", { name: "프로젝트 등록 해제" });
+    expect(within(dialog).getByText(/디스크의 파일과 Git Worktree는 삭제되지 않습니다/)).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "등록 해제" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/studio/projects/p1")).toBe(true);
+  });
+
+  it("registers a pasted path and shows the server's validation error inline", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<ProjectSidebar hidden={false} />, {
+      routes: {
+        ...baseRoutes(),
+        "POST /api/studio/projects": () =>
+          jsonResponse({ error: { code: "invalid_request", message: "폴더가 존재하지 않습니다." } }, 422),
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "프로젝트 추가" }));
+    const path = screen.getByLabelText("폴더 경로");
+    await user.type(path, '"D:\\work\\new fw"');
+    await user.click(screen.getByRole("button", { name: "등록" }));
+
+    expect(await screen.findByText("폴더가 존재하지 않습니다.")).toBeInTheDocument();
+    expect(path).toHaveAttribute("aria-invalid", "true");
+    const post = calls.find((call) => call.method === "POST");
+    expect(post?.body).toEqual({ path: "D:\\work\\new fw" });
+  });
+
+  it("offers a forced removal after git refuses to remove a worktree", async () => {
+    const user = userEvent.setup();
+    const removals: string[] = [];
+    renderStudio(<ProjectSidebar hidden={false} />, {
+      routes: {
+        ...baseRoutes(),
+        "DELETE /api/studio/projects/p1/worktrees/w2": ({ url }: { url: URL }) => {
+          removals.push(url.search);
+          return url.search.includes("force=true")
+            ? removal()
+            : jsonResponse({ error: { code: "git_error", message: "수정된 파일이 있습니다." } }, 409);
+        },
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "feature/x 작업" }));
+    await user.click(screen.getByRole("menuitem", { name: /Worktree 제거/ }));
+    const dialog = screen.getByRole("dialog", { name: "Worktree 제거" });
+    await user.click(within(dialog).getByRole("button", { name: "제거" }));
+
+    expect(await within(dialog).findByText("수정된 파일이 있습니다.")).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("checkbox", { name: /강제로 제거/ }));
+    await user.click(within(dialog).getByRole("button", { name: "강제로 제거" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(removals).toEqual(["", "?force=true"]);
+  });
+
+  it("selects a newly created worktree even before the refreshed list arrives", async () => {
+    const user = userEvent.setup();
+    const created = workspaceFixture({
+      id: "w3",
+      path: "D:\\work\\firmware-y",
+      kind: "worktree",
+      branch: "feature/y",
+      is_main: false,
+    });
+    let posted = false;
+    let releaseList: () => void = () => {};
+    renderStudio(<ProjectSidebar hidden={false} />, {
+      routes: {
+        ...baseRoutes(),
+        "GET /api/studio/projects/p1/workspaces": () => {
+          if (!posted) return [main, worktree];
+          // The refetch after creation stays pending until released.
+          const body = new ReadableStream({
+            start(controller) {
+              releaseList = () => {
+                controller.enqueue(new TextEncoder().encode(JSON.stringify([main, worktree, created])));
+                controller.close();
+              };
+            },
+          });
+          return new Response(body, { headers: { "Content-Type": "application/json" } });
+        },
+        "POST /api/studio/projects/p1/worktrees": () => {
+          posted = true;
+          return created;
+        },
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "firmware에 새 Worktree" }));
+    const dialog = screen.getByRole("dialog", { name: "새 Worktree" });
+    await user.type(within(dialog).getByLabelText("새 브랜치 이름"), "feature/y");
+    await user.click(within(dialog).getByRole("button", { name: "만들기" }));
+
+    const row = await screen.findByRole("button", { name: "feature/y worktree" });
+    await waitFor(() => expect(row).toHaveAttribute("aria-current", "true"));
+    releaseList();
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /worktree$/ })).toHaveLength(2));
+    expect(screen.getByRole("button", { name: "feature/y worktree" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("has the server close the worktree's terminals and reports a folder left behind", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<ProjectSidebar hidden={false} />, {
+      routes: {
+        ...baseRoutes(),
+        "GET /api/studio/terminals": [terminalFixture({ id: "t2", workspace_id: "w2", cwd: worktree.path })],
+        "DELETE /api/studio/projects/p1/worktrees/w2": () => removal(worktree.path),
+      },
+    });
+
+    // Wait for the terminal list (the row shows its running-terminal count).
+    await screen.findByRole("button", { name: "feature/x worktree 1" });
+    await user.click(screen.getByRole("button", { name: "feature/x 작업" }));
+    await user.click(screen.getByRole("menuitem", { name: /Worktree 제거/ }));
+    const dialog = screen.getByRole("dialog", { name: "Worktree 제거" });
+    expect(within(dialog).getByText(/실행 중인 터미널 1개를 함께 닫습니다/)).toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "터미널을 닫고 제거" }));
+
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(
+      await screen.findByText(`Worktree를 제거했지만 폴더가 남아 있습니다: ${worktree.path}`),
+    ).toBeInTheDocument();
+    const deletes = calls.filter((call) => call.method === "DELETE");
+    expect(deletes.map((call) => `${call.path}${call.search}`)).toEqual([
+      "/api/studio/projects/p1/worktrees/w2?close_terminals=true",
+    ]);
+  });
+
+  it("offers closing the terminals (not forcing) when the server reports the worktree in use", async () => {
+    const user = userEvent.setup();
+    const removals: string[] = [];
+    renderStudio(<ProjectSidebar hidden={false} />, {
+      routes: {
+        ...baseRoutes(),
+        "DELETE /api/studio/projects/p1/worktrees/w2": ({ url }: { url: URL }) => {
+          removals.push(url.search);
+          return url.search.includes("close_terminals=true")
+            ? removal()
+            : jsonResponse(
+                {
+                  error: {
+                    code: "worktree_in_use",
+                    message: "이 Worktree에서 실행 중인 터미널이 2개 있다. 터미널을 닫거나 close_terminals=true로 다시 요청한다.",
+                  },
+                },
+                409,
+              );
+        },
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "feature/x 작업" }));
+    await user.click(screen.getByRole("menuitem", { name: /Worktree 제거/ }));
+    const dialog = screen.getByRole("dialog", { name: "Worktree 제거" });
+    await user.click(within(dialog).getByRole("button", { name: "제거" }));
+
+    expect(await within(dialog).findByRole("alert")).toHaveTextContent(
+      "이 Worktree에서 실행 중인 터미널이 2개 있어 제거하지 않았습니다.",
+    );
+    expect(within(dialog).queryByRole("checkbox", { name: /강제로 제거/ })).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "터미널을 닫고 제거" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(removals).toEqual(["", "?close_terminals=true"]);
+  });
+
+  it("shows the planned features as inert placeholders", async () => {
+    const user = userEvent.setup();
+    renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });
+    const freezeDry = screen.getByRole("button", { name: /SSD 프로파일 \(동결건조\)/ });
+    expect(screen.getAllByText("예정")).toHaveLength(2);
+    await user.click(freezeDry);
+    expect(freezeDry).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText(/아직 구현되지 않았습니다/)).toBeInTheDocument();
+  });
+});
+
+describe("initials", () => {
+  it("derives avatar initials", () => {
+    expect(initials("Alex Kim")).toBe("AK");
+    expect(initials("alex.kim")).toBe("AK");
+    expect(initials("홍길동")).toBe("홍");
+    expect(initials("  ")).toBe("?");
+  });
+});

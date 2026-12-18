@@ -1,0 +1,537 @@
+"""프로젝트 등록과 Workspace(루트 + Git Worktree) 관리.
+
+Workspace는 저장하지 않고 매번 `git worktree list --porcelain`에서 유도한다. git 실행 파일이 없거나
+Git 저장소가 아니면 루트 하나만 보여 준다(프로젝트 자체는 계속 쓸 수 있어야 한다). Git 저장소인데
+목록을 얻지 못하면 루트만 돌려주지 않고 `UnavailableError`(503)를 낸다(`_git_layout` 참고).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import hashlib
+import logging
+import os
+import re
+import secrets
+import shutil
+import subprocess
+import time
+from collections import OrderedDict
+from dataclasses import dataclass
+from pathlib import Path
+
+from pydantic import BaseModel
+
+from ssd_studio.errors import (
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+    StudioError,
+    UnavailableError,
+)
+from ssd_studio.models import Project, Workspace
+from ssd_studio.services._proc import NO_WINDOW, ProtectedEnv, child_env, decode_output
+from ssd_studio.services.events import EventBus
+from ssd_studio.services.state import StateStore, StoredProject, StudioState
+
+_LOG = logging.getLogger(__name__)
+_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+_WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 10))} | {
+    f"LPT{i}" for i in range(1, 10)
+}
+_MAX_REMEMBERED_REMOVALS = 64
+_RMDIR_ATTEMPTS = 5
+_RMDIR_RETRY_DELAY = 0.2
+
+
+def find_git() -> str | None:
+    return shutil.which("git")
+
+
+def normalize_path(path: str | os.PathLike[str]) -> str:
+    """비교·해시용 정규형. Windows에서는 대소문자와 구분자를 통일한다."""
+    return os.path.normcase(os.path.normpath(os.path.abspath(path)))
+
+
+def workspace_id_for(path: str | os.PathLike[str]) -> str:
+    return hashlib.sha1(normalize_path(path).encode("utf-8")).hexdigest()[:12]
+
+
+class GitError(ConflictError):
+    code = "git_error"
+
+
+class WorktreeRemoval(BaseModel):
+    """Worktree 제거 결과. 제거되지 않았으면 예외가 나므로 `removed`는 항상 true다.
+
+    `already_removed`: 이 요청 전에 이미 제거돼 있었다.
+    `leftover_path`: Git 등록은 없어졌지만 지우지 못한 폴더. 다른 프로세스가 그 폴더를 쓰고
+    있거나(Windows) 파일이 남은 경우다. 비어 있지 않은 폴더는 사용자 파일일 수 있어 지우지 않는다.
+    """
+
+    removed: bool = True
+    already_removed: bool = False
+    leftover_path: str | None = None
+
+
+@dataclass(frozen=True)
+class _Worktree:
+    path: str  # worktree 최상위 (git 출력 기준)
+    head: str | None
+    branch: str | None
+    bare: bool
+    locked: bool
+    prunable: bool
+
+
+class ProjectService:
+    def __init__(
+        self,
+        state: StateStore,
+        events: EventBus,
+        *,
+        git: str | None,
+        protected_env: ProtectedEnv | None = None,
+    ) -> None:
+        """`git`: git 실행 파일 경로. None이면 모든 프로젝트를 Git이 아닌 것으로 다룬다.
+
+        `protected_env`: git 자식 환경에서 뺄 변수 목록(EnvironmentService와 공유). 저장소의
+        hook이나 설정된 명령(core.fsmonitor 등)이 git 자식으로 실행되기 때문이다.
+        """
+        self._state = state
+        self._events = events
+        self._git = git
+        self._protected = protected_env or ProtectedEnv()
+        # 제거한 worktree: workspace_id → (project_id, 폴더). 재요청에 답하기 위해 메모리에만 둔다.
+        self._removed: OrderedDict[str, tuple[str, str]] = OrderedDict()
+
+    # --- 프로젝트 ---
+
+    def list(self) -> list[Project]:
+        return [self._project(p) for p in self._state.snapshot().projects]
+
+    def get(self, project_id: str) -> Project:
+        return self._project(self._stored(project_id))
+
+    def register(self, path: str, name: str | None = None) -> Project:
+        """디렉터리를 프로젝트로 등록한다. 이미 등록된 경로면 기존 프로젝트를 돌려준다."""
+        raw = Path(path.strip()).expanduser() if path else Path()
+        if not path or not raw.is_absolute():
+            raise InvalidRequestError("프로젝트 경로는 절대 경로여야 한다.")
+        if not raw.is_dir():
+            raise InvalidRequestError(f"디렉터리가 없다: {path}")
+        resolved = os.path.normpath(os.path.abspath(raw))
+        key = normalize_path(resolved)
+        label = _validate_name(name) if name is not None else (Path(resolved).name or resolved)
+
+        def add(state: StudioState) -> tuple[StoredProject, bool]:
+            for existing in state.projects:
+                if normalize_path(existing.path) == key:
+                    return existing, False
+            stored = StoredProject(id=secrets.token_hex(6), name=label, path=resolved)
+            state.projects.append(stored)
+            return stored, True
+
+        stored, created = self._state.update(add)
+        if created:
+            self._publish(stored.id)
+        return self._project(stored)
+
+    def rename(self, project_id: str, name: str) -> Project:
+        label = _validate_name(name)
+
+        def change(state: StudioState) -> StoredProject:
+            for project in state.projects:
+                if project.id == project_id:
+                    project.name = label
+                    return project
+            raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")
+
+        stored = self._state.update(change)
+        self._publish(project_id)
+        return self._project(stored)
+
+    def unregister(self, project_id: str) -> None:
+        """등록만 해제한다. 파일은 건드리지 않는다. 프로젝트에 딸린 산출물 등록도 함께 지운다."""
+
+        def remove(state: StudioState) -> None:
+            before = len(state.projects)
+            state.projects = [p for p in state.projects if p.id != project_id]
+            if len(state.projects) == before:
+                raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")
+            state.artifacts = [a for a in state.artifacts if a.project_id != project_id]
+
+        self._state.update(remove)
+        self._publish(project_id)
+        self._events.publish({"type": "artifacts_changed", "project_id": project_id})
+
+    # --- Workspace ---
+
+    async def workspaces(self, project_id: str) -> list[Workspace]:
+        stored = self._stored(project_id)
+        return await self._workspaces(stored)
+
+    async def resolve_workspace(self, workspace_id: str) -> tuple[Project, Workspace]:
+        projects = self._state.snapshot().projects
+        results = await asyncio.gather(
+            *(self._workspaces(p) for p in projects), return_exceptions=True
+        )
+        failure: StudioError | None = None
+        for stored, workspaces in zip(projects, results, strict=True):
+            if isinstance(workspaces, StudioError):
+                # 다른 프로젝트의 git 실패가 이 조회를 막지 않게 한다.
+                failure = failure or workspaces
+                continue
+            if isinstance(workspaces, BaseException):
+                raise workspaces
+            for workspace in workspaces:
+                if workspace.id == workspace_id:
+                    return self._project(stored), workspace
+        if failure is not None:
+            # 목록을 못 읽은 프로젝트에 있을 수 있으므로 "없음"으로 단정하지 않는다.
+            raise failure
+        raise NotFoundError(f"Workspace를 찾을 수 없다: {workspace_id}")
+
+    async def add_worktree(
+        self,
+        project_id: str,
+        branch: str,
+        new_branch: bool,
+        base: str | None = None,
+        path: str | None = None,
+    ) -> Workspace:
+        stored = self._stored(project_id)
+        self._require_git()
+        branch = branch.strip()
+        base = base.strip() if base else None
+        if not branch or branch.startswith("-"):
+            raise InvalidRequestError("브랜치 이름이 올바르지 않다.")
+        if base is not None and not new_branch:
+            raise InvalidRequestError("base는 새 브랜치를 만들 때만 쓸 수 있다.")
+        if base is not None and base.startswith("-"):
+            raise InvalidRequestError("base가 올바르지 않다.")
+        if not self._project(stored).is_git:
+            raise ConflictError("Git 저장소가 아니다.", code="not_git")
+        check = await self._run_git(stored.path, "check-ref-format", "--branch", branch)
+        if check.returncode != 0:
+            raise InvalidRequestError(f"브랜치 이름이 올바르지 않다: {branch}")
+        worktrees, _ = await self._git_layout(stored.path)
+        target = _worktree_target(worktrees[0].path, branch, path)
+        target_str = str(target)
+        if new_branch:
+            args = ["worktree", "add", "-b", branch, "--", target_str, *([base] if base else [])]
+        else:
+            args = ["worktree", "add", "--", target_str, branch]
+        await self._git_checked(stored.path, *args)
+        self._publish(project_id)
+        for workspace, worktree in await self._workspace_pairs(stored):
+            if worktree is not None and normalize_path(worktree.path) == normalize_path(target):
+                return workspace
+        raise StudioError("worktree를 만들었지만 목록에서 찾지 못했다.", code="git_error")
+
+    async def check_worktree_removal(
+        self, project_id: str, workspace_id: str, *, force: bool = False
+    ) -> Workspace | None:
+        """제거 전에 되돌릴 수 없는 일(터미널 닫기 등)을 하기 전의 사전 검사.
+
+        이 프로젝트의 제거 가능한 worktree면 그 Workspace, 이번 실행 중 이미 제거한 것이면 None.
+        없거나 main이거나 잠겼거나 `force` 없이 변경 사항이 있으면 `remove_worktree`와 같은 오류를
+        낸다. git이 실제 제거에서 다른 이유로 거부할 수는 있다.
+        """
+        stored = self._stored(project_id)
+        self._require_git()
+        for workspace, worktree in await self._workspace_pairs(stored):
+            if workspace.id != workspace_id:
+                continue
+            if workspace.is_main or worktree is None:
+                raise ConflictError("main worktree는 제거할 수 없다.", code="main_worktree")
+            if worktree.locked:
+                # git은 잠긴 worktree를 --force 한 번으로는 지우지 않는다.
+                raise GitError(
+                    f"잠긴 worktree다. `git worktree unlock` 후 다시 시도한다: {worktree.path}"
+                )
+            if not force and await asyncio.to_thread(os.path.isdir, worktree.path):
+                status = await self._run_git(
+                    worktree.path, "status", "--porcelain", "--ignore-submodules=none"
+                )
+                if status.returncode == 0 and status.stdout.strip():
+                    raise GitError(
+                        "worktree에 커밋하지 않은 변경 사항이나 추적하지 않는 파일이 있다. "
+                        "force로 제거하면 함께 삭제된다."
+                    )
+            return workspace
+        remembered = self._removed.get(workspace_id)
+        if remembered is not None and remembered[0] == project_id:
+            return None
+        raise NotFoundError(f"Workspace를 찾을 수 없다(이미 제거되었을 수 있다): {workspace_id}")
+
+    async def remove_worktree(
+        self, project_id: str, workspace_id: str, force: bool = False
+    ) -> WorktreeRemoval:
+        """`git worktree remove`. 같은 서버 실행 중 이미 제거한 Workspace를 다시 요청하면
+        오류 대신 `already_removed`로 답하고 남은 빈 폴더 정리만 다시 시도한다.
+        """
+        stored = self._stored(project_id)
+        self._require_git()
+        for workspace, worktree in await self._workspace_pairs(stored):
+            if workspace.id != workspace_id:
+                continue
+            if workspace.is_main or worktree is None:
+                raise ConflictError("main worktree는 제거할 수 없다.", code="main_worktree")
+            return await self._remove_worktree(stored, workspace_id, worktree.path, force)
+        remembered = self._removed.get(workspace_id)
+        if remembered is not None and remembered[0] == project_id:
+            leftover = await asyncio.to_thread(_remove_empty_dir, remembered[1])
+            return WorktreeRemoval(already_removed=True, leftover_path=leftover)
+        raise NotFoundError(f"Workspace를 찾을 수 없다(이미 제거되었을 수 있다): {workspace_id}")
+
+    # --- 내부 ---
+
+    def _stored(self, project_id: str) -> StoredProject:
+        for project in self._state.snapshot().projects:
+            if project.id == project_id:
+                return project
+        raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")
+
+    def _project(self, stored: StoredProject) -> Project:
+        path = Path(stored.path)
+        exists = path.is_dir()
+        is_git = self._git is not None and exists and _has_git_marker(path)
+        return Project(
+            id=stored.id, name=stored.name, path=stored.path, is_git=is_git, exists=exists
+        )
+
+    def _publish(self, project_id: str) -> None:
+        self._events.publish({"type": "projects_changed", "project_id": project_id})
+
+    def _require_git(self) -> str:
+        if self._git is None:
+            raise UnavailableError("git을 찾을 수 없다.")
+        return self._git
+
+    async def _workspaces(self, stored: StoredProject) -> list[Workspace]:
+        return [workspace for workspace, _ in await self._workspace_pairs(stored)]
+
+    async def _workspace_pairs(
+        self, stored: StoredProject
+    ) -> list[tuple[Workspace, _Worktree | None]]:
+        project = self._project(stored)
+        if not project.exists:
+            return []
+        root = Workspace(
+            id=workspace_id_for(stored.path), project_id=stored.id, path=stored.path, kind="root"
+        )
+        if not project.is_git:
+            return [(root, None)]
+        # Git 저장소인데 목록을 못 얻으면 루트만 돌려주지 않고 오류를 낸다(_git_layout).
+        worktrees, prefix = await self._git_layout(stored.path)
+        pairs: list[tuple[Workspace, _Worktree | None]] = []
+        for index, worktree in enumerate(worktrees):
+            if worktree.bare:
+                continue
+            path = _workspace_path(worktree.path, prefix)
+            is_main = index == 0
+            pairs.append(
+                (
+                    Workspace(
+                        id=workspace_id_for(path),
+                        project_id=stored.id,
+                        path=path,
+                        kind="root" if is_main else "worktree",
+                        branch=worktree.branch,
+                        head=worktree.head,
+                        is_main=is_main,
+                        locked=worktree.locked,
+                        prunable=worktree.prunable,
+                    ),
+                    worktree,
+                )
+            )
+        return pairs
+
+    async def _git_layout(self, cwd: str) -> tuple[list[_Worktree], str]:
+        """(worktree 목록, 등록 경로의 저장소 내 하위 경로). Git 저장소에서만 부른다.
+
+        목록을 얻지 못하면 git stderr를 담아 `UnavailableError`를 낸다. 루트만 돌려주면 클라이언트가
+        일시적 실패를 "worktree가 제거됨"으로 읽고 그 Workspace의 에이전트 Run을 정리하기 때문이다.
+        """
+        prefix_result = await self._run_git(cwd, "rev-parse", "--show-prefix")
+        prefix = ""
+        if prefix_result.returncode == 0:
+            prefix = decode_output(prefix_result.stdout).strip()
+        result = await self._run_git(cwd, "worktree", "list", "--porcelain", "-z")
+        nul = True
+        if result.returncode != 0 and b"-z" in result.stderr:
+            # git 2.36 미만은 -z가 없다.
+            result = await self._run_git(cwd, "worktree", "list", "--porcelain")
+            nul = False
+        if result.returncode != 0:
+            message = decode_output(result.stderr).strip() or f"종료 코드 {result.returncode}"
+            _LOG.warning("git worktree list 실패 (%s): %s", cwd, message)
+            raise UnavailableError(f"git worktree 목록을 읽지 못했다: {message}")
+        worktrees = parse_worktree_porcelain(result.stdout.decode("utf-8", "replace"), nul=nul)
+        if not worktrees:
+            raise UnavailableError("git worktree 목록이 비어 있다.")
+        return worktrees, prefix
+
+    async def _run_git(self, cwd: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+        git = self._require_git()
+        env = child_env(
+            {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}, self._protected.names
+        )
+        try:
+            return await asyncio.to_thread(
+                subprocess.run,
+                [git, *args],
+                cwd=cwd,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                capture_output=True,
+                timeout=120,
+                creationflags=NO_WINDOW,
+                check=False,
+            )
+        except (OSError, subprocess.TimeoutExpired) as exc:
+            raise UnavailableError(f"git을 실행하지 못했다: {exc}") from exc
+
+    async def _git_checked(self, cwd: str, *args: str) -> None:
+        result = await self._run_git(cwd, *args)
+        if result.returncode != 0:
+            raise GitError(_git_message(result, args[0]))
+
+    async def _remove_worktree(
+        self, stored: StoredProject, workspace_id: str, path: str, force: bool
+    ) -> WorktreeRemoval:
+        args = ["worktree", "remove", *(["--force"] if force else []), "--", path]
+        result = await self._run_git(stored.path, *args)
+        if result.returncode != 0:
+            registered = await self._is_registered(stored.path, path)
+            if registered is not False:
+                # 검사 단계(변경 사항, 잠금)에서 거부됐다. 확인하지 못했으면 바뀌었을 수 있다.
+                if registered is None:
+                    self._publish(stored.id)
+                raise GitError(_git_message(result, "worktree"))
+            # git은 파일과 등록을 지운 뒤 폴더 삭제에서 실패할 수 있다(Windows에서 그 폴더를
+            # 작업 디렉터리로 쓰는 프로세스가 있을 때). 등록이 없어졌으면 제거된 것이다.
+            _LOG.info("worktree 등록은 제거됐지만 git이 실패했다: %s", _git_message(result, ""))
+        self._removed[workspace_id] = (stored.id, path)
+        while len(self._removed) > _MAX_REMEMBERED_REMOVALS:
+            self._removed.popitem(last=False)
+        self._publish(stored.id)
+        leftover = await asyncio.to_thread(_remove_empty_dir, path)
+        return WorktreeRemoval(leftover_path=leftover)
+
+    async def _is_registered(self, cwd: str, path: str) -> bool | None:
+        """worktree가 아직 등록돼 있는지. git 목록을 얻지 못하면 None."""
+        try:
+            worktrees, _ = await self._git_layout(cwd)
+        except UnavailableError:
+            return None
+        key = normalize_path(path)
+        return any(normalize_path(w.path) == key for w in worktrees)
+
+
+def parse_worktree_porcelain(text: str, *, nul: bool) -> list[_Worktree]:
+    """`git worktree list --porcelain [-z]` 출력. 첫 항목이 main worktree(또는 bare 저장소)다."""
+    lines = text.split("\0") if nul else text.splitlines()
+    records: list[dict[str, str]] = []
+    current: dict[str, str] = {}
+    for line in lines:
+        if not line:
+            if current:
+                records.append(current)
+                current = {}
+            continue
+        key, _, value = line.partition(" ")
+        current[key] = value
+    if current:
+        records.append(current)
+    worktrees: list[_Worktree] = []
+    for record in records:
+        if "worktree" not in record:
+            continue
+        branch = record.get("branch")
+        worktrees.append(
+            _Worktree(
+                path=os.path.normpath(record["worktree"]),
+                head=record.get("HEAD") or None,
+                branch=branch.removeprefix("refs/heads/") if branch else None,
+                bare="bare" in record,
+                locked="locked" in record,
+                prunable="prunable" in record,
+            )
+        )
+    return worktrees
+
+
+def _worktree_target(main: str, branch: str, path: str | None) -> Path:
+    """새 worktree 경로. 기본값은 main worktree 옆의 `<저장소>-worktrees/<브랜치>`."""
+    if path:
+        target = Path(path).expanduser()
+        if not target.is_absolute():
+            raise InvalidRequestError("worktree 경로는 절대 경로여야 한다.")
+    else:
+        main_path = Path(main)
+        target = main_path.parent / f"{main_path.name}-worktrees" / _dir_name(branch)
+    if target.exists():
+        raise ConflictError(f"이미 존재하는 경로다: {target}", code="path_exists")
+    return Path(os.path.normpath(target))
+
+
+def _workspace_path(worktree_path: str, prefix: str) -> str:
+    """하위 디렉터리를 프로젝트로 등록했으면 각 worktree에서도 같은 하위 디렉터리를 쓴다."""
+    if prefix:
+        candidate = os.path.normpath(os.path.join(worktree_path, prefix))
+        if os.path.isdir(candidate):
+            return candidate
+    return worktree_path
+
+
+def _git_message(result: subprocess.CompletedProcess[bytes], command: str) -> str:
+    return decode_output(result.stderr).strip() or f"git {command} 실패"
+
+
+def _remove_empty_dir(path: str) -> str | None:
+    """빈 폴더만 지운다(재귀 삭제는 하지 않는다). 남으면 그 경로, 없어졌으면 None.
+
+    방금 닫은 터미널의 프로세스가 폴더 핸들을 놓을 때까지 잠깐 다시 시도한다.
+    """
+    for attempt in range(_RMDIR_ATTEMPTS):
+        if not os.path.lexists(path):
+            return None
+        try:
+            os.rmdir(path)
+            return None
+        except FileNotFoundError:
+            return None
+        except OSError:
+            if attempt + 1 == _RMDIR_ATTEMPTS or not _is_empty_dir(path):
+                return path
+            time.sleep(_RMDIR_RETRY_DELAY)
+    return path
+
+
+def _is_empty_dir(path: str) -> bool:
+    try:
+        with os.scandir(path) as entries:
+            return next(entries, None) is None
+    except OSError:
+        return False
+
+
+def _has_git_marker(path: Path) -> bool:
+    return any((directory / ".git").exists() for directory in (path, *path.parents))
+
+
+def _validate_name(name: str) -> str:
+    label = name.strip()
+    if not label or len(label) > 200 or _CONTROL.search(label):
+        raise InvalidRequestError("이름은 1~200자이며 제어 문자를 포함할 수 없다.")
+    return label
+
+
+def _dir_name(branch: str) -> str:
+    name = re.sub(r"[^\w.-]+", "-", branch).strip(".-") or "worktree"
+    if name.upper() in _WINDOWS_RESERVED:
+        name = f"_{name}"
+    return name[:100]

@@ -1,0 +1,471 @@
+/* Centre column: terminal tabs, xterm stack, agent banner, connection hints, quick start. */
+
+.ss-terminals {
+  --ss-agent-banner-height: 36px;
+
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* ---- Tab strip -------------------------------------------------------------------------- */
+
+.ss-tabs {
+  display: flex;
+  flex: none;
+  align-items: stretch;
+  height: var(--ss-tabbar-h);
+  border-bottom: 1px solid var(--ss-border);
+  background: var(--ss-bg);
+}
+
+.ss-tabs__list {
+  display: flex;
+  min-width: 0;
+  align-items: stretch;
+  overflow-x: auto;
+  scrollbar-width: none;
+}
+
+.ss-tabs__list::-webkit-scrollbar {
+  display: none;
+}
+
+.ss-tab {
+  --ss-loc: var(--ss-loc-local);
+  --ss-loc-soft: var(--ss-loc-local-soft);
+  position: relative;
+  display: flex;
+  flex: none;
+  align-items: center;
+  max-width: 240px;
+  border-right: 1px solid var(--ss-border);
+  color: var(--ss-text-muted);
+}
+
+.ss-tab::before {
+  content: "";
+  position: absolute;
+  top: 0;
+  right: 0;
+  left: 0;
+  height: 2px;
+  background: transparent;
+}
+
+.ss-tab:hover {
+  background: var(--ss-surface);
+  color: var(--ss-text);
+}
+
+.ss-tab[data-active] {
+  background: var(--ss-terminal-bg);
+  color: var(--ss-text);
+}
+
+.ss-tab[data-active]::before {
+  background: var(--ss-loc);
+}
+
+.ss-tab[data-active]::after {
+  content: "";
+  position: absolute;
+  right: 0;
+  bottom: -1px;
+  left: 0;
+  height: 1px;
+  background: var(--ss-terminal-bg);
+}
+
+.ss-tab__button {
+  display: flex;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  height: 100%;
+  padding: 0 4px 0 10px;
+  border: 0;
+  background: transparent;
+  color: inherit;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-tab__button:focus-visible {
+  outline-offset: -3px;
+}
+
+.ss-tab__location {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 18px;
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-loc-soft);
+  color: var(--ss-loc);
+}
+
+.ss-tab__title {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-tab[data-exited] .ss-tab__title {
+  color: var(--ss-text-subtle);
+}
+
+.ss-tab__agent {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ss-accent);
+  box-shadow: 0 0 0 3px var(--ss-accent-soft);
+  animation: ss-pulse 1.4s ease-in-out infinite;
+}
+
+.ss-tab__unread {
+  flex: none;
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: var(--ss-text-muted);
+}
+
+.ss-tab__offline {
+  flex: none;
+  color: var(--ss-warning);
+}
+
+.ss-tab__exit {
+  flex: none;
+  padding: 0 4px;
+  border-radius: 7px;
+  background: var(--ss-danger-soft);
+  color: var(--ss-danger);
+  font-family: var(--ss-font-mono);
+  font-size: var(--ss-text-2xs);
+  line-height: 14px;
+}
+
+.ss-tab__exit[data-ok] {
+  background: var(--ss-surface-hover);
+  color: var(--ss-text-subtle);
+}
+
+.ss-tab__close {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 20px;
+  height: 20px;
+  margin-right: 6px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ss-radius-sm);
+  background: transparent;
+  color: var(--ss-text-subtle);
+  opacity: 0;
+}
+
+.ss-tab:hover .ss-tab__close,
+.ss-tab[data-active] .ss-tab__close,
+.ss-tab__close:focus-visible {
+  opacity: 1;
+}
+
+.ss-tab__close:hover {
+  background: var(--ss-surface-active);
+  color: var(--ss-text);
+}
+
+.ss-tab__rename {
+  width: 160px;
+  height: 24px;
+  margin: 0 4px 0 8px;
+  padding: 0 6px;
+  border: 1px solid var(--ss-accent);
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-bg-raised);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-tabs__new {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 34px;
+  padding: 0;
+  border: 0;
+  background: transparent;
+  color: var(--ss-text-muted);
+}
+
+.ss-tabs__new:hover,
+.ss-tabs__new[aria-expanded="true"] {
+  background: var(--ss-surface);
+  color: var(--ss-text);
+}
+
+/* ---- Terminal stack --------------------------------------------------------------------- */
+
+.ss-terminal-stack {
+  position: relative;
+  flex: 1;
+  min-height: 0;
+  background: var(--ss-terminal-bg);
+}
+
+/*
+ * All sessions are stacked at the same size, so hidden ones keep a correct grid. Each layer is a
+ * column: agent banner slot, xterm, exit bar slot. The slots take real rows (the xterm is refitted
+ * to what is left) instead of covering the first or last terminal lines.
+ */
+.ss-terminal-layer {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  visibility: hidden;
+  pointer-events: none;
+}
+
+.ss-terminal-layer__view {
+  position: relative;
+  flex: 1 1 0;
+  min-height: 0;
+}
+
+.ss-agent-slot,
+.ss-exited-slot {
+  flex: none;
+  overflow: hidden;
+}
+
+/*
+ * Fixed height, no height transition: the terminal is refitted once, in the same frame (see the
+ * leading-edge fit in TerminalView), and xterm keeps the cursor row in place while rows are
+ * added or removed, so the text does not slide. Only the banner content fades in.
+ */
+.ss-agent-slot[data-open] {
+  height: var(--ss-agent-banner-height);
+}
+
+.ss-exited-slot[data-open] {
+  min-height: 40px;
+}
+
+.ss-terminal-layer[data-shown] {
+  visibility: visible;
+  pointer-events: auto;
+}
+
+.ss-terminal-layer[data-agent] {
+  box-shadow: inset 0 2px 0 var(--ss-accent), inset 0 0 0 1px var(--ss-accent-border);
+}
+
+.ss-terminal-view {
+  position: relative;
+  width: 100%;
+  height: 100%;
+  padding: 6px 4px 4px 10px;
+}
+
+.ss-terminal-view__xterm {
+  width: 100%;
+  height: 100%;
+}
+
+.ss-terminal-view__xterm .xterm {
+  height: 100%;
+}
+
+.ss-terminal-view__xterm .xterm-viewport {
+  background-color: transparent !important;
+}
+
+.ss-terminal-view__connection,
+.ss-terminal-view__rejected {
+  position: absolute;
+  left: 50%;
+  z-index: 3;
+  display: flex;
+  max-width: calc(100% - 32px);
+  align-items: center;
+  gap: 8px;
+  padding: 5px 12px;
+  border-radius: 14px;
+  font-size: var(--ss-text-xs);
+  transform: translateX(-50%);
+  white-space: nowrap;
+  animation: ss-fade-in 120ms var(--ss-ease);
+}
+
+.ss-terminal-view__connection {
+  bottom: 12px;
+  border: 1px solid color-mix(in srgb, var(--ss-warning) 40%, transparent);
+  background: color-mix(in srgb, var(--ss-bg-raised) 92%, var(--ss-warning));
+  color: var(--ss-text);
+}
+
+.ss-terminal-view__connection svg {
+  color: var(--ss-warning);
+}
+
+.ss-terminal-view__rejected {
+  bottom: 12px;
+  overflow: hidden;
+  border: 1px solid var(--ss-border-strong);
+  background: var(--ss-bg-raised);
+  box-shadow: var(--ss-shadow-pop);
+  color: var(--ss-text-muted);
+  text-overflow: ellipsis;
+}
+
+/* ---- Agent control banner --------------------------------------------------------------- */
+
+.ss-agent-banner {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  height: var(--ss-agent-banner-height);
+  padding: 0 6px 0 12px;
+  border-bottom: 1px solid var(--ss-accent-border);
+  background: color-mix(in srgb, var(--ss-bg-raised) 88%, var(--ss-accent));
+  font-size: var(--ss-text-sm);
+  animation: ss-banner-in 180ms var(--ss-ease);
+}
+
+.ss-agent-banner[data-done] {
+  border-bottom-color: var(--ss-border);
+  background: var(--ss-bg-raised);
+  animation: none;
+}
+
+.ss-agent-banner[data-done] .ss-agent-banner__icon {
+  color: var(--ss-text-subtle);
+}
+
+.ss-agent-banner[data-done] .ss-agent-banner__text {
+  color: var(--ss-text-muted);
+  font-weight: 400;
+}
+
+@keyframes ss-banner-in {
+  from {
+    opacity: 0;
+  }
+}
+
+.ss-agent-banner__pulse {
+  flex: none;
+  width: 7px;
+  height: 7px;
+  border-radius: 50%;
+  background: var(--ss-accent);
+  animation: ss-pulse 1.4s ease-in-out infinite;
+}
+
+.ss-agent-banner__icon {
+  flex: none;
+  color: var(--ss-accent);
+}
+
+.ss-agent-banner__text {
+  min-width: 0;
+  overflow: hidden;
+  color: var(--ss-text);
+  font-weight: 600;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-agent-banner__command {
+  padding: 1px 5px;
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-surface-hover);
+  font-size: var(--ss-text-xs);
+  font-weight: 400;
+}
+
+.ss-agent-banner__secondary {
+  flex: none;
+}
+
+.ss-agent-banner .ss-button--primary {
+  flex: none;
+}
+
+/* ---- Exited bar ------------------------------------------------------------------------- */
+
+.ss-terminal-exited {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-height: 40px;
+  padding: 6px 12px;
+  border-top: 1px solid var(--ss-border);
+  background: var(--ss-bg-raised);
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-terminal-exited__icon {
+  flex: none;
+  color: var(--ss-danger);
+}
+
+.ss-terminal-exited__icon[data-ok] {
+  color: var(--ss-text-subtle);
+}
+
+.ss-terminal-exited code {
+  color: var(--ss-text);
+}
+
+.ss-terminal-exited__spacer {
+  flex: 1;
+}
+
+/* ---- Empty state / quick start ---------------------------------------------------------- */
+
+.ss-terminal-empty {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  overflow: auto;
+  background: var(--ss-bg-raised);
+}
+
+.ss-quickstart {
+  --ss-loc: var(--ss-loc-local);
+  --ss-loc-soft: var(--ss-loc-local-soft);
+  display: inline-flex;
+  align-items: center;
+  gap: 7px;
+  height: 32px;
+  padding: 0 10px;
+  border: 1px solid var(--ss-border-strong);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  color: var(--ss-text);
+  font-size: var(--ss-text-md);
+}
+
+.ss-quickstart svg {
+  color: var(--ss-loc);
+}
+
+.ss-quickstart:hover {
+  border-color: color-mix(in srgb, var(--ss-loc) 55%, transparent);
+  background: var(--ss-loc-soft);
+}
+
+.ss-quickstart__location {
+  color: var(--ss-loc);
+  font-size: var(--ss-text-2xs);
+  font-weight: 700;
+}

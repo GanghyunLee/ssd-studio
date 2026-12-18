@@ -1,0 +1,40 @@
+# Python
+__pycache__/
+*.py[cod]
+*.egg-info/
+.eggs/
+build/
+dist/
+.pytest_cache/
+.ruff_cache/
+.mypy_cache/
+.pyright/
+.coverage
+htmlcov/
+
+# uv / 가상환경
+.venv/
+venv/
+
+# Node
+node_modules/
+.vite/
+*.tsbuildinfo
+
+# 환경 변수 (예제 파일은 커밋)
+.env
+.env.*
+!.env.example
+
+# IDE / OS
+.idea/
+.vscode/
+*.swp
+.DS_Store
+Thumbs.db
+
+# 로컬 도구 설정, 테스트·실행 산출물
+.claude/settings.local.json
+.tmp-e2e/
+coverage/
+*.log

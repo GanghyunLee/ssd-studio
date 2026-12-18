@@ -1,0 +1,233 @@
+import {
+  useEffect,
+  useId,
+  useLayoutEffect,
+  useRef,
+  useState,
+  type KeyboardEvent,
+  type ReactNode,
+  type RefObject,
+} from "react";
+import { createPortal } from "react-dom";
+
+export interface MenuItem {
+  id: string;
+  label: ReactNode;
+  /** Second line, e.g. why an item is disabled. */
+  description?: ReactNode;
+  icon?: ReactNode;
+  /** Trailing content (e.g. a badge). */
+  meta?: ReactNode;
+  disabled?: boolean;
+  tone?: "default" | "danger";
+  onSelect: () => void;
+}
+
+export interface MenuSection {
+  id: string;
+  label?: ReactNode;
+  items: MenuItem[];
+}
+
+export interface MenuButtonProps {
+  /** Accessible name of the trigger (and tooltip when it shows only an icon). */
+  label: string;
+  /** Trigger content. */
+  children: ReactNode;
+  sections: MenuSection[];
+  className?: string;
+  align?: "start" | "end";
+  /** Shown when there is no item at all. */
+  emptyText?: ReactNode;
+  disabled?: boolean;
+  showTooltip?: boolean;
+}
+
+/**
+ * Button that opens a menu in a portal (never clipped by scrolling containers). Arrow keys move
+ * through every item, including disabled ones so their reasons can be read; Escape returns focus
+ * to the trigger.
+ */
+export function MenuButton({
+  label,
+  children,
+  sections,
+  className,
+  align = "start",
+  emptyText = "항목이 없습니다.",
+  disabled,
+  showTooltip = true,
+}: MenuButtonProps) {
+  const [open, setOpen] = useState(false);
+  const triggerRef = useRef<HTMLButtonElement>(null);
+  const menuId = useId();
+
+  return (
+    <>
+      <button
+        ref={triggerRef}
+        type="button"
+        className={className}
+        aria-label={label}
+        title={showTooltip ? label : undefined}
+        aria-haspopup="menu"
+        aria-expanded={open}
+        aria-controls={open ? menuId : undefined}
+        disabled={disabled}
+        onClick={() => setOpen((value) => !value)}
+      >
+        {children}
+      </button>
+      {open && (
+        <MenuPopover
+          id={menuId}
+          label={label}
+          anchor={triggerRef}
+          sections={sections}
+          align={align}
+          emptyText={emptyText}
+          onClose={(refocus) => {
+            setOpen(false);
+            if (refocus) triggerRef.current?.focus();
+          }}
+        />
+      )}
+    </>
+  );
+}
+
+interface MenuPopoverProps {
+  id: string;
+  label: string;
+  anchor: RefObject<HTMLElement | null>;
+  sections: MenuSection[];
+  align: "start" | "end";
+  emptyText: ReactNode;
+  onClose: (refocus: boolean) => void;
+}
+
+function MenuPopover({ id, label, anchor, sections, align, emptyText, onClose }: MenuPopoverProps) {
+  const menuRef = useRef<HTMLDivElement>(null);
+  const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
+  const onCloseRef = useRef(onClose);
+  useEffect(() => {
+    onCloseRef.current = onClose;
+  });
+
+  useLayoutEffect(() => {
+    const trigger = anchor.current;
+    const menu = menuRef.current;
+    if (!trigger || !menu) return;
+    const rect = trigger.getBoundingClientRect();
+    const width = menu.offsetWidth;
+    const height = menu.offsetHeight;
+    const margin = 8;
+    let left = align === "end" ? rect.right - width : rect.left;
+    left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
+    let top = rect.bottom + 4;
+    if (top + height > window.innerHeight - margin) top = Math.max(margin, rect.top - height - 4);
+    setPosition({ top, left });
+  }, [anchor, align]);
+
+  useEffect(() => {
+    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus() ??
+      menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    function handlePointer(event: MouseEvent) {
+      const target = event.target as Node;
+      if (menuRef.current?.contains(target) || anchor.current?.contains(target)) return;
+      onCloseRef.current(false);
+    }
+    function handleResize() {
+      onCloseRef.current(false);
+    }
+    document.addEventListener("mousedown", handlePointer);
+    window.addEventListener("resize", handleResize);
+    return () => {
+      document.removeEventListener("mousedown", handlePointer);
+      window.removeEventListener("resize", handleResize);
+    };
+  }, [anchor]);
+
+  function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    const items = Array.from(menuRef.current?.querySelectorAll<HTMLElement>('[role="menuitem"]') ?? []);
+    const index = items.indexOf(document.activeElement as HTMLElement);
+    const focusAt = (next: number) => items[(next + items.length) % items.length]?.focus();
+    switch (event.key) {
+      case "ArrowDown":
+        event.preventDefault();
+        focusAt(index + 1);
+        break;
+      case "ArrowUp":
+        event.preventDefault();
+        focusAt(index - 1);
+        break;
+      case "Home":
+        event.preventDefault();
+        focusAt(0);
+        break;
+      case "End":
+        event.preventDefault();
+        focusAt(items.length - 1);
+        break;
+      case "Escape":
+        event.preventDefault();
+        event.stopPropagation();
+        onClose(true);
+        break;
+      case "Tab":
+        onClose(false);
+        break;
+    }
+  }
+
+  const isEmpty = sections.every((section) => section.items.length === 0);
+
+  return createPortal(
+    <div
+      ref={menuRef}
+      id={id}
+      role="menu"
+      aria-label={label}
+      className="ss-menu"
+      style={position ? { top: position.top, left: position.left } : { visibility: "hidden", top: 0, left: 0 }}
+      onKeyDown={handleKeyDown}
+    >
+      {isEmpty && <p className="ss-menu__empty">{emptyText}</p>}
+      {sections
+        .filter((section) => section.items.length > 0)
+        .map((section) => (
+          <div key={section.id} role="group" aria-label={typeof section.label === "string" ? section.label : undefined} className="ss-menu__section">
+            {section.label && (
+              <div className="ss-menu__section-label" aria-hidden>
+                {section.label}
+              </div>
+            )}
+            {section.items.map((item) => (
+              <button
+                key={item.id}
+                type="button"
+                role="menuitem"
+                tabIndex={-1}
+                aria-disabled={item.disabled || undefined}
+                className={item.tone === "danger" ? "ss-menu__item ss-menu__item--danger" : "ss-menu__item"}
+                onClick={() => {
+                  if (item.disabled) return;
+                  // Focus returns to the trigger first, so a dialog opened by the item restores it.
+                  onClose(true);
+                  item.onSelect();
+                }}
+              >
+                {item.icon && <span className="ss-menu__icon">{item.icon}</span>}
+                <span className="ss-menu__text">
+                  <span className="ss-menu__label">{item.label}</span>
+                  {item.description && <span className="ss-menu__description">{item.description}</span>}
+                </span>
+                {item.meta && <span className="ss-menu__meta">{item.meta}</span>}
+              </button>
+            ))}
+          </div>
+        ))}
+    </div>,
+    document.body,
+  );
+}

@@ -1,0 +1,171 @@
+"""비대화형 명령 실행. stdout/stderr/exit code를 분리해 수집한다 (docs 5.3).
+
+명령이 끝나면 남은 자손 프로세스도 정리한다. 오래 도는 백그라운드 작업은 터미널을 쓴다.
+SSH는 ssh 클라이언트만 종료하므로 원격 쪽 프로세스는 남을 수 있다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import contextlib
+import subprocess
+import sys
+import time
+from typing import Any
+
+from ssd_studio.errors import InvalidRequestError, UnavailableError
+from ssd_studio.models import ExecResult, LaunchSpec
+from ssd_studio.services._proc import TREE_SPAWN_FLAGS, ProcessTree, child_env, decode_output
+from ssd_studio.services.environments import EnvironmentService
+
+DEFAULT_TIMEOUT = 120.0
+MAX_TIMEOUT = 3600.0
+# 주 프로세스가 끝난 뒤 파이프를 물고 있는 손자를 기다리는 시간.
+_DRAIN_GRACE = 2.0
+_KILL_GRACE = 10.0
+_POLL = 0.2
+_CHUNK = 65536
+
+
+class _Capture:
+    def __init__(self, limit: int) -> None:
+        self._limit = limit
+        self._chunks: list[bytes] = []
+        self._size = 0
+        self.truncated = False
+
+    async def pump(self, stream: asyncio.StreamReader) -> None:
+        # 상한을 넘어도 끝까지 읽어 버린다. 읽지 않으면 파이프가 차서 자식이 멈춘다.
+        while chunk := await stream.read(_CHUNK):
+            room = self._limit - self._size
+            if room <= 0:
+                self.truncated = True
+                continue
+            if len(chunk) > room:
+                chunk = chunk[:room]
+                self.truncated = True
+            self._chunks.append(chunk)
+            self._size += len(chunk)
+
+    def text(self) -> str:
+        return decode_output(b"".join(self._chunks), partial_tail=self.truncated)
+
+
+class ExecService:
+    def __init__(
+        self, environments: EnvironmentService, *, max_output_bytes: int = 1_000_000
+    ) -> None:
+        self._environments = environments
+        self._max_output = max_output_bytes
+        self._running: set[ProcessTree] = set()
+
+    async def run(
+        self,
+        environment_id: str,
+        command: str,
+        *,
+        cwd: str | None = None,
+        timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - 하위 프로세스 수명 한도
+    ) -> ExecResult:
+        spec = self._environments.exec_launch(environment_id, command, cwd)
+        return await self.run_spec(spec, timeout=timeout)
+
+    async def run_spec(
+        self,
+        spec: LaunchSpec,
+        *,
+        timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - 하위 프로세스 수명 한도
+    ) -> ExecResult:
+        if not 0 < timeout <= MAX_TIMEOUT:
+            raise InvalidRequestError(f"timeout은 0초 초과 {MAX_TIMEOUT:.0f}초 이하여야 한다.")
+        env = child_env(spec.env, spec.unset_env)
+        started = time.monotonic()
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *spec.argv,
+                stdin=subprocess.DEVNULL,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=spec.cwd,
+                env=env,
+                creationflags=TREE_SPAWN_FLAGS,
+                # POSIX: 새 세션(프로세스 그룹)으로 띄워 자손까지 한 번에 종료할 수 있게 한다.
+                start_new_session=sys.platform != "win32",
+            )
+        except OSError as exc:
+            raise UnavailableError(f"실행하지 못했다: {spec.argv[0]} ({exc})") from exc
+        try:
+            tree = ProcessTree(proc.pid)
+        except OSError as exc:
+            proc.kill()
+            await proc.wait()
+            raise UnavailableError(f"프로세스를 시작하지 못했다: {exc}") from exc
+        self._running.add(tree)
+        assert proc.stdout is not None and proc.stderr is not None
+        out, err = _Capture(self._max_output), _Capture(self._max_output)
+        pumps = asyncio.gather(out.pump(proc.stdout), err.pump(proc.stderr))
+        timed_out = False
+        try:
+            timed_out = not await _wait_for_exit(proc, pumps, started + timeout)
+            if timed_out or not pumps.done():
+                # 시한 초과, 또는 주 프로세스는 끝났는데 자손이 파이프를 쥐고 있다.
+                await asyncio.to_thread(tree.kill)
+            try:
+                await asyncio.wait_for(asyncio.shield(pumps), _KILL_GRACE)
+            except TimeoutError:
+                pumps.cancel()
+            exit_code = None if timed_out else proc.returncode
+            if pumps.done() and not pumps.cancelled():
+                # 파이프가 모두 닫혀야 wait()가 끝난다(asyncio 동작). 프로세스를 거둔다.
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(proc.wait(), _KILL_GRACE)
+        except asyncio.CancelledError:
+            await asyncio.shield(asyncio.to_thread(tree.kill))
+            raise
+        finally:
+            tree.close()
+            self._running.discard(tree)
+            if not pumps.done():
+                pumps.cancel()
+            await asyncio.gather(pumps, return_exceptions=True)
+        return ExecResult(
+            exit_code=exit_code,
+            stdout=out.text(),
+            stderr=err.text(),
+            duration_ms=int((time.monotonic() - started) * 1000),
+            timed_out=timed_out,
+            truncated=out.truncated or err.truncated,
+        )
+
+    async def aclose(self) -> None:
+        """실행 중인 모든 프로세스 트리를 종료한다."""
+        trees = list(self._running)
+        await asyncio.gather(*(asyncio.to_thread(tree.kill) for tree in trees))
+
+
+async def _wait_for_exit(
+    proc: asyncio.subprocess.Process, pumps: asyncio.Future[Any], deadline: float
+) -> bool:
+    """프로세스가 끝나면 True, 시한 초과면 False.
+
+    asyncio의 `proc.wait()`는 출력 파이프가 모두 닫혀야 끝난다. 백그라운드 자손이 파이프를 쥐고
+    있으면 영원히 기다리므로, 파이프가 열려 있는 동안은 `returncode`로 종료를 확인하고 유예 시간
+    뒤에 True를 돌려준다(호출자가 자손을 정리한다).
+    """
+    exited_at: float | None = None
+    while True:
+        remaining = deadline - time.monotonic()
+        if remaining <= 0:
+            return False
+        if pumps.done():
+            try:
+                await asyncio.wait_for(proc.wait(), remaining)
+            except TimeoutError:
+                return False
+            return True
+        with contextlib.suppress(TimeoutError):
+            await asyncio.wait_for(asyncio.shield(pumps), min(remaining, _POLL))
+        if proc.returncode is not None and not pumps.done():
+            exited_at = exited_at or time.monotonic()
+            if time.monotonic() - exited_at >= _DRAIN_GRACE:
+                return True

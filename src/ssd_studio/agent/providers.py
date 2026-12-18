@@ -1,0 +1,390 @@
+"""Provider 설정(`<data_dir>/providers.yaml`)과 사용 가능 여부 (docs/architecture.md 6).
+
+사용자가 직접 고치는 파일이므로 잘못된 내용이 앱을 멈추지 않게 한다. 항목 하나가 틀리면 그 항목만,
+파일 전체를 읽을 수 없으면 목록 대신 `error`로 이유를 돌려준다. API 키 값은 이 파일에 두지 않고
+환경 변수 이름만 받는다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import re
+from collections.abc import Callable
+from dataclasses import dataclass, replace
+from pathlib import Path
+from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+
+import yaml
+from pydantic import (
+    AnyHttpUrl,
+    BaseModel,
+    ConfigDict,
+    Field,
+    StringConstraints,
+    TypeAdapter,
+    ValidationError,
+    model_validator,
+)
+
+if TYPE_CHECKING:
+    from agent_claude import CliVerifier
+
+FILE_NAME = "providers.yaml"
+
+# URL 경로(`/agent/<workspace>/<provider>`)와 세션 DB 파일 이름에 그대로 쓰인다.
+ProviderId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")]
+_Label = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=80)]
+_Text = Annotated[str, StringConstraints(strip_whitespace=True, min_length=1, max_length=200)]
+_ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
+_EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=100)]
+
+_ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+# 키 값을 파일에 적으려는 시도로 보이는 필드. 값은 오류 문구에 싣지 않는다.
+_SECRET_FIELDS = frozenset({"api_key", "apikey", "key", "token", "secret", "password"})
+_DEFAULT_LABELS = {"claude": "Claude", "local": "Local LLM", "openai": "OpenAI 호환"}
+
+DEFAULT_FILE = """\
+# SSD Studio Provider 설정. 저장하면 다음 요청부터 반영된다(재시작 불필요).
+# API 키 값은 이 파일에 적지 않는다. `api_key_env`에 환경 변수 "이름"만 적는다.
+# id는 영문자·숫자·`_`·`-`만 쓰고 서로 달라야 한다. 대화 기록은 Workspace와 id별로 저장된다.
+providers:
+  # Claude Code. Claude Code CLI를 찾으면 사용할 수 있다. 로그인은 터미널에서 `claude auth login`.
+  - id: claude
+    kind: claude
+    label: Claude
+    # cli_path: C:\\Users\\me\\.local\\bin\\claude.exe   # 생략하면 Claude Agent SDK에 포함된 CLI
+    # API 키 인증도 쓰려면 키가 든 환경 변수의 "이름"을 적는다. 채팅의 인증 선택에서 "API 키"를
+    # 고를 수 있게 된다(기본은 구독 로그인). 그 변수가 없으면 이 Provider는 사용할 수 없다.
+    # api_key_env: ANTHROPIC_API_KEY
+
+  # agent-loom Local LLM YAML(Ollama, llama.cpp 등). 형식은 agent-loom의
+  # examples/local-llm.example.yaml을 따른다.
+  # - id: local
+  #   kind: local
+  #   label: Local LLM
+  #   config: local-llm.yaml          # 상대 경로는 이 파일이 있는 디렉터리 기준
+
+  # OpenAI 호환 Chat Completions API.
+  # - id: openai
+  #   kind: openai
+  #   label: OpenAI 호환
+  #   base_url: https://api.example.com/v1
+  #   model: my-model                 # 기본 모델
+  #   models: [my-model, my-model-mini]   # 선택 목록. 생략하면 기본 모델만
+  #   api_key_env: MY_API_KEY         # 키가 필요 없는 서버는 이 줄 대신 `no_api_key: true`
+"""
+
+
+class _Entry(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    id: ProviderId
+    label: _Label | None = None
+    enabled: bool = True
+
+
+class ClaudeProvider(_Entry):
+    kind: Literal["claude"]
+    cli_path: Path | None = None
+    """None이면 Claude Agent SDK에 포함된 CLI."""
+    api_key_env: _EnvName | None = None
+    """API 키 인증에 쓸 키가 든 환경 변수 이름. None이면 구독 로그인만 쓸 수 있다."""
+
+
+class LocalProvider(_Entry):
+    kind: Literal["local"]
+    config: Path
+    """agent-loom Local LLM YAML 경로."""
+
+
+class OpenAIProvider(_Entry):
+    kind: Literal["openai"]
+    base_url: AnyHttpUrl
+    model: _Text
+    models: tuple[_Text, ...] | None = None
+    api_key_env: _EnvName | None = None
+    no_api_key: bool = False
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        if self.models is not None:
+            if len(set(self.models)) != len(self.models):
+                raise ValueError("models에 같은 모델이 두 번 있다")
+            if self.model not in self.models:
+                raise ValueError("models는 기본 모델(model)을 포함해야 한다")
+        # 키 없이 쓰는 구성은 명시하게 한다. api_key_env를 빠뜨린 것과 구별하기 위함이다.
+        if (self.api_key_env is None) != self.no_api_key:
+            raise ValueError("api_key_env(환경 변수 이름)와 no_api_key: true 중 하나만 지정한다")
+        return self
+
+
+ProviderConfig = ClaudeProvider | LocalProvider | OpenAIProvider
+_config = TypeAdapter[ProviderConfig](Annotated[ProviderConfig, Field(discriminator="kind")])
+
+
+@dataclass(frozen=True)
+class ProviderEntry:
+    """파일의 항목 하나. `config`가 None이면 설정 오류이며 `error`가 이유다."""
+
+    id: str
+    kind: str
+    label: str
+    config: ProviderConfig | None = None
+    error: str | None = None
+    key_env: str | None = None
+    """항목이 `api_key_env`로 가리키는 환경 변수 이름. 다른 이유로 잘못된 항목에서도 읽는다."""
+
+
+@dataclass(frozen=True)
+class ProviderFile:
+    entries: tuple[ProviderEntry, ...] = ()
+    error: str | None = None
+    """파일 전체를 읽지 못한 이유(YAML 문법 오류 등)."""
+
+    def find(self, provider_id: str) -> ProviderEntry | None:
+        return next((entry for entry in self.entries if entry.id == provider_id), None)
+
+    def key_variables(self) -> frozenset[str]:
+        """이 파일의 항목들이 `api_key_env`로 가리키는 이름. 꺼진 항목과 잘못된 항목도 포함한다."""
+        return frozenset(entry.key_env for entry in self.entries if entry.key_env is not None)
+
+
+def parse_providers(text: str, base_dir: Path) -> ProviderFile:
+    """YAML 본문을 읽는다. 상대 경로는 `base_dir` 기준으로 바꾼다."""
+    try:
+        data = yaml.safe_load(text)
+    except yaml.YAMLError as exc:
+        mark = getattr(exc, "problem_mark", None)
+        where = f" ({mark.line + 1}번째 줄)" if mark is not None else ""
+        return ProviderFile(error=f"YAML 문법 오류{where}.")
+    if data is None:
+        return ProviderFile()
+    if not isinstance(data, dict) or set(data) - {"providers"}:
+        return ProviderFile(error="최상위에는 `providers` 목록만 둘 수 있다.")
+    raw_entries = data.get("providers")
+    if raw_entries is None:
+        return ProviderFile()
+    if not isinstance(raw_entries, list):
+        return ProviderFile(error="`providers`는 목록이어야 한다.")
+    entries: list[ProviderEntry] = []
+    seen: set[str] = set()
+    for index, raw in enumerate(raw_entries):
+        entry = _parse_entry(raw, index, base_dir)
+        if entry.id in seen:
+            # 같은 id의 두 번째 항목은 주소를 가질 수 없으므로 자리 번호로 표시만 한다.
+            entry = ProviderEntry(
+                id=f"entry-{index + 1}",
+                kind=entry.kind,
+                label=entry.label,
+                error=f"id '{entry.id}'가 중복된다.",
+            )
+        seen.add(entry.id)
+        entries.append(replace(entry, key_env=_key_env(raw)))
+    return ProviderFile(entries=tuple(entries))
+
+
+def _key_env(raw: object) -> str | None:
+    name = raw.get("api_key_env") if isinstance(raw, dict) else None
+    if isinstance(name, str) and len(name) <= 100 and _ENV_NAME.fullmatch(name):
+        return name
+    return None
+
+
+def _parse_entry(raw: object, index: int, base_dir: Path) -> ProviderEntry:
+    fallback_id = f"entry-{index + 1}"
+    if not isinstance(raw, dict):
+        return ProviderEntry(fallback_id, "unknown", fallback_id, error="항목은 매핑이어야 한다.")
+    values: dict[str, Any] = {str(key): value for key, value in raw.items()}
+    raw_id, raw_kind, raw_label = values.get("id"), values.get("kind"), values.get("label")
+    entry_id = raw_id if isinstance(raw_id, str) and _ID.fullmatch(raw_id) else fallback_id
+    kind = raw_kind if isinstance(raw_kind, str) and raw_kind in _DEFAULT_LABELS else "unknown"
+    label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else None
+    label = (label or _DEFAULT_LABELS.get(kind) or entry_id)[:80]
+    if _SECRET_FIELDS & {key.lower() for key in values}:
+        return ProviderEntry(
+            entry_id,
+            kind,
+            label,
+            error="API 키 값은 파일에 저장하지 않는다. api_key_env에 환경 변수 이름을 지정한다.",
+        )
+    try:
+        config = _config.validate_python(values)
+    except ValidationError as exc:
+        return ProviderEntry(entry_id, kind, label, error=_describe(exc))
+    if isinstance(config, ClaudeProvider) and config.cli_path is not None:
+        config = config.model_copy(update={"cli_path": _resolve(config.cli_path, base_dir)})
+    elif isinstance(config, LocalProvider):
+        config = config.model_copy(update={"config": _resolve(config.config, base_dir)})
+    return ProviderEntry(config.id, config.kind, label, config=config)
+
+
+def _resolve(path: Path, base_dir: Path) -> Path:
+    path = path.expanduser()
+    return path if path.is_absolute() else base_dir / path
+
+
+def _describe(exc: ValidationError) -> str:
+    """입력 값을 싣지 않은 짧은 설명(키 값을 잘못 적었더라도 응답에 나가지 않게)."""
+    parts: list[str] = []
+    for error in exc.errors(include_input=False, include_url=False, include_context=False)[:4]:
+        # 판별 유니온은 경로 앞에 kind 태그를 붙인다. 사용자가 쓴 필드 이름만 남긴다.
+        fields = [str(part) for part in error["loc"] if part not in _DEFAULT_LABELS]
+        message = str(error["msg"]).removeprefix("Value error, ")
+        parts.append(f"{'.'.join(fields)}: {message}" if fields else message)
+    return "설정 오류 — " + "; ".join(parts)
+
+
+class ProviderCatalog:
+    """`providers.yaml`을 읽고 항목별 사용 가능 여부를 판단한다. 파일이 바뀌면 다시 읽는다."""
+
+    def __init__(
+        self, path: Path, *, on_reload: Callable[[frozenset[str]], None] | None = None
+    ) -> None:
+        """`on_reload`: 설정(이 파일 또는 항목이 가리키는 Local LLM YAML)을 다시 읽을 때마다, 그
+        내용이 쓰이기 전에 `key_variables()`의 값으로 호출된다."""
+        self.path = path.absolute()
+        self._on_reload = on_reload
+        self._stamp: tuple[int, int] | None = None
+        self._local_stamp: tuple[tuple[int, int] | None, ...] = ()
+        self._file = ProviderFile()
+        self._cli_checks: dict[Path | None, CliVerifier] = {}
+
+    def ensure_default(self) -> None:
+        """파일이 없으면 주석이 달린 기본 설정을 만든다."""
+        try:
+            self.path.parent.mkdir(parents=True, exist_ok=True)
+            with self.path.open("x", encoding="utf-8", newline="\n") as handle:
+                handle.write(DEFAULT_FILE)
+        except FileExistsError:
+            pass
+
+    def load(self) -> ProviderFile:
+        try:
+            stat = self.path.stat()
+        except FileNotFoundError:
+            # 사용자가 지웠으면 기본 설정으로 되돌린다.
+            try:
+                self.ensure_default()
+                stat = self.path.stat()
+            except OSError as exc:
+                return ProviderFile(error=f"설정 파일을 만들지 못했다: {exc.strerror or exc}")
+        except OSError as exc:
+            return ProviderFile(error=f"설정 파일을 읽지 못했다: {exc.strerror or exc}")
+        stamp = (stat.st_mtime_ns, stat.st_size)
+        changed = stamp != self._stamp
+        if changed:
+            try:
+                text = self.path.read_text(encoding="utf-8-sig")
+            except (OSError, UnicodeError):
+                self._file = ProviderFile(error="설정 파일을 UTF-8로 읽지 못했다.")
+            else:
+                self._file = parse_providers(text, self.path.parent)
+            self._stamp = stamp
+        # Local LLM YAML만 고쳐도(예: endpoint에 api_key_env 추가) 다시 읽은 것으로 다룬다.
+        local_stamp = tuple(_file_stamp(path) for path in self._local_configs())
+        if changed or local_stamp != self._local_stamp:
+            self._local_stamp = local_stamp
+            if self._on_reload is not None:
+                self._on_reload(self.key_variables())
+        return self._file
+
+    def key_variables(self) -> frozenset[str]:
+        """Provider 키가 든 환경 변수 이름 전체. Local LLM YAML의 endpoint별 이름도 포함한다."""
+        names = set(self._file.key_variables())
+        for path in self._local_configs():
+            names |= _local_key_variables(path)
+        return frozenset(names)
+
+    def _local_configs(self) -> list[Path]:
+        return [
+            entry.config.config
+            for entry in self._file.entries
+            if isinstance(entry.config, LocalProvider)
+        ]
+
+    async def unavailable_reason(self, entry: ProviderEntry) -> str | None:
+        """지금 쓸 수 없으면 사용자에게 보여 줄 이유, 쓸 수 있으면 None."""
+        config = entry.config
+        if config is None:
+            return entry.error or "설정 오류."
+        if not config.enabled:
+            return "providers.yaml에서 꺼져 있다(enabled: false)."
+        if isinstance(config, LocalProvider):
+            return await asyncio.to_thread(_local_reason, config.config)
+        # 적어 둔 키를 쓸 수 없으면 조용히 다른 인증으로 넘어가지 않고 이유를 보여 준다.
+        if config.api_key_env is not None and not os.environ.get(config.api_key_env, "").strip():
+            return f"환경 변수 {config.api_key_env}가 설정되지 않았다."
+        if isinstance(config, ClaudeProvider):
+            return await self._claude_reason(config)
+        return None
+
+    async def describe(self) -> dict[str, Any]:
+        """`GET /api/studio/agent/providers` 응답 본문."""
+        file = self.load()
+        reasons = await asyncio.gather(*(self.unavailable_reason(e) for e in file.entries))
+        providers: list[dict[str, Any]] = []
+        for entry, reason in zip(file.entries, reasons, strict=True):
+            item: dict[str, Any] = {
+                "id": entry.id,
+                "label": entry.label,
+                "kind": entry.kind,
+                "available": reason is None,
+            }
+            if reason is not None:
+                item["reason"] = reason
+            providers.append(item)
+        body: dict[str, Any] = {"providers": providers, "config_path": str(self.path)}
+        if file.error is not None:
+            body["error"] = file.error
+        return body
+
+    async def _claude_reason(self, config: ClaudeProvider) -> str | None:
+        # Run이 실제로 쓰는 것과 같은 확인(경로 탐색 + 지원 버전)이다. 성공은 검사기가 캐시한다.
+        from agent_claude import CliVerifier
+
+        check = self._cli_checks.get(config.cli_path)
+        if check is None:
+            check = self._cli_checks[config.cli_path] = CliVerifier(config.cli_path)
+        status = await check.check()
+        if status.verified:
+            return None
+        if status.path is None:
+            return "Claude Code CLI를 찾을 수 없다."
+        return "Claude Code CLI가 너무 오래됐거나 확인할 수 없다(2.1.248 이상 필요)."
+
+
+def _file_stamp(path: Path) -> tuple[int, int] | None:
+    try:
+        stat = path.stat()
+    except OSError:
+        return None
+    return (stat.st_mtime_ns, stat.st_size)
+
+
+def _local_key_variables(path: Path) -> frozenset[str]:
+    """Local LLM YAML의 endpoint들이 `api_key_env`로 가리키는 이름. 읽지 못하면 빈 집합이다.
+
+    agent-loom의 로더로 읽는다. 그 Runtime이 실제로 키를 찾는 필드와 어긋나지 않게 하기 위함이다.
+    """
+    from agent_openai import LocalLLMConfigError, load_local_llm_config
+
+    try:
+        config = load_local_llm_config(path)
+    except (LocalLLMConfigError, OSError):
+        return frozenset()
+    return frozenset(
+        endpoint.api_key_env for endpoint in config.providers.values() if endpoint.api_key_env
+    )
+
+
+def _local_reason(path: Path) -> str | None:
+    from agent_openai import LocalLLMConfigError, load_local_llm_config
+
+    if not path.is_file():
+        return f"Local LLM 설정 파일이 없다: {path}"
+    try:
+        load_local_llm_config(path)
+    except LocalLLMConfigError as exc:
+        return f"Local LLM 설정을 읽지 못했다: {exc}"
+    return None

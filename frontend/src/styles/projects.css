@@ -1,0 +1,383 @@
+/* Left sidebar: project tree, add-project form, roadmap placeholders, user footer. */
+
+.ss-sidebar {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ss-sidebar__scroll {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+  padding-bottom: var(--ss-space-3);
+  overflow-y: auto;
+  overflow-x: hidden;
+}
+
+/* ---- Add project ------------------------------------------------------------------------ */
+
+.ss-add-project {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--ss-space-2);
+  margin: 0 var(--ss-space-2) var(--ss-space-2);
+  padding: var(--ss-space-3);
+  border: 1px solid var(--ss-border-strong);
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-bg-raised);
+}
+
+.ss-add-project__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--ss-space-1);
+}
+
+/* ---- Tree ------------------------------------------------------------------------------- */
+
+.ss-tree {
+  display: flex;
+  flex-direction: column;
+  padding: 0 var(--ss-space-1);
+}
+
+.ss-tree__project + .ss-tree__project {
+  margin-top: 2px;
+}
+
+.ss-tree__row {
+  position: relative;
+  display: flex;
+  align-items: center;
+  min-height: var(--ss-row-h);
+  border-radius: var(--ss-radius);
+}
+
+.ss-tree__row:hover {
+  background: var(--ss-surface);
+}
+
+.ss-tree__toggle,
+.ss-tree__select {
+  display: flex;
+  flex: 1;
+  min-width: 0;
+  align-items: center;
+  gap: 6px;
+  height: var(--ss-row-h);
+  padding: 0 6px 0 4px;
+  border: 0;
+  border-radius: var(--ss-radius);
+  background: transparent;
+  color: var(--ss-text);
+  font-size: var(--ss-text-md);
+  text-align: left;
+}
+
+.ss-tree__toggle {
+  font-weight: 600;
+}
+
+.ss-tree__select {
+  padding-left: 26px;
+  color: var(--ss-text-muted);
+}
+
+.ss-tree__row--workspace[data-active] {
+  background: var(--ss-accent-soft);
+}
+
+.ss-tree__row--workspace[data-active] .ss-tree__select {
+  color: var(--ss-text);
+}
+
+.ss-tree__row--workspace[data-active]::before {
+  content: "";
+  position: absolute;
+  top: 6px;
+  bottom: 6px;
+  left: 0;
+  width: 2px;
+  border-radius: 2px;
+  background: var(--ss-accent);
+}
+
+.ss-tree__row--workspace[data-active] .ss-tree__icon {
+  color: var(--ss-accent);
+}
+
+.ss-tree__chevron {
+  flex: none;
+  color: var(--ss-text-subtle);
+  transition: transform var(--ss-duration) var(--ss-ease);
+}
+
+.ss-tree__toggle[aria-expanded="true"] .ss-tree__chevron {
+  transform: rotate(90deg);
+}
+
+.ss-tree__icon {
+  flex: none;
+  color: var(--ss-text-subtle);
+}
+
+.ss-tree__name {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-tree__select .ss-tree__name {
+  font-family: var(--ss-font-mono);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-tree__tag {
+  flex: none;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-2xs);
+}
+
+.ss-tree__flag {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 3px;
+  height: 16px;
+  padding: 0 5px;
+  border: 1px solid var(--ss-border-strong);
+  border-radius: 8px;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-2xs);
+  font-weight: 500;
+}
+
+.ss-tree__flag--danger {
+  border-color: color-mix(in srgb, var(--ss-danger) 40%, transparent);
+  background: var(--ss-danger-soft);
+  color: var(--ss-danger);
+}
+
+.ss-tree__flag--warning {
+  border-color: color-mix(in srgb, var(--ss-warning) 40%, transparent);
+  color: var(--ss-warning);
+}
+
+.ss-tree__project[data-missing] > .ss-tree__row .ss-tree__name {
+  color: var(--ss-text-subtle);
+  text-decoration: line-through;
+  text-decoration-color: color-mix(in srgb, var(--ss-danger) 60%, transparent);
+}
+
+.ss-tree__terminals {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  min-width: 16px;
+  height: 16px;
+  margin-left: auto;
+  padding: 0 4px;
+  border-radius: 8px;
+  background: var(--ss-surface-hover);
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-2xs);
+  font-variant-numeric: tabular-nums;
+  font-weight: 600;
+}
+
+.ss-tree__terminals[data-agent] {
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent);
+  box-shadow: 0 0 0 1px var(--ss-accent-border);
+}
+
+/* An agent chat of this workspace runs (or waits for an approval), possibly while hidden. */
+.ss-tree__agent {
+  display: inline-grid;
+  flex: none;
+  place-items: center;
+  width: 18px;
+  height: 16px;
+  margin-left: auto;
+  border-radius: 8px;
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent);
+}
+
+.ss-tree__terminals + .ss-tree__agent {
+  margin-left: 4px;
+}
+
+.ss-tree__agent[data-state="running"] svg {
+  animation: ss-tree-agent-pulse 1.6s var(--ss-ease) infinite;
+}
+
+.ss-tree__agent[data-state="approval"] {
+  background: var(--ss-warning-soft);
+  color: var(--ss-warning);
+  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ss-warning) 45%, transparent);
+}
+
+@keyframes ss-tree-agent-pulse {
+  50% {
+    opacity: 0.45;
+  }
+}
+
+.ss-tree__actions {
+  display: flex;
+  flex: none;
+  gap: 1px;
+  padding-right: 3px;
+  opacity: 0;
+  transition: opacity var(--ss-duration) var(--ss-ease);
+}
+
+.ss-tree__row:hover .ss-tree__actions,
+.ss-tree__row:focus-within .ss-tree__actions,
+.ss-tree__actions:has([aria-expanded="true"]) {
+  opacity: 1;
+}
+
+.ss-tree__action {
+  display: inline-grid;
+  place-items: center;
+  width: 22px;
+  height: 22px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ss-radius-sm);
+  background: transparent;
+  color: var(--ss-text-muted);
+}
+
+.ss-tree__action:hover,
+.ss-tree__action[aria-expanded="true"] {
+  background: var(--ss-surface-active);
+  color: var(--ss-text);
+}
+
+.ss-tree__rename {
+  height: 24px;
+  margin: 2px 4px 2px 22px;
+}
+
+.ss-tree__workspaces {
+  display: flex;
+  flex-direction: column;
+  margin-bottom: 2px;
+}
+
+.ss-tree__status {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  min-height: 24px;
+  padding: 0 8px 0 30px;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-tree__status--error {
+  color: var(--ss-danger);
+}
+
+/* ---- Roadmap placeholders --------------------------------------------------------------- */
+
+.ss-roadmap {
+  margin: var(--ss-space-4) var(--ss-space-1) 0;
+  padding-top: var(--ss-space-2);
+  border-top: 1px solid var(--ss-border);
+}
+
+.ss-roadmap__title {
+  display: block;
+  padding: 2px var(--ss-space-2) 4px;
+}
+
+.ss-roadmap__button {
+  display: flex;
+  width: 100%;
+  align-items: center;
+  gap: 8px;
+  height: var(--ss-row-h);
+  padding: 0 8px;
+  border: 0;
+  border-radius: var(--ss-radius);
+  background: transparent;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-md);
+  text-align: left;
+}
+
+.ss-roadmap__button:hover {
+  background: var(--ss-surface);
+  color: var(--ss-text-muted);
+}
+
+.ss-roadmap__badge {
+  flex: none;
+  margin-left: auto;
+  padding: 0 6px;
+  border: 1px dashed var(--ss-border-strong);
+  border-radius: 8px;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-2xs);
+  line-height: 16px;
+}
+
+.ss-roadmap__note {
+  margin: 0 8px 6px 30px;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+  line-height: 1.45;
+}
+
+/* ---- User footer ------------------------------------------------------------------------ */
+
+.ss-user {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ss-space-2);
+  height: 52px;
+  padding: 0 var(--ss-space-2) 0 var(--ss-space-3);
+  border-top: 1px solid var(--ss-border);
+}
+
+.ss-user__avatar {
+  display: grid;
+  flex: none;
+  place-items: center;
+  width: 30px;
+  height: 30px;
+  border-radius: 50%;
+  background: linear-gradient(140deg, var(--ss-accent), color-mix(in srgb, var(--ss-accent) 40%, var(--ss-loc-local)));
+  color: var(--ss-accent-text);
+  font-size: var(--ss-text-sm);
+  font-weight: 700;
+  letter-spacing: 0.02em;
+}
+
+.ss-user__text {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-width: 0;
+  line-height: 1.3;
+}
+
+.ss-user__name {
+  font-size: var(--ss-text-md);
+  font-weight: 600;
+}
+
+.ss-user__host {
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+}

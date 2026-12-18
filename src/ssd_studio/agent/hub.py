@@ -1,0 +1,323 @@
+"""AgentHub: (Workspace, Provider)별 agent-loom 앱을 지연 생성하고 수명을 관리한다 (docs 4.4, 6).
+
+앱 하나는 Runtime, `AgentService`, agent-loom FastAPI 앱, 대화 기록 DB를 가진다. Runtime은 무겁고
+(Claude Code CLI, HTTP 클라이언트) 닫아야 하는 자원이므로 개수를 제한하고 요청이 없는 것부터 닫는다.
+앱의 lifespan은 전용 Task 하나가 열고 닫는다(agent-loom 앱이 종료 시 Runtime을 닫는다).
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import os
+from collections import OrderedDict
+from dataclasses import dataclass, field
+from pathlib import Path
+from typing import Any
+
+from agent_core import SQLiteSessionStore, ToolRegistry
+from agent_core.tools.web_config import WebToolsConfig
+from agent_server.app import create_app
+from agent_server.auth import Authenticator
+from agent_server.composition import ConfigurationError, WebToolProfile, build_agent_service
+from agent_server.settings import ServerSettings
+from agent_workspace import workspace_tools
+from fastapi import FastAPI
+from pydantic import SecretStr
+from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
+from starlette.types import ASGIApp
+
+from ssd_studio.agent.context import StudioContextProvider
+from ssd_studio.agent.prompt import system_prompt
+from ssd_studio.agent.providers import (
+    FILE_NAME,
+    ClaudeProvider,
+    LocalProvider,
+    ProviderCatalog,
+    ProviderConfig,
+    ProviderEntry,
+)
+from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.tools import policy_for, studio_tools
+from ssd_studio.errors import NotFoundError, StudioError, UnavailableError
+from ssd_studio.models import Project, Workspace
+from ssd_studio.services import StudioServices
+
+logger = logging.getLogger(__name__)
+
+MAX_APPS = 8
+# 에이전트 작업은 빌드·테스트처럼 오래 걸린다. agent-loom 기본값(300초, 8단계)은 챗봇 기준이다.
+RUN_TIMEOUT = 1800.0
+MAX_STEPS = 50
+# Claude Code 자체 셸 Tool(Bash/PowerShell)의 명령은 SSD Studio 명령 분류기를 거치지 않는다.
+# 자체 Tool을 묻지 않고 실행하는 모드(bypassPermissions, auto)를 열면 "파괴적 명령은 항상 승인"
+# (docs 7)을 지킬 수 없으므로, 호출마다 묻는 default와 실행하지 않는 plan만 노출한다.
+CLAUDE_PERMISSION_MODES = ("default", "plan")
+# 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
+_NO_API_KEY = "not-needed"
+
+
+class _Settings(ServerSettings):
+    """환경 변수와 `.env`를 읽지 않는 agent-loom 서버 설정.
+
+    SSD Studio는 `providers.yaml`만 설정 출처로 쓴다. 작업 디렉터리의 `.env`나 `AGENT_*` 변수가
+    Runtime 구성을 바꾸지 못하게 한다.
+    """
+
+    @classmethod
+    def settings_customise_sources(
+        cls,
+        settings_cls: type[BaseSettings],
+        init_settings: PydanticBaseSettingsSource,
+        env_settings: PydanticBaseSettingsSource,
+        dotenv_settings: PydanticBaseSettingsSource,
+        file_secret_settings: PydanticBaseSettingsSource,
+    ) -> tuple[PydanticBaseSettingsSource, ...]:
+        return (init_settings,)
+
+
+def provider_settings(
+    config: ProviderConfig, label: str, workspace_path: str, config_path: Path | None = None
+) -> ServerSettings:
+    """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
+    values: dict[str, Any] = {
+        "system_prompt": system_prompt(config.kind),
+        "run_timeout": RUN_TIMEOUT,
+        "max_steps": MAX_STEPS,
+        # 웹 Tool은 SSD Studio가 제공하는 기능이 아니다. 켜 두면 프롬프트에 안내만 붙는다.
+        "web": WebToolsConfig(enabled=False),
+    }
+    if isinstance(config, ClaudeProvider):
+        values |= {
+            "runtime": "claude",
+            "claude_cwd": Path(workspace_path),
+            "claude_cli_path": config.cli_path,
+            "claude_permission_modes": list(CLAUDE_PERMISSION_MODES),
+            # agent-loom 기본 안내는 SSD Studio가 읽지 않는 AGENT_CLAUDE_API_KEY를 가리킨다.
+            "claude_api_key_missing_hint": _api_key_hint(config.id, config_path),
+        }
+        # 키가 있으면 인증 선택에 "API 키"가 열린다. 기본값은 구독 로그인 그대로다.
+        if key := _env_value(config.api_key_env):
+            values["claude_api_key"] = SecretStr(key)
+    elif isinstance(config, LocalProvider):
+        values |= {"runtime": "loop", "llm_provider": "local", "local_llm_config": config.config}
+    else:
+        values |= {
+            "runtime": "loop",
+            "llm_provider": "openai",
+            "openai_base_url": str(config.base_url),
+            "openai_api_key": SecretStr(_env_value(config.api_key_env) or _NO_API_KEY),
+            "model": config.model,
+            # 목록을 줘야 agent-loom이 카탈로그(모델·권한 모드 선택)를 만든다.
+            "models": list(config.models or (config.model,)),
+            "model_provider_label": label,
+        }
+    return _Settings(**values)
+
+
+def _api_key_hint(provider_id: str, config_path: Path | None) -> str:
+    """인증 선택의 "API 키"를 쓸 수 없을 때 보여 줄 안내. 사용자에게 그대로 표시된다."""
+    return (
+        f"{config_path or FILE_NAME}의 `{provider_id}` 항목에 `api_key_env: <환경 변수 이름>`을 "
+        "추가하세요. 그 환경 변수에는 SSD Studio를 시작하기 전에 API 키가 들어 있어야 해요."
+    )
+
+
+def _env_value(name: str | None) -> str:
+    """`api_key_env`가 가리키는 환경 변수의 값. 이름이 없거나 값이 비었으면 빈 문자열."""
+    return os.environ.get(name, "").strip() if name else ""
+
+
+def tool_profile(config: ProviderConfig, scope: WorkspaceScope) -> WebToolProfile:
+    """Provider 종류에 맞는 Tool, 정책, Context.
+
+    Claude Code는 자체 파일 Tool이 있으므로 Workspace 파일 Tool은 Loop Runtime에만 준다.
+    """
+    tools = studio_tools(scope)
+    if not isinstance(config, ClaudeProvider):
+        tools += workspace_tools(scope.workspace_path)
+    return WebToolProfile(
+        tools=ToolRegistry(tools),
+        tool_policy=policy_for(tools),
+        context_providers=(StudioContextProvider(scope),),
+    )
+
+
+@dataclass(eq=False)
+class AgentApp:
+    """캐시된 앱 하나. `active`는 처리 중인 HTTP 요청 수다(SSE 응답이 열려 있는 동안 Run이 돈다)."""
+
+    key: tuple[str, str]
+    fingerprint: object
+    ready: asyncio.Future[ASGIApp | StudioError]
+    stop: asyncio.Event = field(default_factory=asyncio.Event)
+    worker: asyncio.Task[None] | None = None
+    active: int = 0
+
+    @property
+    def asgi(self) -> ASGIApp:
+        """`AgentHub.acquire`가 돌려준 뒤에만 쓴다."""
+        app = self.ready.result()
+        assert not isinstance(app, StudioError)
+        return app
+
+
+class AgentHub:
+    def __init__(
+        self,
+        services: StudioServices,
+        *,
+        data_dir: Path,
+        authenticator: Authenticator,
+        providers: ProviderCatalog,
+        max_apps: int = MAX_APPS,
+    ) -> None:
+        self.providers = providers
+        self._services = services
+        self._sessions_dir = data_dir / "sessions"
+        self._authenticator = authenticator
+        self._max_apps = max_apps
+        # 주소로 찾는 캐시. `_live`에는 캐시에서 빠져 닫히는 중인 앱도 남는다(`aclose`가 기다린다).
+        self._apps: OrderedDict[tuple[str, str], AgentApp] = OrderedDict()
+        self._live: set[AgentApp] = set()
+        self._closed = False
+
+    async def acquire(self, workspace_id: str, provider_id: str) -> AgentApp:
+        """요청을 넘길 앱을 돌려준다. 다 쓰면 `release`를 부른다.
+
+        없는 Provider·Workspace는 `NotFoundError`, 쓸 수 없는 Provider는 `UnavailableError`다.
+        """
+        if self._closed:
+            raise UnavailableError("에이전트 서비스가 종료됐다.", code="service_closed")
+        key = (workspace_id, provider_id)
+        slot = self._apps.get(key)
+        # 요청을 처리 중인 앱은 설정을 보지 않고 그대로 쓴다. 그 사이 Provider가 바뀌거나 지워지거나
+        # 쓸 수 없게 돼도, 진행 중인 Run의 승인·취소 요청은 그 Run을 가진 앱으로 가야 한다.
+        if slot is None or slot.active == 0:
+            entry = self._entry(provider_id)
+            fingerprint = _fingerprint(entry)
+            if slot is not None and slot.fingerprint != fingerprint:
+                # providers.yaml(또는 Local LLM YAML)이 바뀌었다. 유휴 상태이므로 다시 만든다.
+                self._close(slot)
+                slot = None
+            if slot is None:
+                # 조회와 등록 사이에 await가 없으므로 키 하나에 빌드는 하나만 돈다.
+                slot = AgentApp(key, fingerprint, asyncio.get_running_loop().create_future())
+                slot.worker = asyncio.create_task(self._serve(slot, entry, workspace_id))
+                self._live.add(slot)
+                self._apps[key] = slot
+        self._apps.move_to_end(key)
+        slot.active += 1
+        try:
+            # 요청 하나가 취소돼도 다른 요청이 기다리는 빌드는 계속한다.
+            result = await asyncio.shield(slot.ready)
+        except BaseException:
+            self.release(slot)
+            raise
+        if isinstance(result, StudioError):
+            self.release(slot)
+            raise result
+        self._trim()
+        return slot
+
+    def release(self, slot: AgentApp) -> None:
+        slot.active -= 1
+        self._trim()
+
+    async def aclose(self) -> None:
+        """모든 앱을 닫는다(Runtime 정리 포함). 이후의 `acquire`는 실패한다."""
+        self._closed = True
+        self._apps.clear()
+        live = list(self._live)
+        workers = [slot.worker for slot in live if slot.worker is not None]
+        for slot in live:
+            # 서버 종료다. 남은 요청을 기다리지 않는다.
+            slot.stop.set()
+            if not slot.ready.done() and slot.worker is not None:
+                slot.worker.cancel()
+        await asyncio.gather(*workers, return_exceptions=True)
+
+    # --- 내부 ---
+
+    def _entry(self, provider_id: str) -> ProviderEntry:
+        file = self.providers.load()
+        entry = file.find(provider_id)
+        if entry is None:
+            if file.error is not None:
+                raise UnavailableError(
+                    f"providers.yaml을 읽지 못했다: {file.error}", code="provider_unavailable"
+                )
+            raise NotFoundError(
+                f"Provider를 찾을 수 없다: {provider_id}", code="provider_not_found"
+            )
+        return entry
+
+    def _close(self, slot: AgentApp) -> None:
+        """유휴 앱을 캐시에서 빼고 닫는다. 실제 정리는 `_serve` Task가 한다."""
+        if self._apps.get(slot.key) is slot:
+            del self._apps[slot.key]
+        slot.stop.set()
+
+    def _trim(self) -> None:
+        """한도를 넘으면 오래 쓰지 않은 유휴 앱부터 닫는다. 요청을 처리 중인 앱은 두고 넘어간다."""
+        excess = len(self._apps) - self._max_apps
+        if excess <= 0:
+            return
+        idle = [slot for slot in self._apps.values() if slot.active == 0 and slot.ready.done()]
+        for slot in idle[:excess]:
+            self._close(slot)
+
+    async def _serve(self, slot: AgentApp, entry: ProviderEntry, workspace_id: str) -> None:
+        """앱을 만들고 닫힐 때까지 lifespan을 유지한다. 실패하면 이유를 `ready`에 싣고 끝난다."""
+        failure: StudioError = UnavailableError(
+            "에이전트를 시작하지 못했다. 서버 로그를 확인한다.", code="provider_unavailable"
+        )
+        try:
+            project, workspace = await self._services.projects.resolve_workspace(workspace_id)
+            reason = await self.providers.unavailable_reason(entry)
+            if reason is not None or entry.config is None:
+                failure = UnavailableError(reason or "설정 오류.", code="provider_unavailable")
+                return
+            app = await self._build(entry.config, entry.label, project, workspace)
+            async with app.router.lifespan_context(app):
+                slot.ready.set_result(app)
+                await slot.stop.wait()
+        except StudioError as exc:
+            failure = exc
+        except (ConfigurationError, ValueError) as exc:
+            # agent-loom 구성 오류. 메시지에 비밀값이 없다(설정한 id·경로만 들어간다).
+            failure = UnavailableError(str(exc), code="provider_unavailable")
+        except Exception:
+            logger.exception("에이전트 앱이 오류로 끝났다: %s", slot.key)
+        finally:
+            if not slot.ready.done():
+                slot.ready.set_result(failure)
+            self._live.discard(slot)
+            if self._apps.get(slot.key) is slot:
+                # 실패는 캐시하지 않는다. 설정을 고치거나 CLI를 설치하면 다음 요청에서 다시 만든다.
+                del self._apps[slot.key]
+
+    async def _build(
+        self, config: ProviderConfig, label: str, project: Project, workspace: Workspace
+    ) -> FastAPI:
+        services = self._services
+        # Tool의 approval()이 루프에서 블로킹 탐지를 일으키지 않게 실행 환경을 미리 탐지해 둔다.
+        await asyncio.to_thread(services.environments.detect)
+        scope = WorkspaceScope(services, project.id, workspace.id, workspace.path)
+        settings = provider_settings(config, label, workspace.path, self.providers.path)
+        profile = tool_profile(config, scope)
+        sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}.sqlite3")
+        composed = build_agent_service(settings, profile=profile, sessions=sessions)
+        return create_app(composed, self._authenticator, settings)
+
+
+def _fingerprint(entry: ProviderEntry) -> object:
+    """앱을 다시 만들어야 하는지 판단하는 값. 설정 내용과 Local LLM YAML의 수정 시각이다."""
+    config = entry.config
+    stamp: int | None = None
+    if isinstance(config, LocalProvider):
+        try:
+            stamp = config.config.stat().st_mtime_ns
+        except OSError:
+            stamp = None
+    return (entry, stamp)

@@ -1,0 +1,131 @@
+/*
+ * SSD Studio design tokens (`--ss-*`). The theme is `data-theme="dark|light"` on <html>
+ * (resolved from the dark/light/system preference). Every component reads these variables only.
+ *
+ * Accent: "cell teal" — used for focus, selection and anything the AI agent does.
+ * Execution targets have their own hues so a shell's location is never ambiguous:
+ *   local = blue, WSL = amber, remote (SSH) = violet.
+ */
+
+:root {
+  --ss-font-ui: "Pretendard Variable", "Pretendard", "Inter", "Segoe UI Variable Text", "Segoe UI",
+    system-ui, -apple-system, "Apple SD Gothic Neo", "Malgun Gothic", sans-serif;
+  --ss-font-mono: "JetBrains Mono", "Cascadia Mono", "D2Coding", Consolas, "SF Mono", Menlo,
+    "Malgun Gothic", "Apple SD Gothic Neo", monospace;
+
+  --ss-text-2xs: 10px;
+  --ss-text-xs: 11px;
+  --ss-text-sm: 12px;
+  --ss-text-md: 13px;
+  --ss-text-lg: 14px;
+  --ss-text-xl: 16px;
+  --ss-text-2xl: 20px;
+  --ss-leading: 1.45;
+
+  --ss-space-1: 4px;
+  --ss-space-2: 8px;
+  --ss-space-3: 12px;
+  --ss-space-4: 16px;
+  --ss-space-5: 20px;
+  --ss-space-6: 24px;
+  --ss-space-8: 32px;
+
+  --ss-radius-sm: 4px;
+  --ss-radius: 6px;
+  --ss-radius-lg: 10px;
+
+  --ss-topbar-h: 40px;
+  --ss-control-h: 28px;
+  --ss-control-h-sm: 24px;
+  --ss-row-h: 28px;
+  --ss-tabbar-h: 36px;
+  --ss-section-h: 32px;
+
+  --ss-duration: 120ms;
+  --ss-ease: cubic-bezier(0.2, 0, 0, 1);
+}
+
+:root,
+:root[data-theme="dark"] {
+  color-scheme: dark;
+  --ss-bg: #0e1012;
+  --ss-bg-raised: #131619;
+  --ss-surface: #1a1e22;
+  --ss-surface-hover: #21262b;
+  --ss-surface-active: #283037;
+  --ss-border: #252a30;
+  --ss-border-strong: #353c44;
+  --ss-text: #e1e5e9;
+  --ss-text-muted: #9aa3ad;
+  --ss-text-subtle: #69737d;
+  --ss-text-disabled: #4c545c;
+
+  --ss-accent: #3cc0a0;
+  --ss-accent-strong: #62d6b8;
+  --ss-accent-soft: rgb(60 192 160 / 0.14);
+  --ss-accent-border: rgb(60 192 160 / 0.42);
+  --ss-accent-text: #04201a;
+  --ss-focus: #62d6b8;
+
+  --ss-success: #6cc58a;
+  --ss-warning: #e3b052;
+  --ss-warning-soft: rgb(227 176 82 / 0.13);
+  --ss-danger: #f0736c;
+  --ss-danger-soft: rgb(240 115 108 / 0.12);
+  --ss-danger-bg: #351f1e;
+
+  --ss-loc-local: #70a9ff;
+  --ss-loc-local-soft: rgb(112 169 255 / 0.14);
+  --ss-loc-wsl: #e6b35c;
+  --ss-loc-wsl-soft: rgb(230 179 92 / 0.14);
+  --ss-loc-remote: #c792f4;
+  --ss-loc-remote-soft: rgb(199 146 244 / 0.15);
+
+  --ss-terminal-bg: #0b0d0f;
+  --ss-scrim: rgb(4 6 8 / 0.62);
+  --ss-shadow-pop: 0 10px 30px rgb(0 0 0 / 0.5), 0 0 0 1px rgb(255 255 255 / 0.04);
+  --ss-scrollbar: #2c3238;
+  --ss-scrollbar-hover: #3b434b;
+}
+
+:root[data-theme="light"] {
+  color-scheme: light;
+  --ss-bg: #f3f4f6;
+  --ss-bg-raised: #fbfbfc;
+  --ss-surface: #ffffff;
+  --ss-surface-hover: #eceef1;
+  --ss-surface-active: #e2e6ea;
+  --ss-border: #e0e3e7;
+  --ss-border-strong: #c7ccd2;
+  --ss-text: #1b1f24;
+  --ss-text-muted: #59636e;
+  --ss-text-subtle: #87909a;
+  --ss-text-disabled: #b2b8bf;
+
+  --ss-accent: #0f8a6e;
+  --ss-accent-strong: #0b745c;
+  --ss-accent-soft: rgb(15 138 110 / 0.1);
+  --ss-accent-border: rgb(15 138 110 / 0.38);
+  --ss-accent-text: #ffffff;
+  --ss-focus: #0f8a6e;
+
+  --ss-success: #23864a;
+  --ss-warning: #9a6a0c;
+  --ss-warning-soft: rgb(196 140 20 / 0.12);
+  --ss-danger: #c6362f;
+  --ss-danger-soft: rgb(198 54 47 / 0.09);
+  --ss-danger-bg: #fbeceb;
+
+  --ss-loc-local: #2160c4;
+  --ss-loc-local-soft: rgb(33 96 196 / 0.1);
+  --ss-loc-wsl: #946200;
+  --ss-loc-wsl-soft: rgb(196 140 20 / 0.13);
+  --ss-loc-remote: #8a3fbf;
+  --ss-loc-remote-soft: rgb(138 63 191 / 0.1);
+
+  --ss-terminal-bg: #fbfbfc;
+  --ss-scrim: rgb(20 24 28 / 0.32);
+  --ss-shadow-pop: 0 10px 30px rgb(20 24 28 / 0.16), 0 0 0 1px rgb(20 24 28 / 0.06);
+  --ss-scrollbar: #cdd2d8;
+  --ss-scrollbar-hover: #b3bac2;
+}

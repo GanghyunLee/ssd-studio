@@ -1,0 +1,6 @@
+{
+  "folders": [
+    { "name": "ssd-studio", "path": "." },
+    { "name": "agent-loom", "path": "../agent-loom" }
+  ]
+}

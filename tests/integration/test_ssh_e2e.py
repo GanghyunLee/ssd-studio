@@ -1,0 +1,420 @@
+"""SSH 종단 간 테스트. 실제 Service API → 시스템 ssh 클라이언트(ConPTY/subprocess) → 임시 SSH 서버.
+
+서버·격리 방법은 conftest를 참고한다. 제품이 만든 ssh argv에 `-F <임시 설정>`만 더해 실행하고,
+사용자의 실제 `~/.ssh`는 읽지도 쓰지도 않는다(세션 끝에 변경 여부를 확인한다).
+
+임시 서버가 실제 원격 sshd와 다른 점(여기서 검증하지 못하는 것):
+- 서버 쪽 PTY가 없다. 되울림과 줄 편집은 asyncssh의 줄 편집기가 흉내 내며, readline·stty·잡 컨트롤이
+  없다. Ctrl-C는 break로 서버에 도착하지만 원격 셸에 SIGINT로 전해지지 않는다.
+- 공개 키 인증만 한다. 비밀번호·패스프레이즈 프롬프트, keyboard-interactive, 처음 보는 호스트 키
+  확인 프롬프트는 다루지 않는다.
+- 원격 "posix" 셸은 Windows에서는 Git Bash다. 로그인 셸 환경(HOME, PATH)은 실제 리눅스와 다르다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import os
+import sys
+import time
+from typing import TYPE_CHECKING
+
+import pytest
+
+from ssd_studio.errors import ConflictError
+from ssd_studio.services.environments import find_git_bash, find_posix_bash, find_ssh
+from ssd_studio.terminal import OutputEvent
+
+if TYPE_CHECKING:
+    from conftest import SshStudio
+
+
+def _unavailable() -> str | None:
+    if find_ssh() is None:
+        return "ssh 클라이언트가 없다"
+    if sys.platform == "win32" and find_git_bash() is None:
+        return "원격 POSIX 셸로 쓸 Git Bash가 없다"
+    if sys.platform != "win32" and find_posix_bash() is None:
+        return "원격 POSIX 셸로 쓸 bash가 없다"
+    return None
+
+
+_SKIP_REASON = _unavailable()
+pytestmark = pytest.mark.skipif(_SKIP_REASON is not None, reason=_SKIP_REASON or "")
+
+WAIT = 60.0
+KOREAN = "한글_입출력 확인"
+
+
+def _clean(output: str, command: str) -> None:
+    """에이전트 결과에 표식과 되울린 명령이 섞이지 않았는지 확인한다."""
+    assert "__SDS_" not in output, output
+    assert command not in output, output
+
+
+# ---- 실행 명세와 격리 ----
+
+
+async def test_launch_specs_are_the_products_with_only_the_isolating_config_added(
+    studio: SshStudio,
+) -> None:
+    environments = studio.services.environments
+    environments.terminal_launch(studio.environment_id, "ignored")
+    environments.exec_launch(studio.environment_id, "true", None)
+    ssh = find_ssh()
+    if sys.platform == "win32":
+        # 제품이 고르는 클라이언트는 Windows 내장 OpenSSH다(Git의 ssh가 아니다).
+        assert ssh is not None and ssh.lower().endswith(r"\system32\openssh\ssh.exe")
+    target = ["-p", str(studio.server.port), "-i", str(studio.keys.client_path), "-l", "tester"]
+    terminal, exec_ = studio.launches
+    assert terminal.product == [ssh, "-tt", *target, "--", "127.0.0.1"]
+    assert exec_.product == [
+        ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-T", *target, "--", "127.0.0.1",
+        "true",
+    ]  # fmt: skip
+    for launch in studio.launches:
+        assert launch.actual == [ssh, "-F", str(studio.config_path), *launch.product[1:]]
+
+
+async def test_host_key_checking_uses_the_temporary_known_hosts(studio: SshStudio) -> None:
+    """임시 known_hosts의 키가 다르면 접속을 거부한다. 격리가 검사를 약하게 하지 않았다는 증거다."""
+    studio.trust_other_host_key()
+    result = await studio.services.exec.run(studio.environment_id, "echo should-not-run")
+    assert result.exit_code == 255, result
+    assert "Host key verification failed" in result.stderr
+    assert result.stdout == "" and not studio.server.sessions
+
+
+# ---- 대화형 터미널 ----
+
+
+async def test_terminal_connects_and_round_trips_user_input(studio: SshStudio) -> None:
+    terminals = studio.services.terminals
+    terminal = await studio.ready()
+    assert terminal.status == "running" and terminal.exit_code is None
+    assert terminal.environment.kind == "ssh" and terminal.environment.location == "remote"
+
+    (session,) = studio.server.sessions
+    assert session.username == "tester" and session.command is None
+    assert session.term_type == "xterm-256color" and session.term_size == (120, 30)
+
+    subscription = terminals.subscribe(terminal.id)
+    try:
+        await terminals.write_user_input(terminal.id, "echo hello_''world\r")
+        await studio.wait_screen(terminal.id, "hello_world")
+        await terminals.write_user_input(terminal.id, "echo 한글_''입출력 확인\r")
+        text = await studio.wait_screen(terminal.id, KOREAN)
+        assert "�" not in text
+        # 구독자(WebSocket)가 받는 원본 출력에도 같은 글자가 온다.
+        raw = ""
+        async with asyncio.timeout(WAIT):
+            while KOREAN not in raw:
+                event = await subscription.get()
+                assert event is not None, "구독이 끊겼다"
+                if isinstance(event, OutputEvent):
+                    raw += event.data
+    finally:
+        subscription.close()
+    assert terminals.get(terminal.id).controller == "user"
+
+
+async def test_terminal_resize_reaches_the_server(studio: SshStudio) -> None:
+    terminal = await studio.ready()
+    (session,) = studio.server.sessions
+    studio.services.terminals.resize(terminal.id, 97, 33)
+    await asyncio.wait_for(session.resized.wait(), WAIT)
+    assert session.term_size == (97, 33)
+
+
+async def test_remote_exit_status_ends_the_terminal(studio: SshStudio) -> None:
+    terminal = await studio.ready()
+    await studio.services.terminals.write_user_input(terminal.id, "exit 5\r")
+    exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
+    assert exited.exit_code == 5
+    (session,) = studio.server.sessions
+    assert session.exit_status == 5 and not session.client_gone
+
+
+# ---- 에이전트 명령(공유 터미널) ----
+
+
+async def test_run_command_returns_output_and_exit_codes(studio: SshStudio) -> None:
+    terminals = studio.services.terminals
+    terminal = await studio.ready()
+
+    command = "echo first; echo 한글 둘째"
+    ok = await terminals.run_command(terminal.id, command, timeout=WAIT)
+    assert (ok.output, ok.exit_code, ok.timed_out, ok.interrupted) == (
+        "first\n한글 둘째",
+        0,
+        False,
+        False,
+    )
+    _clean(ok.output, command)
+
+    failed = await terminals.run_command(terminal.id, "(exit 3)", timeout=WAIT)
+    assert (failed.output, failed.exit_code) == ("", 3)
+
+    command = "no_such_command_e2e"
+    missing = await terminals.run_command(terminal.id, command, timeout=WAIT)
+    assert missing.exit_code == 127
+    assert missing.output.endswith(f"{command}: command not found"), missing.output
+    assert "__SDS_" not in missing.output
+
+    command = 'x=\'a b\'; printf \'<%s>\' "$x" \'c"d\' "$HOME" | sed "s|$HOME|~|"; echo'
+    quoted = await terminals.run_command(terminal.id, command, timeout=WAIT)
+    assert (quoted.output, quoted.exit_code) == ('<a b><c"d><~>', 0)
+    _clean(quoted.output, command)
+
+    command = "for i in 1 2; do\n  echo line$i\ndone"
+    multi = await terminals.run_command(terminal.id, command, timeout=WAIT)
+    assert (multi.output, multi.exit_code) == ("line1\nline2", 0)
+
+    # 화면 폭(120)을 넘는 줄은 한 줄로, 많은 줄은 빠짐없이 돌려준다.
+    wide = await terminals.run_command(terminal.id, "printf '%0300d\\n' 7", timeout=WAIT)
+    assert wide.output == "0" * 299 + "7"
+    many = await terminals.run_command(terminal.id, "seq 1 2000", timeout=WAIT)
+    assert many.output.splitlines() == [str(i) for i in range(1, 2001)] and not many.truncated
+
+    # 셸 상태(cd, 변수)는 다음 명령에 이어진다.
+    await terminals.run_command(terminal.id, "mkdir -p sub && cd sub && E2E=kept", timeout=WAIT)
+    state = await terminals.run_command(terminal.id, 'echo "${PWD##*/} $E2E"', timeout=WAIT)
+    assert state.output == "sub kept"
+    assert terminals.get(terminal.id).controller == "none"
+
+
+async def test_agent_answers_a_prompt_of_a_running_command(studio: SshStudio) -> None:
+    terminals = studio.services.terminals
+    terminal = await studio.ready()
+    pending = await terminals.run_command(
+        terminal.id, 'read -r answer; echo "got:$answer"', timeout=2
+    )
+    assert pending.timed_out and pending.exit_code is None
+    with pytest.raises(ConflictError):  # 끝나지 않은 명령이 있으면 다음 명령은 거부한다
+        await terminals.run_command(terminal.id, "echo next", timeout=WAIT)
+    await terminals.send_agent_input(terminal.id, "예스\n")
+    await studio.wait_screen(terminal.id, "got:예스")
+    after = await terminals.run_command(terminal.id, "echo next", timeout=WAIT)
+    assert (after.output, after.exit_code) == ("next", 0)
+
+
+# ---- ExecService (BatchMode, 키 인증) ----
+
+
+async def test_exec_separates_streams_and_exit_codes(studio: SshStudio) -> None:
+    run = studio.services.exec.run
+    env = studio.environment_id
+    result = await run(env, "echo out; echo 한글 에러 >&2; exit 4")
+    assert (result.stdout, result.stderr, result.exit_code) == ("out\n", "한글 에러\n", 4)
+    assert not result.timed_out and not result.truncated
+
+    ok = await run(env, "echo 한글")
+    assert (ok.stdout, ok.stderr, ok.exit_code) == ("한글\n", "", 0)
+
+    missing = await run(env, "no_such_command_e2e")
+    assert missing.exit_code == 127 and "command not found" in missing.stderr
+
+
+async def test_exec_command_text_arrives_unmangled(studio: SshStudio) -> None:
+    command = (
+        "v='$HOME'; printf '[%s]' \"a  b\" 'c\"d' \"$v\" \\$HOME \"e;f\" 'g\\h' \"한글\" '`x`'"
+        " %PATH% '*';"
+        ' echo; echo "semi;colon"\necho "new line"'
+    )
+    result = await studio.services.exec.run(studio.environment_id, command)
+    assert result.stderr == "" and result.exit_code == 0
+    assert result.stdout == (
+        '[a  b][c"d][$HOME][$HOME][e;f][g\\h][한글][`x`][%PATH%][*]\nsemi;colon\nnew line\n'
+    )
+    # 서버가 받은 명령 문자열이 제품이 넘긴 것과 한 글자도 다르지 않다.
+    assert studio.server.sessions[-1].command == command
+
+
+async def test_exec_runs_in_the_remote_cwd(studio: SshStudio) -> None:
+    (studio.server.home / "작업 폴더").mkdir()
+    result = await studio.services.exec.run(studio.environment_id, "pwd", cwd="작업 폴더")
+    assert result.exit_code == 0 and result.stdout.endswith("/작업 폴더\n"), result
+    assert studio.server.sessions[-1].command == "cd -- '작업 폴더' || exit 1\npwd"
+    # 선행 `~/`는 원격 셸이 원격 홈(서버의 HOME)으로 확장한다.
+    result = await studio.services.exec.run(studio.environment_id, "pwd", cwd="~/작업 폴더")
+    assert result.exit_code == 0 and result.stdout.endswith("/작업 폴더\n"), result
+    assert studio.server.sessions[-1].command == "cd -- ~/'작업 폴더' || exit 1\npwd"
+
+
+@pytest.mark.parametrize("remote_family", ["posix", "cmd", "powershell"], indirect=True)
+async def test_exec_does_not_run_the_command_when_the_remote_cwd_is_missing(
+    studio: SshStudio,
+) -> None:
+    result = await studio.services.exec.run(studio.environment_id, "echo ran", cwd="no such dir")
+    assert "ran" not in result.stdout, result
+    assert result.exit_code not in (None, 0), result
+
+
+# 이어 붙인 명령. cd가 성공하면 원격 cwd에 e2e_a, e2e_b를 만든다.
+_COMPOUND = {
+    "posix": "echo a > e2e_a; echo b > e2e_b",
+    "cmd": "echo a> e2e_a & echo b> e2e_b",
+    "powershell": "New-Item e2e_a\nNew-Item e2e_b",
+}
+
+
+@pytest.mark.parametrize("remote_family", ["posix", "cmd", "powershell"], indirect=True)
+async def test_exec_runs_no_part_of_a_compound_command_when_the_remote_cwd_is_missing(
+    studio: SshStudio,
+) -> None:
+    """`cd X && a; b`처럼 뒷부분(`b`)만 원격 홈에서 실행되는 일이 없어야 한다."""
+    home = studio.server.home
+    command = _COMPOUND[studio.server.shell.family]
+    run = studio.services.exec.run
+    missing = await run(studio.environment_id, command, cwd="no such dir")
+    assert missing.exit_code not in (None, 0), missing
+    assert not list(home.glob("e2e_*")), missing
+
+    (home / "ok dir").mkdir()
+    ran = await run(studio.environment_id, command, cwd="ok dir")
+    assert ran.exit_code == 0, ran
+    assert sorted(path.name for path in (home / "ok dir").iterdir()) == ["e2e_a", "e2e_b"]
+    assert not list(home.glob("e2e_*")), ran
+
+
+async def test_exec_timeout_kills_the_local_ssh_client(studio: SshStudio) -> None:
+    before = studio.ssh_clients()
+    started = time.monotonic()
+    task = asyncio.create_task(
+        studio.services.exec.run(studio.environment_id, "echo started; sleep 60", timeout=5)
+    )
+    # 원격 명령이 시작된 뒤의 ssh 클라이언트를 잡는다. 프로세스 생성은 알림이 없어 폴링한다.
+    async with asyncio.timeout(WAIT):
+        while not (clients := studio.ssh_clients(exclude=before)) or not studio.server.sessions:  # noqa: ASYNC110
+            await asyncio.sleep(0.05)
+    result = await task
+    assert result.timed_out and result.exit_code is None
+    assert time.monotonic() - started < 20
+    assert len(clients) == 1 and not await studio.wait_gone(clients)
+    # 서버는 클라이언트가 끊긴 것을 보고 원격 프로세스를 정리한다.
+    (session,) = studio.server.sessions
+    await asyncio.wait_for(session.finished.wait(), WAIT)
+    assert session.client_gone and session.exit_status is None
+    assert session.process and not await studio.wait_gone(session.process)
+
+
+# ---- Windows 원격 셸(remote_shell: cmd/powershell) ----
+# 서버 쪽 셸을 파이프로 띄운다. 실제 Win32-OpenSSH sshd는 PTY 세션을 ConPTY(UTF-8)로 띄우고
+# PSReadLine을 쓰므로 되울림 모양과 코드 페이지가 다르다. exec는 sshd처럼 `-c`/`/c`로 실행한다.
+
+_WINDOWS_EXEC = {
+    "cmd": {
+        "streams": "echo out& echo err 1>&2& exit /b 4",
+        "korean": "echo 한글",
+        "quoting": 'echo "a & b" %USERNAME%',
+        "cwd": "cd",
+    },
+    "powershell": {
+        "streams": "Write-Output out; [Console]::Error.WriteLine('err'); exit 4",
+        "korean": "Write-Output 한글",
+        "quoting": 'Write-Output "a`"b" \'c & d\' $env:USERNAME',
+        "cwd": "(Get-Location).Path",
+    },
+}
+_WINDOWS_QUOTING_OUTPUT = {
+    "cmd": '"a & b" {user}\n',
+    "powershell": 'a"b\nc & d\n{user}\n',
+}
+# (명령, 출력, exit code). 없는 명령의 출력은 OEM 코드 페이지라 확인하지 않는다.
+_WINDOWS_RUN = {
+    "cmd": [
+        ("echo first& echo second", "first\nsecond", 0),
+        ("cmd /c exit 3", "", 3),
+        ("no_such_command_e2e", None, 9009),
+    ],
+    "powershell": [
+        ("Write-Output first; Write-Output second", "first\nsecond", 0),
+        ("cmd /c exit 3", "", 3),
+        ("no_such_command_e2e", None, 1),
+    ],
+}
+
+
+@pytest.mark.parametrize("remote_family", ["cmd", "powershell"], indirect=True)
+async def test_windows_remote_shell_exec(studio: SshStudio) -> None:
+    family = studio.server.shell.family
+    commands = _WINDOWS_EXEC[family]
+    run = studio.services.exec.run
+    env = studio.environment_id
+
+    streams = await run(env, commands["streams"])
+    assert (streams.stdout, streams.stderr.strip(), streams.exit_code) == ("out\n", "err", 4)
+    # 원격 셸이 OEM 코드 페이지로 출력해도 ExecService가 줄 단위로 되읽는다.
+    korean = await run(env, commands["korean"])
+    assert (korean.stdout, korean.exit_code) == ("한글\n", 0)
+    quoting = await run(env, commands["quoting"])
+    user = os.environ.get("USERNAME", "")
+    assert quoting.stdout == _WINDOWS_QUOTING_OUTPUT[family].format(user=user), quoting
+    assert studio.server.sessions[-1].command == commands["quoting"]
+
+    workdir = studio.server.home / "작업 폴더"
+    workdir.mkdir()
+    in_cwd = await run(env, commands["cwd"], cwd=str(workdir))
+    assert (in_cwd.stdout, in_cwd.exit_code) == (f"{workdir}\n", 0), in_cwd
+
+
+@pytest.mark.parametrize("remote_family", ["cmd", "powershell"], indirect=True)
+async def test_windows_remote_shell_run_command(studio: SshStudio) -> None:
+    terminals = studio.services.terminals
+    terminal = await studio.ready()
+    for command, output, exit_code in _WINDOWS_RUN[studio.server.shell.family]:
+        result = await terminals.run_command(terminal.id, command, timeout=WAIT)
+        assert result.exit_code == exit_code and not result.timed_out, (command, result)
+        assert "__SDS_" not in result.output, result
+        if output is not None:  # 없는 명령의 오류 문구에는 명령 이름이 들어 있다
+            assert result.output == output, (command, result)
+            _clean(result.output, command)
+
+
+# ---- 접속 실패 ----
+
+
+async def test_connection_refused_ends_the_terminal_and_fails_exec(studio: SshStudio) -> None:
+    environment_id = studio.add_host(port=studio.unused_port())
+    terminals = studio.services.terminals
+    terminal = await studio.open(environment_id)
+    exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
+    assert exited.exit_code == 255
+    assert "Connection refused" in terminals.read_output(terminal.id)
+    with pytest.raises(ConflictError):
+        await terminals.run_command(terminal.id, "echo hi", timeout=WAIT)
+
+    started = time.monotonic()
+    result = await studio.services.exec.run(environment_id, "echo hi")
+    assert result.exit_code == 255 and not result.timed_out and result.stdout == ""
+    assert "Connection refused" in result.stderr
+    assert time.monotonic() - started < 20
+    assert not studio.server.sessions
+
+
+# ---- 종료 ----
+
+
+async def test_closing_the_terminal_kills_ssh_and_the_remote_shell(studio: SshStudio) -> None:
+    before = studio.ssh_clients()
+    terminal = await studio.ready()
+    clients = studio.ssh_clients(exclude=before)
+    assert len(clients) == 1
+    (session,) = studio.server.sessions
+    await studio.services.terminals.close(terminal.id)
+    assert not await studio.wait_gone(clients)
+    await asyncio.wait_for(session.finished.wait(), WAIT)
+    assert session.client_gone
+    assert session.process and not await studio.wait_gone(session.process)
+
+
+async def test_server_shutdown_ends_the_open_terminal(studio: SshStudio) -> None:
+    before = studio.ssh_clients()
+    terminal = await studio.ready()
+    clients = studio.ssh_clients(exclude=before)
+    await studio.server.aclose()
+    exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
+    assert exited.exit_code == 255  # ssh: 원격이 연결을 닫음
+    (session,) = studio.server.sessions
+    assert session.process and not await studio.wait_gone(session.process)
+    assert len(clients) == 1 and not await studio.wait_gone(clients)

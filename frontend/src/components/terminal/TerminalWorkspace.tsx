@@ -1,0 +1,287 @@
+import { CircleStop, SquareTerminal } from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { Environment, Terminal } from "../../api";
+import type { TerminalConnectionState } from "../../api/terminalSocket";
+import { useEnvironments } from "../../state/catalog";
+import { usePreferences } from "../../state/preferences";
+import { useSelection } from "../../state/selection";
+import { useTerminals } from "../../state/terminals";
+import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/Dialog";
+import { EmptyState, InlineError } from "../ui/Feedback";
+import { LoadingBlock } from "../ui/Spinner";
+import { useNotify } from "../ui/Toasts";
+import { AgentBannerSlot } from "./AgentControlBanner";
+import { LOCATION_META } from "./environment";
+import { NewTerminalMenu } from "./NewTerminalMenu";
+import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
+import { TerminalView } from "./TerminalView";
+
+/**
+ * Centre column: tab strip + one xterm per session. Every session of the server stays mounted
+ * (hidden when not shown), so scrollback, state and background activity survive switching tabs
+ * and workspaces.
+ */
+export function TerminalWorkspace() {
+  const terminals = useTerminals();
+  const { activeWorkspace, visibleTerminals, activeTerminal, selectTerminal } = useSelection();
+  const { resolvedTheme, terminalFontSize } = usePreferences();
+  const notify = useNotify();
+  const [unread, setUnread] = useState<ReadonlySet<string>>(() => new Set());
+  const [connection, setConnection] = useState<Record<string, TerminalConnectionState>>({});
+  // Addressed to one terminal, so a view that merely becomes visible (arrow keys in the tab strip)
+  // never sees its request number change and never takes focus.
+  const [focusRequest, setFocusRequest] = useState<{ terminalId: string; seq: number } | null>(null);
+  const requestFocus = useCallback((terminalId: string) => {
+    setFocusRequest((previous) => ({ terminalId, seq: (previous?.seq ?? 0) + 1 }));
+  }, []);
+  const [closing, setClosing] = useState<Terminal | null>(null);
+  const lastSize = useRef<{ cols: number; rows: number } | null>(null);
+  const activeId = activeTerminal?.id ?? null;
+  const activeIdRef = useRef(activeId);
+  useEffect(() => {
+    activeIdRef.current = activeId;
+  });
+
+  // Showing a tab clears its activity dot.
+  useEffect(() => {
+    if (!activeId) return;
+    setUnread((previous) => {
+      if (!previous.has(activeId)) return previous;
+      const next = new Set(previous);
+      next.delete(activeId);
+      return next;
+    });
+  }, [activeId]);
+
+  const markOutput = useCallback((terminalId: string) => {
+    if (terminalId === activeIdRef.current) return;
+    setUnread((previous) => (previous.has(terminalId) ? previous : new Set(previous).add(terminalId)));
+  }, []);
+
+  const updateConnection = useCallback((terminalId: string, state: TerminalConnectionState) => {
+    setConnection((previous) => (previous[terminalId] === state ? previous : { ...previous, [terminalId]: state }));
+  }, []);
+
+  const rememberSize = useCallback((cols: number, rows: number) => {
+    lastSize.current = { cols, rows };
+  }, []);
+
+  const select = useCallback(
+    (terminalId: string, focusTerminal: boolean) => {
+      selectTerminal(terminalId);
+      if (focusTerminal) requestFocus(terminalId);
+    },
+    [selectTerminal, requestFocus],
+  );
+
+  async function openTerminal(environment: Environment) {
+    try {
+      const terminal = await terminals.create({
+        environment_id: environment.id,
+        ...(activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
+        // The server does not derive the start directory from workspace_id. It converts this
+        // Windows path for WSL / Git Bash; SSH shells start in the remote home instead.
+        ...(activeWorkspace && environment.location !== "remote" ? { cwd: activeWorkspace.path } : {}),
+        ...(lastSize.current ?? {}),
+      });
+      select(terminal.id, true);
+    } catch (error) {
+      notify.error(`${environment.label} 터미널을 열지 못했습니다`, error);
+    }
+  }
+
+  async function rename(terminalId: string, title: string) {
+    try {
+      await terminals.rename(terminalId, title);
+    } catch (error) {
+      notify.error("터미널 이름을 바꾸지 못했습니다", error);
+    }
+  }
+
+  function requestClose(terminal: Terminal) {
+    if (terminal.status === "running") setClosing(terminal);
+    else void close(terminal);
+  }
+
+  async function close(terminal: Terminal) {
+    try {
+      await terminals.close(terminal.id);
+    } catch (error) {
+      notify.error(`'${terminal.title}' 터미널을 닫지 못했습니다`, error);
+    }
+  }
+
+  async function takeover(terminal: Terminal, interrupt: boolean) {
+    try {
+      await terminals.takeover(terminal.id, interrupt);
+      requestFocus(terminal.id);
+    } catch (error) {
+      notify.error("제어권을 가져오지 못했습니다", error);
+    }
+  }
+
+  return (
+    <section className="ss-terminals" aria-label="터미널">
+      <TerminalTabs
+        terminals={visibleTerminals}
+        activeId={activeId}
+        unread={unread}
+        connection={connection}
+        onSelect={select}
+        onRename={rename}
+        onClose={requestClose}
+        newTerminal={<NewTerminalMenu onOpen={(environment) => void openTerminal(environment)} />}
+      />
+      <div className="ss-terminal-stack">
+        {terminals.terminals.map((terminal) => {
+          const shown = terminal.id === activeId;
+          const exited = terminal.status === "exited";
+          return (
+            <div
+              key={terminal.id}
+              id={terminalPanelId(terminal.id)}
+              className="ss-terminal-layer"
+              role="tabpanel"
+              aria-labelledby={terminalTabId(terminal.id)}
+              data-shown={shown || undefined}
+              data-agent={terminal.controller === "agent" || undefined}
+              aria-hidden={!shown || undefined}
+            >
+              {/* Banner and exit bar take their own rows, so no terminal line is hidden under them. */}
+              <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
+              <div className="ss-terminal-layer__view">
+                <TerminalView
+                  terminal={terminal}
+                  active={shown}
+                  focusRequest={focusRequest?.terminalId === terminal.id ? focusRequest.seq : 0}
+                  fontSize={terminalFontSize}
+                  theme={resolvedTheme}
+                  onState={terminals.applyState}
+                  onOutput={markOutput}
+                  onConnectionChange={updateConnection}
+                  onSize={rememberSize}
+                />
+              </div>
+              <div className="ss-exited-slot" data-open={exited || undefined}>
+                {shown && exited && (
+                  <ExitedBar
+                    terminal={terminal}
+                    onReopen={() => void openTerminal(terminal.environment)}
+                    onClose={() => void close(terminal)}
+                  />
+                )}
+              </div>
+            </div>
+          );
+        })}
+        {visibleTerminals.length === 0 && (
+          <div className="ss-terminal-empty">
+            {terminals.status === "loading" ? (
+              <LoadingBlock>터미널 세션을 불러오는 중…</LoadingBlock>
+            ) : terminals.status === "error" ? (
+              <InlineError title="터미널 목록을 불러오지 못했습니다" error={terminals.error} onRetry={terminals.reload} />
+            ) : (
+              <QuickStart workspacePath={activeWorkspace?.path ?? null} onOpen={(environment) => void openTerminal(environment)} />
+            )}
+          </div>
+        )}
+      </div>
+      {closing && (
+        <ConfirmDialog
+          title="터미널 닫기"
+          tone="danger"
+          confirmLabel="종료하고 닫기"
+          message={
+            <>
+              <p>
+                <strong>{closing.title}</strong>의 셸과 실행 중인 프로세스가 종료됩니다.
+              </p>
+              {closing.controller === "agent" && <p>에이전트가 실행 중인 명령도 함께 중단됩니다.</p>}
+            </>
+          }
+          onConfirm={() => terminals.close(closing.id)}
+          onClose={() => setClosing(null)}
+        />
+      )}
+    </section>
+  );
+}
+
+function ExitedBar({ terminal, onReopen, onClose }: { terminal: Terminal; onReopen: () => void; onClose: () => void }) {
+  const ok = terminal.exit_code === 0;
+  return (
+    <div className="ss-terminal-exited" role="status">
+      <CircleStop size={14} aria-hidden data-ok={ok || undefined} className="ss-terminal-exited__icon" />
+      <span>
+        프로세스가 종료되었습니다
+        {terminal.exit_code !== null && (
+          <>
+            {" "}
+            · 종료 코드 <code>{terminal.exit_code}</code>
+          </>
+        )}
+      </span>
+      <span className="ss-terminal-exited__spacer" />
+      <Button size="sm" variant="ghost" onClick={onClose}>
+        탭 닫기
+      </Button>
+      <Button size="sm" variant="secondary" disabled={!terminal.environment.available} onClick={onReopen}>
+        같은 환경으로 새 터미널
+      </Button>
+    </div>
+  );
+}
+
+function QuickStart({
+  workspacePath,
+  onOpen,
+}: {
+  workspacePath: string | null;
+  onOpen: (environment: Environment) => void;
+}) {
+  const environments = useEnvironments();
+  const available = environments.data?.filter((environment) => environment.available) ?? [];
+
+  return (
+    <EmptyState
+      icon={<SquareTerminal size={20} aria-hidden />}
+      title="열린 터미널이 없습니다"
+      description={
+        workspacePath ? (
+          <>
+            새 터미널은 <code className="ss-inline-code">{workspacePath}</code>에서 시작합니다. 에이전트도 같은
+            터미널을 함께 사용합니다.
+          </>
+        ) : (
+          "왼쪽에서 Workspace를 선택하면 그 폴더에서 터미널이 열립니다. 선택하지 않으면 Workspace에 속하지 않은 터미널이 됩니다."
+        )
+      }
+    >
+      {environments.status === "loading" && !environments.data && <LoadingBlock>실행 환경을 확인하는 중…</LoadingBlock>}
+      {environments.status === "error" && !environments.data && (
+        <InlineError title="실행 환경을 불러오지 못했습니다" error={environments.error} onRetry={environments.reload} />
+      )}
+      {environments.data && available.length === 0 && (
+        <p className="ss-muted">사용할 수 있는 실행 환경이 없습니다. 설정 › 실행 환경에서 상태를 확인하세요.</p>
+      )}
+      {available.map((environment) => {
+        const { Icon } = LOCATION_META[environment.location];
+        return (
+          <button
+            key={environment.id}
+            type="button"
+            className="ss-quickstart"
+            data-location={environment.location}
+            onClick={() => onOpen(environment)}
+            title={environment.detail || environment.label}
+          >
+            <Icon size={14} aria-hidden />
+            <span className="ss-quickstart__label">{environment.label}</span>
+            <span className="ss-quickstart__location">{LOCATION_META[environment.location].short}</span>
+          </button>
+        );
+      })}
+    </EmptyState>
+  );
+}

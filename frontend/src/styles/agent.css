@@ -1,0 +1,185 @@
+/* Right sidebar: provider bar + embedded chat-ui panel themed with SSD Studio tokens. */
+
+.ss-agent {
+  display: flex;
+  flex-direction: column;
+  height: 100%;
+  min-height: 0;
+}
+
+.ss-agent__bar {
+  display: flex;
+  flex: none;
+  align-items: center;
+  gap: var(--ss-space-2);
+  height: var(--ss-tabbar-h);
+  padding: 0 var(--ss-space-2) 0 var(--ss-space-3);
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.ss-agent__bar-icon {
+  flex: none;
+  color: var(--ss-accent);
+}
+
+.ss-agent__title {
+  flex: 1;
+  min-width: 0;
+  font-size: var(--ss-text-md);
+  font-weight: 600;
+}
+
+.ss-agent__provider {
+  width: auto;
+  max-width: 60%;
+  height: var(--ss-control-h-sm);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-agent__scope {
+  display: flex;
+  flex: none;
+  align-items: center;
+  min-width: 0;
+  padding: 4px var(--ss-space-3);
+  border-bottom: 1px solid var(--ss-border);
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-agent__body {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+/* One per visited (workspace, provider); hidden ones keep their run going. */
+.ss-agent__panel {
+  display: flex;
+  flex: 1;
+  flex-direction: column;
+  min-height: 0;
+}
+
+.ss-agent__panel[hidden] {
+  display: none;
+}
+
+/* Hidden panels with a run in progress or waiting for an approval. */
+.ss-agent__background {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 5px;
+  height: var(--ss-control-h-sm);
+  padding: 0 8px;
+  border: 1px solid var(--ss-accent-border);
+  border-radius: 999px;
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent);
+  font-size: var(--ss-text-xs);
+  font-weight: 600;
+  white-space: nowrap;
+  cursor: pointer;
+}
+
+.ss-agent__background:hover {
+  background: color-mix(in srgb, var(--ss-accent) 22%, transparent);
+}
+
+.ss-agent__background:focus-visible {
+  outline: 2px solid var(--ss-focus, var(--ss-accent));
+  outline-offset: 1px;
+}
+
+.ss-agent__background-dot {
+  width: 6px;
+  height: 6px;
+  border-radius: 50%;
+  background: currentcolor;
+  animation: ss-tree-agent-pulse 1.6s var(--ss-ease) infinite;
+}
+
+.ss-agent__background--approval {
+  border-color: color-mix(in srgb, var(--ss-warning) 45%, transparent);
+  background: var(--ss-warning-soft);
+  color: var(--ss-warning);
+}
+
+.ss-agent__background--approval:hover {
+  background: color-mix(in srgb, var(--ss-warning) 22%, transparent);
+}
+
+.ss-agent__reasons {
+  display: flex;
+  flex-direction: column;
+  gap: 4px;
+  width: 100%;
+  margin-top: var(--ss-space-3);
+  text-align: left;
+}
+
+.ss-agent__reasons li {
+  display: flex;
+  flex-direction: column;
+  padding: 6px 8px;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-agent__reasons span {
+  color: var(--ss-text-muted);
+}
+
+.ss-agent__config-path {
+  display: inline-block;
+  max-width: 100%;
+  overflow-wrap: anywhere;
+  user-select: all;
+}
+
+.ss-agent__config-error {
+  color: var(--ss-danger);
+}
+
+/*
+ * chat-ui theming: its public `--alc-*` variables are read through `var()` fallbacks, so setting
+ * them on an ancestor wins over the panel's built-in dark/light palettes. Mapping them to
+ * `--ss-*` keeps the chat native in both themes.
+ */
+.ss-agent__body {
+  --alc-font-family: var(--ss-font-ui);
+  --alc-font-mono: var(--ss-font-mono);
+  --alc-font-size: 13px;
+  --alc-line-height: 1.6;
+  --alc-radius: 8px;
+  --alc-space: 12px;
+  --alc-color-bg: var(--ss-bg);
+  --alc-color-surface: var(--ss-surface);
+  --alc-color-surface-hover: var(--ss-surface-hover);
+  --alc-color-border: var(--ss-border);
+  --alc-color-border-strong: var(--ss-border-strong);
+  --alc-color-text: var(--ss-text);
+  --alc-color-muted: var(--ss-text-muted);
+  --alc-color-subtle: var(--ss-text-subtle);
+  --alc-color-accent: var(--ss-accent);
+  --alc-color-accent-text: var(--ss-accent-text);
+  --alc-color-user-bg: var(--ss-surface);
+  --alc-color-user-text: var(--ss-text);
+  --alc-color-assistant-bg: transparent;
+  --alc-color-assistant-text: var(--ss-text);
+  --alc-color-code-bg: var(--ss-bg-raised);
+  --alc-color-code-text: var(--ss-accent-strong);
+  --alc-color-success: var(--ss-success);
+  --alc-color-warning: var(--ss-warning);
+  --alc-color-danger: var(--ss-danger);
+  --alc-color-danger-bg: var(--ss-danger-bg);
+}
+
+.ss-chat {
+  flex: 1;
+  min-height: 0;
+}

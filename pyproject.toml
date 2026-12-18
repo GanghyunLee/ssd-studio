@@ -1,0 +1,72 @@
+[project]
+name = "ssd-studio"
+version = "0.1.0"
+description = "SSD Studio: storage-domain agent workspace built on agent-loom."
+requires-python = ">=3.12"
+dependencies = [
+    "agent-loom-claude",
+    "agent-loom-core",
+    "agent-loom-network",
+    "agent-loom-openai",
+    "agent-loom-server",
+    "agent-loom-workspace",
+    "fastapi>=0.168.1",
+    "pydantic>=2.11",
+    "pyyaml>=6.0",
+    "uvicorn[standard]>=0.57.0",
+    "pywinpty>=2.0.14; sys_platform == 'win32'",
+]
+
+[project.scripts]
+ssd-studio = "ssd_studio.__main__:main"
+
+# agent-loom은 같은 상위 디렉터리의 별도 저장소다. editable path source로 참조해 두 저장소를 함께 수정한다.
+[tool.uv.sources]
+agent-loom-claude = { path = "../agent-loom/packages/agent-claude", editable = true }
+agent-loom-core = { path = "../agent-loom/packages/agent-core", editable = true }
+agent-loom-network = { path = "../agent-loom/packages/agent-network", editable = true }
+agent-loom-openai = { path = "../agent-loom/packages/agent-openai", editable = true }
+agent-loom-server = { path = "../agent-loom/apps/server", editable = true }
+agent-loom-workspace = { path = "../agent-loom/packages/agent-workspace", editable = true }
+
+[dependency-groups]
+dev = [
+    "pytest>=8.3",
+    "pytest-asyncio>=1.0",
+    "ruff>=0.8",
+    "pyright>=1.1.390",
+    "httpx>=0.29.0",
+    "asyncssh>=2.21",
+]
+
+[build-system]
+requires = ["uv_build>=0.12.13,<0.13"]
+build-backend = "uv_build"
+
+[tool.uv.build-backend]
+module-name = "ssd_studio"
+
+[tool.ruff]
+line-length = 100
+target-version = "py312"
+extend-exclude = ["frontend", "*.md"]
+
+[tool.ruff.lint]
+select = ["E", "F", "W", "I", "UP", "B", "SIM", "ASYNC", "RUF"]
+
+[tool.ruff.lint.isort]
+known-first-party = ["ssd_studio"]
+
+[tool.pyright]
+pythonVersion = "3.12"
+typeCheckingMode = "standard"
+include = ["src", "tests"]
+exclude = ["**/node_modules", "**/__pycache__", "**/.*", "frontend"]
+venvPath = "."
+venv = ".venv"
+
+[tool.pytest.ini_options]
+testpaths = ["tests"]
+addopts = "--import-mode=importlib"
+asyncio_mode = "auto"
+asyncio_default_fixture_loop_scope = "function"

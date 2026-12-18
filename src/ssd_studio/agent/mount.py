@@ -1,0 +1,185 @@
+"""에이전트 연동을 SSD Studio 앱에 붙이는 진입점 (docs/architecture.md 4.4).
+
+앱 팩토리는 `install_agent`만 호출한다. `/agent/{workspace_id}/{provider_id}/...`를 해당 agent-loom
+앱으로 넘기는 ASGI 디스패처와 `GET /api/studio/agent/providers`를 붙이고, 서버 종료 시 Hub를 닫는다.
+"""
+
+from __future__ import annotations
+
+import logging
+from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
+from pathlib import Path
+from typing import Any, Protocol
+
+from agent_core import Principal
+from agent_server.auth import AccessDeniedError, AuthenticationError
+from fastapi import Depends, FastAPI, Request
+from starlette.requests import HTTPConnection
+from starlette.types import ASGIApp, Receive, Scope, Send
+
+from ssd_studio.agent.hub import AgentHub
+from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
+from ssd_studio.api.errors import error_response
+from ssd_studio.errors import InvalidRequestError, StudioError
+from ssd_studio.services import StudioServices
+from ssd_studio.services.environments import EnvironmentService
+
+logger = logging.getLogger(__name__)
+
+MOUNT_PATH = "/agent"
+PROVIDERS_PATH = "/api/studio/agent/providers"
+
+# 서버 환경에 있으면 Claude Code CLI가 인증에 쓰는 변수. agent_claude가 Run마다 CLI 환경에서
+# 직접 다루는 세 가지다(API 키, Bearer 토큰, 구독 토큰). `providers.yaml`에 이름이 없어도
+# 터미널과 exec 자식 프로세스에는 넘기지 않는다. 모델이 `env`를 실행해 Tool 결과로 새는 것을 막는다.
+CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+
+# SSD Studio는 로컬 사용자 한 명이 쓴다. 대화 기록은 Workspace·Provider별 DB로 나뉜다.
+STUDIO_PRINCIPAL = Principal(user_id="local", tenant_id="ssd-studio")
+
+
+class SessionGuard(Protocol):
+    """`ssd_studio.api.auth.StudioAuth` 중 에이전트 연동이 쓰는 부분."""
+
+    def verify(self, conn: HTTPConnection) -> str | None:
+        """통과하면 None, 아니면 `"unauthenticated"` 또는 `"forbidden"`."""
+        ...
+
+    async def require_session(self, conn: HTTPConnection) -> None: ...
+
+    def protect(self, app: ASGIApp) -> ASGIApp: ...
+
+
+class StudioAuthenticator:
+    """agent-loom API의 인증을 SSD Studio 세션 검사(쿠키, Host, Origin)에 맡긴다."""
+
+    def __init__(self, guard: SessionGuard) -> None:
+        self._guard = guard
+
+    async def authenticate(self, request: Request) -> Principal:
+        failure = self._guard.verify(request)
+        if failure is None:
+            return STUDIO_PRINCIPAL
+        if failure == "unauthenticated":
+            raise AuthenticationError()
+        raise AccessDeniedError()
+
+
+class AgentDispatcher:
+    """`/{workspace_id}/{provider_id}/...` 요청을 Hub의 앱으로 넘긴다.
+
+    `receive`/`send`를 그대로 넘기므로 SSE가 버퍼링되지 않고, 클라이언트가 끊으면 하위 앱이 바로
+    알아 Run을 취소한다. 하위 앱이 `/api/...`로 보도록 `root_path`만 늘린다.
+    """
+
+    def __init__(self, hub: AgentHub) -> None:
+        self._hub = hub
+
+    async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
+        if scope["type"] == "websocket":
+            # agent-loom API에는 WebSocket이 없다. 수락하지 않고 닫는다.
+            await send({"type": "websocket.close", "code": 1008})
+            return
+        if scope["type"] != "http":
+            return
+        root_path: str = scope.get("root_path", "")
+        path: str = scope["path"]
+        route = path[len(root_path) :] if root_path and path.startswith(root_path) else path
+        parts = route.lstrip("/").split("/", 2)
+        if len(parts) < 2 or not parts[0] or not parts[1]:
+            response = error_response(404, "not_found", "에이전트 경로가 올바르지 않다.")
+            await response(scope, receive, send)
+            return
+        workspace_id, provider_id = parts[0], parts[1]
+        try:
+            slot = await self._hub.acquire(workspace_id, provider_id)
+        except StudioError as exc:
+            response = error_response(exc.status, exc.code, exc.message)
+            await response(scope, receive, send)
+            return
+        try:
+            child = dict(scope)
+            child["root_path"] = f"{root_path}/{workspace_id}/{provider_id}"
+            await slot.asgi(child, receive, send)
+        finally:
+            self._hub.release(slot)
+
+
+class KeyProtection:
+    """Provider 키가 든 환경 변수를 터미널·exec 자식 프로세스의 환경에서 빼게 한다 (docs 7).
+
+    키는 서버 프로세스 환경에서 읽으므로(Hub, Claude Code CLI) 여기서 빼도 Provider는 그대로
+    동작한다.
+    목록은 줄이지 않는다. 파일에서 지운 이름도 그 키로 만든 앱이 떠 있을 수 있고, 설정 파일을
+    잠깐 읽지 못했다고 보호가 풀려서도 안 된다.
+    """
+
+    def __init__(self, environments: EnvironmentService) -> None:
+        self._environments = environments
+        self._names: set[str] = set(CREDENTIAL_ENV)
+        environments.set_protected_env(sorted(self._names))
+
+    def update(self, names: Iterable[str]) -> None:
+        for name in sorted(set(names) - self._names):
+            try:
+                self._environments.set_protected_env(sorted(self._names | {name}))
+            except InvalidRequestError:
+                # 서비스가 받지 않는 이름. 나머지 이름의 보호는 그대로 둔다.
+                logger.warning("환경 변수 %r를 터미널 환경에서 뺄 수 없다.", name)
+                continue
+            self._names.add(name)
+
+
+def install_agent(
+    app: FastAPI,
+    services: StudioServices,
+    *,
+    auth: SessionGuard,
+    data_dir: Path | None = None,
+) -> None:
+    """에이전트 연동을 앱에 붙인다. 정적 파일(`/`) 마운트보다 먼저 호출한다.
+
+    `create_app(..., extra_setup=lambda app: install_agent(app, services, auth=auth))`로 쓴다.
+    Hub는 `app.state.agent_hub`에 두고 앱 lifespan이 끝날 때 닫는다. 기존 lifespan을 감싸므로
+    `services.aclose()`보다 먼저 닫혀, 실행 중인 Run이 터미널이 사라지기 전에 정리된다.
+    """
+    data_dir = data_dir if data_dir is not None else services.data_dir
+    providers = ProviderCatalog(
+        data_dir / FILE_NAME, on_reload=KeyProtection(services.environments).update
+    )
+    providers.ensure_default()
+    # 첫 에이전트 요청 전에 사용자가 여는 터미널에도 키가 넘어가지 않게 지금 읽는다.
+    providers.load()
+    hub = AgentHub(
+        services,
+        data_dir=data_dir,
+        authenticator=StudioAuthenticator(auth),
+        providers=providers,
+    )
+
+    async def agent_providers() -> dict[str, Any]:
+        return await providers.describe()
+
+    app.add_api_route(
+        PROVIDERS_PATH,
+        agent_providers,
+        methods=["GET"],
+        dependencies=[Depends(auth.require_session)],
+    )
+    # 하위 앱도 요청마다 같은 검사를 하지만, 인증되지 않은 요청이 Runtime 생성을 일으키지 않게
+    # 디스패처 앞에서 먼저 막는다.
+    app.mount(MOUNT_PATH, auth.protect(AgentDispatcher(hub)), name="agent")
+
+    outer = app.router.lifespan_context
+
+    @asynccontextmanager
+    async def lifespan(current: FastAPI) -> AsyncIterator[None]:
+        async with outer(current):
+            try:
+                yield
+            finally:
+                await hub.aclose()
+
+    app.router.lifespan_context = lifespan
+    app.state.agent_hub = hub

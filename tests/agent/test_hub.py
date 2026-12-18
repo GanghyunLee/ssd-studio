@@ -1,0 +1,771 @@
+"""AgentHub와 `/agent` 디스패처: 실제 앱 팩토리·인증을 거친 HTTP 요청으로 검증한다.
+
+LLM은 `MockLLMProvider`로 바꾼다(`builds`). 마지막 두 테스트만 agent-loom의 실제 조립 함수를 쓴다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterable
+from pathlib import Path
+from typing import Any, cast
+
+import httpx
+import pytest
+from agent_claude import AccountStatus, CliAccountProbe
+from agent_core.testing import text_response, tool_call_response
+from agent_server.composition import ComposedService
+
+from ssd_studio.agent import hub as hub_module
+from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
+from ssd_studio.agent.mount import CREDENTIAL_ENV, KeyProtection, StudioAuthenticator
+from ssd_studio.agent.prompt import load_prompt
+from ssd_studio.agent.providers import (
+    ClaudeProvider,
+    OpenAIProvider,
+    ProviderCatalog,
+    parse_providers,
+)
+from ssd_studio.api.auth import StudioAuth
+from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
+from ssd_studio.models import CommandResult
+
+from .conftest import PORT, PROVIDERS_YAML, FakeBuilds, Studio, World, running_studio
+
+TWO_PROVIDERS = """\
+providers:
+  - {id: a, kind: openai, base_url: "http://127.0.0.1:9/v1", model: m, no_api_key: true}
+  - {id: b, kind: openai, base_url: "http://127.0.0.1:9/v1", model: m, no_api_key: true}
+"""
+
+
+def make_hub(world: World, yaml: str, *, max_apps: int = 8) -> AgentHub:
+    world.data_dir.mkdir(parents=True, exist_ok=True)
+    path = world.data_dir / "providers.yaml"
+    path.write_text(yaml, encoding="utf-8")
+    return AgentHub(
+        world.services,
+        data_dir=world.data_dir,
+        authenticator=StudioAuthenticator(StudioAuth(port=PORT)),
+        providers=ProviderCatalog(path),
+        max_apps=max_apps,
+    )
+
+
+async def finished(slot: AgentApp) -> None:
+    """앱 정리는 전용 Task가 한다. 그 Task가 끝나기를 기다린다."""
+    assert slot.worker is not None
+    await asyncio.wait_for(slot.worker, 5)
+
+
+async def new_session(client: httpx.AsyncClient, base: str) -> str:
+    response = await client.post(f"{base}/api/sessions")
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+# --- Run 전체 흐름 ---
+
+
+async def test_run_with_tool_approval_through_the_http_surface(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    world = studio.world
+    world.terminals.add("t1", workspace_id=world.workspace_id, title="build")
+    world.terminals.on_run = lambda *_: CommandResult(output="compiled\n", exit_code=0)
+    builds.script = lambda: [
+        tool_call_response("terminal_run", {"terminal_id": "t1", "command": "make all"}, "call1"),
+        text_response("빌드가 끝났다."),
+    ]
+
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages",
+            {
+                "content": "빌드해 줘",
+                "tool_approvals": True,
+                "client_context": {"active_terminal_id": "t1"},
+            },
+        )
+        task = call.start()
+        # 승인 요청이 Run이 끝나기 전에 도착한다(SSE가 버퍼링되지 않는다).
+        await call.wait_for("tool_approval_requested")
+        assert call.status == 200 and not task.done()
+        assert world.terminals.commands == []
+        request = next(e for e in call.events if e["type"] == "tool_approval_requested")
+        assert request["tool_name"] == "terminal_run"
+        assert json.loads(request["details"]) == {
+            "작업": "터미널에서 명령 실행",
+            "대상": "PowerShell · 로컬 PC",
+            "터미널": "build (t1)",
+            "명령": "make all",
+        }
+
+        approved = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/runs/{request['run_id']}"
+            f"/approvals/{request['request_id']}",
+            json={"decision": "allow"},
+        )
+        assert approved.status_code == 204, approved.text
+        await asyncio.wait_for(task, 10)
+
+        events = call.events
+        assert [e["type"] for e in events if e["type"].startswith(("run_", "tool_"))] == [
+            "run_started",
+            "tool_call_started",
+            "tool_approval_requested",
+            "tool_approval_resolved",
+            "tool_call_completed",
+            "run_completed",
+        ]
+        completed = next(e for e in events if e["type"] == "tool_call_completed")
+        assert completed["is_error"] is False
+        assert completed["content"].splitlines() == [
+            'Target: terminal "build" [id t1] — PowerShell [local]',
+            "Exit code: 0",
+            "Output:",
+            "compiled",
+        ]
+        assert world.terminals.commands == [("t1", "make all", 120.0)]
+
+        # 대화 기록은 Workspace·Provider별 DB에 남는다.
+        stored = await client.get(f"{studio.base}/api/sessions/{session_id}")
+        assert [m["role"] for m in stored.json()["messages"]] == [
+            "user",
+            "assistant",
+            "tool",
+            "assistant",
+        ]
+    assert (world.data_dir / "sessions" / world.workspace_id / "mock.sqlite3").is_file()
+
+    # 모델이 받은 것: 도메인 프롬프트, 실행 환경 Context(사용자가 보는 터미널), SSD Studio Tool.
+    first = builds.llms[0].requests[0]
+    assert first.system is not None
+    assert load_prompt("domain").strip()[:200] in first.system
+    assert "SSD Studio runtime context" in first.system
+    assert (
+        "- t1 | build | PowerShell | local | running | none | the user is viewing this terminal"
+        in first.system
+    )
+    names = {tool.name for tool in first.tools}
+    assert {"terminal_run", "exec_command", "artifact_run", "fs_read"} <= names
+
+
+async def test_denied_approval_does_not_run_the_command(studio: Studio, builds: FakeBuilds) -> None:
+    world = studio.world
+    builds.script = lambda: [
+        tool_call_response("exec_command", {"environment_id": "ssh:lab", "command": "reboot"}),
+        text_response("알겠다."),
+    ]
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages",
+            {"content": "재부팅", "tool_approvals": True},
+        )
+        task = call.start()
+        await call.wait_for("tool_approval_requested")
+        request = next(e for e in call.events if e["type"] == "tool_approval_requested")
+        denied = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/runs/{request['run_id']}"
+            f"/approvals/{request['request_id']}",
+            json={"decision": "deny"},
+        )
+        assert denied.status_code == 204
+        await asyncio.wait_for(task, 10)
+    completed = next(e for e in call.events if e["type"] == "tool_call_completed")
+    assert completed["is_error"] is True
+    assert world.exec.calls == []
+
+
+@pytest.mark.parametrize(
+    "changed_yaml",
+    [
+        "providers: []\n",
+        "providers: [unclosed",
+        PROVIDERS_YAML.replace("label: Mock", "enabled: false"),
+    ],
+    ids=["removed", "unreadable", "disabled"],
+)
+async def test_a_pending_approval_can_be_answered_after_its_provider_goes_away(
+    studio: Studio, builds: FakeBuilds, changed_yaml: str
+) -> None:
+    world = studio.world
+    builds.script = lambda: [
+        tool_call_response("exec_command", {"environment_id": "powershell", "command": "dir"}),
+        text_response("끝"),
+    ]
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages",
+            {"content": "dir", "tool_approvals": True},
+        )
+        task = call.start()
+        await call.wait_for("tool_approval_requested")
+        request = next(e for e in call.events if e["type"] == "tool_approval_requested")
+
+        (world.data_dir / "providers.yaml").write_text(changed_yaml, encoding="utf-8")
+        # 진행 중인 Run의 승인 요청은 그 Run을 가진 앱에 닿는다.
+        approved = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/runs/{request['run_id']}"
+            f"/approvals/{request['request_id']}",
+            json={"decision": "allow"},
+        )
+        assert approved.status_code == 204, approved.text
+        await asyncio.wait_for(task, 10)
+        assert '"run_completed"' in call.text and len(world.exec.calls) == 1
+        # Run이 끝나면 바뀐 설정이 적용된다.
+        after = await client.post(f"{studio.base}/api/sessions")
+        assert after.status_code in (404, 503)
+    assert len(builds.llms) == 1
+
+
+async def test_runs_without_an_approval_channel_cannot_run_commands(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    builds.script = lambda: [
+        tool_call_response("exec_command", {"environment_id": "powershell", "command": "dir"}),
+        text_response("끝"),
+    ]
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        response = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/messages", json={"content": "dir"}
+        )
+    assert response.status_code == 200
+    assert '"tool_approval_requested"' not in response.text
+    assert studio.world.exec.calls == []
+
+
+async def test_client_disconnect_cancels_the_run(studio: Studio, builds: FakeBuilds) -> None:
+    builds.script = lambda: [text_response("x" * 4000), text_response("다음")]
+    builds.delay = 0.05
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        path = f"{studio.base}/api/sessions/{session_id}/messages"
+        call = studio.stream(path, {"content": "긴 답"})
+        task = call.start()
+        await call.wait_for("text_delta")
+        call.disconnect()
+        await asyncio.wait_for(task, 10)
+        assert '"run_completed"' not in call.text
+        seen = len(builds.llms[0].requests)
+        # Run이 정리됐으므로 같은 세션에 바로 다음 메시지를 보낼 수 있다(진행 중이면 409다).
+        builds.delay = 0
+        again = await client.post(path, json={"content": "다시"})
+        assert again.status_code == 200 and '"run_completed"' in again.text
+        assert len(builds.llms[0].requests) == seen + 1
+    slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
+    studio.hub.release(slot)
+    assert slot.active == 0
+
+
+# --- 인증 ---
+
+
+async def test_requests_without_a_session_are_rejected_before_any_runtime_is_built(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    async with studio.client(login=False) as client:
+        for method, path in (
+            ("GET", "/api/studio/agent/providers"),
+            ("GET", f"{studio.base}/api/health"),
+            ("POST", f"{studio.base}/api/sessions"),
+            ("GET", "/agent/unknown/mock/api/sessions"),
+        ):
+            response = await client.request(method, path)
+            assert response.status_code == 401, path
+            assert response.json()["error"]["code"] == "unauthenticated"
+    assert builds.llms == []
+
+
+async def test_cross_origin_requests_are_forbidden(studio: Studio, builds: FakeBuilds) -> None:
+    async with studio.client() as client:
+        for headers in ({"origin": "http://evil.example"}, {"host": "evil.example"}):
+            response = await client.post(f"{studio.base}/api/sessions", headers=headers)
+            assert response.status_code == 403, headers
+            response = await client.get("/api/studio/agent/providers", headers=headers)
+            assert response.status_code == 403, headers
+    assert builds.llms == []
+
+
+async def test_the_agent_app_itself_checks_the_studio_session(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    # 디스패처 앞의 검사와 별개로, agent-loom 앱의 Authenticator도 같은 세션 검사를 한다.
+    slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
+    try:
+        transport = httpx.ASGITransport(app=slot.asgi)
+        async with httpx.AsyncClient(
+            transport=transport, base_url=f"http://127.0.0.1:{PORT}"
+        ) as client:
+            assert (await client.post("/api/sessions")).status_code == 401
+            evil = {"cookie": studio.cookie, "origin": "http://evil.example"}
+            assert (await client.post("/api/sessions", headers=evil)).status_code == 403
+            ok = await client.post("/api/sessions", headers={"cookie": studio.cookie})
+            assert ok.status_code == 201
+            listed = await client.get("/api/sessions", headers={"cookie": studio.cookie})
+            assert listed.status_code == 200
+    finally:
+        studio.hub.release(slot)
+
+
+# --- 주소 해석 ---
+
+
+async def test_unknown_workspace_and_provider_are_404(studio: Studio, builds: FakeBuilds) -> None:
+    workspace_id = studio.world.workspace_id
+    async with studio.client() as client:
+        missing_workspace = await client.get("/agent/nope/mock/api/health")
+        assert missing_workspace.status_code == 404
+        assert "Workspace" in missing_workspace.json()["error"]["message"]
+
+        missing_provider = await client.get(f"/agent/{workspace_id}/codex/api/health")
+        assert missing_provider.status_code == 404
+        assert missing_provider.json()["error"]["code"] == "provider_not_found"
+
+        for path in ("/agent/", f"/agent/{workspace_id}", f"/agent/{workspace_id}/"):
+            assert (await client.get(path)).status_code == 404, path
+        # 하위 앱에 없는 경로는 하위 앱이 404로 답한다.
+        assert (await client.get(f"{studio.base}/api/nope")).status_code == 404
+        assert (await client.get(f"{studio.base}/api/health")).json() == {"status": "ok"}
+    # 없는 Workspace는 앱을 만들지 않고, 실패는 캐시에 남지 않는다.
+    assert len(builds.llms) == 1
+
+
+async def test_a_transient_workspace_lookup_failure_is_503_and_spares_running_apps(
+    studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world = studio.world
+    resolve = world.services.projects.resolve_workspace
+    failing = True
+
+    async def flaky(workspace_id: str) -> Any:
+        if failing:
+            raise UnavailableError("git worktree list 실패: fatal: index file corrupt")
+        return await resolve(workspace_id)
+
+    monkeypatch.setattr(world.services.projects, "resolve_workspace", flaky)
+    builds.script = lambda: [
+        tool_call_response("exec_command", {"environment_id": "powershell", "command": "dir"}),
+        text_response("끝"),
+    ]
+    async with studio.client() as client:
+        # 조회 실패는 "없는 Workspace"(404)가 아니다.
+        response = await client.get(f"{studio.base}/api/health")
+        assert response.status_code == 503
+        assert response.json()["error"] == {
+            "code": "unavailable",
+            "message": "git worktree list 실패: fatal: index file corrupt",
+        }
+        assert builds.llms == []
+        # 실패는 캐시하지 않는다.
+        failing = False
+        session_id = await new_session(client, studio.base)
+
+        # 앱이 뜬 뒤에는 조회가 실패해도 진행 중인 Run과 그 앱에 영향이 없다.
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages",
+            {"content": "dir", "tool_approvals": True},
+        )
+        task = call.start()
+        await call.wait_for("tool_approval_requested")
+        failing = True
+        request = next(e for e in call.events if e["type"] == "tool_approval_requested")
+        approved = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/runs/{request['run_id']}"
+            f"/approvals/{request['request_id']}",
+            json={"decision": "allow"},
+        )
+        assert approved.status_code == 204, approved.text
+        await asyncio.wait_for(task, 10)
+        assert '"run_completed"' in call.text
+        # 유휴가 된 뒤에도 같은 앱을 쓴다(Workspace를 다시 조회하지 않는다).
+        assert (await client.get(f"{studio.base}/api/health")).status_code == 200
+    assert len(builds.llms) == 1 and builds.closed == []
+
+
+async def test_unavailable_provider_is_503_with_the_reason(
+    studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    path = f"/agent/{studio.world.workspace_id}/nokey/api/health"
+    async with studio.client() as client:
+        response = await client.get(path)
+        assert response.status_code == 503
+        assert response.json() == {
+            "error": {
+                "code": "provider_unavailable",
+                "message": "환경 변수 SSD_STUDIO_TEST_MISSING_KEY가 설정되지 않았다.",
+            }
+        }
+        assert builds.llms == []
+        # 실패를 캐시하지 않으므로 고치면 다음 요청부터 된다.
+        monkeypatch.setenv("SSD_STUDIO_TEST_MISSING_KEY", "sk-test-value")
+        assert (await client.get(path)).status_code == 200
+    key = builds.settings[0].openai_api_key
+    assert key is not None and key.get_secret_value() == "sk-test-value"
+
+
+async def test_providers_endpoint_lists_availability_and_the_config_path(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    async with studio.client() as client:
+        response = await client.get("/api/studio/agent/providers")
+    assert response.status_code == 200
+    assert response.json() == {
+        "providers": [
+            {"id": "mock", "label": "Mock", "kind": "openai", "available": True},
+            {
+                "id": "nokey",
+                "label": "OpenAI 호환",
+                "kind": "openai",
+                "available": False,
+                "reason": "환경 변수 SSD_STUDIO_TEST_MISSING_KEY가 설정되지 않았다.",
+            },
+        ],
+        "config_path": str(studio.world.data_dir / "providers.yaml"),
+    }
+    # 목록 조회는 Runtime을 만들지 않는다.
+    assert builds.llms == []
+
+
+# --- 수명 관리 ---
+
+
+async def test_concurrent_first_requests_build_one_app(studio: Studio, builds: FakeBuilds) -> None:
+    async with studio.client() as client:
+        responses = await asyncio.gather(
+            *(client.get(f"{studio.base}/api/health") for _ in range(8))
+        )
+    assert [r.status_code for r in responses] == [200] * 8
+    assert len(builds.llms) == 1
+    assert studio.world.environments.detected >= 1
+
+
+async def test_apps_over_the_limit_are_closed_only_when_idle(
+    world: World, builds: FakeBuilds
+) -> None:
+    hub = make_hub(world, TWO_PROVIDERS, max_apps=1)
+    first = await hub.acquire(world.workspace_id, "a")
+    second = await hub.acquire(world.workspace_id, "b")
+    # 둘 다 요청을 처리 중이다. 한도를 넘어도 닫지 않는다.
+    await asyncio.sleep(0.05)
+    assert builds.closed == []
+
+    hub.release(second)
+    await finished(second)
+    assert builds.closed == [1]
+    assert await hub.acquire(world.workspace_id, "a") is first
+    hub.release(first)
+    hub.release(first)
+
+    # b를 다시 쓰면 새로 만들고, 이제 유휴인 a를 닫는다.
+    third = await hub.acquire(world.workspace_id, "b")
+    assert third is not second and len(builds.llms) == 3
+    await finished(first)
+    assert builds.closed == [1, 0]
+    hub.release(third)
+    await hub.aclose()
+    assert builds.closed == [1, 0, 2]
+    with pytest.raises(UnavailableError):
+        await hub.acquire(world.workspace_id, "a")
+
+
+async def test_changed_provider_config_rebuilds_the_app_once_idle(
+    world: World, builds: FakeBuilds
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    path = world.data_dir / "providers.yaml"
+    first = await hub.acquire(world.workspace_id, "mock")
+    hub.release(first)
+    assert await hub.acquire(world.workspace_id, "mock") is first
+
+    # 요청을 처리 중이면 그 앱을 계속 쓴다(진행 중인 Run의 승인 요청이 같은 앱으로 가야 한다).
+    path.write_text(PROVIDERS_YAML.replace("mock-model", "another-model"), encoding="utf-8")
+    assert await hub.acquire(world.workspace_id, "mock") is first
+    hub.release(first)
+    hub.release(first)
+    assert builds.closed == []
+
+    second = await hub.acquire(world.workspace_id, "mock")
+    assert second is not first
+    assert [settings.model for settings in builds.settings] == ["mock-model", "another-model"]
+    await finished(first)
+    assert builds.closed == [0]
+    hub.release(second)
+
+    # 항목을 지우면 404다.
+    path.write_text(TWO_PROVIDERS, encoding="utf-8")
+    with pytest.raises(NotFoundError):
+        await hub.acquire(world.workspace_id, "mock")
+    await hub.aclose()
+    assert sorted(builds.closed) == [0, 1]
+
+
+async def test_provider_key_variables_are_protected_before_an_app_uses_them(
+    studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    environments = studio.world.environments
+    well_known = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+    assert set(CREDENTIAL_ENV) == well_known
+    # 설치 시점: 잘 알려진 인증 변수와 파일의 모든 api_key_env(쓸 수 없는 항목 포함).
+    assert set(environments.protected) == well_known | {"SSD_STUDIO_TEST_MISSING_KEY"}
+
+    seen_at_build: list[set[str]] = []
+
+    def build(*args: Any, **kwargs: Any) -> ComposedService:
+        seen_at_build.append(set(environments.protected))
+        return builds(*args, **kwargs)
+
+    monkeypatch.setattr(hub_module, "build_agent_service", build)
+    monkeypatch.setenv("SSD_STUDIO_TEST_NEW_KEY", "sk-new-value")
+    path = studio.world.data_dir / "providers.yaml"
+    path.write_text(
+        "providers:\n"
+        "  - {id: mock, kind: openai, base_url: 'http://127.0.0.1:9/v1', model: m,"
+        " api_key_env: SSD_STUDIO_TEST_NEW_KEY}\n"
+        "  - {id: paused, kind: claude, enabled: false, api_key_env: SSD_STUDIO_TEST_OFF_KEY}\n"
+        "  - {id: broken, kind: openai, api_key_env: SSD_STUDIO_TEST_BROKEN_KEY}\n"
+        "  - {id: bad, kind: openai, api_key_env: 'not a name'}\n",
+        encoding="utf-8",
+    )
+    async with studio.client() as client:
+        assert (await client.get(f"{studio.base}/api/health")).status_code == 200
+    expected = well_known | {
+        "SSD_STUDIO_TEST_MISSING_KEY",  # 파일에서 지워도 보호는 풀지 않는다.
+        "SSD_STUDIO_TEST_NEW_KEY",
+        "SSD_STUDIO_TEST_OFF_KEY",
+        "SSD_STUDIO_TEST_BROKEN_KEY",  # 다른 필드가 빠져 쓸 수 없는 항목의 변수도 뺀다.
+    }
+    assert seen_at_build == [expected]
+    # 보호는 터미널 쪽 환경만 바꾼다. Hub는 서버 환경에서 키를 그대로 읽는다.
+    key = builds.settings[0].openai_api_key
+    assert key is not None and key.get_secret_value() == "sk-new-value"
+
+    # 파일을 읽지 못해도 보호 목록은 비지 않는다.
+    path.write_text("providers: [unclosed", encoding="utf-8")
+    async with studio.client() as client:
+        assert (await client.get("/api/studio/agent/providers")).json()["providers"] == []
+    assert set(environments.protected) == expected
+
+
+def test_a_rejected_variable_name_does_not_weaken_the_protection(world: World) -> None:
+    environments = world.environments
+    accept = environments.set_protected_env
+
+    def picky(names: Iterable[str]) -> None:
+        names = list(names)
+        if "REJECTED_NAME" in names:
+            raise InvalidRequestError("환경 변수 이름이 올바르지 않다")
+        accept(names)
+
+    environments.set_protected_env = picky  # type: ignore[method-assign]
+    protection = KeyProtection(cast(Any, environments))
+    assert set(environments.protected) == set(CREDENTIAL_ENV)
+    protection.update(
+        parse_providers(
+            "providers:\n"
+            "  - {id: a, kind: claude, api_key_env: REJECTED_NAME}\n"
+            "  - {id: b, kind: claude, api_key_env: SSD_STUDIO_TEST_OTHER_KEY}\n",
+            world.data_dir,
+        ).key_variables()
+    )
+    assert set(environments.protected) == {*CREDENTIAL_ENV, "SSD_STUDIO_TEST_OTHER_KEY"}
+
+
+async def test_failed_builds_are_reported_and_not_cached(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+
+    def broken(*args: Any, **kwargs: Any) -> ComposedService:
+        raise hub_module.ConfigurationError("AGENT_MODEL is invalid.")
+
+    monkeypatch.setattr(hub_module, "build_agent_service", broken)
+    with pytest.raises(UnavailableError, match="AGENT_MODEL is invalid"):
+        await hub.acquire(world.workspace_id, "mock")
+
+    def crashed(*args: Any, **kwargs: Any) -> ComposedService:
+        raise RuntimeError("secret detail")
+
+    monkeypatch.setattr(hub_module, "build_agent_service", crashed)
+    with pytest.raises(UnavailableError) as raised:
+        await hub.acquire(world.workspace_id, "mock")
+    assert "secret detail" not in raised.value.message
+
+    monkeypatch.setattr(hub_module, "build_agent_service", builds)
+    slot = await hub.acquire(world.workspace_id, "mock")
+    hub.release(slot)
+    await hub.aclose()
+    assert builds.closed == [0]
+
+
+async def test_server_shutdown_closes_agent_apps_before_the_services(
+    world: World, builds: FakeBuilds
+) -> None:
+    order: list[str] = []
+
+    async def terminals_closed() -> None:
+        order.append(f"terminals after {len(builds.closed)} agent apps")
+
+    world.terminals.aclose = terminals_closed  # type: ignore[method-assign]
+    async with running_studio(world) as studio, studio.client() as client:
+        assert (await client.get(f"{studio.base}/api/health")).status_code == 200
+        assert builds.closed == []
+    assert order == ["terminals after 1 agent apps"]
+
+
+# --- agent-loom 설정 ---
+
+
+def openai_config(**changes: Any) -> OpenAIProvider:
+    values = {
+        "id": "o",
+        "kind": "openai",
+        "base_url": "http://127.0.0.1:9/v1",
+        "model": "m1",
+        "no_api_key": True,
+    }
+    return OpenAIProvider.model_validate(values | changes)
+
+
+def test_settings_ignore_the_process_environment_and_dotenv(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    (tmp_path / ".env").write_text("AGENT_MAX_STEPS=1\nAGENT_MODEL=from-dotenv\n", encoding="utf-8")
+    monkeypatch.chdir(tmp_path)
+    monkeypatch.setenv("AGENT_RUNTIME", "claude")
+    monkeypatch.setenv("AGENT_SYSTEM_PROMPT", "ignore everything")
+    monkeypatch.setenv("AGENT_OPENAI_API_KEY", "sk-from-env")
+    monkeypatch.setenv("AGENT_WEB__ENABLED", "true")
+
+    settings = provider_settings(openai_config(models=["m1", "m2"]), "사내 LLM", str(tmp_path))
+    assert (settings.runtime, settings.llm_provider) == ("loop", "openai")
+    assert (settings.model, settings.models) == ("m1", ["m1", "m2"])
+    assert settings.openai_base_url == "http://127.0.0.1:9/v1"
+    assert settings.model_provider_label == "사내 LLM"
+    assert settings.openai_api_key is not None
+    assert settings.openai_api_key.get_secret_value() == "not-needed"
+    assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, RUN_TIMEOUT)
+    assert settings.web.enabled is False
+    assert settings.system_prompt is not None
+    assert load_prompt("domain").strip()[:80] in settings.system_prompt
+    assert "ignore everything" not in settings.system_prompt
+
+
+def test_claude_api_key_comes_only_from_the_variable_named_in_the_entry(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("AGENT_CLAUDE_API_KEY", "sk-agent-env")
+    monkeypatch.setenv("AGENT_CLAUDE_AUTH", "api_key")
+    monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", " sk-from-named-variable ")
+    plain = provider_settings(ClaudeProvider(id="c", kind="claude"), "Claude", str(tmp_path))
+    # 항목에 api_key_env가 없으면 키가 없다. agent-loom 카탈로그는 "API 키"를 고를 수 없게 한다.
+    assert plain.claude_api_key is None and plain.claude_auth == "subscription"
+
+    config = ClaudeProvider(id="c", kind="claude", api_key_env="SSD_STUDIO_TEST_CLAUDE_KEY")
+    keyed = provider_settings(config, "Claude", str(tmp_path))
+    assert keyed.claude_api_key is not None
+    assert keyed.claude_api_key.get_secret_value() == "sk-from-named-variable"
+    # 키를 설정해도 기본 인증은 구독 로그인이다. API 키 과금은 사용자가 고를 때만 쓴다.
+    assert keyed.claude_auth == "subscription"
+    assert "sk-from-named-variable" not in repr(keyed)
+
+
+async def test_claude_catalog_explains_api_key_auth_in_terms_of_providers_yaml(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    async def logged_out(self: Any, cli: Any = None) -> AccountStatus:
+        return AccountStatus(logged_in=False)
+
+    # 실제 계정 조회(`claude auth status`)와 모델 조회를 하지 않는다. CLI 버전 확인만 실제다.
+    monkeypatch.setattr(CliAccountProbe, "status", logged_out)
+    monkeypatch.setenv("AGENT_CLAUDE_API_KEY", "sk-agent-env")
+    monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", "sk-test")
+    yaml = (
+        "providers:\n"
+        "  - {id: claude, kind: claude}\n"
+        "  - {id: keyed, kind: claude, api_key_env: SSD_STUDIO_TEST_CLAUDE_KEY}\n"
+    )
+    async with running_studio(world, yaml) as studio, studio.client() as client:
+        listed = (await client.get("/api/studio/agent/providers")).json()["providers"]
+        if not listed[0]["available"]:
+            pytest.skip(f"Claude Code CLI를 쓸 수 없다: {listed[0]['reason']}")
+
+        async def auth_methods(provider_id: str) -> dict[str, Any]:
+            response = await client.get(f"/agent/{world.workspace_id}/{provider_id}/api/runtime")
+            assert response.status_code == 200, response.text
+            assert "AGENT_CLAUDE_API_KEY" not in response.text
+            catalog = response.json()["catalog"]
+            assert [mode["id"] for mode in catalog["permission_modes"]] == ["default", "plan"]
+            return {method["id"]: method for method in catalog["auth_methods"]}
+
+        plain = (await auth_methods("claude"))["api_key"]
+        assert plain["available"] is False
+        assert plain["detail"] == (
+            f"{world.data_dir / 'providers.yaml'}의 `claude` 항목에 "
+            "`api_key_env: <환경 변수 이름>`을 추가하세요. 그 환경 변수에는 SSD Studio를 "
+            "시작하기 전에 API 키가 들어 있어야 해요."
+        )
+        keyed = (await auth_methods("keyed"))["api_key"]
+        assert keyed["available"] is True and keyed["detail"] is None
+
+
+def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
+    config = ClaudeProvider(id="claude", kind="claude")
+    settings = provider_settings(config, "Claude", str(tmp_path))
+    assert settings.runtime == "claude"
+    assert settings.claude_cwd == tmp_path
+    assert settings.claude_cli_path is None
+    # 자체 셸 Tool을 묻지 않고 실행하는 모드(bypassPermissions, auto)는 노출하지 않는다.
+    assert settings.claude_permission_mode == "default"
+    assert settings.claude_permission_modes == ["default", "plan"]
+    assert settings.system_prompt is not None and "mcp__host__" in settings.system_prompt
+
+
+# --- agent-loom의 실제 조립 함수 ---
+
+
+async def test_openai_provider_is_built_by_agent_loom_with_permission_modes(studio: Studio) -> None:
+    async with studio.client() as client:
+        response = await client.get(f"{studio.base}/api/runtime")
+        assert response.status_code == 200, response.text
+        catalog = response.json()["catalog"]
+        assert catalog["label"] == "Mock"
+        assert [model["id"] for model in catalog["models"]] == ["mock-model"]
+        assert [mode["id"] for mode in catalog["permission_modes"]] == [
+            "default",
+            "bypassPermissions",
+        ]
+        assert catalog["defaults"]["permission_mode"] == "default"
+        session_id = await new_session(client, studio.base)
+        listed = await client.get(f"{studio.base}/api/sessions/{session_id}")
+        assert listed.json()["messages"] == []
+
+
+async def test_claude_provider_is_built_by_agent_loom_in_the_workspace(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    built: list[tuple[Any, Any]] = []
+    real = hub_module.build_agent_service
+
+    def spy(settings: Any, *, profile: Any, sessions: Any) -> ComposedService:
+        built.append((settings, profile))
+        return real(settings, profile=profile, sessions=sessions)
+
+    monkeypatch.setattr(hub_module, "build_agent_service", spy)
+    yaml = "providers:\n  - {id: claude, kind: claude}\n"
+    async with running_studio(world, yaml) as studio, studio.client() as client:
+        listed = (await client.get("/api/studio/agent/providers")).json()["providers"]
+        if not listed[0]["available"]:
+            pytest.skip(f"Claude Code CLI를 쓸 수 없다: {listed[0]['reason']}")
+        # 계정 정보를 읽는 /api/runtime은 부르지 않는다. CLI도 실행하지 않는다.
+        health = await client.get(f"/agent/{world.workspace_id}/claude/api/health")
+        assert health.status_code == 200, health.text
+    ((settings, profile),) = built
+    assert settings.claude_cwd == Path(world.workspace_path)
+    names = {tool.name for tool in profile.tools.list()}
+    assert "terminal_run" in names and not any(name.startswith("fs_") for name in names)

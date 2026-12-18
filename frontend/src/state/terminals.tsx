@@ -1,0 +1,88 @@
+import {
+  createContext,
+  useCallback,
+  useContext,
+  useEffect,
+  useMemo,
+  useReducer,
+  useRef,
+  useState,
+  type ReactNode,
+} from "react";
+import type { CreateTerminalInput, Terminal } from "../api";
+import { useStudioEvents } from "./events";
+import { useApi } from "./StudioContext";
+import { initialTerminalsState, terminalsReducer, type TerminalsState } from "./terminalsReducer";
+
+interface TerminalsContextValue extends TerminalsState {
+  reload: () => void;
+  /** Applies a terminal snapshot from a terminal socket `state` frame. */
+  applyState: (terminal: Terminal) => void;
+  create: (input: CreateTerminalInput) => Promise<Terminal>;
+  rename: (terminalId: string, title: string) => Promise<void>;
+  close: (terminalId: string) => Promise<void>;
+  takeover: (terminalId: string, interrupt: boolean) => Promise<void>;
+}
+
+const TerminalsContext = createContext<TerminalsContextValue | null>(null);
+
+/** All terminal sessions of the server (filtered per workspace by the views). */
+export function TerminalsProvider({ children }: { children: ReactNode }) {
+  const api = useApi();
+  const [state, dispatch] = useReducer(terminalsReducer, initialTerminalsState);
+  const [generation, setGeneration] = useState(0);
+  const latestRequest = useRef(0);
+
+  useEffect(() => {
+    const requestId = ++latestRequest.current;
+    const controller = new AbortController();
+    api.listTerminals({ signal: controller.signal }).then(
+      (terminals) => {
+        if (requestId === latestRequest.current) dispatch({ type: "loaded", terminals });
+      },
+      (error: unknown) => {
+        if (!controller.signal.aborted && requestId === latestRequest.current) {
+          dispatch({ type: "failed", error });
+        }
+      },
+    );
+    return () => controller.abort();
+  }, [api, generation]);
+
+  const reload = useCallback(() => setGeneration((value) => value + 1), []);
+  useStudioEvents(["terminals_changed"], reload);
+
+  const value = useMemo<TerminalsContextValue>(
+    () => ({
+      ...state,
+      reload,
+      applyState: (terminal) => dispatch({ type: "upserted", terminal }),
+      create: async (input) => {
+        const terminal = await api.createTerminal(input);
+        dispatch({ type: "upserted", terminal });
+        return terminal;
+      },
+      rename: async (terminalId, title) => {
+        const terminal = await api.renameTerminal(terminalId, title);
+        dispatch({ type: "upserted", terminal });
+      },
+      close: async (terminalId) => {
+        await api.closeTerminal(terminalId);
+        dispatch({ type: "removed", terminalId });
+      },
+      takeover: async (terminalId, interrupt) => {
+        const terminal = await api.takeoverTerminal(terminalId, { interrupt });
+        dispatch({ type: "upserted", terminal });
+      },
+    }),
+    [api, state, reload],
+  );
+
+  return <TerminalsContext.Provider value={value}>{children}</TerminalsContext.Provider>;
+}
+
+export function useTerminals(): TerminalsContextValue {
+  const context = useContext(TerminalsContext);
+  if (!context) throw new Error("useTerminals must be used inside TerminalsProvider");
+  return context;
+}

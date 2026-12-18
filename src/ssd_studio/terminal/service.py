@@ -1,0 +1,225 @@
+"""터미널 세션 관리. Service API의 `TerminalService` (docs/architecture.md 3.2, 5).
+
+사용자(WebSocket)와 에이전트(Tool)가 같은 세션을 쓴다. 모든 메서드는 서버의 asyncio 루프
+스레드에서 호출한다.
+
+`run_command`의 알려진 한계:
+- 세션의 셸 종류는 생성 시의 `LaunchSpec.shell_family`로 고정된다. 사용자가 세션 안에서 다른
+  프로그램(ssh, python REPL, 다른 셸)을 띄워 두면 표식 문법이 맞지 않아 시한 초과로 끝난다.
+- 셸이 프롬프트에서 입력을 기다리는지 알 수 없다. SSH 터미널이 아직 비밀번호를 묻고 있을 때
+  명령을 보내면 그 입력으로 들어간다.
+- 명령과 표식은 터미널에 그대로 보이고 셸 히스토리에도 남을 수 있다.
+"""
+
+from __future__ import annotations
+
+import asyncio
+import logging
+import secrets
+from collections.abc import Callable
+
+from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
+from ssd_studio.models import CommandResult, Environment, LaunchSpec, ShellFamily, Terminal
+from ssd_studio.terminal.pty import PtyBackend, default_backend
+from ssd_studio.terminal.session import Subscription, TerminalSession
+
+logger = logging.getLogger(__name__)
+
+MAX_COLS = 1000
+MAX_ROWS = 500
+MAX_TITLE_CHARS = 120
+MAX_READ_LINES = 5000
+
+ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
+
+
+def _check_size(cols: int, rows: int) -> None:
+    if not (2 <= cols <= MAX_COLS and 1 <= rows <= MAX_ROWS):
+        raise InvalidRequestError(
+            f"터미널 크기가 범위를 벗어났다(cols 2~{MAX_COLS}, rows 1~{MAX_ROWS})",
+            code="invalid_size",
+        )
+
+
+class TerminalService:
+    def __init__(
+        self,
+        resolve_launch: ResolveLaunch,
+        notify: Callable[[], None] | None = None,
+        *,
+        backend: PtyBackend | None = None,
+    ) -> None:
+        """`resolve_launch(environment_id, cwd)`는 대화형 셸의 실행 명세를 돌려준다.
+
+        `notify`는 터미널 목록이나 상태가 바뀔 때마다 호출된다. `backend`는 테스트와 향후
+        다른 콘솔 구현을 위한 것이며 기본값은 호스트 OS의 PTY다.
+        """
+        self._resolve_launch = resolve_launch
+        self._notify_callback = notify
+        self._backend = backend if backend is not None else default_backend()
+        self._sessions: dict[str, TerminalSession] = {}
+        self._closed = False
+
+    def _notify(self) -> None:
+        if self._notify_callback is None:
+            return
+        try:
+            self._notify_callback()
+        except Exception:
+            logger.exception("터미널 변경 알림 실패")
+
+    def _session(self, terminal_id: str) -> TerminalSession:
+        session = self._sessions.get(terminal_id)
+        if session is None:
+            raise NotFoundError(f"터미널을 찾을 수 없다: {terminal_id}", code="terminal_not_found")
+        return session
+
+    async def create(
+        self,
+        environment_id: str,
+        *,
+        workspace_id: str | None = None,
+        cwd: str | None = None,
+        title: str | None = None,
+        cols: int = 120,
+        rows: int = 30,
+    ) -> Terminal:
+        if self._closed:
+            raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
+        _check_size(cols, rows)
+        title = self._clean_title(title) if title is not None else None
+        environment, spec = self._resolve_launch(environment_id, cwd)
+        try:
+            # ConPTY 생성과 프로세스 시작은 수십 ms 이상 걸릴 수 있다.
+            proc = await asyncio.to_thread(self._backend.spawn, spec, cols, rows)
+        except OSError as exc:
+            raise UnavailableError(
+                f"{environment.label} 터미널을 시작할 수 없다: {exc}", code="spawn_failed"
+            ) from exc
+        if self._closed:
+            await asyncio.to_thread(proc.close)
+            raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
+        terminal_id = secrets.token_hex(6)
+        session = TerminalSession(
+            terminal_id=terminal_id,
+            title=title or environment.label,
+            environment=environment,
+            shell_family=spec.shell_family,
+            proc=proc,
+            cols=cols,
+            rows=rows,
+            workspace_id=workspace_id,
+            cwd=cwd,
+            on_change=self._notify,
+        )
+        self._sessions[terminal_id] = session
+        session.start()
+        self._notify()
+        return session.snapshot()
+
+    def list(self, workspace_id: str | None = None) -> list[Terminal]:
+        return [
+            session.snapshot()
+            for session in self._sessions.values()
+            if workspace_id is None or session.workspace_id == workspace_id
+        ]
+
+    def get(self, terminal_id: str) -> Terminal:
+        return self._session(terminal_id).snapshot()
+
+    def shell_family(self, terminal_id: str) -> ShellFamily:
+        return self._session(terminal_id).shell_family
+
+    def rename(self, terminal_id: str, title: str) -> Terminal:
+        session = self._session(terminal_id)
+        session.rename(self._clean_title(title))
+        return session.snapshot()
+
+    async def close(self, terminal_id: str) -> None:
+        """프로세스 트리를 종료하고 세션을 목록에서 뺀다."""
+        session = self._session(terminal_id)
+        del self._sessions[terminal_id]
+        try:
+            await session.dispose()
+        finally:
+            self._notify()
+
+    def resize(self, terminal_id: str, cols: int, rows: int) -> None:
+        _check_size(cols, rows)
+        self._session(terminal_id).resize(cols, rows)
+
+    def read_output(self, terminal_id: str, *, lines: int = 200) -> str:
+        """최근 출력의 마지막 `lines`줄. ANSI 시퀀스를 해석해 화면에 보이는 텍스트로 돌려준다."""
+        if lines < 1:
+            raise InvalidRequestError("lines는 1 이상이어야 한다", code="invalid_lines")
+        return self._session(terminal_id).read_output(min(lines, MAX_READ_LINES))
+
+    async def write_user_input(self, terminal_id: str, data: str) -> None:
+        """사용자 키 입력. 에이전트가 제어 중이면 `ConflictError(code="agent_in_control")`."""
+        await self._session(terminal_id).write_user_input(data)
+
+    async def takeover(self, terminal_id: str, *, interrupt: bool = True) -> Terminal:
+        """사용자가 제어권을 가져온다. 진행 중인 `run_command`는 `interrupted=True`로 끝난다
+        (아직 입력하지 않았으면 `ConflictError(code="user_takeover")`).
+
+        `interrupt`가 참이면 에이전트 명령이 돌고 있을 때 Ctrl-C를 보낸다. 거짓이면 명령은
+        계속 돌고 사용자가 이어서 입력할 수 있다(비밀번호 입력 등). Ctrl-C는 한 번 보낼 뿐이며
+        프로그램이 실제로 멈췄는지는 확인하지 않는다(무시하는 프로그램, 막 시작한 프로그램).
+        """
+        session = self._session(terminal_id)
+        await session.takeover(interrupt=interrupt)
+        return session.snapshot()
+
+    async def run_command(
+        self,
+        terminal_id: str,
+        command: str,
+        *,
+        timeout: float = 120.0,  # noqa: ASYNC109 - 시한을 넘겨도 예외가 아니라 결과를 돌려준다
+    ) -> CommandResult:
+        """에이전트가 공유 터미널에서 명령을 실행하고 출력과 exit code를 받는다.
+
+        - 끝나기 전에 `timeout`이 지나면 `timed_out=True`와 그때까지의 출력을 돌려준다. 명령은
+          죽이지 않고 제어권만 놓는다. 명령이 끝나기 전의 다음 `run_command`는 `terminal_busy`다.
+        - 입력한 뒤 사용자가 제어권을 가져가면 `interrupted=True`, 명령 도중 셸이 끝나면
+          `exit_code=None`.
+        - 오류: `user_typing`, `terminal_busy`, `terminal_exited`(ConflictError),
+          실행할 수 없는 명령 형식(InvalidRequestError). 명령을 입력하기 전에 사용자가 제어권을
+          가져가면 `user_takeover`, 셸이 끝나면 `terminal_exited`(아무것도 입력하지 않았다).
+          셸별 제약은 `sentinel` 모듈 참고.
+        """
+        return await self._session(terminal_id).run_command(command, timeout)
+
+    async def send_agent_input(self, terminal_id: str, text: str) -> None:
+        """에이전트가 실행 중인 프로그램의 프롬프트에 글자를 그대로 보낸다. 중재 규칙은 같다."""
+        await self._session(terminal_id).send_agent_input(text)
+
+    def subscribe(self, terminal_id: str) -> Subscription:
+        """현재 상태, 스크롤백 재생, 이후의 출력과 상태 변화를 차례로 받는 구독."""
+        return self._session(terminal_id).subscribe()
+
+    async def aclose(self) -> None:
+        """모든 세션을 닫는다. 이후 `create`는 실패한다."""
+        self._closed = True
+        sessions = list(self._sessions.values())
+        self._sessions.clear()
+        if not sessions:
+            return
+        results = await asyncio.gather(
+            *(session.dispose() for session in sessions), return_exceptions=True
+        )
+        for result in results:
+            if isinstance(result, Exception):
+                logger.error("터미널 종료 실패: %r", result)
+        self._notify()
+
+    @staticmethod
+    def _clean_title(title: str) -> str:
+        title = title.strip()
+        if not title:
+            raise InvalidRequestError("제목이 비어 있다", code="empty_title")
+        if len(title) > MAX_TITLE_CHARS:
+            raise InvalidRequestError(
+                f"제목이 너무 길다(한도 {MAX_TITLE_CHARS}자)", code="title_too_long"
+            )
+        return title

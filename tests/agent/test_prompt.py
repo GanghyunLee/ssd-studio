@@ -1,0 +1,119 @@
+"""시스템 프롬프트 계층과 구현되지 않은 기능 안내."""
+
+from __future__ import annotations
+
+import re
+from importlib import resources
+from pathlib import Path
+from typing import Any
+
+import pytest
+from agent_claude.runtime import MAX_SYSTEM_APPEND_CHARS
+from agent_core import BASE_AGENT_PROMPT, ContextItem, PromptBuilder
+
+from ssd_studio.agent.context import MAX_CONTEXT_CHARS, SOURCE
+from ssd_studio.agent.hub import provider_settings, tool_profile
+from ssd_studio.agent.prompt import (
+    FEATURES,
+    ProviderKind,
+    capabilities_section,
+    load_prompt,
+    system_prompt,
+)
+from ssd_studio.agent.providers import ClaudeProvider, OpenAIProvider, ProviderConfig
+from ssd_studio.api.studio import Features
+
+CLAUDE = ClaudeProvider(id="claude", kind="claude")
+OPENAI = OpenAIProvider.model_validate(
+    {"id": "oai", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
+)
+
+
+def test_prompts_are_packaged_with_the_module() -> None:
+    prompts = resources.files("ssd_studio.agent").joinpath("prompts")
+    for name in ("domain", "claude", "loop"):
+        assert prompts.joinpath(f"{name}.md").is_file()
+    assert load_prompt("domain").startswith("# SSD Studio")
+
+
+def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
+    prompt = system_prompt("claude")
+    # Claude Code 기본 프롬프트를 유지하므로 agent-loom 기본 Agent Prompt를 넣지 않는다.
+    assert BASE_AGENT_PROMPT not in prompt
+    assert prompt.startswith(load_prompt("domain"))
+    assert prompt.endswith(load_prompt("claude"))
+    assert "act on this local PC only" in prompt and "mcp__host__terminal_run" in prompt
+    assert "fs_*" not in prompt
+
+
+@pytest.mark.parametrize("kind", ["local", "openai"])
+def test_loop_runtimes_get_the_base_agent_prompt_first(kind: ProviderKind) -> None:
+    prompt = system_prompt(kind)
+    assert prompt.startswith(BASE_AGENT_PROMPT)
+    assert prompt.endswith(load_prompt("loop"))
+    assert "mcp__host__" not in prompt
+    order = [
+        prompt.index(BASE_AGENT_PROMPT),
+        prompt.index(load_prompt("domain")),
+        prompt.index(capabilities_section()),
+        prompt.index(load_prompt("loop")),
+    ]
+    assert order == sorted(order)
+
+
+def test_claude_append_leaves_room_for_the_context_block() -> None:
+    limits = provider_settings(CLAUDE, "Claude", ".").run_limits()
+    prompt = system_prompt("claude")
+    # Runtime은 시스템 프롬프트와 Context 블록을 합친 길이를 자른다. 이스케이프로 가장 길어지는
+    # 내용(`&` → `&amp;`)으로 채운 Context에서도 넘지 않아야 한다.
+    worst = ContextItem(source=SOURCE, title="t" * 200, content="&" * 20_000)
+    built = PromptBuilder(prompt, limits).build_system([worst])
+    assert built is not None and "<context" in built
+    assert len(built) <= MAX_SYSTEM_APPEND_CHARS
+    assert limits.max_context_item_chars >= MAX_CONTEXT_CHARS
+    # 프롬프트를 고칠 여유. 이보다 줄면 Context가 잘리기 전에 프롬프트를 줄여야 한다.
+    assert MAX_SYSTEM_APPEND_CHARS - len(built) >= 1_000
+
+
+# --- 구현되지 않은 기능 ---
+
+
+def test_nothing_unimplemented_is_enabled() -> None:
+    assert {**Features().model_dump(), "device_protection": False} == FEATURES
+    assert not any(FEATURES.values())
+
+
+def test_unavailable_features_are_listed_as_not_available() -> None:
+    section = capabilities_section()
+    header, _, items = section.partition("\n\n- ")
+    assert "not implemented yet" in header and "Do not offer them" in header
+    for marker in ("freeze-dry", "QEMU", "`sds`", "Device-identity"):
+        assert marker in items
+    for kind in ("claude", "local", "openai"):
+        assert section in system_prompt(kind)
+
+
+def test_section_only_speaks_about_missing_features() -> None:
+    # 구현된 기능은 이 구역에서 빠질 뿐이다. 사용법은 그 기능과 함께 프롬프트에 추가한다.
+    partly = capabilities_section({**FEATURES, "vm": True, "sds_cli": True})
+    assert "QEMU" not in partly and "`sds`" not in partly and "freeze-dry" in partly
+    assert capabilities_section(dict.fromkeys(FEATURES, True)) == ""
+    assert "Not available" not in system_prompt("local", dict.fromkeys(FEATURES, True))
+
+
+def test_unknown_feature_flags_are_ignored() -> None:
+    assert capabilities_section({**FEATURES, "codex": False}) == capabilities_section()
+
+
+@pytest.mark.parametrize("config", [CLAUDE, OPENAI])
+def test_prompts_only_name_tools_that_exist(
+    config: ProviderConfig, world: Any, tmp_path: Path
+) -> None:
+    names = {tool.name for tool in tool_profile(config, world.scope).tools.list()}
+    prompt = system_prompt(config.kind)
+    mentioned = set(
+        re.findall(r"`(?:mcp__host__)?((?:terminal|exec|artifact|fs)_[a-z_]+)`", prompt)
+    )
+    assert mentioned and mentioned <= names
+    for prefix in set(re.findall(r"`((?:terminal|artifact|fs)_)\*`", prompt)):
+        assert any(name.startswith(prefix) for name in names)
