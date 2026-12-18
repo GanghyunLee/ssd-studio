@@ -95,7 +95,11 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
     terminals = TerminalService(
         resolve_launch=environments.terminal_launch,
         notify=lambda: events.publish({"type": "terminals_changed"}),
+        on_test_devices_cleared=lambda terminal_id, reason: events.publish(
+            {"type": "test_devices_cleared", "terminal_id": terminal_id, "reason": reason}
+        ),
     )
+    environments.add_role_listener(terminals.set_environment_role)
     artifacts = ArtifactService(state, events, projects, environments, exec_service, terminals)
     return StudioServices(
         data_dir=root,

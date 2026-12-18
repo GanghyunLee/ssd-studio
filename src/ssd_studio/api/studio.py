@@ -14,7 +14,15 @@ from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
 from ssd_studio import __version__
-from ssd_studio.models import Artifact, Environment, ExecResult, Project, SshHost, Workspace
+from ssd_studio.models import (
+    Artifact,
+    Environment,
+    EnvironmentRole,
+    ExecResult,
+    Project,
+    SshHost,
+    Workspace,
+)
 from ssd_studio.services import StudioServices
 from ssd_studio.services.artifacts import ArtifactSpec, TerminalRunResult
 from ssd_studio.services.environments import DiscoveredSshHost, SshHostSpec
@@ -44,6 +52,10 @@ class WorktreeCreate(_Request):
     new_branch: bool
     base: str | None = None
     path: str | None = None
+
+
+class EnvironmentRoleUpdate(_Request):
+    role: EnvironmentRole
 
 
 class ExecRequest(_Request):
@@ -146,6 +158,10 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         if refresh:
             return await environments.refresh()
         return environments.list()
+
+    @router.put("/environments/{environment_id}/role")
+    async def set_environment_role(environment_id: str, body: EnvironmentRoleUpdate) -> Environment:
+        return environments.set_role(environment_id, body.role)
 
     @router.get("/ssh-hosts")
     async def list_ssh_hosts() -> list[SshHost]:

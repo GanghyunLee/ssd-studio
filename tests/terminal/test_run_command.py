@@ -11,6 +11,7 @@ import pytest
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import CommandResult
 from ssd_studio.terminal import session as session_module
+from ssd_studio.terminal.session import AgentState
 
 if TYPE_CHECKING:
     from conftest import Harness, ShellCase
@@ -247,21 +248,67 @@ async def test_clearing_the_screen_inside_a_command(harness: Harness, shell: She
 
 async def test_timeout_leaves_the_command_running(harness: Harness, shell: ShellCase) -> None:
     terminal = await harness.ready(shell)
+    # 사용자 입력(`ready`) 뒤에는 프롬프트인지 모른다. 에이전트 명령이 정상 종료하면 확인된다.
+    assert harness.service.agent_state(terminal.id).prompt_unknown
+    first = await harness.service.run_command(terminal.id, shell.say("first_", "ok"), timeout=90)
+    assert first.exit_code == 0
+    assert not harness.service.agent_state(terminal.id).prompt_unknown
     result = await harness.service.run_command(terminal.id, shell.sleep, timeout=1.5)
     assert result.timed_out and result.exit_code is None and not result.interrupted
     released = harness.service.get(terminal.id)
     assert released.controller == "none" and released.agent_command is None
+    # 아직 도는 프로그램 안이다: 셸 프롬프트라고 볼 수 없다(테스트 SSD 지정을 적용하지 않는다).
+    assert harness.service.agent_state(terminal.id).prompt_unknown
 
     with pytest.raises(ConflictError) as raised:
         await harness.service.run_command(terminal.id, shell.say("too_", "early"))
     assert raised.value.code == "terminal_busy"
 
-    # 에이전트가 Ctrl-C로 중단시키면 다시 실행할 수 있다.
+    # 에이전트가 Ctrl-C로 중단시키면 다시 실행할 수 있다. 프로그램이 멈췄는지는 아직 모른다.
     await harness.service.send_agent_input(terminal.id, "\x03")
+    assert harness.service.agent_state(terminal.id).prompt_unknown
     after = await harness.service.run_command(
         terminal.id, shell.say("after_", "interrupt"), timeout=90
     )
     assert (after.output, after.exit_code) == ("after_interrupt", 0)
+    # 끝 표식과 함께 정상 종료한 명령이 프롬프트로 돌아왔음을 확인한다.
+    assert not harness.service.agent_state(terminal.id).prompt_unknown
+
+
+async def test_write_guard_is_checked_right_before_typing(
+    harness: Harness, shell: ShellCase
+) -> None:
+    """쓰기 직전 확인이 거짓이면 아무것도 입력하지 않고 `approval_stale`이다."""
+    terminal = await harness.ready(shell)
+    first = await harness.service.run_command(terminal.id, shell.say("first_", "ok"), timeout=90)
+    assert first.exit_code == 0
+    seen: list[AgentState] = []
+
+    def refuse(state: AgentState) -> bool:
+        seen.append(state)
+        return False
+
+    for attempt in (
+        harness.service.run_command(terminal.id, shell.say("guard_", "run"), guard=refuse),
+        harness.service.send_agent_input(
+            terminal.id, shell.say("guard_", "input") + "\r", guard=refuse
+        ),
+    ):
+        with pytest.raises(ConflictError) as raised:
+            await attempt
+        assert raised.value.code == "approval_stale"
+    assert [state.prompt_unknown for state in seen] == [False, False]
+    released = harness.service.get(terminal.id)
+    assert released.controller == "none" and released.agent_command is None
+    assert not harness.service.agent_state(terminal.id).prompt_unknown
+
+    # 확인이 참이면 그대로 실행한다. 입력하지 않은 앞의 두 호출은 화면에 흔적이 없다.
+    result = await harness.service.run_command(
+        terminal.id, shell.say("guard_", "ok"), timeout=90, guard=lambda state: True
+    )
+    assert (result.output, result.exit_code) == ("guard_ok", 0)
+    screen = harness.service.read_output(terminal.id, lines=200)
+    assert "guard_run" not in screen and "guard_input" not in screen
 
 
 async def test_user_input_is_rejected_and_takeover_interrupts(

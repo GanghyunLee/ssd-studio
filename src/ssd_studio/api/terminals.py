@@ -66,6 +66,12 @@ class TakeoverRequest(_Request):
     interrupt: bool = True
 
 
+class TestDevicesUpdate(_Request):
+    devices: list[str]
+    version: int
+    """화면이 본 `Terminal.test_devices_version`. 다르면 409 `test_devices_changed`."""
+
+
 class TerminalOutput(_Request):
     text: str
 
@@ -117,6 +123,12 @@ def create_terminal_router(terminals: TerminalService) -> APIRouter:
     async def takeover_terminal(terminal_id: str, body: TakeoverRequest | None = None) -> Terminal:
         interrupt = body.interrupt if body is not None else True
         return await terminals.takeover(terminal_id, interrupt=interrupt)
+
+    @router.put("/terminals/{terminal_id}/test-devices")
+    async def set_test_devices(terminal_id: str, body: TestDevicesUpdate) -> Terminal:
+        # 사용자만 지정한다: 이 경로는 세션 쿠키와 Host·Origin 검사(라우터 의존성)를 거친다.
+        # 에이전트 Tool에는 지정 API가 없다.
+        return terminals.set_test_devices(terminal_id, body.devices, expected_version=body.version)
 
     @router.get("/terminals/{terminal_id}/output")
     async def read_terminal_output(

@@ -8,6 +8,11 @@ export type EnvironmentKind = "powershell" | "cmd" | "gitbash" | "wsl" | "ssh" |
 export type Location = "local" | "wsl" | "remote";
 export type ShellFamily = "posix" | "powershell" | "cmd";
 export type Controller = "none" | "user" | "agent";
+/**
+ * What the user said the machine is for: `dev` (development PC) or `test` (a PC with real test
+ * SSDs). Studio never guesses it; only `test` terminals can have designated test devices.
+ */
+export type EnvironmentRole = "dev" | "test";
 
 export interface Project {
   id: string;
@@ -45,6 +50,7 @@ export interface Environment {
   location: Location;
   detail: string;
   available: boolean;
+  role: EnvironmentRole;
 }
 
 export interface SshHost {
@@ -55,6 +61,7 @@ export interface SshHost {
   user: string | null;
   identity_file: string | null;
   remote_shell: ShellFamily;
+  role: EnvironmentRole;
 }
 
 export interface Terminal {
@@ -69,6 +76,17 @@ export interface Terminal {
   created_at: string;
   controller: Controller;
   agent_command: string | null;
+  /**
+   * Test SSDs (device path strings) the user designated for this terminal. Only `test`
+   * environments have them; the server clears the list on reconnect, exit, container hop and
+   * role change. Dangerous agent commands on these devices run without asking in "allow all" mode.
+   */
+  test_devices: string[];
+  /**
+   * Version of `test_devices`; rises on every change, clear and role change. The designation PUT
+   * sends the version it saw and gets 409 `test_devices_changed` if the server moved on.
+   */
+  test_devices_version: number;
 }
 
 export interface Artifact {
@@ -209,9 +227,13 @@ export const STUDIO_EVENT_TYPES = [
   "terminals_changed",
   "artifacts_changed",
   "environments_changed",
+  "test_devices_cleared",
 ] as const;
 
 export type StudioEventType = (typeof STUDIO_EVENT_TYPES)[number];
+
+/** Why the server cleared a terminal's test devices without the user asking. */
+export type TestDevicesClearedReason = "container_hop" | "remote_hop" | "exited" | "role_changed";
 
 /** `/api/studio/events` message. Extra fields (e.g. ids) may accompany the type. */
 export interface StudioEvent {

@@ -15,7 +15,9 @@ from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
 
+from agent_claude import PermissionModeLabel
 from agent_core import SQLiteSessionStore, ToolRegistry
+from agent_core.tools import ToolApprovalMode
 from agent_core.tools.web_config import WebToolsConfig
 from agent_server.app import create_app
 from agent_server.auth import Authenticator
@@ -27,6 +29,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 from starlette.types import ASGIApp
 
+from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.prompt import system_prompt
 from ssd_studio.agent.providers import (
@@ -38,6 +41,7 @@ from ssd_studio.agent.providers import (
     ProviderEntry,
 )
 from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import policy_for, studio_tools
 from ssd_studio.errors import NotFoundError, StudioError, UnavailableError
 from ssd_studio.models import Project, Workspace
@@ -49,10 +53,24 @@ MAX_APPS = 8
 # 에이전트 작업은 빌드·테스트처럼 오래 걸린다. agent-loom 기본값(300초, 8단계)은 챗봇 기준이다.
 RUN_TIMEOUT = 1800.0
 MAX_STEPS = 50
-# Claude Code 자체 셸 Tool(Bash/PowerShell)의 명령은 SSD Studio 명령 분류기를 거치지 않는다.
-# 자체 Tool을 묻지 않고 실행하는 모드(bypassPermissions, auto)를 열면 "파괴적 명령은 항상 승인"
-# (docs 7)을 지킬 수 없으므로, 호출마다 묻는 default와 실행하지 않는 plan만 노출한다.
-CLAUDE_PERMISSION_MODES = ("default", "plan")
+# Claude Code 자체 셸 Tool(Bash/PowerShell)은 `claude_policy`(PreToolUse 훅)가 분류기로 판정한다.
+# 노출하는 모드는 셋이다.
+# - "일반"(default): 위험하면 정책이 묻고, 나머지는 SDK 기본 흐름. 호스트 Tool은 매번 묻는다.
+# - "모두 허용"(acceptEdits): 위험하면 정책이 묻고, 나머지는 정책이 허용한다. 호스트 Tool 게이트는
+#   bypass라 Studio Tool은 force 요청(파괴적 작업)만 묻는다.
+# - "계획"(plan): SDK 계획 모드. 읽기 전용 호출은 실행된다. 셸의 위험한 장치 작업은 정책의 ask를
+#   agent-loom이 deny로 바꿔 거부되고, 호스트 Tool 게이트는 read_only다.
+# bypassPermissions·auto는 훅을 거치더라도 SDK 쪽 의미가 달라 열지 않는다.
+CLAUDE_PERMISSION_MODES = ("default", "acceptEdits", "plan")
+CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
+    "acceptEdits": PermissionModeLabel(
+        "모두 허용",
+        "셸 명령과 파일 편집은 묻지 않고, 위험한 장치 작업만 물어요. "
+        "다른 호스트로 넘어가는 명령은 막아요.",
+    ),
+}
+# "모두 허용"에서 Studio Tool은 force(파괴적, 테스트 SSD 지정으로 풀리지 않음)일 때만 묻는다.
+CLAUDE_HOST_TOOL_APPROVAL_MODES: dict[str, ToolApprovalMode] = {"acceptEdits": "bypass"}
 # 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
 _NO_API_KEY = "not-needed"
 
@@ -136,10 +154,18 @@ def tool_profile(config: ProviderConfig, scope: WorkspaceScope) -> WebToolProfil
     tools = studio_tools(scope)
     if not isinstance(config, ClaudeProvider):
         tools += workspace_tools(scope.workspace_path)
+        return WebToolProfile(
+            tools=ToolRegistry(tools),
+            tool_policy=policy_for(tools),
+            context_providers=(StudioContextProvider(scope),),
+        )
     return WebToolProfile(
         tools=ToolRegistry(tools),
         tool_policy=policy_for(tools),
         context_providers=(StudioContextProvider(scope),),
+        command_policy=claude_command_policy(scope.services),
+        permission_mode_labels=CLAUDE_PERMISSION_MODE_LABELS,
+        host_tool_approval_modes=CLAUDE_HOST_TOOL_APPROVAL_MODES,
     )
 
 
@@ -177,6 +203,10 @@ class AgentHub:
         self._sessions_dir = data_dir / "sessions"
         self._authenticator = authenticator
         self._max_apps = max_apps
+        # 공유 터미널마다 에이전트가 보낸 입력. 앱마다 두면 앱을 닫거나 다시 만들 때(한도 초과, 설정
+        # 변경) 사라지는데 터미널과 그 줄은 남으므로, 서버 수명 동안 하나를 모든 앱의 Tool이 함께
+        # 쓴다.
+        self.terminal_inputs = TerminalInputs()
         # 주소로 찾는 캐시. `_live`에는 캐시에서 빠져 닫히는 중인 앱도 남는다(`aclose`가 기다린다).
         self._apps: OrderedDict[tuple[str, str], AgentApp] = OrderedDict()
         self._live: set[AgentApp] = set()
@@ -303,7 +333,9 @@ class AgentHub:
         services = self._services
         # Tool의 approval()이 루프에서 블로킹 탐지를 일으키지 않게 실행 환경을 미리 탐지해 둔다.
         await asyncio.to_thread(services.environments.detect)
-        scope = WorkspaceScope(services, project.id, workspace.id, workspace.path)
+        scope = WorkspaceScope(
+            services, project.id, workspace.id, workspace.path, self.terminal_inputs
+        )
         settings = provider_settings(config, label, workspace.path, self.providers.path)
         profile = tool_profile(config, scope)
         sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}.sqlite3")

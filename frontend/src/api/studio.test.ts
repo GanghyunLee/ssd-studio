@@ -33,6 +33,7 @@ const sshInput = {
   user: "qa",
   identity_file: null,
   remote_shell: "posix" as const,
+  role: "test" as const,
 };
 
 const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "search"> & { search?: string }][] = [
@@ -68,6 +69,11 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
     (api) => api.listEnvironments({ refresh: true }),
     { method: "GET", path: "/api/studio/environments", body: undefined, search: "?refresh=true" },
   ],
+  [
+    "setEnvironmentRole",
+    (api) => api.setEnvironmentRole("wsl:Ubuntu", "test"),
+    { method: "PUT", path: "/api/studio/environments/wsl%3AUbuntu/role", body: { role: "test" } },
+  ],
   ["listSshHosts", (api) => api.listSshHosts(), { method: "GET", path: "/api/studio/ssh-hosts", body: undefined }],
   ["createSshHost", (api) => api.createSshHost(sshInput), { method: "POST", path: "/api/studio/ssh-hosts", body: sshInput }],
   ["updateSshHost", (api) => api.updateSshHost("h1", sshInput), { method: "PUT", path: "/api/studio/ssh-hosts/h1", body: sshInput }],
@@ -90,6 +96,15 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
     "takeoverTerminal",
     (api) => api.takeoverTerminal("t1", { interrupt: true }),
     { method: "POST", path: "/api/studio/terminals/t1/takeover", body: { interrupt: true } },
+  ],
+  [
+    "setTerminalTestDevices",
+    (api) => api.setTerminalTestDevices("t1", ["/dev/nvme1n1", "\\\\.\\PhysicalDrive2"], 3),
+    {
+      method: "PUT",
+      path: "/api/studio/terminals/t1/test-devices",
+      body: { devices: ["/dev/nvme1n1", "\\\\.\\PhysicalDrive2"], version: 3 },
+    },
   ],
   [
     "readTerminalOutput",

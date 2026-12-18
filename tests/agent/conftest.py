@@ -17,7 +17,7 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from agent_core import AgentService, LoopAgentRuntime, ToolContext
+from agent_core import AgentService, LoopAgentRuntime, Tool, ToolApprovalRequest, ToolContext
 from agent_core.llm import LLMResponse
 from agent_core.testing import MockLLMProvider
 from agent_server.composition import ComposedService, WebToolProfile
@@ -28,12 +28,14 @@ from ssd_studio.agent import hub as hub_module
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL, install_agent
 from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.app import create_app
-from ssd_studio.errors import NotFoundError
+from ssd_studio.errors import ConflictError, NotFoundError
 from ssd_studio.models import (
     CommandResult,
     Environment,
+    EnvironmentRole,
     ExecResult,
     Project,
     ShellFamily,
@@ -44,6 +46,7 @@ from ssd_studio.services.artifacts import ArtifactService
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.projects import ProjectService, workspace_id_for
 from ssd_studio.services.state import StateStore
+from ssd_studio.terminal.session import AgentState, WriteGuard
 
 PORT = 8765
 ENVIRONMENTS: dict[str, tuple[Environment, ShellFamily]] = {
@@ -68,6 +71,11 @@ class FakeEnvironments:
     def __init__(self) -> None:
         self.detected = 0
         self.protected: tuple[str, ...] = ()
+        self.roles: dict[str, EnvironmentRole] = {}
+        """역할을 바꾼 환경(`set_role`). 없으면 `ENVIRONMENTS`의 값(dev)."""
+
+    def set_role(self, environment_id: str, role: EnvironmentRole) -> None:
+        self.roles[environment_id] = role
 
     def set_protected_env(self, names: Iterable[str]) -> None:
         self.protected = tuple(names)
@@ -76,12 +84,14 @@ class FakeEnvironments:
         self.detected += 1
 
     def list(self) -> list[Environment]:
-        return [environment for environment, _ in ENVIRONMENTS.values()]
+        return [self.get(environment_id) for environment_id in ENVIRONMENTS]
 
     def get(self, environment_id: str) -> Environment:
         if environment_id not in ENVIRONMENTS:
             raise NotFoundError(f"실행 환경을 찾을 수 없다: {environment_id}")
-        return ENVIRONMENTS[environment_id][0]
+        environment = ENVIRONMENTS[environment_id][0]
+        role = self.roles.get(environment_id)
+        return environment if role is None else environment.model_copy(update={"role": role})
 
     def shell_family(self, environment_id: str) -> ShellFamily:
         self.get(environment_id)
@@ -92,18 +102,114 @@ RunCommand = Callable[[str, str, float], CommandResult]
 
 
 class FakeTerminals:
-    """`TerminalService` 중 Tool과 Context가 쓰는 부분. 시그니처는 실제 서비스와 같게 둔다."""
+    """`TerminalService` 중 Tool과 Context가 쓰는 부분. 시그니처는 실제 서비스와 같게 둔다.
+
+    제어권은 실제 서비스처럼 바뀐다. 에이전트 명령·입력 동안 "agent", 끝나면 "none", 사용자 입력과
+    제어권 가져오기는 "user"다. 사용자가 줄 끝 없이 입력했으면 다음 명령 앞에서 그 줄을 지우고
+    (`line_clears`), 제어권만 가져갔으면 지우지 않는다.
+    """
 
     def __init__(self) -> None:
         self._terminals: dict[str, Terminal] = {}
+        self._user_partial: set[str] = set()
         self.output: dict[str, str] = {}
         self.commands: list[tuple[str, str, float]] = []
         self.inputs: list[tuple[str, str]] = []
+        self.line_clears: list[str] = []
         self.created: list[dict[str, Any]] = []
         self.on_run: RunCommand = lambda terminal_id, command, timeout: CommandResult(
             output=f"ran: {command}", exit_code=0
         )
         self.error: Exception | None = None
+        self._devices: dict[str, tuple[tuple[str, ...], int]] = {}
+        self.cleared: list[tuple[str, str]] = []
+        self._prompt_unknown: set[str] = set()
+        self._activity: dict[str, int] = {}
+        self.before_write: Callable[[str], None] | None = None
+        """입력 직전(쓰기 락을 얻기 전 대기 중)에 일어나는 일. 대기 중 상태 변화를 흉내낸다."""
+
+    def agent_state(self, terminal_id: str) -> AgentState:
+        devices, version = self.test_devices(terminal_id)
+        return AgentState(
+            devices,
+            version,
+            terminal_id in self._prompt_unknown,
+            self._activity.get(terminal_id, 0),
+        )
+
+    def _before_write(self, terminal_id: str, guard: WriteGuard | None) -> None:
+        """실제 세션처럼 대기 뒤 쓰기 락 안에서 `guard`를 확인한다."""
+        if self.before_write is not None:
+            self.before_write(terminal_id)
+        if guard is not None and not guard(self.agent_state(terminal_id)):
+            raise ConflictError("입력 직전 상태가 바뀌었다", code="approval_stale")
+
+    def _user_acted(self, terminal_id: str) -> None:
+        self._activity[terminal_id] = self._activity.get(terminal_id, 0) + 1
+        self._prompt_unknown.add(terminal_id)
+
+    # --- 테스트 SSD 지정 (실제 서비스와 같은 규칙: test 환경, 실행 중인 터미널만) ---
+
+    def set_test_devices(self, terminal_id: str, devices: list[str]) -> Terminal:
+        terminal = self.get(terminal_id)
+        if terminal.environment.role != "test":
+            raise ConflictError("test 환경이 아니다", code="environment_not_test")
+        if terminal.status != "running":
+            raise ConflictError("종료된 터미널이다", code="terminal_exited")
+        _, version = self._devices.get(terminal_id, ((), 0))
+        self._devices[terminal_id] = (tuple(dict.fromkeys(devices)), version + 1)
+        return self._sync(terminal_id)
+
+    def test_devices(self, terminal_id: str) -> tuple[tuple[str, ...], int]:
+        self.get(terminal_id)
+        return self._devices.get(terminal_id, ((), 0))
+
+    def clear_test_devices(self, terminal_id: str, reason: str) -> bool:
+        devices, version = self._devices.get(terminal_id, ((), 0))
+        if terminal_id not in self._terminals or not devices:
+            return False
+        self._devices[terminal_id] = ((), version + 1)
+        self._sync(terminal_id)
+        self.cleared.append((terminal_id, reason))
+        return True
+
+    def set_environment_role(self, environment_id: str, role: EnvironmentRole) -> None:
+        """실행 환경 역할이 바뀌었다(실제 서비스처럼 열린 터미널에 반영하고 dev면 지정을 지운다)."""
+        for terminal_id, terminal in list(self._terminals.items()):
+            if terminal.environment.id != environment_id:
+                continue
+            environment = terminal.environment.model_copy(update={"role": role})
+            self._terminals[terminal_id] = terminal.model_copy(update={"environment": environment})
+            devices, version = self._devices.get(terminal_id, ((), 0))
+            self._devices[terminal_id] = (devices if role == "test" else (), version + 1)
+            self._sync(terminal_id)
+
+    def _sync(self, terminal_id: str) -> Terminal:
+        devices, _ = self._devices.get(terminal_id, ((), 0))
+        terminal = self._terminals[terminal_id].model_copy(update={"test_devices": list(devices)})
+        self._terminals[terminal_id] = terminal
+        return terminal
+
+    def _set_controller(self, terminal_id: str, controller: str) -> None:
+        terminal = self._terminals[terminal_id]
+        self._terminals[terminal_id] = terminal.model_copy(update={"controller": controller})
+
+    def type_user(self, terminal_id: str, data: str) -> None:
+        """사용자가 터미널에 입력했다(`write_user_input`)."""
+        self.get(terminal_id)
+        if data.endswith(("\r", "\n", "\x03", "\x15")):
+            self._user_partial.discard(terminal_id)
+        else:
+            self._user_partial.add(terminal_id)
+        self._user_acted(terminal_id)
+        self._set_controller(terminal_id, "user")
+
+    def take_over(self, terminal_id: str) -> None:
+        """사용자가 제어권만 가져갔다(`takeover`). 줄은 지우지 않는다."""
+        self.get(terminal_id)
+        self._user_partial.discard(terminal_id)
+        self._user_acted(terminal_id)
+        self._set_controller(terminal_id, "user")
 
     def add(
         self,
@@ -112,12 +218,16 @@ class FakeTerminals:
         *,
         workspace_id: str | None,
         title: str | None = None,
+        role: EnvironmentRole | None = None,
         **changes: Any,
     ) -> Terminal:
+        environment = ENVIRONMENTS[environment_id][0]
+        if role is not None:
+            environment = environment.model_copy(update={"role": role})
         terminal = Terminal(
             id=terminal_id,
             title=title or terminal_id,
-            environment=ENVIRONMENTS[environment_id][0],
+            environment=environment,
             workspace_id=workspace_id,
             created_at=datetime(2026, 1, 1, tzinfo=UTC),
             **changes,
@@ -171,18 +281,41 @@ class FakeTerminals:
         command: str,
         *,
         timeout: float = 120.0,  # noqa: ASYNC109
+        guard: WriteGuard | None = None,
     ) -> CommandResult:
         self.get(terminal_id)
         if self.error is not None:
             raise self.error
+        self._before_write(terminal_id, guard)
+        if terminal_id in self._user_partial:
+            self._user_partial.discard(terminal_id)
+            self.line_clears.append(terminal_id)
         self.commands.append((terminal_id, command, timeout))
-        return self.on_run(terminal_id, command, timeout)
+        self._set_controller(terminal_id, "agent")
+        self._prompt_unknown.add(terminal_id)
+        try:
+            result = self.on_run(terminal_id, command, timeout)
+        finally:
+            self._set_controller(terminal_id, "none")
+        # 실제 세션처럼 끝 표식을 보고 정상 종료했을 때만 프롬프트로 돌아왔다고 본다.
+        if not (result.timed_out or result.interrupted or result.exit_code is None):
+            self._prompt_unknown.discard(terminal_id)
+        return result
 
-    async def send_agent_input(self, terminal_id: str, text: str) -> None:
+    async def send_agent_input(
+        self, terminal_id: str, text: str, *, guard: WriteGuard | None = None
+    ) -> None:
         self.get(terminal_id)
         if self.error is not None:
             raise self.error
+        self._before_write(terminal_id, guard)
         self.inputs.append((terminal_id, text))
+        self._prompt_unknown.add(terminal_id)
+        self._set_controller(terminal_id, "none")
+
+    async def close(self, terminal_id: str) -> None:
+        self.get(terminal_id)
+        del self._terminals[terminal_id]
 
     async def aclose(self) -> None:
         return None
@@ -264,7 +397,7 @@ def world(tmp_path: Path) -> World:
         terminals=terminals,
         exec=exec_service,
         environments=environments,
-        scope=WorkspaceScope(services, project.id, workspace_id, project.path),
+        scope=WorkspaceScope(services, project.id, workspace_id, project.path, TerminalInputs()),
     )
 
 
@@ -275,8 +408,15 @@ def tool_ctx() -> ToolContext:
     )
 
 
+def approval_of(tool: Tool[Any], args: Any, ctx: ToolContext) -> ToolApprovalRequest:
+    """승인을 묻는 호출의 요청. 묻지 않으면(None) 실패한다."""
+    request = tool.approval(args, ctx)
+    assert request is not None, tool.name
+    return request
+
+
 class RecordingChannel:
-    """승인 요청을 기록하고 정해 둔 답을 돌려주는 승인 채널."""
+    """승인 요청을 기록하고 정해 둔 답을 돌려주는 승인 채널(`answer`: True는 허용, False는 거절)."""
 
     def __init__(self, answer: bool) -> None:
         self.answer = answer

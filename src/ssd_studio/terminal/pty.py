@@ -7,9 +7,19 @@
 from __future__ import annotations
 
 import sys
+from collections.abc import Callable
+from contextlib import AbstractContextManager
 from typing import Protocol
 
 from ssd_studio.models import LaunchSpec
+
+WriteGate = Callable[[], AbstractContextManager[bool]]
+"""쓰기 조각마다 부르는 확인. 돌려준 context 안에서 확인 결과(bool)를 보고 그 조각을 쓴다.
+
+거짓이면 그 조각과 남은 조각을 쓰지 않고 돌아온다(`write`가 그때까지 쓴 바이트 수를 돌려준다).
+context는 조각을 다 쓸 때까지 열려 있다(세션이 테스트 SSD 지정 변경과 같은 lock을 잡는다). 조각
+쓰기는 PTY가 쓰기 가능할 때만 하므로 막히지 않는다.
+"""
 
 
 class PtyProcess(Protocol):
@@ -22,8 +32,13 @@ class PtyProcess(Protocol):
         """출력이 올 때까지 블록한다. 프로세스가 끝났거나 `close`되면 `b""`를 반환한다."""
         ...
 
-    def write(self, data: bytes) -> None:
-        """입력을 모두 쓴다. 자식이 읽지 않으면 블록할 수 있다. 실패 시 OSError."""
+    def write(self, data: bytes, gate: WriteGate | None = None) -> int:
+        """입력을 모두 쓰고 쓴 바이트 수를 돌려준다. 자식이 읽지 않으면 블록할 수 있다. 실패 시
+        OSError.
+
+        `gate`가 있으면 PTY가 쓰기 가능해진 뒤 조각마다 그 안에서 확인하고 쓴다(`WriteGate`).
+        확인이 거짓이면 멈추고 그때까지 쓴 바이트 수(`len(data)`보다 작다)를 돌려준다.
+        """
         ...
 
     def resize(self, cols: int, rows: int) -> None: ...

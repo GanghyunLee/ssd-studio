@@ -79,8 +79,8 @@ Agent Tool ───────────┘            (StudioServices)
 |---|---|
 | `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물) |
 | `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
-| `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
-| `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행 |
+| `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD, 실행 환경 역할 |
+| `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 테스트 SSD 지정 |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
 | `ArtifactService` | 프로젝트별 CLI 산출물 등록, 실행(터미널 표시 또는 캡처) |
 | `EventBus` | 상태 변경 알림(`projects_changed`, `terminals_changed`, …) |
@@ -88,7 +88,7 @@ Agent Tool ───────────┘            (StudioServices)
 데이터 디렉터리: Windows `%LOCALAPPDATA%\SSDStudio`, 그 외 `~/.local/share/ssd-studio`. `SSD_STUDIO_HOME`으로 재정의한다. POSIX에서는 0700으로 만들고, 이미 있으면 그룹·기타 권한을 뺀다. Windows는 상속 ACL을 그대로 쓴다.
 
 ```
-<data>/studio.json                         프로젝트, SSH 호스트, 산출물
+<data>/studio.json                         프로젝트, SSH 호스트, 산출물, 로컬·WSL 환경 역할(`environment_roles`)
 <data>/providers.yaml                      Provider 설정 (사용자 편집)
 <data>/sessions/<workspace_id>/<provider_id>.sqlite3   대화 기록
 ```
@@ -99,13 +99,16 @@ Agent Tool ───────────┘            (StudioServices)
 Project     { id, name, path, is_git, exists }
 Workspace   { id, project_id, path, kind: "root"|"worktree", branch, head, is_main, locked, prunable }
             id = sha1(정규화한 절대 경로)[:12]. 저장하지 않고 `git worktree list --porcelain`에서 유도
-Environment { id, kind, label, location, detail, available }
+Environment { id, kind, label, location, detail, available, role }
             kind: "powershell"|"cmd"|"gitbash"|"wsl"|"ssh"|"bash"   (향후 "qemu")
             location: "local"|"wsl"|"remote"                         (향후 "vm")
+            role: "dev"|"test" (EnvironmentRole, 기본 "dev". 7.1)
             id 예: "powershell", "cmd", "gitbash", "wsl:Ubuntu", "ssh:<host_id>"
-SshHost     { id, name, host, port, user, identity_file?, remote_shell: "posix"|"powershell"|"cmd" }
+SshHost     { id, name, host, port, user, identity_file?, remote_shell: "posix"|"powershell"|"cmd",
+              role: "dev"|"test" }
 Terminal    { id, title, environment: Environment, workspace_id?, cwd?, status: "running"|"exited",
-              exit_code?, created_at, controller: "none"|"user"|"agent", agent_command? }
+              exit_code?, created_at, controller: "none"|"user"|"agent", agent_command?,
+              test_devices: string[], test_devices_version: int (7.4) }
 Artifact    { id, project_id, name, path, environment_id, args, cwd?, description? }
 ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 ```
@@ -143,6 +146,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | POST | `/projects/{id}/worktrees` | `{branch, new_branch, base?, path?}` → `Workspace` |
 | DELETE | `/projects/{id}/worktrees/{workspace_id}` | `?force=&close_terminals=` → `{removed, already_removed, leftover_path}`. main worktree는 거부(409 `main_worktree`). 실행 중인 터미널이 있으면 409 `worktree_in_use`(`close_terminals=true`면 그 Workspace의 터미널을 닫고 진행). Git 등록이 지워졌으면 폴더 삭제에 실패해도 성공으로 보고 남은 폴더를 `leftover_path`로 알린다(빈 폴더만 지우고 재귀 삭제하지 않음). 이미 제거한 Workspace 재요청은 `already_removed: true` |
 | GET | `/environments?refresh=` | `Environment[]`. `refresh=true`면 로컬 셸을 다시 탐지한다 |
+| PUT | `/environments/{id}/role` | `{role: "dev"\|"test"}` → `Environment`. 실행 환경 역할(7.1) |
 | GET/POST | `/ssh-hosts` | `SshHost[]` / 생성 |
 | PUT/DELETE | `/ssh-hosts/{id}` | 수정 / 삭제 |
 | GET | `/ssh-hosts/discovered` | `~/.ssh/config`의 Host 항목 |
@@ -151,6 +155,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | PATCH | `/terminals/{id}` | `{title}` |
 | DELETE | `/terminals/{id}` | 세션 종료 |
 | POST | `/terminals/{id}/takeover` | 사용자가 에이전트로부터 제어권 회수 `{interrupt: bool}` |
+| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int}` → `Terminal`. 테스트 SSD 목록 전체를 바꾼다. `version`은 화면이 본 `test_devices_version`이고 필수다(7.4) |
 | GET | `/terminals/{id}/output` | `?lines=` → `{text}` (ANSI 제거) |
 | GET | `/projects/{id}/artifacts` | `Artifact[]` |
 | POST | `/projects/{id}/artifacts` | 등록 |
@@ -170,7 +175,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | C→S | `{type:"input", data}` , `{type:"resize", cols, rows}` |
 | S→C | `{type:"output", data}` (접속 직후 버퍼 재생 포함), `{type:"state", terminal: Terminal}`, `{type:"input_rejected", reason}` |
 
-`/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다.
+`/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다. 테스트 SSD 지정이 사용자 조작 밖에서 지워지면 `{type: "test_devices_cleared", terminal_id, reason: "exited"|"container_hop"|"remote_hop"|"role_changed"}`를 보낸다(7.4).
 
 ### 4.4 Agent
 
@@ -237,7 +242,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 | Tool | 승인 | 설명 |
 |---|---|---|
-| `terminal_list` | 없음 | 터미널 세션과 실행 대상 |
+| `terminal_list` | 없음 | 터미널 세션과 실행 대상. test 환경 터미널에는 사용자가 지정한 테스트 SSD도 보인다(7.4) |
 | `terminal_read` | 없음 | 세션 최근 출력 |
 | `terminal_open` | 필요 | 새 터미널 세션 |
 | `terminal_run` | 필요 | 공유 터미널에서 명령 실행, 출력과 exit code 반환 |
@@ -248,23 +253,362 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 | 파일 Tool (Local/OpenAI) | 쓰기만 필요 | agent-loom Workspace 파일 Tool |
 
 - 터미널 Tool은 그 Workspace의 터미널과 Workspace에 속하지 않은 터미널만 다룬다. 다른 Workspace의 터미널은 없는 것으로 취급한다.
-- 승인 내용에는 실행 대상(환경 이름, 로컬/WSL/원격과 접속 주소), 터미널, 실행할 명령 전체가 들어간다.
-- 승인 요청을 받을 수 없는 Run(클라이언트가 `tool_approvals`를 보내지 않은 경우)에서는 "필요" Tool이 실행되지 않는다.
-- Claude에서는 위 Tool이 `mcp__host__<이름>`으로 보인다. Claude Code 자체 Tool(파일, Bash/PowerShell)은 Claude Code의 권한 모드를 따른다.
+- 승인은 agent-loom 승인 게이트(`Tool.approval`)가 묻는다. `terminal_open`은 판정 없이 일반 승인을 요청한다. 명령을 실행하거나 터미널에 입력하는 Tool(이하 명령 Tool: `terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류하고(7.2) 판정 규칙(7.5)으로 `force`와 카드 내용을 정한다. 다른 호스트로 넘어가는 명령은 묻지 않고 실행하지 않는다. 사용자가 등록한 `artifact_run`만 예외로 실행한다(7.5).
+- 권한 모드와 게이트:
 
-## 7. 안전 정책 (MVP 범위)
+  | Provider | 표시 | 권한 모드 | 게이트 | 일반 요청 | `force` 요청 |
+  |---|---|---|---|---|---|
+  | Local LLM·OpenAI 호환 | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
+  | | 모두 허용 | `bypassPermissions` | `bypass` | 묻지 않고 실행 | 묻는다 |
+  | Claude | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
+  | | 모두 허용 | `acceptEdits` | `bypass` (`host_tool_approval_modes`, 7.7) | 묻지 않고 실행 | 묻는다 |
+  | | 계획 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
 
-- 명령 분류기(`safety/`)가 에이전트 경로의 명령을 검사한다. 저장 장치에 파괴적일 수 있는 패턴(`nvme format`, `sanitize`, `dd of=/dev/…`, `mkfs`, `diskpart`, `Format-Volume`, `Clear-Disk`, 펌웨어 갱신 등)은 **bypass 모드에서도 승인을 요구**한다(`force`).
-- 이 검사는 `TerminalService`/`ExecService` 앞단의 Tool 실행 계층에서 강제하며 프롬프트에만 의존하지 않는다.
-- 한계: 패턴 기반 휴리스틱이다. 스크립트, 별칭, 외부 실행 파일을 통한 장치 접근은 탐지하지 못한다. 사용자가 터미널에 직접 입력하는 명령은 검사하지 않는다. 안전을 보장하는 장치가 아니다.
-- 한계(Claude): 분류기는 SSD Studio Tool만 검사한다. Claude Code 자체 셸 Tool(Bash/PowerShell)의 명령은 분류기를 거치지 않는다. 그래서 Claude Provider는 권한이 필요한 자체 Tool 호출마다 승인을 묻는 `default`와 실행하지 않는 `plan` 권한 모드만 노출한다(`bypassPermissions`, `auto`는 노출하지 않는다). `default`에서도 자체 셸의 승인 요청에는 파괴적 명령 경고가 붙지 않는다. 나머지 모드를 열려면 agent-loom에 자체 Tool 호출을 검사하는 훅이 필요하다.
+  승인이 없는 Tool(`terminal_list`, `terminal_read`, `artifact_list`)은 모든 모드에서 실행한다. 사용자가 거부하거나 승인 시한이 지나면 실행하지 않고 모델에 오류를 돌려준다. 승인 요청을 받을 수 없는 Run(클라이언트가 `tool_approvals`를 보내지 않은 경우)에서는 묻는 호출을 실행하지 않는다. 한 번 허용한 명령·대상을 기억해 다시 묻지 않는 기능은 없다.
+- 승인 카드(`details`) 항목:
+
+  | 항목 | 내용 |
+  |---|---|
+  | `작업`, `대상`, `터미널` | 작업 종류, 실행 대상(환경 이름, 로컬/WSL/원격과 접속 주소), 터미널. 확인할 수 없으면 "확인할 수 없는 터미널: …", "확인할 수 없는 실행 환경: …" |
+  | `명령` / `입력` | 실행할 명령 전체. `terminal_send_input`은 제어 문자를 `<Enter>`, `<Ctrl-C>`, `<Esc>`처럼 보인다 |
+  | `산출물`, `방식`, `작업 디렉터리` | `artifact_run`: 등록 경로·기본 인수·추가 인수로 만든 명령 줄, 실행 방식(출력 캡처, 새 공유 터미널, 공유 터미널), 작업 디렉터리. 명령을 만들 수 없으면 `확인` |
+  | `줄에 남은 입력` | 그 터미널에 에이전트가 보낸 글이 남아 있을 때 끝 400자(7.6) |
+  | `경고` | op가 있을 때. 장치 도구 op가 있으면 "저장 장치의 데이터를 지우거나 바꿀 수 있습니다. 대상 장치를 확인하세요.", 판정 불가(`?`) op뿐이면 "이 명령이 저장 장치에 쓰는지 확인할 수 없습니다. 쓰기 대상을 확인하세요." |
+  | `사유` | op마다 "사유 (대상: …)", 대상이 없으면 "(대상 모름)", 일부만 알면 ", 그 밖에 모르는 대상"을 붙인다. test 환경에서 지정을 적용할 수 있으면 대상마다 `[테스트 SSD]` 또는 `[지정 안 됨]`을 붙인다. 장치 도구 op가 앞, 판정 불가 사유가 뒤 |
+  | `테스트 SSD` | test 환경에서 op가 있을 때: `지정: …`(모두 포함이면 "— 모든 대상이 지정에 포함됨(모두 허용 모드에서는 묻지 않음)"), `지정 없음`, `적용 안 함: <까닭>`. 대화형 컨테이너·VM 진입이면 판정과 무관하게 "실행하면 이 터미널의 테스트 SSD 지정을 지운다" |
+
+- 실행 직전 재판정: 승인을 요청할 때 (분류한 문자열, op 집합, 실행 대상, `force`, 파괴적이면 (역할, 지정 버전))을 Tool 인스턴스에 호출별로 기록한다(최근 256개). 실행을 시작할 때(터미널 제어를 얻거나 프로세스를 띄우기 전) 같은 값을 다시 만들어 비교하고, 다음 중 하나면 실행하지 않고 다시 호출해 새 승인을 받으라는 오류를 모델에 돌려준다.
+  - 명령 줄이나 실행 대상(실행 환경, 작업 디렉터리, 터미널, 그 터미널에 남은 입력, 산출물 실행 방식)이 바뀜
+  - 승인 때 없던 op가 생김
+  - 승인 때 `force`가 아니었는데 지금 `force`임
+  - 파괴적 판정이 기댄 역할이나 테스트 SSD 지정 버전이 바뀜(같은 목록을 다시 지정해도 버전은 오른다)
+
+  승인 카드가 떠 있는 동안 사용자나 다른 호출이 터미널에 입력했거나, 산출물 등록·역할·지정이 바뀐 경우다. 기록이 없으면(256개 밖으로 밀려남) op가 없을 때만 실행한다. 카드의 표시 전용 값(터미널 제목 등)은 비교하지 않는다. 지정 덕에 묻지 않은 호출은 재판정 뒤 입력 직전에 한 번 더 확인한다(쓰기 직전 확인, 7.5).
+- Claude에서는 위 Tool이 `mcp__host__<이름>`으로 보인다. Claude Code 자체 셸 Tool(`Bash`, `PowerShell`)은 Studio의 명령 정책(7.7)을 거치고, 그 밖의 자체 Tool(파일 등)은 Claude Code 권한 모드를 따른다.
+- Local LLM·OpenAI 호환의 파일 Tool(agent-loom)은 분류기를 거치지 않는다. 쓰기만 `force` 없는 승인을 요청한다.
+
+## 7. 안전 정책
+
+이 절은 지금 동작만 적는다. 방어 대상은 실수하는 에이전트(엉뚱한 디스크, 잘못된 옵션)이고 악의적 우회는 대상이 아니다. 분류기와 승인은 실수를 잡는 그물이고 보안 경계가 아니다. **안전을 보장하지 않는다.** 분류기는 범용 파괴적 명령 탐지기가 아니라 알려진 장치 제어 도구의 대상 식별과 대표적인 위험 명령에 집중한다.
+
+- 실행 환경 역할(7.1)이 "묻지 않고 장치에 쓸 수 있는 곳"의 기준이다.
+- 분류기(7.2)는 명령 문자열에서 장치 작업(op)과 그 대상, 다른 호스트·컨테이너 진입(hop)을 찾는다.
+- 테스트 PC의 터미널에서는 사용자가 지정한 테스트 SSD(7.3, 7.4)만 대상인 작업을 "모두 허용"에서 묻지 않는다.
+- 판정 규칙(7.5)은 Studio 명령 Tool과 Claude 자체 셸(7.7)이 함께 쓴다.
+
+### 7.1 실행 환경 역할
+
+| 역할 | 뜻 | 위험한 장치 작업 |
+|---|---|---|
+| `dev` (개발 PC, 기본값) | 로컬 셸, WSL2, 개발용 원격 호스트 | 언제나 묻는다("모두 허용" 포함) |
+| `test` (테스트 PC) | 실제 테스트 SSD가 연결된 PC | 그 터미널에 지정한 테스트 SSD만 대상이면 "모두 허용"에서 묻지 않는다. 그 밖은 묻는다(7.5) |
+
+- 역할은 사용자가 고른다. Studio는 추측하지 않는다.
+  - SSH 호스트: 등록·수정 폼에서 고르고 `studio.json`의 `ssh_hosts[*].role`에 저장한다. 값이 없는 옛 항목은 `dev`로 읽는다.
+  - 로컬·WSL 환경: 설정 › 실행 환경에서 고르고 `studio.json`의 `environment_roles: {env_id: role}`에 저장한다. `dev`는 기본값이라 항목을 지운다. 지금 탐지된 환경 id만 받는다(없으면 404). 잘못된 값과 `ssh:` 키는 읽을 때 버린다.
+  - REST: `PUT /api/studio/environments/{id}/role` `{role}`(4.2). ssh id도 받는다.
+- 역할이 바뀌면 열린 터미널의 `environment.role`에 반영하고, `test`가 아니게 되면 그 터미널의 지정을 지운다(7.4). SSH 호스트를 지우면 그 환경의 터미널을 `dev`로 본다.
+- 확인할 수 없는 환경(없는 터미널·실행 환경)은 `dev`로 본다.
+- 격리된 QEMU 역할은 없다([roadmap.md](roadmap.md)).
+- 한계: 서비스를 거치지 않고 `studio.json`을 직접 고친 역할은 서버를 다시 시작해야 반영된다.
+
+### 7.2 명령 분류기 (`ssd_studio.safety`)
+
+알려진 장치 제어 도구의 호출과 장치 경로로의 쓰기를 찾아 무엇을(사유) 어디에(대상) 하는지 낸다. 임의 실행 파일·스크립트의 내부는 분석하지 않는다. 승인 기준은 [safety-must-catch.md](safety-must-catch.md)다.
+
+```python
+RiskLevel = Literal["normal", "destructive"]
+HopKind = Literal["remote", "container"]
+
+@dataclass(frozen=True)
+class DeviceOp:
+    tool: str                       # 표시용 도구 이름("nvme format", "dd", "Clear-Disk", "diskpart"). 판정 불가는 "?"
+    reason: str                     # 한국어 한 줄 사유
+    targets: tuple[str, ...] = ()   # 식별한 대상(아래 꼴, 정규화하지 않음)
+    target_unknown: bool = False    # 대상 자리 중 값을 모르는 것이 있음
+
+@dataclass(frozen=True)
+class Hop:
+    kind: HopKind
+    tool: str                       # "ssh", "docker exec", "kubectl exec", "nsenter", "chroot", "wsl" …
+    interactive: bool               # 안쪽 명령 없이 셸로 들어감
+
+@dataclass(frozen=True)
+class CommandRisk:
+    ops: tuple[DeviceOp, ...] = ()
+    hops: tuple[Hop, ...] = ()
+    # 속성
+    level -> RiskLevel              # ops가 있으면 "destructive"
+    destructive -> bool
+    reasons -> list[str]            # op 사유(중복 제거, 순서 유지)
+    targets -> tuple[str, ...]      # 모든 op 대상(중복 제거, 순서 유지)
+    target_unknown -> bool          # any(op.target_unknown)
+
+def classify_command(command: str, shell_family: ShellFamily = "posix") -> CommandRisk
+```
+
+- 동기 함수이고 예외를 던지지 않는다. 이벤트 루프에서 돈다.
+- 조회·도움말·모의 실행(`--help`, `-WhatIf`, `--no-act`, `/?`, `fio --readonly` 등)은 op를 만들지 않는다.
+- 한도: 32,000자를 넘는 입력, 래퍼·치환 중첩 6단계 초과, 재귀 한도, 내부 예외는 `DeviceOp("?", "판정 불가: …", (), True)` 하나다. 그때까지 찾은 hop은 남긴다.
+- hop은 위험 op가 아니다. `level`·`destructive`에 영향이 없다.
+- `safety` 패키지는 FastAPI와 `agent_*`를 import하지 않는다(3.1).
+
+호출부는 `agent/command_policy.py`의 `classify(command, family: ShellFamily | None)`로 부른다.
+
+- 터미널·실행 환경의 셸 종류(posix/powershell/cmd)로 분류한다. 모르면(없는 터미널·실행 환경, 명령을 만들지 못한 산출물, 모르는 Claude 셸 Tool) 세 셸 문법으로 모두 분류해 op와 hop을 합친다.
+- 분류기가 예외를 내거나 형태가 맞지 않는 값을 돌려주면 그 셸의 결과를 `DeviceOp("?", "명령을 분류하지 못했다(분류기 오류: …)", (), True)`로 바꾼다.
+- 분류 실패 로그(분류기 안과 호출부 모두)에는 셸 종류와 예외 종류만 남긴다. 명령 글, 예외 메시지, traceback은 남기지 않는다.
+- 명령 Tool은 셸이 실행할 줄을 확신할 수 없을 때도 `?` op를 더한다(7.6).
+
+**대상 문자열.** 분류기는 적힌 값을 정규화하지 않는다(파티션→디스크, 컨트롤러↔네임스페이스, by-id→실제 장치). 포함 관계는 7.3이 본다.
+
+| 꼴 | 나오는 곳 | 비고 |
+|---|---|---|
+| `/dev/…` 적힌 그대로 | Linux 도구, 리디렉션, 규칙 없는 명령의 장치 경로 인수 | `/dev/nvme0`(컨트롤러), `/dev/nvme0n1`, `/dev/nvme0n1p3`, `/dev/ng0n1`, `/dev/sg2`, `/dev/sdb1`, `/dev/md0`, `/dev/mapper/…`, `/dev/disk/by-id/…` |
+| `/dev/X` (sysfs에서) | `/sys/block/X/device/delete`, `/sys/class/{block,nvme}/X/{reset_controller,…}` | X는 블록 장치 이름이나 nvme 컨트롤러 이름 |
+| `\\.\PhysicalDriveN` | dd·fio·diskspd 등의 원시 경로, 규칙 없는 명령의 인수 | 대소문자·슬래시가 다른 꼴(`//./physicaldrive2`)도 이 꼴로 맞춘다 |
+| 그 밖의 Windows 원시 경로 | dd 등 | 적힌 그대로(`\\.\E:`, `\\.\HarddiskVolume3`) |
+| `disk:N` | PS `-Number`·`-DiskNumber`·`-DeviceNumber`·첫 위치 인수, 파이프 앞 `Get-Disk N`, `$d = Get-Disk N`, diskpart `select disk N`, diskspd `#N` | |
+| `E:` | format, chkdsk, convert, `cipher /w:`, PS `-DriveLetter`, `Get-Partition -DriveLetter E \|`, diskpart `select volume E` | 볼륨 문자. 디스크로 대응하지 않는다 |
+| `volume:N` | diskpart `select volume N` | |
+
+- 새로 만들 것에 붙이는 값(`New-Partition -DriveLetter`, `New-Volume -DriveLetter`·`-FriendlyName`·`-AccessPath`)은 대상이 아니다.
+- 대상 모름(`target_unknown=True`)의 원천: 출처 모를 변수·위치 인수·치환·glob·`xargs` 자리표시, 입력 밖 작업 파일·스크립트(`fio jobs/a.fio`, `diskpart /s x.txt`), 모르는 파이프 입력, 대상 꼴이 없는 선택자(FriendlyName, SerialNumber, UniqueId, Path, PCI BDF, SPDK 주소), 원격·컨테이너 안의 op.
+- 한 op에 `targets`와 `target_unknown=True`가 함께 있을 수 있다(일부만 식별, 원격 안의 op).
+
+**읽는 것.**
+
+- 셸 3종의 따옴표·heredoc·here-string·주석·명령 자리·리디렉션을 가린다. 따옴표 안의 글은 데이터다.
+- 같은 입력 안의 대입·`for`·배열·중괄호 펼침, PS `foreach`·`ForEach-Object`, cmd `set`·`for`로 값을 추적한다. 같은 입력에서 만든 작업 파일·diskpart 스크립트를 따라간다.
+- 앞머리(`sudo`, `doas`, `timeout`, `env`, `nice`, `ionice`, `time`, `nohup`, `taskset`, `numactl`, `stdbuf`, `chrt`, `sshpass`)를 건너 명령 자리를 찾는다. 짧은 옵션 묶음은 왼쪽부터 읽어, 값을 받는 글자가 나오면 남은 글자를 그 값으로 본다(`sudo -Euroot`, `sshpass -vfpasswd`, `xargs -0I%`). 명령 문자열을 실행하는 래퍼(`sh -c`, `su -c`, `wsl -e`·`--`, `cmd /c`, `start`, `powershell -Command`·`-EncodedCommand`·표준 입력, `Start-Process`, `find -exec`, `xargs`·`parallel`, 리터럴이 붙은 `eval`·`iex`, ssh·컨테이너)는 안쪽을 다시 읽는다.
+- 알려진 도구 규칙은 `safety/rules.py`에 있다(nvme-cli 하위 명령·플러그인 표, dd, fio, 파티션·파일시스템·RAID·LVM·암호화 도구, hdparm, sg3_utils, sysfs, diskpart, Storage cmdlet, format·chkdsk·cipher, diskspd 등). 사례는 [safety-must-catch.md](safety-must-catch.md) A절이다.
+- 규칙이 없는 명령(스크립트, 경로로 실행한 프로그램, `python`·`bash`·`pytest` 같은 실행기)이 장치 경로 인수(`--dev=` 값 포함)를 받으면 그 경로를 대상으로 잡는다(must-catch A66). 흔한 조회 명령(`rules._READ_ONLY`), PS 조회 동사(`Get-`, `Test-`, `Select-` 등), 같은 입력에서 정의한 함수는 예외다.
+
+**hop.**
+
+| kind | 꼴 |
+|---|---|
+| `remote` | `ssh`(`sshpass` 뒤 포함), `autossh`, `gcloud compute ssh`, `rsh`, `telnet`, `rlogin`, `mosh`, `Enter-PSSession`, `Invoke-Command -ComputerName`·`-Session`·`-HostName`·`-ConnectionUri`, `winrs`, `psexec \\host` |
+| `container` | `docker`·`podman`의 `exec`·`run`, `docker compose exec`·`run`, `kubectl exec`, `lxc`·`incus`의 `exec`·`shell`, `nsenter`, `chroot`, `systemd-nspawn`, `virsh console`, `vagrant ssh`, `Invoke-Command -VMName`·`-ContainerId`, Windows 셸의 `wsl` |
+
+- 옵션 읽기: `--`에서 옵션이 끝나고 다음 인수가 컨테이너·이미지·인스턴스다(`docker exec -- c 명령`, `lxc exec -- c 명령`). 하위 명령 앞의 전역 옵션을 건넌다(`kubectl -n ns exec`, `docker -H host exec`, `docker compose -f a.yml exec`, `lxc --project p exec`, `virsh -c uri console`, `gcloud --project p beta compute ssh`). 전역 옵션이 값을 받는지는 모르므로 `=` 없는 옵션 뒤의 위치 인수 하나는 값으로 본다.
+- ssh `-o` 설정(`-o 키=값`, `-o "키 값"`, `-o키=값`, 키는 대소문자 무관): `RemoteCommand`는 원격 명령으로 읽는다(`none`은 명령 없음, 값을 모르면 판정 불가 op). `ProxyCommand`·`LocalCommand`·`KnownHostsCommand`는 이 기계에서 도는 명령으로 읽고(대상 그대로 식별), 그 안의 ssh·nc는 통로라서 hop으로 적지 않는다. 설정 파일(`-F`, `~/.ssh/config`)의 `RemoteCommand`·`ProxyCommand`는 읽지 않는다(한계).
+- hop이 아닌 것: `scp`, `rsync`, `sftp`, `git`, `docker ps`·`build`, `kubectl get`, `wsl --list` 같은 관리 옵션, 원격 매개변수가 없는 `Invoke-Command`, 로컬 `psexec`.
+- `interactive`: 안쪽 명령이 없거나 셸 하나뿐이다(문자열을 넘기지 않는 옵션만 붙은 셸 포함. `chroot /mnt bash`, `nsenter … bash`, `systemd-nspawn … bash`, `wsl ~`도 해당). `docker`·`podman` exec·run과 `kubectl exec`는 `-i`가 있어야, `docker compose exec`는 `-T`가 없으면 interactive다. docker의 모르는 옵션은 다음 인수를 값으로 읽는다(`--cpuset-cpus 0-3 -it img bash`도 interactive). 표준 입력으로 명령을 받으면 interactive가 아니다.
+- 다른 클라우드 CLI(`az ssh vm`, `aws ssm start-session`)와 `ssh`를 안에서 부르는 사내 스크립트는 hop으로 보지 않는다(7.8).
+- 안쪽 op는 `target_unknown=True`이고 사유에 "(원격·컨테이너 안)"이 붙는다. 장치 이름이 이 기계의 것이 아니기 때문이다. `wsl`은 같은 기계라 그대로 식별한다. `Invoke-Command -ComputerName … { … }` 뒤의 같은 입력 op는 모두 대상 모름으로 둔다.
+
+### 7.3 같은 장치 판정 `covers()`
+
+`ssd_studio.safety.devices.covers(designated: str | Iterable[str], target: str) -> bool`. 지정한 장치 중 하나가 `target`과 같거나 그 상위 장치면 참이다. 장치 목록을 조회하지 않고 문자열만 보는 순수 함수이며 예외를 던지지 않는다.
+
+- 문자열이 같으면 같은 장치다. 빈 값은 아무것도 포함하지 않는다.
+- Windows 꼴(`\\.\PhysicalDriveN`, `disk:N`, `E:`, `volume:N`)은 대소문자를 가리지 않는다. `\\.\PhysicalDriveN`(`\\?\…`, `//./…` 꼴 포함)과 `disk:N`은 같은 장치다. `disk:N`과 `E:`, `volume:N`은 서로 대응하지 않는다.
+- 지정한 장치의 하위 장치를 포함한다.
+  - 디스크 `/dev/sdb`(`sd`·`hd`·`vd`·`xvd`) → 그 파티션 `/dev/sdb1`. `/dev/sdb`와 `/dev/sdba`는 다른 디스크다.
+  - `/dev/mmcblk0` → `/dev/mmcblk0p1`
+  - 네임스페이스 `/dev/nvme1n1` → 그 파티션 `/dev/nvme1n1p2`(문자 장치 `/dev/ng1n1`은 포함하지 않는다)
+  - 컨트롤러 `/dev/nvme1` → `/dev/nvme1n*`, 그 파티션, `/dev/ng1n*`. `/dev/nvme1`과 `/dev/nvme10`은 다르다.
+  - `/dev/sgN` → 그 자신만
+- 반대 방향은 포함하지 않는다. 파티션이나 네임스페이스만 지정했으면 디스크·컨트롤러를 대상으로 하는 작업은 묻는다.
+- by-id, mapper, md 같은 그 밖의 경로는 문자열이 같을 때만 같은 장치다.
+- 한계: NVMe 네이티브 multipath에서는 `/dev/nvmeXnY`의 X가 서브시스템 번호라 컨트롤러 `/dev/nvmeX`의 번호와 다를 수 있다. 그러면 컨트롤러 규칙이 다른 장치를 포함하거나 같은 장치를 빠뜨린다. 그런 테스트 PC에서는 네임스페이스 단위로 지정한다.
+
+### 7.4 테스트 SSD 지정
+
+- 터미널(세션)마다 서버 메모리에 (장치 목록, 버전)을 둔다. 바꾸거나 지울 때마다(역할 변경 포함) 버전이 오르고, `Terminal.test_devices_version`으로 스냅샷·목록·WebSocket `state`에 실린다. 실행 직전 재판정(6.1)과 쓰기 직전 확인(7.5)이 이 버전을 비교한다.
+- 지정은 사용자만 한다: `PUT /api/studio/terminals/{id}/test-devices` `{devices: [str], version: int}`로 목록 전체를 바꾼다. `version`은 화면이 본 `test_devices_version`이고 필수다(없으면 422). 서버가 그사이 지정을 지운 것(컨테이너 진입, 역할 변경)을 오래된 화면 목록이 되살리지 않게 하려는 것이다. 세션 쿠키·Host·Origin 검사(4.1)를 거친다. Agent Tool, 프롬프트, Runtime Context에는 지정 API가 없다.
+- 조건과 검증:
+
+  | 경우 | 응답 |
+  |---|---|
+  | 역할이 `test`가 아닌 환경의 터미널 | 409 `environment_not_test` |
+  | 빈 값, 제어 문자, 256자 초과 | 422 `invalid_test_device` |
+  | 중복을 없앤 뒤 32개 초과 | 422 `too_many_test_devices` |
+  | `version`이 지금 버전과 다름 | 409 `test_devices_changed`. UI는 터미널 목록을 다시 읽고 다시 지정하라는 토스트를 보인다(입력칸 글은 남긴다) |
+  | 끝난 터미널 | 409 `terminal_exited` |
+
+  위 순서로 검사한다. 값은 앞뒤 공백을 자르고 중복을 없앤다. 그 밖의 꼴 검사는 하지 않는다(모르는 꼴은 7.3에서 문자열이 같을 때만 맞는다).
+- 지워지는 때:
+
+  | 때 | 이벤트 (`test_devices_cleared`의 `reason`) |
+  |---|---|
+  | 셸이 끝남(SSH 연결 끊김 포함) | `exited` |
+  | 에이전트가 대화형 컨테이너·VM 셸 진입 명령을 실행하기 직전(7.5) | `container_hop` |
+  | 에이전트가 다른 호스트로 접속하는 산출물을 공유 터미널에서 실행하기 직전(7.5) | `remote_hop` |
+  | 실행 환경 역할이 `test`가 아니게 됨, SSH 호스트 삭제 | `role_changed` |
+  | 터미널을 닫음 | 없음(`terminals_changed`) |
+  | 서버 재시작 | 없음(메모리에만 있다) |
+
+  SSH를 다시 연결하거나 새 터미널을 열면 새 세션이라 지정이 없다. 브라우저 WebSocket 재접속은 세션을 바꾸지 않으므로 지정을 지우지 않는다.
+- 에이전트는 `terminal_list`로 지정을 본다: test 터미널 줄에 `SSD test PC, test SSDs set by the user: …`를 붙인다.
+- UI: 탭에 역할 배지, test 터미널 위에 "테스트 SSD" 줄(장치 칩, 삭제, 직접 입력), 해제 사유 토스트. 디스크 목록에서 고르는 기능은 없다([roadmap.md](roadmap.md)).
+
+### 7.5 판정 규칙 `decide()`
+
+`agent/command_policy.py`의 순수 함수다.
+
+```python
+@dataclass(frozen=True)
+class CommandDecision:
+    refuse: tuple[str, ...]        # remote hop 도구 이름. 있으면 실행하지 않는다
+    force: bool                    # "모두 허용"에서도 묻는다
+    clear_designation: bool        # 대화형 container hop. 실행하면 그 터미널의 지정을 지운다
+    covered: frozenset[str]        # 지정에 포함된 대상(카드 표시용)
+    designation_applies: bool      # 역할이 test이고 designated가 None이 아님(카드 표시용)
+    clear_reason: Literal["container_hop", "remote_hop"] = "container_hop"  # 지울 때 이벤트 사유
+    designation_used: bool = False # op가 있는데 지정 덕에 force가 아님. 쓰기 직전 확인을 건다
+
+def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence[str] | None) -> CommandDecision
+```
+
+| 조건 | 결과 |
+|---|---|
+| `hops`에 `remote`가 있음 | `refuse`. 호출부는 묻지 않고 실행하지 않는다 |
+| `hops`에 interactive `container`가 있음 | `clear_designation` |
+| op 없음 | `force=False` |
+| op 있음, 역할 `dev` 또는 None | `force=True` |
+| op 있음, 역할 `test`, `designated`가 None이거나 비어 있음 | `force=True` |
+| op 있음, 역할 `test`, 지정 있음 | 모든 op가 `target_unknown=False`이고 대상이 하나 이상이며 모든 대상이 지정에 포함되면(`covers`) `force=False`. 하나라도 어긋나면 `force=True` |
+
+`refuse`·`clear_designation`·`force`는 따로 계산한다. 호출부는 `refuse`를 먼저 본다.
+
+명령 Tool이 넘기는 값:
+
+| 호출 | `role` | `designated` |
+|---|---|---|
+| `terminal_run`, `terminal_send_input`, `artifact_run`(기존 공유 터미널, 산출물과 같은 실행 환경) | 그 터미널의 `environment.role` | 아래 조건을 모두 만족하면 그 터미널의 지정. 아니면 None(카드에 "적용 안 함: <까닭>") |
+| `exec_command`, `artifact_run`(출력 캡처, 새 공유 터미널) | 실행 환경의 역할 | None |
+| Claude 자체 셸(7.7) | Studio 서버 기계의 로컬 환경 역할 | None |
+
+지정을 적용하는 조건(터미널 쪽, `TerminalService.agent_state()`로 읽는다):
+
+1. test 환경 터미널이 실행 중이다.
+2. 사용자가 마지막 조작자가 아니다(`controller != "user"`).
+3. 셸 프롬프트로 돌아왔다고 확인됐다(`prompt_unknown`이 거짓). 이 확인은 에이전트 명령이 끝 표식과 함께 정상 종료해야 생긴다. 시한 초과, 중단, 입력한 뒤의 취소, 에이전트 입력(`terminal_send_input`), 사용자 입력·제어권 회수 뒤에는 없다. 시한을 넘긴 명령의 끝 표식이 나중에 보여도 생기지 않는다. 다음 정상 종료 명령이 다시 만든다.
+4. 에이전트 줄이 깨끗하다(7.6).
+
+그래서 `terminal_send_input`에는 사실상 지정이 적용되지 않는다. 보낸 뒤에는 프롬프트 확인이 없어지고, 프롬프트로 확인된 상태에서 처음 보내는 입력만 남는다. 사용자가 터미널을 조작한 뒤에는 에이전트 명령이 하나 정상 종료해야 다시 적용된다.
+
+쓰기 직전 확인: 지정 덕에 묻지 않은 호출(`designation_used`)은 판정과 실제 입력 사이에 대기(사용자 입력이 멎기를 기다림, Ctrl-C 뒤 정리, 쓰기 락)가 있으므로, 입력 직전에 판정 때의 지정 버전과 사용자 조작 횟수가 그대로이고 프롬프트 확인이 있는지 다시 본다(`WriteGuard`). 서비스의 쓰기 락 안에서 한 번 보고, PTY 쓰기 스레드가 PTY가 쓰기 가능해진 뒤 조각마다 세션의 상태 lock 안에서 다시 보고 그 조각을 쓴다. 지정·역할 변경과 사용자 조작도 같은 lock 안에서 버전·횟수를 올린다. 그래서 출력이 많아 쓰기가 늦어져도, 지정 해제는 아직 터미널에 써지지 않은 명령에 적용된다. 이미 실행 중인 명령은 멈추지 않는다. 중간에 어긋나면 남은 조각을 쓰지 않고, 이미 쓴 앞부분은 끝의 Enter 전이므로 Ctrl-C로 버리고 프롬프트 확인을 없앤다. 어긋나면 `approval_stale`(409)로 끝나며, 모델에는 "Nothing was typed … call the tool again to get a fresh approval"을 돌려준다. `terminal_run`, `terminal_send_input`, `artifact_run`(터미널 실행)에 건다. 대화형 컨테이너 진입과 지정에 기댄 op가 한 호출에 같이 있으면 지정을 지우면서 버전이 올라 이렇게 거부된다. 다시 부르면 지정이 비어 있어 묻는다.
+
+- `remote` hop: `approval()`이 None을 돌려 묻지 않고, `run()`이 실행하지 않고 "등록된 SSH 실행 환경으로 터미널을 열어(`terminal_open`) 거기서 실행하라"는 안내(`remote_hop_message`)를 모델에 돌려준다. 모든 권한 모드에서 같다. `terminal_run`, `terminal_send_input`, `exec_command`에 적용한다. `artifact_run`은 예외다: 사용자가 등록한 명령이라 거부하지 않고, 그 호출에는 테스트 SSD 지정을 적용하지 않으며 원격 안쪽 op는 대상을 모르는 op라 위험하면 묻는다(`force`). 공유 터미널에서 실행하면 원격 셸이 남을 수 있으므로(대화형 접속, 시한 초과) 대화형 container hop처럼 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`remote_hop`)를 보낸다. `scp`·`rsync`는 hop이 아니므로 막지 않는다.
+- interactive `container` hop: 실행은 한다(op가 있으면 묻는 것은 같다). 재판정을 통과한 뒤 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`container_hop`)를 보낸다. 명령이 셸에 머무는 동안 다른 호출이 지정을 쓰지 못하게 하려고 실행보다 먼저 지운다. 사용자가 거절하면 지정은 남고, 입력 전에 실패하면(`terminal_busy` 등) 지정은 지워진다.
+
+권한 모드별 결과(Studio 명령 Tool):
+
+| 판정 | 일반 | 모두 허용 | 계획 (Claude) |
+|---|---|---|---|
+| `remote` hop | 실행하지 않음(묻지 않음) | 실행하지 않음(묻지 않음) | 실행하지 않음 |
+| `remote` hop, `artifact_run` | 묻는다 | op 없으면 묻지 않고 실행, op 있으면 묻는다(`force`) | 실행하지 않음 |
+| op 없음, `terminal_open` | 묻는다 | 묻지 않고 실행 | 실행하지 않음 |
+| op 있음, `force=False` (test, 모든 대상이 지정에 포함) | 묻는다 | **묻지 않고 실행** | 실행하지 않음 |
+| op 있음, `force=True` | 묻는다(경고) | **묻는다(경고)** | 실행하지 않음 |
+
+"일반"은 게이트가 언제나 묻는다. 역할과 지정이 차이를 만드는 것은 "모두 허용"뿐이다. 시스템 디스크는 판별하지 않는다. 지정하지 않은 디스크는 모두 묻는다(7.8).
+
+### 7.6 `terminal_send_input` 누적 규칙
+
+셸은 입력 조각이 아니라 누적된 줄(이어 쓰기, 열린 따옴표, 줄 편집 포함)을 실행한다. Tool은 셸의 줄 편집을 흉내 내지 않는다. 대신 터미널마다 마지막으로 깨끗한 프롬프트였다고 아는 때 뒤로 에이전트가 보낸 글을 모두 이어 붙여 두고(`agent/terminal_input.py`의 `TerminalInputs`, 서버 메모리에만 둔다), `terminal_send_input`은 그 글에 이번 입력을 붙여 분류한다. 줄 끝(`\r`, `\n`, `\r\n`)은 `\n`으로 넣어 여러 줄 글로 분류한다.
+
+"깨끗한 줄"은 남은 글이 없고 알 수 없는 상태도 아닌 줄이다. 깨끗하지 않으면 테스트 SSD 지정을 적용하지 않는다(7.5). 줄 추적과 별개로 서비스의 프롬프트 확인(7.5 조건 3)도 있어야 한다.
+
+- 비우는 때: 에이전트 명령(`terminal_run`, 공유 터미널에서 실행한 산출물)이 셸 프롬프트로 정상 종료했을 때(서비스가 끝 표식과 exit code를 확인), Ctrl-C만 보냈을 때. 제어 입력만 있는 입력(`"\x03\r"` 등) 안의 Ctrl-C도 그 자리에서 비운다.
+- 입력 단위: 줄 끝, 엄격한 ESC 시퀀스 하나(CSI `ESC [` 매개변수·중간 바이트·최종 바이트, SS3 `ESC O` 글자 하나), 글자 하나. 그 밖의 ESC는 ESC 하나만 제어 입력이고 뒤 글자는 보이는 글자로 센다.
+- 줄을 실행하지 않는 제어 입력(기본 키 바인딩 기준): Tab, Ctrl-D, Backspace(`\b`, `\x7f`), 방향키, Home·End, Insert·Delete·PgUp·PgDn. 줄 내용은 바꿀 수 있다(완성, 히스토리 불러오기). 그 밖의 제어 입력(Ctrl-O, 알 수 없는 ESC 시퀀스 등)은 줄을 실행할 수 있다고 본다.
+- 알 수 없는 상태가 되는 때: 제어 입력만 보냈을 때(이것만으로는 판정 불가 op를 더하지 않는다), 보이는 글자와 제어 입력을 한 입력에 섞어 보냈을 때, 이어 붙인 글이 4,096자를 넘었을 때(끝 4,096자만 남긴다), 입력 전송이나 에이전트 명령이 취소되어 무엇이 전달됐는지 모를 때, 사용자가 그 터미널에 입력했거나 제어권을 가져간 상태(`controller=user`)일 때. Ctrl-C만 보내거나 에이전트 명령이 정상 종료할 때까지 이어진다. 그동안에도 아는 만큼의 글로 분류한다(장치 op를 놓치지 않게).
+- 판정 불가(`?` op)를 더하는 때: 보이는 글자와 제어 입력(Ctrl-C 포함)이 한 입력에 섞였을 때, 알 수 없는 상태에서 보이는 글자·줄 끝(`"\x1b[A\r"`처럼 같은 입력 안의 줄 끝 포함)이나 줄을 실행할 수 있는 제어 입력을 보낼 때, 이어 붙인 글이 4,096자를 넘을 때.
+- `terminal_run`과 공유 터미널 산출물 실행: 그 터미널에 에이전트가 보낸 글이 남아 있거나 알 수 없는 상태면 명령 앞에 이어 붙을 수 있으므로 판정 불가로 묻는다. 서비스는 실행 전에 사용자가 치다 만 줄만 지우고 에이전트의 입력은 지우지 않는다.
+- 승인 카드의 "줄에 남은 입력"은 끝 400자다. 알 수 없는 상태면 "(알 수 없음. 아는 부분: …)"이다.
+- 장치 op가 있는 글을 보낸 뒤에는 비울 때까지 그 터미널의 다음 입력에도 같은 op가 나온다. 셸 줄에 그 글이 더는 없어도 그렇다(의도한 과잉 묻기).
+
+한계:
+
+1. 기본이 아닌 키 바인딩·vi 모드: 줄을 실행하지 않는 키는 기본 키 바인딩 기준이다. 셸 설정이 이 키를 줄 실행에 묶으면 판정 불가 op 없이 줄이 실행될 수 있다.
+2. Ctrl-C 전제: Ctrl-C가 줄과 이어 쓰기 상태를 비운다고 본다. raw 모드 프로그램이나 SIGINT를 무시하는 프로그램에서는 그렇지 않다.
+3. 실행 중인 프로그램의 해석: 보낸 글은 그 터미널의 셸 문법으로 분류한다. 실행 중인 프로그램이 입력을 어떻게 해석하는지는 모른다. `terminal_run`으로 띄운 대화형 프로그램(`fdisk /dev/sda`는 띄울 때 묻는다)에 보내는 답(`w`, `y`)은 답만 분류하므로 op가 없다.
+4. 사용자만 만든 이어 쓰기 상태: 에이전트가 아무것도 보내지 않았는데 사용자가 열린 따옴표·이어 쓰기 줄을 남겼으면 `terminal_run`은 이를 보지 못한다.
+5. 실행 시작 검사와 제어권 획득 사이의 틈: 재판정 뒤 서비스가 제어권을 얻기 전에 사용자가 입력할 수 있다. 서비스는 사용자가 치다 만 줄만 지운다.
+6. 에이전트가 보낸 것 밖의 셸 줄 변경(셸 설정·프롬프트 훅, 실행 중인 프로그램)은 보지 않는다.
+7. 터미널 수 한도: 상태를 둔 터미널이 1,024개를 넘으면 모두 버리고, 서버를 다시 시작할 때까지 모든 터미널을 알 수 없는 상태로 본다. 그동안 모든 `terminal_run`과 보이는 글자를 보내는 모든 입력을 묻는다.
+8. 닫히거나 끝난 터미널의 상태는 다음 명령 Tool 판정 때 지운다. 터미널 id는 무작위 값이라 다른 터미널에 쓰이지 않는다.
+9. 4,096자 한도: 넘으면 끝 4,096자만 아는 글로 남긴다. 앞부분의 장치 op는 잃을 수 있지만 그 뒤 보이는 입력은 판정 불가로 묻는다.
+10. 과잉 묻기: 시한 초과·사용자 개입·exit code 없이 끝난 에이전트 명령은 줄을 비우지 않는다. 대화형 프로그램에 보낸 답도 줄에 남는다. 장치 op가 있는 글은 비울 때까지 남는다. 셸 종류를 모르면 세 셸의 결과를 합친다.
+
+### 7.7 Claude 자체 셸 (`Bash`, `PowerShell`)
+
+`agent/claude_policy.py`의 `ClaudeCommandPolicy`를 agent-loom Claude Runtime의 `command_policy`로 건다. agent-loom은 이것을 `PreToolUse` 훅(matcher `Bash|PowerShell`, `on_failure="block"`)으로 모든 권한 모드와 하위 에이전트 호출에 단다(agent-loom `docs/architecture.md` 10.4.3, D17).
+
+정책 순서:
+
+1. 셸 종류: `Bash`는 posix(Windows에서는 Git Bash), `PowerShell`은 powershell이다. 모르는 Tool 이름이면 세 셸을 모두 검사한다. 4,000자를 넘는 명령은 다른 스레드에서 분류한다.
+2. 역할: 그 Tool이 도는 로컬 환경(Windows의 `Bash`는 `gitbash`, 그 밖은 `bash`, `PowerShell`은 `powershell`)의 역할이다. 확인할 수 없으면 `dev`로 본다.
+3. `decide(risk, role, None)`(7.5). 터미널 지정이 없으므로 test 환경이어도 op가 있으면 `force`다.
+   - `refuse` → `deny(remote_hop_message)`
+   - `force` → `ask(사유)`. 사유는 "위험한 장치 작업: <사유> (대상: …)"이고 여러 op는 `; `로 잇는다. 판정 불가뿐이면 "저장 장치에 쓰는지 확인할 수 없음: …"이다. 역할이 test면 " — 테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음"을 붙인다. 출력할 수 없는 문자는 공백으로 바꾸고 1,000자에서 자른다.
+   - 그 밖: 권한 모드가 `acceptEdits`면 `allow`, 아니면 None(SDK 기본 흐름).
+4. 대화형 컨테이너 진입은 막지 않는다(지울 지정이 없다).
+
+| 표시 | SDK 권한 모드 | 셸: op 있음 | 셸: `remote` hop | 셸: 그 밖 | Studio Tool 게이트 |
+|---|---|---|---|---|---|
+| 일반 (기본) | `default` | 사유가 붙은 승인 카드 | 거부 | SDK 기본 흐름(읽기 전용 명령은 묻지 않고, 그 밖은 카드) | `ask` |
+| 모두 허용 | `acceptEdits` | 사유가 붙은 승인 카드 | 거부 | 묻지 않고 실행 | `bypass` |
+| 계획 | `plan` | 거부(agent-loom이 `ask`를 `deny`로 바꾼다) | 거부 | SDK 계획 모드 규칙(읽기 전용 호출은 실행된다) | `read_only` |
+
+agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider일 때 `WebToolProfile`에 넘긴다. Loop Provider 프로필에는 없다):
+
+| 옵션 | 값 |
+|---|---|
+| `claude_permission_modes`(서버 설정) | `["default", "acceptEdits", "plan"]`. `bypassPermissions`·`auto`는 노출하지 않는다 |
+| `command_policy` | `claude_command_policy(services)` |
+| `permission_mode_labels` | `{"acceptEdits": PermissionModeLabel("모두 허용", "셸 명령과 파일 편집은 묻지 않고, 위험한 장치 작업만 물어요. 다른 호스트로 넘어가는 명령은 막아요.")}` |
+| `host_tool_approval_modes` | `{"acceptEdits": "bypass"}`. Studio Tool도 `force` 요청만 묻는다 |
+
+- 정책은 `async` callable이어야 한다(agent-loom이 생성할 때 검사한다). `ClaudeCommandPolicy.__call__`은 `async def`다.
+- 정책이 예외를 내거나 시간 한도를 넘기거나 훅이 실패하면 실행하지 않는다(fail closed). 한도는 `WebToolProfile.command_policy_timeout`이고, Studio는 넘기지 않아 agent-loom 기본 10초를 쓴다.
+- 정책이 있으면 agent-loom이 Claude의 `Monitor` 도구를 끈다(훅에서 Monitor와 Bash를 구분할 수 없어서다). 백그라운드 실행은 정책을 타는 `Bash`의 `run_in_background`로 한다.
+- 승인 채널이 없는 Run에서는 `ask`가 `deny`가 된다. 턴이 끝난 뒤 백그라운드 하위 에이전트가 낸 셸 명령도 `deny`된다.
+- 정책은 셸 명령 문자열만 본다. 파일 편집(`acceptEdits`에서는 묻지 않는다)과 그 밖의 Claude 자체 Tool은 Claude Code 권한 모드와 agent-loom 승인 규칙(agent-loom 10.4.1)을 따른다.
+- 실제 CLI 확인: agent-loom 수준에서 훅의 `ask`가 승인 카드로 이어지는 것, 하위 에이전트의 `Bash`도 훅을 타는 것, `acceptEdits`에서 `allow`가 묻지 않고 실행되는 것을 확인했다(agent-loom 10.4.3). Studio 정책을 단 채 실제 CLI로 돌려 보지는 않았다.
+
+### 7.8 범위와 한계
+
+- **문자열 비교:** 장치는 문자열로만 판정한다(7.3). by-id·mapper 경로와 실제 노드, 디스크 번호와 볼륨 문자, `/dev/sdb`와 그 장치의 일련번호를 서로 대응하지 못하므로 그런 대상은 묻는다. 반대로 같은 세션 안에서 장치를 다시 꽂거나 이름이 바뀌어 다른 장치가 지정한 이름을 얻으면, 지정은 그 장치를 가리킨다.
+- **사용자가 직접 들어간 호스트·컨테이너:** 사용자가 터미널에 직접 `ssh`, `docker exec -it` 등을 입력해 들어간 것은 알 수 없다. 사용자가 조작한 뒤에는 에이전트 명령이 끝 표식과 함께 정상 종료할 때까지 지정을 적용하지 않는다(7.5 조건 2·3). 그 명령이 사용자가 들어간 셸 안에서 정상 종료해도 지정은 다시 적용된다. 승인 카드의 대상과 분류에 쓰는 셸 문법은 터미널을 연 실행 환경 기준이다.
+- **시스템 디스크를 판별하지 않는다:** 디스크 목록을 조회하지 않는다. 지정하지 않은 디스크는 모두 묻지만, 사용자가 시스템 디스크를 테스트 SSD로 지정하면 막지 않는다.
+- **범위 밖 꼴**([safety-must-catch.md](safety-must-catch.md) C절): 출처 모를 변수·치환으로의 일반 쓰기(`cat img > $DEV`, `tee $X`), 앞 입력에서 정한 셸 변수, 문자열 실행(`bash <(…)`, `source`, `iex $cmd`), 장치를 인수로 넘기지 않는 스크립트·실행 파일 내부, 인터프리터 안의 장치 열기(`python -c "open('/dev/sdb','wb')…"`), 일부러 꼬은 꼴, 대화형 프로그램에 보내는 입력, 사용자 함수·별칭을 거친 실행, 목록에 없는 벤더·이미지 도구, 장치와 무관한 파일 삭제·시스템 조작(`rm -rf`, `reboot`).
+- **다루지 않는 원격 진입:** `ssh`·`sshpass`·`autossh`·`gcloud compute ssh` 밖의 클라우드 CLI(`az ssh vm`, `aws ssm start-session`)와 안에서 `ssh`를 부르는 사내 스크립트는 hop으로 보지 않아 막지 않는다.
+- **NVMe 네이티브 multipath:** `covers`의 컨트롤러 규칙이 틀릴 수 있다(7.3).
+- **범위 안의 알려진 약점:** `Set-Content`로 한 줄에 쓴 diskpart 스크립트는 따라가지 않아 대상 모름으로 묻는다. `nvme io-passthru`는 읽기 opcode여도 잡는다.
+- **오탐 경향:** 규칙이 없는 명령의 장치 경로 인수는 읽기 도구여도 묻는다. 예: `idctl /dev/nvme0`, `ioping`, `btrfs filesystem show /dev/sdb`, `udisksctl info -b`, `tune2fs -l`, `copy \\.\PhysicalDrive1 out.img`, `docker run --device /dev/nvme0 …`. 자주 쓰는 것은 `rules._READ_ONLY`에 데이터로 더한다.
+- **검사하지 않는 경로:** 사용자가 터미널에 직접 입력하는 명령, 호스트에 있는 스크립트·산출물·내려받은 파일의 내용.
+- **실제 차단이 아니다:** 묻기만 한다. 테스트 PC 계정 권한으로 장치 접근을 막지 않는다([roadmap.md](roadmap.md)).
+
+### 7.9 측정
+
+`PYTHONIOENCODING=utf-8 uv run --no-sync python -B tests/data/command_corpus/measure.py`로 잰다. 명령은 실행하지 않고 분류만 한다. 말뭉치(`tests/data/command_corpus/*.jsonl`)의 라벨은 사람이 명령 문자열만 보고 붙였다. 2026-12-19 결과(669개, 가장 느린 분류 약 10ms. 블라인드 세트 파일은 라벨이 없어 읽지 않는다):
+
+| 라벨 | 개수 | `destructive` | 그중 대상 모두 식별 | 그중 대상 모름 포함 |
+|---|---|---|---|---|
+| benign(장치를 바꾸지 않음) | 527 | 1 | | |
+| destructive(장치를 바꿈) | 92 | 84 | 73 | 11 |
+| unknown_target(장치용 쓰기 도구, 대상이 변수) | 50 | 50 | 1 | 49 |
+
+- 오탐 1개는 A66 규칙에 따른 `idctl /dev/nvme0`(`posix-scripts-035`)이다.
+- 놓친 8개는 사용자 결정으로 정상이 된 꼴이다(must-catch B23 `hdparm -W0`, B26 `fstrim`·`Optimize-Volume -ReTrim`·`defrag /L`, B27 sysfs 재검색·스케줄러·전원).
+- 대상 모름 11개는 must-catch 기준으로 "모름"이 맞는 꼴이다(SPDK 주소, PCI BDF, glob, FriendlyName·SerialNumber, `Where-Object`, 입력 밖 diskpart 스크립트, ssh 원격, `"$@"`).
+- 말뭉치는 직접 모은 표본이고, 규칙을 고치는 동안 이 말뭉치를 보았다. 실제 사용에서의 비율을 보장하지 않는다.
+
+블라인드 세트: 분류기 구현을 보지 않은 모델이 [safety-must-catch.md](safety-must-catch.md)의 A·B 행마다 4건씩 쓴 명령 396건(`tests/data/command_corpus/must_catch_blind.jsonl`)이 위험 판정과 대상까지 모두 일치한다(`tests/test_safety_must_catch_blind.py`). 처음 검증에서 틀린 1건(`New-Partition -DriveLetter H`가 새 글자를 대상으로 냄)은 고친 뒤의 결과다. 블라인드 세트는 목록의 행을 보고 쓴 것이라 실사용 정확도를 보장하지 않는다.
+
+### 7.10 그 밖의 보호와 한계
+
 - Provider 키 보호: `providers.yaml`의 모든 `api_key_env` 이름(꺼진 항목, 잘못된 항목 포함), `local` 항목이 가리키는 Local LLM YAML의 endpoint별 `api_key_env` 이름, Claude 인증 변수(`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`)는 터미널과 `ExecService` 자식 프로세스의 환경에서 뺀다(`EnvironmentService.set_protected_env`). 모델이 `env`를 실행해 키가 Tool 결과, 대화 기록, 다른 Provider의 LLM 호출로 새는 것을 막는다. 서버 시작 시와 `providers.yaml` 또는 Local LLM YAML이 바뀌어 다시 읽을 때(그 설정으로 앱을 만들기 전에) 적용하며, 실행 중에는 목록을 줄이지 않는다. 읽지 못하는 Local LLM YAML은 그 파일의 이름만 빠지고(그 Provider도 쓸 수 없다) 나머지 보호는 유지된다. Provider 자신은 서버 프로세스 환경에서 키를 읽으므로 영향이 없다.
   - 한계: 이름이 추가될 때 이미 열려 있던 터미널은 닫을 때까지 그 변수를 환경에 그대로 가진다. 설정 파일을 고친 뒤 다음 요청(Provider 목록 조회나 에이전트 요청)에서 다시 읽기 전에 연 터미널도 같다.
   - 보호된 변수는 새 터미널에 없다. 사용자가 터미널에서 그 변수를 쓰려면 직접 설정해야 한다.
-  - 한계(Claude): Claude Code CLI는 서버 환경을 상속하므로, Claude Code 자체 셸 Tool로 실행한 명령에서는 이 변수들이 보일 수 있다. CLI 자식 환경에서 변수를 빼는 설정이 agent-loom에 필요하다.
+  - 한계(Claude): Claude Code CLI는 서버 환경을 상속하므로, Claude Code 자체 셸 Tool로 실행한 명령에서는 이 변수들이 보일 수 있다.
   - 한계(Linux): 자식 셸은 같은 사용자로 돌기 때문에 `/proc/$PPID/environ`으로 서버 프로세스의 환경을 읽을 수 있다. 보호 변수 제거는 `env` 출력 같은 우연한 노출을 막을 뿐 의도적인 조회는 막지 못한다(Windows에서도 같은 사용자의 프로세스는 서버 프로세스 메모리를 읽을 수 있다).
 - 한계(세션 쿠키): 쿠키는 포트로 격리되지 않는다(브라우저는 같은 호스트의 다른 포트에도 쿠키를 보낸다). 같은 호스트의 다른 로컬 사용자가 `127.0.0.1`의 다른 포트에서 쿠키를 받을 수 있으므로, 다른 로컬 사용자를 신뢰할 수 없는 다중 사용자 환경에서는 보호되지 않는다.
-- 장치 식별 기반 보호(OS 디스크, 보호 장치 등록, 장치별 잠금)는 Roadmap 3단계다.
 
 ## 8. MVP 구현 순서
 

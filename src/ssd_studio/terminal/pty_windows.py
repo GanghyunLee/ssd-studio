@@ -16,9 +16,10 @@ import subprocess
 import sys
 import threading
 import time
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 
 from ssd_studio.models import LaunchSpec
+from ssd_studio.terminal.pty import WriteGate
 
 assert sys.platform == "win32"  # 타입 검사기가 다른 OS에서 이 모듈을 건너뛰게 한다
 
@@ -131,14 +132,19 @@ class WindowsPtyProcess:
             pty = self._pty
         return b""
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes, gate: WriteGate | None = None) -> int:
         pty = self._pty
         if pty is None:
             raise OSError("PTY가 닫혔다")
-        try:
-            pty.write(data.decode("utf-8", "replace"))
-        except WinptyError as exc:
-            raise OSError(str(exc)) from exc
+        # ConPTY는 입력을 스스로 쌓아 두므로 쓰기가 막히지 않는다. 한 조각으로 쓴다.
+        with gate() if gate is not None else nullcontext(True) as allowed:
+            if not allowed:
+                return 0
+            try:
+                pty.write(data.decode("utf-8", "replace"))
+            except WinptyError as exc:
+                raise OSError(str(exc)) from exc
+        return len(data)
 
     def resize(self, cols: int, rows: int) -> None:
         pty = self._pty

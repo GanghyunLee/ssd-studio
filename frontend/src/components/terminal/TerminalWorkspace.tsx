@@ -3,9 +3,10 @@ import { useCallback, useEffect, useRef, useState } from "react";
 import type { Environment, Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
 import { useEnvironments } from "../../state/catalog";
+import { useStudioEvents } from "../../state/events";
 import { usePreferences } from "../../state/preferences";
 import { useSelection } from "../../state/selection";
-import { useTerminals } from "../../state/terminals";
+import { isTestDevicesChanged, useTerminals } from "../../state/terminals";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -15,6 +16,12 @@ import { AgentBannerSlot } from "./AgentControlBanner";
 import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
 import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
+import {
+  hasTestDeviceBar,
+  TEST_DEVICES_CHANGED_MESSAGE,
+  TestDevicesBar,
+  testDevicesClearedMessage,
+} from "./TestDevicesBar";
 import { TerminalView } from "./TerminalView";
 
 /**
@@ -53,6 +60,15 @@ export function TerminalWorkspace() {
       return next;
     });
   }, [activeId]);
+
+  // The server cleared a test-SSD designation on its own (container hop, exit, role change): say
+  // why, since the list just empties. The list itself refetches through `terminals_changed`.
+  useStudioEvents(["test_devices_cleared"], (event) => {
+    if (!event) return;
+    const terminalId = typeof event.terminal_id === "string" ? event.terminal_id : null;
+    const terminal = terminals.terminals.find((item) => item.id === terminalId);
+    notify.info(testDevicesClearedMessage(event.reason, terminal?.title ?? null));
+  });
 
   const markOutput = useCallback((terminalId: string) => {
     if (terminalId === activeIdRef.current) return;
@@ -112,6 +128,20 @@ export function TerminalWorkspace() {
     }
   }
 
+  async function setTestDevices(terminal: Terminal, devices: string[]) {
+    try {
+      await terminals.setTestDevices(terminal.id, devices, terminal.test_devices_version);
+    } catch (error) {
+      if (isTestDevicesChanged(error)) {
+        // The list on screen was stale (the server cleared or changed it); it has been refetched.
+        notify.info(`'${terminal.title}' 터미널: ${TEST_DEVICES_CHANGED_MESSAGE}`);
+      } else {
+        notify.error("테스트 SSD 지정을 바꾸지 못했습니다", error);
+      }
+      throw error;
+    }
+  }
+
   async function takeover(terminal: Terminal, interrupt: boolean) {
     try {
       await terminals.takeover(terminal.id, interrupt);
@@ -150,6 +180,10 @@ export function TerminalWorkspace() {
             >
               {/* Banner and exit bar take their own rows, so no terminal line is hidden under them. */}
               <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
+              {/* Rendered for hidden test terminals too, so switching tabs does not resize them. */}
+              {hasTestDeviceBar(terminal) && (
+                <TestDevicesBar terminal={terminal} onChange={(devices) => setTestDevices(terminal, devices)} />
+              )}
               <div className="ss-terminal-layer__view">
                 <TerminalView
                   terminal={terminal}

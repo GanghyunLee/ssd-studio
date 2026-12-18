@@ -1,9 +1,16 @@
 import { Download, KeyRound, Pencil, Plus, RotateCw, Server, Trash, X } from "lucide-react";
 import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { errorMessage, type DiscoveredSshHost, type ShellFamily, type SshHost } from "../../api";
+import {
+  errorMessage,
+  type DiscoveredSshHost,
+  type EnvironmentRole,
+  type ShellFamily,
+  type SshHost,
+} from "../../api";
 import { useStudioEvents } from "../../state/events";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
+import { ENVIRONMENT_ROLES, environmentRole, RoleBadge, ROLE_META } from "../terminal/environment";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
@@ -137,6 +144,7 @@ export function SshHostsSettings() {
                 <div className="ss-settings-row__main">
                   <div className="ss-settings-row__title">
                     <span className="ss-truncate">{host.name}</span>
+                    <RoleBadge role={environmentRole(host)} />
                     <Badge tone="neutral">{REMOTE_SHELL_LABELS[host.remote_shell]}</Badge>
                   </div>
                   <div className="ss-settings-row__meta ss-mono ss-truncate" title={sshDestination(host)}>
@@ -294,6 +302,23 @@ function SshHostForm({ initial, onCancel, onSubmit }: SshHostFormProps) {
             {(Object.keys(REMOTE_SHELL_LABELS) as ShellFamily[]).map((shell) => (
               <option key={shell} value={shell}>
                 {REMOTE_SHELL_LABELS[shell]}
+              </option>
+            ))}
+          </select>
+        </Field>
+        <Field
+          label="역할"
+          className="ss-settings-ssh-form__wide"
+          hint="Studio는 역할을 추측하지 않습니다. 실제 테스트 SSD가 연결된 PC만 테스트 PC로 고르세요. 테스트 PC 터미널에서는 테스트 SSD를 지정할 수 있습니다."
+        >
+          <select
+            className="ss-select"
+            value={values.role}
+            onChange={(event) => change("role", event.currentTarget.value as EnvironmentRole)}
+          >
+            {ENVIRONMENT_ROLES.map((role) => (
+              <option key={role} value={role}>
+                {ROLE_META[role].label}
               </option>
             ))}
           </select>

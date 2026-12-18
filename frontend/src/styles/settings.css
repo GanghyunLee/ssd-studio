@@ -519,3 +519,12 @@
     grid-column: 1 / -1;
   }
 }
+
+/* ---- Environment role ------------------------------------------------------------------- */
+
+.ss-settings-role-select {
+  width: auto;
+  height: var(--ss-control-h-sm);
+  margin-right: var(--ss-space-2);
+  font-size: var(--ss-text-sm);
+}

@@ -27,6 +27,7 @@ from ssd_studio.agent.providers import (
     ProviderCatalog,
     parse_providers,
 )
+from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import CommandResult
@@ -505,6 +506,27 @@ async def test_changed_provider_config_rebuilds_the_app_once_idle(
     assert sorted(builds.closed) == [0, 1]
 
 
+async def test_all_apps_share_the_hubs_terminal_inputs(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 터미널에 보낸 입력의 기억은 앱을 닫거나 다시 만들어도 남아야 한다(터미널은 남는다). 앱마다
+    # 따로 두지 않는다.
+    scopes: list[WorkspaceScope] = []
+    build_profile = hub_module.tool_profile
+
+    def recording_profile(config: Any, scope: WorkspaceScope) -> Any:
+        scopes.append(scope)
+        return build_profile(config, scope)
+
+    monkeypatch.setattr(hub_module, "tool_profile", recording_profile)
+    hub = make_hub(world, TWO_PROVIDERS, max_apps=1)
+    for provider_id in ("a", "b", "a"):
+        hub.release(await hub.acquire(world.workspace_id, provider_id))
+    await hub.aclose()
+    assert len(scopes) == 3
+    assert all(scope.terminal_inputs is hub.terminal_inputs for scope in scopes)
+
+
 async def test_provider_key_variables_are_protected_before_an_app_uses_them(
     studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -700,7 +722,10 @@ async def test_claude_catalog_explains_api_key_auth_in_terms_of_providers_yaml(
             assert response.status_code == 200, response.text
             assert "AGENT_CLAUDE_API_KEY" not in response.text
             catalog = response.json()["catalog"]
-            assert [mode["id"] for mode in catalog["permission_modes"]] == ["default", "plan"]
+            modes = {mode["id"]: mode for mode in catalog["permission_modes"]}
+            # 순서는 agent-loom 카탈로그 표의 순서다.
+            assert list(modes) == ["acceptEdits", "default", "plan"]
+            assert modes["acceptEdits"]["label"] == "모두 허용"
             return {method["id"]: method for method in catalog["auth_methods"]}
 
         plain = (await auth_methods("claude"))["api_key"]
@@ -720,9 +745,9 @@ def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
     assert settings.runtime == "claude"
     assert settings.claude_cwd == tmp_path
     assert settings.claude_cli_path is None
-    # 자체 셸 Tool을 묻지 않고 실행하는 모드(bypassPermissions, auto)는 노출하지 않는다.
+    # bypassPermissions, auto는 노출하지 않는다. "모두 허용"은 acceptEdits + 명령 정책이다.
     assert settings.claude_permission_mode == "default"
-    assert settings.claude_permission_modes == ["default", "plan"]
+    assert settings.claude_permission_modes == ["default", "acceptEdits", "plan"]
     assert settings.system_prompt is not None and "mcp__host__" in settings.system_prompt
 
 

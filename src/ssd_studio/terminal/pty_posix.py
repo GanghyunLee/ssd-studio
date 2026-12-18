@@ -14,11 +14,14 @@ import subprocess
 import sys
 import termios
 import threading
-from contextlib import suppress
+from contextlib import nullcontext, suppress
 from typing import TYPE_CHECKING
 
+# WSL 자기검사(`tests/terminal/posix_pty_selfcheck.py`)가 이 파일만 따로 불러 쓴다. 실행 중에는
+# ssd_studio 모듈을 import하지 않는다.
 if TYPE_CHECKING:
     from ssd_studio.models import LaunchSpec
+    from ssd_studio.terminal.pty import WriteGate
 
 assert sys.platform != "win32"  # 타입 검사기가 Windows에서 이 모듈을 건너뛰게 한다
 
@@ -147,9 +150,10 @@ class PosixPtyProcess:
                     return b""  # Linux는 슬레이브가 모두 닫히면 EIO를 낸다
             return b""
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes, gate: WriteGate | None = None) -> int:
         with self._write_lock:
             view = memoryview(data)
+            total = 0
             while view:
                 if self._closed:
                     raise OSError("PTY가 닫혔다")
@@ -157,11 +161,18 @@ class PosixPtyProcess:
                 ended, _, _ = select.select([self._wake_r], [self._fd], [])
                 if ended:
                     raise OSError("프로세스가 끝나 입력을 쓸 수 없다")
-                try:
-                    written = os.write(self._fd, view)
-                except BlockingIOError:
-                    continue
+                # 쓰기 가능해진 뒤에 확인하고, 확인한 context 안에서 그 조각을 쓴다(fd는
+                # non-blocking이라 os.write가 막히지 않는다).
+                with gate() if gate is not None else nullcontext(True) as allowed:
+                    if not allowed:
+                        return total
+                    try:
+                        written = os.write(self._fd, view)
+                    except BlockingIOError:
+                        continue
                 view = view[written:]
+                total += written
+            return total
 
     def resize(self, cols: int, rows: int) -> None:
         if self._closed:

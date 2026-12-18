@@ -9,7 +9,7 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import type { CreateTerminalInput, Terminal } from "../api";
+import { ApiError, type CreateTerminalInput, type Terminal } from "../api";
 import { useStudioEvents } from "./events";
 import { useApi } from "./StudioContext";
 import { initialTerminalsState, terminalsReducer, type TerminalsState } from "./terminalsReducer";
@@ -22,6 +22,12 @@ interface TerminalsContextValue extends TerminalsState {
   rename: (terminalId: string, title: string) => Promise<void>;
   close: (terminalId: string) => Promise<void>;
   takeover: (terminalId: string, interrupt: boolean) => Promise<void>;
+  /** Replaces the terminal's designated test SSDs (test-PC terminals only). */
+  /**
+   * Replaces the list edited from `version`. On 409 `test_devices_changed` it refetches the
+   * terminals (so the stale list is not shown) and rethrows.
+   */
+  setTestDevices: (terminalId: string, devices: string[], version: number) => Promise<void>;
 }
 
 const TerminalsContext = createContext<TerminalsContextValue | null>(null);
@@ -50,7 +56,9 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
   }, [api, generation]);
 
   const reload = useCallback(() => setGeneration((value) => value + 1), []);
-  useStudioEvents(["terminals_changed"], reload);
+  // `test_devices_cleared` comes with `terminals_changed`; refetching on it too keeps the list
+  // right even if only one of the two arrives.
+  useStudioEvents(["terminals_changed", "test_devices_cleared"], reload);
 
   const value = useMemo<TerminalsContextValue>(
     () => ({
@@ -74,11 +82,25 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         const terminal = await api.takeoverTerminal(terminalId, { interrupt });
         dispatch({ type: "upserted", terminal });
       },
+      setTestDevices: async (terminalId, devices, version) => {
+        try {
+          const terminal = await api.setTerminalTestDevices(terminalId, devices, version);
+          dispatch({ type: "upserted", terminal });
+        } catch (error) {
+          if (isTestDevicesChanged(error)) reload();
+          throw error;
+        }
+      },
     }),
     [api, state, reload],
   );
 
   return <TerminalsContext.Provider value={value}>{children}</TerminalsContext.Provider>;
+}
+
+/** The designation PUT was made from a stale list (409 `test_devices_changed`). */
+export function isTestDevicesChanged(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "test_devices_changed";
 }
 
 export function useTerminals(): TerminalsContextValue {

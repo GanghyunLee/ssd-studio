@@ -28,13 +28,21 @@ import logging
 import re
 import threading
 from collections import deque
-from collections.abc import Callable
+from collections.abc import Callable, Iterator
+from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 
 from ssd_studio.errors import ConflictError, InvalidRequestError
-from ssd_studio.models import CommandResult, Controller, Environment, ShellFamily, Terminal
-from ssd_studio.terminal.pty import PtyProcess
+from ssd_studio.models import (
+    CommandResult,
+    Controller,
+    Environment,
+    EnvironmentRole,
+    ShellFamily,
+    Terminal,
+)
+from ssd_studio.terminal.pty import PtyProcess, WriteGate
 from ssd_studio.terminal.screen import ScreenText
 from ssd_studio.terminal.sentinel import END_ABRUPT, CommandScript, build_script, new_nonce
 
@@ -85,6 +93,23 @@ _CURSOR_QUERY = "\x1b[6n"
 _CURSOR_REPORT = re.compile(r"\x1b\[(\d{1,4});(\d{1,4})R")
 # 터미널에 응답을 요구하는 시퀀스. 재생할 때 다시 보내면 xterm.js가 또 응답해 셸 입력에 섞인다.
 _TERMINAL_QUERY = re.compile(r"\x1b\[[?>=]?[\d;]*c|\x1b\[\??[56]n|\x1b\]1[0-2];\?(?:\x07|\x1b\\)")
+
+
+@dataclass(frozen=True)
+class AgentState:
+    """에이전트 Tool이 보는 세션 상태(`TerminalSession.agent_state`)."""
+
+    devices: tuple[str, ...]
+    """사용자가 지정한 테스트 SSD."""
+    version: int
+    """지정 버전. 지정·해제·역할 변경·종료 때 오른다."""
+    prompt_unknown: bool
+    """셸이 프롬프트로 돌아왔는지 확인되지 않음(시한 초과·중단·에이전트 입력·사용자 입력 뒤)."""
+    user_activity: int
+    """사용자 입력·제어권 회수 횟수. 승인 뒤 바뀌었는지 비교한다."""
+
+
+WriteGuard = Callable[[AgentState], bool]
 
 
 @dataclass(frozen=True)
@@ -314,7 +339,9 @@ class TerminalSession:
         workspace_id: str | None,
         cwd: str | None,
         on_change: Callable[[], None],
+        on_test_devices_cleared: Callable[[str], None] | None = None,
     ) -> None:
+        """`on_test_devices_cleared(reason)`: 셸이 끝나 테스트 SSD 지정을 지웠을 때(`exited`)."""
         self.id = terminal_id
         self.shell_family: ShellFamily = shell_family
         self.workspace_id = workspace_id
@@ -324,7 +351,11 @@ class TerminalSession:
         self._created_at = datetime.now(UTC)
         self._proc = proc
         self._on_change = on_change
+        self._on_test_devices_cleared = on_test_devices_cleared
         self._loop = asyncio.get_running_loop()
+        # 사용자가 지정한 테스트 SSD와 그 버전(바꿀 때마다 오른다. 실행 직전 재판정이 비교한다).
+        self._test_devices: tuple[str, ...] = ()
+        self._test_devices_version = 0
 
         self._status: str = "running"
         self._exit_code: int | None = None
@@ -342,6 +373,15 @@ class TerminalSession:
         self._takeovers = 0  # 사용자가 제어권을 가져간 횟수
         self._command: _AgentCommand | None = None
         self._lingering: _AgentCommand | None = None  # 시한을 넘겨 제어권만 놓은 명령
+        # 셸이 프롬프트로 돌아왔는지 확인되지 않음. 에이전트 명령이 끝 표식과 함께 정상 종료해야
+        # 풀린다. 시한 초과·중단·에이전트 입력·사용자 입력 뒤에는 터미널이 다른 프로그램(원격 셸
+        # 포함) 안에 있을 수 있다. 테스트 SSD 지정은 이 값이 거짓일 때만 적용한다.
+        self._prompt_unknown = False
+        self._user_activity_count = 0  # 사용자 입력·제어권 회수 횟수
+        # 지정·역할(버전)과 사용자 조작 횟수를 바꾸는 쪽(루프 스레드)과 에이전트 입력 조각을 쓰는
+        # 쪽(작업 스레드)의 경계. 쓰는 쪽은 PTY가 쓰기 가능해진 뒤 이 lock 안에서 `WriteGuard`를
+        # 확인하고 그 조각을 쓴다. 그래서 지정 해제는 아직 써지지 않은 조각에 반드시 적용된다.
+        self._state_lock = threading.Lock()
         self._user_partial = False
         self._last_user_input = 0.0
         self._last_output = 0.0
@@ -374,6 +414,22 @@ class TerminalSession:
             created_at=self._created_at,
             controller=self._controller,
             agent_command=self._agent_command,
+            test_devices=list(self._test_devices),
+            test_devices_version=self._test_devices_version,
+        )
+
+    @property
+    def test_devices(self) -> tuple[tuple[str, ...], int]:
+        """(지정한 테스트 SSD, 버전)."""
+        return self._test_devices, self._test_devices_version
+
+    def agent_state(self) -> AgentState:
+        """에이전트 Tool이 테스트 SSD 지정을 적용할지 정하고 쓰기 직전에 다시 확인하는 상태."""
+        return AgentState(
+            devices=self._test_devices,
+            version=self._test_devices_version,
+            prompt_unknown=self._prompt_unknown or self._lingering is not None,
+            user_activity=self._user_activity_count,
         )
 
     def read_output(self, lines: int) -> str:
@@ -413,6 +469,35 @@ class TerminalSession:
             if tracked is not None:
                 tracked.rebase(top)
         self._scan_commands()
+
+    def set_test_devices(self, devices: tuple[str, ...]) -> None:
+        """테스트 SSD 지정을 바꾼다. 끝난 터미널이면 `terminal_exited`."""
+        self._require_running()
+        with self._state_lock:
+            self._test_devices = devices
+            self._test_devices_version += 1
+        self._emit_state()
+
+    def clear_test_devices(self) -> bool:
+        """지정을 지운다. 지운 것이 있었으면 True."""
+        if not self._test_devices:
+            return False
+        with self._state_lock:
+            self._test_devices = ()
+            self._test_devices_version += 1
+        self._emit_state()
+        return True
+
+    def set_role(self, role: EnvironmentRole) -> None:
+        """실행 환경의 역할이 바뀌었다. test가 아니면 지정을 지운다."""
+        with self._state_lock:
+            if role != "test" and self._test_devices:
+                self._test_devices = ()
+                self._test_devices_version += 1
+            if role != self._environment.role:
+                self._environment = self._environment.model_copy(update={"role": role})
+                self._test_devices_version += 1
+        self._emit_state()
 
     def _emit_state(self) -> None:
         event = StateEvent(self.snapshot())
@@ -481,6 +566,9 @@ class TerminalSession:
         if self._command is not None and self._scan(self._command):
             self._command.finish()
         if self._lingering is not None and self._scan(self._lingering):
+            # 시한을 넘긴 명령이 끝 표식을 냈다. 다음 에이전트 명령을 받을 수 있다. 그동안 보낸
+            # 입력이 셸에 남아(먼저 친 글) 끝 표식 뒤에 실행될 수 있으므로 프롬프트로 돌아왔다고
+            # 보지는 않는다(`_prompt_unknown`은 다음 정상 종료한 명령이 푼다).
             self._lingering = None
 
     def _on_exit(self, code: int | None) -> None:
@@ -491,6 +579,10 @@ class TerminalSession:
             self._handle_output(rest)
         self._status = "exited"
         self._exit_code = code
+        cleared = bool(self._test_devices)
+        with self._state_lock:
+            self._test_devices = ()
+            self._test_devices_version += 1
         self._exited.set()
         self._output_activity.set()
         self._lingering = None
@@ -504,6 +596,11 @@ class TerminalSession:
             self._controller = "none"
             self._agent_command = None
             self._emit_state()
+        if cleared and self._on_test_devices_cleared is not None:
+            try:
+                self._on_test_devices_cleared("exited")
+            except Exception:
+                logger.exception("테스트 SSD 지정 해제 알림 실패")
 
     async def dispose(self) -> None:
         """세션을 닫는다. 프로세스 트리를 종료하고 구독을 모두 끝낸다."""
@@ -511,6 +608,9 @@ class TerminalSession:
             return
         self._disposed = True
         self._status = "exited"
+        with self._state_lock:
+            self._test_devices = ()
+            self._test_devices_version += 1
         self._exited.set()
         self._output_activity.set()
         self._lingering = None
@@ -537,6 +637,7 @@ class TerminalSession:
         *,
         agent_turn: int | None = None,
         command: _AgentCommand | None = None,
+        guard: WriteGuard | None = None,
     ) -> bool:
         """PTY에 쓴다. 썼으면 True.
 
@@ -550,6 +651,14 @@ class TerminalSession:
         두고 읽지 않는 프로그램에 큰 입력을 쓸 때만 막힌다. 긴 입력을 나눠 쓰며 중간에 그만두면
         여러 줄 명령의 앞부분만 실행될 수 있어 그렇게 하지 않는다. 막힌 쓰기는 터미널을 닫으면
         풀린다.
+
+        `guard`는 승인 판정이 기댄 상태(테스트 SSD 지정 버전, 사용자 조작, 프롬프트 확인)가
+        그대로인지 본다. 락 안에서 `agent_turn`과 함께 한 번 보고, 작업 스레드가 PTY가 쓰기
+        가능해진 뒤 조각마다 `_state_lock` 안에서 다시 보고 그 조각을 쓴다(`WriteGate`). 지정·역할
+        변경도 같은 lock 안에서 버전을 올리므로, 지정 해제는 아직 써지지 않은 조각에 반드시
+        적용된다(이미 써진 명령은 멈추지 않는다). 거짓이면 남은 조각을 쓰지 않고, 일부를 썼으면
+        Ctrl-C로 그 줄을 버린 뒤 `ConflictError(code="approval_stale")`를 낸다. 끝의 Enter를 쓰기
+        전이라 실행되지 않는다.
         """
         payload = data.encode("utf-8", "replace")
         async with self._write_lock:
@@ -557,18 +666,58 @@ class TerminalSession:
                 return False
             if agent_turn is not None and agent_turn != self._takeovers:
                 return False
+            if guard is not None and not guard(self.agent_state()):
+                raise ConflictError(
+                    "승인 뒤 테스트 SSD 지정이나 터미널 상태가 바뀌어 입력하지 않았다",
+                    code="approval_stale",
+                )
             if command is not None:
                 command.typed = True
             if "\x03" in data:
                 # 쓰기 전에 기록한다. 셸의 반응이 쓰기 완료보다 먼저 처리될 수 있다.
                 self._interrupted_at = self._loop.time()
+            gate = self._write_gate(guard) if guard is not None else None
             try:
                 # 자식이 입력을 읽지 않으면 블록할 수 있으므로 루프 밖에서 쓴다.
-                await asyncio.to_thread(self._proc.write, payload)
+                written = await asyncio.to_thread(self._proc.write, payload, gate)
             except OSError:
                 logger.debug("터미널 %s 쓰기 실패(종료 중)", self.id)
                 return False
+            if written < len(payload):  # gate가 거짓이라 멈췄다
+                if command is not None:
+                    command.typed = written > 0
+                if written > 0:
+                    await self._discard_partial_line()
+                raise ConflictError(
+                    "입력하는 동안 테스트 SSD 지정이나 터미널 상태가 바뀌어 입력을 멈췄다"
+                    + (" (이미 쓴 부분은 Ctrl-C로 버렸다)" if written else ""),
+                    code="approval_stale",
+                )
         return True
+
+    def _write_gate(self, guard: WriteGuard) -> WriteGate:
+        """작업 스레드가 조각마다 부르는 확인. `_state_lock`을 잡은 채 조각을 쓰게 한다."""
+
+        @contextmanager
+        def gate() -> Iterator[bool]:
+            with self._state_lock:
+                yield guard(self.agent_state())
+
+        return gate
+
+    async def _discard_partial_line(self) -> None:
+        """쓰다 멈춘 줄을 버린다. 끝의 Enter를 쓰기 전이라 셸은 아직 실행하지 않았다.
+
+        Ctrl-C는 셋 셸 모두 이어 쓰는 줄(따옴표 안 줄바꿈)까지 통째로 버린다. 그 뒤 셸이
+        프롬프트에 있는지는 확인하지 않았으므로 알 수 없는 상태로 둔다.
+        """
+        with self._state_lock:
+            self._prompt_unknown = True
+        self._interrupted_at = self._loop.time()
+        try:
+            await asyncio.to_thread(self._proc.write, b"\x03")
+        except OSError:
+            logger.debug("터미널 %s 쓰기 실패(종료 중)", self.id)
 
     async def _settle_after_interrupt(self, tracked: _AgentCommand) -> None:
         interrupted_at = self._interrupted_at
@@ -613,6 +762,9 @@ class TerminalSession:
             )
         self._user_partial = not data.endswith(_LINE_END)
         self._last_user_input = self._loop.time()
+        with self._state_lock:
+            self._user_activity_count += 1
+            self._prompt_unknown = True
         self._user_activity.set()
         # 사용자가 손을 댔으면 남아 있던 에이전트 명령의 상태는 더 믿을 수 없다.
         self._lingering = None
@@ -673,8 +825,11 @@ class TerminalSession:
         if self._controller == "agent":
             self._set_controller("none", None)
 
-    async def send_agent_input(self, text: str) -> None:
-        """에이전트가 실행 중인 프로그램에 답한다. 줄바꿈은 Enter(CR)로 보낸다."""
+    async def send_agent_input(self, text: str, *, guard: WriteGuard | None = None) -> None:
+        """에이전트가 실행 중인 프로그램에 답한다. 줄바꿈은 Enter(CR)로 보낸다.
+
+        보낸 뒤에는 셸이 프롬프트에 있는지 알 수 없다(`agent_state().prompt_unknown`).
+        """
         if not text:
             raise InvalidRequestError("입력이 비어 있다", code="empty_input")
         if len(text) > MAX_AGENT_INPUT_CHARS:
@@ -683,11 +838,12 @@ class TerminalSession:
         turn = await self._acquire_agent(None, new_command=False)
         try:
             data = text.replace("\r\n", "\r").replace("\n", "\r")
-            if not await self._write(data, agent_turn=turn):
+            if not await self._write(data, agent_turn=turn, guard=guard):
                 self._require_running()
                 if turn != self._takeovers:
                     raise self._taken_over()
                 raise ConflictError("터미널에 쓸 수 없다(종료 중)", code="terminal_exited")
+            self._prompt_unknown = True
             if "\x03" in text:
                 # 에이전트가 스스로 중단시켰다. Ctrl-C가 실제로 간 뒤에만 남은 명령 추적을 푼다.
                 # 가지 않았는데 풀면 다음 명령이 실행 중인 프로그램의 입력으로 들어간다.
@@ -697,6 +853,9 @@ class TerminalSession:
 
     async def takeover(self, *, interrupt: bool) -> None:
         self._takeovers += 1  # 진행 중이던 에이전트 작업의 쓰기를 무효로 한다
+        with self._state_lock:
+            self._user_activity_count += 1
+            self._prompt_unknown = True
         command = self._command
         # 아직 쓰기 시작하지 않은 명령(대기 중)은 중단시킬 것이 없고, 이후에도 쓰이지 않는다.
         agent_running = (command is not None and command.typed) or self._lingering is not None
@@ -713,7 +872,15 @@ class TerminalSession:
 
     # ---- 공유 명령 실행 ----
 
-    async def run_command(self, command: str, timeout: float) -> CommandResult:  # noqa: ASYNC109
+    async def run_command(
+        self,
+        command: str,
+        timeout: float,  # noqa: ASYNC109
+        *,
+        guard: WriteGuard | None = None,
+    ) -> CommandResult:
+        """`guard`: 쓰기 직전에 확인할 조건(`_write`). 끝 표식과 함께 정상 종료하면 셸이 프롬프트로
+        돌아왔다고 보고, 그렇지 않으면(시한 초과, 중단, 취소) 알 수 없는 상태로 둔다."""
         self._require_running()
         if timeout <= 0:
             raise InvalidRequestError("timeout은 0보다 커야 한다", code="invalid_timeout")
@@ -735,7 +902,9 @@ class TerminalSession:
                 # 표식은 커서 줄 아래에 그려지는 것이 보통이지만, ConPTY가 커서를 화면 위쪽으로
                 # 옮겨 그릴 때도 있다(크기 변경 직후). nonce가 명령마다 달라 화면 전체를 봐도 된다.
                 tracked.scan_from = self._screen.screen_line
-                if await self._write(prefix + script.text, agent_turn=turn, command=tracked):
+                if await self._write(
+                    prefix + script.text, agent_turn=turn, command=tracked, guard=guard
+                ):
                     try:
                         async with asyncio.timeout(timeout):
                             await asyncio.shield(tracked.done)
@@ -747,6 +916,8 @@ class TerminalSession:
             # 호출자가 취소해도 이미 쓰기 시작한 명령은 터미널에서 계속 돈다.
             if self._status == "running" and tracked.typed and tracked.end is None:
                 self._lingering = tracked
+            if tracked.typed:
+                self._prompt_unknown = True
             raise
         finally:
             self._command = None
@@ -761,6 +932,8 @@ class TerminalSession:
             raise ConflictError("터미널에 쓸 수 없다(종료 중)", code="terminal_exited")
         if timed_out and self._status == "running":
             self._lingering = tracked
+        # 끝 표식을 본 정상 종료만 프롬프트로 돌아왔다고 본다.
+        self._prompt_unknown = timed_out or tracked.interrupted or tracked.end is None
         output, truncated = self._collect_output(tracked)
         return CommandResult(
             output=output,

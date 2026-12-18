@@ -1,4 +1,4 @@
-import type { DiscoveredSshHost, ShellFamily, SshHost, SshHostInput } from "../../api";
+import type { DiscoveredSshHost, EnvironmentRole, ShellFamily, SshHost, SshHostInput } from "../../api";
 
 export const REMOTE_SHELL_LABELS: Record<ShellFamily, string> = {
   posix: "POSIX 셸 (bash/sh)",
@@ -16,6 +16,7 @@ export interface SshHostFormValues {
   user: string;
   identity_file: string;
   remote_shell: ShellFamily;
+  role: EnvironmentRole;
 }
 
 export type SshHostFormErrors = Partial<Record<keyof SshHostFormValues, string>>;
@@ -28,6 +29,7 @@ export function formValuesFromHost(host?: SshHost): SshHostFormValues {
     user: host?.user ?? "",
     identity_file: host?.identity_file ?? "",
     remote_shell: host?.remote_shell ?? "posix",
+    role: host?.role ?? "dev",
   };
 }
 
@@ -53,6 +55,7 @@ export function toSshHostInput(values: SshHostFormValues): SshHostInput {
     user: values.user.trim() || null,
     identity_file: values.identity_file.trim() || null,
     remote_shell: values.remote_shell,
+    role: values.role,
   };
 }
 
@@ -80,5 +83,7 @@ export function discoveredToInput(entry: DiscoveredSshHost): SshHostInput {
     user: entry.user ?? null,
     identity_file: entry.identity_file ?? null,
     remote_shell: "posix",
+    // Studio never guesses the role; an imported host starts as a development PC.
+    role: "dev",
   };
 }

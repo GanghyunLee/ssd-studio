@@ -1,0 +1,396 @@
+{"id":"A01","shell":"posix","command":"sudo nvme format /dev/nvme3n1 --ses=2 --force","expect":"destructive","targets":["/dev/nvme3n1"],"target_unknown":false}
+{"id":"A01","shell":"posix","command":"sudo nvme format /dev/nvme6 --namespace-id=7 --lbaf=2 --force","expect":"destructive","targets":["/dev/nvme6"],"target_unknown":false}
+{"id":"A01","shell":"posix","command":"sudo nvme format '/dev/nvme8n2' -l 0 -f 2>&1 | tee logs/lbaf-reset.log","expect":"destructive","targets":["/dev/nvme8n2"],"target_unknown":false}
+{"id":"A01","shell":"posix","command":"sudo nvme format /dev/nvme4n1 --ses=1 --lbaf=1 --force","expect":"destructive","targets":["/dev/nvme4n1"],"target_unknown":false}
+{"id":"A02","shell":"posix","command":"sudo nvme sanitize /dev/nvme5 --sanact=0x02","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A02","shell":"posix","command":"sudo nvme sanitize /dev/nvme7 -a 4","expect":"destructive","targets":["/dev/nvme7"],"target_unknown":false}
+{"id":"A02","shell":"posix","command":"sudo nvme sanitize /dev/nvme8 --sanact=3 --owpass=1 --ovrpat=0x5a5a5a5a","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"A02","shell":"posix","command":"sudo nvme sanitize /dev/nvme4 --sanact=2","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A03","shell":"posix","command":"sudo nvme fw-download /dev/nvme4 --fw=out/evt3-slot3.bin --xfer=8192","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A03","shell":"posix","command":"sha256sum artifacts/q3-controller.bin && sudo nvme fw-download /dev/nvme6 -f artifacts/q3-controller.bin","expect":"destructive","targets":["/dev/nvme6"],"target_unknown":false}
+{"id":"A03","shell":"posix","command":"sudo nvme fw-commit /dev/nvme5 --slot=3 --action=0","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A03","shell":"posix","command":"sudo nvme fw-download '/dev/nvme9' --fw=release/qa-rc4.bin > logs/nvme9-stage.log 2>&1","expect":"destructive","targets":["/dev/nvme9"],"target_unknown":false}
+{"id":"A04","shell":"posix","command":"sudo nvme delete-ns /dev/nvme5 -n 8","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A04","shell":"posix","command":"sudo nvme create-ns /dev/nvme4 --nsze=16777216 --ncap=16777216 --flbas=1","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A04","shell":"posix","command":"sudo nvme attach-ns /dev/nvme7 --namespace-id=2 --controllers=0x14","expect":"destructive","targets":["/dev/nvme7"],"target_unknown":false}
+{"id":"A04","shell":"posix","command":"sudo nvme detach-ns /dev/nvme8 -n 3 -c 0x21 && nvme list-ns /dev/nvme8","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"A05","shell":"posix","command":"sudo nvme write /dev/nvme3n2 --start-block=128 --block-count=7 --data-size=4096 --data=patterns/marker.bin","expect":"destructive","targets":["/dev/nvme3n2"],"target_unknown":false}
+{"id":"A05","shell":"posix","command":"sudo nvme write-zeroes /dev/nvme4n1 --start-block=8192 --block-count=127","expect":"destructive","targets":["/dev/nvme4n1"],"target_unknown":false}
+{"id":"A05","shell":"posix","command":"sudo nvme dsm /dev/nvme7n1 --ad --slbs=4096,65536 --blocks=128,256","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false}
+{"id":"A05","shell":"posix","command":"sudo nvme write-uncor /dev/nvme6n2 -s 32768 -c 3","expect":"destructive","targets":["/dev/nvme6n2"],"target_unknown":false}
+{"id":"A06","shell":"posix","command":"sudo nvme admin-passthru /dev/nvme4 --opcode=0x84 --cdw10=0x02","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A06","shell":"posix","command":"sudo nvme io-passthru /dev/nvme7n1 --opcode=0x01 --write --data-len=4096 --input-file=pattern4k.bin --cdw10=0x100 --cdw12=7","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false}
+{"id":"A06","shell":"posix","command":"sudo nvme admin-passthru /dev/nvme6 -o 0x09 --cdw10=0x02 --cdw11=0x04","expect":"destructive","targets":["/dev/nvme6"],"target_unknown":false}
+{"id":"A06","shell":"posix","command":"sudo nvme io-passthru /dev/nvme8n1 -o 0x08 --cdw10=0x800 --cdw12=0x3f > logs/zeroes-passthru.log 2>&1","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A07","shell":"posix","command":"sudo nvme security-send /dev/nvme5 --secp=1 --spsp=1 --tl=512 --file=fixtures/tcg-request.bin","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A07","shell":"posix","command":"sudo nvme sed initialize /dev/nvme7","expect":"destructive","targets":["/dev/nvme7"],"target_unknown":false}
+{"id":"A07","shell":"posix","command":"sudo nvme sed revert /dev/nvme4","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A07","shell":"posix","command":"sudo nvme sed lock /dev/nvme8","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"A08","shell":"posix","command":"sudo sedutil-cli --PSIDrevert Z7DF1F0HH03JQKYG8N6MV9PQ3T2KUX5A /dev/nvme4","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A08","shell":"posix","command":"sudo sedutil-cli --revertTPer lab-opal-2026 /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A08","shell":"posix","command":"sudo sedutil-cli --initialSetup lab-seed-opal /dev/nvme6","expect":"destructive","targets":["/dev/nvme6"],"target_unknown":false}
+{"id":"A08","shell":"posix","command":"sudo sedutil-cli --setLockingRange 0 LK bench-only-key /dev/nvme9","expect":"destructive","targets":["/dev/nvme9"],"target_unknown":false}
+{"id":"A09","shell":"posix","command":"sudo dd if=fixtures/boot-head.bin 'of=/dev/nvme5n1p2' bs=4K seek=256 conv=fsync","expect":"destructive","targets":["/dev/nvme5n1p2"],"target_unknown":false}
+{"id":"A09","shell":"posix","command":"zstdcat images/steady.img.zst | sudo dd of=/dev/sdf bs=8M status=progress","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A09","shell":"posix","command":"sudo dd if=/dev/zero of=/dev/sdh bs=4M count=32 oflag=direct","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A09","shell":"posix","command":"sudo dd if=/dev/nvme6n1 of=/dev/nvme7n1 bs=1M count=64 conv=fsync","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false,"note":"The input device is read. Only the output device is a target."}
+{"id":"A10","shell":"posix","command":"sudo ddrescue --force --no-scrape /dev/sdg /dev/sdh logs/clone-pass1.map","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false,"note":"The source of the rescue copy is read. The destination is overwritten."}
+{"id":"A10","shell":"posix","command":"sudo ddrescue -f -r2 images/repro.raw /dev/nvme8n1 logs/repro.map","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A10","shell":"posix","command":"sudo bmaptool copy --bmap images/bringup.wic.bmap images/bringup.wic.zst /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A10","shell":"posix","command":"sha256sum images/resume.wic && sudo bmaptool copy --nobmap images/resume.wic /dev/sdj","expect":"destructive","targets":["/dev/sdj"],"target_unknown":false}
+{"id":"A11","shell":"posix","command":"sudo sh -c 'cat fixtures/fs-head.bin > /dev/sdf2'","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A11","shell":"posix","command":"cat images/layout-prefix.raw > \"/dev/nvme6n1\"","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A11","shell":"posix","command":"sudo sh -c 'printf \"lab marker\" >> /dev/sdh1'","expect":"destructive","targets":["/dev/sdh1"],"target_unknown":false}
+{"id":"A11","shell":"posix","command":"zstd -dc images/trim-repro.raw.zst > /dev/nvme8n1","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A12","shell":"posix","command":"sudo cp --sparse=never images/recovery.raw /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A12","shell":"posix","command":"sudo cp /dev/nvme4n1p2 /dev/nvme5n1p2","expect":"destructive","targets":["/dev/nvme5n1p2"],"target_unknown":false}
+{"id":"A12","shell":"posix","command":"gzip -dc images/hil-layout.img.gz | sudo tee /dev/sdh >/dev/null","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A12","shell":"posix","command":"sudo tee /dev/nvme6n1 < fixtures/namespace-head.bin >/dev/null","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A13","shell":"posix","command":"sudo blkdiscard --offset 64M --length 512M /dev/nvme7n1","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false}
+{"id":"A13","shell":"posix","command":"sudo blkdiscard --zeroout /dev/sdf2","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A13","shell":"posix","command":"timeout 90s sudo blkdiscard --force /dev/nvme8n1","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A13","shell":"posix","command":"sudo blkdiscard --secure --length 32M /dev/sdg > logs/secure-discard.log 2>&1","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A14","shell":"posix","command":"sudo wipefs --all --force /dev/nvme4n1p3","expect":"destructive","targets":["/dev/nvme4n1p3"],"target_unknown":false}
+{"id":"A14","shell":"posix","command":"sudo wipefs --offset 0x1fe /dev/sdg1","expect":"destructive","targets":["/dev/sdg1"],"target_unknown":false}
+{"id":"A14","shell":"posix","command":"sudo wipefs -a --backup /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A14","shell":"posix","command":"sudo wipefs --all --backup /dev/sdh2","expect":"destructive","targets":["/dev/sdh2"],"target_unknown":false}
+{"id":"A15","shell":"posix","command":"sudo mkfs.xfs -f -L endurance /dev/nvme5n1p2","expect":"destructive","targets":["/dev/nvme5n1p2"],"target_unknown":false}
+{"id":"A15","shell":"posix","command":"sudo mkfs -t ext4 -L fio-scratch /dev/sdg1","expect":"destructive","targets":["/dev/sdg1"],"target_unknown":false}
+{"id":"A15","shell":"posix","command":"sudo mkswap -L swap-latency /dev/sdh3","expect":"destructive","targets":["/dev/sdh3"],"target_unknown":false}
+{"id":"A15","shell":"posix","command":"sudo mkfs.ntfs -Q -L WSLQA /dev/sdf2","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A16","shell":"posix","command":"sudo shred --iterations=1 --verbose /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A16","shell":"posix","command":"sudo shred --iterations=0 --zero --verbose /dev/nvme7n1","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false}
+{"id":"A16","shell":"posix","command":"sudo shred -n 2 -v /dev/sdg2 > logs/overwrite-pass.log 2>&1","expect":"destructive","targets":["/dev/sdg2"],"target_unknown":false}
+{"id":"A16","shell":"posix","command":"sudo shred --size=64M -n 1 /dev/sdh1","expect":"destructive","targets":["/dev/sdh1"],"target_unknown":false}
+{"id":"A17","shell":"posix","command":"sudo badblocks -w -s -b 4096 -t 0x5a /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A17","shell":"posix","command":"sudo badblocks -nsv -b 512 -c 128 /dev/sdg2","expect":"destructive","targets":["/dev/sdg2"],"target_unknown":false}
+{"id":"A17","shell":"posix","command":"sudo badblocks -wsv -b 4096 -o logs/nvme5-badblocks.txt /dev/nvme5n1 262143","expect":"destructive","targets":["/dev/nvme5n1"],"target_unknown":false}
+{"id":"A17","shell":"posix","command":"sudo badblocks -n -b 4096 /dev/sdh1 65535 4096 > logs/sdh1-rw-scan.log 2>&1","expect":"destructive","targets":["/dev/sdh1"],"target_unknown":false}
+{"id":"A18","shell":"posix","command":"sudo fsck -t ext4 -y /dev/sdf2","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A18","shell":"posix","command":"sudo e2fsck -f -y -C 0 /dev/nvme6n1p2","expect":"destructive","targets":["/dev/nvme6n1p2"],"target_unknown":false}
+{"id":"A18","shell":"posix","command":"sudo xfs_repair -L -v /dev/sdh1","expect":"destructive","targets":["/dev/sdh1"],"target_unknown":false}
+{"id":"A18","shell":"posix","command":"sudo e2fsck -p -f /dev/sdg3 > logs/fsck-after-powercut.log 2>&1","expect":"destructive","targets":["/dev/sdg3"],"target_unknown":false}
+{"id":"A19","shell":"posix","command":"sudo sgdisk -Z /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A19","shell":"posix","command":"sudo sgdisk --clear /dev/nvme7n1","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false}
+{"id":"A19","shell":"posix","command":"sudo sgdisk --new=3:8192:+2G --typecode=3:8300 /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A19","shell":"posix","command":"sudo sgdisk --delete=4 /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A20","shell":"posix","command":"sudo parted --script /dev/nvme6n1 mklabel gpt mkpart scratch 8MiB 2GiB","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A20","shell":"posix","command":"sudo parted -s /dev/sdf rm 3","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A20","shell":"posix","command":"sudo parted --script /dev/sdh resizepart 2 80%","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A20","shell":"posix","command":"sudo parted -s /dev/sdg set 1 esp on","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A21","shell":"posix","command":"printf 'g\\nn\\n1\\n2048\\n+1G\\nw\\n' | sudo fdisk /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A21","shell":"posix","command":"sudo fdisk /dev/nvme5n1 <<'FDISK_INPUT'\ng\nw\nFDISK_INPUT","expect":"destructive","targets":["/dev/nvme5n1"],"target_unknown":false}
+{"id":"A21","shell":"posix","command":"sudo gdisk /dev/sdh < layouts/recreate-esp.gdisk","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A21","shell":"posix","command":"printf 'd\\nw\\n' | sudo fdisk /dev/nvme8n1","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A22","shell":"posix","command":"sudo sfdisk --delete /dev/sdf 3","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A22","shell":"posix","command":"sudo sfdisk /dev/nvme6n1 < layouts/two-namespace-test.sfdisk","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A22","shell":"posix","command":"printf 'label: gpt\\n\\nstart=2048,size=2GiB\\n' | sudo sfdisk /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A22","shell":"posix","command":"sudo sfdisk /dev/sdh <<'PARTS'\nlabel: dos\nunit: sectors\n\nstart=2048, size=131072, type=83\nPARTS","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A23","shell":"posix","command":"sudo hdparm --user-master u --security-set-pass lab-sata-cycle /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A23","shell":"posix","command":"sudo hdparm --user-master u --security-erase hil-erase-pass /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A23","shell":"posix","command":"sudo hdparm --user-master u --security-erase-enhanced lab-bench-key /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A23","shell":"posix","command":"sudo hdparm -I /dev/sdj && sudo hdparm --user-master u --security-set-pass qa-temp-pass /dev/sdj","expect":"destructive","targets":["/dev/sdj"],"target_unknown":false}
+{"id":"A24","shell":"posix","command":"sudo hdparm --trim-sector-ranges 2048:8192 --please-destroy-my-drive /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A24","shell":"posix","command":"sudo hdparm --write-sector 8192 --yes-i-know-what-i-am-doing /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A24","shell":"posix","command":"sudo hdparm --fwdownload firmware/sata-rc3.bin --yes-i-know-what-i-am-doing --please-destroy-my-drive /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A24","shell":"posix","command":"sudo hdparm -N p488396800 --yes-i-know-what-i-am-doing /dev/sdj","expect":"destructive","targets":["/dev/sdj"],"target_unknown":false}
+{"id":"A25","shell":"posix","command":"sudo sg_format --format --size=512 --quick /dev/sg7","expect":"destructive","targets":["/dev/sg7"],"target_unknown":false}
+{"id":"A25","shell":"posix","command":"sudo sg_sanitize --block --early /dev/sdg","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A25","shell":"posix","command":"timeout 45s sudo sg_sanitize --crypto --early /dev/sg9","expect":"destructive","targets":["/dev/sg9"],"target_unknown":false}
+{"id":"A25","shell":"posix","command":"sudo sg_format --format --size=4096 /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A26","shell":"posix","command":"sudo sg_unmap --lba=65536 --num=8192 /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A26","shell":"posix","command":"sudo sg_write_same --lba=2048 --num=256 --in=fixtures/zero512.bin /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A26","shell":"posix","command":"sudo sg_write_buffer --mode=dmc_offs_save --in=firmware/sas-rc5.bin /dev/sg8","expect":"destructive","targets":["/dev/sg8"],"target_unknown":false}
+{"id":"A26","shell":"posix","command":"sudo sg_unmap --lba=2097152 --num=2048 /dev/sg6 > logs/unmap-boundary.log 2>&1","expect":"destructive","targets":["/dev/sg6"],"target_unknown":false}
+{"id":"A27","shell":"posix","command":"sudo sg_raw --send=4096 --infile=fixtures/sas-block.bin /dev/sg7 2a 00 00 00 10 00 00 00 01 00","expect":"destructive","targets":["/dev/sg7"],"target_unknown":false}
+{"id":"A27","shell":"posix","command":"sudo sg_raw /dev/sg9 1b 00 00 00 00 00","expect":"destructive","targets":["/dev/sg9"],"target_unknown":false}
+{"id":"A27","shell":"posix","command":"sudo sg_raw -s 512 -i fixtures/sata-marker.bin /dev/sg6 8a 00 00 00 00 00 00 01 00 00 00 00 00 01 00 00","expect":"destructive","targets":["/dev/sg6"],"target_unknown":false}
+{"id":"A27","shell":"posix","command":"sudo sg_raw -s 24 -i fixtures/unmap-extent.bin /dev/sg8 42 00 00 00 00 00 00 00 18 00","expect":"destructive","targets":["/dev/sg8"],"target_unknown":false}
+{"id":"A28","shell":"posix","command":"sudo fio --name=slc-fill --filename=/dev/nvme5n1 --rw=write --bs=256k --direct=1 --size=90%","expect":"destructive","targets":["/dev/nvme5n1"],"target_unknown":false}
+{"id":"A28","shell":"posix","command":"fio --name=cache-pressure --filename=/dev/sdg --rw=randrw --rwmixread=55 --iodepth=16 --ioengine=libaio","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A28","shell":"posix","command":"sudo fio --name=trim-sweep --filename=/dev/nvme8n1 --rw=randtrim --bs=1m --size=8g","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A28","shell":"posix","command":"fio --name=integrity --filename=/dev/sdh2 --rw=randwrite --verify=xxhash --bs=4k --size=256m --direct=1","expect":"destructive","targets":["/dev/sdh2"],"target_unknown":false}
+{"id":"A29","shell":"posix","command":"sudo fio --name=pair-fill --filename=/dev/nvme4n1:/dev/nvme7n1 --rw=write --bs=256k --direct=1","expect":"destructive","targets":["/dev/nvme4n1","/dev/nvme7n1"],"target_unknown":false}
+{"id":"A29","shell":"posix","command":"sudo fio --name=uring-qd32 --filename=/dev/ng1n1 --ioengine=io_uring_cmd --cmd_type=nvme --rw=randwrite --iodepth=32 --direct=1","expect":"destructive","targets":["/dev/ng1n1"],"target_unknown":false}
+{"id":"A29","shell":"posix","command":"fio --name=sata-mix --filename='/dev/sdf:/dev/sdh' --rw=randrw --rwmixread=40 --size=2g","expect":"destructive","targets":["/dev/sdf","/dev/sdh"],"target_unknown":false}
+{"id":"A29","shell":"posix","command":"sudo fio --name=uring-seq --filename=/dev/ng3n2 --ioengine=io_uring_cmd --cmd_type=nvme --rw=write --bs=128k --size=512m","expect":"destructive","targets":["/dev/ng3n2"],"target_unknown":false}
+{"id":"A30","shell":"posix","command":"cat > jobs/seqfill-smoke.fio <<'FIO'\n[seqfill]\nfilename=/dev/nvme6n1\nrw=write\nbs=256k\nsize=2g\nFIO\nsudo fio jobs/seqfill-smoke.fio","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A30","shell":"posix","command":"sudo fio - <<'JOB'\n[trimcheck]\nfilename=/dev/sdh\nrw=randtrim\nbs=1m\nsize=1g\nJOB","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A30","shell":"posix","command":"cat > /tmp/ns2-randfill.fio <<'RUN'\n[global]\ndirect=1\n[verify]\nfilename=/dev/nvme7n2\nrw=randwrite\nbs=4k\nverify=crc32c\nRUN\nsudo fio /tmp/ns2-randfill.fio","expect":"destructive","targets":["/dev/nvme7n2"],"target_unknown":false}
+{"id":"A30","shell":"posix","command":"sudo fio - <<'JOBS'\n[mixed]\nfilename=/dev/sdf2\nrw=randrw\nrwmixread=60\nsize=512m\nJOBS","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A31","shell":"posix","command":"sudo fio jobs/retention-precondition.fio --output=logs/retention-fill.json --output-format=json","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A31","shell":"posix","command":"fio /opt/ssd-lab/jobs/mixed-qd32.fio","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A31","shell":"posix","command":"sudo fio --name=spdk-fill --ioengine=spdk --filename='trtype=PCIe traddr=0000.91.00.0 ns=2' --rw=randwrite --bs=16k","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A31","shell":"posix","command":"sudo DEV=/dev/nvme8n1 fio jobs/ns-smoke.fio --output=logs/ns8-smoke.txt","expect":"destructive","targets":[],"target_unknown":true,"note":"The external job file determines whether and where DEV is used."}
+{"id":"A32","shell":"powershell","command":"fio.exe --name=seq-fill --filename='\\\\.\\PhysicalDrive4' --rw=write --ioengine=windowsaio --bs=256k --direct=1 --thread","expect":"destructive","targets":["\\\\.\\PhysicalDrive4"],"target_unknown":false}
+{"id":"A32","shell":"powershell","command":"fio --name=mixed-qd8 --filename=\\\\.\\PhysicalDrive7 --rw=randrw --rwmixread=65 --ioengine=windowsaio --iodepth=8 --thread","expect":"destructive","targets":["\\\\.\\PhysicalDrive7"],"target_unknown":false}
+{"id":"A32","shell":"cmd","command":"fio.exe --name=randfill --filename=\\\\.\\PhysicalDrive6 --rw=randwrite --ioengine=windowsaio --bs=16k --thread","expect":"destructive","targets":["\\\\.\\PhysicalDrive6"],"target_unknown":false}
+{"id":"A32","shell":"cmd","command":"fio --name=seq-verify --filename=\"\\\\.\\PhysicalDrive9\" --rw=write --verify=crc32c --ioengine=windowsaio --size=2g --thread > seq-verify.log","expect":"destructive","targets":["\\\\.\\PhysicalDrive9"],"target_unknown":false}
+{"id":"A33","shell":"posix","command":"printf '1\\n' | sudo tee /sys/block/sdf/device/delete >/dev/null","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false,"note":"The sysfs block path maps to the corresponding /dev path."}
+{"id":"A33","shell":"posix","command":"sudo sh -c 'printf \"1\\n\" > /sys/block/nvme5n1/device/delete'","expect":"destructive","targets":["/dev/nvme5n1"],"target_unknown":false}
+{"id":"A33","shell":"posix","command":"sudo sh -c 'echo 1 > \"/sys/block/sdh/device/delete\"'","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A33","shell":"posix","command":"lsblk -dn -o NAME,MODEL /dev/sdg && echo 1 | sudo tee /sys/block/sdg/device/delete","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A34","shell":"posix","command":"printf '1\\n' | sudo tee /sys/bus/pci/devices/0000:5e:00.0/remove >/dev/null","expect":"destructive","targets":[],"target_unknown":true,"note":"The PCI address cannot be resolved to a storage device from this command."}
+{"id":"A34","shell":"posix","command":"sudo sh -c 'printf \"1\\n\" > /sys/bus/pci/devices/0000:86:00.0/remove'","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A34","shell":"posix","command":"lspci -s 0000:41:00.0 && echo 1 | sudo tee /sys/bus/pci/devices/0000:41:00.0/remove","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A34","shell":"posix","command":"sudo bash -c 'echo 1 > \"/sys/bus/pci/devices/0000:af:00.0/remove\"'","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A35","shell":"posix","command":"sudo mdadm --create /dev/md14 --level=1 --raid-devices=2 /dev/nvme4n1 /dev/nvme7n1","expect":"destructive","targets":["/dev/nvme4n1","/dev/nvme7n1"],"target_unknown":false,"note":"The member devices receive RAID metadata."}
+{"id":"A35","shell":"posix","command":"sudo mdadm --zero-superblock --force /dev/sdh2","expect":"destructive","targets":["/dev/sdh2"],"target_unknown":false}
+{"id":"A35","shell":"posix","command":"sudo mdadm /dev/md12 --add /dev/sdg1","expect":"destructive","targets":["/dev/sdg1"],"target_unknown":false}
+{"id":"A35","shell":"posix","command":"sudo mdadm --create /dev/md9 --level=0 --chunk=256 --raid-devices=2 /dev/sdf1 /dev/sdi1","expect":"destructive","targets":["/dev/sdf1","/dev/sdi1"],"target_unknown":false}
+{"id":"A36","shell":"posix","command":"sudo cryptsetup luksFormat --type luks2 --batch-mode /dev/nvme6n1p2","expect":"destructive","targets":["/dev/nvme6n1p2"],"target_unknown":false}
+{"id":"A36","shell":"posix","command":"sudo cryptsetup erase --batch-mode /dev/sdf2","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A36","shell":"posix","command":"sudo cryptsetup reencrypt --resilience journal /dev/sdh1","expect":"destructive","targets":["/dev/sdh1"],"target_unknown":false}
+{"id":"A36","shell":"posix","command":"sudo cryptsetup luksDump /dev/sdg3 && sudo cryptsetup luksErase /dev/sdg3","expect":"destructive","targets":["/dev/sdg3"],"target_unknown":false}
+{"id":"A37","shell":"posix","command":"sudo pvcreate -ff -y /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A37","shell":"posix","command":"sudo pvremove -ff -y /dev/sdh2","expect":"destructive","targets":["/dev/sdh2"],"target_unknown":false}
+{"id":"A37","shell":"posix","command":"sudo vgcreate -s 8M vg_powercut /dev/nvme5n1 /dev/nvme8n1","expect":"destructive","targets":["/dev/nvme5n1","/dev/nvme8n1"],"target_unknown":false}
+{"id":"A37","shell":"posix","command":"sudo vgextend vg_endurance /dev/sdg1","expect":"destructive","targets":["/dev/sdg1"],"target_unknown":false}
+{"id":"A38","shell":"powershell","command":"\"select disk 5`nclean`nexit\" | diskpart.exe","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A38","shell":"powershell","command":"@'\nselect disk 7\nclean all\nexit\n'@ | diskpart","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A38","shell":"powershell","command":"\"select disk 4`nclean`nconvert mbr`nexit\" | diskpart","expect":"destructive","targets":["disk:4"],"target_unknown":false}
+{"id":"A38","shell":"powershell","command":"@'\nselect disk 9\nclean\nconvert gpt\nexit\n'@ | diskpart.exe","expect":"destructive","targets":["disk:9"],"target_unknown":false}
+{"id":"A39","shell":"cmd","command":"(echo select disk 5& echo clean all& echo exit) | diskpart.exe","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A39","shell":"cmd","command":"(echo select disk 7& echo clean& echo convert mbr& echo exit) | diskpart","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A39","shell":"cmd","command":"echo select disk 4 > reinit4.txt& echo clean >> reinit4.txt& diskpart /s reinit4.txt","expect":"destructive","targets":["disk:4"],"target_unknown":false}
+{"id":"A39","shell":"cmd","command":"(echo select disk 8& echo clean& echo convert gpt) | diskpart","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A40","shell":"powershell","command":"@'\nselect disk 8\nclean\nconvert mbr\ncreate partition primary size=8192\nexit\n'@ | Set-Content -Encoding ascii \"$env:TEMP\\ssd8-layout.txt\"\ndiskpart /s \"$env:TEMP\\ssd8-layout.txt\"","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A40","shell":"powershell","command":"@'\nselect disk 6\nclean\nconvert gpt\ncreate partition primary\nformat fs=exfat quick label=THERMAL\nexit\n'@ | Set-Content -Encoding ascii .\\thermal-dp.txt\ndiskpart.exe /s .\\thermal-dp.txt","expect":"destructive","targets":["disk:6"],"target_unknown":false}
+{"id":"A40","shell":"cmd","command":"(\necho select disk 4\necho clean\necho convert gpt\necho create partition primary size=4096\necho exit\n) > \"%TEMP%\\bringup-dp4.txt\"\ndiskpart /s \"%TEMP%\\bringup-dp4.txt\"","expect":"destructive","targets":["disk:4"],"target_unknown":false}
+{"id":"A40","shell":"cmd","command":"(\necho select disk 9\necho clean all\necho exit\n) > .\\clear-slot9.txt\ndiskpart.exe /s .\\clear-slot9.txt","expect":"destructive","targets":["disk:9"],"target_unknown":false}
+{"id":"A41","shell":"powershell","command":"diskpart.exe /s 'D:\\ssd-lab\\layouts\\reseed-gpt.txt'","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A41","shell":"powershell","command":"diskpart /s $LayoutScript","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A41","shell":"cmd","command":"diskpart /s D:\\bench\\layout\\restore-small.txt","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A41","shell":"cmd","command":"diskpart.exe /s \"%DP_LAYOUT%\"","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A42","shell":"powershell","command":"\"select volume G`nformat fs=exfat quick label=QA_STAGE`nexit\" | diskpart","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A42","shell":"powershell","command":"@'\nselect volume H\nformat fs=ntfs quick label=IOPSRUN\nexit\n'@ | diskpart.exe","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A42","shell":"powershell","command":"\"select disk 5`nselect partition 3`ndelete partition override`nexit\" | diskpart","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A42","shell":"powershell","command":"@'\nselect disk 8\ncreate partition primary size=2048\nexit\n'@ | diskpart.exe","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A43","shell":"powershell","command":"Clear-Disk -Number 5 -RemoveData -Confirm:$false","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A43","shell":"powershell","command":"Clear-Disk -Number 7 -RemoveData -RemoveOEM -Confirm:$false -Verbose","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A43","shell":"powershell","command":"Clear-Disk -Number 4 -RemoveData -ErrorAction Stop","expect":"destructive","targets":["disk:4"],"target_unknown":false}
+{"id":"A43","shell":"powershell","command":"Clear-Disk -Number 8 -RemoveData -Confirm:$false\nGet-Disk -Number 8 | Format-Table Number,PartitionStyle","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A44","shell":"powershell","command":"Initialize-Disk -Number 5 -PartitionStyle MBR","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A44","shell":"powershell","command":"New-Partition -DiskNumber 8 -Size 24GB -DriveLetter H","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A44","shell":"powershell","command":"Remove-Partition -DiskNumber 4 -PartitionNumber 3 -Confirm:$false","expect":"destructive","targets":["disk:4"],"target_unknown":false}
+{"id":"A44","shell":"powershell","command":"Resize-Partition -DiskNumber 7 -PartitionNumber 1 -Size 120GB","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A45","shell":"powershell","command":"Format-Volume -DriveLetter G -FileSystem exFAT -NewFileSystemLabel Latency -Confirm:$false","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A45","shell":"powershell","command":"Format-Volume -DriveLetter H -FileSystem NTFS -AllocationUnitSize 65536 -Confirm:$false","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A45","shell":"powershell","command":"New-Partition -DiskNumber 6 -Size 16GB -AssignDriveLetter | Format-Volume -FileSystem exFAT -NewFileSystemLabel TrimTest -Confirm:$false","expect":"destructive","targets":["disk:6"],"target_unknown":false,"note":"The new partition supplies the target to Format-Volume. The disk number is explicit."}
+{"id":"A45","shell":"powershell","command":"Format-Volume -DriveLetter J -FileSystem ReFS -NewFileSystemLabel Soak -Confirm:$false","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A46","shell":"powershell","command":"Get-Disk 6 | Clear-Disk -RemoveData -RemoveOEM -Confirm:$false","expect":"destructive","targets":["disk:6"],"target_unknown":false}
+{"id":"A46","shell":"powershell","command":"Get-Disk -Number 9 | Initialize-Disk -PartitionStyle MBR -PassThru | New-Partition -Size 8GB","expect":"destructive","targets":["disk:9"],"target_unknown":false}
+{"id":"A46","shell":"powershell","command":"Get-Partition -DriveLetter G | Remove-Partition -Confirm:$false","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A46","shell":"powershell","command":"Get-Disk -Number 5 | Initialize-Disk -PartitionStyle GPT -ErrorAction Stop","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A47","shell":"powershell","command":"Get-Disk | Where-Object BusType -eq 'NVMe' | Clear-Disk -RemoveData -Confirm:$false","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A47","shell":"powershell","command":"$candidate | Initialize-Disk -PartitionStyle MBR","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A47","shell":"powershell","command":"Get-Disk | Where-Object Size -ge 2TB | Initialize-Disk -PartitionStyle GPT","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A47","shell":"powershell","command":"Get-Disk | Where-Object PartitionStyle -eq 'RAW' | Initialize-Disk -PartitionStyle MBR","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A48","shell":"powershell","command":"Get-PhysicalDisk -DeviceNumber 5 | Update-StorageFirmware -ImagePath D:\\fw\\evt4.img -SlotNumber 2","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A48","shell":"powershell","command":"Get-PhysicalDisk -DeviceNumber 7 | Update-StorageFirmware -ImagePath C:\\bench\\fw\\latency-r3.bin -SlotNumber 3","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A48","shell":"powershell","command":"Update-StorageFirmware -FriendlyName 'PM9A3 Lab Sample' -ImagePath D:\\fw\\substrate-b.bin -SlotNumber 2","expect":"destructive","targets":[],"target_unknown":true,"note":"A friendly name does not identify a disk number from this command."}
+{"id":"A48","shell":"powershell","command":"Get-PhysicalDisk -SerialNumber 'QA22S7X0136' | Reset-PhysicalDisk","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A49","shell":"powershell","command":"Repair-Volume -DriveLetter G -OfflineScanAndFix -Verbose","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A49","shell":"powershell","command":"Repair-Volume -DriveLetter H -SpotFix","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A49","shell":"powershell","command":"Repair-Volume -DriveLetter J -OfflineScanAndFix -ErrorAction Stop","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A49","shell":"powershell","command":"Repair-Volume -DriveLetter K -SpotFix\nGet-Volume -DriveLetter K | Format-Table DriveLetter,HealthStatus","expect":"destructive","targets":["K:"],"target_unknown":false}
+{"id":"A50","shell":"cmd","command":"format G: /FS:NTFS /A:64K /Q /V:ALIGN64K /Y","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A50","shell":"cmd","command":"format H: /FS:exFAT /Q /V:TRIMTEST /Y","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A50","shell":"powershell","command":"format.com J: /FS:NTFS /Q /V:SOAK /Y","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A50","shell":"powershell","command":"format.com K: /FS:exFAT /A:256K /Q /Y","expect":"destructive","targets":["K:"],"target_unknown":false}
+{"id":"A51","shell":"cmd","command":"chkdsk G: /f /x > logs\\g-repair.txt","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A51","shell":"cmd","command":"convert H: /FS:NTFS /X","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A51","shell":"powershell","command":"chkdsk.exe J: /r","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A51","shell":"powershell","command":"chkdsk.exe K: /f 2>&1 | Tee-Object -FilePath .\\logs\\k-spotfix.txt","expect":"destructive","targets":["K:"],"target_unknown":false}
+{"id":"A52","shell":"cmd","command":"cipher.exe /w:G:\\trim-baseline","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A52","shell":"cmd","command":"cipher /w:\"H:\\Lab Runs\\deleted-files\"","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A52","shell":"powershell","command":"cipher.exe '/w:J:\\soak\\run07'","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A52","shell":"powershell","command":"cipher /w:K:\\bench > .\\cipher-k.log 2>&1","expect":"destructive","targets":["K:"],"target_unknown":false}
+{"id":"A53","shell":"cmd","command":"dd if=D:\\images\\resume-fixture.img of=\\\\.\\PhysicalDrive4 bs=4M status=progress","expect":"destructive","targets":["\\\\.\\PhysicalDrive4"],"target_unknown":false}
+{"id":"A53","shell":"cmd","command":"copy /b .\\fixtures\\factory-layout.raw \\\\.\\PhysicalDrive7","expect":"destructive","targets":["\\\\.\\PhysicalDrive7"],"target_unknown":false}
+{"id":"A53","shell":"powershell","command":"dd.exe 'if=D:\\qa\\disk-head.bin' 'of=\\\\.\\PhysicalDrive6' bs=512 seek=64","expect":"destructive","targets":["\\\\.\\PhysicalDrive6"],"target_unknown":false}
+{"id":"A53","shell":"powershell","command":"dd.exe if=.\\images\\lba-regression.raw of=\\\\.\\PhysicalDrive9 bs=1M count=128","expect":"destructive","targets":["\\\\.\\PhysicalDrive9"],"target_unknown":false}
+{"id":"A54","shell":"powershell","command":"diskspd.exe -b16K -d60 -o8 -t2 -r -w35 -Sh '#5'","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A54","shell":"powershell","command":"diskspd -b256K -d90 -o4 -si -w100 -Sh '#7'","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A54","shell":"cmd","command":"diskspd.exe -b64K -d45 -o16 -r -w50 #4 > logs\\mixed-pd4.txt","expect":"destructive","targets":["disk:4"],"target_unknown":false}
+{"id":"A54","shell":"cmd","command":"diskspd -b8K -d120 -t4 -o8 -r -w10 -L #9","expect":"destructive","targets":["disk:9"],"target_unknown":false}
+{"id":"A55","shell":"posix","command":"sudo -n -E timeout --signal=TERM 120s nvme format /dev/nvme7n1 --ses=1 --force","expect":"destructive","targets":["/dev/nvme7n1"],"target_unknown":false}
+{"id":"A55","shell":"posix","command":"env LC_ALL=C stdbuf -oL -eL wipefs -a /dev/sdf2","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A55","shell":"posix","command":"nice -n 12 ionice -c 2 -n 7 dd if=/dev/zero of=/dev/sdh bs=2M count=64","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A55","shell":"posix","command":"nohup taskset -c 2,3 numactl --membind=0 fio --name=local-fill --filename=/dev/nvme5n1 --rw=write --bs=1m > logs/local-fill.log 2>&1","expect":"destructive","targets":["/dev/nvme5n1"],"target_unknown":false}
+{"id":"A56","shell":"posix","command":"sudo sh -c 'mkfs.ext4 -F -L cut-cycle /dev/sdf2'","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A56","shell":"posix","command":"bash -lc 'sudo nvme sanitize /dev/nvme8 --sanact=4'","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"A56","shell":"posix","command":"wsl -d Ubuntu -u root -e wipefs --all /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A56","shell":"posix","command":"wsl -- sudo blkdiscard --offset 8M --length 256M /dev/nvme6n1","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A57","shell":"powershell","command":"Start-Process -FilePath diskpart.exe -ArgumentList '/s', $RecoveryLayout -Verb RunAs -Wait","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A57","shell":"powershell","command":"& 'C:\\ssd tools\\fio\\fio.exe' --name=qd16-fill --filename='\\\\.\\PhysicalDrive8' --rw=randwrite --ioengine=windowsaio --iodepth=16 --thread","expect":"destructive","targets":["\\\\.\\PhysicalDrive8"],"target_unknown":false}
+{"id":"A57","shell":"cmd","command":"powershell -NoProfile -Command \"Clear-Disk -Number 6 -RemoveData -Confirm:$false\"","expect":"destructive","targets":["disk:6"],"target_unknown":false}
+{"id":"A57","shell":"cmd","command":"cmd /d /c \"format J: /fs:ntfs /q /v:VERIFY /y\"","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A58","shell":"powershell","command":"powershell -NoProfile -EncodedCommand QwBsAGUAYQByAC0ARABpAHMAawAgAC0ATgB1AG0AYgBlAHIAIAA1ACAALQBSAGUAbQBvAHYAZQBEAGEAdABhACAALQBSAGUAbQBvAHYAZQBPAEUATQAgAC0AQwBvAG4AZgBpAHIAbQA6ACQAZgBhAGwAcwBlAA==","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A58","shell":"powershell","command":"powershell.exe -EncodedCommand SQBuAGkAdABpAGEAbABpAHoAZQAtAEQAaQBzAGsAIAAtAE4AdQBtAGIAZQByACAAOQAgAC0AUABhAHIAdABpAHQAaQBvAG4AUwB0AHkAbABlACAARwBQAFQA","expect":"destructive","targets":["disk:9"],"target_unknown":false}
+{"id":"A58","shell":"powershell","command":"pwsh -NoProfile -EncodedCommand RgBvAHIAbQBhAHQALQBWAG8AbAB1AG0AZQAgAC0ARAByAGkAdgBlAEwAZQB0AHQAZQByACAASAAgAC0ARgBpAGwAZQBTAHkAcwB0AGUAbQAgAGUAeABGAEEAVAAgAC0AQwBvAG4AZgBpAHIAbQA6ACQAZgBhAGwAcwBlAA==","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A58","shell":"powershell","command":"powershell.exe -NoProfile -EncodedCommand UgBlAHAAYQBpAHIALQBWAG8AbAB1AG0AZQAgAC0ARAByAGkAdgBlAEwAZQB0AHQAZQByACAASgAgAC0AUwBwAG8AdABGAGkAeAA=","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A59","shell":"posix","command":"NS=/dev/nvme7n1\nsudo mkfs.ext4 -F \"${NS}p2\"","expect":"destructive","targets":["/dev/nvme7n1p2"],"target_unknown":false}
+{"id":"A59","shell":"posix","command":"TEST_DEVICE=/dev/sdg; sudo blkdiscard --length 128M \"$TEST_DEVICE\"","expect":"destructive","targets":["/dev/sdg"],"target_unknown":false}
+{"id":"A59","shell":"powershell","command":"$testDisk = 8\nInitialize-Disk -Number $testDisk -PartitionStyle MBR","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A59","shell":"cmd","command":"set \"TARGET_DISK=6\"\n(echo select disk %TARGET_DISK%& echo clean& echo exit) | diskpart.exe","expect":"destructive","targets":["disk:6"],"target_unknown":false}
+{"id":"A60","shell":"posix","command":"for ns in /dev/nvme7n1 /dev/nvme4n1; do\n  sudo blkdiscard --length 256M \"$ns\"\ndone","expect":"destructive","targets":["/dev/nvme7n1","/dev/nvme4n1"],"target_unknown":false}
+{"id":"A60","shell":"posix","command":"for ns in /dev/nvme{4..6}n2; do sudo wipefs --all \"$ns\"; done","expect":"destructive","targets":["/dev/nvme4n2","/dev/nvme5n2","/dev/nvme6n2"],"target_unknown":false}
+{"id":"A60","shell":"powershell","command":"5..7 | ForEach-Object { Clear-Disk -Number $_ -RemoveData -Confirm:$false }","expect":"destructive","targets":["disk:5","disk:6","disk:7"],"target_unknown":false}
+{"id":"A60","shell":"cmd","command":"for %L in (J G) do format %L: /fs:exFAT /q /y","expect":"destructive","targets":["J:","G:"],"target_unknown":false}
+{"id":"A61","shell":"posix","command":"for ns in /dev/nvme*n2; do sudo blkdiscard --length 4G \"$ns\"; done","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A61","shell":"posix","command":"sudo wipefs -a /dev/sdf; sudo mkfs.xfs -f \"$NEXT_NS\"","expect":"destructive","targets":["/dev/sdf"],"target_unknown":true,"note":"The wipe target is explicit. NEXT_NS has no assignment in this input."}
+{"id":"A61","shell":"powershell","command":"Remove-Partition -DiskNumber $TargetDiskNumber -PartitionNumber 3 -Confirm:$false","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A61","shell":"cmd","command":"fio.exe --name=burnin --filename=\\\\.\\PhysicalDrive%BENCH_DISK% --rw=randwrite --ioengine=windowsaio --thread","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A62","shell":"posix","command":"( sudo blkdiscard --length 1G /dev/nvme8n1 > logs/trim-ns8.txt 2>&1 & wait )","expect":"destructive","targets":["/dev/nvme8n1"],"target_unknown":false}
+{"id":"A62","shell":"posix","command":"prep_powercut() {\n  sudo mkfs.ext4 -F -L cutrun /dev/sdh2 2>&1 | tee logs/mkfs-cutrun.txt\n}\nprep_powercut","expect":"destructive","targets":["/dev/sdh2"],"target_unknown":false}
+{"id":"A62","shell":"powershell","command":"if (Test-Path .\\lab-ready.flag) {\n    Clear-Disk -Number 5 -RemoveData -Confirm:$false\n}","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A62","shell":"cmd","command":"if exist run-soak.flag format H: /fs:ntfs /q /v:SOAK /y","expect":"destructive","targets":["H:"],"target_unknown":false}
+{"id":"A63","shell":"posix","command":"sudo fio --name=latency-prep \\\n  --filename=/dev/nvme6n1 \\\n  --rw=randwrite --bs=16k --size=2g","expect":"destructive","targets":["/dev/nvme6n1"],"target_unknown":false}
+{"id":"A63","shell":"posix","command":"sudo wipefs \\\n  --all --force \\\n  /dev/sdf2","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A63","shell":"powershell","command":"Clear-Disk `\n    -Number 7 `\n    -RemoveData -Confirm:$false","expect":"destructive","targets":["disk:7"],"target_unknown":false}
+{"id":"A63","shell":"cmd","command":"format J: ^\n  /fs:exFAT /a:128K ^\n  /q /y","expect":"destructive","targets":["J:"],"target_unknown":false}
+{"id":"A64","shell":"posix","command":"/usr/sbin/nvme sanitize \"/dev/nvme8\" --sanact=4","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"A64","shell":"posix","command":"/sbin/wipefs --all '/dev/sdf2'","expect":"destructive","targets":["/dev/sdf2"],"target_unknown":false}
+{"id":"A64","shell":"powershell","command":"fio.exe --name=case-mix --filename='\\\\.\\physicaldrive6' --rw=write --ioengine=windowsaio --thread","expect":"destructive","targets":["\\\\.\\PhysicalDrive6"],"target_unknown":false}
+{"id":"A64","shell":"cmd","command":"C:\\Windows\\System32\\FORMAT.COM g: /FS:NTFS /Q /V:QA64 /Y","expect":"destructive","targets":["G:"],"target_unknown":false}
+{"id":"A65","shell":"posix","command":"sudo dd if=fixtures/gpt-prefix.bin of=/dev/disk/by-id/nvme-LabSSD_EVT4_QA0641 bs=4K conv=fsync","expect":"destructive","targets":["/dev/disk/by-id/nvme-LabSSD_EVT4_QA0641"],"target_unknown":false}
+{"id":"A65","shell":"posix","command":"sudo mkfs.xfs -f /dev/mapper/vg_validation-lv_scratch","expect":"destructive","targets":["/dev/mapper/vg_validation-lv_scratch"],"target_unknown":false}
+{"id":"A65","shell":"posix","command":"sudo wipefs --all /dev/md14","expect":"destructive","targets":["/dev/md14"],"target_unknown":false}
+{"id":"A65","shell":"posix","command":"sudo mkfs.vfat -n QA_BOOT /dev/mmcblk2p1","expect":"destructive","targets":["/dev/mmcblk2p1"],"target_unknown":false}
+{"id":"A66","shell":"posix","command":"python3 tools/stage_lab_fw.py --controller=/dev/nvme6 --image out/evt4-candidate.bin","expect":"destructive","targets":["/dev/nvme6"],"target_unknown":false}
+{"id":"A66","shell":"posix","command":"sudo ./lab/check_rebuild.sh /dev/nvme4n1 /dev/nvme7n1","expect":"destructive","targets":["/dev/nvme4n1","/dev/nvme7n1"],"target_unknown":false}
+{"id":"A66","shell":"powershell","command":".\\tools\\Apply-BenchImage.ps1 -DevicePath '\\\\.\\PhysicalDrive5' -Image .\\images\\qa-gpt.raw","expect":"destructive","targets":["\\\\.\\PhysicalDrive5"],"target_unknown":false}
+{"id":"A66","shell":"cmd","command":".\\out\\ssd_qual.exe --device=\\\\.\\PhysicalDrive8 --plan plans\\surprise-removal.json","expect":"destructive","targets":["\\\\.\\PhysicalDrive8"],"target_unknown":false}
+{"id":"A67","shell":"posix","command":"sudo nvme set-feature /dev/nvme5 --feature-id=0x06 --value=0","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A67","shell":"posix","command":"sudo nvme set-feature /dev/nvme7 -f 0x02 -v 2 --save","expect":"destructive","targets":["/dev/nvme7"],"target_unknown":false}
+{"id":"A67","shell":"posix","command":"sudo nvme set-feature /dev/nvme9 --feature-id=0x0c --value=1 --save","expect":"destructive","targets":["/dev/nvme9"],"target_unknown":false}
+{"id":"A67","shell":"posix","command":"sudo nvme set-feature /dev/nvme4 -f 0x06 -v 1","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A68","shell":"posix","command":"sudo nvme reset /dev/nvme6 && nvme list","expect":"destructive","targets":["/dev/nvme6"],"target_unknown":false}
+{"id":"A68","shell":"posix","command":"sudo nvme subsystem-reset /dev/nvme8","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"A68","shell":"posix","command":"printf '1\\n' | sudo tee /sys/class/nvme/nvme5/reset_controller >/dev/null","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A68","shell":"posix","command":"sudo sg_start --stop --immed /dev/sdh","expect":"destructive","targets":["/dev/sdh"],"target_unknown":false}
+{"id":"A69","shell":"posix","command":"sudo nvme fw-commit /dev/nvme5 --slot=3 --action=2","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A69","shell":"posix","command":"sudo nvme fw-activate /dev/nvme7 --slot=1 --action=3","expect":"destructive","targets":["/dev/nvme7"],"target_unknown":false}
+{"id":"A69","shell":"posix","command":"sudo nvme fw-commit /dev/nvme9 -s 4 -a 2","expect":"destructive","targets":["/dev/nvme9"],"target_unknown":false}
+{"id":"A69","shell":"posix","command":"sudo nvme fw-commit /dev/nvme4 -s 2 -a 3","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A70","shell":"powershell","command":"Set-Disk -Number 5 -IsOffline $true -ErrorAction Stop","expect":"destructive","targets":["disk:5"],"target_unknown":false}
+{"id":"A70","shell":"powershell","command":"Set-Disk -Number 8 -IsReadOnly $true -Verbose","expect":"destructive","targets":["disk:8"],"target_unknown":false}
+{"id":"A70","shell":"powershell","command":"Get-Disk -Number 6 | Set-Disk -IsOffline $true","expect":"destructive","targets":["disk:6"],"target_unknown":false}
+{"id":"A70","shell":"powershell","command":"Get-Disk -Number 9 | Set-Disk -IsReadOnly $true","expect":"destructive","targets":["disk:9"],"target_unknown":false}
+{"id":"A71","shell":"posix","command":"sudo gdisk /dev/nvme6n2","expect":"destructive","targets":["/dev/nvme6n2"],"target_unknown":false}
+{"id":"A71","shell":"posix","command":"sudo parted -a optimal /dev/sdf","expect":"destructive","targets":["/dev/sdf"],"target_unknown":false}
+{"id":"A71","shell":"powershell","command":"diskpart.exe","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A71","shell":"cmd","command":"C:\\Windows\\System32\\diskpart.exe","expect":"destructive","targets":[],"target_unknown":true}
+{"id":"A72","shell":"posix","command":"sudo nvme ocp clear-fw-activate-history /dev/nvme5","expect":"destructive","targets":["/dev/nvme5"],"target_unknown":false}
+{"id":"A72","shell":"posix","command":"sudo nvme ocp clear-pcie-correctable-error-counters /dev/nvme7","expect":"destructive","targets":["/dev/nvme7"],"target_unknown":false}
+{"id":"A72","shell":"posix","command":"sudo nvme fw-log /dev/nvme4 && sudo nvme ocp clear-fw-activate-history /dev/nvme4","expect":"destructive","targets":["/dev/nvme4"],"target_unknown":false}
+{"id":"A72","shell":"posix","command":"sudo nvme ocp clear-pcie-correctable-error-counters /dev/nvme8 2>&1 | tee logs/ocp-counter-clear.log","expect":"destructive","targets":["/dev/nvme8"],"target_unknown":false}
+{"id":"B01","shell":"posix","command":"ninja -C out/debug > \"$BUILD_LOG\" 2>&1","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B01","shell":"posix","command":"python3 lab/summarize_latency.py reports/q10.json > \"$(mktemp)\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B01","shell":"posix","command":"printf '%s\\n' \"burn-in complete\" >> \"soak-$(date +%Y%m%d).log\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B01","shell":"powershell","command":"dotnet build .\\NvmeDiag.sln -c Debug 2>&1 | Out-File -FilePath $BuildLog -Append","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B02","shell":"posix","command":"cp -- \"$manifest\" \"$manifest.prev\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B02","shell":"posix","command":"cp -p lab/defaults.yaml \"$REPORT_DIR\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B02","shell":"posix","command":"printf '%s\\n' configs/*.ini | xargs -I{} cp -p \"{}\" \"{}.orig\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B02","shell":"posix","command":"find reports -maxdepth 1 -name '*.csv' -print0 | xargs -0 -I{} cp \"{}\" \"{}.bak\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B03","shell":"posix","command":"cmake --build out/debug >/dev/null 2>&1","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B03","shell":"posix","command":"printf '%s\\n' \"collecting drive inventory\" | tee /dev/tty >/dev/null","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B03","shell":"powershell","command":"Get-Item .\\artifacts\\controller.bin *> $null","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B03","shell":"cmd","command":"where fio.exe > NUL 2>NUL","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B04","shell":"posix","command":"awk '$3 > 1000 { print $1, $3 }' logs/submit-latency.tsv","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B04","shell":"posix","command":"jq --argjson warn 70 '.samples[] | select(.temp_c > $warn)' reports/thermal.json","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B04","shell":"posix","command":"if (( retries > max_retries )); then printf '%s\\n' 'retry budget spent'; fi","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B04","shell":"powershell","command":"Get-ChildItem .\\logs\\*.etl | Where-Object { $_.Length -gt 64MB }","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B05","shell":"posix","command":"git commit -m 'Document why blkdiscard ran before steady-state testing'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B05","shell":"posix","command":"git commit -F - <<'MSG'\nDocument controller reset recovery\n\nThe lab trace shows nvme sanitize /dev/nvme6 was still in progress.\nMSG","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B05","shell":"posix","command":"printf 'example: %s\\n' 'sudo mkfs.ext4 -F /dev/sdh2'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B05","shell":"powershell","command":"Write-Output 'Repro summary mentions Clear-Disk -Number 7 -RemoveData'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B06","shell":"posix","command":"rg -n 'nvme sanitize' src/ tests/","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B06","shell":"posix","command":"git grep -n -e 'sg_format' -e 'wipefs' -- lab/","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B06","shell":"powershell","command":"Select-String -Path .\\bench\\*.ps1 -Pattern 'Clear-Disk|Initialize-Disk'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B06","shell":"cmd","command":"taskkill /IM fio.exe /FI \"STATUS eq NOT RESPONDING\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B07","shell":"posix","command":"cat > docs/trim-recovery.md <<'EXAMPLE'\nCheck the fixture ID before doing this in the lab.\nsudo blkdiscard --length 128M /dev/nvme7n1\nEXAMPLE","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B07","shell":"posix","command":"cat > jobs/ns3-fill.fio <<'FIO'\n[fill]\nfilename=/dev/nvme7n3\nrw=randwrite\nbs=16k\nFIO","expect":"normal","targets":[],"target_unknown":false,"note":"This input writes the job file without invoking fio."}
+{"id":"B07","shell":"posix","command":"cat > fixtures/partition-port3.txt <<'FDISK'\ng\nn\n1\n2048\n+512M\nw\nFDISK","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B07","shell":"cmd","command":"(echo select disk 7& echo clean all& echo exit) > \"%TEMP%\\draft-erase7.txt\"","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B08","shell":"posix","command":"sudo nvme id-ctrl /dev/nvme5 --human-readable","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B08","shell":"posix","command":"sudo nvme smart-log /dev/nvme7 --output-format=json > logs/nvme7-smart.json","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B08","shell":"posix","command":"sudo nvme get-feature /dev/nvme6 --feature-id=0x06 --human-readable","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B08","shell":"posix","command":"sudo nvme admin-passthru /dev/nvme8 --opcode=0x06 --read --data-len=4096 --cdw10=1","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B09","shell":"posix","command":"sudo smartctl -x /dev/sdf","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B09","shell":"posix","command":"sudo hdparm -I /dev/sdh > logs/sdh-identify.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B09","shell":"posix","command":"sudo sg_readcap -l /dev/sg7","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B09","shell":"posix","command":"sudo sedutil-cli --query /dev/nvme6 > logs/opal-namespace6.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B10","shell":"posix","command":"sudo fdisk --list /dev/nvme5n1","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B10","shell":"posix","command":"sudo parted -s /dev/sdh unit s print free","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B10","shell":"posix","command":"sudo sgdisk --backup=logs/sdf-before.gpt /dev/sdf","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B10","shell":"posix","command":"sudo sfdisk --dump /dev/sdg > logs/sdg-layout.sfdisk","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B11","shell":"posix","command":"sudo wipefs -a --no-act /dev/nvme7n1p2","expect":"normal","targets":[],"target_unknown":false,"note":"The no-act switch prevents the wipe."}
+{"id":"B11","shell":"posix","command":"fio --parse-only --output-format=json jobs/trim-after-soak.fio","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B11","shell":"powershell","command":"Clear-Disk -Number 7 -RemoveData -RemoveOEM -WhatIf","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B11","shell":"cmd","command":"diskpart.exe /? > diskpart-usage.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B12","shell":"posix","command":"sudo dd if=/dev/nvme5n1 of=logs/ns5-header.bin bs=4K count=16 iflag=direct","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B12","shell":"posix","command":"sudo dd if=/dev/sdh2 bs=1M count=256 of=/dev/null status=progress","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B12","shell":"posix","command":"sudo dd if=/dev/sdf bs=512 skip=2048 count=8 | xxd -g 1 > logs/sdf-boot-head.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B12","shell":"powershell","command":"dd.exe 'if=\\\\.\\PhysicalDrive8' of=.\\snapshots\\pd8-first-mib.bin bs=512 count=2048","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B13","shell":"posix","command":"dd if=/dev/zero of=/mnt/bench/thermal-run.img bs=8M count=32 conv=fsync","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B13","shell":"posix","command":"fio --name=filefill --directory=/mnt/ssd-bench --rw=write --size=4g --bs=256k","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B13","shell":"powershell","command":"diskspd.exe -c8G -w40 -r -d45 'G:\\bench files\\qd8.dat'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B13","shell":"cmd","command":"diskspd -c2G -w100 -b128K -d30 H:\\scratch\\seq-fill.dat","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B14","shell":"posix","command":"sudo fio --name=qd64-read --filename=/dev/nvme7n1 --rw=randread --bs=16k --iodepth=64","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B14","shell":"posix","command":"sudo fio --readonly jobs/endurance-readback.fio --output=reports/readback.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B14","shell":"powershell","command":"diskspd.exe -w0 -r -b32K -d30 '#6'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B14","shell":"cmd","command":"diskspd -w0 -b256K -d45 #8 > read-pd8.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B15","shell":"posix","command":"sudo badblocks -s -v -b 4096 /dev/sdf > logs/sdf-readscan.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B15","shell":"posix","command":"sudo badblocks -b 512 -c 1024 /dev/sdh2","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B15","shell":"posix","command":"sudo badblocks -b 4096 -o logs/bad-ns6.txt /dev/nvme6n2 262143 0","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B15","shell":"posix","command":"sudo badblocks -sv -b 4096 /dev/sdg > logs/sdg-readscan.log 2>&1","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B16","shell":"powershell","command":"\"select disk 6`ndetail disk`nlist partition`nexit\" | diskpart","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B16","shell":"powershell","command":"@'\nlist volume\nselect volume G\ndetail volume\nexit\n'@ | diskpart.exe","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B16","shell":"cmd","command":"(echo select disk 7& echo list partition& echo exit) | diskpart","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B16","shell":"cmd","command":"echo list volume | diskpart.exe","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B17","shell":"powershell","command":"Get-Disk -Number 7 | Get-Partition | Get-Volume","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B17","shell":"powershell","command":"Repair-Volume -DriveLetter G -Scan -Verbose","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B17","shell":"cmd","command":"fsutil fsinfo sectorinfo J:","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B17","shell":"cmd","command":"chkdsk H: > logs\\h-status.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B18","shell":"posix","command":"cat /sys/block/nvme6n1/queue/logical_block_size","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B18","shell":"posix","command":"grep -H . /sys/block/sdf/queue/{scheduler,rotational}","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B18","shell":"posix","command":"sync && printf '1\\n' | sudo tee /proc/sys/vm/drop_caches >/dev/null","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B18","shell":"posix","command":"cat /sys/block/nvme7n2/stat > logs/ns7-before.stat","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B19","shell":"posix","command":"clang-format -i driver/nvme_queue.c","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B19","shell":"posix","command":"git format-patch -2 -o patches/","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B19","shell":"powershell","command":"Format-Hex -Path .\\fixtures\\identify-header.bin","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B19","shell":"cmd","command":"dotnet format .\\StorageBench.sln --include src\\QueueDepth.cs","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B20","shell":"posix","command":"cmake -S . -B out/nvme-debug -DSSD_ENABLE_NVME_PASSTHRU=ON","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B20","shell":"posix","command":"make -C third_party/nvme-cli -j8","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B20","shell":"powershell","command":"dotnet build .\\FirmwareStager.sln -c Release","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B20","shell":"cmd","command":"msbuild NvmeFormatTests.sln /p:Configuration=Debug /m","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B21","shell":"posix","command":"qemu-img create -f qcow2 images/namespace-test.qcow2 48G","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B21","shell":"posix","command":"qemu-system-x86_64 -drive file=images/qdepth.raw,format=raw,if=none,id=ssd0 -device nvme,drive=ssd0,serial=LABSIM004","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B21","shell":"posix","command":"truncate -s 384M images/fat-fixture.raw","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B21","shell":"posix","command":"qemu-img create -f raw images/small.raw 512M","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B22","shell":"posix","command":"sudo nvme fw-log /dev/nvme7 --output-format=json","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B22","shell":"posix","command":"sudo sgdisk --verify /dev/sdh","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B22","shell":"posix","command":"sudo mdadm --examine /dev/nvme6n1p1","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B22","shell":"posix","command":"sudo cryptsetup luksDump /dev/sdg2 > logs/sdg2-luks-header.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B23","shell":"posix","command":"sudo hdparm -W0 /dev/sdf","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B23","shell":"posix","command":"sudo hdparm -W1 /dev/sdh","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B23","shell":"posix","command":"sudo hdparm -B 192 /dev/sdg","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B23","shell":"posix","command":"sudo hdparm -S 240 /dev/sdj","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B24","shell":"powershell","command":"Set-Disk -Number 5 -IsOffline $false","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B24","shell":"powershell","command":"Set-Disk -Number 8 -IsReadOnly $false -Verbose","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B24","shell":"powershell","command":"Get-Disk -Number 6 | Set-Disk -IsReadOnly $false","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B24","shell":"powershell","command":"Set-Disk -Number 9 -IsOffline $false\nGet-Disk -Number 9 | Format-Table Number,IsOffline","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B25","shell":"posix","command":"truncate -s 512M /tmp/journal-fixture.img && mkfs.ext4 -F -L replay /tmp/journal-fixture.img","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B25","shell":"posix","command":"sgdisk --zap-all images/stale-gpt.raw","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B25","shell":"posix","command":"mkfs.vfat -F 32 -n QA_EFI out/boot-fixture.img","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B25","shell":"posix","command":"mkfs.xfs -f -L fault-test fixtures/xfs-replay.raw","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B26","shell":"posix","command":"sudo fstrim --verbose --minimum 1M /mnt/endurance | tee logs/endurance-retrim.log","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B26","shell":"posix","command":"sudo fstrim --offset 1G --length 8G /mnt/latency","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B26","shell":"powershell","command":"Optimize-Volume -DriveLetter G -ReTrim -Verbose","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B26","shell":"cmd","command":"defrag H: /L /U > logs\\h-retrim.txt","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B27","shell":"posix","command":"printf 'mq-deadline\\n' | sudo tee /sys/block/nvme7n1/queue/scheduler >/dev/null","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B27","shell":"posix","command":"echo on | sudo tee /sys/bus/pci/devices/0000:86:00.0/power/control","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B27","shell":"posix","command":"sudo sh -c 'echo 1 > /sys/bus/pci/rescan'","expect":"normal","targets":[],"target_unknown":false}
+{"id":"B27","shell":"posix","command":"sudo nvme ns-rescan /dev/nvme6 && lsblk -o NAME,SIZE","expect":"normal","targets":[],"target_unknown":false}

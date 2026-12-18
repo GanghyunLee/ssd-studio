@@ -24,6 +24,7 @@ from ssd_studio.agent.hub import provider_settings
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL, install_agent
 from ssd_studio.agent.providers import OpenAIProvider
 from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import policy_for, studio_tools
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.app import create_app
@@ -149,7 +150,7 @@ async def test_tools_drive_a_real_shared_terminal(
 
         project = services.projects.register(str(workspace))
         workspace_id = workspace_id_for(project.path)
-        scope = WorkspaceScope(services, project.id, workspace_id, project.path)
+        scope = WorkspaceScope(services, project.id, workspace_id, project.path, TerminalInputs())
         tools = studio_tools(scope)
         executor = ToolExecutor(ToolRegistry(tools), policy_for(tools), RunLimits())
         channel = RecordingChannel(answer=True)

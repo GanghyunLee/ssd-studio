@@ -16,6 +16,10 @@ EnvironmentKind = Literal["powershell", "cmd", "gitbash", "wsl", "ssh", "bash"]
 Location = Literal["local", "wsl", "remote"]
 ShellFamily = Literal["posix", "powershell", "cmd"]
 Controller = Literal["none", "user", "agent"]
+# 실행 환경의 용도. 사용자가 등록할 때 고른다(Studio가 추측하지 않는다).
+# dev: 개발 PC, test: 실제 SSD 테스트 PC. 테스트 SSD 지정은 test 환경의 터미널에서만 한다.
+# (향후 격리된 QEMU)
+EnvironmentRole = Literal["dev", "test"]
 
 
 class _Model(BaseModel):
@@ -49,6 +53,7 @@ class Environment(_Model):
     location: Location
     detail: str = ""
     available: bool = True
+    role: EnvironmentRole = "dev"
 
 
 class SshHost(_Model):
@@ -59,6 +64,7 @@ class SshHost(_Model):
     user: str | None = None
     identity_file: str | None = None
     remote_shell: ShellFamily = "posix"
+    role: EnvironmentRole = "dev"
 
 
 class Terminal(_Model):
@@ -72,6 +78,11 @@ class Terminal(_Model):
     created_at: datetime
     controller: Controller = "none"
     agent_command: str | None = None
+    # 사용자가 지정한 테스트 SSD(test 환경에서만). 메모리에만 있고 셸이 끝나거나 터미널을 닫으면
+    # 지워진다.
+    test_devices: list[str] = []
+    # 지정 버전. 지정·해제·역할 변경·종료 때 오른다. 지정 PUT이 기대 버전으로 보낸다.
+    test_devices_version: int = 0
 
 
 class Artifact(_Model):

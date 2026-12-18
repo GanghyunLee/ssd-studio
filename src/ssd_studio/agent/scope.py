@@ -5,6 +5,7 @@ from __future__ import annotations
 import re
 from dataclasses import dataclass
 
+from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.errors import NotFoundError
 from ssd_studio.models import Environment, Terminal
 from ssd_studio.services import StudioServices
@@ -20,6 +21,8 @@ class WorkspaceScope:
     project_id: str
     workspace_id: str
     workspace_path: str
+    terminal_inputs: TerminalInputs
+    """공유 터미널마다 에이전트가 보낸 입력. Hub가 하나를 가지고 모든 앱이 함께 쓴다."""
 
     def owns(self, terminal: Terminal) -> bool:
         """이 Workspace의 터미널이거나 어느 Workspace에도 속하지 않은 터미널인가.

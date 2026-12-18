@@ -8,6 +8,7 @@ import re
 import threading
 import time
 from collections.abc import AsyncIterator, Callable
+from contextlib import nullcontext
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from ssd_studio.errors import (
 from ssd_studio.models import Environment, LaunchSpec, ShellFamily, Terminal
 from ssd_studio.terminal import OutputEvent, StateEvent, Subscription, TerminalService
 from ssd_studio.terminal import session as session_module
+from ssd_studio.terminal.pty import WriteGate
 
 ENVIRONMENT = Environment(id="fake", kind="bash", label="Fake", location="local")
 # 입력된 명령 줄에서 표식의 nonce를 찾는다(posix `%s_<n>_`, powershell `'S_<n>__'`, cmd `^S_<n>__`).
@@ -39,6 +41,7 @@ class FakeProcess:
         self._output: queue.Queue[bytes] = queue.Queue()
         self._written_event = asyncio.Event()
         self.written: list[bytes] = []
+        self.pieces: list[bytes] = []  # PTY에 실제로 들어간 조각(쓰다 멈춘 입력 포함)
         self.sizes: list[tuple[int, int]] = []
         self.exit_code: int | None = 0
         self.closed = False
@@ -46,19 +49,39 @@ class FakeProcess:
         self.reply: Callable[[bytes], bytes | None] | None = None
         # 설정하면 쓰기가 이 이벤트를 기다린다(자식이 입력을 읽지 않아 쓰기가 막힌 상황).
         self.gate: threading.Event | None = None
+        # 설정하면 이 크기의 조각으로 나눠 쓰고, 조각 사이에 `writable`을 기다린다(출력이 많아
+        # PTY가 다시 쓰기 가능해지기까지 걸리는 상황). `paused`는 그 대기에 들어가면 선다.
+        self.chunk: int | None = None
+        self.writable = threading.Event()
+        self.paused = threading.Event()
 
     def read(self) -> bytes:
         return self._output.get()
 
-    def write(self, data: bytes) -> None:
+    def write(self, data: bytes, gate: WriteGate | None = None) -> int:
         if self.gate is not None:
             self.gate.wait(30)
+        size = self.chunk or max(len(data), 1)
+        pieces = [data[start : start + size] for start in range(0, len(data), size)]
+        done = 0
+        for index, piece in enumerate(pieces):
+            if index and self.chunk is not None:
+                self.paused.set()
+                self.writable.wait(30)
+                self.writable.clear()
+            # 실제 PTY처럼 쓰기 가능해진 뒤 확인하고 그 안에서 조각을 쓴다.
+            with gate() if gate is not None else nullcontext(True) as allowed:
+                if not allowed:
+                    return done
+                self.pieces.append(piece)
+            done += len(piece)
         self.written.append(data)
         self._loop.call_soon_threadsafe(self._written_event.set)
         if self.reply is not None:
             answer = self.reply(data)
             if answer:
                 self.emit(answer)
+        return len(data)
 
     def resize(self, cols: int, rows: int) -> None:
         self.sizes.append((cols, rows))
@@ -943,3 +966,87 @@ async def test_errors_are_studio_errors(fx: Fixture) -> None:
         assert raised.value.status == 404
     with pytest.raises(NotFoundError):
         fx.service.subscribe("nope")
+
+
+# ---- 쓰기 직전 확인 (테스트 SSD 지정) ----
+
+
+async def _designated(fx: Fixture) -> tuple[Terminal, FakeProcess, int]:
+    terminal, process = await fx.open()
+    fx.service.set_environment_role(ENVIRONMENT.id, "test")
+    fx.service.set_test_devices(terminal.id, ["/dev/sdb"])
+    return terminal, process, fx.service.agent_state(terminal.id).version
+
+
+@pytest.mark.parametrize("kind", ["run", "input"])
+async def test_designation_cleared_while_output_floods_stops_unwritten_input(
+    fx: Fixture, kind: str
+) -> None:
+    """출력이 많아 PTY가 쓰기 가능해지기를 기다리는 사이에 지정이 지워지면 남은 조각을 쓰지 않는다.
+
+    지정 변경과 조각 쓰기가 같은 lock 안에서 일어나므로, 지운 뒤에는 한 조각도 더 들어가지 않는다.
+    이미 쓴 앞부분은 끝의 Enter 전이라 Ctrl-C로 버린다.
+    """
+    terminal, process, version = await _designated(fx)
+    process.chunk = 8
+
+    def guard(state: session_module.AgentState) -> bool:
+        return state.version == version
+
+    task: asyncio.Task[Any]
+    if kind == "run":
+        task = asyncio.create_task(fx.service.run_command(terminal.id, "make all", guard=guard))
+    else:
+        task = asyncio.create_task(
+            fx.service.send_agent_input(terminal.id, "y and some more text\r", guard=guard)
+        )
+    await asyncio.to_thread(process.paused.wait, 10)  # 첫 조각을 쓰고 다음 쓰기를 기다린다
+    process.emit("flood " * 20_000)  # 실기 프로그램이 출력을 쏟는 중
+    assert fx.service.clear_test_devices(terminal.id, "container_hop")
+    process.writable.set()
+
+    with pytest.raises(ConflictError) as raised:
+        await asyncio.wait_for(task, 10)
+    assert raised.value.code == "approval_stale"
+    assert len(process.pieces) == 2 and len(process.pieces[0]) == 8
+    assert process.pieces[1] == b"\x03"  # 쓰다 멈춘 줄을 버린다
+    assert process.written == [b"\x03"]  # 끝까지 써진 입력은 Ctrl-C뿐이다
+    assert b"\r" not in process.pieces[0]
+    after = fx.service.get(terminal.id)
+    assert after.controller == "none" and after.agent_command is None
+    assert fx.service.agent_state(terminal.id).prompt_unknown
+
+
+async def test_guard_that_stays_true_writes_every_piece(fx: Fixture) -> None:
+    terminal, process, version = await _designated(fx)
+    process.chunk = 8
+    process.reply = shell_reply("built")
+    checks: list[int] = []
+
+    def guard(state: session_module.AgentState) -> bool:
+        checks.append(state.version)
+        return state.version == version
+
+    task = asyncio.create_task(
+        fx.service.run_command(terminal.id, "make all", timeout=10, guard=guard)
+    )
+    while not task.done():
+        await asyncio.to_thread(process.paused.wait, 0.05)
+        process.paused.clear()
+        process.writable.set()
+    result = await task
+    assert (result.output, result.exit_code) == ("built", 0)
+    pieces = len(process.pieces)
+    assert pieces > 2 and b"".join(process.pieces) == process.written[0]
+    # 락 안에서 한 번, 조각마다 한 번씩 확인한다.
+    assert len(checks) == pieces + 1
+    assert not fx.service.agent_state(terminal.id).prompt_unknown
+
+
+async def test_guard_false_before_writing_types_nothing(fx: Fixture) -> None:
+    terminal, process, _ = await _designated(fx)
+    with pytest.raises(ConflictError) as raised:
+        await fx.service.run_command(terminal.id, "make all", guard=lambda state: False)
+    assert raised.value.code == "approval_stale"
+    assert process.pieces == [] and process.written == []
+    assert not fx.service.agent_state(terminal.id).prompt_unknown

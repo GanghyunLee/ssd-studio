@@ -130,6 +130,7 @@ export function environmentFixture(overrides: Partial<Environment> = {}): Enviro
     location: "local",
     detail: "",
     available: true,
+    role: "dev",
     ...overrides,
   };
 }
@@ -165,6 +166,8 @@ export function terminalFixture(overrides: Partial<Terminal> = {}): Terminal {
     created_at: "2026-12-17T00:00:00Z",
     controller: "none",
     agent_command: null,
+    test_devices: [],
+    test_devices_version: 0,
     ...overrides,
   };
 }

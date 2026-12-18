@@ -1,4 +1,7 @@
-"""Agent Tool: 서비스 호출, 승인 내용, 파괴적 명령의 강제 승인, Workspace 제한."""
+"""Agent Tool: 서비스 호출, 승인 내용, 파괴적 명령의 강제 승인, Workspace 제한.
+
+판정 불가 명령, 실행 시점의 재판정, 터미널 입력 줄은 `test_command_approval.py`에 있다.
+"""
 
 from __future__ import annotations
 
@@ -20,11 +23,13 @@ from agent_core import (
 from agent_workspace import FS_READ_CAPABILITY, FS_WRITE_CAPABILITY
 from pydantic import ValidationError
 
+from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import tools as tools_module
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.providers import ClaudeProvider, OpenAIProvider
 from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import (
     CAP_ARTIFACT_READ,
     CAP_ARTIFACT_RUN,
@@ -53,7 +58,7 @@ from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableErr
 from ssd_studio.models import CommandResult, ExecResult
 from ssd_studio.services.artifacts import ArtifactSpec
 
-from .conftest import RecordingChannel
+from .conftest import RecordingChannel, approval_of
 
 DESTRUCTIVE = "nvme format /dev/nvme0n1"
 APPROVAL_TOOLS = {
@@ -208,7 +213,7 @@ async def test_terminal_open_starts_in_the_workspace(
 ) -> None:
     tool = TerminalOpenTool(world.scope)
     args = TerminalOpenInput(environment_id="wsl:Ubuntu", title="fw build")
-    request = tool.approval(args, tool_ctx)
+    request = approval_of(tool, args, tool_ctx)
     assert request.force is False
     assert request.details == {
         "작업": "터미널 열기",
@@ -233,7 +238,7 @@ async def test_terminal_open_over_ssh_uses_the_remote_login_directory(
 ) -> None:
     tool = TerminalOpenTool(world.scope)
     args = TerminalOpenInput(environment_id="ssh:lab")
-    details = tool.approval(args, tool_ctx).details
+    details = approval_of(tool, args, tool_ctx).details
     assert details["대상"] == "lab1 · 원격(SSH) — root@10.0.0.5"
     assert details["작업 디렉터리"] == "(환경 기본 위치)"
     text = await tool.run(args, tool_ctx)
@@ -244,7 +249,7 @@ async def test_terminal_open_over_ssh_uses_the_remote_login_directory(
 async def test_terminal_open_reports_unknown_environment(world: Any, tool_ctx: ToolContext) -> None:
     tool = TerminalOpenTool(world.scope)
     args = TerminalOpenInput(environment_id="qemu:vm1")
-    assert tool.approval(args, tool_ctx).details["대상"] == "확인할 수 없는 실행 환경: qemu:vm1"
+    assert approval_of(tool, args, tool_ctx).details["대상"] == "확인할 수 없는 실행 환경: qemu:vm1"
     with pytest.raises(ToolError, match="qemu:vm1"):
         await tool.run(args, tool_ctx)
 
@@ -259,7 +264,7 @@ async def test_terminal_run_returns_output_and_exit_code(
     tool = TerminalRunTool(world.scope)
     args = TerminalRunInput(terminal_id="t1", command="make all", timeout_seconds=30)
 
-    request = tool.approval(args, tool_ctx)
+    request = approval_of(tool, args, tool_ctx)
     assert request.force is False
     assert request.details == {
         "작업": "터미널에서 명령 실행",
@@ -369,23 +374,33 @@ def test_destructive_commands_force_approval_with_reasons(
 ) -> None:
     artifact(world, name="nvme-cli", path="nvme", args=["format"])
     requests = {
-        "terminal_run": TerminalRunTool(world.scope).approval(
-            TerminalRunInput(terminal_id="free", command=f"sudo {DESTRUCTIVE}"), tool_ctx
+        "terminal_run": approval_of(
+            TerminalRunTool(world.scope),
+            TerminalRunInput(terminal_id="free", command=f"sudo {DESTRUCTIVE}"),
+            tool_ctx,
         ),
-        "terminal_send_input": TerminalSendInputTool(world.scope).approval(
-            TerminalSendInputInput(terminal_id="free", text=DESTRUCTIVE), tool_ctx
+        "terminal_send_input": approval_of(
+            TerminalSendInputTool(world.scope),
+            TerminalSendInputInput(terminal_id="free", text=DESTRUCTIVE),
+            tool_ctx,
         ),
-        "exec_command": ExecCommandTool(world.scope).approval(
-            ExecCommandInput(environment_id="ssh:lab", command=DESTRUCTIVE), tool_ctx
+        "exec_command": approval_of(
+            ExecCommandTool(world.scope),
+            ExecCommandInput(environment_id="ssh:lab", command=DESTRUCTIVE),
+            tool_ctx,
         ),
-        "artifact_run": ArtifactRunTool(world.scope).approval(
-            ArtifactRunInput(name="nvme-cli", args=["/dev/nvme0n1"]), tool_ctx
+        "artifact_run": approval_of(
+            ArtifactRunTool(world.scope),
+            ArtifactRunInput(name="nvme-cli", args=["/dev/nvme0n1"]),
+            tool_ctx,
         ),
     }
     for name, request in requests.items():
         assert request.force is True, name
         assert "경고" in request.details, name
-        assert request.details["사유"] == ["nvme format: 미디어 포맷(데이터 삭제)"], name
+        assert request.details["사유"] == [
+            "nvme format: 미디어 포맷(데이터 삭제) (대상: /dev/nvme0n1)"
+        ], name
     assert requests["terminal_run"].details["대상"] == "lab1 · 원격(SSH) — root@10.0.0.5"
     assert requests["artifact_run"].details["명령"] == "nvme format /dev/nvme0n1"
 
@@ -394,8 +409,10 @@ def test_shell_specific_patterns_use_the_target_shell(
     world: Any, ws: str, tool_ctx: ToolContext
 ) -> None:
     command = "Clear-Disk -Number 1 -RemoveData"
-    request = ExecCommandTool(world.scope).approval(
-        ExecCommandInput(environment_id="powershell", command=command), tool_ctx
+    request = approval_of(
+        ExecCommandTool(world.scope),
+        ExecCommandInput(environment_id="powershell", command=command),
+        tool_ctx,
     )
     assert request.force is True
 
@@ -408,34 +425,42 @@ def test_classifier_failure_forces_approval_instead_of_blocking(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # 분류기 예외가 Tool 승인 확인 실패로 번지면 그 명령은 영구히 실행할 수 없다. 사용자가 정한다.
-    def broken(command: str, shell_family: str = "posix") -> None:
+    # 파괴적이라는 근거는 없으므로 판정 불가로 보고 매번 묻는다.
+    def broken(command: str, shell_family: str, /) -> None:
         raise RuntimeError("boom")
 
-    monkeypatch.setattr(tools_module, "classify_command", broken)
+    monkeypatch.setattr(command_policy_module, "classify_command", broken)
     requests = [
-        TerminalRunTool(world.scope).approval(
-            TerminalRunInput(terminal_id="t1", command="ls"), tool_ctx
+        approval_of(
+            TerminalRunTool(world.scope), TerminalRunInput(terminal_id="t1", command="ls"), tool_ctx
         ),
-        TerminalSendInputTool(world.scope).approval(
-            TerminalSendInputInput(terminal_id="missing", text="y"), tool_ctx
+        approval_of(
+            TerminalSendInputTool(world.scope),
+            TerminalSendInputInput(terminal_id="missing", text="y"),
+            tool_ctx,
         ),
-        ExecCommandTool(world.scope).approval(
-            ExecCommandInput(environment_id="ssh:lab", command="ls"), tool_ctx
+        approval_of(
+            ExecCommandTool(world.scope),
+            ExecCommandInput(environment_id="ssh:lab", command="ls"),
+            tool_ctx,
         ),
     ]
     for request in requests:
         assert request.force is True
         assert request.details["사유"] == ["명령을 분류하지 못했다(분류기 오류: RuntimeError)"]
-        assert "경고" in request.details
-    assert "boom" in caplog.text
+        assert request.details["경고"] == (
+            "이 명령이 저장 장치에 쓰는지 확인할 수 없습니다. 쓰기 대상을 확인하세요."
+        )
+    assert "RuntimeError" in caplog.text
+    assert "boom" not in caplog.text
 
 
 def test_unknown_targets_still_require_approval_and_are_checked_conservatively(
     world: Any, ws: str, tool_ctx: ToolContext
 ) -> None:
     # 다른 Workspace의 터미널은 확인할 수 없는 대상과 같다. 제목 같은 정보도 새지 않는다.
-    request = TerminalRunTool(world.scope).approval(
-        TerminalRunInput(terminal_id="other", command="dir"), tool_ctx
+    request = approval_of(
+        TerminalRunTool(world.scope), TerminalRunInput(terminal_id="other", command="dir"), tool_ctx
     )
     assert request.force is False
     assert request.details["터미널"] == "확인할 수 없는 터미널: other"
@@ -453,7 +478,7 @@ def test_unknown_targets_still_require_approval_and_are_checked_conservatively(
         (ArtifactRunTool(world.scope), ArtifactRunInput(name="nvme", args=["format", "/dev/sda"])),
     ]
     for tool, args in unknown:
-        request = tool.approval(args, tool_ctx)
+        request = approval_of(tool, args, tool_ctx)
         assert request is not None and request.force is True, tool.name
 
 
@@ -525,7 +550,7 @@ async def test_send_input_types_text_and_returns_the_screen(
     world.terminals.output["t1"] = "Proceed? [y/N] y\ndone\n"
     tool = TerminalSendInputTool(world.scope)
     args = TerminalSendInputInput(terminal_id="t1", text="y")
-    assert tool.approval(args, tool_ctx).details == {
+    assert approval_of(tool, args, tool_ctx).details == {
         "작업": "터미널에 입력 전송",
         "대상": "PowerShell · 로컬 PC",
         "터미널": "build (t1)",
@@ -542,7 +567,7 @@ async def test_send_input_shows_control_characters_in_the_approval(
     monkeypatch.setattr(tools_module, "_INPUT_ECHO_DELAY", 0)
     tool = TerminalSendInputTool(world.scope)
     args = TerminalSendInputInput(terminal_id="t1", text="\x03", press_enter=False)
-    assert tool.approval(args, tool_ctx).details["입력"] == "<Ctrl-C>"
+    assert approval_of(tool, args, tool_ctx).details["입력"] == "<Ctrl-C>"
     await tool.run(args, tool_ctx)
     assert world.terminals.inputs == [("t1", "\x03")]
     await tool.run(TerminalSendInputInput(terminal_id="t1"), tool_ctx)
@@ -558,7 +583,7 @@ async def test_exec_command_separates_stdout_and_stderr(world: Any, tool_ctx: To
     world.exec.result = ExecResult(exit_code=3, stdout="a\n", stderr="warn\n", duration_ms=40)
     tool = ExecCommandTool(world.scope)
     args = ExecCommandInput(environment_id="wsl:Ubuntu", command="make", timeout_seconds=60)
-    assert tool.approval(args, tool_ctx).details == {
+    assert approval_of(tool, args, tool_ctx).details == {
         "작업": "명령 실행(비대화형)",
         "대상": "Ubuntu (WSL) · WSL",
         "작업 디렉터리": world.workspace_path,
@@ -677,13 +702,18 @@ async def test_artifact_run_capture_uses_the_service_command_line(
     tool = ArtifactRunTool(world.scope)
     args = ArtifactRunInput(name="fwtool", args=["id ctrl", "/dev/nvme0"])
     command = "/opt/fwtool --json 'id ctrl' /dev/nvme0"
-    assert tool.approval(args, tool_ctx).details == {
+    request = approval_of(tool, args, tool_ctx)
+    # 규칙이 없는 도구에 장치 경로를 넘기면 그 경로를 대상으로 묻는다: "모두 허용"에서도 묻는다.
+    assert request.force is True
+    assert request.details == {
         "작업": "산출물 실행",
         "산출물": "fwtool",
         "대상": "Ubuntu (WSL) · WSL",
         "방식": "출력 캡처(터미널에 표시하지 않음)",
         "작업 디렉터리": world.workspace_path,
         "명령": command,
+        "경고": "저장 장치의 데이터를 지우거나 바꿀 수 있습니다. 대상 장치를 확인하세요.",
+        "사유": ["fwtool: 장치 경로를 인수로 받는 실행(내부는 분석하지 않음) (대상: /dev/nvme0)"],
     }
     text = await tool.run(args, tool_ctx)
     assert world.exec.calls == [
@@ -708,7 +738,7 @@ async def test_artifact_run_in_a_shared_terminal(
     tool = ArtifactRunTool(world.scope)
     args = ArtifactRunInput(name="fwtool", mode="terminal", terminal_id="t1")
     command = "& 'C:\\tools\\fw tool.exe'"
-    details = tool.approval(args, tool_ctx).details
+    details = approval_of(tool, args, tool_ctx).details
     assert details["방식"] == "공유 터미널" and details["터미널"] == "build (t1)"
     assert details["명령"] == command
     text = await tool.run(args, tool_ctx)
@@ -726,7 +756,7 @@ async def test_artifact_run_opens_a_terminal_in_this_workspace_when_none_is_give
     artifact(world)
     tool = ArtifactRunTool(world.scope)
     args = ArtifactRunInput(name="fwtool", mode="terminal")
-    assert tool.approval(args, tool_ctx).details["방식"] == "새 공유 터미널"
+    assert approval_of(tool, args, tool_ctx).details["방식"] == "새 공유 터미널"
     await tool.run(args, tool_ctx)
     assert world.terminals.created == [
         {"environment_id": "wsl:Ubuntu", "cwd": world.workspace_path, "title": "fwtool"}
@@ -740,16 +770,18 @@ async def test_artifact_run_uses_the_build_of_the_tools_own_workspace(
 ) -> None:
     # 프로젝트 루트가 아닌 Workspace(git worktree)에 묶인 Tool.
     worktree = Path(world.workspace_path).parent / "proj-worktrees" / "feature"
-    scope = WorkspaceScope(world.services, world.project.id, "worktree-id", str(worktree))
+    scope = WorkspaceScope(
+        world.services, world.project.id, "worktree-id", str(worktree), TerminalInputs()
+    )
     artifact(world, name="local-build", environment_id="powershell", path="build/fwtool.exe")
     artifact(world, name="wsl-build", path="./build/fwtool")
     artifact(world, name="on-path", path="nvme")
     tool = ArtifactRunTool(scope)
 
     local = ArtifactRunInput(name="local-build", mode="terminal")
-    local_command = tool.approval(local, tool_ctx).details["명령"]
+    local_command = approval_of(tool, local, tool_ctx).details["명령"]
     assert str(worktree / "build" / "fwtool.exe") in str(local_command)
-    assert tool.approval(local, tool_ctx).details["작업 디렉터리"] == str(worktree)
+    assert approval_of(tool, local, tool_ctx).details["작업 디렉터리"] == str(worktree)
     await tool.run(local, tool_ctx)
     # 승인 내용에 보인 줄 그대로, 이 Workspace의 새 터미널에서 실행한다.
     assert world.terminals.created == [
@@ -759,8 +791,8 @@ async def test_artifact_run_uses_the_build_of_the_tools_own_workspace(
     assert world.terminals.commands == [("new1", local_command, 120.0)]
 
     wsl = ArtifactRunInput(name="wsl-build", args=["--version"])
-    wsl_command = tool.approval(wsl, tool_ctx).details["명령"]
-    root_command = ArtifactRunTool(world.scope).approval(wsl, tool_ctx).details["명령"]
+    wsl_command = approval_of(tool, wsl, tool_ctx).details["명령"]
+    root_command = approval_of(ArtifactRunTool(world.scope), wsl, tool_ctx).details["명령"]
     assert "/proj-worktrees/feature/build/fwtool --version" in str(wsl_command)
     assert wsl_command != root_command and "/proj/build/fwtool" in str(root_command)
     await tool.run(wsl, tool_ctx)
@@ -774,7 +806,7 @@ async def test_artifact_run_uses_the_build_of_the_tools_own_workspace(
     ]
 
     # PATH에서 찾는 이름은 Workspace와 무관하다.
-    assert tool.approval(ArtifactRunInput(name="on-path"), tool_ctx).details["명령"] == "nvme"
+    assert approval_of(tool, ArtifactRunInput(name="on-path"), tool_ctx).details["명령"] == "nvme"
 
 
 async def test_artifact_run_rejects_unusable_terminals(
@@ -818,7 +850,7 @@ async def test_artifact_run_rejects_arguments_the_shell_cannot_carry(
     artifact(world)
     tool = ArtifactRunTool(world.scope)
     args = ArtifactRunInput(name="fwtool", args=["a\nnvme format /dev/nvme0n1"])
-    request = tool.approval(args, tool_ctx)
+    request = approval_of(tool, args, tool_ctx)
     # 명령을 만들 수 없어도 승인을 건너뛰지 않고, 알 수 있는 내용으로 보수적으로 분류한다.
     assert "명령을 만들 수 없음" in str(request.details["확인"]) and request.force is True
     with pytest.raises(ToolError, match="제어 문자"):

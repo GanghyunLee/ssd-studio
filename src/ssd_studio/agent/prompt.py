@@ -40,7 +40,10 @@ _UNAVAILABLE: Mapping[str, str] = {
         "and has no protected-device list or per-device lock. A pattern check asks the user to "
         "approve commands that look storage-destructive, but it cannot verify the target. "
         "Identify the target device yourself (path, serial number, model) and confirm it with "
-        "the user before any state-changing command."
+        "the user before any state-changing command. What exists: in a test-PC terminal the "
+        "user (only the user) may designate test SSDs by device path, and in a mode that runs "
+        "tool calls without asking, a destructive command in that terminal whose every target "
+        "is a designated device is not asked about. The match is by path only."
     ),
 }
 

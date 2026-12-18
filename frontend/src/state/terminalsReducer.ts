@@ -50,8 +50,17 @@ function sameTerminal(a: Terminal | undefined, b: Terminal): boolean {
     a.cwd === b.cwd &&
     a.workspace_id === b.workspace_id &&
     a.environment.id === b.environment.id &&
-    a.environment.available === b.environment.available
+    a.environment.available === b.environment.available &&
+    a.environment.role === b.environment.role &&
+    sameList(a.test_devices, b.test_devices) &&
+    a.test_devices_version === b.test_devices_version
   );
+}
+
+function sameList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {
+  const left = a ?? [];
+  const right = b ?? [];
+  return left.length === right.length && left.every((item, index) => item === right[index]);
 }
 
 /**

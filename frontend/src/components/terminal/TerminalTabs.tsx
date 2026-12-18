@@ -2,7 +2,7 @@ import { Unplug, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
-import { LOCATION_META } from "./environment";
+import { environmentRole, LOCATION_META, RoleBadge, ROLE_META } from "./environment";
 
 export function terminalTabId(terminalId: string): string {
   return `ss-terminal-tab-${terminalId}`;
@@ -90,9 +90,12 @@ export function TerminalTabs({
           const exited = terminal.status === "exited";
           const agent = terminal.controller === "agent";
           const disconnected = connection[terminal.id] === "reconnecting";
+          const role = environmentRole(terminal.environment);
+          const devices = terminal.test_devices ?? [];
           const description = [
-            `${meta.label} · ${terminal.environment.label}`,
+            `${meta.label} · ${terminal.environment.label} · ${ROLE_META[role].label}`,
             terminal.environment.detail,
+            role === "test" && devices.length > 0 ? `테스트 SSD: ${devices.join(", ")}` : null,
             terminal.cwd,
             exited ? `종료됨 (코드 ${terminal.exit_code ?? "?"})` : null,
             agent ? "에이전트 실행 중" : null,
@@ -102,6 +105,8 @@ export function TerminalTabs({
           const accessibleName = [
             terminal.title,
             meta.label,
+            // Development is the default; only a test PC is called out to screen readers.
+            role === "test" ? ROLE_META.test.label : null,
             agent ? "에이전트 실행 중" : null,
             exited ? `종료됨 코드 ${terminal.exit_code ?? "없음"}` : null,
             unread.has(terminal.id) ? "새 출력" : null,
@@ -115,6 +120,7 @@ export function TerminalTabs({
               role="presentation"
               data-active={active || undefined}
               data-location={terminal.environment.location}
+              data-role={role}
               data-exited={exited || undefined}
               data-agent={agent || undefined}
             >
@@ -146,6 +152,7 @@ export function TerminalTabs({
                     <Icon size={13} strokeWidth={2.2} />
                   </span>
                   <span className="ss-tab__title">{terminal.title}</span>
+                  <RoleBadge role={role} className="ss-tab__role" />
                   {agent && <span className="ss-tab__agent" aria-hidden title="에이전트 실행 중" />}
                   {!agent && unread.has(terminal.id) && !active && <span className="ss-tab__unread" aria-hidden />}
                   {disconnected && <Unplug size={11} aria-hidden className="ss-tab__offline" />}

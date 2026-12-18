@@ -16,14 +16,21 @@ import shutil
 import subprocess
 import sys
 import threading
-from collections.abc import Iterable, Iterator
+from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
-from ssd_studio.models import Environment, EnvironmentKind, LaunchSpec, ShellFamily, SshHost
+from ssd_studio.models import (
+    Environment,
+    EnvironmentKind,
+    EnvironmentRole,
+    LaunchSpec,
+    ShellFamily,
+    SshHost,
+)
 from ssd_studio.services._proc import ProtectedEnv, run_quiet
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.shell import (
@@ -73,6 +80,7 @@ class SshHostSpec(BaseModel):
     user: str | None = Field(default=None, max_length=100)
     identity_file: str | None = Field(default=None, max_length=1024)
     remote_shell: ShellFamily = "posix"
+    role: EnvironmentRole = "dev"
 
     @field_validator("name")
     @classmethod
@@ -153,6 +161,21 @@ class EnvironmentService:
         self._detect_lock = threading.Lock()
         self._detected: _Detected | None = None
         self._protected = protected_env or ProtectedEnv()
+        self._role_listeners: list[Callable[[str, EnvironmentRole], None]] = []
+
+    def add_role_listener(self, listener: Callable[[str, EnvironmentRole], None]) -> None:
+        """환경 역할이 바뀌거나 SSH 호스트가 지워지면(역할 dev로 봄) `listener(env_id, role)`.
+
+        열린 터미널에 역할을 반영하고 test가 아니게 된 터미널의 테스트 SSD 지정을 지우는 데 쓴다.
+        """
+        self._role_listeners.append(listener)
+
+    def _role_changed(self, environment_id: str, role: EnvironmentRole) -> None:
+        for listener in self._role_listeners:
+            try:
+                listener(environment_id, role)
+            except Exception:
+                _LOG.exception("환경 역할 변경 알림 실패: %s", environment_id)
 
     # --- 탐지 ---
 
@@ -189,14 +212,50 @@ class EnvironmentService:
 
     def list(self) -> list[Environment]:
         detected = self._local()
-        local = [shell.environment for shell in detected.shells.values()]
-        hosts = self._state.snapshot().ssh_hosts
-        return local + [_ssh_environment(host, detected.ssh) for host in hosts]
+        state = self._state.snapshot()
+        local = [
+            _with_role(shell.environment, state.environment_roles)
+            for shell in detected.shells.values()
+        ]
+        return local + [_ssh_environment(host, detected.ssh) for host in state.ssh_hosts]
 
     def get(self, environment_id: str) -> Environment:
         if environment_id.startswith("ssh:"):
             return _ssh_environment(self._ssh_host_for(environment_id), self._local().ssh)
-        return self._local_shell(environment_id).environment
+        return self._local_environment(environment_id)
+
+    # --- 역할 ---
+
+    def set_role(self, environment_id: str, role: EnvironmentRole) -> Environment:
+        """환경의 역할을 바꾼다. SSH는 호스트 항목에, 로컬·WSL은 `environment_roles`에 저장한다.
+
+        로컬·WSL은 지금 탐지된 환경만 받는다(없는 id를 저장하지 않는다). dev는 기본값이라 항목을
+        지운다.
+        """
+        if environment_id.startswith("ssh:"):
+            host_id = environment_id.removeprefix("ssh:")
+
+            def set_host(state: StudioState) -> None:
+                for index, existing in enumerate(state.ssh_hosts):
+                    if existing.id == host_id:
+                        state.ssh_hosts[index] = existing.model_copy(update={"role": role})
+                        return
+                raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
+
+            self._state.update(set_host)
+        else:
+            self._local_shell(environment_id)  # 없으면 NotFoundError
+
+            def set_local(state: StudioState) -> None:
+                if role == "dev":
+                    state.environment_roles.pop(environment_id, None)
+                else:
+                    state.environment_roles[environment_id] = role
+
+            self._state.update(set_local)
+        self._role_changed(environment_id, role)
+        self._events.publish({"type": "environments_changed"})
+        return self.get(environment_id)
 
     def shell_family(self, environment_id: str) -> ShellFamily:
         if environment_id.startswith("ssh:"):
@@ -226,7 +285,7 @@ class EnvironmentService:
             argv = [ssh, "-tt", *_ssh_options(host), "--", host.host]
             return _ssh_environment(host, ssh), LaunchSpec(argv, shell_family=host.remote_shell)
         shell = self._local_shell(environment_id)
-        environment = shell.environment
+        environment = self._local_environment(environment_id)
         exe = shell.executable
         if environment.kind == "wsl":
             assert shell.distro is not None
@@ -334,6 +393,7 @@ class EnvironmentService:
             raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
         updated = self._state.update(replace)
+        self._role_changed(f"ssh:{host_id}", updated.role)
         self._events.publish({"type": "environments_changed"})
         return updated
 
@@ -345,6 +405,7 @@ class EnvironmentService:
                 raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
         self._state.update(remove)
+        self._role_changed(f"ssh:{host_id}", "dev")
         self._events.publish({"type": "environments_changed"})
 
     def discovered(self) -> list[DiscoveredSshHost]:
@@ -366,6 +427,10 @@ class EnvironmentService:
             raise NotFoundError(f"실행 환경을 찾을 수 없다: {environment_id}")
         return shell
 
+    def _local_environment(self, environment_id: str) -> Environment:
+        environment = self._local_shell(environment_id).environment
+        return _with_role(environment, self._state.snapshot().environment_roles)
+
     def _ssh_host_for(self, environment_id: str) -> SshHost:
         return self.get_ssh_host(environment_id.removeprefix("ssh:"))
 
@@ -385,6 +450,13 @@ _FAMILY: dict[str, ShellFamily] = {
 }
 
 
+def _with_role(environment: Environment, roles: dict[str, EnvironmentRole]) -> Environment:
+    role = roles.get(environment.id, "dev")
+    if role == environment.role:
+        return environment
+    return environment.model_copy(update={"role": role})
+
+
 def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
     target = f"{host.user}@{host.host}" if host.user else host.host
     detail = target if host.port == 22 else f"{target}:{host.port}"
@@ -395,6 +467,7 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         location="remote",
         detail=detail if ssh else f"{detail} (ssh 클라이언트 없음)",
         available=ssh is not None,
+        role=host.role,
     )
 
 

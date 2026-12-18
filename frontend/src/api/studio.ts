@@ -11,6 +11,7 @@ import type {
   CreateWorktreeInput,
   DiscoveredSshHost,
   Environment,
+  EnvironmentRole,
   ExecInput,
   ExecResult,
   Project,
@@ -71,6 +72,12 @@ export function createStudioApi(http: HttpClient) {
         query: options.refresh ? { refresh: true } : undefined,
         signal: options.signal,
       }),
+    /**
+     * Role of a local or WSL environment (SSH hosts take theirs from the host form). The server
+     * announces `environments_changed`; switching to `dev` clears its terminals' test devices.
+     */
+    setEnvironmentRole: (environmentId: string, role: EnvironmentRole) =>
+      http.put<Environment>(`/environments/${seg(environmentId)}/role`, { role }),
     listSshHosts: (signal?: AbortSignal) => http.get<SshHost[]>("/ssh-hosts", { signal }),
     createSshHost: (input: SshHostInput) => http.post<SshHost>("/ssh-hosts", input),
     updateSshHost: (hostId: string, input: SshHostInput) =>
@@ -91,6 +98,14 @@ export function createStudioApi(http: HttpClient) {
     closeTerminal: (terminalId: string) => http.delete(terminalPath(terminalId)),
     takeoverTerminal: (terminalId: string, input: TakeoverInput) =>
       http.post<Terminal>(`${terminalPath(terminalId)}/takeover`, input),
+    /**
+     * Replaces the terminal's whole test-device list (add and remove both go through this).
+     * `version` is the `test_devices_version` the list was edited from. 409
+     * `test_devices_changed` when the server's list moved on since (e.g. it cleared it), and
+     * `environment_not_test` / `terminal_exited`; the server trims and de-duplicates entries.
+     */
+    setTerminalTestDevices: (terminalId: string, devices: string[], version: number) =>
+      http.put<Terminal>(`${terminalPath(terminalId)}/test-devices`, { devices, version }),
     readTerminalOutput: (terminalId: string, options: { lines?: number } = {}) =>
       http.get<{ text: string }>(`${terminalPath(terminalId)}/output`, {
         query: { lines: options.lines },

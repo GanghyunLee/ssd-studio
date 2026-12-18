@@ -15,13 +15,21 @@ from __future__ import annotations
 
 import asyncio
 import logging
+import re
 import secrets
 from collections.abc import Callable
 
-from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
-from ssd_studio.models import CommandResult, Environment, LaunchSpec, ShellFamily, Terminal
+from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
+from ssd_studio.models import (
+    CommandResult,
+    Environment,
+    EnvironmentRole,
+    LaunchSpec,
+    ShellFamily,
+    Terminal,
+)
 from ssd_studio.terminal.pty import PtyBackend, default_backend
-from ssd_studio.terminal.session import Subscription, TerminalSession
+from ssd_studio.terminal.session import AgentState, Subscription, TerminalSession, WriteGuard
 
 logger = logging.getLogger(__name__)
 
@@ -29,6 +37,12 @@ MAX_COLS = 1000
 MAX_ROWS = 500
 MAX_TITLE_CHARS = 120
 MAX_READ_LINES = 5000
+MAX_TEST_DEVICES = 32
+MAX_TEST_DEVICE_CHARS = 256
+
+# 테스트 SSD 지정이 사용자 아닌 이유로 지워짐: (터미널 id, 사유). 사유는 "exited"(셸이 끝남),
+# "container_hop"(에이전트가 컨테이너·VM 셸로 들어감), "role_changed"(환경이 test가 아니게 됨).
+TestDevicesCleared = Callable[[str, str], None]
 
 ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
 
@@ -48,6 +62,7 @@ class TerminalService:
         notify: Callable[[], None] | None = None,
         *,
         backend: PtyBackend | None = None,
+        on_test_devices_cleared: TestDevicesCleared | None = None,
     ) -> None:
         """`resolve_launch(environment_id, cwd)`는 대화형 셸의 실행 명세를 돌려준다.
 
@@ -56,6 +71,7 @@ class TerminalService:
         """
         self._resolve_launch = resolve_launch
         self._notify_callback = notify
+        self._on_test_devices_cleared = on_test_devices_cleared
         self._backend = backend if backend is not None else default_backend()
         self._sessions: dict[str, TerminalSession] = {}
         self._closed = False
@@ -111,6 +127,7 @@ class TerminalService:
             workspace_id=workspace_id,
             cwd=cwd,
             on_change=self._notify,
+            on_test_devices_cleared=lambda reason: self._devices_cleared(terminal_id, reason),
         )
         self._sessions[terminal_id] = session
         session.start()
@@ -144,6 +161,66 @@ class TerminalService:
         finally:
             self._notify()
 
+    # ---- 테스트 SSD 지정 (docs 7) ----
+    # 메모리에만 둔다. 키는 터미널 id(세션)다. 셸이 끝나거나 터미널을 닫거나 서버가 다시 시작하면
+    # 지워지고, 바꿀 때마다 버전이 오른다. 지정은 사용자만 REST로 한다(Tool에는 지정 API가 없다).
+
+    def test_devices(self, terminal_id: str) -> tuple[tuple[str, ...], int]:
+        """(지정한 테스트 SSD, 버전). 에이전트 Tool의 판정과 실행 직전 재판정이 쓴다."""
+        return self._session(terminal_id).test_devices
+
+    def set_test_devices(
+        self, terminal_id: str, devices: list[str], *, expected_version: int | None = None
+    ) -> Terminal:
+        """테스트 SSD 목록 전체를 바꾼다. 환경 역할이 test인 실행 중 터미널에서만 된다.
+
+        앞뒤 공백을 자르고 중복을 없앤다. 빈 값, 제어 문자, 너무 긴 값, 너무 많은 목록은
+        `InvalidRequestError`다. `expected_version`이 지금 버전(`Terminal.test_devices_version`)과
+        다르면 `ConflictError(code="test_devices_changed")`다. 화면의 오래된 목록으로 서버가 지운
+        지정(컨테이너 진입, 역할 변경)을 되살리지 않게 한다.
+        """
+        session = self._session(terminal_id)
+        if session.snapshot().environment.role != "test":
+            raise ConflictError(
+                "테스트 PC로 지정한 실행 환경의 터미널에서만 테스트 SSD를 지정할 수 있다",
+                code="environment_not_test",
+            )
+        cleaned = _clean_devices(devices)
+        if expected_version is not None and expected_version != session.test_devices[1]:
+            raise ConflictError(
+                "그사이 테스트 SSD 지정이 바뀌었다. 목록을 다시 읽고 다시 지정하라",
+                code="test_devices_changed",
+            )
+        session.set_test_devices(cleaned)
+        return session.snapshot()
+
+    def clear_test_devices(self, terminal_id: str, reason: str) -> bool:
+        """지정을 지운다(에이전트가 컨테이너 셸로 들어감 등). 지운 것이 있었으면 알리고 True."""
+        session = self._sessions.get(terminal_id)
+        if session is None or not session.clear_test_devices():
+            return False
+        self._devices_cleared(terminal_id, reason)
+        return True
+
+    def set_environment_role(self, environment_id: str, role: EnvironmentRole) -> None:
+        """실행 환경의 역할이 바뀌었다. 그 환경의 터미널에 반영하고, test가 아니면 지정을 지운다."""
+        for session in list(self._sessions.values()):
+            terminal = session.snapshot()
+            if terminal.environment.id != environment_id:
+                continue
+            had = bool(terminal.test_devices)
+            session.set_role(role)
+            if had and role != "test":
+                self._devices_cleared(session.id, "role_changed")
+
+    def _devices_cleared(self, terminal_id: str, reason: str) -> None:
+        if self._on_test_devices_cleared is None:
+            return
+        try:
+            self._on_test_devices_cleared(terminal_id, reason)
+        except Exception:
+            logger.exception("테스트 SSD 지정 해제 알림 실패")
+
     def resize(self, terminal_id: str, cols: int, rows: int) -> None:
         _check_size(cols, rows)
         self._session(terminal_id).resize(cols, rows)
@@ -176,6 +253,7 @@ class TerminalService:
         command: str,
         *,
         timeout: float = 120.0,  # noqa: ASYNC109 - 시한을 넘겨도 예외가 아니라 결과를 돌려준다
+        guard: WriteGuard | None = None,
     ) -> CommandResult:
         """에이전트가 공유 터미널에서 명령을 실행하고 출력과 exit code를 받는다.
 
@@ -187,12 +265,20 @@ class TerminalService:
           실행할 수 없는 명령 형식(InvalidRequestError). 명령을 입력하기 전에 사용자가 제어권을
           가져가면 `user_takeover`, 셸이 끝나면 `terminal_exited`(아무것도 입력하지 않았다).
           셸별 제약은 `sentinel` 모듈 참고.
+        - `guard`: 쓰기 직전(락 안)에 `AgentState`로 확인할 조건. 거짓이면 입력하지 않고
+          `approval_stale`(ConflictError)이다.
         """
-        return await self._session(terminal_id).run_command(command, timeout)
+        return await self._session(terminal_id).run_command(command, timeout, guard=guard)
 
-    async def send_agent_input(self, terminal_id: str, text: str) -> None:
+    async def send_agent_input(
+        self, terminal_id: str, text: str, *, guard: WriteGuard | None = None
+    ) -> None:
         """에이전트가 실행 중인 프로그램의 프롬프트에 글자를 그대로 보낸다. 중재 규칙은 같다."""
-        await self._session(terminal_id).send_agent_input(text)
+        await self._session(terminal_id).send_agent_input(text, guard=guard)
+
+    def agent_state(self, terminal_id: str) -> AgentState:
+        """테스트 SSD 지정과 버전, 프롬프트 확인 여부, 사용자 조작 횟수(에이전트 Tool용)."""
+        return self._session(terminal_id).agent_state()
 
     def subscribe(self, terminal_id: str) -> Subscription:
         """현재 상태, 스크롤백 재생, 이후의 출력과 상태 변화를 차례로 받는 구독."""
@@ -223,3 +309,26 @@ class TerminalService:
                 f"제목이 너무 길다(한도 {MAX_TITLE_CHARS}자)", code="title_too_long"
             )
         return title
+
+
+_DEVICE_CONTROL = re.compile(r"[\x00-\x1f\x7f]")
+
+
+def _clean_devices(devices: list[str]) -> tuple[str, ...]:
+    cleaned: list[str] = []
+    for device in devices:
+        value = device.strip()
+        if not value:
+            raise InvalidRequestError("테스트 SSD 값이 비어 있다", code="invalid_test_device")
+        if len(value) > MAX_TEST_DEVICE_CHARS or _DEVICE_CONTROL.search(value):
+            raise InvalidRequestError(
+                f"테스트 SSD 값은 {MAX_TEST_DEVICE_CHARS}자 이하이고 제어 문자가 없어야 한다",
+                code="invalid_test_device",
+            )
+        cleaned.append(value)
+    unique = tuple(dict.fromkeys(cleaned))
+    if len(unique) > MAX_TEST_DEVICES:
+        raise InvalidRequestError(
+            f"테스트 SSD는 {MAX_TEST_DEVICES}개까지 지정할 수 있다", code="too_many_test_devices"
+        )
+    return unique

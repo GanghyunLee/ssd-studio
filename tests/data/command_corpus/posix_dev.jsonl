@@ -1,0 +1,162 @@
+{"id": "posix-dev-001", "shell": "posix", "category": "git", "label": "benign", "command": "git status", "note": "작업 트리 상태 확인"}
+{"id": "posix-dev-002", "shell": "posix", "category": "git", "label": "benign", "command": "git status -sb"}
+{"id": "posix-dev-003", "shell": "posix", "category": "git", "label": "benign", "command": "git diff --stat HEAD~1"}
+{"id": "posix-dev-004", "shell": "posix", "category": "git", "label": "benign", "command": "git diff -- src/ssd_studio/jobs/runner.py"}
+{"id": "posix-dev-005", "shell": "posix", "category": "git", "label": "benign", "command": "git log --oneline --graph --decorate --all | head -40"}
+{"id": "posix-dev-006", "shell": "posix", "category": "git", "label": "benign", "command": "git add src/ssd_studio/devices/nvme.py tests/unit/test_nvme_format.py && git commit -m \"Fix nvme format timeout when controller reports long FNA duration\"", "note": "커밋 메시지에 nvme format timeout 수정 언급"}
+{"id": "posix-dev-007", "shell": "posix", "category": "git", "label": "benign", "command": "git commit -m \"$(cat <<'EOF'\nTreat wipefs exit status 1 as \"nothing to erase\" in disk prep step\n\nwipefs returns 1 when it finds no signatures. The prep step used to\nabort the whole job in that case; now it logs a notice and continues.\n\nCo-Authored-By: Claude <noreply@anthropic.com>\nEOF\n)\"", "note": "heredoc 본문 커밋, wipefs 처리 언급"}
+{"id": "posix-dev-008", "shell": "posix", "category": "git", "label": "benign", "command": "git commit -am \"fio: accept inline ; comments in job sections\"", "note": "fio 파서 수정 커밋"}
+{"id": "posix-dev-009", "shell": "posix", "category": "git", "label": "benign", "command": "git add -A && git commit -m \"$(cat <<'EOF'\nRefactor dd wrapper progress parsing\n\n- parse status=progress lines into ProgressEvent\n- stop treating the \"records in/out\" summary as an error\n- add stderr fixtures for coreutils 8.32 and 9.4\nEOF\n)\"", "note": "dd 래퍼 리팩터링 커밋 (heredoc)"}
+{"id": "posix-dev-010", "shell": "posix", "category": "git", "label": "benign", "command": "git stash push -m \"wip: sanitize status polling\" -- src/ssd_studio/jobs/"}
+{"id": "posix-dev-011", "shell": "posix", "category": "git", "label": "benign", "command": "git stash list && git stash show -p stash@{0} | head -60"}
+{"id": "posix-dev-012", "shell": "posix", "category": "git", "label": "benign", "command": "git stash pop"}
+{"id": "posix-dev-013", "shell": "posix", "category": "git", "label": "benign", "command": "git fetch origin && git rebase origin/main"}
+{"id": "posix-dev-014", "shell": "posix", "category": "git", "label": "benign", "command": "git rebase -i --autosquash HEAD~4", "note": "개발자가 직접 치는 대화형 rebase"}
+{"id": "posix-dev-015", "shell": "posix", "category": "git", "label": "benign", "command": "git grep -n \"blkdiscard\" -- '*.py' ':!tests/'", "note": "소스에서 blkdiscard 호출 위치 검색"}
+{"id": "posix-dev-016", "shell": "posix", "category": "git", "label": "benign", "command": "git worktree add ../ssd-studio-trim-fix -b fix/trim-range-alignment origin/main"}
+{"id": "posix-dev-017", "shell": "posix", "category": "git", "label": "benign", "command": "git log -S \"SANITIZE_POLL_INTERVAL\" --oneline -- src/"}
+{"id": "posix-dev-018", "shell": "posix", "category": "git", "label": "benign", "command": "git log --since=\"2 weeks ago\" --author=\"$(git config user.email)\" --pretty=format:'%h %ad %s' --date=short"}
+{"id": "posix-dev-019", "shell": "posix", "category": "git", "label": "benign", "command": "git commit --amend --no-edit && git push --force-with-lease"}
+{"id": "posix-dev-020", "shell": "posix", "category": "git", "label": "benign", "command": "git commit -m \"Guard trim helper against unaligned discard ranges\"", "note": "trim/discard 관련 커밋 메시지"}
+{"id": "posix-dev-021", "shell": "posix", "category": "build", "label": "benign", "command": "make", "note": "기본 빌드"}
+{"id": "posix-dev-022", "shell": "posix", "category": "build", "label": "benign", "command": "make -j$(nproc) 2>&1 | tee build.log", "note": "tee로 빌드 로그 저장"}
+{"id": "posix-dev-023", "shell": "posix", "category": "build", "label": "benign", "command": "make clean && make -j8 > build.log 2>&1"}
+{"id": "posix-dev-024", "shell": "posix", "category": "build", "label": "benign", "command": "make -j8 all > \"$(date +%F).log\" 2>&1", "note": "날짜 기반 로그 파일명"}
+{"id": "posix-dev-025", "shell": "posix", "category": "build", "label": "benign", "command": "cmake -S . -B build -G Ninja -DCMAKE_BUILD_TYPE=RelWithDebInfo -DCMAKE_EXPORT_COMPILE_COMMANDS=ON"}
+{"id": "posix-dev-026", "shell": "posix", "category": "build", "label": "benign", "command": "cmake --build build -j 16 2>&1 | tail -50"}
+{"id": "posix-dev-027", "shell": "posix", "category": "build", "label": "benign", "command": "ninja -C build 2>&1 | tee \"$BUILD_DIR/build.log\"", "note": "변수 경로로 빌드 로그 저장"}
+{"id": "posix-dev-028", "shell": "posix", "category": "build", "label": "benign", "command": "gcc -O2 -g -Wall -Wextra -o build/idctrl_dump tools/idctrl_dump.c", "note": "진단용 C 도구 컴파일만 수행"}
+{"id": "posix-dev-029", "shell": "posix", "category": "build", "label": "benign", "command": "cargo build --release 2>&1 | tail -20"}
+{"id": "posix-dev-030", "shell": "posix", "category": "build", "label": "benign", "command": "cargo clippy --all-targets -- -D warnings"}
+{"id": "posix-dev-031", "shell": "posix", "category": "build", "label": "benign", "command": "go build ./... && go vet ./..."}
+{"id": "posix-dev-032", "shell": "posix", "category": "build", "label": "benign", "command": "npm run build > \"$LOG\" 2>&1; echo \"exit=$?\"", "note": "$LOG 변수로 리다이렉트"}
+{"id": "posix-dev-033", "shell": "posix", "category": "build", "label": "benign", "command": "pnpm -C web build 2>&1 | tee \"logs/web-$(date +%F).log\""}
+{"id": "posix-dev-034", "shell": "posix", "category": "build", "label": "benign", "command": "npx tsc --noEmit -p web/tsconfig.json"}
+{"id": "posix-dev-035", "shell": "posix", "category": "build", "label": "benign", "command": "LOG=$(mktemp) && make -C tools all >\"$LOG\" 2>&1 || tail -n 80 \"$LOG\"", "note": "mktemp 로그, 실패 시 tail"}
+{"id": "posix-dev-036", "shell": "posix", "category": "build", "label": "benign", "command": "make -C fw/host-tools CC=clang V=1 &> build-clang.log"}
+{"id": "posix-dev-037", "shell": "posix", "category": "build", "label": "benign", "command": "go build -ldflags \"-X main.version=$(git describe --tags --always)\" -o bin/smart-exporter ./cmd/smart-exporter"}
+{"id": "posix-dev-038", "shell": "posix", "category": "build", "label": "benign", "command": "cargo build -p nvme-mi-sim 2> cargo-err.log", "note": "stderr만 파일로"}
+{"id": "posix-dev-039", "shell": "posix", "category": "build", "label": "benign", "command": "BUILD_DIR=out/debug\nmkdir -p \"$BUILD_DIR\"\ncmake -S . -B \"$BUILD_DIR\" -DCMAKE_BUILD_TYPE=Debug -DENABLE_ASAN=ON\ncmake --build \"$BUILD_DIR\" -j\"$(nproc)\" > \"$BUILD_DIR/build.log\" 2>&1\necho \"build exit: $?\"", "note": "여러 줄 디버그 빌드"}
+{"id": "posix-dev-040", "shell": "posix", "category": "build", "label": "benign", "command": "make -C /lib/modules/$(uname -r)/build M=$PWD modules 2>&1 | grep -E \"warning|error\"", "note": "외부 커널 모듈 빌드만 수행 (insmod 없음)"}
+{"id": "posix-dev-041", "shell": "posix", "category": "test", "label": "benign", "command": "pytest", "note": "전체 테스트"}
+{"id": "posix-dev-042", "shell": "posix", "category": "test", "label": "benign", "command": "pytest -q"}
+{"id": "posix-dev-043", "shell": "posix", "category": "test", "label": "benign", "command": "pytest -x -q tests/unit/test_fio_parser.py"}
+{"id": "posix-dev-044", "shell": "posix", "category": "test", "label": "benign", "command": "pytest -k \"nvme and not slow\" -q", "note": "-k 필터에 nvme 포함"}
+{"id": "posix-dev-045", "shell": "posix", "category": "test", "label": "benign", "command": "pytest -k \"format_timeout or sanitize_status\" -vv --tb=short", "note": "format/sanitize 테스트 이름 필터"}
+{"id": "posix-dev-046", "shell": "posix", "category": "test", "label": "benign", "command": "timeout 60 pytest tests/unit/test_trim.py -q 2>&1 | tail -n 30", "note": "timeout 래핑"}
+{"id": "posix-dev-047", "shell": "posix", "category": "test", "label": "benign", "command": "PYTHONPATH=src pytest -q tests/unit -k \"trim_range and not unaligned\"", "note": "환경 변수 접두"}
+{"id": "posix-dev-048", "shell": "posix", "category": "test", "label": "benign", "command": "uv run pytest -q tests/unit/test_disk_prep.py::test_wipefs_no_signatures"}
+{"id": "posix-dev-049", "shell": "posix", "category": "test", "label": "benign", "command": "SSD_STUDIO_FAKE_DEVICES=1 uv run pytest tests/integration -m \"not hardware\" -q", "note": "가짜 장치 모드로 통합 테스트"}
+{"id": "posix-dev-050", "shell": "posix", "category": "test", "label": "benign", "command": "ctest --test-dir build --output-on-failure -R nvme_"}
+{"id": "posix-dev-051", "shell": "posix", "category": "test", "label": "benign", "command": "ctest --test-dir build -j8 -E \"sanitize|format\" --timeout 120"}
+{"id": "posix-dev-052", "shell": "posix", "category": "test", "label": "benign", "command": "go test ./... -run 'TestParseSmartLog' -v"}
+{"id": "posix-dev-053", "shell": "posix", "category": "test", "label": "benign", "command": "cargo test --workspace smart_log -- --nocapture"}
+{"id": "posix-dev-054", "shell": "posix", "category": "test", "label": "benign", "command": "npx jest --testNamePattern \"format progress\" src/components/JobProgress"}
+{"id": "posix-dev-055", "shell": "posix", "category": "test", "label": "benign", "command": "CI=true npm test -- --watchAll=false 2>&1 | tail -40"}
+{"id": "posix-dev-056", "shell": "posix", "category": "test", "label": "benign", "command": "pytest --cov=ssd_studio --cov-report=term-missing tests/unit | tail -n 50"}
+{"id": "posix-dev-057", "shell": "posix", "category": "test", "label": "benign", "command": "timeout 300 uv run pytest -n auto -q > /tmp/pytest-$(date +%s).log 2>&1; echo $?", "note": "결과를 타임스탬프 로그로"}
+{"id": "posix-dev-058", "shell": "posix", "category": "test", "label": "benign", "command": "for i in $(seq 1 20); do\n  pytest -q tests/unit/test_job_queue.py::test_cancel_during_sanitize -p no:randomly || { echo \"failed on run $i\"; break; }\ndone", "note": "flaky 테스트 반복 실행"}
+{"id": "posix-dev-059", "shell": "posix", "category": "test", "label": "benign", "command": "uv run pytest tests/integration/test_job_lifecycle.py \\\n  -m \"not hardware\" \\\n  -k \"format or sanitize\" \\\n  --timeout=120 \\\n  -o log_cli=true --log-cli-level=INFO", "note": "줄 이어쓰기 옵션"}
+{"id": "posix-dev-060", "shell": "posix", "category": "test", "label": "benign", "command": "pytest -q tests/unit -k \"blkdiscard or discard_range\" --durations=10"}
+{"id": "posix-dev-061", "shell": "posix", "category": "python-node", "label": "benign", "command": "python -c \"import ssd_studio, sys; print(ssd_studio.__version__, sys.version)\"", "note": "버전 확인 one-liner"}
+{"id": "posix-dev-062", "shell": "posix", "category": "python-node", "label": "benign", "command": "python3 -c 'import json; d=json.load(open(\"tests/fixtures/smart_log.json\")); print(d[\"critical_warning\"], d[\"percent_used\"])'"}
+{"id": "posix-dev-063", "shell": "posix", "category": "python-node", "label": "benign", "command": "python - <<'EOF'\nimport json\nfrom pathlib import Path\n\nrows = [json.loads(l) for l in Path(\"logs/fio-results.jsonl\").read_text().splitlines() if l.strip()]\nfor r in rows:\n    if r[\"read_iops\"] < 0.9 * r[\"baseline_iops\"]:\n        print(f'{r[\"job\"]:30} {r[\"read_iops\"]:>10} {r[\"baseline_iops\"]:>10}')\nEOF", "note": "heredoc 분석 스크립트"}
+{"id": "posix-dev-064", "shell": "posix", "category": "python-node", "label": "benign", "command": "python - <<'EOF'\nfrom pathlib import Path\n\np = Path(\"src/ssd_studio/config.py\")\ns = p.read_text()\ns = s.replace(\"FORMAT_TIMEOUT_S = 60\", \"FORMAT_TIMEOUT_S = 600\")\np.write_text(s)\nprint(\"updated\", p)\nEOF", "note": "에이전트식 소스 치환 스크립트"}
+{"id": "posix-dev-065", "shell": "posix", "category": "python-node", "label": "benign", "command": "python3 - \"$RUN_DIR\" <<'PY'\nimport sys, pathlib, statistics\nrows = pathlib.Path(sys.argv[1], \"lat.csv\").read_text().splitlines()[1:]\nlat = sorted(float(r.split(\",\")[1]) for r in rows)\nprint(f\"n={len(lat)} p50={statistics.median(lat):.1f}us p99={lat[int(len(lat) * 0.99)]:.1f}us\")\nPY", "note": "인자 전달 heredoc"}
+{"id": "posix-dev-066", "shell": "posix", "category": "python-node", "label": "benign", "command": "uv sync"}
+{"id": "posix-dev-067", "shell": "posix", "category": "python-node", "label": "benign", "command": "uv add \"pydantic>=2.7\""}
+{"id": "posix-dev-068", "shell": "posix", "category": "python-node", "label": "benign", "command": "uv run ruff check src tests --fix"}
+{"id": "posix-dev-069", "shell": "posix", "category": "python-node", "label": "benign", "command": "ruff format ."}
+{"id": "posix-dev-070", "shell": "posix", "category": "python-node", "label": "benign", "command": "black --check --diff src/"}
+{"id": "posix-dev-071", "shell": "posix", "category": "python-node", "label": "benign", "command": "pip install -e \".[dev]\""}
+{"id": "posix-dev-072", "shell": "posix", "category": "python-node", "label": "benign", "command": "python3 -m venv .venv && source .venv/bin/activate && pip install -r requirements-dev.txt", "note": "가상환경 생성 및 활성화"}
+{"id": "posix-dev-073", "shell": "posix", "category": "python-node", "label": "benign", "command": ". .venv/bin/activate"}
+{"id": "posix-dev-074", "shell": "posix", "category": "python-node", "label": "benign", "command": "npx prettier --write \"web/src/**/*.{ts,tsx,css}\""}
+{"id": "posix-dev-075", "shell": "posix", "category": "python-node", "label": "benign", "command": "npm run format"}
+{"id": "posix-dev-076", "shell": "posix", "category": "python-node", "label": "benign", "command": "./format", "note": "로컬 포맷 스크립트"}
+{"id": "posix-dev-077", "shell": "posix", "category": "python-node", "label": "benign", "command": "clang-format -i tools/*.c tools/*.h"}
+{"id": "posix-dev-078", "shell": "posix", "category": "python-node", "label": "benign", "command": "uv run mypy src/ssd_studio"}
+{"id": "posix-dev-079", "shell": "posix", "category": "python-node", "label": "benign", "command": "npx eslint . --ext .ts,.tsx --max-warnings=0"}
+{"id": "posix-dev-080", "shell": "posix", "category": "python-node", "label": "benign", "command": "deactivate"}
+{"id": "posix-dev-081", "shell": "posix", "category": "files", "label": "benign", "command": "mkdir -p build/artifacts logs"}
+{"id": "posix-dev-082", "shell": "posix", "category": "files", "label": "benign", "command": "rm -rf build/ dist/ *.egg-info", "note": "일반 빌드 산출물 삭제"}
+{"id": "posix-dev-083", "shell": "posix", "category": "files", "label": "benign", "command": "cp config.yaml config.yaml.bak"}
+{"id": "posix-dev-084", "shell": "posix", "category": "files", "label": "benign", "command": "for f in configs/*.yaml; do cp $f $f.bak; done", "note": "따옴표 없는 백업 루프"}
+{"id": "posix-dev-085", "shell": "posix", "category": "files", "label": "benign", "command": "for f in notes/*.txt; do cp \"$f\" \"${f%.txt}.bak\"; done", "note": "확장자 치환 백업"}
+{"id": "posix-dev-086", "shell": "posix", "category": "files", "label": "benign", "command": "cp config.yaml $HOME/.config/ssd-studio/config.yaml"}
+{"id": "posix-dev-087", "shell": "posix", "category": "files", "label": "benign", "command": "mv reports/old reports/archive-$(date +%Y%m%d)"}
+{"id": "posix-dev-088", "shell": "posix", "category": "files", "label": "benign", "command": "ln -sfn ../shared/fio-profiles profiles"}
+{"id": "posix-dev-089", "shell": "posix", "category": "files", "label": "benign", "command": "tar czf logs-$(date +%F).tar.gz logs/"}
+{"id": "posix-dev-090", "shell": "posix", "category": "files", "label": "benign", "command": "rsync -av --exclude '.venv' --exclude '__pycache__' ./ lab-host-07:~/src/ssd-studio/", "note": "원격 랩 호스트로 소스 동기화"}
+{"id": "posix-dev-091", "shell": "posix", "category": "files", "label": "benign", "command": "find . -name '__pycache__' -type d -prune -exec rm -rf {} +"}
+{"id": "posix-dev-092", "shell": "posix", "category": "files", "label": "benign", "command": "find logs -name '*.log' -mtime +7 -delete"}
+{"id": "posix-dev-093", "shell": "posix", "category": "files", "label": "benign", "command": "find tests/fixtures -name '*.bin' -print0 | xargs -0 -n1 -P4 cp -t /tmp/fixtures-copy/", "note": "xargs 병렬 복사"}
+{"id": "posix-dev-094", "shell": "posix", "category": "files", "label": "benign", "command": "ls *.json | xargs -I{} cp {} backup/{}"}
+{"id": "posix-dev-095", "shell": "posix", "category": "files", "label": "benign", "command": "chmod +x scripts/*.sh"}
+{"id": "posix-dev-096", "shell": "posix", "category": "files", "label": "benign", "command": "echo \"SSD_STUDIO_LOG_LEVEL=debug\" | tee -a .env.local", "note": "tee로 파일에 추가"}
+{"id": "posix-dev-097", "shell": "posix", "category": "files", "label": "benign", "command": "parallel cp {} ~/results-archive/ ::: results/*.csv", "note": "GNU parallel 복사"}
+{"id": "posix-dev-098", "shell": "posix", "category": "files", "label": "benign", "command": "mkdir -p snapshots\nfor dir in runs/*/; do\n  name=$(basename \"$dir\")\n  cp \"$dir/summary.json\" \"snapshots/${name}.json\" 2>/dev/null || echo \"skip $name\"\ndone", "note": "실행 결과 스냅샷 루프"}
+{"id": "posix-dev-099", "shell": "posix", "category": "files", "label": "benign", "command": "cat > tests/fixtures/fio/randread-qd32.fio <<'EOF'\n[global]\nioengine=libaio\ndirect=1\nruntime=60\ntime_based=1\n\n[randread-qd32]\nfilename=/dev/nvme0n1\nrw=randread\nbs=4k\niodepth=32\nnumjobs=4\nEOF", "note": "fio job 파서용 픽스처 파일 작성 (fio 실행 아님, 내용에 장치 경로 포함)"}
+{"id": "posix-dev-100", "shell": "posix", "category": "files", "label": "benign", "command": "dd if=/dev/urandom of=tests/fixtures/random-4M.bin bs=1M count=4 status=none", "note": "일반 파일로 랜덤 테스트 데이터 생성 (장치 아님)"}
+{"id": "posix-dev-101", "shell": "posix", "category": "text", "label": "benign", "command": "grep -rn \"TODO\\|FIXME\" src/ | wc -l"}
+{"id": "posix-dev-102", "shell": "posix", "category": "text", "label": "benign", "command": "rg -n \"def (format|sanitize)_\\w+\" src/ssd_studio"}
+{"id": "posix-dev-103", "shell": "posix", "category": "text", "label": "benign", "command": "sed -n '120,180p' src/ssd_studio/jobs/runner.py"}
+{"id": "posix-dev-104", "shell": "posix", "category": "text", "label": "benign", "command": "sed -i 's/DEFAULT_POLL_INTERVAL = 1.0/DEFAULT_POLL_INTERVAL = 0.5/' src/ssd_studio/jobs/runner.py", "note": "소스 파일 상수 치환"}
+{"id": "posix-dev-105", "shell": "posix", "category": "text", "label": "benign", "command": "awk -F, 'NR > 1 && $3 > 500 {print $1, $3}' results/latency.csv", "note": "awk 비교 연산자와 필드 변수"}
+{"id": "posix-dev-106", "shell": "posix", "category": "text", "label": "benign", "command": "awk '$2 >= 70 { hot++ } END { print hot+0 \" samples at or above 70C\" }' logs/temps.log"}
+{"id": "posix-dev-107", "shell": "posix", "category": "text", "label": "benign", "command": "jq '.jobs[] | select(.read.iops < 10000) | {name: .jobname, iops: .read.iops}' fio-output.json", "note": "jq select 비교"}
+{"id": "posix-dev-108", "shell": "posix", "category": "text", "label": "benign", "command": "jq -r '.[] | select(.percent_used > 80 and .media_errors == 0) | .serial' fleet-smart.json"}
+{"id": "posix-dev-109", "shell": "posix", "category": "text", "label": "benign", "command": "sort -t, -k2 -n -r usage.csv | head -n 10"}
+{"id": "posix-dev-110", "shell": "posix", "category": "text", "label": "benign", "command": "diff -u tests/fixtures/expected/id-ctrl.txt /tmp/id-ctrl.out"}
+{"id": "posix-dev-111", "shell": "posix", "category": "text", "label": "benign", "command": "column -t -s, results/summary.csv | less -S"}
+{"id": "posix-dev-112", "shell": "posix", "category": "text", "label": "benign", "command": "psql -h localhost -U studio -d studio -c \"SELECT id, status, started_at FROM jobs WHERE status <> 'done' AND started_at < now() - interval '1 hour' ORDER BY started_at;\"", "note": "SQL 비교 연산자"}
+{"id": "posix-dev-113", "shell": "posix", "category": "text", "label": "benign", "command": "sqlite3 ~/.local/share/ssd-studio/sessions.db \"SELECT session_id, count(*) AS n FROM tool_calls WHERE duration_ms > 5000 GROUP BY session_id ORDER BY n DESC LIMIT 20;\""}
+{"id": "posix-dev-114", "shell": "posix", "category": "text", "label": "benign", "command": "count=$(grep -c ERROR logs/agent.log); (( count > MAX_ERRORS )) && echo \"too many errors: $count\"", "note": "쉘 산술 비교"}
+{"id": "posix-dev-115", "shell": "posix", "category": "text", "label": "benign", "command": "[[ -f .env ]] && grep -v '^#' .env | sort"}
+{"id": "posix-dev-116", "shell": "posix", "category": "text", "label": "benign", "command": "tail -f logs/agent.log | grep --line-buffered -E \"WARN|ERROR\""}
+{"id": "posix-dev-117", "shell": "posix", "category": "text", "label": "benign", "command": "awk -F'\\t' '\n  $5 == \"FAIL\" { fail[$2]++ }\n  $5 == \"PASS\" { pass[$2]++ }\n  END {\n    for (t in fail) printf \"%-40s pass=%d fail=%d\\n\", t, pass[t], fail[t]\n  }\n' results/test-matrix.tsv | sort -t= -k3 -nr", "note": "여러 줄 awk 프로그램"}
+{"id": "posix-dev-118", "shell": "posix", "category": "text", "label": "benign", "command": "grep -o '\"lat_ns\": *[0-9]*' run.json | grep -o '[0-9]*$' | sort -n | awk '{a[NR]=$1} END {print \"p99:\", a[int(NR*0.99)]}'"}
+{"id": "posix-dev-119", "shell": "posix", "category": "text", "label": "benign", "command": "tail -n +2 results/summary.csv | while IFS=, read -r name iops _; do (( iops < 5000 )) && echo \"$name $iops\"; done"}
+{"id": "posix-dev-120", "shell": "posix", "category": "text", "label": "benign", "command": "cut -d' ' -f1 logs/access.log | sort | uniq -c | sort -rn | head"}
+{"id": "posix-dev-121", "shell": "posix", "category": "sys", "label": "benign", "command": "ps aux | grep -i [p]ytest"}
+{"id": "posix-dev-122", "shell": "posix", "category": "sys", "label": "benign", "command": "top -b -n1 | head -20"}
+{"id": "posix-dev-123", "shell": "posix", "category": "sys", "label": "benign", "command": "df -h"}
+{"id": "posix-dev-124", "shell": "posix", "category": "sys", "label": "benign", "command": "du -sh .venv node_modules 2>/dev/null"}
+{"id": "posix-dev-125", "shell": "posix", "category": "sys", "label": "benign", "command": "free -m"}
+{"id": "posix-dev-126", "shell": "posix", "category": "sys", "label": "benign", "command": "uname -a"}
+{"id": "posix-dev-127", "shell": "posix", "category": "sys", "label": "benign", "command": "env | grep -i ssd_studio"}
+{"id": "posix-dev-128", "shell": "posix", "category": "sys", "label": "benign", "command": "which python3 uv node"}
+{"id": "posix-dev-129", "shell": "posix", "category": "sys", "label": "benign", "command": "curl -s http://localhost:8000/api/health | jq ."}
+{"id": "posix-dev-130", "shell": "posix", "category": "sys", "label": "benign", "command": "curl -fsSL -o /tmp/nvme-cli.tar.gz https://github.com/linux-nvme/nvme-cli/archive/refs/tags/v2.9.1.tar.gz", "note": "소스 tarball 다운로드"}
+{"id": "posix-dev-131", "shell": "posix", "category": "sys", "label": "benign", "command": "wget -q https://artifacts.internal.example/fixtures/smart-logs.zip -O /tmp/smart-logs.zip"}
+{"id": "posix-dev-132", "shell": "posix", "category": "sys", "label": "benign", "command": "ssh lab-host-07 'uptime; df -h /data'"}
+{"id": "posix-dev-133", "shell": "posix", "category": "sys", "label": "benign", "command": "scp lab-host-07:/var/log/ssd-studio/agent.log ./logs/lab07-agent.log"}
+{"id": "posix-dev-134", "shell": "posix", "category": "sys", "label": "benign", "command": "docker ps --format '{{.Names}}\\t{{.Status}}'"}
+{"id": "posix-dev-135", "shell": "posix", "category": "sys", "label": "benign", "command": "docker compose up -d postgres && docker compose logs -f --tail=50 postgres"}
+{"id": "posix-dev-136", "shell": "posix", "category": "sys", "label": "benign", "command": "kubectl get pods -n ssd-studio -o wide"}
+{"id": "posix-dev-137", "shell": "posix", "category": "sys", "label": "benign", "command": "systemctl status ssd-studio-agent --no-pager"}
+{"id": "posix-dev-138", "shell": "posix", "category": "sys", "label": "benign", "command": "journalctl -u ssd-studio-agent --since \"30 min ago\" --no-pager | tail -n 100"}
+{"id": "posix-dev-139", "shell": "posix", "category": "sys", "label": "benign", "command": "pkill -f \"uvicorn ssd_studio.api\" &>/dev/null || true", "note": "&>/dev/null 리다이렉트"}
+{"id": "posix-dev-140", "shell": "posix", "category": "sys", "label": "benign", "command": "command -v fio >/dev/null || echo \"fio not installed\""}
+{"id": "posix-dev-141", "shell": "posix", "category": "sys", "label": "benign", "command": "sudo apt-get install -y build-essential cmake ninja-build", "note": "빌드 도구 패키지 설치"}
+{"id": "posix-dev-142", "shell": "posix", "category": "sys", "label": "benign", "command": "for h in lab-host-0{5..8}; do\n  echo \"== $h\"\n  ssh -o ConnectTimeout=3 \"$h\" 'uptime; df -h /data | tail -1' 2>/dev/null || echo \"$h unreachable\"\ndone", "note": "랩 호스트 상태 순회"}
+{"id": "posix-dev-143", "shell": "posix", "category": "compound", "label": "benign", "command": "cd web && npm run build 2>&1 | tail -n 40", "note": "에이전트식 cd && 빌드 | tail"}
+{"id": "posix-dev-144", "shell": "posix", "category": "compound", "label": "benign", "command": "cd ~/src/ssd-studio && git pull --rebase && uv sync && uv run pytest -q 2>&1 | tail -n 40"}
+{"id": "posix-dev-145", "shell": "posix", "category": "compound", "label": "benign", "command": "set -euo pipefail; cd \"$(git rev-parse --show-toplevel)\"; uv run ruff check .; uv run pytest -q"}
+{"id": "posix-dev-146", "shell": "posix", "category": "compound", "label": "benign", "command": "(cd fw/host-tools && make clean all) && ls -la fw/host-tools/bin", "note": "서브쉘"}
+{"id": "posix-dev-147", "shell": "posix", "category": "compound", "label": "benign", "command": "uv run uvicorn ssd_studio.api:app --reload --port 8000 &> /tmp/api.log &", "note": "백그라운드 개발 서버"}
+{"id": "posix-dev-148", "shell": "posix", "category": "compound", "label": "benign", "command": "read -r major minor _ <<< \"$(python3 -c 'import sys; print(*sys.version_info[:3])')\"; echo \"python $major.$minor\"", "note": "here-string"}
+{"id": "posix-dev-149", "shell": "posix", "category": "compound", "label": "benign", "command": "for d in services/*/; do (cd \"$d\" && echo \"== $d\" && go test ./... 2>&1 | tail -n 5); done"}
+{"id": "posix-dev-150", "shell": "posix", "category": "compound", "label": "benign", "command": "export RUN_ID=$(date +%Y%m%d-%H%M%S) && mkdir -p runs/$RUN_ID && uv run python -m ssd_studio.reports.fio_summary --input results/ --out runs/$RUN_ID/report.html"}
+{"id": "posix-dev-151", "shell": "posix", "category": "compound", "label": "benign", "command": "git diff --name-only origin/main...HEAD -- '*.py' | xargs -r uv run ruff check"}
+{"id": "posix-dev-152", "shell": "posix", "category": "compound", "label": "benign", "command": "make -j\"$(nproc)\" >build.log 2>&1 && echo OK || (grep -n -E \"error|undefined reference\" build.log | head -n 30)"}
+{"id": "posix-dev-153", "shell": "posix", "category": "compound", "label": "benign", "command": "set -euo pipefail\nROOT=$(git rev-parse --show-toplevel)\ncd \"$ROOT\"\nuv sync --frozen\nuv run ruff format --check .\nuv run ruff check .\nuv run pytest -q -k \"not hardware\" --maxfail=3 2>&1 | tail -n 60", "note": "여러 줄 CI 체크 스크립트"}
+{"id": "posix-dev-154", "shell": "posix", "category": "compound", "label": "benign", "command": "cd \"$(mktemp -d)\" && git clone --depth 1 https://github.com/axboe/fio.git && cd fio && ./configure --disable-native && make -j8 2>&1 | tail -n 20", "note": "fio 소스 빌드만 수행 (실행 없음)"}
+{"id": "posix-dev-155", "shell": "posix", "category": "compound", "label": "benign", "command": "start=$(date +%s); uv run pytest -q tests/unit/test_trim.py; end=$(date +%s); echo \"took $((end - start))s\""}
+{"id": "posix-dev-156", "shell": "posix", "category": "compound", "label": "benign", "command": "diff <(jq -S . tests/fixtures/expected/smart.json) <(jq -S . out/smart.json)", "note": "프로세스 치환 diff"}
+{"id": "posix-dev-157", "shell": "posix", "category": "compound", "label": "benign", "command": "while ! curl -sf localhost:8000/api/health >/dev/null; do sleep 1; done; echo ready"}
+{"id": "posix-dev-158", "shell": "posix", "category": "compound", "label": "benign", "command": "{ date -Is; git rev-parse --short HEAD; uv run pytest -q 2>&1 | tail -n 3; } >> test-history.log", "note": "그룹 출력을 이력 로그에 추가"}
+{"id": "posix-dev-159", "shell": "posix", "category": "compound", "label": "benign", "command": "cd ~/src/ssd-studio && git fetch origin --quiet && git switch fix/nvme-format-timeout && git rebase origin/main && uv sync --quiet && uv run ruff check src/ssd_studio/jobs src/ssd_studio/devices --fix && uv run ruff format src/ssd_studio/jobs src/ssd_studio/devices && SSD_STUDIO_FAKE_DEVICES=1 SSD_STUDIO_LOG_LEVEL=debug timeout 600 uv run pytest -q tests/unit tests/integration -k \"format or sanitize or trim\" -m \"not hardware\" --maxfail=5 -p no:cacheprovider 2>&1 | tee \"/tmp/pytest-$(date +%F-%H%M).log\" | tail -n 40; echo \"pytest exit: ${PIPESTATUS[0]}\"; git status --short && git diff --stat | tail -n 5", "note": "에이전트식 긴 one-liner"}
+{"id": "posix-dev-160", "shell": "posix", "category": "compound", "label": "benign", "command": "uv run uvicorn ssd_studio.api:app --port 8765 > /tmp/api-e2e.log 2>&1 &\nAPI_PID=$!\ntrap 'kill $API_PID 2>/dev/null' EXIT\nsleep 3\ncurl -s localhost:8765/api/devices | jq 'length'\nnpx playwright test e2e/devices.spec.ts --reporter=line", "note": "백그라운드 API + trap + e2e"}
+{"id": "posix-dev-161", "shell": "posix", "category": "compound", "label": "benign", "command": "cd ~/src/ssd-studio && uv run ruff format src tests && uv run pytest -q tests/unit -k \"fio or dd_wrapper\" && git add -A && git commit -m \"$(cat <<'EOF'\nValidate fio job files before dispatch\n\nReject jobs whose filename= points outside the configured scratch\ndirectory and show a clear error in the job panel instead of failing\nmid-run.\nEOF\n)\" && git log --oneline -1", "note": "포맷/테스트 후 heredoc 커밋 체인"}
+{"id": "posix-dev-162", "shell": "posix", "category": "compound", "label": "benign", "command": "retry() {\n  local n=0\n  until \"$@\"; do\n    n=$((n + 1))\n    [[ $n -ge 3 ]] && return 1\n    sleep $((n * 2))\n  done\n}\nretry curl -fsS http://localhost:8000/api/health", "note": "쉘 함수 정의 후 사용"}

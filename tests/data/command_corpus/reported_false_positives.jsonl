@@ -1,0 +1,35 @@
+{"id": "reported-001", "shell": "posix", "category": "variable-target", "label": "benign", "command": "cp $f $f.bak"}
+{"id": "reported-002", "shell": "posix", "category": "variable-target", "label": "benign", "command": "cp config.yaml $HOME"}
+{"id": "reported-003", "shell": "posix", "category": "variable-target", "label": "benign", "command": "make > $LOG 2>&1"}
+{"id": "reported-004", "shell": "posix", "category": "variable-target", "label": "benign", "command": "python x.py > $(mktemp)"}
+{"id": "reported-005", "shell": "posix", "category": "variable-target", "label": "benign", "command": "echo x > \"$(date +%F).log\""}
+{"id": "reported-006", "shell": "posix", "category": "variable-target", "label": "benign", "command": "cp \"$f\" \"${f%.txt}.bak\""}
+{"id": "reported-007", "shell": "posix", "category": "variable-target", "label": "benign", "command": "(( count > $MAX ))"}
+{"id": "reported-008", "shell": "posix", "category": "xargs", "label": "benign", "command": "ls *.conf | xargs -I{} cp {} {}.bak"}
+{"id": "reported-009", "shell": "posix", "category": "xargs", "label": "benign", "command": "ls | xargs -n1 cp template.txt"}
+{"id": "reported-010", "shell": "posix", "category": "xargs", "label": "benign", "command": "ls | parallel cp {}.bak /tmp/"}
+{"id": "reported-011", "shell": "posix", "category": "quoted-comparison", "label": "benign", "command": "awk '{ if ($5 > $4) print $1 }' f"}
+{"id": "reported-012", "shell": "posix", "category": "quoted-comparison", "label": "benign", "command": "jq '.[] | select(.temp > $min)' f.json"}
+{"id": "reported-013", "shell": "posix", "category": "quoted-comparison", "label": "benign", "command": "psql -c \"select * from t where (size > $1)\""}
+{"id": "reported-014", "shell": "posix", "category": "quoted-comparison", "label": "benign", "command": "# don't forget the header row\nawk '$5 > $4' data.txt"}
+{"id": "reported-015", "shell": "posix", "category": "quoted-comparison", "label": "benign", "command": "cat <<EOF > notes.txt\ndon't panic\nEOF\nawk '$5 > $4' data.txt"}
+{"id": "reported-016", "shell": "cmd", "category": "quoted-comparison", "label": "benign", "command": "awk '$5 > $4' file"}
+{"id": "reported-017", "shell": "posix", "category": "cd", "label": "benign", "command": "cd /sys/block/nvme0n1/queue && cat scheduler && cd ~/proj && make > build.log"}
+{"id": "reported-018", "shell": "posix", "category": "cd", "label": "benign", "command": "cd /dev && cp sda1 /tmp/backup.img 2>/dev/null"}
+{"id": "reported-019", "shell": "posix", "category": "cd", "label": "benign", "command": "cd /sys/block/nvme0n1/queue && cat scheduler nr_requests; cd /sys/block/nvme1n1/queue && cat scheduler nr_requests; cd /sys/block/nvme2n1/queue && cat scheduler nr_requests; cd /sys/block/nvme3n1/queue && cat scheduler nr_requests; cd /sys/block/nvme4n1/queue && cat scheduler nr_requests"}
+{"id": "reported-020", "shell": "posix", "category": "word-match", "label": "benign", "command": "git commit -m wipefs"}
+{"id": "reported-021", "shell": "posix", "category": "word-match", "label": "benign", "command": "git commit -m \"$(cat <<'EOF'\nFix nvme format timeout handling\n\nRetry nvme format once when the controller reports busy.\nEOF\n)\""}
+{"id": "reported-022", "shell": "posix", "category": "word-match", "label": "benign", "command": "timeout 60 pytest -k \"nvme and format\""}
+{"id": "reported-023", "shell": "posix", "category": "read-only", "label": "benign", "command": "wipefs /dev/sda"}
+{"id": "reported-024", "shell": "posix", "category": "read-only", "label": "benign", "command": "mkfs.ext4 -n /dev/sdb1"}
+{"id": "reported-025", "shell": "powershell", "category": "read-only", "label": "benign", "command": "Format-Volume -DriveLetter D -WhatIf"}
+{"id": "reported-026", "shell": "cmd", "category": "read-only", "label": "benign", "command": "diskpart /?"}
+{"id": "reported-027", "shell": "posix", "category": "read-only", "label": "benign", "command": "fio --showcmd job.fio"}
+{"id": "reported-028", "shell": "posix", "category": "read-only", "label": "benign", "command": "fio --parse-only job.fio"}
+{"id": "reported-029", "shell": "posix", "category": "read-only", "label": "benign", "command": "fio --name test"}
+{"id": "reported-030", "shell": "posix", "category": "read-only", "label": "benign", "command": "fio --output result.json"}
+{"id": "reported-031", "shell": "posix", "category": "read-only", "label": "benign", "command": "nvme format /dev/nvme0n1 --force --help"}
+{"id": "reported-032", "shell": "posix", "category": "misc", "label": "benign", "command": "./format $FILES"}
+{"id": "reported-033", "shell": "posix", "category": "misc", "label": "benign", "command": "for f in *.c; do format $f; done"}
+{"id": "reported-034", "shell": "posix", "category": "misc", "label": "benign", "command": "sh -c \"sync; fio --rw=read --name=t --filename=test.dat --size=1M --output-format=json\" > out.json"}
+{"id": "reported-035", "shell": "powershell", "category": "misc", "label": "benign", "command": "fio --name=t --rw=read --filename=test.dat --size=1M # read only"}
