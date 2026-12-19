@@ -228,9 +228,18 @@
   padding: var(--ss-space-6) clamp(16px, 4%, 40px);
 }
 
-.ss-plan-view__body > .alc-md {
+.ss-plan-view__body > .alc-md,
+.ss-plan-view__feedback {
   max-width: 80ch;
   margin-inline: auto;
+}
+
+.ss-plan-view__feedback {
+  margin-top: var(--ss-space-5);
+  padding-top: var(--ss-space-3);
+  border-top: 1px solid var(--ss-border);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
 }
 
 .ss-plan-view__body:focus-visible {

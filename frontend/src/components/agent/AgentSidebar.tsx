@@ -84,6 +84,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   const reportActivity = useReportAgentActivity();
   const { openSettings } = useShell();
   const selectId = useId();
+  const titleRef = useRef<HTMLHeadingElement>(null);
   const [providerByWorkspace, setProviderByWorkspace] = usePersistentState("agent.provider", {}, parseStringRecord);
   const [sessions, setSessions] = usePersistentState("agent.sessions", {}, parseStringRecord);
 
@@ -184,10 +185,10 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   });
 
   return (
-    <aside className="ss-agent" aria-label="에이전트" hidden={hidden} tabIndex={-1}>
+    <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
       <div className="ss-agent__bar">
         <Bot size={15} aria-hidden className="ss-agent__bar-icon" />
-        <h2 className="ss-agent__title">에이전트</h2>
+        <h2 ref={titleRef} className="ss-agent__title" tabIndex={-1}>에이전트</h2>
         {background.length > 0 && (
           <BackgroundWork
             items={background.map(({ panel, busy }) => ({
@@ -246,6 +247,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                 onActivity={activityHandler(panel)}
                 activeTerminal={shown ? activeTerminal : null}
                 planHost={planHost}
+                agentTitleRef={titleRef}
               />
             </div>
           );

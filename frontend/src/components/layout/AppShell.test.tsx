@@ -1,9 +1,19 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import type { Message } from "@agent-loom/chat-ui";
-import { describe, expect, it } from "vitest";
-import { projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { afterEach, describe, expect, it, vi } from "vitest";
+import { Terminal as FakeXTerm } from "../../test/fakeXterm";
+import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AppShell } from "./AppShell";
+
+vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
+vi.mock("@xterm/addon-fit", () => import("../../test/fakeXterm"));
+vi.mock("@xterm/addon-web-links", () => import("../../test/fakeXterm"));
+
+afterEach(() => {
+  vi.unstubAllGlobals();
+  vi.restoreAllMocks();
+});
 
 const mainAgent = "/agent/w1/claude/api";
 const featureAgent = "/agent/w2/claude/api";
@@ -38,6 +48,55 @@ function savedPlans(...titles: string[]): Message[] {
       },
     },
   ]);
+}
+
+async function openSavedPlan(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: /도구 1개/ }));
+  await user.click(screen.getByRole("button", { name: /^ExitPlanMode/ }));
+  await user.click(screen.getByRole("button", { name: "크게 보기" }));
+}
+
+function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
+  selectMain();
+  const cancelled = vi.fn();
+  const encoder = new TextEncoder();
+  let controller: ReadableStreamDefaultController<Uint8Array>;
+  const send = (event: object) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+  const { calls } = renderStudio(<AppShell />, { routes: {
+    ...routes,
+    [`GET ${mainAgent}/sessions`]: { sessions: [] },
+    [`POST ${mainAgent}/sessions`]: { id: "s1", created_at: "2026-12-18T00:00:00Z" },
+    [`POST ${mainAgent}/sessions/s1/messages`]: () => new Response(
+      new ReadableStream<Uint8Array>({ start: (value) => { controller = value; }, cancel: cancelled }),
+      { headers: { "Content-Type": "text/event-stream" } },
+    ),
+    [`POST ${mainAgent}/sessions/s1/cancel`]: { cancelled: true },
+    ...extraRoutes,
+  } });
+  const requestPlan = (requestId: string, plan: string, runId = "r1") => send({
+    type: "user_input_requested", run_id: runId, call_id: `call-${requestId}`, request_id: requestId,
+    tool_name: "ExitPlanMode", expires_at: null,
+    request: { kind: "exit_plan_mode", plan, modes: [{ id: "default", label: "일반" }], default_mode: "default" },
+  });
+
+  async function startRun(user: ReturnType<typeof userEvent.setup>, runId = "r1") {
+    const sentMessages = () => calls.filter((call) => call.path === `${mainAgent}/sessions/s1/messages`).length;
+    const expected = sentMessages() + 1;
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    composer.focus();
+    await user.keyboard("계획 세워 줘{Enter}");
+    await waitFor(() => expect(sentMessages()).toBe(expected));
+    act(() => send({ type: "run_started", run_id: runId, session_id: "s1" }));
+  }
+
+  async function startPlan(user: ReturnType<typeof userEvent.setup>) {
+    await startRun(user);
+    act(() => requestPlan("p1", "## 검증 순서"));
+    const opener = await screen.findByRole("button", { name: "크게 보기" });
+    await user.click(opener);
+    return { opener, centre: within(screen.getByRole("region", { name: "계획 크게 보기" })) };
+  }
+  return { send, requestPlan, cancelled, startPlan, startRun };
 }
 
 describe("AppShell", () => {
@@ -87,7 +146,20 @@ describe("AppShell", () => {
     expect(within(view).getByRole("heading", { name: "다음 계획" })).toBeInTheDocument();
     expect(within(view).getByRole("heading", { name: "계획 검토" })).toHaveFocus();
 
+    screen.getByRole("textbox", { name: "메시지 입력" }).focus();
     await user.keyboard("{Escape}");
+    expect(view).toBeInTheDocument();
+
+    const escapeListener = vi.fn();
+    document.addEventListener("keydown", escapeListener);
+    try {
+      await user.pointer({ target: within(view).getByRole("status"), keys: "[MouseLeft]", coords: { clientX: 600, clientY: 200 } });
+      expect(view).toHaveFocus();
+      await user.keyboard("{Escape}");
+    } finally {
+      document.removeEventListener("keydown", escapeListener);
+    }
+    expect(escapeListener).not.toHaveBeenCalled();
     expect(view).not.toBeInTheDocument();
     expect(second).toHaveFocus();
     expect(screen.getByText("열린 터미널이 없습니다")).toBe(terminals);
@@ -108,17 +180,12 @@ describe("AppShell", () => {
       [`GET ${featureAgent}/sessions/s2`]: { id: "s2", messages: savedPlans("워크트리 계획") },
     } });
 
-    const openPlan = async () => {
-      await user.click(await screen.findByRole("button", { name: /도구 1개/ }));
-      await user.click(screen.getByRole("button", { name: /^ExitPlanMode/ }));
-      await user.click(screen.getByRole("button", { name: "크게 보기" }));
-    };
-    await openPlan();
+    await openSavedPlan(user);
     const feature = screen.getByRole("button", { name: "feature/x worktree" });
     const main = screen.getByRole("button", { name: /^main/ });
     await user.click(feature);
     expect(screen.queryByRole("region", { name: "계획 크게 보기" })).not.toBeInTheDocument();
-    await openPlan();
+    await openSavedPlan(user);
     expect(screen.getByRole("region", { name: "계획 크게 보기" })).toHaveTextContent("워크트리 계획");
 
     await user.click(main);
@@ -131,37 +198,8 @@ describe("AppShell", () => {
 
   it("updates a pending plan from the stream and returns to the agent if its card is gone", async () => {
     const user = userEvent.setup();
-    selectMain();
-    const encoder = new TextEncoder();
-    let controller: ReadableStreamDefaultController<Uint8Array>;
-    const readable = new ReadableStream<Uint8Array>({ start: (value) => { controller = value; } });
-    const send = (event: object) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
-    const { calls } = renderStudio(<AppShell />, { routes: {
-      ...routes,
-      [`GET ${mainAgent}/sessions`]: { sessions: [] },
-      [`POST ${mainAgent}/sessions`]: { id: "s1", created_at: "2026-12-18T00:00:00Z" },
-      [`POST ${mainAgent}/sessions/s1/messages`]: () =>
-        new Response(readable, { headers: { "Content-Type": "text/event-stream" } }),
-    } });
-
-    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
-    composer.focus();
-    await user.keyboard("계획 세워 줘{Enter}");
-    await waitFor(() => expect(calls.map((call) => call.path)).toContain(`${mainAgent}/sessions/s1/messages`));
-    act(() => {
-      send({ type: "run_started", run_id: "r1", session_id: "s1" });
-      send({
-        type: "user_input_requested", run_id: "r1", call_id: "c1", request_id: "p1", tool_name: "ExitPlanMode",
-        request: {
-          kind: "exit_plan_mode", plan: "## 검증 순서", modes: [{ id: "default", label: "일반" }], default_mode: "default",
-        },
-        expires_at: null,
-      });
-    });
-    const agent = screen.getByRole("complementary", { name: "에이전트" });
-    const opener = await within(agent).findByRole("button", { name: "크게 보기" });
-    await user.click(opener);
-    const centre = within(screen.getByRole("region", { name: "계획 크게 보기" }));
+    const { send, startPlan } = renderPlanRun();
+    const { opener, centre } = await startPlan(user);
     expect(centre.getByRole("status")).toHaveTextContent("대기 중");
     expect(centre.getByText("승인·피드백은 오른쪽 에이전트 패널에서")).toBeInTheDocument();
     expect(centre.queryByRole("button", { name: "승인하고 실행" })).not.toBeInTheDocument();
@@ -172,9 +210,184 @@ describe("AppShell", () => {
     expect(opener).not.toBeInTheDocument();
     expect(centre.getByRole("heading", { name: "계획 검토" })).toHaveFocus();
     await user.keyboard("{Escape}");
-    expect(screen.getByRole("complementary", { name: "에이전트" })).toHaveFocus();
+    expect(screen.getByRole("heading", { name: "에이전트" })).toHaveFocus();
 
     act(() => send({ type: "run_completed", run_id: "r1" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeEnabled());
+  });
+
+  it("reports submission failures, shows rejected feedback and follows the next plan without moving focus", async () => {
+    const user = userEvent.setup();
+    let resolveFirst!: (response: Response) => void;
+    const first = new Promise<Response>((resolve) => { resolveFirst = resolve; });
+    const respond = vi.fn().mockReturnValueOnce(first)
+      .mockReturnValueOnce(jsonResponse({ error: { code: "invalid_input", message: "다시 확인" } }, 422))
+      .mockImplementation(() => new Response(null, { status: 204 }));
+    const { send, requestPlan, startPlan } = renderPlanRun({
+      [`POST ${mainAgent}/sessions/s1/runs/r1/inputs/p1`]: respond,
+    });
+    const { centre } = await startPlan(user);
+    const card = within(screen.getByRole("region", { name: "계획 검토" }));
+    await user.click(card.getByRole("button", { name: "계속 계획" }));
+    const feedback = card.getByRole("textbox", { name: /무엇을 바꿀까요/ });
+    feedback.focus();
+    await user.keyboard("롤백 단계 추가{Escape}");
+    expect(centre.getByRole("status")).toHaveTextContent("대기 중");
+
+    const submit = card.getByRole("button", { name: "피드백 보내기" });
+    await user.click(submit);
+    expect(centre.getByRole("status")).toHaveTextContent("응답 보내는 중");
+    await act(async () => resolveFirst(jsonResponse({ error: { code: "server_error", message: "실패" } }, 500)));
+    expect(centre.getByRole("status")).toHaveTextContent("전송 실패");
+    await user.click(submit);
+    await waitFor(() => expect(centre.getByRole("status")).toHaveTextContent("응답 확인 필요"));
+    await user.click(submit);
+    expect(respond).toHaveBeenCalledTimes(3);
+
+    act(() => send({ type: "user_input_resolved", run_id: "r1", request_id: "p1", resolution: "rejected" }));
+    await waitFor(() => expect(centre.getByRole("status")).toHaveTextContent("계속 계획 요청됨"));
+    expect(centre.getByText("롤백 단계 추가")).toBeInTheDocument();
+    const provider = screen.getByRole("combobox", { name: "Provider" });
+    provider.focus();
+    act(() => requestPlan("p2", "## 새 검증 순서"));
+    expect(await centre.findByRole("heading", { name: "새 검증 순서" })).toBeInTheDocument();
+    expect(centre.getByRole("status")).toHaveTextContent("대기 중");
+    expect(centre.queryByText("롤백 단계 추가")).not.toBeInTheDocument();
+    expect(provider).toHaveFocus();
+  });
+
+  it("keeps an explicitly opened rejected record when a live request arrives", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    const messages = savedPlans("처리 기록의 계획").map((message): Message => (
+      message.role === "tool" && message.interaction?.kind === "exit_plan_mode"
+        ? { ...message, interaction: { ...message.interaction, status: "rejected", feedback: "이전 피드백" } }
+        : message
+    ));
+    const { requestPlan, startRun } = renderPlanRun({
+      [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages },
+    });
+    await openSavedPlan(user);
+    const centre = within(screen.getByRole("region", { name: "계획 크게 보기" }));
+    expect(centre.getByRole("status")).toHaveTextContent("계속 계획 요청됨");
+
+    await startRun(user);
+    act(() => requestPlan("p2", "## 진행 중인 계획"));
+    const agent = within(screen.getByRole("complementary", { name: "에이전트" }));
+    expect(await within(await agent.findByRole("region", { name: "계획 검토" }))
+      .findByRole("heading", { name: "진행 중인 계획" })).toBeInTheDocument();
+    expect(centre.getByRole("heading", { name: "처리 기록의 계획" })).toBeInTheDocument();
+    expect(centre.getByText("이전 피드백")).toBeInTheDocument();
+  });
+
+  it("keeps the rejected request from the previous run in the same conversation", async () => {
+    const user = userEvent.setup();
+    const { send, requestPlan, startRun, startPlan } = renderPlanRun();
+    const { centre } = await startPlan(user);
+    act(() => {
+      send({ type: "user_input_resolved", run_id: "r1", request_id: "p1", resolution: "rejected" });
+      send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(centre.getByRole("status")).toHaveTextContent("계속 계획 요청됨"));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeEnabled());
+
+    await startRun(user, "r2");
+    act(() => requestPlan("p2", "## 다음 실행의 계획", "r2"));
+    const card = await screen.findByRole("region", { name: "계획 검토" });
+    expect(within(card).getByRole("heading", { name: "다음 실행의 계획" })).toBeInTheDocument();
+    expect(centre.getByRole("heading", { name: "검증 순서" })).toBeInTheDocument();
+  });
+
+  it("marks the request closed when stopping cancels the stream", async () => {
+    const user = userEvent.setup();
+    const { cancelled, startPlan } = renderPlanRun();
+    const { centre } = await startPlan(user);
+    await user.click(screen.getByRole("button", { name: "중지" }));
+    await waitFor(() => expect(cancelled).toHaveBeenCalledTimes(1));
+    expect(centre.getByRole("status")).toHaveTextContent("요청 종료됨");
+  });
+
+  it("closes the centre view on session switch and on a new conversation", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${mainAgent}/sessions`]: { sessions: [{ id: "s2", title: "다른 대화", message_count: 3,
+        updated_at: "2026-12-18T00:00:00Z" }] },
+      [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages: savedPlans("첫 대화 계획") },
+      [`GET ${mainAgent}/sessions/s2`]: { id: "s2", messages: savedPlans("다른 대화 계획") },
+    } });
+    await openSavedPlan(user);
+    await user.click(screen.getByRole("button", { name: "대화 기록" }));
+    const otherSession = await screen.findByRole("button", { name: /^다른 대화.*메시지 3개/ });
+    otherSession.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.queryByRole("region", { name: "계획 크게 보기" })).not.toBeInTheDocument();
+    await openSavedPlan(user);
+    const centre = screen.getByRole("region", { name: "계획 크게 보기" });
+    expect(centre).toHaveTextContent("다른 대화 계획");
+    expect(within(centre).getByRole("heading", { name: "계획 검토" })).toHaveFocus();
+    // 프로그램에서 대화를 초기화할 때처럼 초점을 옮기지 않고 동작을 실행한다.
+    fireEvent.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(screen.queryByRole("region", { name: "계획 크게 보기" })).not.toBeInTheDocument();
+    expect(screen.getByRole("heading", { name: "에이전트" })).toHaveFocus();
+  });
+
+  it("keeps the terminal and its socket alive and returns focus to the collapsed sidebar's toggle", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    FakeWebSocket.reset();
+    FakeXTerm.reset();
+    // jsdom에는 실제 패널 너비와 리사이즈 알림이 없다.
+    const resize = new Map<Element, () => void>();
+    class PanelResizeObserver implements ResizeObserver {
+      constructor(private callback: ResizeObserverCallback) {}
+      observe(target: Element) {
+        resize.set(target, () => this.callback([{
+          target, contentRect: target.getBoundingClientRect(),
+          borderBoxSize: [{ inlineSize: 0, blockSize: 600 }], contentBoxSize: [], devicePixelContentBoxSize: [],
+        }], this));
+      }
+      unobserve(target: Element) { resize.delete(target); }
+      disconnect() {}
+    }
+    vi.stubGlobal("ResizeObserver", PanelResizeObserver);
+    vi.spyOn(HTMLElement.prototype, "offsetWidth", "get").mockImplementation(function (this: HTMLElement) {
+      if (this.hasAttribute("data-panel")) return this.style.flexGrow === "0" ? 0 : 400;
+      return 0;
+    });
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    const { container } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/terminals": [terminalFixture()],
+      [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages: savedPlans("터미널 검증 계획") },
+    } });
+    const terminal = await screen.findByRole("tab", { name: /PowerShell/ });
+    const sockets = () => FakeWebSocket.instances.filter((socket) => socket.url.endsWith("/terminals/t1/ws"));
+    await waitFor(() => expect(sockets()).toHaveLength(1));
+    const [socket] = sockets();
+    const xterm = FakeXTerm.last();
+    act(() => socket!.open());
+    await openSavedPlan(user);
+    expect(xterm.disposed).toBe(false);
+    expect(socket!.readyState).toBe(1);
+
+    const collapse = screen.getByRole("button", { name: "에이전트 패널 닫기" });
+    collapse.focus();
+    await user.keyboard("{Enter}");
+    const panel = container.querySelector<HTMLDivElement>("#right[data-panel]")!;
+    expect(panel.style.flexGrow).toBe("0");
+    const notifyResize = resize.get(panel);
+    expect(notifyResize).toBeDefined();
+    act(() => notifyResize?.());
+    const toggle = await screen.findByRole("button", { name: "에이전트 패널 열기" });
+    await user.click(within(screen.getByRole("region", { name: "계획 크게 보기" })).getByRole("button", { name: "닫기" }));
+    expect(toggle).toHaveFocus();
+    expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
+    expect(FakeXTerm.last()).toBe(xterm);
+    expect(xterm.disposed).toBe(false);
+    expect(sockets()).toEqual([socket]);
+    expect(socket!.readyState).toBe(1);
   });
 });
