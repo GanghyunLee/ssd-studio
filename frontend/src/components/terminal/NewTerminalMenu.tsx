@@ -1,6 +1,12 @@
-import { KeyRound, Plus, RefreshCw, RotateCw } from "lucide-react";
-import type { Environment } from "../../api";
+import { KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { Artifact, Environment } from "../../api";
 import { useEnvironments, useRefreshEnvironments } from "../../state/catalog";
+import { useProjects } from "../../state/projects";
+import { useSelection } from "../../state/selection";
+import type { Resource } from "../../state/useResource";
+import { ArtifactEditor } from "../artifacts/ArtifactEditor";
+import { artifactCommandSummary } from "../artifacts/artifactText";
 import { useShell } from "../layout/shellContext";
 import { MenuButton, type MenuItem, type MenuSection } from "../ui/Menu";
 import { useNotify } from "../ui/Toasts";
@@ -22,12 +28,75 @@ function environmentItem(environment: Environment, onOpen: (environment: Environ
   };
 }
 
-/** "+" of the tab strip: detected environments grouped by execution target. */
-export function NewTerminalMenu({ onOpen }: { onOpen: (environment: Environment) => void }) {
+function disabledRow(id: string, label: string): MenuItem {
+  return { id, label, disabled: true, onSelect: () => {} };
+}
+
+/**
+ * Menu row of one artifact: runs it right away. Disabled, with the reason, when its environment is
+ * unavailable or no longer listed (only known once the environment list loaded).
+ */
+function artifactItem(
+  artifact: Artifact,
+  environments: readonly Environment[] | undefined,
+  onRun: (artifact: Artifact) => void,
+): MenuItem {
+  const environment = environments?.find((item) => item.id === artifact.environment_id);
+  const summary = artifactCommandSummary(artifact);
+  let reason: string | null = null;
+  if (environments && !environment) reason = `실행 환경이 목록에 없음 · ${artifact.environment_id}`;
+  else if (environment && !environment.available) reason = unavailableReason(environment);
+  const text = reason ?? `${environment?.label ?? artifact.environment_id} · ${summary}`;
+  const location = environment?.location;
+  const Icon = location ? LOCATION_META[location].Icon : Package;
+  return {
+    id: `artifact:${artifact.id}`,
+    label: artifact.name,
+    description: (
+      <span className="ss-menu__line" title={text}>
+        {text}
+      </span>
+    ),
+    icon: (
+      <span className="ss-location-icon" data-location={location}>
+        <Icon size={14} aria-hidden />
+      </span>
+    ),
+    disabled: reason !== null,
+    onSelect: () => onRun(artifact),
+  };
+}
+
+export interface NewTerminalMenuProps {
+  /** Opens a shell terminal in the environment. */
+  onOpen: (environment: Environment) => void;
+  /** Artifacts of the active project (`useArtifacts`). */
+  artifacts: Resource<Artifact[]>;
+  /** Runs an artifact in a new artifact terminal. */
+  onRunArtifact: (artifact: Artifact) => void;
+}
+
+/**
+ * "+" of the tab strip: detected environments grouped by execution target, then the active
+ * project's artifacts (architecture.md §9.2), then management.
+ */
+export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact }: NewTerminalMenuProps) {
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const notify = useNotify();
   const { openSettings } = useShell();
+  const { activeProject, activeTerminal } = useSelection();
+  const { projects } = useProjects();
+  // The project the add dialog registers in, fixed when it opened.
+  const [addingTo, setAddingTo] = useState<string | null>(null);
+  const addingProject = addingTo === null ? null : (projects.data?.find((project) => project.id === addingTo) ?? null);
+
+  // The project was unregistered (here or elsewhere) while the dialog was open: close it.
+  useEffect(() => {
+    if (addingTo !== null && projects.data && !projects.data.some((project) => project.id === addingTo)) {
+      setAddingTo(null);
+    }
+  }, [addingTo, projects.data]);
 
   function refresh() {
     refreshEnvironments().then(
@@ -80,6 +149,11 @@ export function NewTerminalMenu({ onOpen }: { onOpen: (environment: Environment)
     });
   }
   sections.push({
+    id: "artifacts",
+    label: activeProject ? `실행 파일 · ${activeProject.name}` : "실행 파일",
+    items: artifactItems(),
+  });
+  sections.push({
     id: "manage",
     items: [
       {
@@ -98,9 +172,55 @@ export function NewTerminalMenu({ onOpen }: { onOpen: (environment: Environment)
     ],
   });
 
+  function artifactItems(): MenuItem[] {
+    if (!activeProject) return [disabledRow("no-project", "선택된 프로젝트가 없습니다")];
+    const items: MenuItem[] = [];
+    if (artifacts.data) {
+      if (artifacts.data.length === 0) items.push(disabledRow("no-artifacts", "등록된 실행 파일이 없습니다"));
+      for (const artifact of artifacts.data) items.push(artifactItem(artifact, environments.data, onRunArtifact));
+    } else if (artifacts.status === "error") {
+      items.push({
+        id: "artifacts-retry",
+        label: "실행 파일 목록을 불러오지 못했습니다",
+        description: "다시 불러오기",
+        icon: <RotateCw size={14} aria-hidden />,
+        onSelect: artifacts.reload,
+      });
+    } else {
+      items.push(disabledRow("artifacts-loading", "실행 파일 목록을 불러오는 중…"));
+    }
+    items.push(
+      {
+        id: "add-artifact",
+        label: "실행 파일 추가…",
+        icon: <SquarePlus size={14} aria-hidden />,
+        onSelect: () => setAddingTo(activeProject.id),
+      },
+      {
+        id: "manage-artifacts",
+        label: "실행 파일 관리…",
+        icon: <ListChecks size={14} aria-hidden />,
+        onSelect: () => openSettings("artifacts"),
+      },
+    );
+    return items;
+  }
+
   return (
-    <MenuButton label="새 터미널" className="ss-tabs__new" sections={sections} align="start">
-      <Plus size={16} aria-hidden />
-    </MenuButton>
+    <>
+      <MenuButton label="새 터미널" className="ss-tabs__new" sections={sections} align="start">
+        <Plus size={16} aria-hidden />
+      </MenuButton>
+      {addingProject && (
+        <ArtifactEditor
+          projectId={addingProject.id}
+          projectName={addingProject.name}
+          artifact={null}
+          defaultEnvironmentId={activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
+          onSaved={artifacts.reload}
+          onClose={() => setAddingTo(null)}
+        />
+      )}
+    </>
   );
 }

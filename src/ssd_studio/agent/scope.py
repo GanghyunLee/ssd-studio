@@ -6,8 +6,8 @@ import re
 from dataclasses import dataclass
 
 from ssd_studio.agent.terminal_input import TerminalInputs
-from ssd_studio.errors import NotFoundError
-from ssd_studio.models import Environment, Terminal
+from ssd_studio.errors import NotFoundError, StudioError
+from ssd_studio.models import Artifact, Environment, Terminal
 from ssd_studio.services import StudioServices
 
 _BLANK = re.compile(r"[\s\x00-\x1f\x7f]+")
@@ -46,6 +46,38 @@ class WorkspaceScope:
             return self.services.environments.get(environment_id)
         except NotFoundError:
             return None
+
+    def artifact_note(self, terminal: Terminal) -> str | None:
+        """산출물 터미널 표시(docs 6.1): `runs artifact '<이름>' (not a shell)`. 셸이면 None.
+
+        이름은 지금 등록된 산출물에서 찾고, 지워졌거나 찾지 못하면 터미널 제목을 쓴다.
+        """
+        if terminal.artifact_id is None:
+            return None
+        name = terminal.title
+        try:
+            artifacts: list[Artifact] = self.services.artifacts.list(self.project_id)
+        except StudioError:
+            artifacts = []
+        for artifact in artifacts:
+            if artifact.id == terminal.artifact_id:
+                name = artifact.name
+                break
+        return f"runs artifact '{one_line(name, 60)}' (not a shell)"
+
+
+# `command=` 표기에서 줄바꿈 자리. 공백으로 합치면 여러 문장이 한 문장처럼 보인다.
+NEWLINE_MARK = " ⏎ "
+
+
+def artifact_target(artifact: Artifact, limit: int) -> str:
+    """산출물 목록 표기의 실행 대상 부분: `path=…` 또는 `command=…`(docs 9.1).
+
+    `command`의 줄바꿈은 `⏎`로 보인다."""
+    if artifact.kind == "command":
+        command = (artifact.command or "").replace("\n", NEWLINE_MARK)
+        return f"command={one_line(command, limit)}"
+    return f"path={one_line(artifact.path or '', limit)}"
 
 
 def one_line(value: str, limit: int) -> str:

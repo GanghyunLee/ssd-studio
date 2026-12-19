@@ -14,7 +14,6 @@ Claude의 셸은 Studio 서버가 도는 기계의 로컬 환경에서 돈다. �
 from __future__ import annotations
 
 import asyncio
-import sys
 
 from agent_claude import CommandPolicy, CommandRequest, CommandVerdict
 
@@ -23,13 +22,13 @@ from ssd_studio.errors import StudioError
 from ssd_studio.models import EnvironmentRole, ShellFamily
 from ssd_studio.safety import CommandRisk, DeviceOp
 from ssd_studio.services import StudioServices
+from ssd_studio.services.environments import claude_shell_environment_id
 
 # Claude가 "모두 허용"으로 보여 주는 SDK 권한 모드.
 ALLOW_ALL_MODE = "acceptEdits"
 # 이보다 긴 명령은 스레드에서 분류한다(분류기는 동기이고 1만 자에 수십 ms까지 걸린다).
 _INLINE_CHARS = 4000
 _MAX_REASON_CHARS = 1000  # agent-loom `CommandVerdict` 사유 한도
-_IS_WINDOWS = sys.platform == "win32"
 
 _FAMILY: dict[str, ShellFamily] = {"Bash": "posix", "PowerShell": "powershell"}
 
@@ -43,10 +42,11 @@ def shell_family(tool_name: str) -> ShellFamily | None:
 
 
 def local_environment_id(tool_name: str) -> str:
-    """그 Tool이 도는 로컬 실행 환경 id. Windows의 `Bash`는 Git Bash(`gitbash`)다."""
-    if tool_name == "PowerShell":
-        return "powershell"
-    return "gitbash" if _IS_WINDOWS else "bash"
+    """그 Tool이 도는 로컬 실행 환경 id. Windows의 `Bash`는 Git Bash(`gitbash`)다.
+
+    `/bootstrap`의 `claude_shell_environments`(docs 9.4)와 같은 함수를 쓴다.
+    """
+    return claude_shell_environment_id(tool_name)
 
 
 def _one_line(text: str) -> str:

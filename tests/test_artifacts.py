@@ -2,15 +2,16 @@ from __future__ import annotations
 
 import json
 import sys
+from collections.abc import AsyncIterator
 from datetime import UTC, datetime
 from pathlib import Path
 
 import pytest
 from pydantic import ValidationError
 
-from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError
+from ssd_studio.errors import InvalidRequestError, NotFoundError
 from ssd_studio.models import Environment, ExecResult, Terminal
-from ssd_studio.services.artifacts import ArtifactService, ArtifactSpec, TerminalRunResult
+from ssd_studio.services.artifacts import ArtifactService, ArtifactSpec
 from ssd_studio.services.environments import EnvironmentService, SshHostSpec
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.exec import ExecService
@@ -47,31 +48,26 @@ ARGV_ECHO = "import json,sys; print(json.dumps(sys.argv[1:]))"
 
 
 class FakeTerminals:
-    """ArtifactService가 쓰는 TerminalService 일부를 기록한다."""
+    """ArtifactService가 쓰는 TerminalService 일부를 기록한다. 입력 API는 없다: 사용자 실행은
+    기존 터미널에 입력하지 않고 새 산출물 터미널을 연다(docs 9.3)."""
 
     def __init__(self, environments: EnvironmentService) -> None:
         self._environments = environments
         self.terminals: dict[str, Terminal] = {}
         self.created: list[dict[str, object]] = []
-        self.inputs: list[tuple[str, str]] = []
 
-    def add(self, environment: Environment, status: str = "running") -> Terminal:
+    def add(self, environment: Environment, **fields: object) -> Terminal:
         terminal = Terminal.model_validate(
             {
                 "id": f"t{len(self.terminals)}",
                 "title": "t",
                 "environment": environment,
                 "created_at": datetime.now(UTC),
-                "status": status,
+                **fields,
             }
         )
         self.terminals[terminal.id] = terminal
         return terminal
-
-    def get(self, terminal_id: str) -> Terminal:
-        if terminal_id not in self.terminals:
-            raise NotFoundError("없음")
-        return self.terminals[terminal_id]
 
     async def create(
         self,
@@ -82,6 +78,8 @@ class FakeTerminals:
         title: str | None = None,
         cols: int = 120,
         rows: int = 30,
+        command: str | None = None,
+        artifact_id: str | None = None,
     ) -> Terminal:
         self.created.append(
             {
@@ -89,12 +87,20 @@ class FakeTerminals:
                 "workspace_id": workspace_id,
                 "cwd": cwd,
                 "title": title,
+                "cols": cols,
+                "rows": rows,
+                "command": command,
+                "artifact_id": artifact_id,
             }
         )
-        return self.add(self._environments.get(environment_id))
-
-    async def write_user_input(self, terminal_id: str, data: str) -> None:
-        self.inputs.append((terminal_id, data))
+        return self.add(
+            self._environments.get(environment_id),
+            title=title or "t",
+            workspace_id=workspace_id,
+            cwd=cwd,
+            command=command,
+            artifact_id=artifact_id,
+        )
 
 
 @pytest.fixture
@@ -115,9 +121,14 @@ def artifacts(
     environments: EnvironmentService,
     terminals: FakeTerminals,
 ) -> ArtifactService:
-    return ArtifactService(
-        state, events, projects, environments, ExecService(environments), terminals
-    )
+    return ArtifactService(state, events, projects, environments, terminals)
+
+
+@pytest.fixture
+async def exec_service(environments: EnvironmentService) -> AsyncIterator[ExecService]:
+    service = ExecService(environments)
+    yield service
+    await service.aclose()
 
 
 @pytest.fixture
@@ -245,15 +256,21 @@ def test_command_line_translates_paths_for_wsl(
     assert artifacts.command_line(artifact) == f"'{expected}' 'a b'"
 
 
-# --- 실제 실행 (capture) ---
+# --- 실제 실행 (에이전트 출력 캡처와 같은 경로: command_line → ExecService) ---
 
 
 async def _run_capture(
-    artifacts: ArtifactService, project_id: str, spec: ArtifactSpec, extra: list[str] | None = None
+    artifacts: ArtifactService,
+    exec_service: ExecService,
+    project_id: str,
+    spec: ArtifactSpec,
+    extra: list[str] | None = None,
 ) -> ExecResult:
     artifact = artifacts.create(project_id, spec)
-    result = await artifacts.run(project_id, artifact.id, mode="capture", args=extra)
-    assert isinstance(result, ExecResult)
+    # 상대 경로 산출물은 command_line이 절대 경로로 만든다. cwd는 환경 기본 위치다.
+    result = await exec_service.run(
+        artifact.environment_id, artifacts.command_line(artifact, extra)
+    )
     assert result.exit_code == 0, result.stderr
     return result
 
@@ -262,6 +279,7 @@ async def _run_capture(
 @pytest.mark.parametrize("env_id", ["cmd", "powershell", "gitbash"])
 async def test_native_argv_round_trip(
     artifacts: ArtifactService,
+    exec_service: ExecService,
     projects: ProjectService,
     project_dir: Path,
     need_env,
@@ -275,13 +293,16 @@ async def test_native_argv_round_trip(
     spec = ArtifactSpec(
         name="py", path=sys.executable, environment_id=env_id, args=["-c", ARGV_ECHO]
     )
-    result = await _run_capture(artifacts, project.id, spec, args)
+    result = await _run_capture(artifacts, exec_service, project.id, spec, args)
     assert json.loads(result.stdout) == args
 
 
 @windows_only
 async def test_powershell_script_artifact(
-    artifacts: ArtifactService, projects: ProjectService, project_dir: Path
+    artifacts: ArtifactService,
+    exec_service: ExecService,
+    projects: ProjectService,
+    project_dir: Path,
 ) -> None:
     project = projects.register(str(project_dir))
     script = project_dir / "scripts" / "show args.ps1"
@@ -295,25 +316,35 @@ async def test_powershell_script_artifact(
     spec = ArtifactSpec(
         name="ps", path="scripts/show args.ps1", environment_id="powershell", args=["-Name"]
     )
-    result = await _run_capture(artifacts, project.id, spec, ["이름 값", "a b", "it's", "$x"])
+    result = await _run_capture(
+        artifacts, exec_service, project.id, spec, ["이름 값", "a b", "it's", "$x"]
+    )
     assert result.stdout.splitlines() == ["name=이름 값", "[a b]", "[it's]", "[$x]"]
 
 
 @windows_only
 async def test_cmd_script_artifact(
-    artifacts: ArtifactService, projects: ProjectService, project_dir: Path
+    artifacts: ArtifactService,
+    exec_service: ExecService,
+    projects: ProjectService,
+    project_dir: Path,
 ) -> None:
     project = projects.register(str(project_dir))
     script = project_dir / "show args.cmd"
     script.write_text("@echo off\r\nfor %%a in (%*) do echo [%%~a]\r\nexit /b 0\r\n")
     spec = ArtifactSpec(name="cmd", path="./show args.cmd", environment_id="cmd")
-    result = await _run_capture(artifacts, project.id, spec, ["a b", "x&y", "plain"])
+    result = await _run_capture(artifacts, exec_service, project.id, spec, ["a b", "x&y", "plain"])
     assert result.stdout.splitlines() == ["[a b]", "[x&y]", "[plain]"]
 
 
 @pytest.mark.parametrize("env_id", ["gitbash", "wsl:Ubuntu", "bash"])
 async def test_posix_script_artifact(
-    artifacts: ArtifactService, projects: ProjectService, project_dir: Path, need_env, env_id: str
+    artifacts: ArtifactService,
+    exec_service: ExecService,
+    projects: ProjectService,
+    project_dir: Path,
+    need_env,
+    env_id: str,
 ) -> None:
     need_env(env_id)
     project = projects.register(str(project_dir))
@@ -322,36 +353,14 @@ async def test_posix_script_artifact(
     script.chmod(0o755)
     spec = ArtifactSpec(name="sh", path="./show args.sh", environment_id=env_id)
     args = ["a b", "it's", 'say "hi"', "$HOME", "한글", "back\\slash"]
-    result = await _run_capture(artifacts, project.id, spec, args)
+    result = await _run_capture(artifacts, exec_service, project.id, spec, args)
     assert result.stdout.splitlines() == [f"[{a}]" for a in args]
 
 
-# --- 터미널 모드 ---
+# --- 사용자 실행: 새 산출물 터미널 (docs 9.3) ---
 
 
-async def test_terminal_mode_creates_terminal_and_types_command(
-    artifacts: ArtifactService,
-    projects: ProjectService,
-    terminals: FakeTerminals,
-    project_dir: Path,
-) -> None:
-    project = projects.register(str(project_dir))
-    env_id = "cmd" if sys.platform == "win32" else "bash"
-    artifact = artifacts.create(
-        project.id, ArtifactSpec(name="tool " * 40, path="tool", environment_id=env_id)
-    )
-    result = await artifacts.run(project.id, artifact.id, mode="terminal", args=["a b"])
-    assert isinstance(result, TerminalRunResult)
-    [created] = terminals.created
-    assert created["environment_id"] == env_id and created["cwd"] == project.path
-    assert created["workspace_id"] == workspace_id_for(project.path)
-    assert len(str(created["title"])) <= 120
-    assert terminals.inputs == [
-        (result.terminal_id, artifacts.command_line(artifact, ["a b"]) + "\r")
-    ]
-
-
-async def test_terminal_mode_checks_existing_terminal(
+async def test_run_opens_a_new_artifact_terminal(
     artifacts: ArtifactService,
     projects: ProjectService,
     environments: EnvironmentService,
@@ -359,23 +368,41 @@ async def test_terminal_mode_checks_existing_terminal(
     project_dir: Path,
 ) -> None:
     project = projects.register(str(project_dir))
-    local = environments.list()[0]
-    other = next((e for e in environments.list() if e.id != local.id), None)
+    env_id = "cmd" if sys.platform == "win32" else "bash"
+    existing = terminals.add(environments.get(env_id))
     artifact = artifacts.create(
-        project.id, ArtifactSpec(name="a", path="tool", environment_id=local.id)
+        project.id, ArtifactSpec(name="tool " * 40, path="tool", environment_id=env_id, args=["-v"])
     )
-    good = terminals.add(local)
-    result = await artifacts.run(project.id, artifact.id, mode="terminal", terminal_id=good.id)
-    assert result == TerminalRunResult(terminal_id=good.id)
-    exited = terminals.add(local, status="exited")
-    with pytest.raises(ConflictError):
-        await artifacts.run(project.id, artifact.id, mode="terminal", terminal_id=exited.id)
-    if other is not None:
-        mismatch = terminals.add(other)
-        with pytest.raises(ConflictError):
-            await artifacts.run(project.id, artifact.id, mode="terminal", terminal_id=mismatch.id)
+    terminal = await artifacts.run(project.id, artifact.id, cols=90, rows=20)
+    created = terminals.created[-1]
+    assert created["environment_id"] == env_id and created["cwd"] == project.path
+    assert created["workspace_id"] == workspace_id_for(project.path)
+    assert created["title"] == artifact.name[:120]
+    assert (created["cols"], created["rows"]) == (90, 20)
+    assert created["command"] == artifacts.command_line(artifact)
+    assert created["artifact_id"] == artifact.id
+    assert terminal.artifact_id == artifact.id and terminal.command == created["command"]
+    assert terminal.id != existing.id  # 지금 열린 터미널에는 입력하지 않는다(입력 API가 없다)
+
     with pytest.raises(NotFoundError):
-        await artifacts.run(project.id, artifact.id, mode="terminal", terminal_id="missing")
+        await artifacts.run(project.id, "missing")
+
+
+async def test_run_command_artifact_uses_the_saved_line(
+    artifacts: ArtifactService,
+    projects: ProjectService,
+    terminals: FakeTerminals,
+    project_dir: Path,
+) -> None:
+    project = projects.register(str(project_dir))
+    env_id = "powershell" if sys.platform == "win32" else "bash"
+    line = "echo a | sort > out.txt; ./build/tool --x 'y z'"
+    artifact = artifacts.create(
+        project.id, ArtifactSpec(name="c", kind="command", command=line, environment_id=env_id)
+    )
+    terminal = await artifacts.run(project.id, artifact.id)
+    assert terminal.command == line
+    assert terminals.created[-1]["cwd"] == project.path
 
 
 async def test_runs_in_the_requested_workspace(
@@ -383,14 +410,13 @@ async def test_runs_in_the_requested_workspace(
     events: EventBus,
     environments: EnvironmentService,
     terminals: FakeTerminals,
+    exec_service: ExecService,
     repo: Path,
     tmp_path: Path,
     git: str,
 ) -> None:
     projects = ProjectService(state, events, git=git)
-    service = ArtifactService(
-        state, events, projects, environments, ExecService(environments), terminals
-    )
+    service = ArtifactService(state, events, projects, environments, terminals)
     project = projects.register(str(repo))
     worktree = await projects.add_worktree(project.id, "wt", True)
     env_id = "cmd" if sys.platform == "win32" else "bash"
@@ -398,24 +424,23 @@ async def test_runs_in_the_requested_workspace(
         project.id, ArtifactSpec(name="tool", path="build/tool", environment_id=env_id)
     )
 
-    result = await service.run(project.id, tool.id, mode="terminal", workspace_id=worktree.id)
-    assert isinstance(result, TerminalRunResult)
+    terminal = await service.run(project.id, tool.id, workspace_id=worktree.id)
     created = terminals.created[-1]
     assert created["workspace_id"] == worktree.id and created["cwd"] == worktree.path
     # 상대 경로 산출물은 그 worktree의 빌드 결과를 가리킨다.
-    assert str(Path(worktree.path, "build", "tool")) in terminals.inputs[-1][1]
+    assert str(Path(worktree.path, "build", "tool")) in str(terminal.command)
 
-    await service.run(project.id, tool.id, mode="terminal")  # 기본은 루트 Workspace
+    terminal = await service.run(project.id, tool.id)  # 기본은 루트 Workspace
     created = terminals.created[-1]
     assert created["workspace_id"] == workspace_id_for(project.path)
     assert created["cwd"] == project.path
-    assert str(Path(project.path, "build", "tool")) in terminals.inputs[-1][1]
+    assert str(Path(project.path, "build", "tool")) in str(terminal.command)
 
     fixed = service.create(
         project.id,
         ArtifactSpec(name="c", path="tool", environment_id=env_id, cwd=str(repo / "sub")),
     )
-    await service.run(project.id, fixed.id, mode="terminal", workspace_id=worktree.id)
+    await service.run(project.id, fixed.id, workspace_id=worktree.id)
     assert terminals.created[-1]["cwd"] == str(repo / "sub")  # artifact.cwd가 우선
     assert terminals.created[-1]["workspace_id"] == worktree.id
 
@@ -423,10 +448,9 @@ async def test_runs_in_the_requested_workspace(
     other.mkdir()
     projects.register(str(other))
     with pytest.raises(InvalidRequestError):
-        await service.run(
-            project.id, tool.id, mode="terminal", workspace_id=workspace_id_for(other)
-        )
+        await service.run(project.id, tool.id, workspace_id=workspace_id_for(other))
 
+    # 에이전트 캡처 경로(command_line + Workspace 경로)도 그 worktree에서 실행한다.
     pwd = service.create(
         project.id,
         ArtifactSpec(
@@ -436,12 +460,13 @@ async def test_runs_in_the_requested_workspace(
             args=["-c", "import os; print(os.getcwd())"],
         ),
     )
-    captured = await service.run(project.id, pwd.id, mode="capture", workspace_id=worktree.id)
-    assert isinstance(captured, ExecResult) and captured.exit_code == 0, captured
+    line = service.command_line(pwd, base_dir=worktree.path)
+    captured = await exec_service.run(env_id, line, cwd=worktree.path)
+    assert captured.exit_code == 0, captured
     assert normalize_path(captured.stdout.strip()) == normalize_path(worktree.path)
 
 
-async def test_ssh_terminal_mode_requires_logged_in_terminal(
+async def test_ssh_artifact_runs_without_a_logged_in_terminal(
     artifacts: ArtifactService,
     projects: ProjectService,
     environments: EnvironmentService,
@@ -455,12 +480,127 @@ async def test_ssh_terminal_mode_requires_logged_in_terminal(
         ArtifactSpec(name="remote", path="/opt/tool", environment_id=f"ssh:{host.id}"),
     )
     assert artifacts.command_line(artifact, ["x y"]) == "/opt/tool 'x y'"
-    with pytest.raises(InvalidRequestError):
-        await artifacts.run(project.id, artifact.id, mode="terminal")
-    assert terminals.created == []
+    terminal = await artifacts.run(project.id, artifact.id)
+    # 원격 경로는 손대지 않고, 원격 cwd는 지정하지 않으면 로그인 폴더다.
+    assert terminal.command == "/opt/tool" and terminals.created[-1]["cwd"] is None
     # 원격 홈 기준 경로는 원격 셸이 `~`를 확장해야 찾는다.
     home = artifacts.create(
         project.id,
         ArtifactSpec(name="home", path="~/my tools/x", environment_id=f"ssh:{host.id}"),
     )
     assert artifacts.command_line(home, ["x y"]) == "~/'my tools/x' 'x y'"
+
+
+# --- command 종류 (docs 9.1) ---
+
+
+def test_spec_fields_per_kind() -> None:
+    env = "bash"
+    program = ArtifactSpec(name="p", path="tool", environment_id=env)
+    assert program.kind == "program" and program.command is None
+    with pytest.raises(ValidationError):
+        ArtifactSpec(name="p", path="tool", command="echo", environment_id=env)
+    with pytest.raises(ValidationError):
+        ArtifactSpec(name="p", environment_id=env)  # program에는 path가 필요하다
+    command = ArtifactSpec(name="c", kind="command", command="echo hi", environment_id=env)
+    assert command.path is None and command.args == []
+    with pytest.raises(ValidationError):
+        ArtifactSpec(name="c", kind="command", environment_id=env)
+    with pytest.raises(ValidationError):
+        ArtifactSpec(name="c", kind="command", command="x", path="tool", environment_id=env)
+    with pytest.raises(ValidationError):
+        ArtifactSpec(name="c", kind="command", command="x", args=["-v"], environment_id=env)
+    with pytest.raises(ValidationError):
+        ArtifactSpec.model_validate(
+            {"name": "c", "kind": "other", "command": "x", "environment_id": env}
+        )
+
+
+def test_spec_command_text_rules() -> None:
+    env = "bash"
+
+    def spec(command: str) -> ArtifactSpec:
+        return ArtifactSpec(name="c", kind="command", command=command, environment_id=env)
+
+    assert spec("a\r\nb\rc\n").command == "a\nb\nc"
+    assert spec("  echo hi  ").command == "echo hi"
+    assert spec("x" * 8000).command == "x" * 8000
+    for bad in ("x" * 8001, "", " \n ", "a\tb", "a\x00b", "a\x1bb", "a\x7fb"):
+        with pytest.raises(ValidationError):
+            spec(bad)
+    with pytest.raises(ValidationError):
+        ArtifactSpec(name="p", path="x" * 4097, environment_id=env)
+
+
+def test_cmd_environments_reject_multi_line_commands(
+    artifacts: ArtifactService,
+    projects: ProjectService,
+    environments: EnvironmentService,
+    project_dir: Path,
+) -> None:
+    project = projects.register(str(project_dir))
+    cmd_host = environments.create_ssh_host(SshHostSpec(name="w", host="win", remote_shell="cmd"))
+    posix_host = environments.create_ssh_host(SshHostSpec(name="l", host="lin"))
+    targets = [f"ssh:{cmd_host.id}"] + (["cmd"] if sys.platform == "win32" else [])
+    for env_id in targets:
+        with pytest.raises(InvalidRequestError):
+            artifacts.create(
+                project.id,
+                ArtifactSpec(name="c", kind="command", command="a\nb", environment_id=env_id),
+            )
+        one = artifacts.create(
+            project.id,
+            ArtifactSpec(name="c", kind="command", command="a & b", environment_id=env_id),
+        )
+        with pytest.raises(InvalidRequestError):  # 수정도 같다
+            artifacts.update(
+                project.id,
+                one.id,
+                ArtifactSpec(name="c", kind="command", command="a\nb", environment_id=env_id),
+            )
+    multi = artifacts.create(
+        project.id,
+        ArtifactSpec(
+            name="m", kind="command", command="a\nb", environment_id=f"ssh:{posix_host.id}"
+        ),
+    )
+    assert multi.command == "a\nb"
+
+
+def test_command_line_of_command_artifacts(
+    artifacts: ArtifactService, projects: ProjectService, project_dir: Path
+) -> None:
+    project = projects.register(str(project_dir))
+    env_id = "powershell" if sys.platform == "win32" else "bash"
+    line = "./build/tool --x 'a b' | Select-String y > out.txt"
+    artifact = artifacts.create(
+        project.id, ArtifactSpec(name="c", kind="command", command=line, environment_id=env_id)
+    )
+    assert artifact.kind == "command" and artifact.path is None
+    assert artifacts.command_line(artifact) == line
+    assert artifacts.command_line(artifact, base_dir=str(project_dir / "x")) == line
+    with pytest.raises(InvalidRequestError):
+        artifacts.command_line(artifact, ["extra"])
+    assert artifacts.command_line(artifact, []) == line
+
+
+def test_old_state_entries_read_as_program_and_gain_kind(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    entry = {
+        "id": "a1",
+        "project_id": "p1",
+        "name": "old",
+        "path": "bin/tool",
+        "environment_id": "bash",
+        "args": ["-v"],
+        "cwd": None,
+        "description": None,
+    }
+    path.write_text(json.dumps({"version": 1, "artifacts": [entry]}), encoding="utf-8")
+    store = StateStore(path)
+    [artifact] = store.snapshot().artifacts
+    assert artifact.kind == "program" and artifact.path == "bin/tool" and artifact.command is None
+    store.update(lambda state: None)
+    [saved] = json.loads(path.read_text(encoding="utf-8"))["artifacts"]
+    assert saved["kind"] == "program" and saved["path"] == "bin/tool"
+    assert saved["command"] is None

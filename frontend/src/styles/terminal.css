@@ -151,7 +151,12 @@
   line-height: 14px;
 }
 
-.ss-tab__exit[data-ok] {
+.ss-tab__exit[data-exit="ok"] {
+  background: color-mix(in srgb, var(--ss-success) 14%, transparent);
+  color: var(--ss-success);
+}
+
+.ss-tab__exit[data-exit="unknown"] {
   background: var(--ss-surface-hover);
   color: var(--ss-text-subtle);
 }

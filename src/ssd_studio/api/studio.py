@@ -8,7 +8,7 @@ from __future__ import annotations
 
 import asyncio
 from contextlib import suppress
-from typing import Annotated, Literal
+from typing import Annotated
 
 from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
@@ -21,11 +21,16 @@ from ssd_studio.models import (
     ExecResult,
     Project,
     SshHost,
+    Terminal,
     Workspace,
 )
 from ssd_studio.services import StudioServices
-from ssd_studio.services.artifacts import ArtifactSpec, TerminalRunResult
-from ssd_studio.services.environments import DiscoveredSshHost, SshHostSpec
+from ssd_studio.services.artifacts import ArtifactSpec
+from ssd_studio.services.environments import (
+    DiscoveredSshHost,
+    SshHostSpec,
+    claude_shell_environment_id,
+)
 from ssd_studio.services.events import EventBus, Subscription
 from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.services.projects import WorktreeRemoval
@@ -66,11 +71,12 @@ class ExecRequest(_Request):
 
 
 class ArtifactRunRequest(_Request):
-    args: list[str] | None = None
-    mode: Literal["terminal", "capture"]
-    terminal_id: str | None = None
+    """사용자 실행: 새 산출물 터미널(docs 9.3). 옛 필드(`mode`, `args`, `terminal_id`, `timeout`)는
+    422다. 출력 캡처와 기존 터미널 실행은 에이전트 `artifact_run`에만 있다."""
+
     workspace_id: str | None = None
-    timeout: Timeout = DEFAULT_TIMEOUT
+    cols: int = 120
+    rows: int = 30
 
 
 class UserInfo(BaseModel):
@@ -91,11 +97,19 @@ class Features(BaseModel):
     codex: bool = False
 
 
+class ClaudeShellEnvironments(BaseModel):
+    """Claude 자체 셸 Tool이 도는 로컬 실행 환경 id(docs 7.7, 9.4). 읽기 전용 값이다."""
+
+    Bash: str
+    PowerShell: str
+
+
 class BootstrapInfo(BaseModel):
     user: UserInfo
     host: HostInfo
     version: str
     features: Features
+    claude_shell_environments: ClaudeShellEnvironments
 
 
 def create_studio_router(services: StudioServices) -> APIRouter:
@@ -112,6 +126,10 @@ def create_studio_router(services: StudioServices) -> APIRouter:
             host=HostInfo(os=host_os(), hostname=host_name()),
             version=__version__,
             features=Features(),
+            claude_shell_environments=ClaudeShellEnvironments(
+                Bash=claude_shell_environment_id("Bash"),
+                PowerShell=claude_shell_environment_id("PowerShell"),
+            ),
         )
 
     # --- 프로젝트 / Workspace ---
@@ -205,16 +223,15 @@ def create_studio_router(services: StudioServices) -> APIRouter:
 
     @router.post("/projects/{project_id}/artifacts/{artifact_id}/run")
     async def run_artifact(
-        project_id: str, artifact_id: str, body: ArtifactRunRequest
-    ) -> ExecResult | TerminalRunResult:
+        project_id: str, artifact_id: str, body: ArtifactRunRequest | None = None
+    ) -> Terminal:
+        body = body or ArtifactRunRequest()
         return await artifacts.run(
             project_id,
             artifact_id,
-            mode=body.mode,
-            args=body.args,
-            terminal_id=body.terminal_id,
             workspace_id=body.workspace_id,
-            timeout=body.timeout,
+            cols=body.cols,
+            rows=body.rows,
         )
 
     # --- 비대화형 실행 ---

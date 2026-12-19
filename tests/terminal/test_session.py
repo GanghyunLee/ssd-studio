@@ -139,12 +139,24 @@ class Fixture:
         self.family: ShellFamily = "posix"
         self.spawn_error: OSError | None = None
         self.loop = asyncio.get_running_loop()
-        self.service = TerminalService(self._resolve, self._notify, backend=self)
+        self.service = TerminalService(
+            self._resolve,
+            self._notify,
+            backend=self,
+            resolve_command_launch=self._resolve_command,
+        )
+        self.specs: list[LaunchSpec] = []
 
     def _resolve(self, environment_id: str, cwd: str | None) -> tuple[Environment, LaunchSpec]:
         if environment_id != ENVIRONMENT.id:
             raise NotFoundError("환경 없음", code="environment_not_found")
         return ENVIRONMENT, LaunchSpec(["fake"], self.family, cwd=cwd)
+
+    def _resolve_command(
+        self, environment_id: str, command: str, cwd: str | None
+    ) -> tuple[Environment, LaunchSpec]:
+        environment, _ = self._resolve(environment_id, cwd)
+        return environment, LaunchSpec(["fake", "-c", command], self.family, cwd=cwd)
 
     def _notify(self) -> None:
         self.notified += 1
@@ -152,6 +164,7 @@ class Fixture:
     def spawn(self, spec: LaunchSpec, cols: int, rows: int) -> FakeProcess:
         if self.spawn_error is not None:
             raise self.spawn_error
+        self.specs.append(spec)
         process = FakeProcess(self.loop)  # spawn은 작업 스레드에서 호출된다
         self.processes.append(process)
         return process
@@ -1050,3 +1063,65 @@ async def test_guard_false_before_writing_types_nothing(fx: Fixture) -> None:
     assert raised.value.code == "approval_stale"
     assert process.pieces == [] and process.written == []
     assert not fx.service.agent_state(terminal.id).prompt_unknown
+
+
+# ---- 산출물 터미널 (docs 9.3) ----
+
+
+async def test_artifact_terminal_runs_one_command_and_reports_its_exit_code(fx: Fixture) -> None:
+    terminal = await fx.service.create(
+        ENVIRONMENT.id,
+        workspace_id="ws1",
+        cwd="/work",
+        title="smoke",
+        command="make test",
+        artifact_id="a1",
+    )
+    process = fx.processes[-1]
+    assert fx.specs[-1].argv == ["fake", "-c", "make test"] and fx.specs[-1].cwd == "/work"
+    assert terminal.artifact_id == "a1" and terminal.command == "make test"
+    assert terminal.title == "smoke" and terminal.status == "running"
+    subscription = fx.service.subscribe(terminal.id)
+    try:
+        # 사용자 키 입력은 실행 중인 프로그램으로 간다.
+        await fx.service.write_user_input(terminal.id, "y\r")
+        await process.wait_written(b"y\r")
+        process.emit("done\r\n")
+        process.finish(3)
+        exited = await next_state(subscription, lambda t: t.status == "exited")
+    finally:
+        subscription.close()
+    assert exited.exit_code == 3 and exited.artifact_id == "a1"
+    assert "done" in fx.service.read_output(terminal.id)
+
+
+async def test_artifact_terminal_is_not_a_shell(fx: Fixture) -> None:
+    terminal = await fx.service.create(
+        ENVIRONMENT.id, command="tool", artifact_id="a1", title="tool"
+    )
+    process = fx.processes[-1]
+    with pytest.raises(ConflictError) as raised:
+        await fx.service.run_command(terminal.id, "echo hi", timeout=5)
+    assert raised.value.code == "not_shell_terminal"
+    with pytest.raises(ConflictError) as raised:
+        fx.service.set_test_devices(terminal.id, ["/dev/sdb"], expected_version=0)
+    assert raised.value.code == "not_shell_terminal"
+    assert process.written == []
+    # 셸 프롬프트를 확인할 길이 없으므로 테스트 SSD 지정 조건(프롬프트 확인)이 생기지 않는다.
+    assert fx.service.agent_state(terminal.id).prompt_unknown
+    # 실행 중인 프로그램의 프롬프트에 답하는 에이전트 입력은 된다.
+    await fx.service.send_agent_input(terminal.id, "y\r")
+    await process.wait_written(b"y\r")
+    shell = await fx.service.create(ENVIRONMENT.id)
+    assert shell.artifact_id is None and shell.command is None
+    with pytest.raises(InvalidRequestError):
+        await fx.service.create(ENVIRONMENT.id, command="tool")  # artifact_id 없이
+
+
+async def test_closing_a_running_artifact_terminal_ends_the_process(fx: Fixture) -> None:
+    terminal = await fx.service.create(ENVIRONMENT.id, command="sleep 99", artifact_id="a1")
+    process = fx.processes[-1]
+    await fx.service.close(terminal.id)
+    assert process.closed
+    with pytest.raises(NotFoundError):
+        fx.service.get(terminal.id)

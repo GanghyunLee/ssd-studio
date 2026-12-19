@@ -41,6 +41,52 @@ D:\work\
 | Workspace 파일 Tool | 루트 디렉터리에 갇힌 read/write/edit/list/search Tool (Loop/Local용 범용 코딩 Tool) |
 | 세션 목록 | `SessionStore.list`, `GET /api/sessions`, chat-ui 대화 기록 UI |
 
+### 2.3 agent-loom에 필요한 확장
+
+에이전트 명령 고정(9.4)은 chat-ui의 Tool 호출 줄에 호스트가 정한 동작 버튼을 붙여야 한다. chat-ui는 SSD Studio를 모르므로 Tool 이름·인자·결과를 받아 버튼 목록을 돌려주는 범용 확장점을 둔다. agent-loom 구현과 함께 agent-loom `docs`와 chat-ui README에 같은 계약을 적는다.
+
+```ts
+// @agent-loom/chat-ui (index.ts에서 export)
+export interface ToolCallActionTarget {
+  toolName: string;              // 이벤트의 Tool 이름 그대로 (ToolCallViewItem.toolName)
+  callId: string;
+  arguments: string;             // 원본 JSON 문자열 (ToolCallViewItem.arguments)
+  parsedArguments: Record<string, unknown> | null;  // JSON 객체로 읽히면 그 값, 아니면 null
+  status: ToolCallViewStatus;    // "pending" | "success" | "error" | "interrupted"
+  result: string | null;
+  sessionId: string | null;      // 패널이 지금 보여 주는 대화
+}
+
+export interface ToolCallAction {
+  id: string;                    // 한 호출 안에서 고유. React key
+  label: string;                 // 버튼 글자이자 접근 가능한 이름 (예: "고정")
+  title?: string;                // 툴팁. 접근성 설명에도 싣는다
+  icon?: ReactNode;
+  disabled?: boolean;
+  onSelect: () => void;
+}
+
+interface ChatPanelProps {
+  // …기존 props
+  /** Tool 호출 줄을 렌더링할 때 부른다(횟수 무관). 빈 배열이나 undefined면 버튼이 없다. */
+  getToolCallActions?: (call: ToolCallActionTarget) => readonly ToolCallAction[] | undefined;
+}
+```
+
+동작:
+
+- `ChatPanel` → `MessageList` → `TurnView` → `ToolGroup` → 호출 줄(`ToolCallRow`)까지 그대로 내려보낸다. prop이 없으면 지금 화면과 DOM이 같다.
+- 버튼은 호출 줄의 펼침 버튼(`alc-tool-row`)의 형제 요소로 줄 오른쪽 끝에 둔다(버튼 안에 버튼을 넣지 않는다). 누르면 `onSelect`만 부르고 줄을 펼치거나 접지 않는다. 키보드로 닿을 수 있다. 접근 가능한 이름은 언제나 `label`이고, 접근성 설명(`aria-describedby`)은 Tool 이름과 `title`이다. `title`은 툴팁이기도 하다. 한 호출에서 `id`가 겹치면 처음 것만 그리고 개발 모드에서 콘솔에 경고한다. 스타일은 chat-ui 테마(`alc-` 클래스, 밝음·어두움)를 따른다.
+- 호출 줄은 Tool 묶음(`ToolGroup`)을 펼쳤을 때 보인다. 묶음 요약 줄에는 버튼을 두지 않는다.
+- 실시간 Run의 호출과 대화 기록에서 불러온 호출 모두에 같은 규칙으로 부른다. 상태가 바뀌면(`pending` → `success`) 다시 부른다.
+- 렌더링 중에 몇 번이든 불릴 수 있다. 콜백은 순수하고 가벼워야 하며 부수 효과는 `onSelect`에만 둔다.
+- `ToolGroup`·`TurnView`의 `memo` 비교에 `getToolCallActions`의 동일성을 넣는다. 호스트는 `useCallback`으로 고정하고, 결과를 바꾸는 상태(예: `claude_shell_environments`, 진행 중 저장 여부)가 바뀔 때만 동일성을 바꾼다.
+- 콜백이 예외를 던지면 그 호출 줄에는 버튼이 없고 대화 화면은 그대로 돈다. 예외는 비동기로 다시 던져 콘솔·오류 보고에 남긴다.
+- `sessionId`는 호출을 그리는 시점에 패널이 보여 주는 대화 id다(새 대화 전이면 null).
+- chat-ui는 버튼을 눌러도 서버나 에이전트에 아무것도 보내지 않는다. 동작은 전부 호스트가 한다. 에이전트는 이 확장점을 볼 수도 부를 수도 없다.
+- Tool 이름과 인자는 이벤트에 실린 값 그대로다. chat-ui는 인자를 다시 가리거나 복원하지 않는다. Claude Runtime(`agent_claude/_convert.py`)은 호스트 Tool을 등록 이름(`exec_command`)과 원본 인자로 기록하고, Claude 자체 Tool은 SDK 이름(`Bash`, `PowerShell`)으로 기록한다. 승인 채널이 있는 Run에서는 자체 Tool 인자를 표시 허용 목록(`_permissions.preview`)으로 줄인 값을 싣는다(9.4). 호스트는 `mcp__host__exec_command` 꼴도 `exec_command`로 받아야 한다.
+- agent-loom 테스트(vitest): prop이 없으면 버튼이 없다, 돌려준 버튼만 해당 호출 줄에 보인다, 누르면 `onSelect`가 불리고 줄이 펼쳐지지 않는다, 인자가 JSON 객체가 아니면 `parsedArguments`가 null이다, 상태가 바뀌면 다시 불린다, 대화 기록에서 불러온 호출에도 보인다.
+
 ## 3. SSD Studio 구조
 
 ```
@@ -82,7 +128,7 @@ Agent Tool ───────────┘            (StudioServices)
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD, 실행 환경 역할 |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 테스트 SSD 지정 |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
-| `ArtifactService` | 프로젝트별 CLI 산출물 등록, 실행(터미널 표시 또는 캡처) |
+| `ArtifactService` | 프로젝트별 CLI 산출물 등록, 명령 줄 생성, 사용자 실행(새 산출물 터미널, 9.3) |
 | `EventBus` | 상태 변경 알림(`projects_changed`, `terminals_changed`, …) |
 
 데이터 디렉터리: Windows `%LOCALAPPDATA%\SSDStudio`, 그 외 `~/.local/share/ssd-studio`. `SSD_STUDIO_HOME`으로 재정의한다. POSIX에서는 0700으로 만들고, 이미 있으면 그룹·기타 권한을 뺀다. Windows는 상속 ACL을 그대로 쓴다.
@@ -108,8 +154,14 @@ SshHost     { id, name, host, port, user, identity_file?, remote_shell: "posix"|
               role: "dev"|"test" }
 Terminal    { id, title, environment: Environment, workspace_id?, cwd?, status: "running"|"exited",
               exit_code?, created_at, controller: "none"|"user"|"agent", agent_command?,
-              test_devices: string[], test_devices_version: int (7.4) }
-Artifact    { id, project_id, name, path, environment_id, args, cwd?, description? }
+              test_devices: string[], test_devices_version: int (7.4),
+              artifact_id?, command? }
+            artifact_id가 있으면 산출물 터미널이다: 셸이 아니라 `command` 한 줄을 실행하고 끝나는
+            프로세스다(9.3). 셸 터미널은 둘 다 null
+Artifact    { id, project_id, name, kind: "program"|"command", path?, command?, environment_id,
+              args, cwd?, description? }
+            kind "program": path(+ args). kind "command": command(실행 환경 셸 문법의 명령 줄).
+            기본 "program" (9.1)
 ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 ```
 
@@ -137,7 +189,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 
 | Method | Path | 설명 |
 |---|---|---|
-| GET | `/bootstrap` | `{ user: {name}, host: {os, hostname}, version, features: {freeze_dry, vm, sds_cli, codex} }` (미구현 기능은 `false`) |
+| GET | `/bootstrap` | `{ user: {name}, host: {os, hostname}, version, features: {freeze_dry, vm, sds_cli, codex}, claude_shell_environments: {Bash, PowerShell} }` (미구현 기능은 `false`). `claude_shell_environments`는 Claude 자체 셸 Tool이 도는 로컬 실행 환경 id로, 7.7의 역할 판정과 같은 `claude_policy.local_environment_id()` 값이다(9.4). 둘 다 `services.environments.claude_shell_environment_id()`를 부른다(API 계층이 `agent` 패키지를 import하지 않게) |
 | GET | `/projects` | `Project[]` |
 | POST | `/projects` | `{path, name?}` → `Project` |
 | PATCH | `/projects/{id}` | `{name}` |
@@ -155,12 +207,12 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | PATCH | `/terminals/{id}` | `{title}` |
 | DELETE | `/terminals/{id}` | 세션 종료 |
 | POST | `/terminals/{id}/takeover` | 사용자가 에이전트로부터 제어권 회수 `{interrupt: bool}` |
-| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int}` → `Terminal`. 테스트 SSD 목록 전체를 바꾼다. `version`은 화면이 본 `test_devices_version`이고 필수다(7.4) |
+| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int}` → `Terminal`. 테스트 SSD 목록 전체를 바꾼다. `version`은 화면이 본 `test_devices_version`이고 필수다(7.4). 산출물 터미널은 409 `not_shell_terminal` |
 | GET | `/terminals/{id}/output` | `?lines=` → `{text}` (ANSI 제거) |
 | GET | `/projects/{id}/artifacts` | `Artifact[]` |
-| POST | `/projects/{id}/artifacts` | 등록 |
-| PUT/DELETE | `/projects/{id}/artifacts/{artifact_id}` | 수정 / 삭제 |
-| POST | `/projects/{id}/artifacts/{artifact_id}/run` | `{args?, mode: "terminal"|"capture", terminal_id?, workspace_id?, timeout?}` → `{terminal_id}` 또는 `ExecResult`. `workspace_id`(이 프로젝트 소속, 아니면 422)가 있으면 새 터미널을 그 Workspace에 두고 cwd 기본값과 상대 경로 산출물의 기준을 그 경로로 한다(`artifact.cwd`가 우선). 없으면 루트 Workspace |
+| POST | `/projects/{id}/artifacts` | `{name, kind?, path?, command?, environment_id, args?, cwd?, description?}` → `Artifact`. 검증은 9.1 |
+| PUT/DELETE | `/projects/{id}/artifacts/{artifact_id}` | 수정(본문은 등록과 같다) / 삭제 |
+| POST | `/projects/{id}/artifacts/{artifact_id}/run` | `{workspace_id?, cols?, rows?}` → `Terminal`. 산출물을 새 산출물 터미널에서 실행한다(9.3). `workspace_id`(이 프로젝트 소속, 아니면 422)가 있으면 새 터미널을 그 Workspace에 두고 cwd 기본값과 상대 경로 산출물의 기준을 그 경로로 한다(`artifact.cwd`가 우선). 없으면 루트 Workspace. 그 밖의 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422다. 출력 캡처와 기존 터미널 실행은 에이전트 `artifact_run`에만 있다 |
 | POST | `/exec` | `{environment_id, command, cwd?, timeout?}` → `ExecResult` |
 | GET | `/agent/providers` | `{providers: [{id, label, kind, available, reason?}], config_path, error?}`. `config_path`는 사용자가 편집할 `providers.yaml`의 절대 경로, `error`는 파일 전체를 읽지 못한 이유 |
 
@@ -203,7 +255,7 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 
 ### 5.2 공유 명령 실행
 
-`TerminalService.run_command(terminal_id, command, timeout)`은 명령 뒤에 고유 sentinel과 exit code 출력을 붙여 보내고, 출력에서 sentinel을 찾아 `{output, exit_code, timed_out, interrupted}`를 반환한다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. 입력하기 전(Ctrl-C 뒤의 대기, 쓰기 대기 중)에 제어권을 가져가면 `send_agent_input`과 같이 `user_takeover`, 셸이 끝났으면 `terminal_exited` 오류를 낸다. 셸 종류(posix/powershell/cmd)별로 문법이 다르다. PTY에서는 stdout과 stderr를 분리할 수 없으므로 분리 수집이 필요하면 `ExecService`를 쓴다.
+`TerminalService.run_command(terminal_id, command, timeout)`은 명령 뒤에 고유 sentinel과 exit code 출력을 붙여 보내고, 출력에서 sentinel을 찾아 `{output, exit_code, timed_out, interrupted}`를 반환한다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. 입력하기 전(Ctrl-C 뒤의 대기, 쓰기 대기 중)에 제어권을 가져가면 `send_agent_input`과 같이 `user_takeover`, 셸이 끝났으면 `terminal_exited` 오류를 낸다. 셸 종류(posix/powershell/cmd)별로 문법이 다르다. PTY에서는 stdout과 stderr를 분리할 수 없으므로 분리 수집이 필요하면 `ExecService`를 쓴다. 산출물 터미널(9.3)은 셸이 아니므로 `run_command`를 받지 않는다(`not_shell_terminal`).
 
 ### 5.3 ExecService
 
@@ -248,11 +300,13 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 | `terminal_run` | 필요 | 공유 터미널에서 명령 실행, 출력과 exit code 반환 |
 | `terminal_send_input` | 필요 | 대화형 프롬프트에 입력 전송 |
 | `exec_command` | 필요 | 비대화형 실행, stdout/stderr/exit code 분리 |
-| `artifact_list` | 없음 | 등록된 산출물 |
-| `artifact_run` | 필요 | 산출물 실행. 상대 경로 산출물은 Tool의 Workspace(worktree 포함) 기준 |
+| `artifact_list` | 없음 | 등록된 산출물. `command` 종류는 `path` 대신 `command=…`로 보인다 |
+| `artifact_run` | 필요 | 산출물 실행(출력 캡처, 새 공유 터미널, 기존 공유 터미널). 상대 경로 산출물은 Tool의 Workspace(worktree 포함) 기준. `command` 종류는 저장한 명령 줄을 그대로 쓰고 추가 인수를 받지 않는다(9.1) |
 | 파일 Tool (Local/OpenAI) | 쓰기만 필요 | agent-loom Workspace 파일 Tool |
 
 - 터미널 Tool은 그 Workspace의 터미널과 Workspace에 속하지 않은 터미널만 다룬다. 다른 Workspace의 터미널은 없는 것으로 취급한다.
+- 산출물 터미널(9.3): `terminal_list`와 Runtime Context의 터미널 줄에 `runs artifact '<이름>' (not a shell)`을 붙인다. 이름은 지금 등록된 산출물에서 찾고, 지워졌으면 터미널 제목을 쓴다. test 환경이면 `terminal_list`는 지정 목록 대신 `SSD test PC`만 붙인다(지정할 수 없다). `terminal_read`, `terminal_send_input`(실행 중인 프로그램의 프롬프트에 답하기)은 셸 터미널과 같다. `terminal_run`과 `terminal_id`를 준 `artifact_run`은 승인을 묻기 전에 셸이 아니라는 오류로 끝난다. 지정 조건 3(프롬프트 확인)이 생기지 않으므로 테스트 SSD 지정은 적용되지 않는다.
+- 산출물을 등록·수정·삭제하는 Agent Tool은 없다. 산출물은 사용자가 화면의 대화 상자에서만 만든다(9.2, 9.4).
 - 승인은 agent-loom 승인 게이트(`Tool.approval`)가 묻는다. `terminal_open`은 판정 없이 일반 승인을 요청한다. 명령을 실행하거나 터미널에 입력하는 Tool(이하 명령 Tool: `terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류하고(7.2) 판정 규칙(7.5)으로 `force`와 카드 내용을 정한다. 다른 호스트로 넘어가는 명령은 묻지 않고 실행하지 않는다. 사용자가 등록한 `artifact_run`만 예외로 실행한다(7.5).
 - 권한 모드와 게이트:
 
@@ -422,6 +476,7 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
 
   | 경우 | 응답 |
   |---|---|
+  | 산출물 터미널(9.3) | 409 `not_shell_terminal` |
   | 역할이 `test`가 아닌 환경의 터미널 | 409 `environment_not_test` |
   | 빈 값, 제어 문자, 256자 초과 | 422 `invalid_test_device` |
   | 중복을 없앤 뒤 32개 초과 | 422 `too_many_test_devices` |
@@ -492,7 +547,7 @@ def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence
 
 쓰기 직전 확인: 지정 덕에 묻지 않은 호출(`designation_used`)은 판정과 실제 입력 사이에 대기(사용자 입력이 멎기를 기다림, Ctrl-C 뒤 정리, 쓰기 락)가 있으므로, 입력 직전에 판정 때의 지정 버전과 사용자 조작 횟수가 그대로이고 프롬프트 확인이 있는지 다시 본다(`WriteGuard`). 서비스의 쓰기 락 안에서 한 번 보고, PTY 쓰기 스레드가 PTY가 쓰기 가능해진 뒤 조각마다 세션의 상태 lock 안에서 다시 보고 그 조각을 쓴다. 지정·역할 변경과 사용자 조작도 같은 lock 안에서 버전·횟수를 올린다. 그래서 출력이 많아 쓰기가 늦어져도, 지정 해제는 아직 터미널에 써지지 않은 명령에 적용된다. 이미 실행 중인 명령은 멈추지 않는다. 중간에 어긋나면 남은 조각을 쓰지 않고, 이미 쓴 앞부분은 끝의 Enter 전이므로 Ctrl-C로 버리고 프롬프트 확인을 없앤다. 어긋나면 `approval_stale`(409)로 끝나며, 모델에는 "Nothing was typed … call the tool again to get a fresh approval"을 돌려준다. `terminal_run`, `terminal_send_input`, `artifact_run`(터미널 실행)에 건다. 대화형 컨테이너 진입과 지정에 기댄 op가 한 호출에 같이 있으면 지정을 지우면서 버전이 올라 이렇게 거부된다. 다시 부르면 지정이 비어 있어 묻는다.
 
-- `remote` hop: `approval()`이 None을 돌려 묻지 않고, `run()`이 실행하지 않고 "등록된 SSH 실행 환경으로 터미널을 열어(`terminal_open`) 거기서 실행하라"는 안내(`remote_hop_message`)를 모델에 돌려준다. 모든 권한 모드에서 같다. `terminal_run`, `terminal_send_input`, `exec_command`에 적용한다. `artifact_run`은 예외다: 사용자가 등록한 명령이라 거부하지 않고, 그 호출에는 테스트 SSD 지정을 적용하지 않으며 원격 안쪽 op는 대상을 모르는 op라 위험하면 묻는다(`force`). 공유 터미널에서 실행하면 원격 셸이 남을 수 있으므로(대화형 접속, 시한 초과) 대화형 container hop처럼 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`remote_hop`)를 보낸다. `scp`·`rsync`는 hop이 아니므로 막지 않는다.
+- `remote` hop: `approval()`이 None을 돌려 묻지 않고, `run()`이 실행하지 않고 "등록된 SSH 실행 환경으로 터미널을 열어(`terminal_open`) 거기서 실행하라"는 안내(`remote_hop_message`)를 모델에 돌려준다. 모든 권한 모드에서 같다. `terminal_run`, `terminal_send_input`, `exec_command`에 적용한다. `artifact_run`은 예외다: 사용자가 등록한 명령이라 거부하지 않고(에이전트 명령을 고정해 만든 `command` 산출물도 사용자가 대화 상자에서 저장한 것이다. 에이전트가 산출물을 만드는 경로는 없다, 9.4), 그 호출에는 테스트 SSD 지정을 적용하지 않으며 원격 안쪽 op는 대상을 모르는 op라 위험하면 묻는다(`force`). 공유 터미널에서 실행하면 원격 셸이 남을 수 있으므로(대화형 접속, 시한 초과) 대화형 container hop처럼 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`remote_hop`)를 보낸다. `scp`·`rsync`는 hop이 아니므로 막지 않는다.
 - interactive `container` hop: 실행은 한다(op가 있으면 묻는 것은 같다). 재판정을 통과한 뒤 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`container_hop`)를 보낸다. 명령이 셸에 머무는 동안 다른 호출이 지정을 쓰지 못하게 하려고 실행보다 먼저 지운다. 사용자가 거절하면 지정은 남고, 입력 전에 실패하면(`terminal_busy` 등) 지정은 지워진다.
 
 권한 모드별 결과(Studio 명령 Tool):
@@ -617,3 +672,136 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 3. Frontend: 레이아웃, 프로젝트/Worktree, 터미널, 산출물, 설정
 4. Agent: Hub, Provider, 프롬프트, Tool, Context
 5. 검증: 자동 테스트, 실제 실행 확인, README
+
+## 9. 실행 파일(산출물)
+
+사용자 화면에서 실행 파일은 터미널 탭 바의 + 메뉴에서 고르고, 새 터미널 탭에서 실행한다. 등록은 + 메뉴의 대화 상자, 편집·삭제는 설정에서 한다. 에이전트가 실행한 `exec_command`와 Claude 자체 셸(`Bash`, `PowerShell`) 명령은 사용자가 고정해 실행 파일로 등록할 수 있다. 출력 캡처(stdout/stderr 분리)는 에이전트(`exec_command`, `artifact_run` 캡처)에만 있다.
+
+### 9.1 모델과 명령 줄
+
+| `kind` | 필드 | 명령 줄 |
+|---|---|---|
+| `program` (기본) | `path` 필수(1~4,096자), `args`, `command`는 null | 지금 규칙: 경로 해석(상대 경로는 실행 Workspace 기준, WSL은 `/mnt/…`, SSH는 그대로) 뒤 셸별 인용(`join_command`). 추가 인수는 기본 인수 뒤에 붙는다 |
+| `command` | `command` 필수(1~8,000자), `path`는 null, `args`는 빈 목록 | 저장한 문자열을 그대로 쓴다. 경로를 바꾸지 않고 인용하지 않는다. 파이프·리디렉션·여러 문장이 실행 환경의 셸 문법대로 동작한다. 추가 인수를 주면 `invalid_request` |
+
+- 검증(`ArtifactSpec`, 어기면 422): 종류에 맞지 않는 필드가 있으면 거부한다(`program`에 `command`, `command`에 `path`나 `args`). 이름·경로·작업 폴더·인수는 지금처럼 제어 문자를 받지 않는다. `command`는 줄바꿈만 허용하고(`\r\n`, `\r`은 `\n`으로 저장, 앞뒤 공백·줄바꿈은 지운다) 그 밖의 제어 문자(탭 포함)는 받지 않는다. 실행 환경의 셸이 cmd(로컬 CMD, `remote_shell: "cmd"`인 SSH)면 여러 줄 `command`를 거부한다(`cmd /c`는 첫 줄만 실행한다). 이 검사는 저장할 때만 한다. 저장한 뒤 SSH 호스트의 `remote_shell`을 cmd로 바꾸면 산출물은 그대로 남고, 실행할 때(사용자 실행·`artifact_run` 모두) 명령 줄을 만드는 단계에서 422 `invalid_request`로 거부한다.
+- 작업 폴더(`cwd`) 규칙은 두 종류가 같다. `command` 안의 상대 경로는 셸이 그 폴더 기준으로 해석한다.
+- 에이전트 `artifact_run`은 두 종류 모두 지금처럼 명령 줄을 분류하고 판정한다(7.5). `command` 종류에 추가 인수를 주면 승인을 묻지 않고(승인 카드 없음) Tool 오류 "Nothing was run: artifact '<이름>' is a saved command line, which runs exactly as registered and takes no extra arguments…"로 끝난다. 아무것도 실행하지 않는다.
+- Runtime Context와 `artifact_list`는 `command` 종류를 `command=<명령 줄>`로 보인다. 줄바꿈은 ` ⏎ `로 바꿔 한 줄로 보인다(Context는 120자에서 자른다).
+- 저장 파일 이전: `studio.json`의 기존 산출물에는 `kind`가 없고 `program`으로 읽는다. 다시 쓸 때 `kind`를 기록한다. 실행 방식(터미널·캡처)은 산출물에 저장한 적이 없으므로 옮길 값이 없다. `kind`가 기록된 파일을 이전 빌드에서 읽는 것은 지원하지 않는다. 이전 빌드의 `Artifact`는 모르는 필드(`kind`, `command`)를 거부하므로 산출물 항목이 전부 검증에 실패해 버려지고(`services/state.py`의 `_parse_items`), 원본 파일은 같은 폴더의 `studio.json.invalid-<YYYYmmdd-HHMMSS>`로 옮겨진다. 다음 저장 때 산출물 없이 새로 쓴다. 되돌리려면 새 빌드로 돌아가 그 백업을 `studio.json`으로 되돌린다.
+- 브라우저 저장 값: 중앙 영역 분할 크기(`localStorage`의 `react-resizable-panels:ssd-studio.layout.centre`. `useDefaultLayout`이 붙인 접두어다. 접두어 없는 `ssd-studio.layout.centre`도)는 더 읽지 않고, 앱이 시작할 때 지운다.
+
+### 9.2 화면
+
+- 중앙 영역은 터미널(탭 바와 터미널 화면)만 차지한다. 실행 파일은 + 메뉴와 설정에서 다루며 중앙 영역에 따로 패널을 두지 않는다.
+- 탭 바 + 메뉴(`NewTerminalMenu`)의 구역 순서: 실행 환경 구역들(로컬, WSL, 원격) → "실행 파일 · <프로젝트 이름>" → 관리(실행 환경 다시 탐지, SSH 호스트 관리…).
+- "실행 파일" 구역:
+
+  | 항목 | 내용 |
+  |---|---|
+  | 등록된 산출물 하나씩 | 글자: 이름. 설명: `<실행 환경 이름> · <경로와 기본 인자 \| 명령 줄 첫 줄>`(한 줄, 넘치면 말줄임). 실행 환경이 사용 불가거나 목록에 없으면 비활성이고 설명이 그 까닭이다. 고르면 바로 실행한다(확인 대화 상자 없음) |
+  | 실행 파일 추가… | 등록 대화 상자. 실행 환경 기본값은 활성 터미널의 환경(사용 가능할 때). 고른 때의 활성 프로젝트에 등록하며 그동안 활성 프로젝트가 바뀌어도 그대로다. 그 프로젝트가 등록 목록에서 빠지면(`projects_changed` 포함) 대화 상자를 저장 없이 닫는다 |
+  | 실행 파일 관리… | 설정 › 실행 파일 |
+
+  활성 프로젝트가 없으면 비활성 줄 "선택된 프로젝트가 없습니다"만 둔다. 등록된 것이 없으면 비활성 줄 "등록된 실행 파일이 없습니다"를 둔다. 목록을 불러오는 중·실패는 실행 환경 구역과 같은 꼴(불러오는 중 줄, 다시 불러오기 줄)이고, 그동안에도 추가·관리 항목은 쓸 수 있다. 비활성 항목의 설명은 "사용할 수 없음 · <환경 상세>" 또는 "실행 환경이 목록에 없음 · <id>"이다. 목록은 프로젝트별 공유 훅이 읽고 `artifacts_changed`를 받으면 다시 읽는다(+ 메뉴, 설정이 같이 쓴다).
+- 실행: `POST /projects/{id}/artifacts/{artifact_id}/run`에 `workspace_id`(활성 Workspace가 그 프로젝트 소속일 때)를 넣는다. 돌려받은 `Terminal`을 터미널 목록에 바로 넣고 그 탭을 선택한다. 실패하면 "실행 파일을 실행하지 못했습니다" 토스트에 서버 메시지를 보인다.
+- 설정 › 실행 파일(설정 항목 `artifacts`, "실행 환경" 다음): 활성 프로젝트 이름, 등록 목록(이름, 실행 환경 배지, 경로·기본 인자 또는 명령 줄, 설명), 추가·편집·삭제. 삭제는 지금 확인 문구("디스크의 실행 파일은 삭제되지 않습니다")를 쓴다. 활성 프로젝트가 없으면 안내만 보인다. 여기에는 실행 버튼이 없다.
+- 등록·편집 대화 상자(`ArtifactEditor`)는 지금 필드를 그대로 쓰고 "종류"를 더한다.
+
+  | 필드 | 내용 |
+  |---|---|
+  | 이름, 실행 환경, 작업 폴더, 설명 | 지금과 같다 |
+  | 종류 | "실행 파일 경로" / "명령 줄" 라디오. 편집에서도 바꿀 수 있고, 숨긴 쪽 필드는 보내지 않는다 |
+  | 경로, 기본 인자 | "실행 파일 경로"일 때. 지금과 같다 |
+  | 명령 줄 | "명령 줄"일 때. 여러 줄 고정폭 입력. 도움말: "이 실행 환경의 셸 문법 그대로 실행합니다. 경로를 바꾸지 않습니다." cmd 환경에서 여러 줄이면 저장 전에 오류를 보인다 |
+
+  cmd 여러 줄 오류("CMD 셸은 첫 줄만 실행하므로 명령 줄을 한 줄로 입력하세요.")는 둘째 줄이 생기면 바로 보인다. 서버와 같은 검사도 입력하는 즉시 보인다(필수 값이 빠진 것만 첫 저장 시도 뒤에 보인다). 보낼 값(앞뒤 공백을 지운 이름, 정리한 경로·폴더, 나눈 뒤의 인수 하나하나)을 검사하므로 인수 사이의 탭은 구분자이고 따옴표 안의 탭은 오류다. 이름·경로·작업 폴더·인수에 제어 문자(`[\x00-\x1f\x7f]`)가 있으면 "탭이나 줄바꿈 같은 제어 문자는 쓸 수 없습니다.", 명령 줄에 줄바꿈 밖의 제어 문자가 있으면 "명령 줄에는 줄바꿈 말고 탭 같은 제어 문자를 쓸 수 없습니다.", 8,000자를 넘으면 "명령 줄은 8,000자까지 입력할 수 있습니다."다. 명령 줄 입력은 줄 수만큼 자라고(3~16줄, 넘으면 스크롤, 크기 조절 가능) 아래에 "N줄 · M / 8,000자"(보낼 값 기준, 넘으면 오류 색)를 보인다. SSH 호스트 목록을 아직 못 읽었으면 화면 검사를 건너뛰고 서버의 422가 막는다. 보낼 때 `\r\n`을 `\n`으로 바꾸고 앞뒤 공백을 지운다. 대화 상자는 모든 제목에서 등록할 프로젝트 이름("프로젝트 <이름>")을 보인다. 설정에서 저장하면 토스트로 알린다.
+
+  제목은 "실행 파일 추가", "실행 파일 편집", "에이전트 명령 고정"(9.4)이다. 설명: "빌드 결과물 같은 CLI 실행 파일이나 자주 쓰는 명령을 등록해 두면 + 메뉴에서 새 터미널로 실행할 수 있습니다." 작업 폴더 도움말: "비워 두면 실행할 때 선택된 Workspace 폴더(SSH는 원격 로그인 폴더)입니다."
+
+### 9.3 산출물 터미널
+
+- `ArtifactService.run(project_id, artifact_id, *, workspace_id, cols, rows)`: 명령 줄(9.1)과 cwd(`artifact.cwd`, 없으면 SSH가 아닐 때 Workspace 경로)를 만들고 `TerminalService.create(environment_id, workspace_id=…, cwd=…, title=이름[:120], command=명령 줄, artifact_id=…)`로 새 터미널을 연다. 기존 터미널에 입력하지 않는다.
+- 프로세스는 `EnvironmentService.command_terminal_launch(environment_id, command, cwd)`가 돌려주는 `(Environment, LaunchSpec)`(`terminal_launch`와 같은 꼴)의 `LaunchSpec`이다. `TerminalService`는 `resolve_command_launch`로 이것을 받고, `run_command`와 테스트 SSD 지정을 `not_shell_terminal`(409)로 거부한다. 셸이 명령 한 줄을 실행하고 끝나며, 프로세스 종료 코드가 명령의 종료 코드다. 보호 변수(`unset_env`)는 다른 실행과 같다(5.3).
+
+  | 환경 | 실행 |
+  |---|---|
+  | PowerShell | `-NoLogo -Command "[<cwd 이동>; ]<명령>\n<_PS_EPILOGUE>"`. cwd(절대 경로로 바꾼 값)는 프로세스 시작 폴더로도 주지만, 프로필이 위치를 바꿀 수 있어 명령 앞에서 SSH와 같은 `try{Set-Location -LiteralPath <cwd> -ErrorAction Stop}catch{…;exit 1}`로 다시 옮긴다. 옮기지 못하면 명령을 실행하지 않고 1로 끝난다. 대화형 터미널처럼 프로필을 읽으므로 별칭·함수가 `exec_command`(`-NoProfile`)와 다를 수 있다. `-NonInteractive`를 쓰지 않아 프롬프트(`Read-Host`)에 답할 수 있다. 에필로그가 네이티브 명령의 종료 코드를 되살린다 |
+  | CMD | `ExecService`처럼 명령을 환경 변수로 넘겨 바깥 cmd의 인용 규칙을 피하되 `chcp 65001`은 하지 않는다(대화형 CMD 터미널과 같은 코드페이지). 한 줄만 |
+  | Git Bash, bash | `--login -c <명령>`, 그 셸의 환경 변수(`MSYSTEM` 등) |
+  | WSL | `ExecService`와 같다(`--exec bash -lc`, `_WSL_CD`로 cwd 이동, 실패하면 1로 끝남) |
+  | SSH | `ssh -tt <호스트 옵션> -- <host> <원격 cwd 이동 + 명령>`(5.3의 셸별 이동 문장). `BatchMode`를 쓰지 않아 비밀번호·패스프레이즈·처음 보는 호스트 키 확인을 그 탭에서 사용자가 입력한다. 그래서 SSH 산출물도 로그인된 터미널 없이 실행한다. `remote_shell: "powershell"`이면 명령 뒤에 로컬 PowerShell과 같은 에필로그를 붙인다. cmd는 한 줄만이다. ssh 자체 오류는 255다 |
+
+- 입력과 제어권은 셸 터미널과 같다(5.1). 사용자 키 입력은 실행 중인 프로그램으로 간다.
+- 종료: 프로세스가 끝나면 `status: "exited"`, `exit_code`는 PTY 백엔드가 받은 프로세스 종료 코드다. `terminals_changed`와 WebSocket `state`로 알린다. 탭의 종료 배지(0이면 성공 색, 그 밖은 실패 색, 모르면 `–`)와 탭 아래 종료 줄이 이 값을 보인다. 셸 터미널의 종료 표시와 같은 값이다. 실행 중인 탭을 닫으면 프로세스를 끝낸다.
+- 탭: 제목은 산출물 이름이고 바꿀 수 있다. 툴팁에 `실행 파일: <이름>`(지금 등록된 이름, 없으면 탭 제목), `명령: <명령 줄>`을 더한다. 역할 배지는 보이고 테스트 SSD 줄은 보이지 않는다(7.4). 종료 배지 색은 셸 탭에도 같이 적용된다. 실행 중인 산출물 탭을 닫을 때 확인 문구는 "<제목>에서 실행 중인 프로세스가 종료됩니다."다. 종료 줄의 버튼은 "탭 닫기"와 "다시 실행"이다. "다시 실행"은 같은 산출물을 같은 Workspace에서 새 탭으로 실행하고, 새 탭이 열리면 누른 (끝난) 탭을 닫는다. 같은 산출물의 다른 탭, 실행 중인 탭은 건드리지 않는다. 실행이 실패하면 끝난 탭을 그대로 둔다. 요청이 끝날 때까지 그 버튼은 busy(비활성)라 연타해도 한 번만 실행한다. `Terminal`에 프로젝트 id가 없으므로 터미널의 `workspace_id`로 프로젝트를 찾는다. 산출물이 지워졌거나 프로젝트를 찾지 못하면 "실행 파일을 실행하지 못했습니다" 오류 토스트를 보인다.
+- 사용자 실행은 명령 분류와 승인을 거치지 않는다. 사용자가 터미널에 직접 입력하는 명령과 같다(7.8). 에이전트 Tool이 산출물 터미널을 다루는 규칙은 6.1이다.
+
+### 9.4 에이전트 명령 고정
+
+`AgentChat`이 chat-ui에 `getToolCallActions`(2.3)를 넘긴다. 아래 대상 Tool이고 조건을 모두 만족하는 호출에 "고정" 버튼(핀 아이콘, 설명 "이 명령을 실행 파일로 등록")을 돌려준다.
+
+| 대상 | 이벤트의 Tool 이름 | 이벤트의 인자 |
+|---|---|---|
+| Studio `exec_command` | `exec_command`(Claude Runtime도 등록 이름으로 기록한다), `mcp__host__exec_command` | 원본: `{environment_id, command, cwd?, timeout_seconds}` |
+| Claude 자체 셸 | `Bash`, `PowerShell` | 승인 채널이 있는 Run(chat-ui는 늘 보낸다): `{command, timeout?, run_in_background?, dangerouslyDisableSandbox?}`. `description`은 빠진다. 명령의 단순한 자격 증명 인수는 `[redacted]`로 가려진다. 여러 줄·4,000자 초과·출력할 수 없는 문자·비밀로 보이는 꼴·모르는 키가 있으면 인자 전체가 `{"input": "[redacted]"}`다(agent-loom `agent_claude/_permissions.py`의 `preview`). 승인 채널이 없는 Run은 원본 인자(`description` 포함)다. 하위 에이전트의 셸 호출은 이벤트에 나오지 않는다 |
+
+조건:
+
+1. `status`가 `success`다. Tool이 실행돼 결과를 돌려준 호출이다.
+   - `exec_command`: 종료 코드가 0이 아니거나 시간 초과여도 `success`다. 거절·승인 시한 초과·다른 호스트 거부는 `ToolError`라 `error`이므로 버튼이 없다.
+   - Claude 셸: `status`는 CLI가 준 `ToolResultBlock.is_error`를 agent-loom이 그대로 옮긴 값이다(`_convert.py`의 `_on_user`). 훅 `deny`(정책 거부, 다른 호스트 거부, 계획 모드, 승인할 수 없는 Run), 사용자의 거절이 `is_error`로 오는 것은 CLI 동작이고 agent-loom 코드로는 확인할 수 없다(agent-loom 테스트는 거부된 호출을 `is_error=True`인 가짜 결과로 흉내 낸다). CLI는 0이 아닌 종료 코드로 끝난 셸 명령도 `is_error`로 낼 수 있으며, 그 호출에는 버튼이 없다. 거부가 `success`로 오더라도 등록은 사용자가 대화 상자에서 명령을 보고 저장해야 일어난다.
+2. 인자에서 명령을 그대로 얻을 수 있다: `parsedArguments.command`가 비어 있지 않은 문자열이고 `[redacted]`를 포함하지 않는다(가려진 명령은 되살릴 수 없다). `{"input": "[redacted]"}`에는 버튼이 없다. `exec_command`는 `environment_id`도 비어 있지 않은 문자열이어야 한다.
+3. Claude 셸은 `run_in_background`가 `true`가 아니다. 백그라운드 호출의 결과는 실행 결과가 아니라 시작 알림이다.
+4. `result`에 거부·미실행 문구가 없다. `status`만으로는 거부를 다 가리지 못하므로(1) `pinCommand.ts`의 `REFUSAL_MARKERS` 중 하나라도 결과 어디에든(대소문자 구분) 들어 있으면 버튼이 없다: "Nothing was run: this command logs in to another host"(`agent/command_policy.py`의 `remote_hop_message`), "Nothing was run: terminal '"(`agent/tools.py`의 `_not_shell`), "Plan mode does not run", "The run has ended", "cannot ask for approval"(agent-loom `agent_claude/_command_policy.py`·`_host_tools.py`), "was not executed"(`agent_core/tools/approval.py`, `agent_claude/_host_tools.py`), "This tool call was not approved.", "could not be safely presented for approval"(`agent_claude/_permissions.py`), "so it was not run."(`agent_claude/_command_policy.py`의 `POLICY_FAILED`·`UNREADABLE_COMMAND`), "permission mode does not ask for command approval"(같은 파일의 `MODE_CANNOT_ASK`). 문구가 바뀌면 이 목록도 함께 고친다.
+
+누르면 등록 대화 상자를 "에이전트 명령 고정" 제목으로 연다. 등록할 프로젝트는 그 채팅 Workspace의 프로젝트이고 대화 상자에 이름을 보인다. 미리 채우는 값:
+
+| 필드 | `exec_command` | Claude `Bash`, `PowerShell` |
+|---|---|---|
+| 종류 | 명령 줄 | 명령 줄 |
+| 실행 환경 | `environment_id` | Studio 서버 기계의 로컬 환경: `/bootstrap`의 `claude_shell_environments[Tool 이름]`(Windows의 `Bash`는 `gitbash`, 그 밖은 `bash`, `PowerShell`은 `powershell`. 7.7 역할 판정과 같은 매핑) |
+| 명령 줄 | `command` 그대로 | `command` 그대로 |
+| 작업 폴더 | `cwd`가 문자열이면 그 값, 아니면 빈칸. 빈칸은 실행 Workspace 폴더(SSH는 로그인 폴더)라 `exec_command` 기본값과 같다 | 빈칸(실행 Workspace 폴더). 도움말: "Claude 셸은 호출 사이에 이동한 폴더가 유지될 수 있어, 에이전트가 실행한 폴더와 다를 수 있습니다. 필요하면 작업 폴더를 지정하세요." |
+| 이름 | 명령 첫 낱말의 파일 이름(경로·확장자 제외). 사용자가 고친다 | 같음 |
+| 설명 | 빈칸 | 빈칸(인자의 `description`이 있어도 쓰지 않는다) |
+
+- 실행 환경 id가 환경 목록에 없으면(탐지되지 않은 Git Bash 등) 기존처럼 "(목록에 없음)"으로 보이고 저장하면 서버가 422로 거부한다. `/bootstrap`에 `claude_shell_environments`가 없으면 Claude 셸 호출에는 버튼이 없다.
+- 이름: 첫 낱말 앞의 PowerShell 호출 연산자(`& `)는 건너뛰고, 따옴표로 묶인 첫 낱말은 통째로 읽는다. 남는 것이 없으면 "명령"이다. Claude 셸의 작업 폴더 도움말은 일반 작업 폴더 도움말 뒤에 덧붙인다.
+- `timeout_seconds`, `timeout`, `run_in_background`, `dangerouslyDisableSandbox`는 쓰지 않는다. 사용자 실행에는 시한이 없다.
+- 저장은 기존 `POST /projects/{id}/artifacts`다. 사용자가 저장을 눌러야 등록된다. 고정해 만든 산출물은 손으로 등록한 것과 구별하지 않는다.
+- 에이전트가 쓰는 경로는 없다: 새 Agent Tool, 쓰기 REST, 이벤트를 더하지 않는다(`/bootstrap`에 더한 값은 읽기 전용이다). 버튼은 브라우저 화면에만 있고 chat-ui는 버튼을 눌러도 서버에 보내지 않는다(2.3). REST는 세션 쿠키가 필요하다(4.1). 그래서 `artifact_run`의 다른 호스트 예외(7.5)가 기대는 "사용자가 등록한 명령"이 그대로 성립한다. 고정한 명령도 에이전트가 `artifact_run`으로 실행하면 매번 분류·판정한다.
+
+### 9.5 테스트
+
+Backend(pytest):
+
+- 모델·저장: `kind` 없는 기존 `studio.json` 산출물을 `program`으로 읽고, 다시 쓰면 `kind`가 기록된다.
+- `ArtifactSpec`: 종류별 필수·금지 필드, `command` 길이 한도, `command`의 줄바꿈 허용과 그 밖의 제어 문자 거부, cmd 환경(로컬, `remote_shell: "cmd"` SSH)의 여러 줄 거부.
+- `command_line`: `command` 종류는 문자열 그대로, 추가 인수는 `invalid_request`. `program` 종류는 지금 결과와 같다.
+- `command_terminal_launch`: 환경별 argv(PowerShell 에필로그와 `-NonInteractive` 없음, CMD 전달 방식과 `chcp` 없음, Git Bash 로그인 셸, WSL cwd 이동, SSH `-tt`와 `BatchMode` 없음과 원격 cwd 이동), 보호 변수 `unset_env`.
+- `ArtifactService.run`: 새 터미널의 `artifact_id`, `command`, 제목, Workspace, cwd. 지금 열린 터미널에는 입력하지 않는다.
+- 종료 코드: 실제 ConPTY로 PowerShell(`exit 3`, 실패한 네이티브 명령), CMD(`exit /b 4`), Git Bash, WSL(없으면 건너뜀)의 `Terminal.exit_code`. POSIX는 가짜 PTY. SSH는 테스트용 루프백 SSH 서버(키 인증)에서 원격 종료 코드.
+- REST: `/bootstrap`의 `claude_shell_environments`가 `local_environment_id()`와 같다(Windows·그 밖). `run`이 `Terminal`을 돌려준다, 옛 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422, 산출물 터미널의 테스트 SSD 지정은 409 `not_shell_terminal`.
+- Agent Tool: 산출물 터미널에 `terminal_run`, `terminal_id`를 준 `artifact_run`은 승인을 묻지 않고 오류, `terminal_read`·`terminal_send_input`은 동작한다. `terminal_list`·Context의 표시. `artifact_list`·Context의 `command=` 표시. `command` 산출물의 `artifact_run` 세 방식이 저장한 문자열로 분류·판정·실행되고, 다른 호스트 예외가 그대로다. `studio_tools()`에 산출물을 쓰는 Tool이 없다.
+
+Frontend(vitest):
+
+- `AppShell`: 실행 파일 패널이 없고, 시작할 때 `ssd-studio.layout.centre`를 지운다.
+- `NewTerminalMenu`: 활성 프로젝트의 산출물 목록, 사용 불가 환경의 비활성 항목, 프로젝트 없음·불러오는 중·실패 줄. 고르면 `workspace_id`를 넣어 실행 API를 부르고 돌려받은 탭을 선택한다. 실패 토스트. "실행 파일 추가…"가 대화 상자를, "실행 파일 관리…"가 설정 › 실행 파일을 연다. `artifacts_changed`로 목록이 바뀐다.
+- `TerminalTabs`·`TerminalWorkspace`: 산출물 탭의 종료 배지(0, 0 아님, 없음), 툴팁의 명령, 테스트 SSD 줄 없음, 종료 줄의 "다시 실행"과 산출물이 지워졌을 때 토스트.
+- 설정 › 실행 파일: 목록, 추가·편집·삭제, 활성 프로젝트 없음.
+- `ArtifactEditor`: 종류 전환과 보내는 필드, 명령 줄 검증(cmd 여러 줄), 미리 채운 값.
+- `AgentChat`: 실제 `ChatPanel`에서 성공한 `exec_command` 호출 줄에만 "고정"이 보이고(대기 중·다른 Tool 없음), 누르면 미리 채운 대화 상자가 열린다.
+- 고정 조건(`pinCommand`, `usePinCommand`): `exec_command`·`mcp__host__exec_command`·`Bash`·`PowerShell`의 `success`만 버튼이 있다. `pending`·`error`·`interrupted`, 다른 Tool(`terminal_run` 포함), 인자가 객체가 아니거나 필드가 빠진 호출, `{"input": "[redacted]"}`, `[redacted]`가 든 명령, `run_in_background: true`인 셸 호출에는 없다. 누르면 그 Workspace 프로젝트로 미리 채운 대화 상자가 열린다: `exec_command`는 인자의 환경·명령·cwd, `Bash`·`PowerShell`은 `claude_shell_environments`의 환경(Windows·그 밖), 명령, 빈 작업 폴더와 폴더 도움말. 환경이 목록에 없으면 "(목록에 없음)".
+- API 클라이언트: 실행 API 본문과 응답, 캡처 API 없음.
+
+### 9.6 범위 밖
+
+- 화면에서 출력 캡처, 이미 열린 터미널에서 실행, 실행할 때 추가 인수 입력. 다른 인수가 필요하면 산출물을 따로 등록한다.
+- 명령이 끝난 뒤 그 탭을 셸로 남기기, 같은 탭에서 다시 실행. 셸 통합(OSC 133)으로 종료 코드를 sentinel 없이 받게 되면 다시 본다([roadmap.md](roadmap.md)).
+- `terminal_run`, `terminal_send_input`, `artifact_run` 호출의 고정. Claude 하위 에이전트의 셸 호출(이벤트에 나오지 않는다), 인자가 가려진 셸 호출, 백그라운드 셸 호출의 고정.
+- Claude 셸 호출이 실제로 실행된 폴더를 알아내 작업 폴더로 채우기.
+- 에이전트가 산출물을 등록하거나 등록을 제안하는 Tool. 산출물 출처(고정 여부) 기록.
+- 에이전트가 세션 쿠키나 부트스트랩 토큰을 얻어 REST를 직접 부르는 의도적 우회(4.1 한계, 7절의 방어 대상 밖).
+- 이전 빌드로 되돌렸을 때의 `studio.json` 호환.

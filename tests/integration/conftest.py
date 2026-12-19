@@ -777,9 +777,20 @@ async def studio(
         spec = original_exec(self, environment_id, command, cwd)
         return _isolated(spec, config, launches) if environment_id.startswith("ssh:") else spec
 
+    original_command = EnvironmentService.command_terminal_launch
+
+    def command_terminal_launch(
+        self: EnvironmentService, environment_id: str, command: str, cwd: str | None
+    ) -> tuple[Environment, LaunchSpec]:
+        environment, spec = original_command(self, environment_id, command, cwd)
+        if environment_id.startswith("ssh:"):
+            spec = _isolated(spec, config, launches)
+        return environment, spec
+
     # create_services 전에 바꿔야 TerminalService가 바뀐 메서드를 받는다.
     monkeypatch.setattr(EnvironmentService, "terminal_launch", terminal_launch)
     monkeypatch.setattr(EnvironmentService, "exec_launch", exec_launch)
+    monkeypatch.setattr(EnvironmentService, "command_terminal_launch", command_terminal_launch)
     services = create_services(tmp_path / "data")
     host = services.environments.create_ssh_host(
         SshHostSpec(

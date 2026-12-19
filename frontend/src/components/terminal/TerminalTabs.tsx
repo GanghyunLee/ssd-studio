@@ -23,6 +23,17 @@ export interface TerminalTabsProps {
   onClose: (terminal: Terminal) => void;
   /** The "+" menu. */
   newTerminal: ReactNode;
+  /**
+   * Name of an artifact terminal's artifact, looked up in its project's list; `undefined` when not
+   * known (deleted, other project), then the tab title stands in.
+   */
+  artifactName?: (artifactId: string) => string | undefined;
+}
+
+/** Exit badge state: 0 succeeded, anything else failed, no code unknown (shown as "–"). */
+export function exitTone(exitCode: number | null): "ok" | "failed" | "unknown" {
+  if (exitCode === null || exitCode === undefined) return "unknown";
+  return exitCode === 0 ? "ok" : "failed";
 }
 
 /** Tab strip (ARIA tabs with automatic activation; F2 renames, Delete closes). */
@@ -35,6 +46,7 @@ export function TerminalTabs({
   onRename,
   onClose,
   newTerminal,
+  artifactName,
 }: TerminalTabsProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
 
@@ -92,9 +104,12 @@ export function TerminalTabs({
           const disconnected = connection[terminal.id] === "reconnecting";
           const role = environmentRole(terminal.environment);
           const devices = terminal.test_devices ?? [];
+          const isArtifact = terminal.artifact_id != null;
           const description = [
             `${meta.label} · ${terminal.environment.label} · ${ROLE_META[role].label}`,
             terminal.environment.detail,
+            isArtifact ? `실행 파일: ${artifactName?.(terminal.artifact_id as string) ?? terminal.title}` : null,
+            isArtifact && terminal.command ? `명령: ${terminal.command}` : null,
             role === "test" && devices.length > 0 ? `테스트 SSD: ${devices.join(", ")}` : null,
             terminal.cwd,
             exited ? `종료됨 (코드 ${terminal.exit_code ?? "?"})` : null,
@@ -123,6 +138,7 @@ export function TerminalTabs({
               data-role={role}
               data-exited={exited || undefined}
               data-agent={agent || undefined}
+              data-artifact={isArtifact || undefined}
             >
               {renaming === terminal.id ? (
                 <RenameField
@@ -157,7 +173,7 @@ export function TerminalTabs({
                   {!agent && unread.has(terminal.id) && !active && <span className="ss-tab__unread" aria-hidden />}
                   {disconnected && <Unplug size={11} aria-hidden className="ss-tab__offline" />}
                   {exited && (
-                    <span className="ss-tab__exit" aria-hidden data-ok={terminal.exit_code === 0 || undefined}>
+                    <span className="ss-tab__exit" aria-hidden data-exit={exitTone(terminal.exit_code)}>
                       {terminal.exit_code ?? "–"}
                     </span>
                   )}

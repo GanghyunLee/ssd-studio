@@ -24,9 +24,12 @@ export function testDevicesClearedMessage(reason: unknown, terminalTitle: string
 export const TEST_DEVICES_CHANGED_MESSAGE =
   "그사이 테스트 SSD 지정이 바뀌어 반영하지 않았습니다. 새로 불러온 목록을 확인하고 다시 지정하세요";
 
-/** Whether the terminal gets the test-device bar (its environment is a test PC). */
+/**
+ * Whether the terminal gets the test-device bar: a shell on a test PC. Artifact terminals run one
+ * command, not a shell, and cannot have test devices (409 `not_shell_terminal`).
+ */
 export function hasTestDeviceBar(terminal: Terminal): boolean {
-  return environmentRole(terminal.environment) === "test";
+  return terminal.artifact_id == null && environmentRole(terminal.environment) === "test";
 }
 
 export interface TestDevicesBarProps {

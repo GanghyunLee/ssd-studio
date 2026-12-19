@@ -13,7 +13,7 @@ from collections.abc import Callable, Sequence
 
 from agent_core import ContextItem, ContextRequest
 
-from ssd_studio.agent.scope import WorkspaceScope, one_line
+from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line
 from ssd_studio.errors import NotFoundError, StudioError
 
 logger = logging.getLogger(__name__)
@@ -41,7 +41,10 @@ class StudioContextProvider:
                 "| controller)",
                 lambda: self._terminal_lines(request.client_context.get("active_terminal_id")),
             ),
-            *_section("Artifacts of this project (name | environment id | path)", self._artifacts),
+            *_section(
+                "Artifacts of this project (name | environment id | path or command)",
+                self._artifacts,
+            ),
         ]
         content = "\n".join(lines)
         if len(content) > MAX_CONTEXT_CHARS:
@@ -106,6 +109,9 @@ class StudioContextProvider:
                 f"{terminal.id} | {one_line(terminal.title, 40)} | {one_line(env.label, 40)} "
                 f"| {env.location} | {status} | {terminal.controller}"
             )
+            note = self._scope.artifact_note(terminal)
+            if note is not None:
+                line += f" | {note}"
             lines.append(
                 f"{line} | the user is viewing this terminal" if terminal is viewed else line
             )
@@ -114,7 +120,7 @@ class StudioContextProvider:
     def _artifacts(self) -> list[str]:
         scope = self._scope
         return [
-            f"{one_line(a.name, 40)} | {one_line(a.environment_id, 40)} | {one_line(a.path, 120)}"
+            f"{one_line(a.name, 40)} | {one_line(a.environment_id, 40)} | {artifact_target(a, 120)}"
             for a in scope.services.artifacts.list(scope.project_id)
         ]
 

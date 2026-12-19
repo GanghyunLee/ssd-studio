@@ -54,15 +54,52 @@ async def test_context_describes_the_current_workspace(world: Any) -> None:
         "- t2 | t2 | lab1 | remote | running | user | the user is viewing this terminal",
         "- t1 | build | PowerShell | local | running | none",
         "- t3 | t3 | Ubuntu (WSL) | wsl | exited (2) | none",
-        "Artifacts of this project (name | environment id | path):",
-        "- fwtool | wsl:Ubuntu | /opt/fwtool",
+        "Artifacts of this project (name | environment id | path or command):",
+        "- fwtool | wsl:Ubuntu | path=/opt/fwtool",
     ]
+
+
+async def test_context_marks_artifact_terminals_and_command_artifacts(world: Any) -> None:
+    services = world.services
+    tool = services.artifacts.create(
+        world.project.id,
+        ArtifactSpec(
+            name="smoke",
+            kind="command",
+            command="make test 2>&1 | tee log.txt\n" + "echo " + "x" * 200,
+            environment_id="wsl:Ubuntu",
+        ),
+    )
+    world.terminals.add(
+        "t1",
+        "wsl:Ubuntu",
+        workspace_id=world.workspace_id,
+        title="renamed tab",
+        artifact_id=tool.id,
+        command="make test",
+    )
+    world.terminals.add(
+        "t2", workspace_id=world.workspace_id, title="gone", artifact_id="deleted", command="x"
+    )
+
+    content = await context(world)
+
+    assert (
+        "- t1 | renamed tab | Ubuntu (WSL) | wsl | running | none "
+        "| runs artifact 'smoke' (not a shell)" in content
+    )
+    # 지워진 산출물은 터미널 제목으로 보인다.
+    assert "| runs artifact 'gone' (not a shell)" in content
+    [line] = [line for line in content.splitlines() if line.startswith("- smoke |")]
+    # 줄바꿈은 보이는 표기(⏎)로 남는다.
+    assert line.startswith("- smoke | wsl:Ubuntu | command=make test 2>&1 | tee log.txt ⏎ echo xx")
+    assert len(line.split(" | ", 2)[2]) == len("command=") + 120 and line.endswith("…")
 
 
 async def test_empty_sections_say_none(world: Any) -> None:
     content = await context(world)
     assert "Terminals of this workspace" in content and "controller): none" in content
-    assert "path): none" in content
+    assert "path or command): none" in content
 
 
 async def test_active_terminal_from_the_client_is_used_only_if_it_exists_here(world: Any) -> None:

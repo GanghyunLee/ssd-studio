@@ -1,18 +1,20 @@
-import { Bot, Info, KeyRound, Server, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Bot, Info, KeyRound, Package, Server, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { Dialog } from "../ui/Dialog";
 import { AboutSettings } from "./AboutSettings";
+import { ArtifactsSettings } from "./ArtifactsSettings";
 import { EnvironmentsSettings } from "./EnvironmentsSettings";
 import { GeneralSettings } from "./GeneralSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { SshHostsSettings } from "./SshHostsSettings";
 
-export type SettingsSection = "general" | "ssh" | "environments" | "providers" | "about";
+export type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "about";
 
 const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
   { id: "general", label: "일반", Icon: SlidersHorizontal },
   { id: "ssh", label: "SSH 호스트", Icon: KeyRound },
   { id: "environments", label: "실행 환경", Icon: Server },
+  { id: "artifacts", label: "실행 파일", Icon: Package },
   { id: "providers", label: "Provider", Icon: Bot },
   { id: "about", label: "정보", Icon: Info },
 ];
@@ -101,6 +103,7 @@ export function SettingsDialog({ initialSection = "general", onClose }: Settings
         {active === "general" && <GeneralSettings />}
         {active === "ssh" && <SshHostsSettings />}
         {active === "environments" && <EnvironmentsSettings />}
+        {active === "artifacts" && <ArtifactsSettings />}
         {active === "providers" && <ProvidersSettings />}
         {active === "about" && <AboutSettings />}
       </div>

@@ -356,6 +356,96 @@ def test_wsl_launch_specs(environments: EnvironmentService, need_env, tmp_path: 
             environments.terminal_launch("wsl:Ubuntu", bad)
 
 
+# --- 산출물 터미널 (docs 9.3) ---
+
+
+def test_ssh_command_terminal_spec(environments: EnvironmentService) -> None:
+    ssh = environments._local().ssh
+    if ssh is None:
+        pytest.skip("ssh 클라이언트가 없다")
+    host = environments.create_ssh_host(
+        SshHostSpec(name="n", host="lab", port=2200, user="me", identity_file="key file")
+    )
+    env, spec = environments.command_terminal_launch(f"ssh:{host.id}", "./run 'a b'", "/srv/x y")
+    assert env.id == f"ssh:{host.id}" and spec.shell_family == "posix" and spec.cwd is None
+    # -tt로 터미널을 주고 BatchMode를 쓰지 않는다: 비밀번호·호스트 키 확인을 사용자가 입력한다.
+    assert spec.argv == [
+        ssh,
+        "-tt",
+        "-p",
+        "2200",
+        "-i",
+        "key file",
+        "-l",
+        "me",
+        "--",
+        "lab",
+        "cd -- '/srv/x y' || exit 1\n./run 'a b'",
+    ]
+    assert not any("BatchMode" in arg for arg in spec.argv)
+    _, spec = environments.command_terminal_launch(f"ssh:{host.id}", "ls", None)
+    assert spec.argv[-2:] == ["lab", "ls"]  # cwd가 없으면 로그인 폴더
+
+    win = environments.create_ssh_host(SshHostSpec(name="w", host="win", remote_shell="cmd"))
+    _, spec = environments.command_terminal_launch(f"ssh:{win.id}", "dir & ver", "C:\\work")
+    assert spec.shell_family == "cmd"
+    assert spec.argv[-1] == "cd /d C:\\work || exit /b 1 & dir & ver"
+    with pytest.raises(InvalidRequestError):
+        environments.command_terminal_launch(f"ssh:{win.id}", "dir\nver", None)
+    pwsh = environments.create_ssh_host(SshHostSpec(name="p", host="ps", remote_shell="powershell"))
+    _, spec = environments.command_terminal_launch(f"ssh:{pwsh.id}", "Get-Date", "/srv")
+    # 원격 PowerShell에도 네이티브 명령의 종료 코드를 되살리는 에필로그를 붙인다.
+    epilogue = environments_module._PS_EPILOGUE
+    assert spec.argv[-1] == _PS_CD.format(path="'/srv'") + f"Get-Date\n{epilogue}"
+
+
+@windows_only
+def test_local_command_terminal_specs(
+    environments: EnvironmentService, need_env, tmp_path: Path
+) -> None:
+    env, spec = environments.command_terminal_launch("powershell", "Read-Host x\nexit 3", None)
+    assert env.id == "powershell" and spec.shell_family == "powershell"
+    # 프로필을 읽고(-NoProfile 없음) 프롬프트에 답할 수 있다(-NonInteractive 없음).
+    assert spec.argv[1:3] == ["-NoLogo", "-Command"]
+    assert spec.argv[3] == f"Read-Host x\nexit 3\n{environments_module._PS_EPILOGUE}"
+    assert "-NonInteractive" not in spec.argv and "-NoProfile" not in spec.argv
+    assert spec.cwd == str(Path.home())
+    # 작업 폴더가 있으면 프로필이 바꿨을 수 있는 위치를 되돌린다(실패하면 실행하지 않고 1).
+    _, spec = environments.command_terminal_launch("powershell", "Get-Location", str(tmp_path))
+    assert spec.argv[3].startswith(_PS_CD.format(path=f"'{tmp_path}'") + "Get-Location\n")
+
+    _, spec = environments.command_terminal_launch("cmd", "echo a & exit /b 4", str(tmp_path))
+    assert spec.shell_family == "cmd" and spec.cwd == str(tmp_path)
+    # ExecService처럼 명령을 환경 변수로 넘기지만 코드페이지를 바꾸지 않는다.
+    assert spec.argv[1:] == ["/d", "/v:off", "/s", "/c", "%SSD_STUDIO_EXEC%"]
+    assert "chcp" not in " ".join(spec.argv) and "chcp" not in spec.env["SSD_STUDIO_EXEC"]
+    assert spec.env["SSD_STUDIO_EXEC"].endswith('/d /s /c ^"echo a ^& exit /b 4^"')
+    with pytest.raises(InvalidRequestError):
+        environments.command_terminal_launch("cmd", "echo a\necho b", None)
+    with pytest.raises(InvalidRequestError):
+        environments.command_terminal_launch("cmd", "echo", str(tmp_path / "missing"))
+
+    need_env("gitbash")
+    _, spec = environments.command_terminal_launch("gitbash", "ls | wc -l", str(tmp_path))
+    assert spec.argv[1:] == ["--login", "-c", "ls | wc -l"] and spec.shell_family == "posix"
+    assert spec.env["CHERE_INVOKING"] == "1" and spec.env["MSYSTEM"]
+
+
+@windows_only
+def test_wsl_command_terminal_spec(environments: EnvironmentService, need_env) -> None:
+    need_env("wsl:Ubuntu")
+    _, spec = environments.command_terminal_launch("wsl:Ubuntu", "uname -a", "/tmp")
+    # ExecService와 같다: 셸 안에서 cd하고 실패하면 명령을 실행하지 않는다.
+    assert spec.argv == environments.exec_launch("wsl:Ubuntu", "uname -a", "/tmp").argv
+    assert spec.argv[-3].endswith("\nuname -a") and spec.argv[-2:] == ["bash", "/tmp"]
+
+
+@pytest.mark.skipif(sys.platform == "win32", reason="POSIX 전용")
+def test_posix_command_terminal_spec(environments: EnvironmentService, tmp_path: Path) -> None:
+    _, spec = environments.command_terminal_launch("bash", "ls | wc -l", str(tmp_path))
+    assert spec.argv[1:] == ["--login", "-c", "ls | wc -l"] and spec.cwd == str(tmp_path)
+
+
 async def test_refresh_publishes_event(environments: EnvironmentService, events: EventBus) -> None:
     with events.subscribe() as sub:
         await environments.refresh()
@@ -400,6 +490,8 @@ def test_protected_env_goes_into_every_launch_spec(environments: EnvironmentServ
         _, spec = environments.terminal_launch(environment_id, None)
         assert spec.unset_env == expected, environment_id
         assert environments.exec_launch(environment_id, "echo", None).unset_env == expected
+        _, spec = environments.command_terminal_launch(environment_id, "echo", None)
+        assert spec.unset_env == expected, environment_id
 
     for bad in (["BAD NAME"], ["1X"], ["A=B"], [""], ["OK", "x-y"], [None]):
         with pytest.raises(InvalidRequestError):
@@ -436,3 +528,18 @@ def test_parse_ssh_config(tmp_path: Path) -> None:
     assert lab.identity_file == "~/.ssh/my key"
     assert hosts["included"].hostname == "10.1.1.1" and hosts["included"].port == 22
     assert parse_ssh_config(tmp_path / "missing") == []
+
+
+@windows_only
+def test_local_powershell_command_terminal_moves_to_the_absolute_folder(
+    environments: EnvironmentService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # 상대 작업 폴더는 서버의 현재 폴더 기준 절대 경로로 바꿔 넘긴다. 프로필이 위치를 바꿔도 같다.
+    (tmp_path / "out dir").mkdir()
+    monkeypatch.chdir(tmp_path)
+    _, spec = environments.command_terminal_launch("powershell", "Get-Location", "out dir")
+    target = str(tmp_path / "out dir")
+    assert spec.cwd == target
+    assert spec.argv[3] == (
+        _PS_CD.format(path=f"'{target}'") + f"Get-Location\n{environments_module._PS_EPILOGUE}"
+    )

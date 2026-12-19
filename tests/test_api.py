@@ -6,7 +6,9 @@ from pathlib import Path
 
 import pytest
 
+from ssd_studio.agent.claude_policy import local_environment_id
 from ssd_studio.app import CSP
+from ssd_studio.services import environments as environments_module
 
 API = "/api/studio"
 LOCAL_ENV = "cmd" if sys.platform == "win32" else "bash"
@@ -25,6 +27,21 @@ def test_bootstrap_info(make_studio) -> None:
     assert info["host"]["os"] in ("windows", "linux", "macos")
     assert info["version"]
     assert info["features"] and not any(info["features"].values())
+
+
+@pytest.mark.parametrize("windows", [True, False])
+def test_bootstrap_names_the_claude_shell_environments(
+    make_studio, monkeypatch: pytest.MonkeyPatch, windows: bool
+) -> None:
+    monkeypatch.setattr(environments_module, "_IS_WINDOWS", windows)
+    studio = make_studio()
+    shells = studio.client.get(f"{API}/bootstrap").json()["claude_shell_environments"]
+    # Claude 셸 정책(7.7)의 역할 판정과 같은 값이다.
+    assert shells == {
+        "Bash": local_environment_id("Bash"),
+        "PowerShell": local_environment_id("PowerShell"),
+    }
+    assert shells == {"Bash": "gitbash" if windows else "bash", "PowerShell": "powershell"}
 
 
 def test_security_headers_on_api_and_static(make_studio) -> None:
@@ -205,7 +222,18 @@ def test_exec(make_studio, tmp_path: Path) -> None:
     )
 
 
-def test_artifacts_capture_and_terminal(make_studio, tmp_path: Path) -> None:
+def _wait_exited(client, terminal_id: str, timeout: float = 30) -> dict:
+    deadline = time.monotonic() + timeout
+    terminal: dict = {}
+    while time.monotonic() < deadline:
+        [terminal] = [t for t in client.get(f"{API}/terminals").json() if t["id"] == terminal_id]
+        if terminal["status"] == "exited":
+            return terminal
+        time.sleep(0.2)
+    raise AssertionError(f"산출물 터미널이 끝나지 않았다: {terminal}")
+
+
+def test_artifacts_crud_and_run_in_a_new_terminal(make_studio, tmp_path: Path) -> None:
     studio = make_studio()
     client = studio.client
     project = client.post(f"{API}/projects", json={"path": str(tmp_path)}).json()
@@ -214,40 +242,66 @@ def test_artifacts_capture_and_terminal(make_studio, tmp_path: Path) -> None:
         "name": "echo args",
         "path": sys.executable,
         "environment_id": LOCAL_ENV,
-        "args": ["-c", "import sys; print('artifact-' + '|'.join(sys.argv[1:]))"],
+        "args": ["-c", "import sys; print('artifact-' + '|'.join(sys.argv[1:])); sys.exit(3)", "a"],
     }
     artifact = client.post(base, json=spec).json()
+    assert artifact["kind"] == "program" and artifact["command"] is None
     assert client.get(base).json() == [artifact]
     _error(client.post(base, json={**spec, "environment_id": "nope"}), 422, "invalid_request")
     _error(client.post(base, json={**spec, "path": "a\nb"}), 422, "invalid_request")
+    _error(client.post(base, json={**spec, "command": "x"}), 422, "invalid_request")
 
     run = f"{base}/{artifact['id']}/run"
-    captured = client.post(run, json={"mode": "capture", "args": ["a b", "c"]}).json()
-    assert captured["exit_code"] == 0 and captured["stdout"].strip() == "artifact-a b|c"
-    _error(client.post(run, json={"mode": "other"}), 422, "invalid_request")
+    # 옛 필드는 받지 않는다. 출력 캡처와 기존 터미널 실행은 에이전트에만 있다.
+    for old in ({"mode": "capture"}, {"args": ["x"]}, {"terminal_id": "t"}, {"timeout": 5}):
+        _error(client.post(run, json=old), 422, "invalid_request")
+    _error(client.post(run, json={"workspace_id": "nope"}), 422, "invalid_request")
+    _error(client.post(f"{base}/missing/run", json={}), 404, "not_found")
+
     [root] = client.get(f"{API}/projects/{project['id']}/workspaces").json()
-    in_root = client.post(run, json={"mode": "capture", "workspace_id": root["id"]})
-    assert in_root.json()["exit_code"] == 0
-    _error(
-        client.post(run, json={"mode": "capture", "workspace_id": "nope"}), 422, "invalid_request"
-    )
-
-    started = client.post(run, json={"mode": "terminal", "args": ["term"]})
+    started = client.post(run, json={"workspace_id": root["id"], "cols": 100, "rows": 20})
     assert started.status_code == 200, started.text
-    terminal_id = started.json()["terminal_id"]
-    deadline = time.monotonic() + 20
-    output = ""
-    while time.monotonic() < deadline:
-        output = client.get(f"{API}/terminals/{terminal_id}/output").json()["text"]
-        if "artifact-term" in output:
-            break
-        time.sleep(0.2)
-    assert "artifact-term" in output
-    missing = client.post(run, json={"mode": "terminal", "terminal_id": "missing"})
-    assert missing.status_code == 404
-    assert client.delete(f"{API}/terminals/{terminal_id}").status_code == 204
+    terminal = started.json()
+    assert terminal["artifact_id"] == artifact["id"] and terminal["title"] == "echo args"
+    assert terminal["workspace_id"] == root["id"] and terminal["command"]
+    finished = _wait_exited(client, terminal["id"])
+    assert finished["exit_code"] == 3
+    output = client.get(f"{API}/terminals/{terminal['id']}/output").json()["text"]
+    assert "artifact-a" in output
+    # 산출물 터미널은 셸이 아니어서 테스트 SSD를 지정할 수 없다.
+    _error(
+        client.put(
+            f"{API}/terminals/{terminal['id']}/test-devices", json={"devices": [], "version": 0}
+        ),
+        409,
+        "not_shell_terminal",
+    )
+    assert client.delete(f"{API}/terminals/{terminal['id']}").status_code == 204
 
-    updated = client.put(f"{base}/{artifact['id']}", json={**spec, "name": "renamed"}).json()
-    assert updated["name"] == "renamed"
+    command = {
+        "name": "listing",
+        "kind": "command",
+        "command": "echo one && echo two",
+        "environment_id": LOCAL_ENV,
+    }
+    saved = client.put(f"{base}/{artifact['id']}", json=command).json()
+    assert saved["kind"] == "command" and saved["path"] is None and saved["args"] == []
+    _error(
+        client.put(f"{base}/{artifact['id']}", json={**command, "args": ["x"]}),
+        422,
+        "invalid_request",
+    )
+    _error(
+        client.put(f"{base}/{artifact['id']}", json={**command, "path": "x"}),
+        422,
+        "invalid_request",
+    )
+    started = client.post(run).json()  # 본문이 없어도 된다(루트 Workspace)
+    assert started["command"] == "echo one && echo two"
+    assert _wait_exited(client, started["id"])["exit_code"] == 0
+    output = client.get(f"{API}/terminals/{started['id']}/output").json()["text"]
+    assert "one" in output and "two" in output
+    assert client.delete(f"{API}/terminals/{started['id']}").status_code == 204
+
     assert client.delete(f"{base}/{artifact['id']}").status_code == 204
     assert client.get(base).json() == []

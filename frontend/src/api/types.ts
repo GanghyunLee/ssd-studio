@@ -87,14 +87,33 @@ export interface Terminal {
    * sends the version it saw and gets 409 `test_devices_changed` if the server moved on.
    */
   test_devices_version: number;
+  /**
+   * Set on an artifact terminal (architecture.md §9.3): a process running one command line
+   * (`command`), not a shell. It ends with the command; shell terminals have both null. It has no
+   * test devices (409 `not_shell_terminal`).
+   */
+  artifact_id: string | null;
+  /** The command line an artifact terminal runs. */
+  command: string | null;
 }
+
+/**
+ * `program`: an executable `path` plus default `args`. `command`: a command line in the
+ * environment's shell syntax, used as is (architecture.md §9.1).
+ */
+export type ArtifactKind = "program" | "command";
 
 export interface Artifact {
   id: string;
   project_id: string;
   name: string;
-  path: string;
+  kind: ArtifactKind;
+  /** `program` only (null for `command`). */
+  path: string | null;
+  /** `command` only (null for `program`). May hold several lines (not in cmd environments). */
+  command: string | null;
   environment_id: string;
+  /** `program` only (empty for `command`). */
   args: string[];
   cwd: string | null;
   description: string | null;
@@ -115,6 +134,12 @@ export interface Bootstrap {
   version: string;
   /** Unimplemented features are `false`. */
   features: { freeze_dry: boolean; vm: boolean; sds_cli: boolean; codex: boolean };
+  /**
+   * Local environment id each Claude shell tool runs in on the Studio server's machine (e.g.
+   * Windows `{Bash: "gitbash", PowerShell: "powershell"}`). Read-only; used to pin agent shell
+   * commands as artifacts (architecture.md §9.4).
+   */
+  claude_shell_environments: { Bash: string; PowerShell: string };
 }
 
 export interface AgentProvider {
@@ -183,25 +208,26 @@ export interface TakeoverInput {
   interrupt: boolean;
 }
 
-export type ArtifactInput = Omit<Artifact, "id" | "project_id">;
+/**
+ * Body of `POST /projects/{id}/artifacts` and `PUT .../{artifact_id}`. Only the fields of `kind`
+ * are sent: the server rejects `command` on a program and `path` / `args` on a command (422).
+ */
+export type ArtifactInput = {
+  name: string;
+  environment_id: string;
+  cwd: string | null;
+  description: string | null;
+} & ({ kind: "program"; path: string; args: string[] } | { kind: "command"; command: string });
 
-export type ArtifactRunMode = "terminal" | "capture";
-
-/** Body of `POST /projects/{id}/artifacts/{artifact_id}/run`. `args` are appended to `Artifact.args`. */
+/**
+ * Body of `POST /projects/{id}/artifacts/{artifact_id}/run`: runs the artifact in a new artifact
+ * terminal. `workspace_id` (of the artifact's project, 422 otherwise) files the terminal under it
+ * and is the default cwd and the base of relative paths; default: the root workspace.
+ */
 export interface ArtifactRunInput {
-  args?: string[];
-  mode: ArtifactRunMode;
-  terminal_id?: string;
-  /**
-   * A workspace of the artifact's project (422 otherwise). A new terminal is filed under it, and
-   * it is the default cwd and the base of project-relative artifact paths. Default: root workspace.
-   */
   workspace_id?: string;
-  timeout?: number;
-}
-
-export interface ArtifactTerminalRun {
-  terminal_id: string;
+  cols?: number;
+  rows?: number;
 }
 
 export interface ExecInput {

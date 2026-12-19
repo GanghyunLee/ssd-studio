@@ -4,7 +4,6 @@ import type {
   Artifact,
   ArtifactInput,
   ArtifactRunInput,
-  ArtifactTerminalRun,
   Bootstrap,
   CreateProjectInput,
   CreateTerminalInput,
@@ -120,39 +119,9 @@ export function createStudioApi(http: HttpClient) {
       http.put<Artifact>(artifactPath(projectId, artifactId), input),
     deleteArtifact: (projectId: string, artifactId: string) =>
       http.delete(artifactPath(projectId, artifactId)),
-    /**
-     * `mode: "terminal"`: types the command into `terminalId` (same environment, running, not
-     * agent-controlled) or into a new terminal filed under `workspaceId`. SSH artifacts need a
-     * logged-in `terminalId`. Relative artifact paths resolve against `workspaceId`'s folder.
-     */
-    runArtifactInTerminal: (
-      projectId: string,
-      artifactId: string,
-      input: { args?: string[]; terminalId?: string; workspaceId?: string },
-    ) =>
-      http.post<ArtifactTerminalRun>(`${artifactPath(projectId, artifactId)}/run`, {
-        mode: "terminal",
-        ...(input.args ? { args: input.args } : {}),
-        ...(input.terminalId ? { terminal_id: input.terminalId } : {}),
-        ...(input.workspaceId ? { workspace_id: input.workspaceId } : {}),
-      } satisfies ArtifactRunInput),
-    /** `mode: "capture"`: non-interactive run with separate stdout/stderr, in `workspaceId`'s folder. */
-    captureArtifact: (
-      projectId: string,
-      artifactId: string,
-      input: { args?: string[]; timeout?: number; workspaceId?: string },
-      signal?: AbortSignal,
-    ) =>
-      http.post<ExecResult>(
-        `${artifactPath(projectId, artifactId)}/run`,
-        {
-          mode: "capture",
-          ...(input.args ? { args: input.args } : {}),
-          ...(input.workspaceId ? { workspace_id: input.workspaceId } : {}),
-          ...(input.timeout !== undefined ? { timeout: input.timeout } : {}),
-        } satisfies ArtifactRunInput,
-        { signal },
-      ),
+    /** Opens a new artifact terminal running the artifact (no capture from the UI). */
+    runArtifact: (projectId: string, artifactId: string, input: ArtifactRunInput = {}) =>
+      http.post<Terminal>(`${artifactPath(projectId, artifactId)}/run`, input),
 
     exec: (input: ExecInput, signal?: AbortSignal) =>
       http.post<ExecResult>("/exec", input, { signal }),

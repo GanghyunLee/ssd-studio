@@ -5,6 +5,7 @@ import type { Terminal } from "../../api";
 import {
   environmentFixture,
   FakeWebSocket,
+  jsonResponse,
   projectFixture,
   renderStudio,
   terminalFixture,
@@ -232,5 +233,183 @@ describe("TerminalWorkspace", () => {
     expect(await screen.findByText("열린 터미널이 없습니다")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Ubuntu/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /CMD/ })).not.toBeInTheDocument();
+  });
+});
+
+describe("TerminalWorkspace artifact terminals", () => {
+  const rig = environmentFixture({ id: "wsl:Rig", kind: "wsl", location: "wsl", label: "Rig", role: "test" });
+  const smartArtifact = {
+    id: "a1",
+    project_id: "p1",
+    name: "smart-log",
+    kind: "command" as const,
+    path: null,
+    command: "nvme smart-log /dev/nvme1 | grep temp",
+    environment_id: "wsl:Rig",
+    args: [],
+    cwd: null,
+    description: null,
+  };
+  const passed = terminalFixture({
+    id: "a-ok",
+    title: "내 이름",
+    environment: rig,
+    status: "exited",
+    exit_code: 0,
+    artifact_id: "a1",
+    command: "nvme smart-log /dev/nvme1 | grep temp",
+  });
+  const failed = terminalFixture({ id: "a-fail", title: "fio", status: "exited", exit_code: 3, artifact_id: "a9", command: "fio job.fio" });
+  const unknown = terminalFixture({ id: "a-unknown", title: "lost", status: "exited", exit_code: null, artifact_id: "a9", command: "x" });
+  const running = terminalFixture({ id: "a-run", title: "long", environment: rig, artifact_id: "a1", command: "sleep 100" });
+
+  function artifactRoutes(overrides: Record<string, unknown> = {}) {
+    return routes({
+      "GET /api/studio/terminals": [shell, passed, failed, unknown, running],
+      "GET /api/studio/environments": [environmentFixture(), rig],
+      "GET /api/studio/projects/p1/artifacts": [smartArtifact],
+      ...overrides,
+    });
+  }
+
+  beforeEach(() => {
+    FakeWebSocket.reset();
+    window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+  });
+
+  it("shows the exit badge: success, failure or unknown", async () => {
+    renderStudio(<TerminalWorkspace />, { routes: artifactRoutes() });
+    const badge = async (name: RegExp) =>
+      (await screen.findByRole("tab", { name })).querySelector(".ss-tab__exit");
+    expect(await badge(/내 이름/)).toHaveAttribute("data-exit", "ok");
+    expect(await badge(/내 이름/)).toHaveTextContent("0");
+    expect(await badge(/fio/)).toHaveAttribute("data-exit", "failed");
+    expect(await badge(/fio/)).toHaveTextContent("3");
+    expect(await badge(/lost/)).toHaveAttribute("data-exit", "unknown");
+    expect(await badge(/lost/)).toHaveTextContent("–");
+    expect(await badge(/long/)).toBeNull();
+  });
+
+  it("names the artifact and its command in the tooltip, falling back to the tab title", async () => {
+    renderStudio(<TerminalWorkspace />, { routes: artifactRoutes() });
+    const renamed = await screen.findByRole("tab", { name: /내 이름/ });
+    await waitFor(() => expect(renamed.title).toContain("실행 파일: smart-log"));
+    expect(renamed.title).toContain("명령: nvme smart-log /dev/nvme1 | grep temp");
+    // Not in the project's list (deleted): the title stands in.
+    expect(screen.getByRole("tab", { name: /fio/ }).title).toContain("실행 파일: fio\n명령: fio job.fio");
+    expect(screen.getByRole("tab", { name: /PowerShell/ }).title).not.toContain("실행 파일:");
+  });
+
+  it("keeps the role badge but has no test-SSD row on a test PC", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, { routes: artifactRoutes() });
+    const tab = await screen.findByRole("tab", { name: /long/ });
+    expect(within(tab).getByText("테스트")).toBeInTheDocument();
+    await user.click(tab);
+    expect(screen.queryByRole("region", { name: "테스트 SSD" })).not.toBeInTheDocument();
+  });
+
+  it("re-runs the artifact in the same workspace in a new tab that replaces the finished one", async () => {
+    const user = userEvent.setup();
+    const bodies: unknown[] = [];
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: artifactRoutes({
+        "DELETE /api/studio/terminals/a-ok": () => new Response(null, { status: 204 }),
+        "POST /api/studio/projects/p1/artifacts/a1/run": ({ body }: { body: unknown }) => {
+          bodies.push(body);
+          return { ...passed, id: "a-again", title: "smart-log", status: "running", exit_code: null };
+        },
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
+    const bar = screen.getByRole("status", { name: "" });
+    expect(within(bar).getByRole("button", { name: "탭 닫기" })).toBeInTheDocument();
+    expect(within(bar).queryByRole("button", { name: "같은 환경으로 새 터미널" })).not.toBeInTheDocument();
+    await user.click(within(bar).getByRole("button", { name: "다시 실행" }));
+
+    await waitFor(() => expect(bodies).toEqual([{ workspace_id: "w1" }]));
+    expect(await screen.findByRole("tab", { name: /smart-log/, selected: true })).toBeInTheDocument();
+    // The exited tab whose row was clicked closes once the new run started.
+    await waitFor(() => expect(screen.queryByRole("tab", { name: /내 이름/ })).not.toBeInTheDocument());
+    const deletes = calls.filter((call) => call.method === "DELETE").map((call) => call.path);
+    expect(deletes).toEqual(["/api/studio/terminals/a-ok"]);
+    const runIndex = calls.findIndex((call) => call.path.endsWith("/a1/run"));
+    const deleteIndex = calls.findIndex((call) => call.method === "DELETE");
+    expect(runIndex).toBeLessThan(deleteIndex);
+  });
+
+  it("keeps 다시 실행 busy while its run request is in flight, so repeated clicks run once", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let runs = 0;
+    renderStudio(<TerminalWorkspace />, {
+      routes: artifactRoutes({
+        "DELETE /api/studio/terminals/a-ok": () => new Response(null, { status: 204 }),
+        "POST /api/studio/projects/p1/artifacts/a1/run": async () => {
+          runs += 1;
+          await pending;
+          return { ...passed, id: "a-again", title: "smart-log", status: "running", exit_code: null };
+        },
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
+    const button = screen.getByRole("button", { name: "다시 실행" });
+    await user.click(button);
+    await waitFor(() => expect(button).toBeDisabled());
+    expect(button).toHaveAttribute("aria-busy", "true");
+    await user.click(button);
+    await user.dblClick(button);
+    await act(async () => release());
+    expect(await screen.findByRole("tab", { name: /smart-log/, selected: true })).toBeInTheDocument();
+    expect(runs).toBe(1);
+  });
+
+  it("says so when the artifact was deleted", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, {
+      routes: artifactRoutes({
+        "GET /api/studio/projects/p1/artifacts": [],
+        "POST /api/studio/projects/p1/artifacts/a1/run": () =>
+          jsonResponse({ error: { code: "not_found", message: "실행 파일을 찾을 수 없습니다" } }, 404),
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
+    await user.click(screen.getByRole("button", { name: "다시 실행" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("실행 파일을 실행하지 못했습니다: 실행 파일을 찾을 수 없습니다");
+    // A failed run keeps the finished tab and its output.
+    expect(screen.getByRole("tab", { name: /내 이름/ })).toBeInTheDocument();
+  });
+
+  it("leaves the old tab when it is running again by the time the new run started", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    let list: Terminal[] = [shell, passed];
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: artifactRoutes({
+        "GET /api/studio/terminals": () => list,
+        "POST /api/studio/projects/p1/artifacts/a1/run": async () => {
+          await pending;
+          return { ...passed, id: "a-again", title: "smart-log", status: "running", exit_code: null };
+        },
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
+    await user.click(screen.getByRole("button", { name: "다시 실행" }));
+    // A list refresh says the old terminal runs before the run answers.
+    list = [shell, { ...passed, status: "running", exit_code: null }];
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"));
+    if (!events) throw new Error("events socket missing");
+    act(() => events.open());
+    await waitFor(() => expect(screen.getByRole("tab", { name: /내 이름/ }).querySelector(".ss-tab__exit")).toBeNull());
+    await act(async () => release());
+    expect(await screen.findByRole("tab", { name: /smart-log/, selected: true })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: /내 이름/ })).toBeInTheDocument();
+    expect(calls.some((call) => call.method === "DELETE")).toBe(false);
   });
 });

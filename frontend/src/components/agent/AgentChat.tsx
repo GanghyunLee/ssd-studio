@@ -17,6 +17,7 @@ import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
+import { usePinCommand } from "./usePinCommand";
 
 /** Tools that cannot change the repository (SSD Studio read tools, Claude Code read tools). */
 const READ_ONLY_TOOL = /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite)$/;
@@ -279,33 +280,40 @@ export function AgentChat({
     [reloadWorkspaces, projectId, publish],
   );
 
+  // "고정" buttons on agent command calls (architecture.md §9.4).
+  const pin = usePinCommand(projectId);
+
   const model = runtime.catalog?.models.find((item) => item.id === runtime.options.model);
 
   return (
-    <ChatPanel
-      client={client}
-      sessionId={sessionId}
-      onSessionChange={onSessionChange}
-      onEvent={handleEvent}
-      title={`${provider.label} 에이전트`}
-      placeholder="에이전트에게 요청 · Enter 전송, Shift+Enter 줄바꿈"
-      theme={resolvedTheme}
-      className="ss-chat"
-      contextWindow={model?.context_window ?? undefined}
-      modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
-      getRunOptions={runtime.requestOptions}
-      getClientContext={getClientContext}
-      composerToolbar={
-        activeTerminal ? (
-          <ChatChip
-            icon={<SquareTerminal size={14} aria-hidden />}
-            title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}
-          >
-            {activeTerminal.title}
-          </ChatChip>
-        ) : undefined
-      }
-      composerActions={runtimeActions(runtime)}
-    />
+    <>
+      <ChatPanel
+        client={client}
+        sessionId={sessionId}
+        onSessionChange={onSessionChange}
+        onEvent={handleEvent}
+        title={`${provider.label} 에이전트`}
+        placeholder="에이전트에게 요청 · Enter 전송, Shift+Enter 줄바꿈"
+        theme={resolvedTheme}
+        className="ss-chat"
+        contextWindow={model?.context_window ?? undefined}
+        modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
+        getRunOptions={runtime.requestOptions}
+        getClientContext={getClientContext}
+        composerToolbar={
+          activeTerminal ? (
+            <ChatChip
+              icon={<SquareTerminal size={14} aria-hidden />}
+              title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}
+            >
+              {activeTerminal.title}
+            </ChatChip>
+          ) : undefined
+        }
+        composerActions={runtimeActions(runtime)}
+        getToolCallActions={pin.getToolCallActions}
+      />
+      {pin.dialog}
+    </>
   );
 }

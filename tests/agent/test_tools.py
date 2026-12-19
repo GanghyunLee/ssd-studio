@@ -61,6 +61,8 @@ from ssd_studio.services.artifacts import ArtifactSpec
 from .conftest import RecordingChannel, approval_of
 
 DESTRUCTIVE = "nvme format /dev/nvme0n1"
+# 에이전트가 여는 터미널은 셸 터미널이다(산출물 터미널이 아니다).
+SHELL = {"command": None, "artifact_id": None}
 APPROVAL_TOOLS = {
     "terminal_open",
     "terminal_run",
@@ -223,7 +225,7 @@ async def test_terminal_open_starts_in_the_workspace(
     }
     text = await tool.run(args, tool_ctx)
     assert world.terminals.created == [
-        {"environment_id": "wsl:Ubuntu", "cwd": world.workspace_path, "title": "fw build"}
+        {"environment_id": "wsl:Ubuntu", "cwd": world.workspace_path, "title": "fw build", **SHELL}
     ]
     created = world.terminals.get("new1")
     assert created.workspace_id == ws
@@ -759,7 +761,7 @@ async def test_artifact_run_opens_a_terminal_in_this_workspace_when_none_is_give
     assert approval_of(tool, args, tool_ctx).details["방식"] == "새 공유 터미널"
     await tool.run(args, tool_ctx)
     assert world.terminals.created == [
-        {"environment_id": "wsl:Ubuntu", "cwd": world.workspace_path, "title": "fwtool"}
+        {"environment_id": "wsl:Ubuntu", "cwd": world.workspace_path, "title": "fwtool", **SHELL}
     ]
     assert world.terminals.get("new1").workspace_id == ws
     assert world.terminals.commands == [("new1", "/opt/fwtool", 120.0)]
@@ -785,7 +787,7 @@ async def test_artifact_run_uses_the_build_of_the_tools_own_workspace(
     await tool.run(local, tool_ctx)
     # 승인 내용에 보인 줄 그대로, 이 Workspace의 새 터미널에서 실행한다.
     assert world.terminals.created == [
-        {"environment_id": "powershell", "cwd": str(worktree), "title": "local-build"}
+        {"environment_id": "powershell", "cwd": str(worktree), "title": "local-build", **SHELL}
     ]
     assert world.terminals.get("new1").workspace_id == "worktree-id"
     assert world.terminals.commands == [("new1", local_command, 120.0)]
@@ -856,3 +858,152 @@ async def test_artifact_run_rejects_arguments_the_shell_cannot_carry(
     with pytest.raises(ToolError, match="제어 문자"):
         await tool.run(args, tool_ctx)
     assert world.exec.calls == []
+
+
+# --- 산출물 터미널과 command 산출물 (docs 9) ---
+
+
+def command_artifact(world: Any, command: str, **changes: Any) -> None:
+    spec: dict[str, Any] = {
+        "name": "smoke",
+        "kind": "command",
+        "command": command,
+        "environment_id": "powershell",
+    }
+    world.services.artifacts.create(world.project.id, ArtifactSpec(**(spec | changes)))
+
+
+@pytest.fixture
+def artifact_terminal(world: Any, ws: str) -> str:
+    """사용자가 + 메뉴에서 실행한 산출물 터미널."""
+    command_artifact(world, "make test")
+    [registered] = world.services.artifacts.list(world.project.id)
+    world.terminals.add(
+        "run1",
+        workspace_id=ws,
+        title="smoke",
+        role="test",
+        artifact_id=registered.id,
+        command="make test",
+    )
+    return "run1"
+
+
+def test_no_tool_writes_artifacts(world: Any) -> None:
+    # 산출물은 사용자가 화면의 대화 상자에서만 만든다(docs 6.1, 9.4).
+    names = {tool.name for tool in studio_tools(world.scope)}
+    assert {name for name in names if name.startswith("artifact_")} == {
+        "artifact_list",
+        "artifact_run",
+    }
+
+
+async def test_artifact_terminals_refuse_commands_before_asking(
+    world: Any, artifact_terminal: str
+) -> None:
+    channel = RecordingChannel(answer=True)
+    for mode in ("ask", "bypass", "read_only"):
+        result = await execute(
+            world,
+            "terminal_run",
+            {"terminal_id": artifact_terminal, "command": DESTRUCTIVE},
+            channel,
+            mode,
+        )
+        assert result.is_error and "is not a shell" in result.content, mode
+        result = await execute(
+            world,
+            "artifact_run",
+            {"name": "smoke", "mode": "terminal", "terminal_id": artifact_terminal},
+            channel,
+            mode,
+        )
+        assert result.is_error and "is not a shell" in result.content, mode
+    assert channel.requests == [] and world.terminals.commands == []
+    tool = TerminalRunTool(world.scope)
+    args = TerminalRunInput(terminal_id=artifact_terminal, command="dir")
+    ctx = ToolContext(run_id="r", session_id="s", call_id="x", principal=STUDIO_PRINCIPAL)
+    assert tool.approval(args, ctx) is None
+    with pytest.raises(ToolError, match="terminal_send_input"):
+        await tool.run(args, ctx)
+
+
+async def test_artifact_terminals_can_be_read_and_answered(
+    world: Any, artifact_terminal: str, tool_ctx: ToolContext
+) -> None:
+    world.terminals.output[artifact_terminal] = "Continue? [y/N]"
+    text = await TerminalReadTool(world.scope).run(
+        TerminalReadInput(terminal_id=artifact_terminal), tool_ctx
+    )
+    assert "Continue? [y/N]" in text
+    tool = TerminalSendInputTool(world.scope)
+    args = TerminalSendInputInput(terminal_id=artifact_terminal, text="y")
+    request = approval_of(tool, args, tool_ctx)
+    # 지정이 없는 test 터미널이다. 입력 자체는 장치 작업이 아니라 묻는 것은 일반 승인이다.
+    assert request.force is False and request.details["입력"] == "y<Enter>"
+    await tool.run(args, tool_ctx)
+    assert world.terminals.inputs == [(artifact_terminal, "y\r")]
+
+
+async def test_terminal_list_marks_artifact_terminals(
+    world: Any, artifact_terminal: str, tool_ctx: ToolContext
+) -> None:
+    world.terminals.add(
+        "run2", workspace_id=world.workspace_id, title="old", artifact_id="gone", command="x"
+    )
+    text = await TerminalListTool(world.scope).run(NoInput(), tool_ctx)
+    assert (
+        f'- id={artifact_terminal} | "smoke" | PowerShell [local] | running | controller=none '
+        "| runs artifact 'smoke' (not a shell) | SSD test PC" in text.splitlines()
+    )
+    assert "runs artifact 'old' (not a shell)" in text
+    assert "test SSDs set by the user" not in text
+
+
+async def test_artifact_list_shows_command_lines(world: Any, tool_ctx: ToolContext) -> None:
+    command_artifact(world, "Get-Disk | Format-List\nexit 0", cwd="C:\\work")
+    text = await ArtifactListTool(world.scope).run(NoInput(), tool_ctx)
+    assert text.splitlines()[1] == (
+        '- name="smoke" | environment=powershell (PowerShell [local]) '
+        "| command=Get-Disk | Format-List ⏎ exit 0 | cwd=C:\\work"
+    )
+
+
+async def test_command_artifacts_run_their_saved_line_in_every_mode(
+    world: Any, ws: str, tool_ctx: ToolContext
+) -> None:
+    line = "Clear-Disk -Number 2 -RemoveData"
+    command_artifact(world, line)
+    tool = ArtifactRunTool(world.scope)
+    for args in (
+        ArtifactRunInput(name="smoke"),
+        ArtifactRunInput(name="smoke", mode="terminal"),
+        ArtifactRunInput(name="smoke", mode="terminal", terminal_id="t1"),
+    ):
+        request = approval_of(tool, args, tool_ctx)
+        assert request.details["명령"] == line and request.force is True, args.mode
+        assert "disk:2" in str(request.details["사유"])
+        await tool.run(args, tool_ctx)
+    assert world.exec.calls[0]["command"] == line
+    assert [command for _, command, _ in world.terminals.commands] == [line, line]
+    # 추가 인수는 받지 않는다: 묻지 않고 실행하지 않는다.
+    extra = ArtifactRunInput(name="smoke", args=["-Confirm:$false"])
+    assert tool.approval(extra, tool_ctx) is None
+    with pytest.raises(ToolError, match="takes no extra arguments"):
+        await tool.run(extra, tool_ctx)
+    assert len(world.exec.calls) == 1 and len(world.terminals.commands) == 2
+
+
+async def test_command_artifacts_keep_the_remote_hop_exception(
+    world: Any, ws: str, tool_ctx: ToolContext
+) -> None:
+    command_artifact(world, "ssh lab 'nvme list'", environment_id="wsl:Ubuntu", name="remote")
+    tool = ArtifactRunTool(world.scope)
+    args = ArtifactRunInput(name="remote")
+    request = approval_of(tool, args, tool_ctx)
+    assert request.force is False and request.details["명령"] == "ssh lab 'nvme list'"
+    await tool.run(args, tool_ctx)
+    assert world.exec.calls[-1]["command"] == "ssh lab 'nvme list'"
+    # 같은 명령을 exec_command로 보내면 묻지 않고 거부한다.
+    exec_args = ExecCommandInput(environment_id="wsl:Ubuntu", command="ssh lab 'nvme list'")
+    assert ExecCommandTool(world.scope).approval(exec_args, tool_ctx) is None

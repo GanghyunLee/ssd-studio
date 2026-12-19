@@ -1,10 +1,12 @@
-import { CircleStop, SquareTerminal } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { Environment, Terminal } from "../../api";
+import { CircleStop, RotateCw, SquareTerminal } from "lucide-react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
+import type { Artifact, Environment, Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
+import { useArtifacts } from "../../state/artifacts";
 import { useEnvironments } from "../../state/catalog";
 import { useStudioEvents } from "../../state/events";
 import { usePreferences } from "../../state/preferences";
+import { useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { isTestDevicesChanged, useTerminals } from "../../state/terminals";
 import { Button } from "../ui/Button";
@@ -31,7 +33,13 @@ import { TerminalView } from "./TerminalView";
  */
 export function TerminalWorkspace() {
   const terminals = useTerminals();
-  const { activeWorkspace, visibleTerminals, activeTerminal, selectTerminal } = useSelection();
+  const { activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal } = useSelection();
+  const { workspaces } = useProjects();
+  const artifacts = useArtifacts(activeProject?.id ?? null);
+  const artifactNames = useMemo(
+    () => new Map((artifacts.data ?? []).map((artifact) => [artifact.id, artifact.name])),
+    [artifacts.data],
+  );
   const { resolvedTheme, terminalFontSize } = usePreferences();
   const notify = useNotify();
   const [unread, setUnread] = useState<ReadonlySet<string>>(() => new Set());
@@ -43,11 +51,17 @@ export function TerminalWorkspace() {
     setFocusRequest((previous) => ({ terminalId, seq: (previous?.seq ?? 0) + 1 }));
   }, []);
   const [closing, setClosing] = useState<Terminal | null>(null);
+  // Exited artifact tabs whose "다시 실행" request is in flight: one run per click, not per tap.
+  const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
+  const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
+  // The latest list, for steps that run after an await.
+  const terminalsRef = useRef(terminals.terminals);
   useEffect(() => {
     activeIdRef.current = activeId;
+    terminalsRef.current = terminals.terminals;
   });
 
   // Showing a tab clears its activity dot.
@@ -107,6 +121,63 @@ export function TerminalWorkspace() {
     }
   }
 
+  /** Runs an artifact in a new artifact terminal and shows its tab. Resolves whether it started. */
+  async function runArtifact(projectId: string, artifactId: string, workspaceId: string | null): Promise<boolean> {
+    try {
+      const terminal = await terminals.runArtifact(projectId, artifactId, {
+        ...(workspaceId ? { workspace_id: workspaceId } : {}),
+        ...(lastSize.current ?? {}),
+      });
+      select(terminal.id, true);
+      return true;
+    } catch (error) {
+      notify.error("실행 파일을 실행하지 못했습니다", error);
+      return false;
+    }
+  }
+
+  /** From the "+" menu: in the active workspace when it belongs to the artifact's project. */
+  function runFromMenu(artifact: Artifact) {
+    const workspaceId = activeWorkspace?.project_id === artifact.project_id ? activeWorkspace.id : null;
+    void runArtifact(artifact.project_id, artifact.id, workspaceId);
+  }
+
+  /**
+   * "다시 실행": the same artifact in the same workspace, in a new tab that replaces the finished
+   * one. The old tab closes only once the new run started (a failed run keeps its output) and only
+   * if it is still exited.
+   */
+  async function rerun(terminal: Terminal) {
+    const artifactId = terminal.artifact_id;
+    if (!artifactId || rerunningRef.current.has(terminal.id)) return;
+    const busy = (on: boolean) => {
+      if (on) rerunningRef.current.add(terminal.id);
+      else rerunningRef.current.delete(terminal.id);
+      setRerunning(new Set(rerunningRef.current));
+    };
+    busy(true);
+    try {
+      await rerunArtifact(terminal, artifactId);
+    } finally {
+      busy(false);
+    }
+  }
+
+  async function rerunArtifact(terminal: Terminal, artifactId: string) {
+    const workspaceId = terminal.workspace_id ?? null;
+    const projectId =
+      (workspaceId &&
+        Object.keys(workspaces).find((id) => workspaces[id]?.data?.some((workspace) => workspace.id === workspaceId))) ||
+      (activeProject && artifactNames.has(artifactId) ? activeProject.id : null);
+    if (!projectId) {
+      notify.error("실행 파일을 실행하지 못했습니다", new Error("이 터미널의 프로젝트를 찾을 수 없습니다."));
+      return;
+    }
+    if (!(await runArtifact(projectId, artifactId, workspaceId))) return;
+    const previous = terminalsRef.current.find((item) => item.id === terminal.id);
+    if (previous?.status === "exited") await close(previous);
+  }
+
   async function rename(terminalId: string, title: string) {
     try {
       await terminals.rename(terminalId, title);
@@ -161,7 +232,14 @@ export function TerminalWorkspace() {
         onSelect={select}
         onRename={rename}
         onClose={requestClose}
-        newTerminal={<NewTerminalMenu onOpen={(environment) => void openTerminal(environment)} />}
+        artifactName={(artifactId) => artifactNames.get(artifactId)}
+        newTerminal={
+          <NewTerminalMenu
+            onOpen={(environment) => void openTerminal(environment)}
+            artifacts={artifacts}
+            onRunArtifact={runFromMenu}
+          />
+        }
       />
       <div className="ss-terminal-stack">
         {terminals.terminals.map((terminal) => {
@@ -202,6 +280,8 @@ export function TerminalWorkspace() {
                   <ExitedBar
                     terminal={terminal}
                     onReopen={() => void openTerminal(terminal.environment)}
+                    rerunning={rerunning.has(terminal.id)}
+                    onRerun={() => void rerun(terminal)}
                     onClose={() => void close(terminal)}
                   />
                 )}
@@ -229,7 +309,15 @@ export function TerminalWorkspace() {
           message={
             <>
               <p>
-                <strong>{closing.title}</strong>의 셸과 실행 중인 프로세스가 종료됩니다.
+                {closing.artifact_id != null ? (
+                  <>
+                    <strong>{closing.title}</strong>에서 실행 중인 프로세스가 종료됩니다.
+                  </>
+                ) : (
+                  <>
+                    <strong>{closing.title}</strong>의 셸과 실행 중인 프로세스가 종료됩니다.
+                  </>
+                )}
               </p>
               {closing.controller === "agent" && <p>에이전트가 실행 중인 명령도 함께 중단됩니다.</p>}
             </>
@@ -242,7 +330,21 @@ export function TerminalWorkspace() {
   );
 }
 
-function ExitedBar({ terminal, onReopen, onClose }: { terminal: Terminal; onReopen: () => void; onClose: () => void }) {
+function ExitedBar({
+  terminal,
+  onReopen,
+  rerunning,
+  onRerun,
+  onClose,
+}: {
+  terminal: Terminal;
+  onReopen: () => void;
+  /** A "다시 실행" request is in flight: the button is busy until it settles. */
+  rerunning: boolean;
+  /** Artifact terminals: runs the artifact again in a new tab. */
+  onRerun: () => void;
+  onClose: () => void;
+}) {
   const ok = terminal.exit_code === 0;
   return (
     <div className="ss-terminal-exited" role="status">
@@ -260,9 +362,22 @@ function ExitedBar({ terminal, onReopen, onClose }: { terminal: Terminal; onReop
       <Button size="sm" variant="ghost" onClick={onClose}>
         탭 닫기
       </Button>
-      <Button size="sm" variant="secondary" disabled={!terminal.environment.available} onClick={onReopen}>
-        같은 환경으로 새 터미널
-      </Button>
+      {terminal.artifact_id != null ? (
+        <Button
+          size="sm"
+          variant="secondary"
+          icon={<RotateCw size={13} aria-hidden />}
+          disabled={!terminal.environment.available}
+          busy={rerunning}
+          onClick={onRerun}
+        >
+          다시 실행
+        </Button>
+      ) : (
+        <Button size="sm" variant="secondary" disabled={!terminal.environment.available} onClick={onReopen}>
+          같은 환경으로 새 터미널
+        </Button>
+      )}
     </div>
   );
 }

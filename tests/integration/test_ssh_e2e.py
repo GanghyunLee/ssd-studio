@@ -17,11 +17,14 @@ import asyncio
 import os
 import sys
 import time
+from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
 
 from ssd_studio.errors import ConflictError
+from ssd_studio.models import Terminal
+from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.environments import find_git_bash, find_posix_bash, find_ssh
 from ssd_studio.terminal import OutputEvent
 
@@ -133,6 +136,76 @@ async def test_remote_exit_status_ends_the_terminal(studio: SshStudio) -> None:
     assert exited.exit_code == 5
     (session,) = studio.server.sessions
     assert session.exit_status == 5 and not session.client_gone
+
+
+# ---- 산출물 터미널 (docs 9.3) ----
+
+
+async def _run_artifact(
+    studio: SshStudio, tmp_path: Path, command: str, cwd: str | None = None
+) -> Terminal:
+    services = studio.services
+    folder = tmp_path / "project"
+    folder.mkdir(exist_ok=True)
+    project = services.projects.register(str(folder))
+    artifact = services.artifacts.create(
+        project.id,
+        ArtifactSpec(
+            name="remote",
+            kind="command",
+            command=command,
+            environment_id=studio.environment_id,
+            cwd=cwd,
+        ),
+    )
+    return await services.artifacts.run(project.id, artifact.id)
+
+
+async def test_ssh_artifact_runs_its_command_and_ends_with_its_exit_code(
+    studio: SshStudio, tmp_path: Path
+) -> None:
+    (studio.server.home / "작업 폴더").mkdir()
+    terminal = await _run_artifact(studio, tmp_path, "echo out''put; pwd; exit 7", cwd="작업 폴더")
+    assert terminal.artifact_id and terminal.command == "echo out''put; pwd; exit 7"
+    exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
+    assert exited.exit_code == 7
+    text = studio.services.terminals.read_output(terminal.id)
+    assert "output" in text and "/작업 폴더" in text, text
+    # -tt로 터미널을 요청하고 BatchMode 없이 키 인증으로 접속했다.
+    launch = studio.launches[-1]
+    assert launch.product[1] == "-tt" and not any("BatchMode" in a for a in launch.product)
+    assert launch.product[-1] == "cd -- '작업 폴더' || exit 1\necho out''put; pwd; exit 7"
+    (session,) = studio.server.sessions
+    assert session.exit_status == 7
+
+
+async def test_ssh_artifact_does_not_run_when_the_remote_cwd_is_missing(
+    studio: SshStudio, tmp_path: Path
+) -> None:
+    terminal = await _run_artifact(studio, tmp_path, "echo ran''here", cwd="no such dir")
+    exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
+    assert exited.exit_code == 1
+    assert "ranhere" not in studio.services.terminals.read_output(terminal.id)
+
+
+# 원격 Windows 셸에서도 명령의 종료 코드가 탭의 종료 코드다. PowerShell은 실패한 네이티브 명령의
+# 코드를 에필로그가 되살린다.
+_WINDOWS_ARTIFACT = {
+    "cmd": ("echo a^b & exit /b 4", 4),
+    "powershell": ("Write-Output ('a' + 'b'); cmd /c exit 5", 5),
+}
+
+
+@pytest.mark.parametrize("remote_family", ["cmd", "powershell"], indirect=True)
+async def test_ssh_artifact_exit_codes_on_windows_remote_shells(
+    studio: SshStudio, tmp_path: Path
+) -> None:
+    command, code = _WINDOWS_ARTIFACT[studio.server.shell.family]
+    terminal = await _run_artifact(studio, tmp_path, command)
+    exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
+    text = studio.services.terminals.read_output(terminal.id)
+    assert exited.exit_code == code, text
+    assert "ab" in text
 
 
 # ---- 에이전트 명령(공유 터미널) ----

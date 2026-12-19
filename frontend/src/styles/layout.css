@@ -273,10 +273,6 @@
   width: 1px;
 }
 
-.ss-separator--horizontal {
-  height: 1px;
-}
-
 .ss-separator::after {
   content: "";
   position: absolute;
@@ -287,10 +283,6 @@
 
 .ss-separator--vertical::after {
   inset: 0 -1px;
-}
-
-.ss-separator--horizontal::after {
-  inset: -1px 0;
 }
 
 .ss-separator[data-separator="hover"]::after,

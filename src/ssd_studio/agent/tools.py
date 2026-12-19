@@ -63,7 +63,7 @@ from ssd_studio.agent.command_policy import (
     decide,
     remote_hop_message,
 )
-from ssd_studio.agent.scope import WorkspaceScope, one_line, target_label
+from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line, target_label
 from ssd_studio.agent.terminal_input import CLEAN_LINE, TerminalLine
 from ssd_studio.errors import StudioError
 from ssd_studio.models import (
@@ -215,6 +215,8 @@ class _CommandCall:
     """명령을 입력할 기존 터미널(대화형 컨테이너 진입 뒤 지정을 지울 곳)."""
     test_devices: _TestDevices | None = None
     """그 터미널이 test 환경이면 지정 상태."""
+    refusal: str | None = None
+    """묻지 않고 실행하지 않는 까닭(셸이 아닌 산출물 터미널에 명령 실행). 모델에 오류로 돌려준다."""
 
     @property
     def designated(self) -> tuple[str, ...] | None:
@@ -463,6 +465,25 @@ def _show_controls(text: str) -> str:
     return "".join(show(char) for char in text)
 
 
+def _not_shell(terminal: Terminal) -> str:
+    """산출물 터미널(docs 9.3)에 명령을 실행하려 할 때 모델에 돌려줄 안내."""
+    return (
+        f"Nothing was run: terminal '{terminal.id}' is not a shell. It runs a registered "
+        "artifact as one process that ends when the command ends, so commands cannot be typed "
+        "into it. Use terminal_read to see its output and terminal_send_input to answer a prompt "
+        "of the running program; run commands in a shell terminal (terminal_list, terminal_open)."
+    )
+
+
+def _no_extra_args(artifact: Artifact) -> str:
+    """추가 인수를 준 `command` 산출물 실행(docs 9.1)에 모델에 돌려줄 안내."""
+    return (
+        f"Nothing was run: artifact '{artifact.name}' is a saved command line, which runs exactly "
+        "as registered and takes no extra arguments. Call artifact_run again without args, or ask "
+        "the user to register another artifact with the arguments you need."
+    )
+
+
 def _terminal_header(terminal: Terminal) -> str:
     return (
         f'Target: terminal "{one_line(terminal.title, 60)}" [id {terminal.id}] — '
@@ -693,8 +714,12 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         return call, risk, decision
 
     def approval(self, args: InputT, ctx: ToolContext) -> ToolApprovalRequest | None:
-        """다른 호스트로 넘어가는 명령은 묻지 않는다(None). `run()`이 실행하지 않고 안내한다."""
-        call, risk, decision = self._judge(self._command_call(args))
+        """다른 호스트로 넘어가는 명령과 셸이 아닌 산출물 터미널에 보내는 명령은 묻지 않는다(None).
+        `run()`이 실행하지 않고 안내한다."""
+        call = self._command_call(args)
+        if call.refusal is not None:
+            return None
+        call, risk, decision = self._judge(call)
         approved = self._approved
         approved[(ctx.run_id, ctx.call_id)] = _Approved(
             call.text, frozenset(risk.ops), call.where, decision.force, call.guard(risk)
@@ -749,8 +774,11 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         생겼으면 실행하지 않는다. 승인 기록이 없으면(밀려남, 직접 호출) 묻지 않고 실행할 수 있는
         판정(normal)일 때만 실행한다.
         """
-        call, risk, decision = self._judge(self._command_call(args))
+        call = self._command_call(args)
         approved = self._approved.pop((ctx.run_id, ctx.call_id), None)
+        if call.refusal is not None:
+            raise ToolError(call.refusal)
+        call, risk, decision = self._judge(call)
         if decision.refuse:
             raise ToolError(remote_hop_message(decision.refuse))
         if approved is None:
@@ -810,7 +838,13 @@ class TerminalListTool(_StudioTool[NoInput]):
                 line += f" | started in {one_line(terminal.cwd, 160)}"
             if terminal.agent_command:
                 line += f" | running: {one_line(terminal.agent_command, 80)}"
-            if terminal.environment.role == "test":
+            note = self._scope.artifact_note(terminal)
+            if note is not None:
+                # 셸이 아니어서 테스트 SSD 지정이 없다(docs 9.3).
+                line += f" | {note}"
+                if terminal.environment.role == "test":
+                    line += " | SSD test PC"
+            elif terminal.environment.role == "test":
                 # 지정은 사용자만 바꾼다. 에이전트는 어느 장치에 묻지 않고 쓸 수 있는지만 안다.
                 devices = ", ".join(terminal.test_devices) or "none"
                 line += f" | SSD test PC, test SSDs set by the user: {one_line(devices, 300)}"
@@ -941,6 +975,8 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
             "터미널": _terminal_ko(terminal, args.terminal_id),
             "명령": args.command,
         }
+        if terminal is not None and terminal.artifact_id is not None:
+            return _CommandCall(details, args.command, None, refusal=_not_shell(terminal))
         line = self._terminal_line(terminal)
         left_over = _left_over(line)
         if left_over is not None:
@@ -1136,8 +1172,9 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
 class ArtifactListTool(_StudioTool[NoInput]):
     name = "artifact_list"
     description = (
-        "List the CLI artifacts (build outputs, test tools) registered for the current project: "
-        "name, execution environment, path, default arguments and description."
+        "List the CLI artifacts (build outputs, test tools, saved command lines) registered for "
+        "the current project: name, execution environment, path and default arguments or the "
+        "saved command line, and description."
     )
     input_model = NoInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_ARTIFACT_READ})
@@ -1156,7 +1193,7 @@ class ArtifactListTool(_StudioTool[NoInput]):
             target = target_label(environment) if environment else "unknown environment"
             line = (
                 f'- name="{one_line(artifact.name, 80)}" | environment={artifact.environment_id} '
-                f"({target}) | path={one_line(artifact.path, 200)}"
+                f"({target}) | {artifact_target(artifact, 200)}"
             )
             if artifact.args:
                 line += f" | default args={one_line(' '.join(artifact.args), 200)}"
@@ -1183,8 +1220,8 @@ class ArtifactRunInput(BaseModel):
     )
     terminal_id: str | None = Field(
         default=None,
-        description='For mode "terminal": an existing terminal of the artifact\'s environment. '
-        "Omit to open a new one (not possible for SSH environments).",
+        description='For mode "terminal": an existing shell terminal of the artifact\'s '
+        "environment. Omit to open a new one (not possible for SSH environments).",
     )
     timeout_seconds: TimeoutSeconds = 120
 
@@ -1192,9 +1229,11 @@ class ArtifactRunInput(BaseModel):
 class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
     name = "artifact_run"
     description = (
-        "Run a registered artifact in its own execution environment. The command line is "
-        "built from the registered path and default arguments plus your extra arguments; a "
-        "relative artifact path is resolved against the current workspace directory. The "
+        "Run a registered artifact in its own execution environment. For a path artifact the "
+        "command line is built from the registered path and default arguments plus your extra "
+        "arguments; a relative artifact path is resolved against the current workspace "
+        "directory. A command artifact runs its saved command line as is and takes no extra "
+        "arguments. The "
         "result states the execution target; an artifact that talks to a storage device acts "
         "on the devices of that machine."
     )
@@ -1207,8 +1246,16 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
 
     def _command_call(self, args: ArtifactRunInput) -> _CommandCall:
         details: dict[str, object] = {"작업": "산출물 실행", "산출물": args.name}
+        if args.mode == "terminal" and args.terminal_id is not None:
+            # 산출물 터미널은 셸이 아니다(docs 9.3). 묻지 않고 실행하지 않는다.
+            target = self._scope.find_terminal(args.terminal_id)
+            if target is not None and target.artifact_id is not None:
+                return _CommandCall(details, args.name, None, refusal=_not_shell(target))
         try:
             artifact = self._artifact(args.name)
+            if artifact.kind == "command" and args.args:
+                # 저장한 명령 줄은 그대로 실행한다(docs 9.1). 묻지 않고 실행하지 않는다.
+                return _CommandCall(details, args.name, None, refusal=_no_extra_args(artifact))
             command = self._command(artifact, args.args)
         except (StudioError, ToolError) as exc:
             # 실행 단계에서 같은 오류로 끝난다. 알 수 있는 내용만 보여 주고 승인은 그대로 요구한다.

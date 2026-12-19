@@ -1,0 +1,253 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { beforeEach, describe, expect, it, vi } from "vitest";
+import type { Artifact, Terminal } from "../../api";
+import {
+  environmentFixture,
+  FakeWebSocket,
+  jsonResponse,
+  projectFixture,
+  renderStudio,
+  terminalFixture,
+  workspaceFixture,
+} from "../../test/harness";
+import { TerminalWorkspace } from "./TerminalWorkspace";
+
+vi.mock("./TerminalView", () => ({
+  TerminalView: ({ terminal }: { terminal: Terminal }) => <div data-testid={`xterm-${terminal.id}`} />,
+}));
+
+const wsl = environmentFixture({ id: "wsl:Ubuntu", kind: "wsl", location: "wsl", label: "Ubuntu" });
+const cmd = environmentFixture({ id: "cmd", kind: "cmd", label: "CMD", available: false, detail: "cmd.exe를 찾을 수 없음" });
+const worktree = workspaceFixture({ id: "w2", path: "D:\\work\\firmware-x", kind: "worktree", branch: "x", is_main: false });
+
+function artifact(overrides: Partial<Artifact>): Artifact {
+  return {
+    id: "a1",
+    project_id: "p1",
+    name: "smart-log",
+    kind: "program",
+    path: "./out/smart-log",
+    command: null,
+    environment_id: "wsl:Ubuntu",
+    args: ["-H"],
+    cwd: null,
+    description: null,
+    ...overrides,
+  };
+}
+
+const smart = artifact({});
+const build = artifact({
+  id: "a2",
+  name: "build",
+  kind: "command",
+  path: null,
+  command: "cd build\nmake -j8",
+  args: [],
+  environment_id: "powershell",
+});
+const legacy = artifact({ id: "a3", name: "legacy", environment_id: "cmd" });
+const gone = artifact({ id: "a4", name: "gone", environment_id: "ssh:deleted" });
+
+function routes(overrides: Record<string, unknown> = {}) {
+  return {
+    "GET /api/studio/projects": [projectFixture()],
+    "GET /api/studio/projects/p1/workspaces": [workspaceFixture(), worktree],
+    "GET /api/studio/terminals": [terminalFixture({ id: "t1", workspace_id: "w2", environment: wsl, title: "Ubuntu" })],
+    "GET /api/studio/environments": [environmentFixture(), cmd, wsl],
+    "GET /api/studio/projects/p1/artifacts": [smart, build, legacy, gone],
+    ...overrides,
+  };
+}
+
+async function openMenu(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(await screen.findByRole("button", { name: "새 터미널" }));
+  return screen.getByRole("menu", { name: "새 터미널" });
+}
+
+describe("NewTerminalMenu artifacts", () => {
+  beforeEach(() => {
+    FakeWebSocket.reset();
+    window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w2" }));
+  });
+
+  it("lists the active project's artifacts between the environments and management", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, { routes: routes() });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    const menu = await openMenu(user);
+
+    const section = await within(menu).findByRole("group", { name: "실행 파일 · firmware" });
+    const groups = within(menu).getAllByRole("group").map((group) => group.getAttribute("aria-label"));
+    expect(groups).toEqual(["로컬", "WSL", "원격 SSH", "실행 파일 · firmware", null]);
+
+    await waitFor(() => expect(within(section).getByRole("menuitem", { name: /smart-log/ })).toBeInTheDocument());
+    const items = within(section).getAllByRole("menuitem");
+    expect(items.map((item) => item.querySelector(".ss-menu__label")?.textContent)).toEqual([
+      "smart-log",
+      "build",
+      "legacy",
+      "gone",
+      "실행 파일 추가…",
+      "실행 파일 관리…",
+    ]);
+    expect(items[0]).toHaveTextContent("Ubuntu · ./out/smart-log -H");
+    expect(items[0]).not.toHaveAttribute("aria-disabled");
+    // A command line shows its first line.
+    expect(items[1]).toHaveTextContent("PowerShell · cd build …");
+    // Unavailable or unlisted environments: disabled, saying why.
+    expect(items[2]).toHaveAttribute("aria-disabled", "true");
+    expect(items[2]).toHaveTextContent("사용할 수 없음 · cmd.exe를 찾을 수 없음");
+    expect(items[3]).toHaveAttribute("aria-disabled", "true");
+    expect(items[3]).toHaveTextContent("실행 환경이 목록에 없음 · ssh:deleted");
+  });
+
+  it("runs an artifact in the active workspace and selects the new tab", async () => {
+    const user = userEvent.setup();
+    const bodies: unknown[] = [];
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "POST /api/studio/projects/p1/artifacts/a1/run": ({ body }: { body: unknown }) => {
+          bodies.push(body);
+          return terminalFixture({
+            id: "t7",
+            title: "smart-log",
+            environment: wsl,
+            workspace_id: "w2",
+            artifact_id: "a1",
+            command: "./out/smart-log -H",
+          });
+        },
+      }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    const menu = await openMenu(user);
+    await user.click(await within(menu).findByRole("menuitem", { name: /smart-log/ }));
+
+    await waitFor(() => expect(bodies).toEqual([{ workspace_id: "w2" }]));
+    expect(await screen.findByRole("tab", { name: /smart-log/, selected: true })).toBeInTheDocument();
+    // No confirmation, no shell terminal opened and typed into.
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.some((call) => call.method === "POST" && call.path === "/api/studio/terminals")).toBe(false);
+  });
+
+  it("says why a run failed", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "POST /api/studio/projects/p1/artifacts/a1/run": () =>
+          jsonResponse({ error: { code: "environment_unavailable", message: "Ubuntu를 사용할 수 없습니다" } }, 409),
+      }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    const menu = await openMenu(user);
+    await user.click(await within(menu).findByRole("menuitem", { name: /smart-log/ }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("실행 파일을 실행하지 못했습니다: Ubuntu를 사용할 수 없습니다");
+  });
+
+  it("shows only a disabled row without an active project", async () => {
+    window.localStorage.removeItem("ssd-studio.selection");
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes() });
+    const menu = await openMenu(user);
+    const section = within(menu).getByRole("group", { name: "실행 파일" });
+    const items = within(section).getAllByRole("menuitem");
+    expect(items).toHaveLength(1);
+    expect(items[0]).toHaveTextContent("선택된 프로젝트가 없습니다");
+    expect(items[0]).toHaveAttribute("aria-disabled", "true");
+    expect(calls.some((call) => call.path.endsWith("/artifacts"))).toBe(false);
+  });
+
+  it("shows loading, then a reload row when the list failed", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => {
+      release = resolve;
+    });
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/projects/p1/artifacts": async () => {
+          await pending;
+          return fail ? jsonResponse({ error: { code: "internal", message: "읽지 못함" } }, 500) : [smart];
+        },
+      }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    let menu = await openMenu(user);
+    let section = within(menu).getByRole("group", { name: "실행 파일 · firmware" });
+    expect(within(section).getByRole("menuitem", { name: "실행 파일 목록을 불러오는 중…" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+    // Adding and managing work while the list loads.
+    expect(within(section).getByRole("menuitem", { name: "실행 파일 추가…" })).not.toHaveAttribute("aria-disabled");
+
+    await act(async () => release());
+    await user.keyboard("{Escape}");
+    menu = await openMenu(user);
+    section = within(menu).getByRole("group", { name: "실행 파일 · firmware" });
+    fail = false;
+    await user.click(await within(section).findByRole("menuitem", { name: /실행 파일 목록을 불러오지 못했습니다/ }));
+
+    menu = await openMenu(user);
+    expect(await within(menu).findByRole("menuitem", { name: /smart-log/ })).toBeInTheDocument();
+  });
+
+  it("opens the add dialog with the active terminal's environment", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, { routes: routes() });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "실행 파일 추가…" }));
+
+    const dialog = screen.getByRole("dialog", { name: "실행 파일 추가" });
+    expect(dialog).toHaveTextContent("프로젝트 firmware");
+    expect(within(dialog).getByLabelText("실행 환경")).toHaveValue("wsl:Ubuntu");
+  });
+
+  it("opens settings › 실행 파일 from 실행 파일 관리…", async () => {
+    const user = userEvent.setup();
+    const { shell } = renderStudio(<TerminalWorkspace />, { routes: routes() });
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "실행 파일 관리…" }));
+    expect(shell.openSettings).toHaveBeenCalledWith("artifacts");
+  });
+
+  it("follows artifacts_changed", async () => {
+    const user = userEvent.setup();
+    let list: Artifact[] = [smart];
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({ "GET /api/studio/projects/p1/artifacts": () => list }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"));
+    if (!events) throw new Error("events socket missing");
+    act(() => events.open());
+
+    list = [smart, artifact({ id: "a5", name: "fio-run" })];
+    act(() => events.receive({ type: "artifacts_changed", project_id: "p1" }));
+    const menu = await openMenu(user);
+    expect(await within(menu).findByRole("menuitem", { name: /fio-run/ })).toBeInTheDocument();
+  });
+
+  it("closes the add dialog when its project is unregistered meanwhile", async () => {
+    const user = userEvent.setup();
+    let projects = [projectFixture()];
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({ "GET /api/studio/projects": () => projects }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    const menu = await openMenu(user);
+    await user.click(within(menu).getByRole("menuitem", { name: "실행 파일 추가…" }));
+    expect(screen.getByRole("dialog", { name: "실행 파일 추가" })).toHaveTextContent("프로젝트 firmware");
+
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"));
+    if (!events) throw new Error("events socket missing");
+    act(() => events.open());
+    projects = [];
+    act(() => events.receive({ type: "projects_changed" }));
+    await waitFor(() => expect(screen.queryByRole("dialog", { name: "실행 파일 추가" })).not.toBeInTheDocument());
+  });
+});

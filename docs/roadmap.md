@@ -24,9 +24,9 @@ MVP(1~2단계) 이후의 계획이다. 3단계의 "구현한 것"을 빼면 아�
   - 시스템 디스크는 막지 않고 항상 묻는다. 지정 목록에 넣어도 묻는다. 개발 중인 S/W의 OS 디스크 차단 기능을 시험할 수 있어야 하기 때문이다.
 - **테스트 PC 계정 권한으로 하는 실제 차단**: 지금 정책은 묻기만 한다. 테스트 PC에서 에이전트가 쓰는 계정의 장치 접근 권한(udev 규칙, 그룹 등)으로 지정하지 않은 장치를 실제로 막는다.
 - **Codex Provider**: agent-loom에 `agent-codex` 패키지를 추가한다. Codex의 자체 하네스와 프롬프트를 유지하고 호스트 Tool은 MCP로 노출한다. 현재 agent-loom에는 Codex 런타임이 없다.
-- **`sds` CLI**: 프로젝트, 터미널, 테스트 환경, 장치, 산출물 배포, 동결건조, QA를 관리하는 인터페이스다. 장치 명령을 중계하는 도구가 아니다. 실행 중인 SSD Studio 서버의 REST API를 호출하고 GUI와 같은 Service API를 쓴다(`sds help`, `sds help <명령>`). 테스트 SSD 지정과 승인은 사용자만 하므로, 에이전트가 `sds`로 스스로 지정하거나 승인할 수 없어야 한다.
+- **`sds` CLI**: 프로젝트, 터미널, 테스트 환경, 장치, 산출물 배포, 동결건조, QA를 관리하는 인터페이스다. 장치 명령을 중계하는 도구가 아니다. 실행 중인 SSD Studio 서버의 REST API를 호출하고 GUI와 같은 Service API를 쓴다(`sds help`, `sds help <명령>`). 테스트 SSD 지정, 승인, 산출물 등록은 사용자만 하므로, 에이전트가 `sds`로 스스로 지정·승인하거나 산출물을 등록할 수 없어야 한다(`artifact_run`의 다른 호스트 예외가 이 전제에 기댄다, [architecture.md](architecture.md) 7.5).
 - **산출물 배포**: SSH/WSL 대상으로 산출물 복사 후 실행.
-- **공유 터미널 안정화**: 셸 통합(OSC 133)으로 명령 경계와 exit code를 sentinel 없이 수집.
+- **공유 터미널 안정화**: 셸 통합(OSC 133)으로 명령 경계와 exit code를 sentinel 없이 수집. 그러면 실행 파일 탭이 명령 뒤에 셸로 남고 같은 탭에서 다시 실행할 수 있다(지금은 명령 프로세스가 끝나면 탭도 끝난다, [architecture.md](architecture.md) 9.3).
 - 데스크톱 셸(pywebview) 패키징.
 
 ## 4. SSD Freeze-Dry (동결건조)

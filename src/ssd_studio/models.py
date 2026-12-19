@@ -83,13 +83,25 @@ class Terminal(_Model):
     test_devices: list[str] = []
     # 지정 버전. 지정·해제·역할 변경·종료 때 오른다. 지정 PUT이 기대 버전으로 보낸다.
     test_devices_version: int = 0
+    # 산출물 터미널(docs 9.3): 셸이 아니라 `command` 한 줄을 실행하고 끝나는 프로세스.
+    # 셸 터미널은 둘 다 None이다.
+    artifact_id: str | None = None
+    command: str | None = None
+
+
+ArtifactKind = Literal["program", "command"]
 
 
 class Artifact(_Model):
+    """`program`: `path`(+ `args`)를 인용해 실행한다. `command`: 실행 환경 셸 문법의 명령 줄을
+    그대로 실행한다(docs 9.1). `kind`가 없는 옛 `studio.json` 항목은 `program`으로 읽는다."""
+
     id: str
     project_id: str
     name: str
-    path: str
+    kind: ArtifactKind = "program"
+    path: str | None = None
+    command: str | None = None
     environment_id: str
     args: list[str] = []
     cwd: str | None = None

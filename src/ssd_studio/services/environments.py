@@ -61,6 +61,8 @@ _PS_EPILOGUE = "if(-not $?){if($LASTEXITCODE){exit $LASTEXITCODE};exit 1}"
 # 피한다(%확장은 한 번만 일어나 값 안의 %VAR%는 안쪽 cmd가 평소대로 확장한다).
 _CMD_EXEC_VAR = "SSD_STUDIO_EXEC"
 _CMD_OUTER = f"chcp 65001 >nul 2>&1 & %{_CMD_EXEC_VAR}%"
+# 산출물 터미널(docs 9.3): 같은 전달 방식이지만 대화형 CMD 터미널과 같은 코드페이지를 쓴다.
+_CMD_OUTER_TERMINAL = f"%{_CMD_EXEC_VAR}%"
 _CMD_SPECIAL = frozenset('^&|<>()"')
 _WSL_DISTRO = re.compile(r"[A-Za-z0-9._-]+")
 _HOST = re.compile(r"[A-Za-z0-9_.:%\[\]-]+")
@@ -276,6 +278,58 @@ class EnvironmentService:
         spec = self._exec_spec(environment_id, command, cwd)
         return replace(spec, unset_env=self._protected.names)
 
+    def command_terminal_launch(
+        self, environment_id: str, command: str, cwd: str | None
+    ) -> tuple[Environment, LaunchSpec]:
+        """산출물 터미널의 실행 명세(docs 9.3). 셸이 명령 한 줄을 실행하고 끝난다.
+
+        PTY에서 도는 대화형 프로세스다. 프로세스 종료 코드가 명령의 종료 코드다. 사용자가 그 탭에서
+        프롬프트(`Read-Host`, SSH 비밀번호·호스트 키 확인)에 답할 수 있게 비대화형 옵션
+        (`-NonInteractive`, `BatchMode`)을 쓰지 않는다.
+        """
+        spec = self._command_terminal_spec(environment_id, command, cwd)
+        return self.get(environment_id), replace(spec, unset_env=self._protected.names)
+
+    def _command_terminal_spec(
+        self, environment_id: str, command: str, cwd: str | None
+    ) -> LaunchSpec:
+        _check_command(command, cwd)
+        if environment_id.startswith("ssh:"):
+            host = self._ssh_host_for(environment_id)
+            if host.remote_shell == "cmd":
+                command = _single_cmd_line(command)
+            if host.remote_shell == "powershell":
+                # 원격 PowerShell의 -Command도 네이티브 명령의 종료 코드를 0/1로 뭉갠다.
+                command = f"{command}\n{_PS_EPILOGUE}"
+            remote = _with_remote_cwd(host.remote_shell, command, cwd)
+            # -tt: 원격 프로그램이 터미널을 얻어 대화형으로 돈다. BatchMode를 쓰지 않아 비밀번호와
+            # 처음 보는 호스트 키 확인을 이 탭에서 사용자가 입력한다.
+            argv = [self._require_ssh(), "-tt", *_ssh_options(host), "--", host.host, remote]
+            return LaunchSpec(argv, shell_family=host.remote_shell)
+        shell = self._local_shell(environment_id)
+        kind = shell.environment.kind
+        if kind == "wsl":
+            return self._exec_spec(environment_id, command, cwd)
+        exe = shell.executable
+        local_cwd = _local_cwd(cwd)
+        if kind == "powershell":
+            # 대화형 터미널처럼 프로필을 읽는다(그래서 `exec_command`의 -NoProfile 실행과
+            # 별칭·함수가 다를 수 있다). 프로필이 위치를 바꿨을 수 있으므로 작업 폴더로 다시
+            # 이동한다(원격과 같은 try/catch: 실패하면 명령을 실행하지 않고 1로 끝난다. 프로필이
+            # 위치를 바꿔도 같은 폴더이도록 절대 경로로). 에필로그가 네이티브 명령의 종료 코드를
+            # 되살린다.
+            script = f"{command}\n{_PS_EPILOGUE}"
+            if cwd:
+                local_cwd = str(Path(local_cwd).absolute())
+                script = _with_remote_cwd("powershell", script, local_cwd)
+            argv = [exe, "-NoLogo", "-Command", script]
+            return LaunchSpec(argv, "powershell", cwd=local_cwd)
+        if kind == "cmd":
+            return _cmd_spec(exe, command, local_cwd, _CMD_OUTER_TERMINAL)
+        # gitbash, bash: 로그인 셸이어야 Git Bash의 PATH(/usr/bin 등)가 잡힌다.
+        argv = [exe, "--login", "-c", command]
+        return LaunchSpec(argv, "posix", cwd=local_cwd, env=dict(shell.env))
+
     def _terminal_spec(
         self, environment_id: str, cwd: str | None
     ) -> tuple[Environment, LaunchSpec]:
@@ -307,13 +361,7 @@ class EnvironmentService:
         return environment, LaunchSpec(argv, family, cwd=local_cwd, env=dict(shell.env))
 
     def _exec_spec(self, environment_id: str, command: str, cwd: str | None) -> LaunchSpec:
-        if not command.strip():
-            raise InvalidRequestError("명령이 비어 있다.")
-        if "\x00" in command:
-            raise InvalidRequestError("명령에 NUL 문자를 쓸 수 없다.")
-        if cwd and _NUL_OR_NEWLINE.search(cwd):
-            # 원격에서는 cd 줄을 끊어 뒤를 명령으로 실행시킬 수 있다. 정상 경로에는 없다.
-            raise InvalidRequestError("작업 디렉터리에 NUL·줄바꿈 문자를 쓸 수 없다.")
+        _check_command(command, cwd)
         if environment_id.startswith("ssh:"):
             host = self._ssh_host_for(environment_id)
             if host.remote_shell == "cmd":
@@ -353,11 +401,7 @@ class EnvironmentService:
             argv = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
             return LaunchSpec(argv, "powershell", cwd=local_cwd)
         if kind == "cmd":
-            line = _single_cmd_line(command)
-            escaped = "".join(f"^{ch}" if ch in _CMD_SPECIAL else ch for ch in line)
-            inner = f'"{exe}" /d /s /c ^"{escaped}^"'
-            argv = [exe, "/d", "/v:off", "/s", "/c", _CMD_OUTER]
-            return LaunchSpec(argv, "cmd", cwd=local_cwd, env={_CMD_EXEC_VAR: inner})
+            return _cmd_spec(exe, command, local_cwd, _CMD_OUTER)
         # gitbash, bash: 로그인 셸이어야 Git Bash의 PATH(/usr/bin 등)가 잡힌다.
         return LaunchSpec([exe, "-lc", command], "posix", cwd=local_cwd, env=dict(shell.env))
 
@@ -441,6 +485,16 @@ class EnvironmentService:
         return ssh
 
 
+def claude_shell_environment_id(tool_name: str) -> str:
+    """Claude Code 자체 셸 Tool(`Bash`, `PowerShell`)이 도는 로컬 실행 환경 id(docs 7.7, 9.4).
+
+    Claude는 Studio 서버 기계에서 돈다. Windows의 `Bash`는 Git Bash(`gitbash`)다.
+    """
+    if tool_name == "PowerShell":
+        return "powershell"
+    return "gitbash" if _IS_WINDOWS else "bash"
+
+
 _FAMILY: dict[str, ShellFamily] = {
     "powershell": "powershell",
     "cmd": "cmd",
@@ -505,6 +559,28 @@ def _with_remote_cwd(family: ShellFamily, command: str, cwd: str | None) -> str:
     # sshd는 명령을 `cmd /c <한 줄>`로 실행한다. `&`는 `||`보다 약하게 묶여
     # `(cd || exit /b 1) & command`로 읽히고, `exit /b`는 `/c` 줄의 나머지를 실행하지 않고 끝낸다.
     return f"cd /d {quote_cmd(cwd)} || exit /b 1 & {command}"
+
+
+def _cmd_spec(exe: str, command: str, cwd: str, outer: str) -> LaunchSpec:
+    """바깥 cmd가 환경 변수로 받은 안쪽 cmd 줄을 실행한다(바깥 cmd의 인용 규칙을 피한다).
+
+    `outer`: exec는 `chcp 65001` 뒤에 실행하고, 산출물 터미널은 그대로 실행한다.
+    """
+    line = _single_cmd_line(command)
+    escaped = "".join(f"^{ch}" if ch in _CMD_SPECIAL else ch for ch in line)
+    inner = f'"{exe}" /d /s /c ^"{escaped}^"'
+    argv = [exe, "/d", "/v:off", "/s", "/c", outer]
+    return LaunchSpec(argv, "cmd", cwd=cwd, env={_CMD_EXEC_VAR: inner})
+
+
+def _check_command(command: str, cwd: str | None) -> None:
+    if not command.strip():
+        raise InvalidRequestError("명령이 비어 있다.")
+    if "\x00" in command:
+        raise InvalidRequestError("명령에 NUL 문자를 쓸 수 없다.")
+    if cwd and _NUL_OR_NEWLINE.search(cwd):
+        # 원격에서는 cd 줄을 끊어 뒤를 명령으로 실행시킬 수 있다. 정상 경로에는 없다.
+        raise InvalidRequestError("작업 디렉터리에 NUL·줄바꿈 문자를 쓸 수 없다.")
 
 
 def _single_cmd_line(command: str) -> str:

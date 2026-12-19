@@ -152,6 +152,8 @@ class FakeTerminals:
 
     def set_test_devices(self, terminal_id: str, devices: list[str]) -> Terminal:
         terminal = self.get(terminal_id)
+        if terminal.artifact_id is not None:
+            raise ConflictError("산출물 터미널이다", code="not_shell_terminal")
         if terminal.environment.role != "test":
             raise ConflictError("test 환경이 아니다", code="environment_not_test")
         if terminal.status != "running":
@@ -263,16 +265,28 @@ class FakeTerminals:
         title: str | None = None,
         cols: int = 120,
         rows: int = 30,
+        command: str | None = None,
+        artifact_id: str | None = None,
     ) -> Terminal:
         if self.error is not None:
             raise self.error
-        self.created.append({"environment_id": environment_id, "cwd": cwd, "title": title})
+        self.created.append(
+            {
+                "environment_id": environment_id,
+                "cwd": cwd,
+                "title": title,
+                "command": command,
+                "artifact_id": artifact_id,
+            }
+        )
         return self.add(
             f"new{len(self.created)}",
             environment_id,
             workspace_id=workspace_id,
             title=title or ENVIRONMENTS[environment_id][0].label,
             cwd=cwd,
+            command=command,
+            artifact_id=artifact_id,
         )
 
     async def run_command(
@@ -283,7 +297,8 @@ class FakeTerminals:
         timeout: float = 120.0,  # noqa: ASYNC109
         guard: WriteGuard | None = None,
     ) -> CommandResult:
-        self.get(terminal_id)
+        if self.get(terminal_id).artifact_id is not None:
+            raise ConflictError("산출물 터미널이다", code="not_shell_terminal")
         if self.error is not None:
             raise self.error
         self._before_write(terminal_id, guard)
@@ -374,7 +389,6 @@ def world(tmp_path: Path) -> World:
         events,
         projects,
         cast(Any, environments),
-        cast(Any, exec_service),
         cast(Any, terminals),
     )
     services = StudioServices(

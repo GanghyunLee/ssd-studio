@@ -1,49 +1,118 @@
 import { useId, useState, type FormEvent } from "react";
-import { errorMessage, type Artifact, type ArtifactInput, type Environment } from "../../api";
+import {
+  errorMessage,
+  type Artifact,
+  type ArtifactInput,
+  type ArtifactKind,
+  type Environment,
+} from "../../api";
 import { useEnvironments } from "../../state/catalog";
 import { useApi } from "../../state/StudioContext";
+import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { groupEnvironments, LOCATION_META } from "../terminal/environment";
 import { cleanPath } from "../paths";
 import { joinArgs, splitArgs } from "./args";
+import { isCmdEnvironment, MAX_COMMAND_LENGTH, normalizeNewlines, sshHostId } from "./artifactText";
+
+/**
+ * Values the "에이전트 명령 고정" dialog starts with (architecture.md §9.4): always a command
+ * line, the description left empty.
+ */
+export interface ArtifactPrefill {
+  kind: "command";
+  environmentId: string;
+  command: string;
+  /** Empty: the workspace folder at run time. */
+  cwd: string;
+  name: string;
+  /** Extra help under 작업 폴더 (Claude shell calls: the folder the agent used may differ). */
+  cwdHint?: string;
+}
 
 export interface ArtifactEditorProps {
   projectId: string;
+  /** Shown in the dialog so it is clear where the artifact is registered. */
+  projectName?: string;
   /** `null` registers a new artifact. */
   artifact: Artifact | null;
   /** Preselected environment for a new artifact (e.g. the active terminal's). */
   defaultEnvironmentId?: string;
-  onSaved: (artifact: Artifact) => void;
+  /** Pins an agent command: titled "에이전트 명령 고정", fields filled from the tool call. */
+  prefill?: ArtifactPrefill;
+  onSaved?: (artifact: Artifact) => void;
   onClose: () => void;
 }
 
 interface FormState {
   name: string;
+  kind: ArtifactKind;
   path: string;
-  environmentId: string;
   args: string;
+  command: string;
+  environmentId: string;
   cwd: string;
   description: string;
 }
 
-function initialForm(artifact: Artifact | null, environmentId: string): FormState {
+export const ARTIFACT_KIND_LABELS: Record<ArtifactKind, string> = {
+  program: "실행 파일 경로",
+  command: "명령 줄",
+};
+
+const CWD_HINT = "비워 두면 실행할 때 선택된 Workspace 폴더(SSH는 원격 로그인 폴더)입니다.";
+const COMMAND_HINT = "이 실행 환경의 셸 문법 그대로 실행합니다. 경로를 바꾸지 않습니다.";
+export const CONTROL_CHAR_ERROR = "탭이나 줄바꿈 같은 제어 문자는 쓸 수 없습니다.";
+export const COMMAND_CONTROL_CHAR_ERROR = "명령 줄에는 줄바꿈 말고 탭 같은 제어 문자를 쓸 수 없습니다.";
+const COMMAND_MIN_ROWS = 3;
+const COMMAND_MAX_ROWS = 16;
+
+/** Name, path, folder and arguments take no control characters (the server's check, §9.1). */
+function hasControlChars(text: string): boolean {
+  return /[\x00-\x1f\x7f]/.test(text);
+}
+
+/** A command allows line breaks only (`\r` is stored as `\n`); pass it normalised. */
+function hasCommandControlChars(command: string): boolean {
+  return /[\x00-\x09\x0b-\x1f\x7f]/.test(command);
+}
+
+export const CMD_MULTILINE_ERROR = "CMD 셸은 첫 줄만 실행하므로 명령 줄을 한 줄로 입력하세요.";
+
+function initialForm(artifact: Artifact | null, prefill: ArtifactPrefill | undefined, environmentId: string): FormState {
+  if (prefill) {
+    return {
+      name: prefill.name,
+      kind: "command",
+      path: "",
+      args: "",
+      command: prefill.command,
+      environmentId: prefill.environmentId,
+      cwd: prefill.cwd,
+      description: "",
+    };
+  }
   return {
     name: artifact?.name ?? "",
+    kind: artifact?.kind ?? "program",
     path: artifact?.path ?? "",
-    environmentId: artifact?.environment_id ?? environmentId,
     args: artifact ? joinArgs(artifact.args) : "",
+    command: artifact?.command ?? "",
+    environmentId: artifact?.environment_id ?? environmentId,
     cwd: artifact?.cwd ?? "",
     description: artifact?.description ?? "",
   };
 }
 
-/** Register / edit dialog for one artifact. */
+/** Register / edit dialog for one artifact; also the "에이전트 명령 고정" dialog. */
 export function ArtifactEditor({
   projectId,
+  projectName,
   artifact,
   defaultEnvironmentId,
+  prefill,
   onSaved,
   onClose,
 }: ArtifactEditorProps) {
@@ -52,21 +121,51 @@ export function ArtifactEditor({
   const formId = useId();
   const firstAvailable = environments.data?.find((environment) => environment.available)?.id ?? "";
   const [form, setForm] = useState<FormState>(() =>
-    initialForm(artifact, defaultEnvironmentId ?? firstAvailable),
+    initialForm(artifact, prefill, defaultEnvironmentId ?? firstAvailable),
   );
   const [submitted, setSubmitted] = useState(false);
   const [saving, setSaving] = useState(false);
   const [serverError, setServerError] = useState<unknown>(null);
 
   // The environment list may arrive after the dialog opened: preselect once it does.
-  const environmentId = form.environmentId || (artifact ? "" : firstAvailable);
+  const environmentId = form.environmentId || (artifact || prefill ? "" : firstAvailable);
 
-  const errors = {
+  // An SSH host's shell decides whether a multi-line command can run there.
+  const isSsh = sshHostId(environmentId) !== null;
+  const sshHosts = useResource(isSsh ? "artifact-editor-ssh-hosts" : null, (signal) => api.listSshHosts(signal));
+  const command = normalizeNewlines(form.command).trim();
+  const cmdShell = isCmdEnvironment(environmentId, environments.data, isSsh ? sshHosts.data : undefined);
+
+  // Shown as soon as they apply: what the server would refuse anyway (control characters, length,
+  // several lines for cmd). Missing values only after the first save attempt.
+  const invalid = {
+    // Checked on the values sent (trimmed; whitespace between arguments only separates them).
+    name: hasControlChars(form.name.trim()) ? CONTROL_CHAR_ERROR : null,
+    path: form.kind === "program" && hasControlChars(cleanPath(form.path)) ? CONTROL_CHAR_ERROR : null,
+    args: form.kind === "program" && splitArgs(form.args).some(hasControlChars) ? CONTROL_CHAR_ERROR : null,
+    command:
+      form.kind !== "command"
+        ? null
+        : hasCommandControlChars(command)
+          ? COMMAND_CONTROL_CHAR_ERROR
+          : command.length > MAX_COMMAND_LENGTH
+            ? `명령 줄은 ${MAX_COMMAND_LENGTH.toLocaleString("ko-KR")}자까지 입력할 수 있습니다.`
+            : cmdShell && command.includes("\n")
+              ? CMD_MULTILINE_ERROR
+              : null,
+    cwd: hasControlChars(cleanPath(form.cwd)) ? CONTROL_CHAR_ERROR : null,
+  };
+  const required = {
     name: form.name.trim() ? null : "이름을 입력하세요.",
-    path: cleanPath(form.path) ? null : "실행 파일 경로를 입력하세요.",
+    path: form.kind === "program" && !cleanPath(form.path) ? "실행 파일 경로를 입력하세요." : null,
+    command: form.kind === "command" && !command ? "명령 줄을 입력하세요." : null,
     environment: environmentId ? null : "실행 환경을 선택하세요.",
   };
-  const hasErrors = Object.values(errors).some(Boolean);
+  const hasErrors = [...Object.values(invalid), ...Object.values(required)].some(Boolean);
+  const errorOf = (field: keyof typeof invalid | keyof typeof required) =>
+    (field in invalid ? invalid[field as keyof typeof invalid] : null) ??
+    (submitted && field in required ? required[field as keyof typeof required] : null);
+  const commandLines = command ? command.split("\n").length : 0;
 
   function update(patch: Partial<FormState>) {
     setForm((previous) => ({ ...previous, ...patch }));
@@ -76,21 +175,24 @@ export function ArtifactEditor({
     event.preventDefault();
     setSubmitted(true);
     if (hasErrors) return;
-    const input: ArtifactInput = {
+    const common = {
       name: form.name.trim(),
-      path: cleanPath(form.path),
       environment_id: environmentId,
-      args: splitArgs(form.args),
       cwd: cleanPath(form.cwd) || null,
       description: form.description.trim() || null,
     };
+    // Only the chosen kind's fields: the server rejects the other kind's (422).
+    const input: ArtifactInput =
+      form.kind === "command"
+        ? { ...common, kind: "command", command }
+        : { ...common, kind: "program", path: cleanPath(form.path), args: splitArgs(form.args) };
     setSaving(true);
     setServerError(null);
     try {
       const saved = artifact
         ? await api.updateArtifact(projectId, artifact.id, input)
         : await api.createArtifact(projectId, input);
-      onSaved(saved);
+      onSaved?.(saved);
       onClose();
     } catch (error) {
       setServerError(error);
@@ -109,8 +211,8 @@ export function ArtifactEditor({
 
   return (
     <Dialog
-      title={artifact ? "실행 파일 편집" : "실행 파일 등록"}
-      description="빌드 결과물 같은 CLI 실행 파일을 등록해 두면 터미널에서 실행하거나 결과를 캡처할 수 있습니다."
+      title={artifact ? "실행 파일 편집" : prefill ? "에이전트 명령 고정" : "실행 파일 추가"}
+      description="빌드 결과물 같은 CLI 실행 파일이나 자주 쓰는 명령을 등록해 두면 + 메뉴에서 새 터미널로 실행할 수 있습니다."
       onClose={saving ? () => {} : onClose}
       footer={
         <>
@@ -124,7 +226,12 @@ export function ArtifactEditor({
       }
     >
       <form id={formId} className="ss-form-grid" onSubmit={(event) => void handleSubmit(event)} noValidate>
-        <Field label="이름" error={submitted ? errors.name : null}>
+        {projectName && (
+          <p className="ss-artifact-editor__project ss-field--wide">
+            프로젝트 <strong>{projectName}</strong>
+          </p>
+        )}
+        <Field label="이름" error={errorOf("name")}>
           <input
             className="ss-input"
             value={form.name}
@@ -133,7 +240,7 @@ export function ArtifactEditor({
             autoComplete="off"
           />
         </Field>
-        <Field label="실행 환경" error={submitted ? errors.environment : null} hint={environmentHint}>
+        <Field label="실행 환경" error={errorOf("environment")} hint={environmentHint}>
           <select
             className="ss-select"
             value={environmentId}
@@ -153,39 +260,87 @@ export function ArtifactEditor({
             ))}
           </select>
         </Field>
-        <Field
-          label="경로"
-          className="ss-field--wide"
-          error={submitted ? errors.path : null}
-          hint="절대 경로는 그대로, 구분자가 있거나 .으로 시작하는 상대 경로는 실행할 때 선택된 Workspace(worktree) 폴더 기준, 이름만 쓰면 PATH에서 찾습니다. WSL은 Windows 경로를 /mnt/…로 바꾸고, SSH는 원격 경로 그대로입니다. 예: build\release\tool.exe, ./out/tool"
-        >
-          <input
-            className="ss-input ss-input--mono"
-            value={form.path}
-            onChange={(event) => update({ path: event.currentTarget.value })}
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </Field>
-        <Field
-          label="기본 인자"
-          optional
-          className="ss-field--wide"
-          hint={'공백으로 구분합니다. 공백이 든 인자는 "따옴표"로 묶으세요.'}
-        >
-          <input
-            className="ss-input ss-input--mono"
-            value={form.args}
-            onChange={(event) => update({ args: event.currentTarget.value })}
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </Field>
+        <fieldset className="ss-fieldset ss-field--wide">
+          <legend className="ss-field__label">종류</legend>
+          <div className="ss-radio-row">
+            {(["program", "command"] as const).map((kind) => (
+              <label key={kind}>
+                <input
+                  type="radio"
+                  name={`${formId}-kind`}
+                  checked={form.kind === kind}
+                  onChange={() => update({ kind })}
+                />
+                {ARTIFACT_KIND_LABELS[kind]}
+              </label>
+            ))}
+          </div>
+        </fieldset>
+        {form.kind === "program" ? (
+          <>
+            <Field
+              label="경로"
+              className="ss-field--wide"
+              error={errorOf("path")}
+              hint="절대 경로는 그대로, 구분자가 있거나 .으로 시작하는 상대 경로는 실행할 때 선택된 Workspace(worktree) 폴더 기준, 이름만 쓰면 PATH에서 찾습니다. WSL은 Windows 경로를 /mnt/…로 바꾸고, SSH는 원격 경로 그대로입니다. 예: build\release\tool.exe, ./out/tool"
+            >
+              <input
+                className="ss-input ss-input--mono"
+                value={form.path}
+                onChange={(event) => update({ path: event.currentTarget.value })}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </Field>
+            <Field
+              label="기본 인자"
+              optional
+              className="ss-field--wide"
+              error={errorOf("args")}
+              hint={'공백으로 구분합니다. 공백이 든 인자는 "따옴표"로 묶으세요.'}
+            >
+              <input
+                className="ss-input ss-input--mono"
+                value={form.args}
+                onChange={(event) => update({ args: event.currentTarget.value })}
+                spellCheck={false}
+                autoComplete="off"
+              />
+            </Field>
+          </>
+        ) : (
+          <Field
+            label="명령 줄"
+            className="ss-field--wide"
+            error={errorOf("command")}
+            hint={COMMAND_HINT}
+          >
+            <textarea
+              className="ss-textarea ss-input--mono ss-artifact-editor__command"
+              // Grows with the command up to a cap, then scrolls.
+              rows={Math.min(Math.max(normalizeNewlines(form.command).split("\n").length, COMMAND_MIN_ROWS), COMMAND_MAX_ROWS)}
+              value={form.command}
+              onChange={(event) => update({ command: event.currentTarget.value })}
+              spellCheck={false}
+              autoComplete="off"
+            />
+          </Field>
+        )}
+        {form.kind === "command" && (
+          <p
+            className="ss-field__hint ss-field--wide ss-artifact-editor__count"
+            data-over={command.length > MAX_COMMAND_LENGTH || undefined}
+            aria-live="polite"
+          >
+            {commandLines}줄 · {command.length.toLocaleString("ko-KR")} / {MAX_COMMAND_LENGTH.toLocaleString("ko-KR")}자
+          </p>
+        )}
         <Field
           label="작업 폴더"
           optional
           className="ss-field--wide"
-          hint="결과 캡처와 새 터미널에 적용됩니다. 비워 두면 선택된 Workspace 폴더(SSH는 원격 로그인 폴더)입니다. 이미 열린 터미널에서는 그 터미널의 현재 폴더에서 실행합니다."
+          error={errorOf("cwd")}
+          hint={prefill?.cwdHint ? `${CWD_HINT} ${prefill.cwdHint}` : CWD_HINT}
         >
           <input
             className="ss-input ss-input--mono"

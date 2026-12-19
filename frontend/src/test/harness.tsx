@@ -94,7 +94,7 @@ export function jsonResponse(body: unknown, status = 200): Response {
 
 /**
  * `fetch` answering `"<METHOD> <path>"` routes (path without query). A handler may return a
- * `Response` or a JSON-serialisable value. Unknown routes answer 404 with the error shape.
+ * `Response` or a JSON-serialisable value, or a promise of either. Unknown routes answer 404 with the error shape.
  */
 export function createFetchMock(routes: Record<string, unknown | RouteHandler>) {
   const calls: FetchCall[] = [];
@@ -107,7 +107,8 @@ export function createFetchMock(routes: Record<string, unknown | RouteHandler>) 
     if (route === undefined) {
       return jsonResponse({ error: { code: "not_found", message: `no route ${method} ${url.pathname}` } }, 404);
     }
-    const result = typeof route === "function" ? (route as RouteHandler)({ url, method, body }) : route;
+    // A handler may also return a promise (e.g. to hold a response back).
+    const result: unknown = await (typeof route === "function" ? (route as RouteHandler)({ url, method, body }) : route);
     return result instanceof Response ? result : jsonResponse(result);
   });
   return { fetch: fetchMock as unknown as typeof fetch, calls };
@@ -120,6 +121,7 @@ export const bootstrapFixture: Bootstrap = {
   host: { os: "Windows", hostname: "devbox" },
   version: "0.1.0",
   features: { freeze_dry: false, vm: false, sds_cli: false, codex: false },
+  claude_shell_environments: { Bash: "gitbash", PowerShell: "powershell" },
 };
 
 export function environmentFixture(overrides: Partial<Environment> = {}): Environment {
@@ -168,6 +170,8 @@ export function terminalFixture(overrides: Partial<Terminal> = {}): Terminal {
     agent_command: null,
     test_devices: [],
     test_devices_version: 0,
+    artifact_id: null,
+    command: null,
     ...overrides,
   };
 }
@@ -177,12 +181,14 @@ export function terminalFixture(overrides: Partial<Terminal> = {}): Terminal {
 export interface StudioRenderOptions {
   routes: Record<string, unknown | RouteHandler>;
   shell?: Partial<ShellActions>;
+  /** Default: `bootstrapFixture` (a Windows server). */
+  bootstrap?: Bootstrap;
 }
 
-export function renderStudio(ui: ReactNode, { routes, shell }: StudioRenderOptions) {
+export function renderStudio(ui: ReactNode, { routes, shell, bootstrap = bootstrapFixture }: StudioRenderOptions) {
   const session = createSessionState();
   const { fetch, calls } = createFetchMock({
-    "GET /api/studio/bootstrap": bootstrapFixture,
+    "GET /api/studio/bootstrap": bootstrap,
     "GET /api/studio/projects": [],
     "GET /api/studio/environments": [],
     "GET /api/studio/terminals": [],
@@ -201,7 +207,7 @@ export function renderStudio(ui: ReactNode, { routes, shell }: StudioRenderOptio
       <PreferencesProvider>
         <ToastProvider>
           <EventsProvider>
-            <CatalogProvider bootstrap={bootstrapFixture}>
+            <CatalogProvider bootstrap={bootstrap}>
               <ProjectsProvider>
                 <TerminalsProvider>
                   <SelectionProvider>

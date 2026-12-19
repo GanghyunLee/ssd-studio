@@ -340,9 +340,17 @@ class TerminalSession:
         cwd: str | None,
         on_change: Callable[[], None],
         on_test_devices_cleared: Callable[[str], None] | None = None,
+        artifact_id: str | None = None,
+        command: str | None = None,
     ) -> None:
-        """`on_test_devices_cleared(reason)`: 셸이 끝나 테스트 SSD 지정을 지웠을 때(`exited`)."""
+        """`on_test_devices_cleared(reason)`: 셸이 끝나 테스트 SSD 지정을 지웠을 때(`exited`).
+
+        `artifact_id`가 있으면 산출물 터미널이다(docs 9.3). 셸이 아니라 `command`를 실행하는
+        프로세스이므로 `run_command`를 받지 않고, 셸 프롬프트를 확인할 수 없다.
+        """
         self.id = terminal_id
+        self.artifact_id = artifact_id
+        self._command_line = command
         self.shell_family: ShellFamily = shell_family
         self.workspace_id = workspace_id
         self._title = title
@@ -376,7 +384,7 @@ class TerminalSession:
         # 셸이 프롬프트로 돌아왔는지 확인되지 않음. 에이전트 명령이 끝 표식과 함께 정상 종료해야
         # 풀린다. 시한 초과·중단·에이전트 입력·사용자 입력 뒤에는 터미널이 다른 프로그램(원격 셸
         # 포함) 안에 있을 수 있다. 테스트 SSD 지정은 이 값이 거짓일 때만 적용한다.
-        self._prompt_unknown = False
+        self._prompt_unknown = artifact_id is not None
         self._user_activity_count = 0  # 사용자 입력·제어권 회수 횟수
         # 지정·역할(버전)과 사용자 조작 횟수를 바꾸는 쪽(루프 스레드)과 에이전트 입력 조각을 쓰는
         # 쪽(작업 스레드)의 경계. 쓰는 쪽은 PTY가 쓰기 가능해진 뒤 이 lock 안에서 `WriteGuard`를
@@ -416,6 +424,8 @@ class TerminalSession:
             agent_command=self._agent_command,
             test_devices=list(self._test_devices),
             test_devices_version=self._test_devices_version,
+            artifact_id=self.artifact_id,
+            command=self._command_line,
         )
 
     @property
@@ -881,6 +891,10 @@ class TerminalSession:
     ) -> CommandResult:
         """`guard`: 쓰기 직전에 확인할 조건(`_write`). 끝 표식과 함께 정상 종료하면 셸이 프롬프트로
         돌아왔다고 보고, 그렇지 않으면(시한 초과, 중단, 취소) 알 수 없는 상태로 둔다."""
+        if self.artifact_id is not None:
+            raise ConflictError(
+                "산출물 터미널은 셸이 아니어서 명령을 실행할 수 없다", code="not_shell_terminal"
+            )
         self._require_running()
         if timeout <= 0:
             raise InvalidRequestError("timeout은 0보다 커야 한다", code="invalid_timeout")

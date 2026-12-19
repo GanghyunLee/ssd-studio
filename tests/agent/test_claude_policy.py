@@ -14,7 +14,6 @@ import pytest
 from agent_claude import CommandRequest, CommandVerdict, PermissionModeLabel
 from agent_server.composition import build_agent_service
 
-from ssd_studio.agent import claude_policy as claude_policy_module
 from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent.claude_policy import (
     ClaudeCommandPolicy,
@@ -31,6 +30,7 @@ from ssd_studio.agent.hub import (
 )
 from ssd_studio.agent.providers import ClaudeProvider, OpenAIProvider
 from ssd_studio.safety import CommandRisk, DeviceOp, Hop
+from ssd_studio.services import environments as environments_module
 
 from .conftest import World
 
@@ -183,10 +183,10 @@ async def test_unknown_tool_is_checked_in_every_shell(policy: ClaudeCommandPolic
 
 
 def test_local_environment_id(monkeypatch: pytest.MonkeyPatch) -> None:
-    monkeypatch.setattr(claude_policy_module, "_IS_WINDOWS", True)
+    monkeypatch.setattr(environments_module, "_IS_WINDOWS", True)
     assert local_environment_id("Bash") == "gitbash"
     assert local_environment_id("PowerShell") == "powershell"
-    monkeypatch.setattr(claude_policy_module, "_IS_WINDOWS", False)
+    monkeypatch.setattr(environments_module, "_IS_WINDOWS", False)
     assert local_environment_id("Bash") == "bash"
     assert local_environment_id("PowerShell") == "powershell"
 

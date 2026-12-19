@@ -1,5 +1,5 @@
 import { describe, expect, it } from "vitest";
-import { createFetchMock, type FetchCall } from "../test/harness";
+import { createFetchMock, terminalFixture, type FetchCall } from "../test/harness";
 import { createHttpClient } from "./http";
 import { createSessionState } from "./session";
 import { createStudioApi, STUDIO_API_BASE, type StudioApi } from "./studio";
@@ -19,9 +19,19 @@ async function requestOf(call: (api: StudioApi) => Promise<unknown>): Promise<Fe
 
 const artifactInput = {
   name: "nvme-cli",
+  kind: "program" as const,
   path: "build/nvme.exe",
   environment_id: "powershell",
   args: ["list"],
+  cwd: null,
+  description: null,
+};
+
+const commandInput = {
+  name: "smart",
+  kind: "command" as const,
+  command: "nvme smart-log /dev/nvme0 | grep temp",
+  environment_id: "wsl:Ubuntu",
   cwd: null,
   description: null,
 };
@@ -116,23 +126,19 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
   ["updateArtifact", (api) => api.updateArtifact("p1", "a1", artifactInput), { method: "PUT", path: "/api/studio/projects/p1/artifacts/a1", body: artifactInput }],
   ["deleteArtifact", (api) => api.deleteArtifact("p1", "a1"), { method: "DELETE", path: "/api/studio/projects/p1/artifacts/a1", body: undefined }],
   [
-    "runArtifactInTerminal",
-    (api) => api.runArtifactInTerminal("p1", "a1", { args: ["-v"], terminalId: "t1" }),
-    { method: "POST", path: "/api/studio/projects/p1/artifacts/a1/run", body: { mode: "terminal", args: ["-v"], terminal_id: "t1" } },
+    "createArtifact (command line)",
+    (api) => api.createArtifact("p1", commandInput),
+    { method: "POST", path: "/api/studio/projects/p1/artifacts", body: commandInput },
   ],
   [
-    "runArtifactInTerminal new terminal in a worktree",
-    (api) => api.runArtifactInTerminal("p1", "a1", { workspaceId: "w2" }),
-    { method: "POST", path: "/api/studio/projects/p1/artifacts/a1/run", body: { mode: "terminal", workspace_id: "w2" } },
+    "runArtifact",
+    (api) => api.runArtifact("p1", "a1"),
+    { method: "POST", path: "/api/studio/projects/p1/artifacts/a1/run", body: {} },
   ],
   [
-    "captureArtifact",
-    (api) => api.captureArtifact("p1", "a1", { args: ["id-ctrl"], timeout: 30, workspaceId: "w2" }),
-    {
-      method: "POST",
-      path: "/api/studio/projects/p1/artifacts/a1/run",
-      body: { mode: "capture", args: ["id-ctrl"], workspace_id: "w2", timeout: 30 },
-    },
+    "runArtifact in a worktree with the terminal size",
+    (api) => api.runArtifact("p1", "a1", { workspace_id: "w2", cols: 120, rows: 30 }),
+    { method: "POST", path: "/api/studio/projects/p1/artifacts/a1/run", body: { workspace_id: "w2", cols: 120, rows: 30 } },
   ],
   [
     "exec",
@@ -151,6 +157,19 @@ describe("createStudioApi", () => {
       body: expected.body,
     });
     if (expected.search !== undefined) expect(request.search).toBe(expected.search);
+  });
+
+  it("returns the artifact terminal the run opened", async () => {
+    const terminal = terminalFixture({ id: "t7", artifact_id: "a1", command: "make test" });
+    const { fetch } = createFetchMock({ "POST /api/studio/projects/p1/artifacts/a1/run": terminal });
+    const api = createStudioApi(createHttpClient({ baseUrl: STUDIO_API_BASE, fetch }));
+    await expect(api.runArtifact("p1", "a1", { workspace_id: "w1" })).resolves.toEqual(terminal);
+  });
+
+  it("has no capture or old terminal-run helpers (capture is agent-only)", () => {
+    const api = createStudioApi(createHttpClient({ baseUrl: STUDIO_API_BASE, fetch: createFetchMock({}).fetch }));
+    expect(api).not.toHaveProperty("captureArtifact");
+    expect(api).not.toHaveProperty("runArtifactInTerminal");
   });
 
   it("expires the session on a 401 from any route", async () => {
