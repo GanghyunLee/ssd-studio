@@ -9,7 +9,6 @@ from __future__ import annotations
 
 import asyncio
 import logging
-import os
 from collections import OrderedDict
 from dataclasses import dataclass, field
 from pathlib import Path
@@ -39,6 +38,7 @@ from ssd_studio.agent.providers import (
     ProviderCatalog,
     ProviderConfig,
     ProviderEntry,
+    env_value,
 )
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
@@ -117,11 +117,14 @@ def provider_settings(
             "claude_cwd": Path(workspace_path),
             "claude_cli_path": config.cli_path,
             "claude_permission_modes": list(CLAUDE_PERMISSION_MODES),
+            # 처음 선택되는 인증. `api_key`이면 항목 검증이 api_key_env를 요구하고, 그 변수가
+            # 비었으면 앱을 만들기 전에 Provider가 사용 불가가 된다(`unavailable_reason`).
+            "claude_auth": config.auth,
             # agent-loom 기본 안내는 SSD Studio가 읽지 않는 AGENT_CLAUDE_API_KEY를 가리킨다.
             "claude_api_key_missing_hint": _api_key_hint(config.id, config_path),
         }
-        # 키가 있으면 인증 선택에 "API 키"가 열린다. 기본값은 구독 로그인 그대로다.
-        if key := _env_value(config.api_key_env):
+        # 키가 있으면 인증 선택에 "API 키"가 열린다.
+        if key := env_value(config.api_key_env):
             values["claude_api_key"] = SecretStr(key)
     elif isinstance(config, LocalProvider):
         values |= {
@@ -136,7 +139,7 @@ def provider_settings(
             "llm_provider": "openai",
             "tool_permission_modes": list(LOOP_PERMISSION_MODES),
             "openai_base_url": str(config.base_url),
-            "openai_api_key": SecretStr(_env_value(config.api_key_env) or _NO_API_KEY),
+            "openai_api_key": SecretStr(env_value(config.api_key_env) or _NO_API_KEY),
             "model": config.model,
             # 목록을 줘야 agent-loom이 카탈로그(모델·권한 모드 선택)를 만든다.
             "models": list(config.models or (config.model,)),
@@ -151,11 +154,6 @@ def _api_key_hint(provider_id: str, config_path: Path | None) -> str:
         f"{config_path or FILE_NAME}의 `{provider_id}` 항목에 `api_key_env: <환경 변수 이름>`을 "
         "추가하세요. 그 환경 변수에는 SSD Studio를 시작하기 전에 API 키가 들어 있어야 해요."
     )
-
-
-def _env_value(name: str | None) -> str:
-    """`api_key_env`가 가리키는 환경 변수의 값. 이름이 없거나 값이 비었으면 빈 문자열."""
-    return os.environ.get(name, "").strip() if name else ""
 
 
 def tool_profile(config: ProviderConfig, scope: WorkspaceScope) -> WebToolProfile:

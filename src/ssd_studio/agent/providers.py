@@ -57,6 +57,12 @@ providers:
     # API 키 인증도 쓰려면 키가 든 환경 변수의 "이름"을 적는다. 채팅의 인증 선택에서 "API 키"를
     # 고를 수 있게 된다(기본은 구독 로그인). 그 변수가 없으면 이 Provider는 사용할 수 없다.
     # api_key_env: ANTHROPIC_API_KEY
+    # 채팅에서 처음 선택되는 인증. subscription(구독 로그인, 생략하면 이 값), api_key(위의
+    # api_key_env 필요), cloud(Bedrock·Vertex·Foundry. Claude Code settings.json의 env에 둔
+    # CLAUDE_CODE_USE_BEDROCK 같은 설정을 쓴다. 그 설정이 없으면 인증 선택에서 쓸 수 없다).
+    # 모델 목록도 이 인증으로 조회하고, 이 인증을 쓸 수 없으면 기본 목록이 보인다. 구독 로그인
+    # 없이 클라우드만 쓰는 PC는 auth: cloud로 둔다.
+    # auth: subscription
 
   # agent-loom Local LLM YAML(Ollama, llama.cpp 등). 형식은 agent-loom의
   # examples/local-llm.example.yaml을 따른다.
@@ -93,7 +99,16 @@ class ClaudeProvider(_Entry):
     cli_path: Path | None = None
     """None이면 Claude Agent SDK에 포함된 CLI."""
     api_key_env: _EnvName | None = None
-    """API 키 인증에 쓸 키가 든 환경 변수 이름. None이면 구독 로그인만 쓸 수 있다."""
+    """API 키 인증에 쓸 키가 든 환경 변수 이름. None이면 "API 키" 인증을 쓸 수 없다."""
+    auth: Literal["subscription", "api_key", "cloud"] = "subscription"
+    """채팅에서 처음 선택되는 인증(agent-loom `claude_auth`)."""
+
+    @model_validator(mode="after")
+    def _check(self) -> Self:
+        # 없으면 앱을 만들 때 agent-loom이 SSD Studio가 읽지 않는 AGENT_CLAUDE_API_KEY를 요구한다.
+        if self.auth == "api_key" and self.api_key_env is None:
+            raise ValueError("auth: api_key에는 api_key_env(환경 변수 이름)가 필요하다")
+        return self
 
 
 class LocalProvider(_Entry):
@@ -186,6 +201,14 @@ def parse_providers(text: str, base_dir: Path) -> ProviderFile:
         seen.add(entry.id)
         entries.append(replace(entry, key_env=_key_env(raw)))
     return ProviderFile(entries=tuple(entries))
+
+
+def env_value(name: str | None) -> str:
+    """`api_key_env`가 가리키는 환경 변수의 값. 이름이 없거나 값이 비었으면 빈 문자열.
+
+    사용 가능 여부 판단과 agent-loom 설정에 넘기는 키가 같은 기준을 쓰게 한다.
+    """
+    return os.environ.get(name, "").strip() if name else ""
 
 
 def _key_env(raw: object) -> str | None:
@@ -317,7 +340,7 @@ class ProviderCatalog:
         if isinstance(config, LocalProvider):
             return await asyncio.to_thread(_local_reason, config.config)
         # 적어 둔 키를 쓸 수 없으면 조용히 다른 인증으로 넘어가지 않고 이유를 보여 준다.
-        if config.api_key_env is not None and not os.environ.get(config.api_key_env, "").strip():
+        if config.api_key_env is not None and not env_value(config.api_key_env):
             return f"환경 변수 {config.api_key_env}가 설정되지 않았다."
         if isinstance(config, ClaudeProvider):
             return await self._claude_reason(config)

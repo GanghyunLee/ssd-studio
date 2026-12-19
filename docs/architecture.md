@@ -278,9 +278,10 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML)이 바뀌면 해당 앱을 유휴일 때 다시 만든다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
   - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
 - Provider는 `providers.yaml`에서 읽는다. `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
-  - 파일이 없으면 주석이 달린 기본 파일(`claude` 항목 하나)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
+  - 파일이 없으면 주석이 달린 기본 파일(`claude` 항목 하나)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
   - Claude 인증: 기본은 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(기본값은 구독 그대로). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - `api_key_env`가 없는 Claude 항목에서는 인증 선택의 "API 키"가 사용 불가로 보이고, 안내 문구가 `providers.yaml`의 실제 경로와 `api_key_env` 필드를 알려 준다(agent-loom 기본 안내인 `AGENT_CLAUDE_API_KEY`는 나오지 않는다).
+  - Claude `auth`: 채팅에서 처음 선택되는 인증(`subscription` | `api_key` | `cloud`, 생략하면 `subscription`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auth: api_key`인데 `api_key_env`가 없으면 그 항목은 설정 오류다. 모델 목록도 이 인증으로 조회하며, 이 인증을 쓸 수 없으면 기본 목록이 보인다(agent-loom 10.2, 14.5). 그래서 구독 로그인 없이 클라우드만 쓰는 PC는 `auth: cloud`로 둔다. 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
   - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목(예: Codex)은 만들지 않는다.
 - 시스템 프롬프트는 세 부분으로 나눈다.
   - 공통 도메인 지시: `agent/prompts/domain.md`

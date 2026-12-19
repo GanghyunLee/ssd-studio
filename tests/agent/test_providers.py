@@ -49,10 +49,12 @@ def test_default_file_is_created_once_and_enables_claude(tmp_path: Path) -> None
     catalog.ensure_default()
     text = catalog.path.read_text(encoding="utf-8")
     assert "api_key_env" in text and text.lstrip().startswith("#")
+    assert "# auth: subscription" in text
 
     (entry,) = catalog.load().entries
     assert (entry.id, entry.kind, entry.label) == ("claude", "claude", "Claude")
     assert isinstance(entry.config, ClaudeProvider) and entry.config.enabled
+    assert entry.config.auth == "subscription"
 
     catalog.path.write_text("providers: []\n", encoding="utf-8")
     catalog.ensure_default()
@@ -109,6 +111,38 @@ providers:
     assert str(openai.config.base_url) == "https://api.example.com/v1"
 
 
+@pytest.mark.parametrize(
+    ("fields", "auth"),
+    [
+        ("", "subscription"),
+        (", auth: subscription", "subscription"),
+        (", auth: api_key, api_key_env: CLAUDE_KEY", "api_key"),
+        # 클라우드 설정은 Claude Code settings.json에 있다. 항목에는 더 적을 것이 없다.
+        (", auth: cloud", "cloud"),
+        (", auth: cloud, api_key_env: CLAUDE_KEY", "cloud"),
+    ],
+)
+def test_claude_auth_is_read_from_the_entry_and_defaults_to_subscription(
+    fields: str, auth: str
+) -> None:
+    entry = only(f"  - {{id: c, kind: claude{fields}}}")
+    assert isinstance(entry.config, ClaudeProvider) and entry.error is None
+    assert entry.config.auth == auth
+
+
+def test_claude_api_key_auth_needs_a_key_variable() -> None:
+    entry = only("  - {id: c, kind: claude, auth: api_key}")
+    assert entry.config is None
+    assert entry.error == "설정 오류 — auth: api_key에는 api_key_env(환경 변수 이름)가 필요하다"
+
+
+def test_invalid_claude_auth_is_not_echoed() -> None:
+    entry = only("  - {id: c, kind: claude, auth: sk-secret-123}")
+    assert entry.config is None
+    assert entry.error is not None and "auth" in entry.error
+    assert "sk-secret-123" not in entry.error
+
+
 def test_several_entries_of_one_kind_are_allowed() -> None:
     entries = parse("providers:\n  - {id: a, kind: claude}\n  - {id: b, kind: claude}\n")
     assert [(entry.id, entry.error) for entry in entries] == [("a", None), ("b", None)]
@@ -139,6 +173,7 @@ def test_unreadable_file_is_reported_without_entries(text: str, message: str) ->
         ("  - {id: ../x, kind: claude}", "id"),
         ("  - {id: a, kind: codex}", "kind"),
         ("  - {id: a, kind: claude, model: x}", "model"),
+        ("  - {id: a, kind: claude, auth: bedrock}", "auth"),
         ("  - {id: a, kind: local}", "config"),
         ("  - {id: a, kind: openai, model: m, api_key_env: K}", "base_url"),
         ("  - {id: a, kind: openai, base_url: 'ftp://x', model: m, api_key_env: K}", "base_url"),
@@ -314,8 +349,9 @@ async def test_claude_follows_the_cli_check(
     assert FakeCliVerifier.created == [None]
 
 
+@pytest.mark.parametrize("auth", ["", "auth: api_key, "])
 async def test_claude_with_a_named_key_variable_needs_that_variable(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    auth: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     monkeypatch.setattr(agent_claude, "CliVerifier", FakeCliVerifier)
     monkeypatch.setattr(FakeCliVerifier, "status", CliStatus(path="C:/bin/claude.exe"))
@@ -324,8 +360,10 @@ async def test_claude_with_a_named_key_variable_needs_that_variable(
     monkeypatch.setenv("AGENT_CLAUDE_API_KEY", "sk-agent-env")
     catalog = catalog_with(
         tmp_path,
-        "providers:\n  - {id: c, kind: claude, api_key_env: SSD_STUDIO_TEST_CLAUDE_KEY}\n",
+        f"providers:\n  - {{id: c, kind: claude, {auth}api_key_env: SSD_STUDIO_TEST_CLAUDE_KEY}}\n",
     )
+    assert await reason(catalog, "c") == "환경 변수 SSD_STUDIO_TEST_CLAUDE_KEY가 설정되지 않았다."
+    monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", "   ")
     assert await reason(catalog, "c") == "환경 변수 SSD_STUDIO_TEST_CLAUDE_KEY가 설정되지 않았다."
     monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", "sk-test")
     assert await reason(catalog, "c") is None

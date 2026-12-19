@@ -11,9 +11,10 @@ from collections.abc import Iterable
 from pathlib import Path
 from typing import Any, cast
 
+import agent_claude
 import httpx
 import pytest
-from agent_claude import AccountStatus, CliAccountProbe
+from agent_claude import AccountStatus, CliAccountProbe, CliStatus
 from agent_core.testing import text_response, tool_call_response
 from agent_server.composition import ComposedService
 
@@ -568,6 +569,44 @@ async def test_unavailable_provider_is_503_with_the_reason(
     assert key is not None and key.get_secret_value() == "sk-test-value"
 
 
+async def test_claude_api_key_auth_without_its_variable_is_unavailable_not_a_build_error(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    class VerifiedCli:
+        def __init__(self, cli_path: Path | None = None) -> None:
+            pass
+
+        async def check(self) -> CliStatus:
+            return CliStatus(path="C:/bin/claude.exe")
+
+    monkeypatch.setattr(agent_claude, "CliVerifier", VerifiedCli)
+    monkeypatch.delenv("SSD_STUDIO_TEST_CLAUDE_KEY", raising=False)
+    monkeypatch.setenv("AGENT_CLAUDE_API_KEY", "sk-agent-env")
+    hub = make_hub(
+        world,
+        "providers:\n"
+        "  - {id: c, kind: claude, auth: api_key, api_key_env: SSD_STUDIO_TEST_CLAUDE_KEY}\n",
+    )
+    # agent-loom 설정 검증(AGENT_CLAUDE_API_KEY 안내)까지 가지 않고 Studio의 이유로 멈춘다.
+    for value in (None, "  "):
+        if value is not None:
+            monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", value)
+        with pytest.raises(UnavailableError) as raised:
+            await hub.acquire(world.workspace_id, "c")
+        assert raised.value.code == "provider_unavailable"
+        assert raised.value.message == "환경 변수 SSD_STUDIO_TEST_CLAUDE_KEY가 설정되지 않았다."
+    assert builds.settings == []
+
+    monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", "sk-test-value")
+    slot = await hub.acquire(world.workspace_id, "c")
+    hub.release(slot)
+    await hub.aclose()
+    (settings,) = builds.settings
+    assert settings.claude_auth == "api_key"
+    assert settings.claude_api_key is not None
+    assert settings.claude_api_key.get_secret_value() == "sk-test-value"
+
+
 async def test_providers_endpoint_lists_availability_and_the_config_path(
     studio: Studio, builds: FakeBuilds
 ) -> None:
@@ -862,6 +901,22 @@ def test_claude_api_key_comes_only_from_the_variable_named_in_the_entry(
     # 키를 설정해도 기본 인증은 구독 로그인이다. API 키 과금은 사용자가 고를 때만 쓴다.
     assert keyed.claude_auth == "subscription"
     assert "sk-from-named-variable" not in repr(keyed)
+
+
+@pytest.mark.parametrize("auth", ["subscription", "api_key", "cloud"])
+def test_claude_default_auth_comes_only_from_the_entry(
+    auth: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # agent-loom이 읽는 변수는 무시한다. 항목의 값과 다른 값을 넣어 둔다.
+    monkeypatch.setenv("AGENT_CLAUDE_AUTH", "api_key" if auth == "cloud" else "cloud")
+    monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", "sk-test")
+    values = {"id": "c", "kind": "claude", "auth": auth}
+    if auth == "api_key":
+        values["api_key_env"] = "SSD_STUDIO_TEST_CLAUDE_KEY"
+    settings = provider_settings(ClaudeProvider.model_validate(values), "Claude", str(tmp_path))
+    assert settings.claude_auth == auth
+    # 클라우드는 키 없이 시작한다. 공급자 감지는 agent-loom이 한다.
+    assert (settings.claude_api_key is None) == (auth != "api_key")
 
 
 async def test_claude_catalog_explains_api_key_auth_in_terms_of_providers_yaml(
