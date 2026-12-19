@@ -889,6 +889,33 @@ def artifact_terminal(world: Any, ws: str) -> str:
     return "run1"
 
 
+def test_only_lookup_tools_are_read_only(world: Any) -> None:
+    # 계획 모드에서 노출·실행되는 Tool(docs 6.1). 명령을 실행하거나 터미널을 여는 Tool은 빠진다.
+    tools = studio_tools(world.scope)
+    assert {tool.name for tool in tools if tool.is_read_only} == {
+        "terminal_list",
+        "terminal_read",
+        "artifact_list",
+    }
+
+
+async def test_lookup_tools_run_in_plan_mode_without_asking(
+    world: Any, ws: str, artifact_terminal: str
+) -> None:
+    channel = RecordingChannel(answer=False)
+    calls = [
+        ("terminal_list", {}),
+        ("terminal_read", {"terminal_id": "t1", "lines": 5}),
+        ("artifact_list", {}),
+    ]
+    for name, arguments in calls:
+        result = await execute(world, name, arguments, channel, "read_only")
+        assert not result.is_error, (name, result.content)
+    assert channel.requests == []
+    assert world.terminals.commands == [] and world.terminals.inputs == []
+    assert world.exec.calls == []
+
+
 def test_no_tool_writes_artifacts(world: Any) -> None:
     # 산출물은 사용자가 화면의 대화 상자에서만 만든다(docs 6.1, 9.4).
     names = {tool.name for tool in studio_tools(world.scope)}
@@ -903,6 +930,8 @@ async def test_artifact_terminals_refuse_commands_before_asking(
 ) -> None:
     channel = RecordingChannel(answer=True)
     for mode in ("ask", "bypass", "read_only"):
+        # 계획 모드는 read_only 표식이 없는 Tool을 그보다 먼저 거부한다.
+        expected = "not marked read-only" if mode == "read_only" else "is not a shell"
         result = await execute(
             world,
             "terminal_run",
@@ -910,7 +939,7 @@ async def test_artifact_terminals_refuse_commands_before_asking(
             channel,
             mode,
         )
-        assert result.is_error and "is not a shell" in result.content, mode
+        assert result.is_error and expected in result.content, mode
         result = await execute(
             world,
             "artifact_run",
@@ -918,7 +947,7 @@ async def test_artifact_terminals_refuse_commands_before_asking(
             channel,
             mode,
         )
-        assert result.is_error and "is not a shell" in result.content, mode
+        assert result.is_error and expected in result.content, mode
     assert channel.requests == [] and world.terminals.commands == []
     tool = TerminalRunTool(world.scope)
     args = TerminalRunInput(terminal_id=artifact_terminal, command="dir")

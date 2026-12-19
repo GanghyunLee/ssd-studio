@@ -408,8 +408,12 @@ async def test_remote_hops_are_refused_without_asking(
     channel = RecordingChannel(True)
     output = await execute(bench, name, arguments, channel, mode)
     assert output.is_error
-    assert "logs in to another host" in output.content
-    assert "terminal_open" in output.content
+    if mode == "read_only":
+        # 계획 모드는 read_only 표식이 없는 명령 Tool을 분류하기 전에 거부한다.
+        assert "not marked read-only" in output.content
+    else:
+        assert "logs in to another host" in output.content
+        assert "terminal_open" in output.content
     assert channel.requests == []
     assert ran(bench) == [] and bench.terminals.inputs == [] and bench.exec.calls == []
     assert bench.terminals.test_devices(BENCH)[0] == (SSD,)

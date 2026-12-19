@@ -82,7 +82,7 @@ providers:
 | Provider | 시스템 프롬프트 | 권한 모드 | Tool |
 |---|---|---|---|
 | Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 일반, 모두 허용, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
-| Local / OpenAI 호환 | agent-loom 기본 Agent Prompt + SSD Studio 지시 | 일반, 모두 허용 | SSD Studio Tool + Workspace 파일 Tool |
+| Local / OpenAI 호환 | agent-loom 기본 Agent Prompt + SSD Studio 지시 | 일반, 모두 허용, 계획 | SSD Studio Tool + Workspace 파일 Tool |
 
 ## 기능 확인 방법
 
@@ -97,6 +97,7 @@ providers:
 | 에이전트 명령 고정 | 에이전트 대화에서 Tool 묶음을 펼쳐 완료된 `exec_command` 또는 Claude `Bash`·`PowerShell` 줄의 "고정"을 누른다. 실행 환경과 명령 줄(`exec_command`는 작업 폴더도)이 채워진 등록 대화 상자에서 확인하고 저장한다 |
 | Provider·모델 선택 | 우측 에이전트 패널 상단에서 Provider, 입력창에서 모델과 권한 모드 선택 |
 | 에이전트 대화·Tool | 메시지를 보낸다. Tool 실행은 승인 카드로 묻는다. 대화 기록은 헤더의 기록 버튼 |
+| 질문·계획·할 일 | 에이전트가 질문 카드로 선택지를 묻고, 할 일 목록은 입력창 위에 보인다. 권한 모드 "계획"으로 보내면 읽기 전용 Tool로 조사한 뒤 계획 카드를 띄운다. [승인하고 실행]에서 고른 모드로 같은 작업을 이어 가고 다음 메시지도 그 모드로 보낸다 |
 | 공유 터미널 | 에이전트에게 "지금 열린 터미널에서 `<명령>` 실행해 줘"라고 요청. 승인하면 해당 터미널에 명령이 보이고 "에이전트 실행 중" 배너가 뜬다. [제어권 가져오기]로 중단할 수 있다 |
 
 ![에이전트가 공유 터미널에서 실행 중](docs/images/agent-running.png)
@@ -130,7 +131,8 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 - 실제 테스트 PC와 SSD에서 테스트 SSD 지정 흐름
 - Studio 정책을 단 Claude "모두 허용"의 실제 CLI 실행 (훅이 승인 카드로 이어지는 것은 agent-loom에서 실제 CLI로 확인)
 - 실제 원격 sshd 접속: 비밀번호·패스프레이즈 프롬프트, 처음 보는 호스트 키 확인, 원격 PTY 동작
-- Local LLM, OpenAI 호환 Provider의 실제 모델 호출 (구성과 Tool 경로는 Mock LLM으로 테스트)
+- Local LLM, OpenAI 호환 Provider의 실제 모델 호출 (구성과 Tool 경로, 질문·계획 카드의 HTTP 흐름은 Mock LLM으로 테스트)
+- 질문·계획·할 일 도구의 실제 Claude·로컬 모델 호출
 - Claude API 키 인증
 - Linux/macOS 호스트, PowerShell 7(`pwsh`)
 
@@ -175,7 +177,7 @@ frontend/     Vite + React + xterm.js
 
 명령을 실행하거나 터미널에 입력하는 에이전트 Tool(`terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류해 장치 작업과 그 대상을 찾고 아래 규칙으로 승인을 묻는다.
 
-| 명령 | 일반 | 모두 허용 | 계획 (Claude) |
+| 명령 | 일반 | 모두 허용 | 계획 |
 |---|---|---|---|
 | 장치 작업 없음 (`make`, `nvme list`, `smartctl -a /dev/sda`) | 묻는다 | 묻지 않고 실행 | 실행하지 않음 |
 | 장치 작업, 테스트 PC의 기존 터미널에서 모든 대상이 지정한 테스트 SSD | 묻는다 | 묻지 않고 실행 | 실행하지 않음 |
@@ -197,10 +199,11 @@ Claude Code 자체 셸(`Bash`, `PowerShell`)의 명령도 실행 전 훅에서 �
 |---|---|---|
 | 일반 | 위험한 장치 작업은 사유를 붙여 묻는다. 그 밖은 Claude Code 기본 규칙(읽기 전용 명령은 묻지 않고, 그 밖은 묻는다) | 매번 묻는다 |
 | 모두 허용 | 셸 명령과 파일 편집은 묻지 않고, 위험한 장치 작업만 묻는다 | 위 판정 규칙의 "모두 허용" 열 |
-| 계획 | 위험한 장치 작업은 실행하지 않는다. 그 밖은 Claude Code 계획 모드 규칙(읽기 전용 호출은 실행) | 실행하지 않음 |
+| 계획 | 위험한 장치 작업은 실행하지 않는다. 그 밖은 Claude Code 계획 모드 규칙(읽기 전용 호출은 실행) | 조회 Tool(`terminal_list`, `terminal_read`, `artifact_list`)만 실행 |
 
 - 세 모드 모두 다른 호스트로 넘어가는 셸 명령은 거부한다. 정책 검사가 실패하거나 시간(10초)을 넘기면 실행하지 않는다. 정책이 켜져 있어 Claude의 `Monitor` 도구는 쓸 수 없다(백그라운드 실행은 `Bash`로 한다).
-- Local LLM·OpenAI 호환 Provider는 "일반"과 "모두 허용"을 제공한다. Claude Code CLI 프로세스는 서버 환경 변수를 상속한다.
+- Local LLM·OpenAI 호환 Provider는 "일반", "모두 허용", "계획"을 제공한다. 계획 모드에서는 `terminal_list`, `terminal_read`, `artifact_list`, Workspace 파일 읽기 Tool과 질문·계획·할 일 도구만 쓴다. 계획을 승인하면 "일반"이나 "모두 허용"을 골라 이어 간다(두 Provider 종류 모두 같다). Claude Code CLI 프로세스는 서버 환경 변수를 상속한다.
+- 질문·계획 카드는 별도 제한 시간 없이 답을 기다리지만, 기다리는 시간도 작업 한도(30분)에 들어간다. 30분을 넘기면 작업이 끝나고 카드는 닫힌다.
 
 ### 한계
 

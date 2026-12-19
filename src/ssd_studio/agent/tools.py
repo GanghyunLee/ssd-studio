@@ -819,6 +819,8 @@ class TerminalListTool(_StudioTool[NoInput]):
     )
     input_model = NoInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_READ})
+    # 계획 모드에서도 실행한다(docs 6.1). 터미널 목록과 메모리의 상태만 읽는다.
+    read_only = True
 
     async def run(self, args: NoInput, ctx: ToolContext) -> str:
         terminals = self._scope.terminals()
@@ -869,6 +871,9 @@ class TerminalReadTool(_StudioTool[TerminalReadInput]):
     )
     input_model = TerminalReadInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_READ})
+    # 계획 모드에서도 실행한다(docs 6.1). 화면 버퍼의 끝을 읽기만 한다. 터미널에 입력하지 않고
+    # 제어권·줄 추적(`TerminalInputs`)·테스트 SSD 지정을 바꾸지 않는다.
+    read_only = True
 
     async def run(self, args: TerminalReadInput, ctx: ToolContext) -> str:
         terminal = self._terminal(args.terminal_id)
@@ -1178,6 +1183,8 @@ class ArtifactListTool(_StudioTool[NoInput]):
     )
     input_model = NoInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_ARTIFACT_READ})
+    # 계획 모드에서도 실행한다(docs 6.1). 저장된 산출물 목록을 읽기만 하고 실행하지 않는다.
+    read_only = True
 
     async def run(self, args: NoInput, ctx: ToolContext) -> str:
         scope = self._scope

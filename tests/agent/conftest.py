@@ -17,7 +17,23 @@ from typing import Any, cast
 
 import httpx
 import pytest
-from agent_core import AgentService, LoopAgentRuntime, Tool, ToolApprovalRequest, ToolContext
+from agent_core import (
+    ALL_INTERACTIVE_TOOLS,
+    AgentEvent,
+    AgentRuntime,
+    AgentService,
+    Conversation,
+    LoopAgentRuntime,
+    ModelChoice,
+    OptionChoice,
+    RunContext,
+    RunOptions,
+    RuntimeCatalog,
+    Tool,
+    ToolApprovalRequest,
+    ToolContext,
+    tool_permission_modes,
+)
 from agent_core.llm import LLMResponse
 from agent_core.testing import MockLLMProvider
 from agent_server.composition import ComposedService, WebToolProfile
@@ -444,12 +460,32 @@ class RecordingChannel:
 # --- LLM 없는 Runtime ---
 
 
+@dataclass(frozen=True)
+class _LoopWithCatalog:
+    """권한 모드 카탈로그를 가진 Loop Runtime(agent-loom 서버 조립의 `AGENT_MODELS` 구성과 같다)."""
+
+    runtime: LoopAgentRuntime
+    runtime_catalog: RuntimeCatalog
+
+    async def catalog(self) -> RuntimeCatalog:
+        return self.runtime_catalog
+
+    def run(self, ctx: RunContext, conversation: Conversation) -> AsyncIterator[AgentEvent]:
+        return self.runtime.run(ctx, conversation)
+
+
 @dataclass
 class FakeBuilds:
-    """`build_agent_service` 자리에 끼우는 조립 함수와 그 기록."""
+    """`build_agent_service` 자리에 끼우는 조립 함수와 그 기록.
+
+    `interactive`면 agent-loom 서버의 OpenAI 호환 구성(`AGENT_MODELS`)을 흉내 내 대화형 도구를
+    모두 켜고, Studio 설정의 `tool_permission_modes`로 권한 모드 카탈로그를 만든다. 실제 조립이
+    대화형 도구를 켜는지는 설정 값(`interactive_tools is None`)으로만 확인한다.
+    """
 
     script: Callable[[], list[LLMResponse]] = lambda: []
     delay: float = 0.0
+    interactive: bool = False
     llms: list[MockLLMProvider] = field(default_factory=list)
     settings: list[ServerSettings] = field(default_factory=list)
     closed: list[int] = field(default_factory=list)
@@ -462,6 +498,9 @@ class FakeBuilds:
         self.llms.append(llm)
         self.settings.append(settings)
         limits = settings.run_limits()
+        modes: tuple[OptionChoice, ...] = ()
+        if self.interactive:
+            modes = tool_permission_modes(settings.tool_permission_modes or ())
         runtime = LoopAgentRuntime(
             llm=llm,
             tools=profile.tools,
@@ -469,12 +508,24 @@ class FakeBuilds:
             context_providers=profile.context_providers,
             system_prompt=settings.system_prompt or "",
             limits=limits,
+            interactive_tools=ALL_INTERACTIVE_TOOLS if self.interactive else None,
+            permission_modes=modes,
         )
+        configured: AgentRuntime = runtime
+        if modes:
+            catalog = RuntimeCatalog(
+                provider="openai",
+                label="Mock",
+                permission_modes=modes,
+                models=(ModelChoice(id="mock-model", label="mock-model"),),
+                defaults=RunOptions(model="mock-model", permission_mode=modes[0].id),
+            )
+            configured = _LoopWithCatalog(runtime, catalog)
 
         async def aclose() -> None:
             self.closed.append(index)
 
-        service = AgentService(runtime=runtime, sessions=sessions, limits=limits)
+        service = AgentService(runtime=configured, sessions=sessions, limits=limits)
         return ComposedService(service=service, limits=limits, aclose=aclose)
 
 

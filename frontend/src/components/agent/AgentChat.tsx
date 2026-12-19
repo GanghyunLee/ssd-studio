@@ -19,8 +19,12 @@ import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
 import { usePinCommand } from "./usePinCommand";
 
-/** Tools that cannot change the repository (SSD Studio read tools, Claude Code read tools). */
-const READ_ONLY_TOOL = /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite)$/;
+/**
+ * Tools that cannot change the repository (SSD Studio read tools, Claude Code read tools, the
+ * question/plan/todo tools).
+ */
+const READ_ONLY_TOOL =
+  /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode)$/;
 const WORKSPACE_RELOAD_DELAY_MS = 500;
 
 /** agent-loom API mounted per (workspace, provider) (architecture.md §4.4). */
@@ -44,7 +48,10 @@ export interface AgentChatProps {
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
   activeTerminal: Terminal | null;
-  /** Called whenever the panel starts or stops running or waiting for a tool approval. */
+  /**
+   * Called whenever the panel starts or stops running or waiting for the user (a tool approval, a
+   * question or a plan review).
+   */
   onActivity?: (activity: AgentActivity) => void;
 }
 
@@ -146,25 +153,26 @@ export function AgentChat({
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
 
-  // ---- Activity: a run in progress or waiting for a tool approval ----
+  // ---- Activity: a run in progress or waiting for the user (tool approval, question, plan) ----
   // Events say when a run starts and ends; the stream wrapper below covers the ends no event
   // reports (the user stops it, the stream breaks), when chat-ui just abandons the stream.
   const onActivityRef = useRef(onActivity);
   useEffect(() => {
     onActivityRef.current = onActivity;
   });
-  const tracker = useRef({ streams: 0, run: false, approvals: new Set<string>(), mounted: true });
+  // `waits`: pending tool approvals and question/plan cards, by request id.
+  const tracker = useRef({ streams: 0, run: false, waits: new Set<string>(), mounted: true });
   const publish = useCallback(() => {
     const state = tracker.current;
     if (!state.mounted) return;
-    onActivityRef.current?.({ running: state.streams > 0 || state.run, awaitingApproval: state.approvals.size > 0 });
+    onActivityRef.current?.({ running: state.streams > 0 || state.run, awaitingUser: state.waits.size > 0 });
   }, []);
   useEffect(() => {
     const state = tracker.current;
     state.mounted = true;
     return () => {
       state.mounted = false;
-      onActivityRef.current?.({ running: false, awaitingApproval: false });
+      onActivityRef.current?.({ running: false, awaitingUser: false });
     };
   }, []);
 
@@ -179,6 +187,8 @@ export function AgentChat({
       return response;
     };
     const base = createHttpAgentClient({ baseUrl: agentBaseUrl(workspace.id, provider.id), fetch: fetchWithSession });
+    // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
+    // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
     return {
       ...base,
       sendMessage: (id, input, signal) =>
@@ -194,7 +204,7 @@ export function AgentChat({
             // Whatever the reason the stream ended, this client no longer follows the run (the
             // server cancels a run whose stream disconnects).
             state.run = false;
-            state.approvals.clear();
+            state.waits.clear();
             publish();
           },
         ),
@@ -257,15 +267,17 @@ export function AgentChat({
         case "run_failed":
         case "run_cancelled":
           state.run = false;
-          state.approvals.clear();
+          state.waits.clear();
           publish();
           return;
         case "tool_approval_requested":
-          state.approvals.add(event.request_id);
+        case "user_input_requested":
+          state.waits.add(event.request_id);
           publish();
           return;
         case "tool_approval_resolved":
-          state.approvals.delete(event.request_id);
+        case "user_input_resolved":
+          state.waits.delete(event.request_id);
           publish();
           return;
         case "tool_call_completed":
@@ -282,6 +294,12 @@ export function AgentChat({
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
   const pin = usePinCommand(projectId);
+
+  // Plan approval switches the run's permission mode; the next turn starts in that mode too.
+  const handlePermissionModeChange = useCallback(
+    (mode: string) => setOptions({ permission_mode: mode }),
+    [setOptions],
+  );
 
   const model = runtime.catalog?.models.find((item) => item.id === runtime.options.model);
 
@@ -312,6 +330,8 @@ export function AgentChat({
         }
         composerActions={runtimeActions(runtime)}
         getToolCallActions={pin.getToolCallActions}
+        onPermissionModeChange={handlePermissionModeChange}
+        showTodos
       />
       {pin.dialog}
     </>

@@ -23,6 +23,7 @@ from ssd_studio.agent.mount import CREDENTIAL_ENV, KeyProtection, StudioAuthenti
 from ssd_studio.agent.prompt import load_prompt
 from ssd_studio.agent.providers import (
     ClaudeProvider,
+    LocalProvider,
     OpenAIProvider,
     ProviderCatalog,
     parse_providers,
@@ -152,6 +153,163 @@ async def test_run_with_tool_approval_through_the_http_surface(
     )
     names = {tool.name for tool in first.tools}
     assert {"terminal_run", "exec_command", "artifact_run", "fs_read"} <= names
+
+
+STUDIO_COMMAND_TOOLS = {
+    "terminal_open",
+    "terminal_run",
+    "terminal_send_input",
+    "exec_command",
+    "artifact_run",
+}
+
+
+async def test_plan_mode_and_plan_approval_through_the_http_surface(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    """계획 모드는 읽기 전용 Tool만 쓰고, 계획 카드 승인 뒤 같은 Run이 일반 모드로 이어진다."""
+    world = studio.world
+    world.terminals.add("t1", workspace_id=world.workspace_id, title="build")
+    world.terminals.on_run = lambda *_: CommandResult(output="compiled\n", exit_code=0)
+    builds.interactive = True
+    make_all = {"terminal_id": "t1", "command": "make all"}
+    builds.script = lambda: [
+        tool_call_response("terminal_list", {}, "c1"),
+        # 계획 모드에서 보내지 않은 명령 Tool을 모델이 불러도 실행하지 않는다.
+        tool_call_response("terminal_run", make_all, "c2"),
+        tool_call_response("ExitPlanMode", {"plan": "1. make all을 실행한다."}, "c3"),
+        tool_call_response("terminal_run", make_all, "c4"),
+        text_response("빌드가 끝났다."),
+    ]
+
+    async with studio.client() as client:
+        runtime = (await client.get(f"{studio.base}/api/runtime")).json()["catalog"]
+        modes = {mode["id"]: mode["label"] for mode in runtime["permission_modes"]}
+        assert modes == {"default": "일반", "bypassPermissions": "모두 허용", "plan": "계획"}
+
+        session_id = await new_session(client, studio.base)
+        runs = f"{studio.base}/api/sessions/{session_id}/runs"
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages",
+            {
+                "content": "빌드 계획을 세워 줘",
+                "tool_approvals": True,
+                "user_input": True,
+                "options": {"permission_mode": "plan"},
+            },
+        )
+        task = call.start()
+        await call.wait_for("user_input_requested")
+        assert world.terminals.commands == []
+        request = next(e for e in call.events if e["type"] == "user_input_requested")
+        assert request["tool_name"] == "ExitPlanMode"
+        plan = request["request"]
+        assert plan["plan"] == "1. make all을 실행한다."
+        # 이어 갈 모드는 Studio가 노출한 모드에서 계획만 뺀 것이다.
+        assert [mode["id"] for mode in plan["modes"]] == ["default", "bypassPermissions"]
+        assert plan["default_mode"] == "default"
+
+        answer = f"{runs}/{request['run_id']}/inputs/{request['request_id']}"
+        invalid = await client.post(answer, json={"action": "approve", "mode": "plan"})
+        assert invalid.status_code == 422, invalid.text
+        approved = await client.post(answer, json={"action": "approve", "mode": "default"})
+        assert approved.status_code == 204, approved.text
+        again = await client.post(answer, json={"action": "approve", "mode": "default"})
+        assert again.status_code == 409, again.text
+
+        # "일반"으로 이어 가므로 명령 Tool은 다시 승인 카드로 묻는다.
+        await call.wait_for("tool_approval_requested")
+        approval = next(e for e in call.events if e["type"] == "tool_approval_requested")
+        allowed = await client.post(
+            f"{runs}/{approval['run_id']}/approvals/{approval['request_id']}",
+            json={"decision": "allow"},
+        )
+        assert allowed.status_code == 204, allowed.text
+        await asyncio.wait_for(task, 10)
+
+    events = call.events
+    watched = {
+        "user_input_requested",
+        "user_input_resolved",
+        "permission_mode_changed",
+        "tool_approval_requested",
+        "run_completed",
+    }
+    assert [e["type"] for e in events if e["type"] in watched] == [
+        "user_input_requested",
+        "user_input_resolved",
+        "permission_mode_changed",
+        "tool_approval_requested",
+        "run_completed",
+    ]
+    assert next(e for e in events if e["type"] == "permission_mode_changed")["mode"] == "default"
+    results = {e["call_id"]: e for e in events if e["type"] == "tool_call_completed"}
+    assert results["c1"]["is_error"] is False and "id=t1" in results["c1"]["content"]
+    assert results["c2"]["is_error"] is True and "read-only" in results["c2"]["content"]
+    assert results["c4"]["is_error"] is False
+    assert world.terminals.commands == [("t1", "make all", 120.0)]
+
+    # 계획 모드 요청에는 읽기 전용 Tool과 계획 도구만, 승인 뒤 요청에는 명령 Tool이 보인다.
+    requests = builds.llms[0].requests
+    planning = {tool.name for tool in requests[0].tools}
+    assert {"terminal_list", "terminal_read", "artifact_list", "ExitPlanMode"} <= planning
+    assert not planning & STUDIO_COMMAND_TOOLS
+    executing = {tool.name for tool in requests[3].tools}
+    assert executing >= STUDIO_COMMAND_TOOLS and "ExitPlanMode" not in executing
+
+
+async def test_question_card_answer_through_the_http_surface(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    builds.interactive = True
+    question = {
+        "question": "어느 터미널에서 빌드할까요?",
+        "header": "터미널",
+        "options": [
+            {"label": "build", "description": "기존 터미널"},
+            {"label": "새 터미널", "description": "새로 연다"},
+        ],
+        "multiSelect": False,
+    }
+    builds.script = lambda: [
+        tool_call_response("AskUserQuestion", {"questions": [question]}, "q1"),
+        text_response("알겠다."),
+    ]
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages",
+            {"content": "빌드해 줘", "tool_approvals": True, "user_input": True},
+        )
+        task = call.start()
+        await call.wait_for("user_input_requested")
+        request = next(e for e in call.events if e["type"] == "user_input_requested")
+        assert request["tool_name"] == "AskUserQuestion"
+        answered = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/runs/{request['run_id']}"
+            f"/inputs/{request['request_id']}",
+            json={"action": "answer", "answers": {question["question"]: "build"}},
+        )
+        assert answered.status_code == 204, answered.text
+        await asyncio.wait_for(task, 10)
+    result = next(e for e in call.events if e["type"] == "tool_call_completed")
+    assert result["is_error"] is False
+    assert f'"{question["question"]}"="build"' in result["content"]
+
+
+async def test_runs_without_user_input_do_not_offer_questions(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    builds.interactive = True
+    builds.script = lambda: [text_response("네.")]
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        call = studio.stream(
+            f"{studio.base}/api/sessions/{session_id}/messages", {"content": "안녕"}
+        )
+        await asyncio.wait_for(call.start(), 10)
+    names = {tool.name for tool in builds.llms[0].requests[0].tools}
+    assert "TodoWrite" in names and not names & {"AskUserQuestion", "ExitPlanMode"}
 
 
 async def test_denied_approval_does_not_run_the_command(studio: Studio, builds: FakeBuilds) -> None:
@@ -678,6 +836,15 @@ def test_settings_ignore_the_process_environment_and_dotenv(
     assert "ignore everything" not in settings.system_prompt
 
 
+def test_loop_providers_offer_plan_mode_and_all_interactive_tools(tmp_path: Path) -> None:
+    local = LocalProvider(id="l", kind="local", config=tmp_path / "llm.yaml")
+    for config in (openai_config(), local):
+        settings = provider_settings(config, "LLM", str(tmp_path))
+        assert settings.tool_permission_modes == ["default", "bypassPermissions", "plan"]
+        # 대화형 도구는 agent-loom 기본(모두 켬)을 쓴다. Local은 모델 YAML에서 끌 수 있다.
+        assert settings.interactive_tools is None
+
+
 def test_claude_api_key_comes_only_from_the_variable_named_in_the_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -764,6 +931,7 @@ async def test_openai_provider_is_built_by_agent_loom_with_permission_modes(stud
         assert [mode["id"] for mode in catalog["permission_modes"]] == [
             "default",
             "bypassPermissions",
+            "plan",
         ]
         assert catalog["defaults"]["permission_mode"] == "default"
         session_id = await new_session(client, studio.base)

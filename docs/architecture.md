@@ -233,7 +233,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱은 첫 요청 시 지연 생성한다.
 
-- 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 취소, `/api/runtime`).
+- 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
 - 없는 Workspace·Provider는 404(`not_found`, `provider_not_found`), 쓸 수 없는 Provider는 503(`provider_unavailable`, `message`가 이유)이다. 형식은 4.2와 같다.
 - 인증은 4.1과 같다. 세션이 없는 요청은 Runtime을 만들기 전에 거부한다.
 - UI는 메시지를 보낼 때 `client_context.active_terminal_id`에 사용자가 보고 있는 터미널 id를 넣는다. 서버는 이 값을 신뢰하지 않고, 그 Workspace에 실제로 있는 터미널일 때만 Context에 표시한다.
@@ -276,7 +276,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 세 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML)이 바뀌면 해당 앱을 유휴일 때 다시 만든다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
-  - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다).
+  - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
 - Provider는 `providers.yaml`에서 읽는다. `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`claude` 항목 하나)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
   - Claude 인증: 기본은 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(기본값은 구독 그대로). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
@@ -314,11 +314,12 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   |---|---|---|---|---|---|
   | Local LLM·OpenAI 호환 | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
   | | 모두 허용 | `bypassPermissions` | `bypass` | 묻지 않고 실행 | 묻는다 |
+  | | 계획 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
   | Claude | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
   | | 모두 허용 | `acceptEdits` | `bypass` (`host_tool_approval_modes`, 7.7) | 묻지 않고 실행 | 묻는다 |
   | | 계획 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
 
-  승인이 없는 Tool(`terminal_list`, `terminal_read`, `artifact_list`)은 모든 모드에서 실행한다. 사용자가 거부하거나 승인 시한이 지나면 실행하지 않고 모델에 오류를 돌려준다. 승인 요청을 받을 수 없는 Run(클라이언트가 `tool_approvals`를 보내지 않은 경우)에서는 묻는 호출을 실행하지 않는다. 한 번 허용한 명령·대상을 기억해 다시 묻지 않는 기능은 없다.
+  조회 Tool(`terminal_list`, `terminal_read`, `artifact_list`)은 승인이 없고, 구체 클래스에 `read_only = True`를 선언해 계획 모드를 포함한 모든 모드에서 실행한다. 셋 다 상태를 바꾸지 않는다(터미널 입력, 제어권, 줄 추적, 테스트 SSD 지정, 저장 상태). 게이트 `read_only`(계획 모드)는 이 표식이 없는 Tool을 실행하지 않고, Local·OpenAI 호환은 모델 요청에 넣지도 않는다. 명령 Tool과 `terminal_open`에는 표식을 달지 않는다. Workspace 파일 Tool의 읽기(`fs_read`, `fs_list`, `fs_glob`, `fs_grep`)는 agent-loom이 표식을 단다. 사용자가 거부하거나 승인 시한이 지나면 실행하지 않고 모델에 오류를 돌려준다. 승인 요청을 받을 수 없는 Run(클라이언트가 `tool_approvals`를 보내지 않은 경우)에서는 묻는 호출을 실행하지 않는다. 한 번 허용한 명령·대상을 기억해 다시 묻지 않는 기능은 없다.
 - 승인 카드(`details`) 항목:
 
   | 항목 | 내용 |
@@ -340,6 +341,18 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   승인 카드가 떠 있는 동안 사용자나 다른 호출이 터미널에 입력했거나, 산출물 등록·역할·지정이 바뀐 경우다. 기록이 없으면(256개 밖으로 밀려남) op가 없을 때만 실행한다. 카드의 표시 전용 값(터미널 제목 등)은 비교하지 않는다. 지정 덕에 묻지 않은 호출은 재판정 뒤 입력 직전에 한 번 더 확인한다(쓰기 직전 확인, 7.5).
 - Claude에서는 위 Tool이 `mcp__host__<이름>`으로 보인다. Claude Code 자체 셸 Tool(`Bash`, `PowerShell`)은 Studio의 명령 정책(7.7)을 거치고, 그 밖의 자체 Tool(파일 등)은 Claude Code 권한 모드를 따른다.
 - Local LLM·OpenAI 호환의 파일 Tool(agent-loom)은 분류기를 거치지 않는다. 쓰기만 `force` 없는 승인을 요청한다.
+
+### 6.2 질문·계획·할 일
+
+agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, agent-loom `docs/architecture.md` 12장)를 그대로 쓴다. Studio가 따로 구현한 것은 없다.
+
+- 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
+- 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
+- 계획 승인 뒤 이어 갈 모드는 그 Provider가 노출한 모드에서 `plan`을 뺀 것이다. Claude는 `default`·`acceptEdits`, Local·OpenAI 호환은 `default`·`bypassPermissions`이고 표시는 둘 다 "일반"·"모두 허용"이다.
+- 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
+- 할 일 목록은 chat-ui 기본 위치(입력창 위)에 보인다.
+- 패널 활동: 질문·계획 카드 대기도 승인 대기와 같이 "응답 대기"로 프로젝트 트리와 에이전트 헤더에 표시한다(숨은 패널 포함).
+- 시간: 카드에는 별도 제한 시간이 없고 Run이 끝날 때까지 기다린다. 대기 시간도 Run 한도(30분, `RUN_TIMEOUT`)에 들어가므로, 30분 안에 답하지 않으면 Run이 시간 초과로 끝나고 카드는 닫힌다.
 
 ## 7. 안전 정책
 
@@ -552,7 +565,7 @@ def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence
 
 권한 모드별 결과(Studio 명령 Tool):
 
-| 판정 | 일반 | 모두 허용 | 계획 (Claude) |
+| 판정 | 일반 | 모두 허용 | 계획 |
 |---|---|---|---|
 | `remote` hop | 실행하지 않음(묻지 않음) | 실행하지 않음(묻지 않음) | 실행하지 않음 |
 | `remote` hop, `artifact_run` | 묻는다 | op 없으면 묻지 않고 실행, op 있으면 묻는다(`force`) | 실행하지 않음 |

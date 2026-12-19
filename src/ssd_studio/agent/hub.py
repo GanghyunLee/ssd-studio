@@ -51,15 +51,21 @@ logger = logging.getLogger(__name__)
 
 MAX_APPS = 8
 # 에이전트 작업은 빌드·테스트처럼 오래 걸린다. agent-loom 기본값(300초, 8단계)은 챗봇 기준이다.
+# 질문·계획 카드의 답을 기다리는 시간도 이 한도에 들어간다(별도 제한 시간 없음, docs 6.2).
 RUN_TIMEOUT = 1800.0
 MAX_STEPS = 50
+# Local LLM·OpenAI 호환(agent-loom Agent Loop)이 노출하는 권한 모드. 표시 이름은 agent-loom 기본값
+# ("일반", "모두 허용", "계획")이다. "계획"은 read_only 표식이 있는 Tool만 노출·실행하고, 계획을
+# 승인하면 이 목록에서 plan을 뺀 모드 중 하나로 같은 Run을 이어 간다.
+LOOP_PERMISSION_MODES = ("default", "bypassPermissions", "plan")
 # Claude Code 자체 셸 Tool(Bash/PowerShell)은 `claude_policy`(PreToolUse 훅)가 분류기로 판정한다.
 # 노출하는 모드는 셋이다.
 # - "일반"(default): 위험하면 정책이 묻고, 나머지는 SDK 기본 흐름. 호스트 Tool은 매번 묻는다.
 # - "모두 허용"(acceptEdits): 위험하면 정책이 묻고, 나머지는 정책이 허용한다. 호스트 Tool 게이트는
 #   bypass라 Studio Tool은 force 요청(파괴적 작업)만 묻는다.
 # - "계획"(plan): SDK 계획 모드. 읽기 전용 호출은 실행된다. 셸의 위험한 장치 작업은 정책의 ask를
-#   agent-loom이 deny로 바꿔 거부되고, 호스트 Tool 게이트는 read_only다.
+#   agent-loom이 deny로 바꿔 거부되고, 호스트 Tool 게이트는 read_only라 read_only 표식이 있는
+#   Studio Tool만 실행한다. 계획을 승인하면 "일반"·"모두 허용" 중 하나로 이어 간다.
 # bypassPermissions·auto는 훅을 거치더라도 SDK 쪽 의미가 달라 열지 않는다.
 CLAUDE_PERMISSION_MODES = ("default", "acceptEdits", "plan")
 CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
@@ -118,11 +124,17 @@ def provider_settings(
         if key := _env_value(config.api_key_env):
             values["claude_api_key"] = SecretStr(key)
     elif isinstance(config, LocalProvider):
-        values |= {"runtime": "loop", "llm_provider": "local", "local_llm_config": config.config}
+        values |= {
+            "runtime": "loop",
+            "llm_provider": "local",
+            "local_llm_config": config.config,
+            "tool_permission_modes": list(LOOP_PERMISSION_MODES),
+        }
     else:
         values |= {
             "runtime": "loop",
             "llm_provider": "openai",
+            "tool_permission_modes": list(LOOP_PERMISSION_MODES),
             "openai_base_url": str(config.base_url),
             "openai_api_key": SecretStr(_env_value(config.api_key_env) or _NO_API_KEY),
             "model": config.model,

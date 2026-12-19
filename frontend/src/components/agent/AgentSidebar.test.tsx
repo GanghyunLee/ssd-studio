@@ -121,7 +121,7 @@ describe("AgentSidebar", () => {
         expires_at: "2026-12-18T01:00:00Z",
       }),
     );
-    await waitFor(() => expect(within(mainRow).getByText("에이전트가 도구 실행 승인을 기다립니다")).toBeInTheDocument());
+    await waitFor(() => expect(within(mainRow).getByText("에이전트가 승인이나 답변을 기다립니다")).toBeInTheDocument());
 
     // A failed refresh of the workspace list is not a removal: nothing is cancelled or deselected.
     listFails = true;
@@ -135,7 +135,7 @@ describe("AgentSidebar", () => {
     expect(stream.state.cancelled).toBe(false);
 
     // The header badge leads back; the run and its approval card are still there.
-    await user.click(screen.getByRole("button", { name: "다른 에이전트 작업 1개 · 승인 대기 1개" }));
+    await user.click(screen.getByRole("button", { name: "다른 에이전트 작업 1개 · 응답 대기 1개" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /main/ }));
     expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "중지" })).toBeInTheDocument();

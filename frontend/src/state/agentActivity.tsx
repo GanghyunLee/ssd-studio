@@ -4,8 +4,8 @@ import { createContext, useContext, useState, useSyncExternalStore, type ReactNo
 export interface AgentActivity {
   /** A run is in progress (from `run_started` or the start of the stream to its end). */
   running: boolean;
-  /** The run waits for the user to allow or deny a tool call. */
-  awaitingApproval: boolean;
+  /** The run waits for the user: a tool approval, a question or a plan review. */
+  awaitingUser: boolean;
 }
 
 export interface AgentPanelActivity extends AgentActivity {
@@ -33,14 +33,14 @@ export function createAgentActivityStore(): AgentActivityStore {
       return () => listeners.delete(listener);
     },
     report: (key, activity) => {
-      const busy = activity && (activity.running || activity.awaitingApproval) ? activity : null;
+      const busy = activity && (activity.running || activity.awaitingUser) ? activity : null;
       const current = snapshot.get(key);
       if (!busy && !current) return;
       if (
         busy &&
         current &&
         current.running === busy.running &&
-        current.awaitingApproval === busy.awaitingApproval &&
+        current.awaitingUser === busy.awaitingUser &&
         current.workspaceId === busy.workspaceId &&
         current.providerId === busy.providerId
       ) {
@@ -81,12 +81,12 @@ export function useReportAgentActivity(): AgentActivityStore["report"] {
 /** Several activities as one (busy if any is); `null` when none is busy. */
 export function combineAgentActivity(items: Iterable<AgentActivity | null>): AgentActivity | null {
   let running = false;
-  let awaitingApproval = false;
+  let awaitingUser = false;
   for (const item of items) {
     running ||= item?.running ?? false;
-    awaitingApproval ||= item?.awaitingApproval ?? false;
+    awaitingUser ||= item?.awaitingUser ?? false;
   }
-  return running || awaitingApproval ? { running, awaitingApproval } : null;
+  return running || awaitingUser ? { running, awaitingUser } : null;
 }
 
 /** The combined activity of a workspace's panels (all providers); `null` when none is busy. */

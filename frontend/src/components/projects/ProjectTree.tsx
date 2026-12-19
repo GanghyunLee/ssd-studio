@@ -319,17 +319,17 @@ interface WorkspaceRowProps {
   workspace: Workspace;
   active: boolean;
   activity: TerminalActivity | undefined;
-  /** The workspace's agent panels: a run in progress or waiting for an approval. */
+  /** The workspace's agent panels: a run in progress or waiting for the user. */
   agent: AgentActivity | null;
   onDialog: (dialog: DialogState) => void;
 }
 
-/** Small agent mark: pulsing while a run goes on, a warning colour while it waits for approval. */
+/** Small agent mark: pulsing while a run goes on, a warning colour while it waits for the user. */
 function AgentMarker({ activity }: { activity: AgentActivity }) {
-  const text = activity.awaitingApproval ? "에이전트가 도구 실행 승인을 기다립니다" : "에이전트 작업 중";
+  const text = activity.awaitingUser ? "에이전트가 승인이나 답변을 기다립니다" : "에이전트 작업 중";
   return (
-    <span className="ss-tree__agent" data-state={activity.awaitingApproval ? "approval" : "running"} title={text}>
-      {activity.awaitingApproval ? <ShieldQuestion size={12} aria-hidden /> : <Bot size={12} aria-hidden />}
+    <span className="ss-tree__agent" data-state={activity.awaitingUser ? "approval" : "running"} title={text}>
+      {activity.awaitingUser ? <ShieldQuestion size={12} aria-hidden /> : <Bot size={12} aria-hidden />}
       <span className="ss-visually-hidden">{text}</span>
     </span>
   );

@@ -21,7 +21,7 @@ import { AgentChat } from "./AgentChat";
 
 /**
  * Chat panels kept mounted, the visible one included. Beyond this the least recently shown idle
- * panel goes first. The visible panel and busy ones (a run in progress or waiting for an approval)
+ * panel goes first. The visible panel and busy ones (a run in progress or waiting for the user)
  * are never let go, so the count can exceed this while they are busy.
  */
 export const MAX_KEPT_PANELS = 4;
@@ -212,7 +212,7 @@ export function AgentSidebar({ hidden }: { hidden: boolean }) {
             >
               {catalog.providers.map((item) => {
                 const busy = activity.get(sessionKey(activeWorkspace.id, item.id));
-                const state = busy ? (busy.awaitingApproval ? " · 승인 대기" : " · 실행 중") : "";
+                const state = busy ? (busy.awaitingUser ? " · 응답 대기" : " · 실행 중") : "";
                 return (
                   <option key={item.id} value={item.id} disabled={!item.available}>
                     {item.available ? `${item.label}${state}` : `${item.label} — 사용 불가${item.reason ? `: ${item.reason}` : ""}`}
@@ -267,10 +267,10 @@ interface BackgroundItem {
   label: { place: string; provider: string };
 }
 
-/** Header badge for hidden panels whose run goes on or waits for an approval; opens one. */
+/** Header badge for hidden panels whose run goes on or waits for the user; opens one. */
 function BackgroundWork({ items, onShow }: { items: BackgroundItem[]; onShow: (panel: Panel) => void }) {
-  const waiting = items.filter((item) => item.busy.awaitingApproval).length;
-  const label = `다른 에이전트 작업 ${items.length}개${waiting > 0 ? ` · 승인 대기 ${waiting}개` : ""}`;
+  const waiting = items.filter((item) => item.busy.awaitingUser).length;
+  const label = `다른 에이전트 작업 ${items.length}개${waiting > 0 ? ` · 응답 대기 ${waiting}개` : ""}`;
   return (
     <MenuButton
       label={label}
@@ -283,15 +283,15 @@ function BackgroundWork({ items, onShow }: { items: BackgroundItem[]; onShow: (p
           items: items.map(({ panel, busy, label: itemLabel }) => ({
             id: panel.key,
             label: itemLabel.place,
-            description: `${itemLabel.provider} · ${busy.awaitingApproval ? "도구 실행 승인을 기다리는 중" : "실행 중"}`,
-            icon: busy.awaitingApproval ? <ShieldQuestion size={14} aria-hidden /> : <Bot size={14} aria-hidden />,
+            description: `${itemLabel.provider} · ${busy.awaitingUser ? "승인이나 답변을 기다리는 중" : "실행 중"}`,
+            icon: busy.awaitingUser ? <ShieldQuestion size={14} aria-hidden /> : <Bot size={14} aria-hidden />,
             onSelect: () => onShow(panel),
           })),
         },
       ]}
     >
       <span className="ss-agent__background-dot" aria-hidden />
-      <span aria-hidden>{waiting > 0 ? `승인 대기 ${waiting}` : `진행 중 ${items.length}`}</span>
+      <span aria-hidden>{waiting > 0 ? `응답 대기 ${waiting}` : `진행 중 ${items.length}`}</span>
     </MenuButton>
   );
 }
