@@ -7,16 +7,19 @@ import {
   type AgentClient,
   type AgentEvent,
   type ClientContext,
+  type PlanOpenHandler,
   type RunOptions,
   type UseRuntimeOptionsResult,
 } from "@agent-loom/chat-ui";
 import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
-import { useCallback, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState, type ReactNode } from "react";
+import { createPortal } from "react-dom";
 import type { AgentProvider, Terminal, Workspace } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
+import { AgentPlanView, isPlanWaiting, type PlanPreview, type PlanViewHost } from "./AgentPlanView";
 import { usePinCommand } from "./usePinCommand";
 
 /**
@@ -48,6 +51,7 @@ export interface AgentChatProps {
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
   activeTerminal: Terminal | null;
+  planHost?: PlanViewHost | null;
   /**
    * Called whenever the panel starts or stops running or waiting for the user (a tool approval, a
    * question or a plan review).
@@ -148,10 +152,29 @@ export function AgentChat({
   sessionId,
   onSessionChange,
   activeTerminal,
+  planHost,
   onActivity,
 }: AgentChatProps) {
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
+  const [preview, setPreview] = useState<PlanPreview | null>(null);
+
+  const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
+    setPreview({
+      opened: { target, opener, sidebar: opener.closest(".ss-agent") },
+      status: target.status,
+    });
+    return true;
+  }, []);
+
+  const closePlan = () => {
+    if (!preview) return;
+    setPreview(null);
+    const { opener, sidebar } = preview.opened;
+    if (opener.isConnected && !opener.closest("[hidden]")) opener.focus({ preventScroll: true });
+    else if (sidebar?.isConnected && !sidebar.hidden) sidebar.focus({ preventScroll: true });
+    else planHost?.focusAgentToggle();
+  };
 
   // ---- Activity: a run in progress or waiting for the user (tool approval, question, plan) ----
   // Events say when a run starts and ends; the stream wrapper below covers the ends no event
@@ -205,6 +228,11 @@ export function AgentChat({
             // server cancels a run whose stream disconnects).
             state.run = false;
             state.waits.clear();
+            if (state.mounted && state.streams === 0) {
+              setPreview((current) => current?.opened.target.sessionId === id && isPlanWaiting(current)
+                ? { ...current, status: "closed" }
+                : current);
+            }
             publish();
           },
         ),
@@ -268,6 +296,9 @@ export function AgentChat({
         case "run_cancelled":
           state.run = false;
           state.waits.clear();
+          setPreview((current) => current?.opened.target.runId === event.run_id && isPlanWaiting(current)
+            ? { ...current, status: "closed" }
+            : current);
           publish();
           return;
         case "tool_approval_requested":
@@ -276,8 +307,15 @@ export function AgentChat({
           publish();
           return;
         case "tool_approval_resolved":
+          state.waits.delete(event.request_id);
+          publish();
+          return;
         case "user_input_resolved":
           state.waits.delete(event.request_id);
+          setPreview((current) => current?.opened.target.runId === event.run_id &&
+            current.opened.target.requestId === event.request_id
+            ? { ...current, status: event.resolution }
+            : current);
           publish();
           return;
         case "tool_call_completed":
@@ -330,10 +368,15 @@ export function AgentChat({
         }
         composerActions={runtimeActions(runtime)}
         getToolCallActions={pin.getToolCallActions}
+        onOpenPlan={planHost ? openPlan : undefined}
         onPermissionModeChange={handlePermissionModeChange}
         showTodos
       />
       {pin.dialog}
+      {planHost && preview && createPortal(
+        <AgentPlanView preview={preview} hidden={!active} theme={resolvedTheme} onClose={closePlan} />,
+        planHost.container,
+      )}
     </>
   );
 }

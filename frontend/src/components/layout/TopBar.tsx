@@ -1,4 +1,5 @@
 import { ChevronRight, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
+import type { Ref } from "react";
 import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
 import { IconButton } from "../ui/Button";
@@ -11,9 +12,10 @@ export interface TopBarProps {
   rightCollapsed: boolean;
   onToggleLeft: () => void;
   onToggleRight: () => void;
+  agentToggleRef?: Ref<HTMLButtonElement>;
 }
 
-export function TopBar({ leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight }: TopBarProps) {
+export function TopBar({ leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight, agentToggleRef }: TopBarProps) {
   const { activeProject, activeWorkspace, activeTerminal } = useSelection();
   const events = useEventsConnection();
 
@@ -77,6 +79,7 @@ export function TopBar({ leftCollapsed, rightCollapsed, onToggleLeft, onToggleRi
       </div>
       <IconButton
         label={rightCollapsed ? "에이전트 패널 열기" : "에이전트 패널 닫기"}
+        ref={agentToggleRef}
         icon={<PanelRight size={16} aria-hidden />}
         aria-pressed={!rightCollapsed}
         onClick={onToggleRight}

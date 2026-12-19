@@ -150,7 +150,8 @@
  * them on an ancestor wins over the panel's built-in dark/light palettes. Mapping them to
  * `--ss-*` keeps the chat native in both themes.
  */
-.ss-agent__body {
+.ss-agent__body,
+.ss-plan-view {
   --alc-font-family: var(--ss-font-ui);
   --alc-font-mono: var(--ss-font-mono);
   --alc-font-size: 13px;
@@ -182,4 +183,57 @@
 .ss-chat {
   flex: 1;
   min-height: 0;
+}
+
+.ss-plan-view {
+  position: absolute;
+  inset: 0;
+  display: flex;
+  flex-direction: column;
+  background: var(--ss-bg);
+}
+
+.ss-plan-view__header {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-3);
+  padding: var(--ss-space-2) var(--ss-space-4);
+  border-bottom: 1px solid var(--ss-border);
+  background: var(--ss-surface);
+}
+
+.ss-plan-view__header h2 {
+  margin: 0;
+  font-size: var(--ss-text-xl);
+}
+
+.ss-plan-view__status {
+  flex: 1;
+  margin: 0;
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-plan-view__hint {
+  margin: 0;
+  padding: var(--ss-space-2) var(--ss-space-4);
+  border-bottom: 1px solid var(--ss-border);
+  color: var(--ss-text-muted);
+}
+
+.ss-plan-view__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+  padding: var(--ss-space-6) clamp(16px, 4%, 40px);
+}
+
+.ss-plan-view__body > .alc-md {
+  max-width: 80ch;
+  margin-inline: auto;
+}
+
+.ss-plan-view__body:focus-visible {
+  outline: 2px solid var(--ss-accent);
+  outline-offset: -2px;
 }

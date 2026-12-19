@@ -344,11 +344,12 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 ### 6.2 질문·계획·할 일
 
-agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, agent-loom `docs/architecture.md` 12장)를 그대로 쓴다. Studio가 따로 구현한 것은 없다.
+agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, agent-loom `docs/architecture.md` 12장)와 응답 카드를 그대로 쓴다.
 
 - 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
 - 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
 - 계획 승인 뒤 이어 갈 모드는 그 Provider가 노출한 모드에서 `plan`을 뺀 것이다. Claude는 `default`·`acceptEdits`, Local·OpenAI 호환은 `default`·`bypassPermissions`이고 표시는 둘 다 "일반"·"모두 허용"이다.
+- 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널이 유지되는 동안 하나씩 보관하며, 같은 패널에서 다른 계획을 열면 교체한다. 중앙 화면의 상태는 같은 요청의 `user_input_resolved`와 실행 종료에 맞춰 갱신한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 에이전트 패널로 초점이 돌아간다.
 - 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
 - 할 일 목록은 chat-ui 기본 위치(입력창 위)에 보인다.
 - 패널 활동: 질문·계획 카드 대기도 승인 대기와 같이 "응답 대기"로 프로젝트 트리와 에이전트 헤더에 표시한다(숨은 패널 포함).
@@ -706,7 +707,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 ### 9.2 화면
 
-- 중앙 영역은 터미널(탭 바와 터미널 화면)만 차지한다. 실행 파일은 + 메뉴와 설정에서 다루며 중앙 영역에 따로 패널을 두지 않는다.
+- 중앙 영역은 기본으로 터미널 탭과 화면을 표시한다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
 - 탭 바 + 메뉴(`NewTerminalMenu`)의 구역 순서: 실행 환경 구역들(로컬, WSL, 원격) → "실행 파일 · <프로젝트 이름>" → 관리(실행 환경 다시 탐지, SSH 호스트 관리…).
 - "실행 파일" 구역:
 

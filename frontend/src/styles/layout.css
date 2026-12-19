@@ -255,11 +255,17 @@
 }
 
 .ss-centre-pane {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
   overflow: hidden;
+}
+
+/* 계획을 읽는 동안 터미널의 크기와 세션을 유지한다. */
+.ss-centre-pane:has(> .ss-plan-view:not([hidden])) > .ss-terminals {
+  visibility: hidden;
 }
 
 .ss-separator {

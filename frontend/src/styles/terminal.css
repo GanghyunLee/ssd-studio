@@ -264,7 +264,7 @@
 }
 
 .ss-terminal-layer[data-shown] {
-  visibility: visible;
+  visibility: inherit;
   pointer-events: auto;
 }
 

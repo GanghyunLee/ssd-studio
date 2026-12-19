@@ -18,6 +18,7 @@ import { EmptyState, InlineError } from "../ui/Feedback";
 import { MenuButton } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
 import { AgentChat } from "./AgentChat";
+import type { PlanViewHost } from "./AgentPlanView";
 
 /**
  * Chat panels kept mounted, the visible one included. Beyond this the least recently shown idle
@@ -75,7 +76,7 @@ export function prunePanels<T extends { key: string }>(
   return next.length === panels.length ? panels : next;
 }
 
-export function AgentSidebar({ hidden }: { hidden: boolean }) {
+export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?: PlanViewHost | null }) {
   const { activeWorkspace, activeProject, activeTerminal, dispatch } = useSelection();
   const { projects, workspaces } = useProjects();
   const providers = useAgentProviders();
@@ -183,7 +184,7 @@ export function AgentSidebar({ hidden }: { hidden: boolean }) {
   });
 
   return (
-    <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
+    <aside className="ss-agent" aria-label="에이전트" hidden={hidden} tabIndex={-1}>
       <div className="ss-agent__bar">
         <Bot size={15} aria-hidden className="ss-agent__bar-icon" />
         <h2 className="ss-agent__title">에이전트</h2>
@@ -244,6 +245,7 @@ export function AgentSidebar({ hidden }: { hidden: boolean }) {
                 onSessionChange={sessionHandler(panel.key)}
                 onActivity={activityHandler(panel)}
                 activeTerminal={shown ? activeTerminal : null}
+                planHost={planHost}
               />
             </div>
           );

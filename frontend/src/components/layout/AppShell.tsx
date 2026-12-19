@@ -1,4 +1,4 @@
-import { useEffect, useMemo, useState, type RefObject } from "react";
+import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Group,
   Panel,
@@ -8,6 +8,7 @@ import {
   type PanelImperativeHandle,
 } from "react-resizable-panels";
 import { AgentSidebar } from "../agent/AgentSidebar";
+import type { PlanViewHost } from "../agent/AgentPlanView";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { SettingsDialog, type SettingsSection } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
@@ -33,8 +34,7 @@ function toggle(ref: RefObject<PanelImperativeHandle | null>): void {
 }
 
 /**
- * Top bar + three resizable, collapsible columns; the centre is the terminals only (artifacts are
- * in the "+" menu and settings). Sizes and collapsed states are stored in
+ * Top bar + three resizable, collapsible columns. Sizes and collapsed states are stored in
  * localStorage by `useDefaultLayout` (a collapsed panel is stored at its collapsed size).
  */
 export function AppShell() {
@@ -46,6 +46,12 @@ export function AppShell() {
     right: false,
   });
   const [settings, setSettings] = useState<SettingsSection | null>(null);
+  const [centrePane, setCentrePane] = useState<HTMLDivElement | null>(null);
+  const agentToggle = useRef<HTMLButtonElement>(null);
+  const planHost = useMemo<PlanViewHost | null>(() => centrePane && ({
+    container: centrePane,
+    focusAgentToggle: () => agentToggle.current?.focus({ preventScroll: true }),
+  }), [centrePane]);
 
   const track = (key: CollapsiblePanel, ref: RefObject<PanelImperativeHandle | null>) => () => {
     const isCollapsed = ref.current?.isCollapsed() ?? false;
@@ -73,6 +79,7 @@ export function AppShell() {
           rightCollapsed={collapsed.right}
           onToggleLeft={() => toggle(leftRef)}
           onToggleRight={() => toggle(rightRef)}
+          agentToggleRef={agentToggle}
         />
         <div className="ss-columns">
           <Group
@@ -98,7 +105,7 @@ export function AppShell() {
             </Panel>
             <Separator className="ss-separator ss-separator--vertical" />
             <Panel id="centre" className="ss-column ss-column--centre" minSize={360}>
-              <div className="ss-centre-pane">
+              <div className="ss-centre-pane" ref={setCentrePane}>
                 <TerminalWorkspace />
               </div>
             </Panel>
@@ -115,7 +122,7 @@ export function AppShell() {
               groupResizeBehavior="preserve-pixel-size"
               onResize={track("right", rightRef)}
             >
-              <AgentSidebar hidden={collapsed.right} />
+              <AgentSidebar hidden={collapsed.right} planHost={planHost} />
             </Panel>
           </Group>
         </div>
