@@ -49,12 +49,12 @@ def test_default_file_is_created_once_and_enables_claude(tmp_path: Path) -> None
     catalog.ensure_default()
     text = catalog.path.read_text(encoding="utf-8")
     assert "api_key_env" in text and text.lstrip().startswith("#")
-    assert "# auth: subscription" in text
+    assert "# auth: auto" in text
 
     (entry,) = catalog.load().entries
     assert (entry.id, entry.kind, entry.label) == ("claude", "claude", "Claude")
     assert isinstance(entry.config, ClaudeProvider) and entry.config.enabled
-    assert entry.config.auth == "subscription"
+    assert entry.config.auth == "auto"
 
     catalog.path.write_text("providers: []\n", encoding="utf-8")
     catalog.ensure_default()
@@ -114,7 +114,10 @@ providers:
 @pytest.mark.parametrize(
     ("fields", "auth"),
     [
-        ("", "subscription"),
+        ("", "auto"),
+        (", auth: auto", "auto"),
+        (", auth: auto, api_key_env: CLAUDE_KEY", "auto"),
+        # 이전 기본값을 적어 둔 파일은 그대로 구독으로 시작한다.
         (", auth: subscription", "subscription"),
         (", auth: api_key, api_key_env: CLAUDE_KEY", "api_key"),
         # 클라우드 설정은 Claude Code settings.json에 있다. 항목에는 더 적을 것이 없다.
@@ -122,9 +125,7 @@ providers:
         (", auth: cloud, api_key_env: CLAUDE_KEY", "cloud"),
     ],
 )
-def test_claude_auth_is_read_from_the_entry_and_defaults_to_subscription(
-    fields: str, auth: str
-) -> None:
+def test_claude_auth_is_read_from_the_entry_and_defaults_to_auto(fields: str, auth: str) -> None:
     entry = only(f"  - {{id: c, kind: claude{fields}}}")
     assert isinstance(entry.config, ClaudeProvider) and entry.error is None
     assert entry.config.auth == auth

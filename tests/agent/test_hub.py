@@ -728,8 +728,15 @@ async def test_provider_key_variables_are_protected_before_an_app_uses_them(
     studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     environments = studio.world.environments
-    well_known = {"ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN"}
+    well_known = {
+        "ANTHROPIC_API_KEY",
+        "ANTHROPIC_AUTH_TOKEN",
+        "CLAUDE_CODE_OAUTH_TOKEN",
+        "AWS_BEARER_TOKEN_BEDROCK",
+    }
     assert set(CREDENTIAL_ENV) == well_known
+    # 터미널의 `aws` 명령이 쓸 수 있는 AWS 자격 증명은 지우지 않는다.
+    assert {"AWS_SECRET_ACCESS_KEY", "AWS_SESSION_TOKEN"}.isdisjoint(environments.protected)
     # 설치 시점: 잘 알려진 인증 변수와 파일의 모든 api_key_env(쓸 수 없는 항목 포함).
     assert set(environments.protected) == well_known | {"SSD_STUDIO_TEST_MISSING_KEY"}
 
@@ -892,18 +899,19 @@ def test_claude_api_key_comes_only_from_the_variable_named_in_the_entry(
     monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", " sk-from-named-variable ")
     plain = provider_settings(ClaudeProvider(id="c", kind="claude"), "Claude", str(tmp_path))
     # 항목에 api_key_env가 없으면 키가 없다. agent-loom 카탈로그는 "API 키"를 고를 수 없게 한다.
-    assert plain.claude_api_key is None and plain.claude_auth == "subscription"
+    assert plain.claude_api_key is None and plain.claude_auth == "auto"
 
     config = ClaudeProvider(id="c", kind="claude", api_key_env="SSD_STUDIO_TEST_CLAUDE_KEY")
     keyed = provider_settings(config, "Claude", str(tmp_path))
     assert keyed.claude_api_key is not None
     assert keyed.claude_api_key.get_secret_value() == "sk-from-named-variable"
-    # 키를 설정해도 기본 인증은 구독 로그인이다. API 키 과금은 사용자가 고를 때만 쓴다.
-    assert keyed.claude_auth == "subscription"
+    # 키를 설정해도 기본 인증은 auto(클라우드 또는 구독)다. agent-loom의 auto는 API 키를 고르지
+    # 않으므로 API 키 과금은 사용자가 고르거나 `auth: api_key`일 때만 쓴다.
+    assert keyed.claude_auth == "auto"
     assert "sk-from-named-variable" not in repr(keyed)
 
 
-@pytest.mark.parametrize("auth", ["subscription", "api_key", "cloud"])
+@pytest.mark.parametrize("auth", ["auto", "subscription", "api_key", "cloud"])
 def test_claude_default_auth_comes_only_from_the_entry(
     auth: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

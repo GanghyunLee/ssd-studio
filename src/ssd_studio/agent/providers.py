@@ -55,14 +55,15 @@ providers:
     label: Claude
     # cli_path: C:\\Users\\me\\.local\\bin\\claude.exe   # 생략하면 Claude Agent SDK에 포함된 CLI
     # API 키 인증도 쓰려면 키가 든 환경 변수의 "이름"을 적는다. 채팅의 인증 선택에서 "API 키"를
-    # 고를 수 있게 된다(기본은 구독 로그인). 그 변수가 없으면 이 Provider는 사용할 수 없다.
+    # 고를 수 있게 된다(처음 선택되는 인증은 아래 auth). 그 변수가 없으면 이 Provider는 사용할
+    # 수 없다.
     # api_key_env: ANTHROPIC_API_KEY
-    # 채팅에서 처음 선택되는 인증. subscription(구독 로그인, 생략하면 이 값), api_key(위의
-    # api_key_env 필요), cloud(Bedrock·Vertex·Foundry. Claude Code settings.json의 env에 둔
-    # CLAUDE_CODE_USE_BEDROCK 같은 설정을 쓴다. 그 설정이 없으면 인증 선택에서 쓸 수 없다).
-    # 모델 목록도 이 인증으로 조회하고, 이 인증을 쓸 수 없으면 기본 목록이 보인다. 구독 로그인
-    # 없이 클라우드만 쓰는 PC는 auth: cloud로 둔다.
-    # auth: subscription
+    # 채팅에서 처음 선택되는 인증. 생략하면 auto: 회사 PC처럼 Claude Code settings.json의 env에
+    # CLAUDE_CODE_USE_BEDROCK 같은 클라우드(Bedrock·Vertex·Foundry) 설정이 있으면 cloud, 없으면
+    # subscription(구독 로그인)으로 시작한다. 고정하려면 subscription, api_key(위의 api_key_env
+    # 필요), cloud 중 하나를 적는다. 모델 목록도 이 인증으로 조회하고, 이 인증을 쓸 수 없으면
+    # 기본 목록이 보인다.
+    # auth: auto
 
   # agent-loom Local LLM YAML(Ollama, llama.cpp 등). 형식은 agent-loom의
   # examples/local-llm.example.yaml을 따른다.
@@ -100,8 +101,9 @@ class ClaudeProvider(_Entry):
     """None이면 Claude Agent SDK에 포함된 CLI."""
     api_key_env: _EnvName | None = None
     """API 키 인증에 쓸 키가 든 환경 변수 이름. None이면 "API 키" 인증을 쓸 수 없다."""
-    auth: Literal["subscription", "api_key", "cloud"] = "subscription"
-    """채팅에서 처음 선택되는 인증(agent-loom `claude_auth`)."""
+    auth: Literal["auto", "subscription", "api_key", "cloud"] = "auto"
+    """채팅에서 처음 선택되는 인증(agent-loom `claude_auth`). `auto`는 agent-loom이 카탈로그마다
+    클라우드 공급자가 감지되면 `cloud`, 아니면 `subscription`으로 정한다."""
 
     @model_validator(mode="after")
     def _check(self) -> Self:

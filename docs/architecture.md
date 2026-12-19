@@ -279,9 +279,9 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
 - Provider는 `providers.yaml`에서 읽는다. `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`claude` 항목 하나)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
-  - Claude 인증: 기본은 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(기본값은 구독 그대로). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
+  - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. 클라우드 공급자 설정이 없는 PC에서는 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - `api_key_env`가 없는 Claude 항목에서는 인증 선택의 "API 키"가 사용 불가로 보이고, 안내 문구가 `providers.yaml`의 실제 경로와 `api_key_env` 필드를 알려 준다(agent-loom 기본 안내인 `AGENT_CLAUDE_API_KEY`는 나오지 않는다).
-  - Claude `auth`: 채팅에서 처음 선택되는 인증(`subscription` | `api_key` | `cloud`, 생략하면 `subscription`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auth: api_key`인데 `api_key_env`가 없으면 그 항목은 설정 오류다. 모델 목록도 이 인증으로 조회하며, 이 인증을 쓸 수 없으면 기본 목록이 보인다(agent-loom 10.2, 14.5). 그래서 구독 로그인 없이 클라우드만 쓰는 PC는 `auth: cloud`로 둔다. 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
+  - Claude `auth`: 채팅에서 처음 선택되는 인증(`auto` | `subscription` | `api_key` | `cloud`, 생략하면 `auto`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auto`는 agent-loom이 카탈로그를 만들 때마다 정한다. 클라우드 공급자가 감지되면(회사 PC처럼 Claude Code `settings.json`에 Bedrock 설정이 있으면) `cloud`, 아니면 `subscription`이다(agent-loom 15.7). `auth: api_key`인데 `api_key_env`가 없으면 그 항목은 설정 오류다. 모델 목록도 이 인증으로 조회하며, 이 인증을 쓸 수 없으면 기본 목록이 보인다(agent-loom 10.2, 14.5). 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
   - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목(예: Codex)은 만들지 않는다.
 - 시스템 프롬프트는 세 부분으로 나눈다.
   - 공통 도메인 지시: `agent/prompts/domain.md`
@@ -713,7 +713,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 ### 7.10 그 밖의 보호와 한계
 
-- Provider 키 보호: `providers.yaml`의 모든 `api_key_env` 이름(꺼진 항목, 잘못된 항목 포함), `local` 항목이 가리키는 Local LLM YAML의 endpoint별 `api_key_env` 이름, Claude 인증 변수(`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`)는 터미널과 `ExecService` 자식 프로세스의 환경에서 뺀다(`EnvironmentService.set_protected_env`). 모델이 `env`를 실행해 키가 Tool 결과, 대화 기록, 다른 Provider의 LLM 호출로 새는 것을 막는다. 서버 시작 시와 `providers.yaml` 또는 Local LLM YAML이 바뀌어 다시 읽을 때(그 설정으로 앱을 만들기 전에) 적용하며, 실행 중에는 목록을 줄이지 않는다. 읽지 못하는 Local LLM YAML은 그 파일의 이름만 빠지고(그 Provider도 쓸 수 없다) 나머지 보호는 유지된다. Provider 자신은 서버 프로세스 환경에서 키를 읽으므로 영향이 없다.
+- Provider 키 보호: `providers.yaml`의 모든 `api_key_env` 이름(꺼진 항목, 잘못된 항목 포함), `local` 항목이 가리키는 Local LLM YAML의 endpoint별 `api_key_env` 이름, Claude 인증 변수(`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, Bedrock API 키 `AWS_BEARER_TOKEN_BEDROCK`. 터미널의 `aws` 명령이 쓸 수 있는 `AWS_SECRET_ACCESS_KEY`·`AWS_SESSION_TOKEN`은 넣지 않는다)는 터미널과 `ExecService` 자식 프로세스의 환경에서 뺀다(`EnvironmentService.set_protected_env`). 모델이 `env`를 실행해 키가 Tool 결과, 대화 기록, 다른 Provider의 LLM 호출로 새는 것을 막는다. 서버 시작 시와 `providers.yaml` 또는 Local LLM YAML이 바뀌어 다시 읽을 때(그 설정으로 앱을 만들기 전에) 적용하며, 실행 중에는 목록을 줄이지 않는다. 읽지 못하는 Local LLM YAML은 그 파일의 이름만 빠지고(그 Provider도 쓸 수 없다) 나머지 보호는 유지된다. Provider 자신은 서버 프로세스 환경에서 키를 읽으므로 영향이 없다.
   - 한계: 이름이 추가될 때 이미 열려 있던 터미널은 닫을 때까지 그 변수를 환경에 그대로 가진다. 설정 파일을 고친 뒤 다음 요청(Provider 목록 조회나 에이전트 요청)에서 다시 읽기 전에 연 터미널도 같다.
   - 보호된 변수는 새 터미널에 없다. 사용자가 터미널에서 그 변수를 쓰려면 직접 설정해야 한다.
   - 한계(Claude): Claude Code CLI는 서버 환경을 상속하므로, Claude Code 자체 셸 Tool로 실행한 명령에서는 이 변수들이 보일 수 있다.

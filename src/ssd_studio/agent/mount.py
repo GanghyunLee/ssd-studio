@@ -31,9 +31,16 @@ MOUNT_PATH = "/agent"
 PROVIDERS_PATH = "/api/studio/agent/providers"
 
 # 서버 환경에 있으면 Claude Code CLI가 인증에 쓰는 변수. agent_claude가 Run마다 CLI 환경에서
-# 직접 다루는 세 가지다(API 키, Bearer 토큰, 구독 토큰). `providers.yaml`에 이름이 없어도
-# 터미널과 exec 자식 프로세스에는 넘기지 않는다. 모델이 `env`를 실행해 Tool 결과로 새는 것을 막는다.
-CREDENTIAL_ENV = ("ANTHROPIC_API_KEY", "ANTHROPIC_AUTH_TOKEN", "CLAUDE_CODE_OAUTH_TOKEN")
+# 직접 다루는 세 가지(API 키, Bearer 토큰, 구독 토큰)와 Bedrock API 키다. `providers.yaml`에 이름이
+# 없어도 터미널과 exec 자식 프로세스에는 넘기지 않는다. 모델이 `env`를 실행해 Tool 결과로 새는
+# 것을 막는다. `AWS_SECRET_ACCESS_KEY`·`AWS_SESSION_TOKEN`은 터미널의 `aws` 명령이 쓸 수 있어
+# 넣지 않는다.
+CREDENTIAL_ENV = (
+    "ANTHROPIC_API_KEY",
+    "ANTHROPIC_AUTH_TOKEN",
+    "CLAUDE_CODE_OAUTH_TOKEN",
+    "AWS_BEARER_TOKEN_BEDROCK",
+)
 
 # SSD Studio는 로컬 사용자 한 명이 쓴다. 대화 기록은 Workspace·Provider별 DB로 나뉜다.
 STUDIO_PRINCIPAL = Principal(user_id="local", tenant_id="ssd-studio")
