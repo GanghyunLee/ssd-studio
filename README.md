@@ -84,6 +84,8 @@ providers:
 | Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 일반, 모두 허용, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
 | Local / OpenAI 호환 | agent-loom 기본 Agent Prompt + SSD Studio 지시 | 일반, 모두 허용, 계획 | SSD Studio Tool + Workspace 파일 Tool |
 
+추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다(`docs/architecture.md` 6.3).
+
 ## 기능 확인 방법
 
 | 항목 | 방법 |
@@ -97,6 +99,7 @@ providers:
 | 에이전트 명령 고정 | 에이전트 대화에서 Tool 묶음을 펼쳐 완료된 `exec_command` 또는 Claude `Bash`·`PowerShell` 줄의 "고정"을 누른다. 실행 환경과 명령 줄(`exec_command`는 작업 폴더도)이 채워진 등록 대화 상자에서 확인하고 저장한다 |
 | Provider·모델 선택 | 우측 에이전트 패널 상단에서 Provider, 입력창에서 모델과 권한 모드 선택 |
 | 에이전트 대화·Tool | 메시지를 보낸다. Tool 실행은 승인 카드로 묻는다. 대화 기록은 헤더의 기록 버튼 |
+| 추론("생각") | 추론하는 모델에 메시지를 보내면 답 위에 "생각" 블록이 펼쳐져 "생각 중"을 보이고, 끝나면 접혀 "N초 동안 생각함"이 된다. 머리 줄을 눌러 펼친다. Local LLM에서 `reasoning.selectable`을 켠 모델은 모델 선택에 "추론" 토글이 보인다 |
 | 질문·계획·할 일 | 에이전트가 질문 카드로 선택지를 묻고, 할 일 목록은 입력창 위에 보인다. 권한 모드 "계획"으로 보내면 읽기 전용 Tool로 조사한 뒤 계획 카드를 띄운다. [승인하고 실행]에서 고른 모드로 같은 작업을 이어 가고 다음 메시지도 그 모드로 보낸다 |
 | 계획 크게 보기 | 계획 카드나 처리 기록의 **크게 보기**로 중앙에 계획을 열고, **닫기** 또는 중앙 화면에서 `Esc`로 터미널 영역으로 돌아간다. 승인과 피드백은 오른쪽 에이전트 패널에서 한다 |
 | 공유 터미널 | 에이전트에게 "지금 열린 터미널에서 `<명령>` 실행해 줘"라고 요청. 승인하면 해당 터미널에 명령이 보이고 "에이전트 실행 중" 배너가 뜬다. [제어권 가져오기]로 중단할 수 있다 |
@@ -134,6 +137,7 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 - 실제 원격 sshd 접속: 비밀번호·패스프레이즈 프롬프트, 처음 보는 호스트 키 확인, 원격 PTY 동작
 - Local LLM, OpenAI 호환 Provider의 실제 모델 호출 (구성과 Tool 경로, 질문·계획 카드의 HTTP 흐름은 Mock LLM으로 테스트)
 - 질문·계획·할 일 도구의 실제 Claude·로컬 모델 호출
+- 추론("생각") 표시의 실제 Claude·로컬 모델 호출 (블록 표시와 패널 동작은 가짜 이벤트로 자동 테스트)
 - Claude API 키 인증
 - Linux/macOS 호스트, PowerShell 7(`pwsh`)
 

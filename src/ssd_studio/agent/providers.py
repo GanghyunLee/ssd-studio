@@ -60,6 +60,10 @@ providers:
 
   # agent-loom Local LLM YAML(Ollama, llama.cpp 등). 형식은 agent-loom의
   # examples/local-llm.example.yaml을 따른다.
+  # 추론 모델은 그 YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 채팅의 모델 선택에서
+  # "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 qwen3:8b처럼
+  # `enabled: false`로 기본을 꺼 두고, 자주 켜려면 context_window와 max_output_tokens를 함께
+  # 늘린다(출력만 늘리면 입력이 넘칠 수 있다). gpt-oss는 `replay: current_turn`을 검토한다.
   # - id: local
   #   kind: local
   #   label: Local LLM

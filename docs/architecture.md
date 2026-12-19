@@ -356,6 +356,45 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - 패널 활동: 질문·계획 카드 대기도 승인 대기와 같이 "응답 대기"로 프로젝트 트리와 에이전트 헤더에 표시한다(숨은 패널 포함).
 - 시간: 카드에는 별도 제한 시간이 없고 Run이 끝날 때까지 기다린다. 대기 시간도 Run 한도(30분, `RUN_TIMEOUT`)에 들어가므로, 30분 안에 답하지 않으면 Run이 시간 초과로 끝나고 카드는 닫힌다.
 
+### 6.3 추론("생각") 표시
+
+agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui의 "생각" 블록(agent-loom `docs/chat-ui-design.md` 11장)을 그대로 쓴다. 모델이 내놓은 추론을 어시스턴트 답 위에 접을 수 있는 블록으로 보인다.
+
+- 화면: `AgentChat`은 `ChatPanel`에 `showThinking`을 넘기지 않는다(기본 `true`, 표시).
+  - 추론하는 동안 블록을 펼치고 "생각 중 · {경과}"를 보인다. 끝나면 접고 "{시간} 동안 생각함"을 보인다. 사용자가 머리 줄을 눌렀으면 그 선택을 유지한다.
+  - 대화 기록에서는 접혀 있다. 내용이 없는 블록은 끝나면 사라진다.
+  - 색은 에이전트 패널의 테마 변수(`--ss-*` → `--alc-color-*`, `styles/agent.css`)를 그대로 쓴다.
+- 이벤트: `thinking_started`·`thinking_delta`·`thinking_completed`는 `AgentChat`의 `onEvent`에서 아무것도 하지 않는 기본 분기로 간다.
+  - 패널 활동(Run 진행, 승인·질문·계획 대기)은 Run·승인·입력 이벤트와 메시지 스트림의 시작·끝(`trackStream`)으로만 바뀐다.
+  - `AgentChat`이 일으키는 Workspace 목록 새로 고침은 `READ_ONLY_TOOL`에 없는 Tool의 `tool_call_completed`로만 일어난다.
+- 백엔드: 바꾸지 않는다. 마운트(4.4)는 이벤트를 거르지 않고 그대로 중계한다. 추론은 세션 DB의 어시스턴트 메시지(`thinking`)에 함께 저장되고, 그전에 저장된 메시지는 추론 없이 읽힌다.
+- 추론은 표시 전용이다.
+  - Studio와 agent-loom은 추론을 모델에 다시 보내지 않는다. 예외는 Local YAML의 `replay: current_turn`(아래)이다.
+  - Claude는 Claude Code CLI가 서명된 사고를 자기 이력에 보존해 다음 요청에 직접 보낸다(agent-loom 13.2 F8). Studio가 보내는 것이 아니다.
+  - 새 실행 경로가 아니므로 안전 정책(7장)과 무관하다.
+  - 모델이 읽은 경로·값이 본문처럼 추론에 보일 수 있다. 추론은 마스킹하지 않는다.
+- Provider별 동작:
+
+  | Provider | 추론 출처 | 모델 선택의 "추론" 토글 |
+  |---|---|---|
+  | Claude | 기본 표시는 `summarized`(사고 요약)다(agent-loom `thinking_display` 기본값). Studio는 이 값을 바꾸는 설정을 두지 않는다 | 없음. 5.x 모델은 사고를 끌 수 없다 |
+  | Local LLM | 서버의 추론 필드(`reasoning_content`, `reasoning`) 또는 답 맨 앞의 `<think>…</think>`. Local YAML `reasoning`으로 정한다(아래) | YAML `reasoning.selectable: true`인 모델만. 처음 상태는 `reasoning.enabled` |
+  | OpenAI 호환 | Local과 같은 자동 감지(agent-loom 기본값). `providers.yaml`에 추론 설정은 없다 | 없음 |
+
+  참고: agent-loom이 추론 표시를 넣기 전에는 표시 방식을 정하지 않아 Claude Code CLI 기본값인 `updates`(도구 호출 사이의 진행 메모)가 요청됐다.
+
+- 토글 상태는 모델·권한 모드와 같은 런타임 선택에 Provider별로 저장된다(`ssd-studio.run-options.<provider id>`).
+  - 숨은 패널이 다시 보일 때 저장된 선택과 지금 선택을 필드마다 비교해 다르면 저장된 선택으로 맞춘다. 비교·복원 필드는 `model`, `effort`, `permission_mode`, `auth`, `fast`, `thinking`이다.
+  - 저장된 `thinking`이 `true`·`false`가 아니면 고르지 않은 것으로 보고 모델의 처음 상태를 쓴다.
+- Local YAML `reasoning`(agent-loom 13.8): 최상위에 두면 모든 모델의 기본값이고, 모델 항목에 두면 그 모델은 최상위 값을 통째로 대체한다.
+  - 추론 모델에는 `reasoning: {selectable: true}`를 넣어 모델 선택에서 켜고 끌 수 있게 한다. 서버에서 자동으로 알아내지 않는다.
+  - 컨텍스트가 작은 모델은 추론이 출력 한도를 다 쓰기 쉽다. 그대로 켜 두면 답 없이 끝나고 "출력 한도에 걸려 답을 끝내지 못했어요"가 보이기 쉽다. Ollama에서 `qwen3:8b`는 기본으로 추론한다.
+    - agent-loom 예제(`examples/local-llm.example.yaml`)처럼 기본을 꺼 둔다. 예제는 `qwen3:8b`(`context_window` 4096, `max_output_tokens` 768)에 `reasoning: {selectable: true, enabled: false}`를 둔다.
+    - 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다(예: 16384와 4096). 출력 한도만 늘리면 입력 예산이 줄어 시스템 프롬프트와 Tool 정의만으로 넘칠 수 있다.
+  - gpt-oss(harmony)는 `reasoning: {replay: current_turn}`을 검토한다. 도구 호출 중에 이전 추론을 다시 보내는 것이 권장되는 모델이다. 그 엔드포인트에 `server_type`이 있어야 한다.
+  - 템플릿이 `<think>`를 미리 넣고 서버가 추론을 나누지 않는 모델(QwQ, R1-Distill 등)은 `reasoning: {starts_open: true}`를 쓴다.
+- 확인 범위: 실제 로컬 LLM 서버와 실제 Claude API로는 확인하지 못했다(agent-loom 13.3). Studio 자동 테스트는 가짜 이벤트로 블록 표시, 활동 추적, 목록 새로 고침, 토글 상태 복원을 확인한다.
+
 ## 7. 안전 정책
 
 이 절은 지금 동작만 적는다. 방어 대상은 실수하는 에이전트(엉뚱한 디스크, 잘못된 옵션)이고 악의적 우회는 대상이 아니다. 분류기와 승인은 실수를 잡는 그물이고 보안 경계가 아니다. **안전을 보장하지 않는다.** 분류기는 범용 파괴적 명령 탐지기가 아니라 알려진 장치 제어 도구의 대상 식별과 대표적인 위험 명령에 집중한다.

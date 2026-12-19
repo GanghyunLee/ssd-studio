@@ -29,7 +29,8 @@ import { usePinCommand } from "./usePinCommand";
  */
 const READ_ONLY_TOOL =
   /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode)$/;
-const WORKSPACE_RELOAD_DELAY_MS = 500;
+/** Delay before re-reading the project's workspaces after a tool call outside `READ_ONLY_TOOL` completes. */
+export const WORKSPACE_RELOAD_DELAY_MS = 500;
 
 /** agent-loom API mounted per (workspace, provider) (architecture.md §4.4). */
 export function agentBaseUrl(workspaceId: string, providerId: string): string {
@@ -81,11 +82,34 @@ async function* trackStream<T>(events: AsyncIterable<T>, onStart: () => void, on
   }
 }
 
-const RUN_OPTION_FIELDS = ["model", "effort", "permission_mode", "auth", "fast"] as const;
+const asText = (value: unknown) => (typeof value === "string" ? value : undefined);
+const asFlag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
+
+/**
+ * How each saved run option is read; `undefined` means not chosen. Every `RunOptions` field must
+ * be here (a field chat-ui adds fails to compile until it is), and the fields compared below come
+ * from the same map. Mapped over `Required<RunOptions>` rather than with `-?` so that
+ * `RUN_OPTION_READERS[field]` keeps its per-field type for a generic `field`.
+ */
+type RunOptionReaders = { [K in keyof Required<RunOptions>]: (value: unknown) => RunOptions[K] | undefined };
+const RUN_OPTION_READERS: RunOptionReaders = {
+  model: asText,
+  effort: asText,
+  permission_mode: asText,
+  auth: asText,
+  fast: asFlag,
+  thinking: asFlag,
+};
+const RUN_OPTION_FIELDS = Object.keys(RUN_OPTION_READERS) as readonly (keyof RunOptions)[];
+
+function readRunOption<K extends keyof RunOptions>(target: Partial<RunOptions>, field: K, value: unknown): void {
+  target[field] = RUN_OPTION_READERS[field](value);
+}
 
 /**
  * The saved selection as a complete patch (unset fields `undefined`), read like chat-ui does:
- * anything unreadable or malformed counts as not chosen.
+ * anything unreadable or malformed counts as not chosen, and so does `null` (chat-ui also treats
+ * a `null` field as not chosen).
  */
 function readStoredRunOptions(storageKey: string): Partial<RunOptions> {
   let parsed: Record<string, unknown> = {};
@@ -95,14 +119,9 @@ function readStoredRunOptions(storageKey: string): Partial<RunOptions> {
   } catch {
     // Unreadable: nothing chosen.
   }
-  const text = (field: string) => (typeof parsed[field] === "string" ? (parsed[field] as string) : undefined);
-  return {
-    model: text("model"),
-    effort: text("effort"),
-    permission_mode: text("permission_mode"),
-    auth: text("auth"),
-    fast: typeof parsed.fast === "boolean" ? parsed.fast : undefined,
-  };
+  const stored: Partial<RunOptions> = {};
+  for (const field of RUN_OPTION_FIELDS) readRunOption(stored, field, parsed[field]);
+  return stored;
 }
 
 function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean {

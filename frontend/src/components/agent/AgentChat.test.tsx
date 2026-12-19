@@ -1,12 +1,48 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import type { AgentProvider } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
 import { environmentFixture, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
-import { AgentChat } from "./AgentChat";
+import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./AgentChat";
 
 const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
+const localProvider: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };
+
+/** Waits past `AgentChat`'s workspace reload delay, so a reload scheduled before now has happened. */
+function pastReloadDelay(): Promise<void> {
+  return act(() => new Promise<void>((resolve) => setTimeout(resolve, WORKSPACE_RELOAD_DELAY_MS + 150)));
+}
+
+/**
+ * A Local LLM catalog whose model has the reasoning switch, off by default (YAML
+ * `reasoning: {selectable: true, enabled: false}`, as in agent-loom's example).
+ */
+function reasoningCatalog() {
+  return {
+    provider: "local",
+    label: "Local LLM",
+    auth_methods: [],
+    permission_modes: [],
+    models: [
+      {
+        id: "qwen3:8b",
+        label: "qwen3:8b",
+        short_label: null,
+        description: "",
+        available: true,
+        detail: null,
+        efforts: [],
+        supports_fast: false,
+        context_window: 4096,
+        thinking: false,
+      },
+    ],
+    efforts: [],
+    defaults: { model: "qwen3:8b", effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
+  };
+}
 
 /** An SSE response the test writes agent events into. */
 function eventStream() {
@@ -232,5 +268,190 @@ describe("AgentChat", () => {
     await waitFor(() => expect(sent).toBe(2));
     const second = calls.filter((call) => call.path === `${base}/sessions/s1/messages`)[1];
     expect(second?.body).toMatchObject({ options: { permission_mode: "bypassPermissions" } });
+  });
+
+  it("picks up a reasoning choice saved while the panel was hidden and drops a malformed one", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const key = runOptionsStorageKey("local");
+    const stream = eventStream();
+    const panel = { setActive: (_active: boolean) => {} };
+    function Panel() {
+      const [active, setActive] = useState(true);
+      panel.setActive = setActive;
+      return (
+        <AgentChat
+          workspace={workspaceFixture()}
+          provider={localProvider}
+          active={active}
+          sessionId={undefined}
+          onSessionChange={() => {}}
+          activeTerminal={null}
+        />
+      );
+    }
+    const { calls } = renderStudio(<Panel />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+        [`GET ${base}/runtime`]: { catalog: reasoningCatalog() },
+        [`GET ${base}/sessions`]: { sessions: [] },
+        [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
+        [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
+      },
+    });
+    // The model picker chip is named by its summary; "추론" shows when reasoning is on.
+    const reasoningOn = "qwen3:8b · 추론";
+    const reasoningOff = "qwen3:8b";
+    /** Another panel of the same provider saves `saved` while this one is hidden. */
+    const savedWhileHidden = (saved: unknown) => {
+      act(() => panel.setActive(false));
+      window.localStorage.setItem(key, JSON.stringify(saved));
+      act(() => panel.setActive(true));
+    };
+
+    // The model's own state first: reasoning off.
+    expect(await screen.findByRole("button", { name: reasoningOff })).toBeInTheDocument();
+
+    savedWhileHidden({ thinking: true });
+    expect(await screen.findByRole("button", { name: reasoningOn })).toBeInTheDocument();
+
+    // The next message carries it.
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "안녕{Enter}");
+    const message = await waitFor(() => {
+      const found = calls.find((call) => call.path === `${base}/sessions/s1/messages`);
+      expect(found).toBeDefined();
+      return found;
+    });
+    expect(message?.body).toMatchObject({ options: { thinking: true } });
+
+    // Not a boolean: not chosen, so the model's own state (off) shows again rather than "on".
+    savedWhileHidden({ thinking: "off" });
+    expect(await screen.findByRole("button", { name: reasoningOff })).toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: reasoningOn })).not.toBeInTheDocument();
+    // Nor is it kept as is.
+    expect(JSON.parse(window.localStorage.getItem(key) ?? "null")).toEqual({});
+  });
+
+  it("shows reasoning without changing approval waits or workspace reloads", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const stream = eventStream();
+    const activities: AgentActivity[] = [];
+    const { calls } = renderStudio(
+      <AgentChat
+        workspace={workspaceFixture()}
+        provider={localProvider}
+        active
+        sessionId={undefined}
+        onSessionChange={() => {}}
+        activeTerminal={null}
+        onActivity={(activity) => activities.push(activity)}
+      />,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+          [`GET ${base}/runtime`]: { catalog: null },
+          [`GET ${base}/sessions`]: { sessions: [] },
+          [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
+          [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
+        },
+      },
+    );
+    const workspaceLoads = () => calls.filter((call) => call.path === "/api/studio/projects/p1/workspaces").length;
+    await waitFor(() => expect(workspaceLoads()).toBe(1));
+
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "빌드해 줘{Enter}");
+    await waitFor(() => expect(calls.some((call) => call.path === `${base}/sessions/s1/messages`)).toBe(true));
+    const args = JSON.stringify({ environment_id: "powershell", command: "make all" });
+
+    // Reasoning streams in an open block.
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      stream.send({ type: "thinking_started", run_id: "r1" });
+      stream.send({ type: "thinking_delta", run_id: "r1", thinking: "make all로 빌드한다." });
+    });
+    expect(await screen.findByRole("button", { name: /생각 중/ })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("region", { name: "생각 내용" })).toHaveTextContent("make all로 빌드한다.");
+
+    // The Loop's order: the block closes, the message completes, then the tool asks for approval.
+    act(() => {
+      stream.send({ type: "thinking_completed", run_id: "r1", duration_ms: 2400, redacted: false, incomplete: false });
+      stream.send({
+        type: "message_completed",
+        run_id: "r1",
+        message: {
+          role: "assistant",
+          id: "m1",
+          content: "",
+          tool_calls: [{ id: "c1", name: "exec_command", arguments: args }],
+          thinking: { text: "make all로 빌드한다.", redacted: false, incomplete: false, duration_ms: 2400 },
+        },
+      });
+      stream.send({ type: "tool_call_started", run_id: "r1", call_id: "c1", tool_name: "exec_command", arguments: args });
+      stream.send({
+        type: "tool_approval_requested",
+        run_id: "r1",
+        request_id: "a1",
+        tool_name: "exec_command",
+        details: JSON.stringify({ 명령: "make all" }),
+        expires_at: "2026-12-19T01:00:00Z",
+      });
+    });
+    // Waiting for the approval after the block closed.
+    await waitFor(() => expect(activities.at(-1)?.awaitingUser).toBe(true));
+    expect(screen.getByRole("button", { name: /2초 동안 생각함/ })).toHaveAttribute("aria-expanded", "false");
+    // No reload was pending before these events, so one they scheduled would have run by now.
+    await pastReloadDelay();
+    expect(workspaceLoads()).toBe(1);
+
+    act(() => {
+      stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "allow" });
+      stream.send({
+        type: "tool_call_completed",
+        run_id: "r1",
+        call_id: "c1",
+        tool_name: "exec_command",
+        content: "exit_code: 0",
+        is_error: false,
+      });
+    });
+    await waitFor(() => expect(activities.at(-1)?.awaitingUser).toBe(false));
+    // The write tool's completion re-reads them.
+    await waitFor(() => expect(workspaceLoads()).toBe(2));
+
+    // That reload has run; the next response reasons again before answering.
+    act(() => {
+      stream.send({ type: "thinking_started", run_id: "r1" });
+      stream.send({ type: "thinking_delta", run_id: "r1", thinking: "빌드가 끝났다." });
+    });
+    expect(await screen.findByRole("button", { name: /생각 중/ })).toHaveAttribute("aria-expanded", "true");
+    act(() => {
+      stream.send({ type: "thinking_completed", run_id: "r1", duration_ms: 1500, redacted: false, incomplete: false });
+    });
+    // Reasoning alone schedules no reload.
+    await pastReloadDelay();
+    expect(workspaceLoads()).toBe(2);
+
+    act(() => {
+      stream.send({ type: "text_delta", run_id: "r1", text: "빌드했어요." });
+      stream.send({
+        type: "message_completed",
+        run_id: "r1",
+        message: {
+          role: "assistant",
+          id: "m2",
+          content: "빌드했어요.",
+          tool_calls: [],
+          thinking: { text: "빌드가 끝났다.", redacted: false, incomplete: false, duration_ms: 1500 },
+        },
+      });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    // The run ends as usual.
+    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+    expect(await screen.findByText("빌드했어요.")).toBeInTheDocument();
+    expect(screen.getAllByRole("button", { name: /동안 생각함/ })).toHaveLength(2);
   });
 });
