@@ -106,12 +106,14 @@ source = { editable = "../agent-loom/packages/agent-workspace" }
 dependencies = [
     { name = "agent-loom-core" },
     { name = "pydantic" },
+    { name = "pyyaml" },
 ]
 
 [package.metadata]
 requires-dist = [
     { name = "agent-loom-core", editable = "../agent-loom/packages/agent-core" },
     { name = "pydantic", specifier = ">=2.10" },
+    { name = "pyyaml", specifier = ">=6.0.2" },
 ]
 
 [[package]]

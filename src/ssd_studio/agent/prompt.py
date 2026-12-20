@@ -17,6 +17,7 @@ from importlib import resources
 from typing import Literal
 
 from agent_core import compose_system_prompt
+from agent_workspace.memory import MEMORY_INSTRUCTIONS
 
 from ssd_studio.api.studio import Features
 
@@ -101,6 +102,7 @@ def system_prompt(
         capabilities_section(features),
         f"### Delegation\n\n{delegation}" if delegation else "",
         load_prompt("claude" if kind == "claude" else "loop"),
+        MEMORY_INSTRUCTIONS if kind == "local" else "",
         load_prompt("workflow"),
     )
     if kind == "claude":

@@ -158,6 +158,7 @@ Agent Tool ───────────┘            (StudioServices)
 <data>/studio.json                         프로젝트, SSH 호스트, 산출물, 로컬·WSL 환경 역할(`environment_roles`)
 <data>/providers.yaml                      Provider 설정 (사용자 편집)
 <data>/local-llms/<id>.yaml                설정 화면에서 추가한 Local LLM (agent-loom Local LLM YAML, 6)
+<data>/memory/<workspace_id>/LOCAL_MEMORY.md   Local LLM의 Workspace 메모리 (6.6)
 <data>/sessions/<workspace_id>/<provider_id>.sqlite3   대화 기록
 ```
 
@@ -510,6 +511,18 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - `qa_run_fixture`는 Workspace 상대 경로 `manifest`에 있는 JSON을 읽는다. 형식은 `{"module":"build/parser.wasm","cases":[{"name":"zero","input_hex":"0000","expected":-273}]}`다. `module`은 Workspace 상대 경로이고, WebAssembly 모듈은 import 없이 `memory`, `alloc(i32) -> i32`, `parse(i32, i32) -> i32`를 export한다. 도구가 각 사례마다 새 인스턴스에 가짜 응답 바이트를 복사하고 `parse(주소, 길이)`를 호출한다. 기존 파서를 검증하려면 그 파서를 이 ABI로 감싼 모듈을 빌드한다. 모듈은 호스트 파일·환경·네트워크·장치를 열 수 없고 연산량과 메모리 한도를 적용받는다.
 - 부모 도구 결과는 모델 요약, Run 종료 상태, 도구가 관측한 검증 기록을 구분한다. 기록에 사례 이름, 기대·실제 값, 재현할 manifest와 모듈·manifest 체크섬을 담는다. WebAssembly 호출에는 프로세스 종료 코드가 없다. 완료된 검증이 없으면 결과는 검증 불가다. 부모에게 돌려주는 JSON은 최대 4,000자로 제한하고 전체 기록은 자식 세션에서 읽는다. 채팅은 기존 Tool 이벤트로 진행과 결과를 표시하고, 완료·실패·취소 후 기록 열기 버튼을 제공한다.
 - 부모 연결을 남기는 방식과 도구 정책은 [OpenCode Task 구현](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts)을 참고했다. 별도 문맥으로 작업을 시작하고 종료와 취소를 결과에 남기는 방식은 [Pi의 subagent 확장 예제](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/subagent/index.ts)를 참고했다.
+
+### 6.5 Local LLM 지침과 스킬
+
+- `kind: local` 주 에이전트는 매 Run마다 agent-loom의 `WorkspaceInstructions`로 Workspace 루트의 `AGENTS.md` 및 프로젝트·서버 사용자 `CLAUDE.md`를 적용한다. Codex의 `AGENTS.override.md`와 사용자 지침, Claude의 `.claude/CLAUDE.md`, `CLAUDE.local.md`, 범위 내 `@파일` 가져오기도 지원한다. 읽는 순서와 상한은 agent-loom 아키텍처 11.1을 따른다. Studio 시스템 지시와 장치·도구 승인 정책이 우선한다.
+- 프로젝트와 서버 사용자 디렉터리에서 Claude Code와 Codex 형식의 `SKILL.md`를 찾는다. 모델은 자동 호출 가능한 스킬의 설명을 받고 `skill_load`로 관련 스킬과 참조 파일을 읽는다. `/스킬명 인수`나 `$스킬명`을 입력하면 해당 스킬을 첫 모델 요청에 넣어 도구 호출이 없는 모델에서도 선택할 수 있다. `/clear`와 `/compact`는 Studio 채팅 명령으로 유지된다. 파일 내용은 선택한 Local LLM 엔드포인트로 전송된다.
+- 지침 및 스킬 검색 기준은 채팅의 실제 로컬 Workspace 경로다. 터미널의 WSL·SSH 작업 폴더로 옮겨가지 않는다. 로컬 위임의 자식 QA 프로필은 기존 도구·컨텍스트 범위(6.4)를 유지한다.
+
+### 6.6 Local LLM 작업 메모리
+
+- Local LLM 주 채팅의 `MarkdownMemory`는 Studio 데이터 디렉터리 아래 `memory/<workspace_id>/LOCAL_MEMORY.md`를 사용한다. 같은 Workspace의 이후 대화와 다른 Local LLM Provider에서 이어지고, 다른 Workspace 및 위임 자식에는 전달되지 않는다. 메모리를 읽을 때 Claude의 파일을 참조하지 않는다.
+- Run마다 필요한 기록을 참고 컨텍스트로 읽는다. 모델은 `memory_read`로 기존 항목을 확인하고 `memory_update`로 장기간 유효한 사실과 명시된 선호를 추가·정정·삭제할 수 있다. 변경은 Studio 권한 모드를 따른다. 현재 사용자 요청과 Studio 정책이 기억된 내용보다 우선한다. 기록 정책은 대화 원문, 자격 증명, 임시 작업 상태를 제외한다. 저장한 메모리는 다음 Local LLM 요청에 포함될 수 있다.
+- 파일 형식, 중복 정리, 쓰기·읽기 한도 및 오류 처리는 agent-loom의 [Markdown 메모리 계약](../../agent-loom/docs/markdown-memory.md)을 따른다.
 
 ## 7. 안전 정책
 

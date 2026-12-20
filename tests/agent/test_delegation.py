@@ -5,7 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import socket
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event
@@ -64,6 +64,15 @@ PARSER = """
 """
 
 
+@pytest.fixture(autouse=True)
+def isolate_user_configuration(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    home = tmp_path / "home"
+    monkeypatch.setenv("HOME", str(home))
+    monkeypatch.setenv("USERPROFILE", str(home))
+    monkeypatch.delenv("CLAUDE_CONFIG_DIR", raising=False)
+    monkeypatch.delenv("CODEX_HOME", raising=False)
+
+
 def _fixtures(world: World, *, expected_hot: int = 127) -> tuple[Path, Path]:
     root = Path(world.workspace_path)
     module = root / "smart_temperature.wasm"
@@ -117,6 +126,7 @@ async def _model_server(
     config_name: str = "local.yaml",
     child_error: bool = False,
     target_override: dict[str, str] | None = None,
+    reply: Callable[[str, list[dict[str, Any]]], Response] | None = None,
 ) -> AsyncIterator[list[dict[str, Any]]]:
     app = FastAPI()
     calls: list[dict[str, Any]] = []
@@ -130,6 +140,8 @@ async def _model_server(
         calls.append(body)
         model, messages = body["model"], body["messages"]
         assert model == model_id
+        if reply is not None:
+            return reply(model, messages)
         child = messages[0]["content"].startswith("You are the SSD Studio QA agent.")
         last = messages[-1]
         if last["role"] == "tool":
@@ -180,6 +192,144 @@ providers:
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, 10)
+
+
+async def test_local_chat_applies_instructions_and_loads_selected_skills(
+    world: World, tmp_path: Path
+) -> None:
+    project = Path(world.workspace_path)
+    home = tmp_path / "home"
+    fixtures = {
+        project / "AGENTS.md": "TEST_PROJECT_AGENTS",
+        project / "CLAUDE.md": "@AGENTS.md\nTEST_PROJECT_CLAUDE",
+        home / ".claude/CLAUDE.md": "TEST_USER_CLAUDE",
+        project / ".agents/skills/review/SKILL.md": (
+            "---\nname: review\ndescription: TEST_SKILL_DESCRIPTION\n---\nTEST_SKILL_BODY"
+        ),
+        home / ".claude/skills/personal/SKILL.md": (
+            "---\nname: personal\ndescription: TEST_PERSONAL_DESCRIPTION\n---\nTEST_PERSONAL_BODY"
+        ),
+        home / ".claude/skills/manual/SKILL.md": (
+            "---\nname: manual\ndescription: HIDDEN_DESCRIPTION\ndisable-model-invocation: true\n"
+            "---\nMANUAL_BODY: $ARGUMENTS"
+        ),
+        home / ".claude/skills/manual/references/check.md": "MANUAL_REFERENCE",
+    }
+    for path, content in fixtures.items():
+        path.parent.mkdir(parents=True, exist_ok=True)
+        path.write_text(content, encoding="utf-8")
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["role"] == "user":
+            return _call(model, "tool_search", {"query": "skill_load"})
+        if last.get("tool_call_id") != "tool_search-call":
+            return _completion(model, {"content": "Verified"})
+        user = next(
+            message["content"] for message in reversed(messages) if message["role"] == "user"
+        )
+        if user.startswith("/manual"):
+            return _call(model, "skill_load", {"name": "manual", "path": "references/check.md"})
+        if user == "Apply my personal conventions.":
+            return _call(model, "skill_load", {"name": "personal"})
+        return _call(model, "skill_load", {"name": "review"})
+
+    async with (
+        _model_server(world, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        for message in ("Review this change.", "Apply my personal conventions.", "/manual one two"):
+            session = await new_session(client, base)
+            url = f"{base}/api/sessions/{session}/messages"
+            stream = studio.stream(
+                url, {"content": message, "options": {"model": "selected-model"}}
+            )
+            await asyncio.wait_for(stream.start(), 10)
+            assert stream.status == 200 and stream.events[-1]["type"] == "run_completed", (
+                stream.text
+            )
+            (project / "AGENTS.md").write_text("TEST_PROJECT_AGENTS_RELOADED", encoding="utf-8")
+
+    first, personal, explicit = requests[::3]
+    implicit, personal_content, reference = requests[2::3]
+    first_prompt = first["messages"][0]["content"]
+    assert first_prompt.count("TEST_PROJECT_AGENTS") == 1
+    assert "TEST_PROJECT_CLAUDE" in first_prompt and "TEST_USER_CLAUDE" in first_prompt
+    assert "TEST_SKILL_DESCRIPTION" in first_prompt and "TEST_SKILL_BODY" not in first_prompt
+    assert "TEST_PERSONAL_DESCRIPTION" in first_prompt and "TEST_PERSONAL_BODY" not in first_prompt
+    assert "HIDDEN_DESCRIPTION" not in first_prompt and "MANUAL_BODY" not in first_prompt
+    assert "TEST_SKILL_BODY" in implicit["messages"][-1]["content"]
+    assert "TEST_PROJECT_AGENTS_RELOADED" in personal["messages"][0]["content"]
+    assert "TEST_PERSONAL_BODY" in personal_content["messages"][-1]["content"]
+    assert "TEST_PROJECT_AGENTS_RELOADED" in explicit["messages"][0]["content"]
+    assert "MANUAL_BODY: one two" in explicit["messages"][0]["content"]
+    assert reference["messages"][-1]["content"] == "MANUAL_REFERENCE"
+
+
+async def test_local_chat_remembers_across_sessions_within_one_workspace(
+    world: World, tmp_path: Path
+) -> None:
+    other_root = tmp_path / "other-project"
+    other_root.mkdir()
+    other = world.services.projects.register(str(other_root))
+    note = "Run npm test -- --run for fixture checks."
+    memory_file = world.data_dir / "memory" / world.workspace_id / "LOCAL_MEMORY.md"
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["role"] == "user" and last["content"].startswith("Remember"):
+            return _call(model, "tool_search", {"query": "memory_update"})
+        if last.get("tool_call_id") == "tool_search-call":
+            return _call(
+                model, "memory_update", {"action": "remember", "key": "fixture-tests", "note": note}
+            )
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(world, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        first = await new_session(client, base)
+        session_url = f"{base}/api/sessions/{first}"
+        stream = studio.stream(
+            f"{session_url}/messages",
+            {
+                "content": f"Remember this fixture test command: {note}",
+                "options": {"model": "selected-model"},
+                "tool_approvals": True,
+            },
+        )
+        task = stream.start()
+        waiting = asyncio.create_task(_wait_for_approval(stream, tool_name="memory_update"))
+        done, _ = await asyncio.wait({task, waiting}, return_when=asyncio.FIRST_COMPLETED)
+        if waiting not in done:
+            waiting.cancel()
+            await asyncio.gather(waiting, return_exceptions=True)
+            pytest.fail(stream.text)
+        approval = waiting.result()
+        assert not memory_file.exists()
+        await _answer_approval(client, session_url, approval)
+        await asyncio.wait_for(task, 10)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert note in memory_file.read_text(encoding="utf-8")
+
+        for workspace_id in (world.workspace_id, workspace_id_for(other.path)):
+            base = f"/agent/{workspace_id}/local"
+            session = await new_session(client, base)
+            stream = studio.stream(
+                f"{base}/api/sessions/{session}/messages",
+                {"content": "How do we run fixture tests?", "options": {"model": "selected-model"}},
+            )
+            await asyncio.wait_for(stream.start(), 10)
+            assert stream.events[-1]["type"] == "run_completed", stream.text
+
+    own_prompt, other_prompt = (request["messages"][0]["content"] for request in requests[-2:])
+    assert '<context source="workspace_memory"' in own_prompt
+    assert note in own_prompt and note not in other_prompt
 
 
 class _FakeClaude:
@@ -291,7 +441,9 @@ def _user_message(provider: str = "local", instruction: str = "") -> dict[str, A
     return message
 
 
-async def _wait_for_approval(stream: StreamingCall, index: int = 0) -> dict[str, Any]:
+async def _wait_for_approval(
+    stream: StreamingCall, index: int = 0, *, tool_name: str = "delegate_task"
+) -> dict[str, Any]:
     await stream.wait_for("tool_approval_requested")
     async with asyncio.timeout(10):
         while True:
@@ -300,7 +452,7 @@ async def _wait_for_approval(stream: StreamingCall, index: int = 0) -> dict[str,
             ]
             if len(requests) > index:
                 request = requests[index]
-                assert request["tool_name"] == "delegate_task"
+                assert request["tool_name"] == tool_name
                 return request
             await asyncio.sleep(0.01)
 
@@ -544,9 +696,17 @@ async def test_claude_runs_multiple_named_local_targets_with_separate_approvals(
 
 @pytest.mark.parametrize("target", ["Lab Probe", "gateway"])
 async def test_local_parent_only_delegates_to_registered_locals_after_approval(
-    world: World, target: str
+    world: World, tmp_path: Path, target: str
 ) -> None:
     _fixtures(world)
+    claude = tmp_path / "home" / ".claude"
+    for index in range(12):
+        skill = claude / "skills" / f"local-skill-{index}"
+        skill.mkdir(parents=True)
+        description = "Personal conventions for reviewing and testing fixture runs. " * 4
+        (skill / "SKILL.md").write_text(
+            f"---\ndescription: {description}\n---\nReview.", encoding="utf-8"
+        )
     providers = (
         PROVIDERS
         + "  - {id: probe, kind: local, label: Lab Probe, config: probe.yaml}\n"

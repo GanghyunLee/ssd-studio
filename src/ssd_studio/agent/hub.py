@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_claude import PermissionModeLabel
-from agent_core import SQLiteSessionStore, ToolRegistry
+from agent_core import ContextProvider, SQLiteSessionStore, ToolRegistry
 from agent_core.tools import ToolApprovalMode
 from agent_core.tools.delegation import DelegateTaskTool
 from agent_core.tools.web_config import WebToolsConfig
@@ -25,7 +25,8 @@ from agent_server.app import create_app
 from agent_server.auth import Authenticator
 from agent_server.composition import ConfigurationError, WebToolProfile, build_agent_service
 from agent_server.settings import ServerSettings
-from agent_workspace import WorkspaceRoot, workspace_tools
+from agent_workspace import LoadSkillTool, WorkspaceInstructions, WorkspaceRoot, workspace_tools
+from agent_workspace.memory import MarkdownMemory
 from fastapi import FastAPI
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
@@ -179,8 +180,9 @@ def tool_profile(
     tools = studio_tools(scope)
     delegated = None
     named = local_targets or {}
-    if isinstance(config, LocalProvider) or (isinstance(config, ClaudeProvider) and named):
-        root = WorkspaceRoot(scope.workspace_path)
+    claude = isinstance(config, ClaudeProvider)
+    root = WorkspaceRoot(scope.workspace_path) if not claude or named else None
+    if root is not None and (isinstance(config, LocalProvider) or claude):
         qa_tools = [*workspace_tools(root, read_only=True), RunFixtureTool(root)]
         delegated = WebToolProfile(
             tools=ToolRegistry(qa_tools),
@@ -190,12 +192,26 @@ def tool_profile(
         )
         tools.append(DelegateTaskTool({id_: label for id_, (label, _) in named.items()}))
     local_configs = {id_: local for id_, (_, local) in named.items()}
-    if not isinstance(config, ClaudeProvider):
-        tools += workspace_tools(scope.workspace_path)
+    if not claude:
+        assert root is not None
+        tools += workspace_tools(root)
+        context_providers: list[ContextProvider] = [StudioContextProvider(scope)]
+        if isinstance(config, LocalProvider):
+            instructions = WorkspaceInstructions(root)
+            memory_path = (
+                scope.services.data_dir.resolve()
+                / "memory"
+                / scope.workspace_id
+                / "LOCAL_MEMORY.md"
+            )
+            memory = MarkdownMemory(memory_path)
+            tools.append(LoadSkillTool(instructions))
+            tools.extend(memory.tools())
+            context_providers.extend((instructions, memory))
         return WebToolProfile(
             tools=ToolRegistry(tools),
             tool_policy=policy_for(tools),
-            context_providers=(StudioContextProvider(scope),),
+            context_providers=tuple(context_providers),
             delegated=delegated,
             delegated_local_configs=local_configs,
         )
