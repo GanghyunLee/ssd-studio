@@ -8,7 +8,11 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 **현재 단계: MVP.** 프로젝트·Worktree 관리, 공유 터미널(PowerShell, CMD, Git Bash, WSL2, SSH), 실행 파일(CLI 산출물) 실행, 에이전트 연동이 동작한다.
 SSD 동결건조, QEMU 가상 머신, `sds` CLI, Codex Provider는 **구현되지 않았다.** 계획은 [docs/roadmap.md](docs/roadmap.md)에 있다.
 
-## 요구 사항
+## Windows 테스트판 다운로드
+
+Windows x64에서 바로 실행하려면 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)에서 `win-x64.zip`을 받아 압축을 풀고, `SSDStudio\ssd-studio.exe`를 실행한다. 브라우저가 열리며 Python, Node.js, uv를 설치할 필요가 없다.
+
+## 소스 개발·빌드 요구 사항
 
 - Windows 10/11 (개발과 검증을 Windows에서 했다. Linux 호스트용 코드는 있으나 실제 Linux에서 실행해 보지 않았다)
 - [uv](https://docs.astral.sh/uv/) (Python 3.12는 uv가 설치한다)

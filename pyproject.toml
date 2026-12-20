@@ -1,6 +1,6 @@
 [project]
 name = "ssd-studio"
-version = "0.1.0"
+version = "0.01"
 description = "SSD Studio: storage-domain agent workspace built on agent-loom."
 requires-python = ">=3.12"
 dependencies = [
