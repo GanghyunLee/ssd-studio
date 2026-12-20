@@ -382,7 +382,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. SDK에 포함된 CLI와 Codex의 ChatGPT 로그인을 쓴다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
   - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
   - 비용 보호를 위해 Studio는 `codex_model="gpt-6.2-sol"`로 고정한다. SDK 모델 목록에서 이 모델과 지원 추론 강도만 제공하고, Sol이 없거나 다른 모델 요청·응답이면 턴을 시작하지 않는다. Astra 또는 CLI 기본 모델로 대체하지 않는다. 실제 검증에도 이 규칙을 적용한다.
-  - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex에는 계획 모드와 Local LLM 위임을 노출하지 않는다.
+  - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex는 모델 설정에서 `계획`을 고를 수 있다. 이 모드에서는 조회 도구만 실행되며 계획은 채팅에 표시된다. 구현하려면 일반 실행 모드를 고르고 다음 메시지를 보낸다. Local LLM 위임은 지원하지 않는다.
   - 실제 모델을 쓰는 Studio 검증은 Codex에서는 GPT Sol, Claude에서는 가장 낮은 등급의 Haiku만 사용한다. 전송 전 모델 ID를 확인할 수 없으면 중단한다(AGENTS.md).
   - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. 클라우드 공급자 설정이 없는 PC에서는 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - `api_key_env`가 없는 Claude 항목에서는 인증 선택의 "API 키"가 사용 불가로 보이고, 안내 문구가 `providers.yaml`의 실제 경로와 `api_key_env` 필드를 알려 준다(agent-loom 기본 안내인 `AGENT_CLAUDE_API_KEY`는 나오지 않는다).
@@ -402,7 +402,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
 - 구현되지 않은 기능(동결건조, VM, `sds`, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`와 같은 값에서 "이 빌드에 없는 기능" 절을 만든다.
-- 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에만 저장된다.
+- 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
 
 #### 병렬 작업과 전환
 

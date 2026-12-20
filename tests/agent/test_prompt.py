@@ -51,7 +51,8 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert BASE_AGENT_PROMPT not in prompt
     assert prompt.startswith(load_prompt("domain"))
     assert "exact registered names" in prompt and "native shell is disabled" in prompt
-    assert "Plan mode and Local LLM delegation are unavailable" in prompt
+    assert "In plan mode, use only read-only inspection tools" in prompt
+    assert "Local LLM delegation is unavailable" in prompt
     assert "mcp__host__" not in prompt and "Lab" not in prompt
 
 

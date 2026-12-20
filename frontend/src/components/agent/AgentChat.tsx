@@ -379,12 +379,11 @@ export function AgentChat({
       },
       sendMessage: (id, input, signal) => trackStream(base.sendMessage(id, input, signal), signal, publish),
     };
-    // chat-ui disables `/compact` when the client has no method for it.
-    if (!isCodex && compact) {
+    if (compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     }
     return client;
-  }, [fetchOverride, session, workspace.id, provider.id, isCodex]);
+  }, [fetchOverride, session, workspace.id, provider.id]);
 
   const storageKey = runOptionsStorageKey(provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
