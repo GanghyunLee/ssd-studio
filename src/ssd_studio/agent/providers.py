@@ -59,9 +59,14 @@ _RESERVED_NAMES = frozenset(
 # 키 값을 파일에 적으려는 시도로 보이는 필드. 값은 오류 문구에 싣지 않는다.
 _SECRET_FIELDS = frozenset({"api_key", "apikey", "key", "token", "secret", "password"})
 SECRET_FIELD_ERROR = "API 키 값은 파일에 저장하지 않는다. api_key_env에 환경 변수 이름을 지정한다."
-_DEFAULT_LABELS = {"claude": "Claude", "local": "Local LLM", "openai": "OpenAI 호환"}
+_DEFAULT_LABELS = {
+    "codex": "Codex",
+    "claude": "Claude",
+    "local": "Local LLM",
+    "openai": "OpenAI 호환",
+}
 
-DEFAULT_FILE = """\
+_PREVIOUS_DEFAULT_FILE = """\
 # SSD Studio Provider 설정. 저장하면 다음 요청부터 반영된다(재시작 불필요).
 # API 키 값은 이 파일에 적지 않는다. `api_key_env`에 환경 변수 "이름"만 적는다.
 # id는 영문자·숫자·`_`·`-`만 쓰고 서로 달라야 한다. 대화 기록은 Workspace와 id별로 저장된다.
@@ -104,6 +109,19 @@ providers:
   #   api_key_env: MY_API_KEY         # 키가 필요 없는 서버는 이 줄 대신 `no_api_key: true`
 """
 
+DEFAULT_FILE = _PREVIOUS_DEFAULT_FILE.replace(
+    "providers:\n",
+    """\
+providers:
+  # Codex. SDK에 포함된 CLI를 사용한다. ChatGPT 로그인은 터미널에서 `codex login`.
+  - id: codex
+    kind: codex
+    label: Codex
+
+""",
+    1,
+)
+
 
 class _Entry(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
@@ -111,6 +129,10 @@ class _Entry(BaseModel):
     id: ProviderId
     label: _Label | None = None
     enabled: bool = True
+
+
+class CodexProvider(_Entry):
+    kind: Literal["codex"]
 
 
 class ClaudeProvider(_Entry):
@@ -158,7 +180,7 @@ class OpenAIProvider(_Entry):
         return self
 
 
-ProviderConfig = ClaudeProvider | LocalProvider | OpenAIProvider
+ProviderConfig = CodexProvider | ClaudeProvider | LocalProvider | OpenAIProvider
 _config = TypeAdapter[ProviderConfig](Annotated[ProviderConfig, Field(discriminator="kind")])
 
 
@@ -474,7 +496,7 @@ class ProviderCatalog:
             managed_dir.absolute() if managed_dir is not None else self.path.parent / MANAGED_DIR
         )
         self._on_reload = on_reload
-        self._stamp: tuple[int, int] | None = None
+        self._stamp: tuple[int, int, bool] | None = None
         self._base = ProviderFile()
         self._known_ids: frozenset[str] | None = None
         """마지막으로 읽은 `providers.yaml`의 id(소문자). 잠깐 읽지 못할 때 겹침 검사에 쓴다."""
@@ -483,19 +505,40 @@ class ProviderCatalog:
         self._local_stamp: tuple[tuple[int, int] | None, ...] | None = ()
         self._file = ProviderFile()
         self._cli_checks: dict[Path | None, CliVerifier] = {}
+        self._codex_reserved = self._legacy_codex_id()
+
+    def _legacy_codex_id(self) -> bool:
+        """이전 버전의 로컬 대화 대상은 자동으로 클라우드 Provider로 바꾸지 않는다."""
+        try:
+            if self.managed_dir.exists() and any(
+                path.name.casefold() == "codex.yaml" for path in self.managed_dir.iterdir()
+            ):
+                return True
+            sessions = self.path.parent / "sessions"
+            return sessions.exists() and any(
+                db.name.casefold() == "codex.sqlite3"
+                for workspace in sessions.iterdir()
+                if workspace.is_dir()
+                for db in workspace.iterdir()
+            )
+        except OSError:
+            return True
 
     def ensure_default(self) -> None:
         """파일이 없으면 주석이 달린 기본 설정을 만든다."""
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("x", encoding="utf-8", newline="\n") as handle:
-                handle.write(DEFAULT_FILE)
+                handle.write(_PREVIOUS_DEFAULT_FILE if self._codex_reserved else DEFAULT_FILE)
         except FileExistsError:
             pass
 
     def load(self) -> ProviderFile:
-        base_changed = self._load_base()
         managed_stamp = _managed_stamp(self.managed_dir)
+        self._codex_reserved |= any(
+            name.removesuffix(MANAGED_SUFFIX).casefold() == "codex" for name, *_ in managed_stamp
+        )
+        base_changed = self._load_base(has_managed_codex=self._codex_reserved)
         managed_changed = managed_stamp != self._managed_stamp
         if managed_changed:
             self._managed = tuple(
@@ -517,7 +560,7 @@ class ProviderCatalog:
                 self._on_reload(names)
         return self._file
 
-    def _load_base(self) -> bool:
+    def _load_base(self, *, has_managed_codex: bool) -> bool:
         """`providers.yaml`이 바뀌었으면 다시 읽는다. 다시 읽었거나 오류 상태가 바뀌었으면 True."""
         try:
             stat = self.path.stat()
@@ -530,7 +573,7 @@ class ProviderCatalog:
                 return self._base_error(f"설정 파일을 만들지 못했다: {exc.strerror or exc}")
         except OSError as exc:
             return self._base_error(f"설정 파일을 읽지 못했다: {exc.strerror or exc}")
-        stamp = (stat.st_mtime_ns, stat.st_size)
+        stamp = (stat.st_mtime_ns, stat.st_size, has_managed_codex)
         if stamp == self._stamp:
             return False
         try:
@@ -538,6 +581,10 @@ class ProviderCatalog:
         except (OSError, UnicodeError):
             self._base = ProviderFile(error="설정 파일을 UTF-8로 읽지 못했다.")
         else:
+            # read_text는 CRLF를 LF로 바꾼다. 사용자가 편집한 파일은 그대로 읽는다.
+            # 기존 Local LLM의 id와 대화 기록은 자동 추가하는 Codex가 가져가지 않는다.
+            if text == _PREVIOUS_DEFAULT_FILE and not has_managed_codex:
+                text = DEFAULT_FILE
             self._base = parse_providers(text, self.path.parent)
         if self._base.error is None:
             self._known_ids = frozenset(entry.id.casefold() for entry in self._base.entries)
@@ -627,6 +674,8 @@ class ProviderCatalog:
             return entry.error or "설정 오류."
         if not config.enabled:
             return "providers.yaml에서 꺼져 있다(enabled: false)."
+        if isinstance(config, CodexProvider):
+            return _codex_reason()
         if isinstance(config, LocalProvider):
             return await asyncio.to_thread(_local_reason, config.config)
         # 적어 둔 키를 쓸 수 없으면 조용히 다른 인증으로 넘어가지 않고 이유를 보여 준다.
@@ -672,6 +721,16 @@ class ProviderCatalog:
         if status.path is None:
             return "Claude Code CLI를 찾을 수 없다."
         return "Claude Code CLI가 너무 오래됐거나 확인할 수 없다(2.1.248 이상 필요)."
+
+
+def _codex_reason() -> str | None:
+    try:
+        from codex_cli_bin import bundled_codex_path
+
+        bundled_codex_path()
+    except (ImportError, OSError):
+        return "Codex SDK에 포함된 CLI를 찾을 수 없다."
+    return None
 
 
 def _file_stamp(path: Path) -> tuple[int, int] | None:

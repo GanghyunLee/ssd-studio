@@ -24,6 +24,7 @@ from ssd_studio.agent.mount import CREDENTIAL_ENV, KeyProtection, StudioAuthenti
 from ssd_studio.agent.prompt import load_prompt
 from ssd_studio.agent.providers import (
     ClaudeProvider,
+    CodexProvider,
     LocalProvider,
     OpenAIProvider,
     ProviderCatalog,
@@ -892,6 +893,17 @@ def test_loop_providers_offer_plan_mode_and_all_interactive_tools(tmp_path: Path
         assert settings.interactive_tools is None
 
 
+def test_codex_settings_use_the_workspace_runtime(tmp_path: Path) -> None:
+    config = CodexProvider(id="codex", kind="codex")
+    settings = provider_settings(config, "Codex", str(tmp_path))
+    assert settings.runtime == "codex"
+    assert settings.codex_cwd == tmp_path
+    assert settings.codex_model == "gpt-6.2-sol"
+    assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, RUN_TIMEOUT)
+    assert settings.web.enabled is False
+    assert settings.system_prompt is not None and load_prompt("codex") in settings.system_prompt
+
+
 def test_claude_api_key_comes_only_from_the_variable_named_in_the_entry(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1001,6 +1013,24 @@ async def test_openai_provider_is_built_by_agent_loom_with_permission_modes(stud
         session_id = await new_session(client, studio.base)
         listed = await client.get(f"{studio.base}/api/sessions/{session_id}")
         assert listed.json()["messages"] == []
+
+
+async def test_codex_provider_opens_a_session_through_agent_loom(world: World) -> None:
+    yaml = "providers:\n  - {id: codex, kind: codex}\n"
+    async with running_studio(world, yaml) as studio, studio.client() as client:
+        providers = await client.get("/api/studio/agent/providers")
+        assert providers.status_code == 200, providers.text
+        (provider,) = providers.json()["providers"]
+        assert (provider["id"], provider["kind"]) == ("codex", "codex")
+        if not provider["available"]:
+            pytest.skip(provider["reason"])
+
+        base = f"/agent/{world.workspace_id}/codex"
+        session_id = await new_session(client, base)
+        assert (world.data_dir / "sessions" / world.workspace_id / "codex.codex.sqlite3").is_file()
+        response = await client.get(f"{base}/api/sessions/{session_id}")
+        assert response.status_code == 200, response.text
+        assert response.json()["messages"] == []
 
 
 async def test_claude_provider_is_built_by_agent_loom_in_the_workspace(

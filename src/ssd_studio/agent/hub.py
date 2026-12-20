@@ -38,6 +38,7 @@ from ssd_studio.agent.prompt import system_prompt
 from ssd_studio.agent.providers import (
     FILE_NAME,
     ClaudeProvider,
+    CodexProvider,
     LocalProvider,
     ProviderCatalog,
     ProviderConfig,
@@ -122,7 +123,13 @@ def provider_settings(
         # 웹 Tool은 SSD Studio가 제공하는 기능이 아니다. 켜 두면 프롬프트에 안내만 붙는다.
         "web": WebToolsConfig(enabled=False),
     }
-    if isinstance(config, ClaudeProvider):
+    if isinstance(config, CodexProvider):
+        values |= {
+            "runtime": "codex",
+            "codex_cwd": Path(workspace_path),
+            "codex_model": "gpt-6.2-sol",
+        }
+    elif isinstance(config, ClaudeProvider):
         values |= {
             "runtime": "claude",
             "claude_cwd": Path(workspace_path),
@@ -175,11 +182,12 @@ def tool_profile(
 ) -> WebToolProfile:
     """Provider 종류에 맞는 Tool, 정책, Context.
 
-    Claude Code는 자체 파일 Tool이 있으므로 Workspace 파일 Tool은 Loop Runtime에만 준다.
+    Claude Code는 자체 파일 Tool이 있으므로 나머지 Runtime에 Workspace 파일 Tool을 준다.
     """
     tools = studio_tools(scope)
     delegated = None
     named = local_targets or {}
+    local_configs: dict[str, LocalLLMConfig] = {}
     claude = isinstance(config, ClaudeProvider)
     root = WorkspaceRoot(scope.workspace_path) if not claude or named else None
     if root is not None and (isinstance(config, LocalProvider) or claude):
@@ -191,7 +199,7 @@ def tool_profile(
             system_prompt=QA_PROMPT,
         )
         tools.append(DelegateTaskTool({id_: label for id_, (label, _) in named.items()}))
-    local_configs = {id_: local for id_, (_, local) in named.items()}
+        local_configs = {id_: local for id_, (_, local) in named.items()}
     if not claude:
         assert root is not None
         tools += workspace_tools(root)
@@ -471,7 +479,8 @@ class AgentHub:
             local_targets={id_: label for id_, (label, _) in local_targets.items()},
         )
         profile = tool_profile(config, scope, local_targets=local_targets)
-        sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}.sqlite3")
+        suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
+        sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}{suffix}")
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
         return create_app(composed, self._authenticator, settings)
 

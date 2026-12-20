@@ -38,10 +38,11 @@ import type { PlanViewHost } from "./AgentPlanView";
  */
 export const MAX_KEPT_PANELS = 4;
 
-/** The provider to use: the remembered one when still available, else the first available. */
+/** Keep the user's choice when available. Default to Codex, then follow catalog order. */
 export function pickProvider(providers: AgentProvider[], remembered: string | undefined): AgentProvider | null {
   const available = providers.filter((provider) => provider.available);
-  return available.find((provider) => provider.id === remembered) ?? available[0] ?? null;
+  return available.find((provider) => provider.id === remembered) ??
+    available.find((provider) => provider.kind === "codex") ?? available[0] ?? null;
 }
 
 /**
@@ -75,8 +76,8 @@ export function sessionKey(workspaceId: string, providerId: string): string {
  * shows so it can point to where Local LLMs are added. Other kinds are left out (Settings lists them).
  */
 const PROVIDER_TABS: readonly { kind: string; label: string; always?: boolean }[] = [
-  { kind: "claude", label: "Claude" },
   { kind: "codex", label: "Codex" },
+  { kind: "claude", label: "Claude" },
   { kind: "local", label: "Local LLM", always: true },
   { kind: "openai", label: "OpenAI 호환" },
 ];

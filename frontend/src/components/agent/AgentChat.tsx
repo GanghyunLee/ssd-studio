@@ -27,6 +27,7 @@ import { Dialog } from "../ui/Dialog";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
+import { useReviewDraft } from "./reviewTarget";
 
 /**
  * Tools that cannot change the repository (SSD Studio read tools, Claude Code read tools, the
@@ -281,7 +282,7 @@ export function AgentChat({
   sessionId,
   onSessionChange,
   activeTerminal,
-  planHost,
+  planHost: workspacePlanHost,
   agentTitleRef,
   onActivity,
   providerSwitch,
@@ -291,14 +292,21 @@ export function AgentChat({
 }: AgentChatProps) {
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
+  const isCodex = provider.kind === "codex";
+  const planHost = isCodex ? null : workspacePlanHost;
   const [preview, setPreview] = useState<PlanViewState | null>(null);
   const [child, setChild] = useState<{ id: string; label: string; parentId: string | null } | null>(null);
   const planViewRef = useRef<HTMLElement>(null);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
+    planHost?.reveal?.();
     setPreview({ target, openedBy: { button: opener } });
     return true;
-  }, []);
+  }, [planHost]);
+
+  useLayoutEffect(() => {
+    if (active && planHost?.covered) setPreview(null);
+  }, [active, planHost?.covered]);
 
   const handlePlanRequestChange = useCallback<PlanRequestChangeHandler>((target) => {
     setPreview((current) => {
@@ -346,7 +354,10 @@ export function AgentChat({
       else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
       return response;
     };
-    const base = createHttpAgentClient({ baseUrl: agentBaseUrl(workspace.id, provider.id), fetch: fetchWithSession });
+    const { compact, ...base } = createHttpAgentClient({
+      baseUrl: agentBaseUrl(workspace.id, provider.id),
+      fetch: fetchWithSession,
+    });
     const publish = (status: AgentActivity) => onActivityRef.current?.(status);
     // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
     // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
@@ -368,11 +379,12 @@ export function AgentChat({
       },
       sendMessage: (id, input, signal) => trackStream(base.sendMessage(id, input, signal), signal, publish),
     };
-    // `/compact` streams a summary run on the same run slot: tracked like a message stream.
-    const compact = base.compact?.bind(base);
-    if (compact) client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
+    // chat-ui disables `/compact` when the client has no method for it.
+    if (!isCodex && compact) {
+      client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
+    }
     return client;
-  }, [fetchOverride, session, workspace.id, provider.id]);
+  }, [fetchOverride, session, workspace.id, provider.id, isCodex]);
 
   const storageKey = runOptionsStorageKey(provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
@@ -411,6 +423,7 @@ export function AgentChat({
   // added a worktree, so the project's workspaces are re-read after such tool calls.
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
+  const draft = useReviewDraft(workspace, provider, sessionId, active && !child && !preview);
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
   const runSessionId = useRef<string | null>(null);
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -447,7 +460,7 @@ export function AgentChat({
   // "고정" buttons on agent command calls (architecture.md §9.4).
   const pin = usePinCommand(projectId);
   const getToolCallActions = useCallback((call: ToolCallActionTarget) => {
-    if (call.toolName === "delegate_task") {
+    if (!isCodex && call.toolName === "delegate_task") {
       const result = readDelegation(call.result);
       if (result) return [{
         id: "open-delegation",
@@ -456,7 +469,7 @@ export function AgentChat({
       }];
     }
     return actionFor(call) ?? pin.getToolCallActions(call);
-  }, [actionFor, pin.getToolCallActions]);
+  }, [actionFor, isCodex, pin.getToolCallActions]);
 
   useEffect(() => {
     if (!active || (child && child.parentId !== sessionId)) setChild(null);
@@ -474,6 +487,8 @@ export function AgentChat({
     <>
       <ChatPanel
         client={client}
+        composerDraft={draft.composerDraft}
+        onComposerReadyChange={draft.setReady}
         sessionId={sessionId}
         onSessionChange={onSessionChange}
         onEvent={handleEvent}
@@ -483,7 +498,9 @@ export function AgentChat({
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
         modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
-        getRunOptions={runtime.requestOptions}
+        getRunOptions={isCodex
+          ? () => ({ ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" })
+          : runtime.requestOptions}
         getClientContext={getClientContext}
         composerToolbar={
           activeTerminal ? (
@@ -502,7 +519,7 @@ export function AgentChat({
             : null,
         )}
         getToolCallActions={getToolCallActions}
-        reloadHistoryOnCancel={provider.kind === "local" || provider.kind === "claude"}
+        reloadHistoryOnCancel={provider.kind === "local" || provider.kind === "claude" || isCodex}
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}

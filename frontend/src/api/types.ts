@@ -34,6 +34,40 @@ export interface Workspace {
   prunable: boolean;
 }
 
+export interface DiffLine {
+  kind: "add" | "delete" | "context" | "hunk";
+  old_line: number | null;
+  new_line: number | null;
+  text: string;
+}
+
+export interface ChangeFile {
+  path: string;
+  status: "added" | "modified" | "deleted";
+  reason: string | null;
+  lines: DiffLine[];
+}
+
+export interface CreateReviewCommentInput {
+  path: string;
+  side: "add" | "delete";
+  line: number;
+  text: string;
+  context: string;
+  body: string;
+}
+
+export interface ReviewComment extends CreateReviewCommentInput {
+  id: string;
+  stale: boolean;
+}
+
+export interface WorkspaceChanges {
+  head: string | null;
+  files: ChangeFile[];
+  comments: ReviewComment[];
+}
+
 /** Result of `DELETE /projects/{id}/worktrees/{workspace_id}` (a refusal is an error instead). */
 export interface WorktreeRemoval {
   removed: boolean;

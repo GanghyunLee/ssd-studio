@@ -4,6 +4,7 @@ import { defineConfig } from "vitest/config";
 
 /** The SSD Studio backend (`ssd-studio --dev`). Override with `SSD_STUDIO_URL`. */
 const BACKEND_URL = process.env.SSD_STUDIO_URL ?? "http://127.0.0.1:8765";
+const backend = new URL(BACKEND_URL);
 
 /** `@agent-loom/chat-ui` is consumed as TypeScript source from the sibling repository. */
 const AGENT_LOOM_FRONTEND = fileURLToPath(new URL("../../agent-loom/frontend", import.meta.url));
@@ -13,6 +14,11 @@ const AGENT_LOOM_FRONTEND = fileURLToPath(new URL("../../agent-loom/frontend", i
 const backendProxy = { target: BACKEND_URL, changeOrigin: false, ws: true } as const;
 
 export default defineConfig({
+  define: {
+    "import.meta.env.VITE_SSD_STUDIO_BACKEND_PORT": JSON.stringify(
+      process.env.NODE_ENV === "development" ? backend.port || (backend.protocol === "https:" ? "443" : "80") : "",
+    ),
+  },
   // The backend serves `dist/` at `/`; relative asset URLs keep the bundle location-independent.
   base: "./",
   plugins: [react()],
@@ -26,6 +32,7 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
+    headers: { "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
     fs: { allow: [".", AGENT_LOOM_FRONTEND] },
     proxy: {
       "/api": backendProxy,

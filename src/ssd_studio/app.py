@@ -27,6 +27,7 @@ API_PREFIX = "/api/studio"
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; "
+    "frame-src http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:*; "
     "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 

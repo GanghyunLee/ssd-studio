@@ -55,6 +55,8 @@ def main(argv: list[str] | None = None) -> int:
     if not (AGENT_LOOM / "frontend").is_dir():
         raise SystemExit(f"agent-loom 저장소가 없다: {AGENT_LOOM}")
 
+    from importlib.metadata import version
+
     from ssd_studio import __version__
 
     commit = _commit(ROOT)  # git이 없으면 오래 걸리는 빌드 전에 실패한다
@@ -92,6 +94,7 @@ def main(argv: list[str] | None = None) -> int:
             f"빌드: {datetime.datetime.now().astimezone().isoformat(timespec='seconds')}",
             f"ssd-studio 커밋: {commit}",
             f"agent-loom 커밋: {loom_commit}",
+            f"Codex SDK + CLI: {version('openai-codex')} 포함",
             "Claude Code CLI: "
             + ("포함(설치된 CLI보다 먼저 쓴다)" if args.with_claude_cli else "미포함"),
         ],

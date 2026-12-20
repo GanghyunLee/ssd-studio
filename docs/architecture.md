@@ -8,7 +8,7 @@
 | 영역 | 현재 상태 | SSD Studio에서의 처리 |
 |---|---|---|
 | Python 패키지 | uv workspace. `agent-loom-core/openai/claude/mcp/network`, `agent-loom-server`(FastAPI REST+SSE), `agent-loom-desktop` | path source(editable)로 그대로 의존 |
-| Provider | Claude(`ClaudeCodeRuntime`), Local LLM(`LocalLLMRuntime`), OpenAI 호환(`OpenAICompatibleProvider`+`LoopAgentRuntime`), Mock | 전부 사용. **Codex 런타임은 agent-loom에 없다 → Roadmap** |
+| Provider | Codex(`CodexRuntime`), Claude(`ClaudeCodeRuntime`), Local LLM(`LocalLLMRuntime`), OpenAI 호환(`OpenAICompatibleProvider`+`LoopAgentRuntime`), Mock | Mock은 테스트 전용 |
 | FastAPI 연동 | `create_app(ComposedService, Authenticator, ServerSettings)`, `create_api_router` | (Workspace × Provider)별 앱을 지연 생성해 마운트 |
 | React UI | `@agent-loom/chat-ui` (`ChatPanel`, `RuntimePicker`, `createHttpAgentClient`). 전역 CSS 없음, 컨테이너 크기에 맞춤 | `file:` 링크로 소스 그대로 소비 |
 | Tool | `Tool`/`ToolRegistry`/`ToolPolicy`. Loop 런타임 전용. 승인은 Claude만 | agent-loom 보강(아래 2.2) |
@@ -374,15 +374,20 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 ## 6. Agent 연동
 
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
-  - 세 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
+  - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
   - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
-- Provider는 `providers.yaml`에서 읽는다. `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
-  - 파일이 없으면 주석이 달린 기본 파일(`claude` 항목 하나)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
+- Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
+  - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
+  - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. SDK에 포함된 CLI와 Codex의 ChatGPT 로그인을 쓴다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
+  - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
+  - 비용 보호를 위해 Studio는 `codex_model="gpt-6.2-sol"`로 고정한다. SDK 모델 목록에서 이 모델과 지원 추론 강도만 제공하고, Sol이 없거나 다른 모델 요청·응답이면 턴을 시작하지 않는다. Astra 또는 CLI 기본 모델로 대체하지 않는다. 실제 검증에도 이 규칙을 적용한다.
+  - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex에는 계획 모드와 Local LLM 위임을 노출하지 않는다.
+  - 실제 모델을 쓰는 Studio 검증은 Codex에서는 GPT Sol, Claude에서는 가장 낮은 등급의 Haiku만 사용한다. 전송 전 모델 ID를 확인할 수 없으면 중단한다(AGENTS.md).
   - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. 클라우드 공급자 설정이 없는 PC에서는 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - `api_key_env`가 없는 Claude 항목에서는 인증 선택의 "API 키"가 사용 불가로 보이고, 안내 문구가 `providers.yaml`의 실제 경로와 `api_key_env` 필드를 알려 준다(agent-loom 기본 안내인 `AGENT_CLAUDE_API_KEY`는 나오지 않는다).
   - Claude `auth`: 채팅에서 처음 선택되는 인증(`auto` | `subscription` | `api_key` | `cloud`, 생략하면 `auto`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auto`는 agent-loom이 카탈로그를 만들 때마다 정한다. 클라우드 공급자가 감지되면(회사 PC처럼 Claude Code `settings.json`에 Bedrock 설정이 있으면) `cloud`, 아니면 `subscription`이다(agent-loom 15.7). `auth: api_key`인데 `api_key_env`가 없으면 그 항목은 설정 오류다. 모델 목록도 이 인증으로 조회하며, 이 인증을 쓸 수 없으면 기본 목록이 보인다(agent-loom 10.2, 14.5). 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
-  - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목(예: Codex)은 만들지 않는다.
+  - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목은 만들지 않는다.
 - 설정 화면(Provider)에서 추가하는 Local LLM은 사용자가 주석을 달아 고치는 `providers.yaml`을 다시 쓰지 않고 `<data>/local-llms/<id>.yaml`에 agent-loom Local LLM YAML 그대로 둔다(`agent/local_llms.py`, REST는 4.2).
   - 파일 하나가 `kind: local` Provider 하나다. id는 파일 이름(`.yaml` 제외), 이름은 YAML의 `label`(없으면 id)이다. 목록에는 `providers.yaml` 항목 다음에 파일 이름 순으로 붙고 `managed: true`다. `.yaml`이 아닌 파일과 `.`으로 시작하는 파일(쓰는 중인 임시 파일)은 보지 않는다.
   - 파일 이름이 id 규칙에 맞지 않거나, 다른 Provider id와 겹치거나(대소문자 무시. Windows에서 대화 기록 DB 이름이 겹치지 않게), 키 값으로 보이는 필드(`providers.yaml`과 같은 이름 목록, 어느 깊이든)가 있으면 그 파일은 `available: false`인 오류 항목이 된다. 겹친 쪽이 앞의 항목을 가리지 않는다. 목록의 id가 겹치지 않게 id가 겹친 파일과 이름이 규칙에 맞지 않는 파일의 항목 id는 `managed-N`이다(겹친 파일의 `local_llm_id`는 파일 이름 그대로, 이름이 맞지 않는 파일에는 없다). 키 값 필드가 있는 파일은 파일 이름을 id로 쓴다.
@@ -407,6 +412,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - 헤더 작업 메뉴에는 현재 패널을 포함해 프로젝트·브랜치 또는 Workspace·Provider와 최근 실행 상태를 표시한다. 선택하면 해당 Workspace와 Provider의 대화로 전환한다. 화면을 연 동안 종료 상태를 보관하고, 유휴 패널이 보관 한도(4개)로 해제돼도 기존 세션 ID로 기록을 다시 연다. 대화를 바꾸거나 Workspace가 제거되거나 유휴 Provider가 삭제되면 해당 항목을 지운다. 새로 고침 후에는 기존 대화 기록을 이용한다.
 
 ### 6.1 Agent Tool
+
+Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host_exec_command`로 표시한다. 기존 승인·저장·고정 경로에서는 `exec_command` 그대로다.
 
 모두 Service API만 호출한다.
 
@@ -1063,6 +1070,23 @@ Frontend(vitest):
 - 에이전트가 세션 쿠키나 부트스트랩 토큰을 얻어 REST를 직접 부르는 의도적 우회(4.1 한계, 7절의 방어 대상 밖).
 - 이전 빌드로 되돌렸을 때의 `studio.json` 호환.
 
+### 9.7 Worktree 변경분과 검토 코멘트
+
+프로젝트의 현재 Workspace에서 변경분을 연다. 터미널과 대화는 유지한다. 선택한 프로젝트·Workspace가 바뀌면 이전 요청 결과, 편집기, 첨부 선택과 확인 대상을 재사용하지 않는다.
+
+- `GET /api/studio/projects/{project_id}/workspaces/{workspace_id}/changes`는 ProjectService가 확인한 경로의 HEAD와 작업 폴더를 비교한다. 인덱스에 올린 변경과 올리지 않은 변경을 합쳐 보여 주고 Git이 무시하지 않는 새 파일도 포함한다. 외부 diff, textconv를 실행하지 않는다. 바이너리·링크·크기 제한 등 줄 검토가 어려운 경우 사유를 표시한다. 비교 브랜치 선택과 PR 동기화는 지원하지 않는다.
+- 응답은 `{head: string|null, files: ChangeFile[], comments: ReviewComment[]}`. ChangeFile은 `{path, status: "added"|"modified"|"deleted", reason: string|null, lines: DiffLine[]}`. DiffLine은 `{kind: "add"|"delete"|"context"|"hunk", old_line: number|null, new_line: number|null, text: string}`이며 text에는 +/- 접두사를 붙이지 않는다.
+- `POST .../changes/comments`는 `{path, side: "add"|"delete", line: number, text, context, body}`를 받는다. line은 추가 줄이면 새 번호, 삭제 줄이면 옛 번호다. text는 해당 줄 원문, context는 해당 줄을 중심으로 앞뒤 최대 두 줄씩(같은 hunk 안, 각 줄에 +, -, 공백 접두사를 붙여 LF로 연결), body는 사용자 코멘트다. 서버가 현재 diff와 대조해 오래된 대상은 409로 거부한다. `PATCH .../changes/comments/{id}`는 `{body}`, `DELETE .../changes/comments/{id}`는 본문 없이 204. 생성·수정은 ReviewComment(POST 필드 + `{id: string, stale: boolean}`)를 반환한다. 코멘트는 프로젝트와 Workspace별로 서버 데이터 디렉터리에 원자적으로 저장한다. 경로·방향·줄 번호·원문·문맥이 일치하지 않으면 stale로 표시하고 이전 문맥을 유지한다.
+- 선택한 코멘트의 경로·방향·번호·문맥·본문과 이전 변경분 여부를 포함한 텍스트를 검토한다. 대상은 활성 프로젝트·Workspace·Provider·대화이며 사용자가 확인한 시점에 같은 대상일 때만 기존 초안 뒤에 추가한다. 직접 전송하지 않는다. chat-ui의 선택적 `composerDraft`로 입력을 제어한다. 초안은 브라우저 메모리에서 대상별로 분리한다.
+
+### 9.8 브라우저 미리보기
+
+중앙 화면에서 변경분이나 미리보기를 열면 현재 확대 계획을 닫는다. 계획 크게 보기를 누르면 `PlanViewHost.reveal`로 다른 중앙 화면을 닫고 계획을 표시한다.
+
+- 중앙 화면의 터미널·변경분·브라우저 미리보기 중 하나를 연다. 계획 보기는 기존 오버레이를 유지한다. 터미널과 AgentSidebar는 화면 전환으로 해제하지 않는다. 미리보기는 선택한 프로젝트·Workspace가 바뀌면 닫고 해당 키의 마지막으로 연 주소만 localStorage에 보관한다. 다시 열기·새로고침은 그 주소에서 시작한다.
+- 사용자가 입력한 HTTP(S) 주소 중 호스트가 `localhost` 또는 `127.0.0.1`이고 현재 Studio 포트와 다른 것만 허용한다. 사용자 정보가 있는 URL은 거부한다. 서버 프록시, 포트 탐색, 자동화, SSH 포워딩은 없다. 서버 CSP는 frame-src에만 두 루프백 호스트의 HTTP(S)를 추가하고 frame-ancestors 'none'과 기존 세션·출처 검사를 유지한다. Vite 응답도 Studio가 프레임에 들어가지 못하게 한다.
+- 쿠키는 포트별로 격리되지 않는다. 미리보기는 `credentialless`를 지원하는 브라우저에서만 해당 속성을 탐색 전에 설정한 iframe으로 연다. sandbox는 scripts, forms, same-origin만 허용한다(개발 서버의 모듈과 자체 API 사용). 상위 페이지 이동, 팝업, 부모 DOM 접근을 허용하지 않는다. referrer는 보내지 않는다. 외부 열기는 Studio 쿠키가 전송되지 않도록 Studio와 같은 호스트를 다른 루프백 이름으로 바꿔 `noopener noreferrer`로 연다. 이때 호스트 변경을 안내한다. 임베딩 차단·연결 실패를 iframe load로 판정하지 않으며 주소 입력과 외부 열기는 항상 프레임 밖에 둔다.
+
 ## 10. 배포: Windows 실행 파일
 
 `packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe` + `_internal/` + `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다. onefile은 실행할 때마다 번들(Claude CLI 포함 수백 MB)을 임시 폴더에 풀므로 쓰지 않는다.
@@ -1074,6 +1098,7 @@ Frontend(vitest):
 | 프롬프트 | `ssd_studio/agent/prompts/*.md`를 데이터 파일로 넣는다(`importlib.resources`로 읽는다) |
 | ConPTY | pywinpty의 DLL과 실행 중에 띄우는 `OpenConsole.exe`·`winpty-agent.exe`를 `winpty/`에 넣는다 |
 | Claude CLI | 기본으로 넣지 않는다. agent-loom `locate_cli` 순서(`cli_path` → SDK 번들 → PATH의 `claude.exe`·`~/.local/bin/claude.exe`)에서 번들이 없으므로 실행 PC에 설치된 CLI를 쓴다(Orca 등 다른 Claude Code 앱과 같은 CLI). `--with-claude-cli`면 `claude_agent_sdk/_bundled/claude.exe`를 넣고, 그러면 번들이 설치된 CLI보다 먼저다 |
+| Codex CLI | 공식 Python SDK가 지정한 `codex_cli_bin`을 포함한다. 인증 파일과 사용자 설정은 배포하지 않는다. |
 | `fs_grep` | 묶인 앱에는 인터프리터가 없다. `run()`이 agent-loom `enable_frozen_search()`로 이 exe를 `SEARCH_PROCESS_ARG` 인수 하나로 다시 띄우게 하고, argv가 정확히 `[SEARCH_PROCESS_ARG]`이면 서버 모듈을 import하지 않고 `run_search_process()`만 실행한 뒤 끝낸다 |
 | 자식 프로세스 격리 | 부트로더가 남기는 상속 상태를 서버 모듈 import 직후, 서버 시작 전에 되돌린다. `SetDllDirectoryW(_internal)`은 `os.add_dll_directory(_internal)`(이 프로세스에만 적용, 핸들 유지)로 바꾼 뒤 `SetDllDirectoryW(None)`으로 지우고, PATH에서 `_internal` 하위 항목(`pywin32_system32`)을 빼고, `PYINSTALLER_RESET_ENVIRONMENT=1`을 둔다. 이 프로세스가 나중에 import하는 확장 모듈은 `_internal`의 DLL(vcruntime140_1.dll, python3.dll 등)을 계속 찾고, 터미널·git·Claude CLI는 번들 DLL을 먼저 읽지 않는다 |
 | 콘솔 | 콘솔에 붙은 프로세스가 자신뿐일 때(탐색기에서 실행)만 창 제목을 바꾸고 빠른 편집(QuickEdit)을 끈다(끝날 때 되돌린다)(선택 중에는 콘솔 쓰기가 막혀 이벤트 루프의 로그 출력이 서버를 멈춘다) |

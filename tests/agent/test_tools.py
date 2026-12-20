@@ -20,14 +20,16 @@ from agent_core import (
     ToolExecutor,
     ToolRegistry,
 )
+from agent_openai import parse_local_llm_config
 from agent_workspace import FS_READ_CAPABILITY, FS_WRITE_CAPABILITY
 from pydantic import ValidationError
 
 from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import tools as tools_module
+from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
-from ssd_studio.agent.providers import ClaudeProvider, OpenAIProvider
+from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, OpenAIProvider
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import (
@@ -135,6 +137,23 @@ def test_loop_providers_also_get_workspace_file_tools(world: Any) -> None:
     # 정책은 등록한 것만 허용한다. Claude에는 파일 Tool 권한도 열지 않는다.
     assert FS_WRITE_CAPABILITY not in claude.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
     assert "web.read" not in loop.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
+
+
+def test_codex_gets_openai_tools_and_context_without_delegation(world: Any) -> None:
+    openai = OpenAIProvider.model_validate(
+        {"id": "o", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
+    )
+    local = parse_local_llm_config(
+        "default_model: m\nproviders:\n  lab:\n    base_url: http://x/v1\n    models: [{id: m}]\n"
+    )
+    loop = tool_profile(openai, world.scope)
+    codex = tool_profile(
+        CodexProvider(id="c", kind="codex"), world.scope, local_targets={"lab": ("Lab", local)}
+    )
+    assert [tool.name for tool in codex.tools.list()] == [tool.name for tool in loop.tools.list()]
+    assert codex.tool_policy == loop.tool_policy
+    assert [type(provider) for provider in codex.context_providers] == [StudioContextProvider]
+    assert codex.delegated is None and codex.delegated_local_configs == {}
 
 
 def test_only_read_tools_run_without_approval(world: Any, ws: str, tool_ctx: ToolContext) -> None:

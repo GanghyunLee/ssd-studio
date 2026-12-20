@@ -1,10 +1,11 @@
 [project]
 name = "ssd-studio"
-version = "0.01"
+version = "0.0.2"
 description = "SSD Studio: storage-domain agent workspace built on agent-loom."
 requires-python = ">=3.12"
 dependencies = [
     "agent-loom-claude",
+    "agent-loom-codex",
     "agent-loom-core",
     "agent-loom-network",
     "agent-loom-openai",
@@ -23,6 +24,7 @@ ssd-studio = "ssd_studio.__main__:main"
 
 # agent-loom은 같은 상위 디렉터리의 별도 저장소다. editable path source로 참조해 두 저장소를 함께 수정한다.
 [tool.uv.sources]
+agent-loom-codex = { path = "../agent-loom/packages/agent-codex", editable = true }
 agent-loom-claude = { path = "../agent-loom/packages/agent-claude", editable = true }
 agent-loom-core = { path = "../agent-loom/packages/agent-core", editable = true }
 agent-loom-network = { path = "../agent-loom/packages/agent-network", editable = true }

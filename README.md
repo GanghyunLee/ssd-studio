@@ -6,7 +6,7 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 ![메인 화면](docs/images/main.png)
 
 **현재 단계: MVP.** 프로젝트·Worktree 관리, 공유 터미널(PowerShell, CMD, Git Bash, WSL2, SSH), 실행 파일(CLI 산출물) 실행, 에이전트 연동이 동작한다.
-SSD 동결건조, QEMU 가상 머신, `sds` CLI, Codex Provider는 **구현되지 않았다.** 계획은 [docs/roadmap.md](docs/roadmap.md)에 있다.
+0.0.2부터 Codex SDK 채팅, Worktree 변경분 검토, 로컬 개발 서버 미리보기를 지원한다. SSD 동결건조, QEMU 가상 머신, `sds` CLI는 [후속 계획](docs/roadmap.md)에 있다.
 
 ## Windows 테스트판 다운로드
 
@@ -19,7 +19,7 @@ Windows x64에서 바로 실행하려면 [GitHub Releases](https://github.com/Ga
 - Node.js 22.12 이상
 - Git
 - 선택: WSL2 배포판, OpenSSH 클라이언트(`ssh`), Git for Windows(Git Bash)
-- 에이전트: Claude Code CLI 로그인(`claude auth login`) 또는 Local LLM / OpenAI 호환 API
+- 에이전트는 Codex의 ChatGPT 로그인, Claude Code CLI 로그인(`claude auth login`), Local LLM 또는 OpenAI 호환 API 중 선택한다.
 
 ## 디렉터리 배치
 
@@ -77,7 +77,7 @@ uv run --group build python packaging/build_exe.py
 | 결과 | 설명 |
 |---|---|
 | `dist\SSDStudio\ssd-studio.exe` | 실행 파일. 같은 폴더의 `_internal\`이 있어야 실행된다(폴더째 옮긴다) |
-| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, ssd-studio·agent-loom 커밋, Claude CLI 포함 여부 |
+| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex SDK·CLI 버전과 Claude CLI 포함 여부 |
 | `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 배포용 압축. 풀면 `SSDStudio\` 폴더가 나온다 |
 
 | 빌드 옵션 | 설명 |
@@ -89,6 +89,7 @@ uv run --group build python packaging/build_exe.py
 실행 PC에서는 zip을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 콘솔 창에 접속 주소가 나오고 브라우저가 열린다. 콘솔 창을 닫으면 종료된다. 옵션(`--port`, `--no-browser`, `--data-dir`)과 데이터 디렉터리(`%LOCALAPPDATA%\SSDStudio`)는 소스 실행과 같다. `--dev`는 쓰지 않는다.
 
 - Claude: 실행 PC에 설치된 Claude Code CLI를 쓴다. 찾는 순서는 `providers.yaml`의 `claude` 항목 `cli_path` → PATH의 `claude.exe` → `~\.local\bin\claude.exe`(네이티브 설치 위치)다. npm으로 설치해 `claude.cmd`만 있으면 SDK가 실행하지 않는다. 네이티브 설치 프로그램으로 설치한 `claude.exe`가 필요하다. CLI는 그 PC 사용자의 `~\.claude` 로그인과 `settings.json`(Bedrock·Vertex `env` 포함)을 그대로 읽는다. 소스 실행(`uv run ssd-studio`)은 SDK에 포함된 CLI를 먼저 쓴다.
+- Codex SDK와 CLI는 기본 포함된다. 기존 ChatGPT 로그인을 사용한다. 로그인이 필요하면 압축을 푼 `SSDStudio` 폴더에서 PowerShell로 `.\_internal\codex_cli_bin\bin\codex.exe login`을 실행하고 ChatGPT로 로그인한다.
 - WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
 - 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.
 - 시작하다 실패하면(포트 바인딩 실패 등) 창이 바로 닫히지 않고 오류를 보여 준 뒤 Enter를 기다린다.
@@ -99,8 +100,14 @@ uv run --group build python packaging/build_exe.py
 
 `<데이터 디렉터리>\providers.yaml`이 첫 실행 때 만들어진다. 저장하면 다음 요청부터 반영된다. 설정 화면의 Provider 탭에 파일 경로와 상태가 표시된다.
 
+새 설치는 Codex가 기본이다. 기존 선택과 대화는 유지한다. 이전 기본 파일은 불러올 때 Codex를 자동으로 추가한다. 설정을 직접 수정했거나 기존 로컬 모델·기록이 같은 ID를 사용한다면 아래처럼 `providers`에 사용하지 않는 ID로 `kind: codex`를 추가한다.
+
+Studio의 Codex 모델은 **GPT Sol (`gpt-6.2-sol`)** 로 고정한다. Sol을 사용할 수 없으면 실행을 중단한다. 실제 검증 시 Codex는 Sol, Claude는 최저 등급 Haiku만 사용하며 전송 전에 모델을 확인한다([AGENTS.md](AGENTS.md)).
+
 ```yaml
 providers:
+  - id: codex
+    kind: codex
   - id: claude
     kind: claude            # Claude Code CLI. 구독 로그인 사용
     # api_key_env: ANTHROPIC_API_KEY   # API 키 인증도 쓰려면 환경 변수 "이름"을 적는다
@@ -116,6 +123,7 @@ providers:
 
 | Provider | 시스템 프롬프트 | 권한 모드 | Tool |
 |---|---|---|---|
+| Codex | Codex 기본 지시 + SSD Studio 지시 | 일반, 모두 허용 | SSD Studio·Workspace 도구. 자체 셸은 끈다 |
 | Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 일반, 모두 허용, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
 | Local / OpenAI 호환 | agent-loom 기본 Agent Prompt + SSD Studio 지시 | 일반, 모두 허용, 계획 | SSD Studio Tool + Workspace 파일 Tool |
 
@@ -145,7 +153,10 @@ Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉�
 | 에이전트의 실행 파일 제안 | 에이전트에게 빌드를 맡기거나 `./out/tool` 같은 경로를 알려 주고 등록을 요청한다. 채팅의 제안 카드에서 **확인하고 등록**을 누르면 이름·경로·실행 환경이 채워진다. Windows `.exe`와 WSL·SSH의 Linux 실행 파일을 같은 방식으로 등록한다 |
 | 실행 파일 실행 | + 메뉴의 "실행 파일" 구역에서 고르면 그 실행 환경의 새 터미널 탭(제목은 실행 파일 이름)에서 실행한다. 끝나면 탭에 종료 코드 배지가 붙고 아래 줄에서 "다시 실행"할 수 있다. SSH 비밀번호는 그 탭에 입력한다 |
 | 에이전트 명령 고정 | 에이전트 대화에서 Tool 묶음을 펼쳐 완료된 `exec_command` 또는 Claude `Bash`·`PowerShell` 줄의 "고정"을 누른다. 실행 환경과 명령 줄(`exec_command`는 작업 폴더도)이 채워진 등록 대화 상자에서 확인하고 저장한다 |
-| Provider·모델 선택 | 우측 채팅 입력창의 모델 설정을 열어 Provider 탭에서 Claude 또는 Local LLM 등을 고르고 모델과 권한 모드를 선택한다 |
+| Provider·모델 선택 | 우측 채팅 입력창의 모델 설정에서 Codex, Claude, Local LLM 등을 고르고 지원되는 옵션과 권한 모드를 선택한다 |
+| Worktree 변경분 | **변경분**에서 HEAD 대비 현재 파일을 본다. 스테이징 여부와 관계없이 수정·삭제·새 파일이 보인다. 바이너리는 상태만 보인다. 추가·삭제 줄의 코멘트는 수정·삭제할 수 있고 새로고침 후에도 남는다. 원래 줄을 특정할 수 없으면 **이전 변경분**으로 표시한다 |
+| 리뷰 전달 | 코멘트를 고르고 **첨부 미리보기**에서 대상 채팅, 경로, 줄 번호와 diff를 확인한다. **초안에 첨부** 후 기존 채팅에서 직접 전송한다. 브랜치 비교와 GitHub PR 동기화는 지원하지 않는다 |
+| 브라우저 미리보기 | 터미널에서 개발 서버를 실행하고 **브라우저 미리보기**에 `http://localhost:3000` 같은 주소를 입력한다. 같은 브라우저에서 프로젝트·Worktree별로 마지막 입력 주소를 기억한다. 화면 전환 중에도 터미널과 에이전트는 계속 실행된다 |
 | 병렬 작업 | Worktree에서 첫 메시지를 보낸 뒤 다른 Worktree를 선택하거나 에이전트 헤더의 작업 메뉴에서 **새 Worktree에서 작업…**을 고른다. 새 Worktree는 같은 Provider로 열리며, 두 번째 메시지를 보내면 별도로 실행된다 |
 | 작업 전환 | 에이전트 헤더의 **작업**·**실행 중**·**응답 대기** 버튼을 눌러 프로젝트·브랜치·Provider와 상태를 확인한다. 항목을 고르면 해당 채팅에서 승인·답변·중지하거나 결과를 다시 볼 수 있다. 목록에는 화면을 연 동안 각 채팅의 최근 상태가 남고, 새로 고침 후에는 대화 기록에서 결과를 찾는다 |
 | 에이전트 대화·Tool | 메시지를 보낸다. Tool 실행은 승인 카드로 묻는다. 대화 기록은 헤더의 기록 버튼 |
@@ -155,6 +166,8 @@ Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉�
 | 공유 터미널 | 에이전트에게 "지금 열린 터미널에서 `<명령>` 실행해 줘"라고 요청. 승인하면 해당 터미널에 명령이 보이고 "에이전트 실행 중" 배너가 뜬다. [제어권 가져오기]로 중단할 수 있다 |
 
 ![에이전트가 공유 터미널에서 실행 중](docs/images/agent-running.png)
+
+미리보기는 `localhost`와 `127.0.0.1`의 HTTP(S) 주소만 받는다. Studio 포트는 사용할 수 없다. 쿠키를 격리하는 `credentialless` 프레임을 지원하는 Chrome·Edge를 권장한다. 연결이 안 되거나 사이트가 임베딩을 제한하면 주소를 바꾸거나 **새 탭에서 열기**를 쓴다. Studio와 호스트가 같으면 새 탭에서는 쿠키 보호를 위해 다른 루프백 이름으로 바꾼다. 이 때문에 개발 서버의 호스트 허용 목록이나 인증서 설정에 따라 열리지 않을 수 있다. 자동 탐지, SSH 포워딩, 에이전트 브라우저 제어는 지원하지 않는다.
 
 ## 테스트
 

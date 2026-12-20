@@ -20,7 +20,7 @@ from typing import Any, TypeVar, cast
 
 from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
 
-from ssd_studio.models import Artifact, EnvironmentRole, SshHost
+from ssd_studio.models import Artifact, EnvironmentRole, ReviewCommentCreate, SshHost
 
 _LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -37,6 +37,12 @@ class StoredProject(BaseModel):
     path: str
 
 
+class StoredReviewComment(ReviewCommentCreate):
+    id: str
+    project_id: str
+    workspace_id: str
+
+
 class StudioState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -44,6 +50,7 @@ class StudioState(BaseModel):
     projects: list[StoredProject] = []
     ssh_hosts: list[SshHost] = []
     artifacts: list[Artifact] = []
+    review_comments: list[StoredReviewComment] = []
     # 로컬·WSL 환경(탐지 값이라 저장 자리가 없다)의 역할. 키는 환경 id, 없으면 dev다. SSH 호스트의
     # 역할은 `ssh_hosts[*].role`에 있다.
     environment_roles: dict[str, EnvironmentRole] = {}
@@ -56,6 +63,7 @@ _ITEM_MODELS: dict[str, type[BaseModel]] = {
     "projects": StoredProject,
     "ssh_hosts": SshHost,
     "artifacts": Artifact,
+    "review_comments": StoredReviewComment,
 }
 
 

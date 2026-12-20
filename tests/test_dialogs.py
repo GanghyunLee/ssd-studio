@@ -373,7 +373,7 @@ class FakeRequest:
 
 
 def folder_endpoint() -> Any:
-    services = SimpleNamespace(projects=None, environments=None, artifacts=None)
+    services = SimpleNamespace(projects=None, environments=None, artifacts=None, state=None)
     router = create_studio_router(cast(StudioServices, services))
     [route] = [
         route

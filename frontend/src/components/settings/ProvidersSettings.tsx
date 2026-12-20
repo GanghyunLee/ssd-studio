@@ -1,6 +1,6 @@
 import { Bot, FileCode, RotateCw } from "lucide-react";
 import { useId } from "react";
-import { useAgentProviders } from "../../state/catalog";
+import { useAgentProviders, useBootstrap } from "../../state/catalog";
 import { Button } from "../ui/Button";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
@@ -9,12 +9,14 @@ import { SettingsHeader, SettingsNotice, useReloading } from "./settingsCommon";
 
 export function ProvidersSettings() {
   const providers = useAgentProviders();
+  const { features } = useBootstrap();
   const { reloading, reload } = useReloading(providers);
   const headingId = useId();
   const catalog = providers.data;
   const list = catalog?.providers ?? [];
   // Local LLMs (managed and `providers.yaml` ones) are listed in their own section.
   const fileProviders = list.filter((provider) => !provider.managed && provider.kind !== "local");
+  const hasCodex = fileProviders.some((provider) => provider.kind === "codex");
 
   return (
     <>
@@ -50,12 +52,26 @@ export function ProvidersSettings() {
             providers.yaml
           </h4>
           <SettingsNotice icon={<FileCode size={14} aria-hidden />}>
-            Claude·OpenAI 호환 Provider와 직접 작성한 항목은 <code className="ss-settings-code">providers.yaml</code>
-            에서 설정합니다. 저장한 내용은 다시 불러오면 반영되며 서버를 다시 시작할 필요는 없습니다. API 키는 파일에
-            적지 않고 환경 변수 이름만 적습니다. Local LLM은 위에서 추가할 수 있습니다.
+            Provider 설정을 저장한 뒤 다시 불러오면 반영됩니다. API 키가 필요한 Provider는 환경 변수 이름을 지정합니다.
             <span className="ss-settings-path">
               <code className="ss-settings-code">{catalog.config_path}</code>
             </span>
+            {features.codex && (
+              <>
+                {!hasCodex && !catalog.error && (
+                  <span className="ss-settings-path">
+                    기존 설정 파일에 Codex를 추가하려면 <code className="ss-settings-code">providers</code> 목록에{" "}
+                    <code className="ss-settings-code">{"- {id: codex, kind: codex}"}</code>를 넣으세요.
+                  </span>
+                )}
+                <span className="ss-settings-path">
+                  SSD Studio 서버를 실행하는 계정에서 <code className="ss-settings-code">codex login</code>을 실행해
+                  ChatGPT에 로그인하세요. Codex는 GPT-6.2-Sol에서 Studio 도구와 Workspace 파일 도구를 사용합니다.
+                  ZIP 설치 시 SSDStudio 폴더에서 PowerShell로{" "}
+                  <code className="ss-settings-code">.\_internal\codex_cli_bin\bin\codex.exe login</code>을 실행할 수 있습니다.
+                </span>
+              </>
+            )}
           </SettingsNotice>
 
           {catalog.error && (
@@ -70,7 +86,7 @@ export function ProvidersSettings() {
               compact
               icon={<Bot size={18} aria-hidden />}
               title="providers.yaml에 설정된 Provider가 없습니다"
-              description="Claude나 OpenAI 호환 Provider는 providers.yaml에 추가한 뒤 다시 불러오세요."
+              description="providers.yaml에 Provider를 추가한 뒤 다시 불러오세요."
             />
           ) : (
             <ul className="ss-settings-card ss-settings-list" aria-label="Provider 목록">

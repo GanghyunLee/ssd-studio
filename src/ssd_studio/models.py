@@ -9,7 +9,7 @@ from dataclasses import dataclass, field
 from datetime import datetime
 from typing import Literal
 
-from pydantic import BaseModel, ConfigDict
+from pydantic import BaseModel, ConfigDict, Field, field_validator
 
 EnvironmentKind = Literal["powershell", "cmd", "gitbash", "wsl", "ssh", "bash"]
 # 실행 대상 구분. UI와 에이전트 Context가 모두 이 값으로 로컬/원격을 구별한다. (향후 "vm")
@@ -44,6 +44,53 @@ class Workspace(_Model):
     is_main: bool = True
     locked: bool = False
     prunable: bool = False
+
+
+class DiffLine(_Model):
+    kind: Literal["add", "delete", "context", "hunk"]
+    old_line: int | None = None
+    new_line: int | None = None
+    text: str
+
+
+class ChangeFile(_Model):
+    path: str
+    status: Literal["added", "modified", "deleted"]
+    reason: str | None = None
+    lines: list[DiffLine] = []
+
+
+REVIEW_LINE_LENGTH = 16_384
+
+
+class ReviewCommentEdit(_Model):
+    body: str = Field(min_length=1, max_length=8192)
+
+    @field_validator("body")
+    @classmethod
+    def _body_not_blank(cls, value: str) -> str:
+        if not value.strip():
+            raise ValueError("코멘트 내용을 입력해야 한다.")
+        return value
+
+
+class ReviewCommentCreate(ReviewCommentEdit):
+    path: str = Field(min_length=1, max_length=4096)
+    side: Literal["add", "delete"]
+    line: int = Field(strict=True, gt=0)
+    text: str = Field(max_length=REVIEW_LINE_LENGTH)
+    context: str = Field(max_length=5 * (REVIEW_LINE_LENGTH + 2))
+
+
+class ReviewComment(ReviewCommentCreate):
+    id: str
+    stale: bool
+
+
+class WorkspaceChanges(_Model):
+    head: str | None
+    files: list[ChangeFile]
+    comments: list[ReviewComment]
 
 
 class Environment(_Model):

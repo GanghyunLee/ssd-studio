@@ -6,6 +6,7 @@ import type {
   ArtifactRunInput,
   Bootstrap,
   CreateProjectInput,
+  CreateReviewCommentInput,
   CreateTerminalInput,
   CreateWorktreeInput,
   DiscoveredSshHost,
@@ -19,11 +20,13 @@ import type {
   LocalLLMFile,
   LocalLLMInput,
   Project,
+  ReviewComment,
   SshHost,
   SshHostInput,
   TakeoverInput,
   Terminal,
   Workspace,
+  WorkspaceChanges,
   WorktreeRemoval,
 } from "./types";
 
@@ -35,6 +38,8 @@ const seg = encodeURIComponent;
 /** Typed client for every `/api/studio` route. */
 export function createStudioApi(http: HttpClient) {
   const projectPath = (projectId: string) => `/projects/${seg(projectId)}`;
+  const changesPath = (projectId: string, workspaceId: string) =>
+    `${projectPath(projectId)}/workspaces/${seg(workspaceId)}/changes`;
   const artifactPath = (projectId: string, artifactId: string) =>
     `${projectPath(projectId)}/artifacts/${seg(artifactId)}`;
   const terminalPath = (terminalId: string) => `/terminals/${seg(terminalId)}`;
@@ -68,6 +73,16 @@ export function createStudioApi(http: HttpClient) {
           close_terminals: options.closeTerminals || undefined,
         },
       }),
+
+    // Worktree changes and review comments
+    getWorkspaceChanges: (projectId: string, workspaceId: string, signal?: AbortSignal) =>
+      http.get<WorkspaceChanges>(changesPath(projectId, workspaceId), { signal }),
+    createReviewComment: (projectId: string, workspaceId: string, input: CreateReviewCommentInput) =>
+      http.post<ReviewComment>(`${changesPath(projectId, workspaceId)}/comments`, input),
+    updateReviewComment: (projectId: string, workspaceId: string, id: string, body: string) =>
+      http.patch<ReviewComment>(`${changesPath(projectId, workspaceId)}/comments/${seg(id)}`, { body }),
+    deleteReviewComment: (projectId: string, workspaceId: string, id: string) =>
+      http.delete(`${changesPath(projectId, workspaceId)}/comments/${seg(id)}`),
 
     // Environments and SSH hosts
     /** `refresh: true` re-detects local shells and WSL distributions first. */

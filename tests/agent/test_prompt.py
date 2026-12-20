@@ -20,10 +20,11 @@ from ssd_studio.agent.prompt import (
     load_prompt,
     system_prompt,
 )
-from ssd_studio.agent.providers import ClaudeProvider, OpenAIProvider, ProviderConfig
+from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, OpenAIProvider, ProviderConfig
 from ssd_studio.api.studio import Features
 
 CLAUDE = ClaudeProvider(id="claude", kind="claude")
+CODEX = CodexProvider(id="codex", kind="codex")
 OPENAI = OpenAIProvider.model_validate(
     {"id": "oai", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
 )
@@ -31,7 +32,7 @@ OPENAI = OpenAIProvider.model_validate(
 
 def test_prompts_are_packaged_with_the_module() -> None:
     prompts = resources.files("ssd_studio.agent").joinpath("prompts")
-    for name in ("domain", "claude", "loop", "workflow"):
+    for name in ("domain", "claude", "codex", "loop", "workflow"):
         assert prompts.joinpath(f"{name}.md").is_file()
     assert load_prompt("domain").startswith("# SSD Studio")
 
@@ -45,6 +46,15 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     assert "fs_*" not in prompt
 
 
+def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
+    prompt = system_prompt("codex", local_targets={"local": "Lab"})
+    assert BASE_AGENT_PROMPT not in prompt
+    assert prompt.startswith(load_prompt("domain"))
+    assert "exact registered names" in prompt and "native shell is disabled" in prompt
+    assert "Plan mode and Local LLM delegation are unavailable" in prompt
+    assert "mcp__host__" not in prompt and "Lab" not in prompt
+
+
 @pytest.mark.parametrize("kind", ["local", "openai"])
 def test_loop_runtimes_get_the_base_agent_prompt_first(kind: ProviderKind) -> None:
     prompt = system_prompt(kind)
@@ -52,7 +62,7 @@ def test_loop_runtimes_get_the_base_agent_prompt_first(kind: ProviderKind) -> No
     assert "mcp__host__" not in prompt
 
 
-@pytest.mark.parametrize("kind", ["claude", "local", "openai"])
+@pytest.mark.parametrize("kind", ["claude", "codex", "local", "openai"])
 def test_studio_instruction_order(kind: ProviderKind) -> None:
     prompt = system_prompt(kind, local_targets={"local": "Lab"})
     studio = prompt[prompt.index(load_prompt("domain")) :]
@@ -66,7 +76,7 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     ]
     system = studio.split("## System\n", 1)[1].split("## Doing tasks\n", 1)[0]
     assert capabilities_section() in system
-    assert load_prompt("claude" if kind == "claude" else "loop") in system
+    assert load_prompt(kind if kind in ("claude", "codex") else "loop") in system
     assert ("delegate_task" in system) == (kind in ("claude", "local"))
     assert studio.endswith(load_prompt("workflow"))
 
@@ -95,7 +105,7 @@ def test_claude_append_leaves_room_for_the_context_block(
 
 def test_nothing_unimplemented_is_enabled() -> None:
     assert {**Features().model_dump(), "device_protection": False} == FEATURES
-    assert not any(FEATURES.values())
+    assert {key for key, enabled in FEATURES.items() if enabled} == {"codex"}
 
 
 def test_unavailable_features_are_listed_as_not_available() -> None:
@@ -104,7 +114,7 @@ def test_unavailable_features_are_listed_as_not_available() -> None:
     assert "not implemented yet" in header and "Do not offer them" in header
     for marker in ("freeze-dry", "QEMU", "`sds`", "Device-identity"):
         assert marker in items
-    for kind in ("claude", "local", "openai"):
+    for kind in ("claude", "codex", "local", "openai"):
         assert section in system_prompt(kind)
 
 
@@ -117,10 +127,10 @@ def test_section_only_speaks_about_missing_features() -> None:
 
 
 def test_unknown_feature_flags_are_ignored() -> None:
-    assert capabilities_section({**FEATURES, "codex": False}) == capabilities_section()
+    assert capabilities_section({**FEATURES, "unknown": False}) == capabilities_section()
 
 
-@pytest.mark.parametrize("config", [CLAUDE, OPENAI])
+@pytest.mark.parametrize("config", [CLAUDE, CODEX, OPENAI])
 def test_prompts_only_name_tools_that_exist(
     config: ProviderConfig, world: Any, tmp_path: Path
 ) -> None:

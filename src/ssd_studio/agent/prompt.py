@@ -2,7 +2,7 @@
 
 - 역할과 시스템 규칙: `prompts/domain.md`
 - 구현되지 않은 기능 안내: `FEATURES`에서 생성한다. 모델이 없는 기능을 제안하지 않게 하기 위함이다.
-- Provider별 지시: Claude는 Claude Code 기본 프롬프트 뒤에 덧붙일 내용만 만들고,
+- Provider별 지시: Codex와 Claude는 Runtime 기본 프롬프트 뒤에 덧붙일 내용만 만들고,
   Local/OpenAI는 agent-loom 기본 Agent Prompt 위에 얹는다.
 - 작업 절차와 응답 지시: `prompts/workflow.md`로 마무리한다.
 
@@ -21,7 +21,7 @@ from agent_workspace.memory import MEMORY_INSTRUCTIONS
 
 from ssd_studio.api.studio import Features
 
-ProviderKind = Literal["claude", "local", "openai"]
+ProviderKind = Literal["codex", "claude", "local", "openai"]
 
 # 구현 여부. UI가 쓰는 `/bootstrap`의 features와 같은 값을 읽어 프롬프트와 화면이 어긋나지 않게
 # 한다. 장치 식별 기반 보호는 그 목록에 없는 한계(docs 7)라 여기서 더한다.
@@ -69,19 +69,20 @@ def system_prompt(
 ) -> str:
     """Runtime에 넘길 시스템 프롬프트.
 
-    Claude Runtime은 이 값을 Claude Code 기본 프롬프트 뒤에 덧붙이므로 기본 Agent Prompt를 넣지
-    않는다. Context 블록까지 합쳐 `agent_claude.runtime.MAX_SYSTEM_APPEND_CHARS`를 넘으면 잘리므로
-    짧게 유지한다(테스트가 여유를 확인한다).
+    Codex와 Claude는 Runtime 기본 프롬프트를 쓰므로 agent-loom 기본 Agent Prompt를 넣지 않는다.
+    Claude는 Context 블록까지 합쳐 `agent_claude.runtime.MAX_SYSTEM_APPEND_CHARS`를 넘으면 잘린다.
     """
     delegation = ""
     if kind == "claude":
         delegation = (
-            "Use Claude and its native subagents by default. Cross-provider delegation "
+            "Use Claude and its native subagents by default. "
+            "Delegate sparingly, normally to fewer than ten subagents. Cross-provider delegation "
             "requires explicit user permission and a registered Studio tool."
         )
     if kind == "local":
         delegation = (
             "Use `delegate_task` for independent read-only review and fixture QA when useful. "
+            "Delegate sparingly, normally to fewer than ten subagents. "
             "Omit `target` to use your selected model. Give one task and relevant workspace paths. "
             "Keep large reads in the child. Require tool evidence before reporting a test pass. "
             "Never delegate to a frontier model."
@@ -101,10 +102,10 @@ def system_prompt(
         load_prompt("domain"),
         capabilities_section(features),
         f"### Delegation\n\n{delegation}" if delegation else "",
-        load_prompt("claude" if kind == "claude" else "loop"),
+        load_prompt(kind if kind in ("codex", "claude") else "loop"),
         MEMORY_INSTRUCTIONS if kind == "local" else "",
         load_prompt("workflow"),
     )
-    if kind == "claude":
+    if kind in ("codex", "claude"):
         return compose_system_prompt(*sections, base=None)
     return compose_system_prompt(*sections)

@@ -100,6 +100,19 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
+  it("switches between an expanded plan and the browser without losing a pending request", async () => {
+    const user = userEvent.setup();
+    const { startPlan, cancelled } = renderPlanRun();
+    const { opener } = await startPlan(user);
+    await user.click(screen.getByRole("button", { name: "브라우저 미리보기" }));
+    expect(screen.queryByRole("region", { name: "계획 크게 보기" })).toBeNull();
+    expect(screen.getByRole("textbox", { name: "미리보기 주소" })).toBeInTheDocument();
+    await user.click(opener);
+    expect(screen.getByRole("region", { name: "계획 크게 보기" })).toBeInTheDocument();
+    expect(screen.queryByRole("textbox", { name: "미리보기 주소" })).toBeNull();
+    expect(cancelled).not.toHaveBeenCalled();
+  });
+
   it("shows the terminal workspace in the centre by default", async () => {
     renderStudio(<AppShell />, { routes: {} });
     expect(await screen.findByRole("region", { name: "터미널" })).toBeInTheDocument();

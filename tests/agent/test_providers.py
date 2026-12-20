@@ -3,7 +3,9 @@
 from __future__ import annotations
 
 import os
+import sys
 from pathlib import Path
+from types import SimpleNamespace
 from typing import ClassVar
 
 import agent_claude
@@ -11,7 +13,9 @@ import pytest
 from agent_claude import CliStatus
 
 from ssd_studio.agent.providers import (
+    _PREVIOUS_DEFAULT_FILE,
     ClaudeProvider,
+    CodexProvider,
     LocalProvider,
     OpenAIProvider,
     ProviderCatalog,
@@ -44,7 +48,7 @@ def only(text: str) -> ProviderEntry:
 # --- 기본 파일 ---
 
 
-def test_default_file_is_created_once_and_enables_claude(tmp_path: Path) -> None:
+def test_default_file_is_created_once_with_codex_before_claude(tmp_path: Path) -> None:
     catalog = ProviderCatalog(tmp_path / "data" / "providers.yaml")
     catalog.ensure_default()
     text = catalog.path.read_text(encoding="utf-8")
@@ -53,10 +57,12 @@ def test_default_file_is_created_once_and_enables_claude(tmp_path: Path) -> None
     # Local LLM은 설정 화면에서도 추가할 수 있다(이 파일이 아닌 local-llms/에 만든다).
     assert "Local LLM 추가" in text and "local-llms/" in text
 
-    (entry,) = catalog.load().entries
-    assert (entry.id, entry.kind, entry.label) == ("claude", "claude", "Claude")
-    assert isinstance(entry.config, ClaudeProvider) and entry.config.enabled
-    assert entry.config.auth == "auto"
+    codex, claude = catalog.load().entries
+    assert (codex.id, codex.kind, codex.label) == ("codex", "codex", "Codex")
+    assert isinstance(codex.config, CodexProvider) and codex.config.enabled
+    assert (claude.id, claude.kind, claude.label) == ("claude", "claude", "Claude")
+    assert isinstance(claude.config, ClaudeProvider) and claude.config.enabled
+    assert claude.config.auth == "auto"
 
     catalog.path.write_text("providers: []\n", encoding="utf-8")
     catalog.ensure_default()
@@ -65,8 +71,48 @@ def test_default_file_is_created_once_and_enables_claude(tmp_path: Path) -> None
 
 def test_deleted_file_is_recreated_on_load(tmp_path: Path) -> None:
     catalog = ProviderCatalog(tmp_path / "providers.yaml")
-    assert [entry.id for entry in catalog.load().entries] == ["claude"]
+    assert [entry.id for entry in catalog.load().entries] == ["codex", "claude"]
     assert catalog.path.is_file()
+
+
+@pytest.mark.parametrize("newline", ["\n", "\r\n"])
+@pytest.mark.parametrize("edited", [False, True])
+def test_only_an_unmodified_previous_default_gains_codex_in_memory(
+    tmp_path: Path, newline: str, edited: bool
+) -> None:
+    catalog = ProviderCatalog(tmp_path / "providers.yaml")
+    previous = _PREVIOUS_DEFAULT_FILE + ("# User note\n" if edited else "")
+    original = previous.replace("\n", newline).encode("utf-8")
+    catalog.path.write_bytes(original)
+
+    expected = ["claude"] if edited else ["codex", "claude"]
+    assert [entry.id for entry in catalog.load().entries] == expected
+    assert catalog.path.read_bytes() == original
+
+
+def test_previous_default_keeps_an_existing_managed_codex_id(tmp_path: Path) -> None:
+    catalog = ProviderCatalog(tmp_path / "providers.yaml")
+    catalog.path.write_text(_PREVIOUS_DEFAULT_FILE, encoding="utf-8")
+    catalog.managed_dir.mkdir()
+    managed = catalog.managed_dir / "Codex.yaml"
+    managed.write_text(LOCAL_LLM_YAML, encoding="utf-8")
+
+    claude, local = catalog.load().entries
+    assert (claude.id, local.id) == ("claude", "Codex")
+    assert local.managed and isinstance(local.config, LocalProvider)
+    assert "codex" in (catalog.reserved_ids() or ())
+    managed.unlink()
+    assert catalog.load().find("codex") is None
+
+
+@pytest.mark.parametrize("legacy", ["sessions/abc/Codex.sqlite3", "local-llms/codex.yaml"])
+def test_old_codex_targets_are_not_reassigned_on_startup(tmp_path: Path, legacy: str) -> None:
+    existing = tmp_path / legacy
+    existing.parent.mkdir(parents=True)
+    existing.write_text(LOCAL_LLM_YAML, encoding="utf-8")
+    catalog = ProviderCatalog(tmp_path / "providers.yaml")
+    catalog.ensure_default()
+    assert not any(entry.kind == "codex" for entry in catalog.load().entries)
 
 
 def test_file_is_reread_when_it_changes(tmp_path: Path) -> None:
@@ -82,9 +128,13 @@ def test_file_is_reread_when_it_changes(tmp_path: Path) -> None:
 
 
 def test_parses_every_kind_and_resolves_relative_paths(tmp_path: Path) -> None:
-    claude, local, openai = parse(
+    codex, claude, local, openai = parse(
         """
 providers:
+  - id: chatgpt
+    kind: codex
+    label: ChatGPT
+    enabled: false
   - id: claude
     kind: claude
     cli_path: bin/claude.exe
@@ -102,6 +152,7 @@ providers:
 """,
         tmp_path,
     )
+    assert codex.config == CodexProvider(id="chatgpt", kind="codex", label="ChatGPT", enabled=False)
     assert isinstance(claude.config, ClaudeProvider)
     assert claude.config.cli_path == tmp_path / "bin" / "claude.exe"
     assert claude.config.api_key_env == "CLAUDE_KEY_VARIABLE"
@@ -174,7 +225,10 @@ def test_unreadable_file_is_reported_without_entries(text: str, message: str) ->
     [
         ("  - {id: 'a b', kind: claude}", "id"),
         ("  - {id: ../x, kind: claude}", "id"),
-        ("  - {id: a, kind: codex}", "kind"),
+        ("  - {id: a, kind: unknown}", "kind"),
+        ("  - {id: a, kind: codex, cli_path: bin/codex.exe}", "cli_path"),
+        ("  - {id: a, kind: codex, api_key_env: OPENAI_API_KEY}", "api_key_env"),
+        ("  - {id: a, kind: codex, model: gpt}", "model"),
         ("  - {id: a, kind: claude, model: x}", "model"),
         ("  - {id: a, kind: claude, auth: bedrock}", "auth"),
         ("  - {id: a, kind: local}", "config"),
@@ -202,7 +256,7 @@ def test_invalid_entry_is_listed_as_an_error(entry: str, message: str) -> None:
 
 
 def test_invalid_entry_does_not_hide_valid_ones() -> None:
-    bad, good = parse("providers:\n  - {id: a, kind: codex}\n  - {id: b, kind: claude}\n")
+    bad, good = parse("providers:\n  - {id: a, kind: unknown}\n  - {id: b, kind: claude}\n")
     assert bad.config is None and bad.kind == "unknown"
     assert good.config is not None
 
@@ -385,11 +439,32 @@ def test_claude_key_values_in_the_file_are_rejected() -> None:
 async def test_disabled_and_invalid_entries_are_unavailable(tmp_path: Path) -> None:
     catalog = catalog_with(
         tmp_path,
-        "providers:\n  - {id: paused, kind: claude, enabled: false}\n  - {id: bad, kind: codex}\n",
+        "providers:\n  - {id: paused, kind: codex, enabled: false}\n"
+        "  - {id: bad, kind: codex, auth: api_key}\n",
     )
     disabled = await reason(catalog, "paused")
     assert disabled is not None and "enabled: false" in disabled
     assert await reason(catalog, "bad") == catalog.load().entries[1].error
+
+
+async def test_codex_availability_uses_the_bundled_cli(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog = catalog_with(tmp_path, "providers:\n  - {id: c, kind: codex}\n")
+    bundle = tmp_path / "codex.exe"
+    bundle.touch()
+    monkeypatch.setitem(
+        sys.modules, "codex_cli_bin", SimpleNamespace(bundled_codex_path=lambda: bundle)
+    )
+    assert await reason(catalog, "c") is None
+
+    def missing() -> Path:
+        raise FileNotFoundError(bundle)
+
+    monkeypatch.setitem(sys.modules, "codex_cli_bin", SimpleNamespace(bundled_codex_path=missing))
+    assert await reason(catalog, "c") == "Codex SDK에 포함된 CLI를 찾을 수 없다."
+    monkeypatch.setitem(sys.modules, "codex_cli_bin", None)
+    assert await reason(catalog, "c") == "Codex SDK에 포함된 CLI를 찾을 수 없다."
 
 
 async def test_describe_is_the_api_response(

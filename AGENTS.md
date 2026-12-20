@@ -9,6 +9,10 @@
 
 ## 검증
 
+- **비용 주의** SSD Studio에서 실제 Codex 요청은 반드시 `gpt-6.2-sol`로만 실행한다. Astra는 사용하지 않는다. SDK·CLI 기본값, 브라우저에 저장된 모델 선택을 신뢰하지 않는다.
+- 실요청 전에 런타임의 모델과 요청 본문의 `options.model`이 모두 `gpt-6.2-sol`인지 확인한다. Sol이 없거나 확인할 수 없으면 실호출을 중단하고 모의 테스트를 사용한다. 다른 모델로 자동 전환하지 않는다.
+- Claude 실사용 테스트도 최저 등급인 **Haiku만** 허용한다. Studio에서 설정한 뒤 요청을 보내기 직전에 실제 모델 ID가 Haiku인지 확인한다. 기본값이나 자동 선택에 맡기지 않는다. Haiku를 확인할 수 없으면 실호출하지 않는다. Sonnet·Opus로 대체하지 않는다.
+
 - `uv run pytest`, `uv run ruff check .`, `uv run ruff format --check .`, `uv run pyright`
 - `npm --prefix frontend run typecheck`, `npm --prefix frontend test`
 

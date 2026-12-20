@@ -468,3 +468,17 @@
   background: var(--ss-warning-soft);
   color: var(--ss-warning);
 }
+.ss-preview-toggle {
+  flex: none;
+}
+
+.ss-centre-pane[data-preview-open] > .ss-terminals,
+.ss-centre-pane[data-preview-open] > .ss-plan-view {
+  visibility: hidden;
+}
+
+@media (max-width: 940px) {
+  .ss-preview-toggle span {
+    display: none;
+  }
+}

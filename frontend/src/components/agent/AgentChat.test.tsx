@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import type { RuntimeCatalog } from "@agent-loom/chat-ui";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -507,6 +508,79 @@ describe("AgentChat", () => {
     expect(screen.queryByRole("button", { name: reasoningOn })).not.toBeInTheDocument();
     // Nor is it kept as is.
     expect(JSON.parse(window.localStorage.getItem(key) ?? "null")).toEqual({});
+  });
+
+  it("uses the Codex runtime options and Studio approvals while keeping /compact disabled", async () => {
+    const user = userEvent.setup();
+    const codex: AgentProvider = { id: "codex", label: "Codex", kind: "codex", available: true };
+    const base = "/agent/w1/codex/api";
+    const messages = `${base}/sessions/s1/messages`;
+    const approval = `${base}/sessions/s1/runs/r1/approvals/a1`;
+    const stream = eventStream();
+    const activities: AgentActivity[] = [];
+    const choice = (id: string, label: string) => ({ id, label, short_label: null, description: "", available: true, detail: null });
+    const catalog: RuntimeCatalog = {
+      provider: "codex",
+      label: "Codex",
+      auth_methods: [],
+      permission_modes: [choice("default", "일반"), choice("bypassPermissions", "모두 허용")],
+      models: [choice("gpt-6.2-sol", "GPT-6.2-Sol")].map((model) => ({
+        ...model, efforts: ["medium", "high"], supports_fast: false, context_window: null,
+      })),
+      efforts: [choice("medium", "중간"), choice("high", "높음")],
+      defaults: { model: "gpt-6.2-sol", effort: "medium", permission_mode: "default", auth: null, fast: false, thinking: null },
+    };
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={codex} active sessionId="s1"
+        onSessionChange={() => {}} activeTerminal={null} onActivity={(activity) => activities.push(activity)} />,
+      {
+        routes: {
+          [`GET ${base}/runtime`]: { catalog },
+          [`GET ${base}/sessions/s1`]: { id: "s1", messages: [{ role: "user", id: "m1", content: "이전 요청" }] },
+          [`POST ${messages}`]: () => stream.response(),
+          [`POST ${approval}`]: () => new Response(null, { status: 204 }),
+        },
+      },
+    );
+    await user.click(await screen.findByRole("button", { name: /GPT-6.2-Sol/ }));
+    const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+    await user.click(picker.getByRole("radio", { name: "높음" }));
+    await user.click(picker.getByText("권한", { selector: "summary span" }));
+    const permissions = within(picker.getByRole("radiogroup", { name: "권한" }));
+    expect(permissions.getAllByRole("radio").map((item) => item.textContent)).toEqual(["일반", "모두 허용"]);
+    expect(picker.queryByRole("radiogroup", { name: "계정" })).not.toBeInTheDocument();
+    await user.click(permissions.getByRole("radio", { name: "모두 허용" }));
+    await user.keyboard("{Escape}");
+
+    expect(within(screen.getByRole("log", { name: "대화 내용" })).getByText("이전 요청")).toBeVisible();
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await user.type(input, "/");
+    expect(screen.getByRole("option", { name: /\/clear/ })).not.toHaveAttribute("aria-disabled");
+    await user.type(input, "compact");
+    expect(screen.getByRole("option", { name: /\/compact/ })).toHaveAttribute("aria-disabled", "true");
+    await user.keyboard("{Enter}");
+    expect(input).toHaveValue("/compact");
+    expect(calls.filter((call) => call.method === "POST")).toEqual([]);
+
+    await user.clear(input);
+    await user.type(input, "빌드해 줘{Enter}");
+    await waitFor(() => expect(calls.find((call) => call.path === messages)?.body).toMatchObject({
+      options: { model: "gpt-6.2-sol", effort: "high", permission_mode: "bypassPermissions" },
+      client_context: { active_workspace_id: "w1" },
+      tool_approvals: true,
+    }));
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      stream.send({ type: "tool_approval_requested", run_id: "r1", request_id: "a1", tool_name: "exec_command", details: "make" });
+    });
+    await user.click(await screen.findByRole("button", { name: "이번만 허용" }));
+    expect(activities.at(-1)).toBe("awaiting_user");
+    expect(calls.find((call) => call.path === approval)?.body).toEqual({ decision: "allow" });
+    act(() => {
+      stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "allow" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(activities.at(-1)).toBe("completed"));
   });
 
   it("mentions / commands and tracks a /compact stream like a message stream", async () => {

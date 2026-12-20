@@ -1,5 +1,5 @@
 version = 1
-revision = 3
+revision = 5
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -23,6 +23,21 @@ requires-dist = [
     { name = "agent-loom-core", editable = "../agent-loom/packages/agent-core" },
     { name = "agent-loom-network", editable = "../agent-loom/packages/agent-network" },
     { name = "claude-agent-sdk", specifier = ">=0.2.195,<0.3" },
+]
+
+[[package]]
+name = "agent-loom-codex"
+version = "0.1.0"
+source = { editable = "../agent-loom/packages/agent-codex" }
+dependencies = [
+    { name = "agent-loom-core" },
+    { name = "openai-codex" },
+]
+
+[package.metadata]
+requires-dist = [
+    { name = "agent-loom-core", editable = "../agent-loom/packages/agent-core" },
+    { name = "openai-codex", specifier = "==0.179.0" },
 ]
 
 [[package]]
@@ -80,6 +95,7 @@ version = "0.1.0"
 source = { editable = "../agent-loom/apps/server" }
 dependencies = [
     { name = "agent-loom-claude" },
+    { name = "agent-loom-codex" },
     { name = "agent-loom-core" },
     { name = "agent-loom-network" },
     { name = "agent-loom-openai" },
@@ -91,6 +107,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "agent-loom-claude", editable = "../agent-loom/packages/agent-claude" },
+    { name = "agent-loom-codex", editable = "../agent-loom/packages/agent-codex" },
     { name = "agent-loom-core", editable = "../agent-loom/packages/agent-core" },
     { name = "agent-loom-network", editable = "../agent-loom/packages/agent-network" },
     { name = "agent-loom-openai", editable = "../agent-loom/packages/agent-openai" },
@@ -781,6 +798,35 @@ wheels = [
 ]
 
 [[package]]
+name = "openai-codex"
+version = "0.179.0"
+source = { registry = "https://pypi.org/simple" }
+dependencies = [
+    { name = "openai-codex-cli-bin" },
+    { name = "packaging" },
+    { name = "pydantic" },
+]
+sdist = { url = "https://files.pythonhosted.org/packages/32/d7/57d477f6c3b98c77c936087e51cb2637faf3bc7509a472283bfa6b2d1709/openai_codex-0.179.0.tar.gz", hash = "sha256:e9996e2a99bd3f406d6e29af793a195a9c7f81818cc4668516261dd920b50170", size = 104599, upload-time = "2026-12-17T23:07:11.526Z" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/4c/28/5698bd33bb7e8efcff51bb4c73fca16d85968af36eea768c4391e9d08e47/openai_codex-0.179.0-py3-none-any.whl", hash = "sha256:484171bdb5110e9ddf2d4df6ed1c7ea56722e03abacf56cadf8b802d3c73af43", size = 111124, upload-time = "2026-12-17T23:07:10.096Z" },
+]
+
+[[package]]
+name = "openai-codex-cli-bin"
+version = "0.179.0"
+source = { registry = "https://pypi.org/simple" }
+wheels = [
+    { url = "https://files.pythonhosted.org/packages/e1/27/def6e30ac9247fb53cac989f0e92a56a86a56b29fe6163fb764416a3e2d4/openai_codex_cli_bin-0.179.0-py3-none-macosx_10_9_x86_64.whl", hash = "sha256:46e524d6aa8aa33c366754a296f07dc911cecc9f0ccd09edffa33e6c69176d56", size = 181588612, upload-time = "2026-12-17T23:05:15.414Z" },
+    { url = "https://files.pythonhosted.org/packages/5c/04/4154eb3e21ca78ccdd2d0d2bb344c24947df1178d3c0ca6beec8f5da04b8/openai_codex_cli_bin-0.179.0-py3-none-macosx_11_0_arm64.whl", hash = "sha256:140bdf312b8f597159ccb7a4ebadb7029d8d69392d8d400585b4efbce2a5dc2a", size = 167580030, upload-time = "2026-12-17T23:05:23.592Z" },
+    { url = "https://files.pythonhosted.org/packages/10/88/2e28d51079610773d13c98455fca089ca1fee0d1c6dca683abc8188f5ed4/openai_codex_cli_bin-0.179.0-py3-none-manylinux_2_17_aarch64.whl", hash = "sha256:d3a3b900c05c1cdfe9c0f2f09d17b1efc74d49c5c661c8776866170da7c5d84d", size = 182649463, upload-time = "2026-12-17T23:05:32.665Z" },
+    { url = "https://files.pythonhosted.org/packages/16/a6/6251a2f0e00f5c2cd94f5999ac6bcbd6bb1b76c91bd63913832ab92501ee/openai_codex_cli_bin-0.179.0-py3-none-manylinux_2_17_x86_64.whl", hash = "sha256:b368bd8bed3c6d687ecdf40169d458d4a04e9ba6be01e9bdd3618c569e7ed053", size = 180683562, upload-time = "2026-12-17T23:05:41.887Z" },
+    { url = "https://files.pythonhosted.org/packages/6c/5f/181602b4289ddde41ba3ce9d777e0b720334d3016df0eee7b3100e194fb3/openai_codex_cli_bin-0.179.0-py3-none-musllinux_1_1_aarch64.whl", hash = "sha256:2cde568d510dd24e68b8a1cfbfca365ba0d45861676d4db71dc1174d7d079c2c", size = 199808451, upload-time = "2026-12-17T23:05:51.161Z" },
+    { url = "https://files.pythonhosted.org/packages/0d/d6/4df1c459575e9e638144d142fec913aa2b1cd7ce73cc21de4a212abc7127/openai_codex_cli_bin-0.179.0-py3-none-musllinux_1_1_x86_64.whl", hash = "sha256:77736fb218d495aea1edc22d396a30a54dc4dbc0fe190a46d338b40dbdfecb09", size = 197941762, upload-time = "2026-12-17T23:05:59.335Z" },
+    { url = "https://files.pythonhosted.org/packages/c2/f2/7115d64d9cd4493cb615c19cc0a60725b13619e6f6d03ea71bcf2fe68a24/openai_codex_cli_bin-0.179.0-py3-none-win_amd64.whl", hash = "sha256:0e7144fdfbdfc5581248655bb1010e22da40f93e5b11e545c0bbc33d187fe96f", size = 199101174, upload-time = "2026-12-17T23:06:07.882Z" },
+    { url = "https://files.pythonhosted.org/packages/15/82/3cfcc8029ae85066bd0224f0d4b3759e9dbeabff3b18cd7e7d8015901197/openai_codex_cli_bin-0.179.0-py3-none-win_arm64.whl", hash = "sha256:2f45efa1eca55479b274fc55ee78e9c2f1c450b4fb654ecf54c54ea78680fe69", size = 183800354, upload-time = "2026-12-17T23:06:16.529Z" },
+]
+
+[[package]]
 name = "opentelemetry-api"
 version = "1.46.2"
 source = { registry = "https://pypi.org/simple" }
@@ -1369,10 +1415,11 @@ wheels = [
 
 [[package]]
 name = "ssd-studio"
-version = "0.1.0"
+version = "0.0.2"
 source = { editable = "." }
 dependencies = [
     { name = "agent-loom-claude" },
+    { name = "agent-loom-codex" },
     { name = "agent-loom-core" },
     { name = "agent-loom-network" },
     { name = "agent-loom-openai" },
@@ -1402,6 +1449,7 @@ dev = [
 [package.metadata]
 requires-dist = [
     { name = "agent-loom-claude", editable = "../agent-loom/packages/agent-claude" },
+    { name = "agent-loom-codex", editable = "../agent-loom/packages/agent-codex" },
     { name = "agent-loom-core", editable = "../agent-loom/packages/agent-core" },
     { name = "agent-loom-network", editable = "../agent-loom/packages/agent-network" },
     { name = "agent-loom-openai", editable = "../agent-loom/packages/agent-openai" },

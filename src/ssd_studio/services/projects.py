@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import time
 from collections import OrderedDict
+from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
 
@@ -42,6 +43,8 @@ _WINDOWS_RESERVED = {"CON", "PRN", "AUX", "NUL", *(f"COM{i}" for i in range(1, 1
 _MAX_REMEMBERED_REMOVALS = 64
 _RMDIR_ATTEMPTS = 5
 _RMDIR_RETRY_DELAY = 0.2
+_REVIEW_GIT_OUTPUT = 1_000_000
+_REVIEW_GIT_TIMEOUT = 15
 
 
 def find_git() -> str | None:
@@ -160,6 +163,7 @@ class ProjectService:
             if len(state.projects) == before:
                 raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")
             state.artifacts = [a for a in state.artifacts if a.project_id != project_id]
+            state.review_comments = [c for c in state.review_comments if c.project_id != project_id]
 
         self._state.update(remove)
         self._publish(project_id)
@@ -170,6 +174,43 @@ class ProjectService:
     async def workspaces(self, project_id: str) -> list[Workspace]:
         stored = self._stored(project_id)
         return await self._workspaces(stored)
+
+    async def review_workspace(
+        self, project_id: str, workspace_id: str
+    ) -> tuple[Workspace, Path, str | None]:
+        stored = self._stored(project_id)
+        self._require_git()
+        for workspace, worktree in await self._workspace_pairs(stored, review=True):
+            if workspace.id != workspace_id:
+                continue
+            if worktree is None:
+                raise ConflictError("Git 저장소가 아니다.", code="not_git")
+            if worktree.prunable or not await asyncio.to_thread(os.path.isdir, workspace.path):
+                break
+            root = Path(worktree.path)
+            project_git, workspace_git = await asyncio.gather(
+                self._review_common_dir(Path(stored.path)), self._review_common_dir(root)
+            )
+            if project_git != workspace_git:
+                break
+            head = worktree.head
+            if head is not None and not head.strip("0"):
+                head = None  # unborn branch
+            return workspace, root, head
+        raise NotFoundError(f"Workspace를 찾을 수 없다: {workspace_id}")
+
+    async def run_review_git(
+        self, root: Path, *args: str, limit: int = _REVIEW_GIT_OUTPUT, data: bytes | None = None
+    ) -> bytes:
+        result = await self._run_git(str(root), *args, review_limit=limit, data=data)
+        if result.returncode != 0:
+            raise UnavailableError(_git_message(result, args[0]))
+        return result.stdout
+
+    async def _review_common_dir(self, cwd: Path) -> str:
+        output = await self.run_review_git(cwd, "rev-parse", "--git-common-dir")
+        folder = cwd / os.fsdecode(output.removesuffix(b"\n"))
+        return normalize_path(await asyncio.to_thread(os.path.realpath, folder))
 
     async def resolve_workspace(self, workspace_id: str) -> tuple[Project, Workspace]:
         projects = self._state.snapshot().projects
@@ -313,7 +354,7 @@ class ProjectService:
         return [workspace for workspace, _ in await self._workspace_pairs(stored)]
 
     async def _workspace_pairs(
-        self, stored: StoredProject
+        self, stored: StoredProject, *, review: bool = False
     ) -> list[tuple[Workspace, _Worktree | None]]:
         project = self._project(stored)
         if not project.exists:
@@ -324,7 +365,7 @@ class ProjectService:
         if not project.is_git:
             return [(root, None)]
         # Git 저장소인데 목록을 못 얻으면 루트만 돌려주지 않고 오류를 낸다(_git_layout).
-        worktrees, prefix = await self._git_layout(stored.path)
+        worktrees, prefix = await self._git_layout(stored.path, review=review)
         pairs: list[tuple[Workspace, _Worktree | None]] = []
         for index, worktree in enumerate(worktrees):
             if worktree.bare:
@@ -349,21 +390,26 @@ class ProjectService:
             )
         return pairs
 
-    async def _git_layout(self, cwd: str) -> tuple[list[_Worktree], str]:
+    async def _git_layout(self, cwd: str, *, review: bool = False) -> tuple[list[_Worktree], str]:
         """(worktree 목록, 등록 경로의 저장소 내 하위 경로). Git 저장소에서만 부른다.
 
         목록을 얻지 못하면 git stderr를 담아 `UnavailableError`를 낸다. 루트만 돌려주면 클라이언트가
         일시적 실패를 "worktree가 제거됨"으로 읽고 그 Workspace의 에이전트 Run을 정리하기 때문이다.
         """
-        prefix_result = await self._run_git(cwd, "rev-parse", "--show-prefix")
+        limit = _REVIEW_GIT_OUTPUT if review else None
+        prefix_result = await self._run_git(cwd, "rev-parse", "--show-prefix", review_limit=limit)
         prefix = ""
         if prefix_result.returncode == 0:
-            prefix = decode_output(prefix_result.stdout).strip()
-        result = await self._run_git(cwd, "worktree", "list", "--porcelain", "-z")
+            prefix = decode_output(prefix_result.stdout).rstrip("\n")
+        elif review:
+            raise UnavailableError(_git_message(prefix_result, "rev-parse"))
+        result = await self._run_git(
+            cwd, "worktree", "list", "--porcelain", "-z", review_limit=limit
+        )
         nul = True
         if result.returncode != 0 and b"-z" in result.stderr:
             # git 2.36 미만은 -z가 없다.
-            result = await self._run_git(cwd, "worktree", "list", "--porcelain")
+            result = await self._run_git(cwd, "worktree", "list", "--porcelain", review_limit=limit)
             nul = False
         if result.returncode != 0:
             message = decode_output(result.stderr).strip() or f"종료 코드 {result.returncode}"
@@ -374,12 +420,31 @@ class ProjectService:
             raise UnavailableError("git worktree 목록이 비어 있다.")
         return worktrees, prefix
 
-    async def _run_git(self, cwd: str, *args: str) -> subprocess.CompletedProcess[bytes]:
+    async def _run_git(
+        self, cwd: str, *args: str, review_limit: int | None = None, data: bytes | None = None
+    ) -> subprocess.CompletedProcess[bytes]:
         git = self._require_git()
-        env = child_env(
-            {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}, self._protected.names
-        )
+        extra = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
+        unset = self._protected.names
+        if review_limit is not None:
+            # Use the registered checkout even if the server inherited another Git environment.
+            unset += tuple(name for name in os.environ if name.upper().startswith("GIT_"))
+            extra.update(
+                GIT_LITERAL_PATHSPECS="1",
+                GIT_NO_REPLACE_OBJECTS="1",
+                GIT_NO_LAZY_FETCH="1",
+                GIT_ALLOW_PROTOCOL="",
+            )
+        env = child_env(extra, unset)
         try:
+            if review_limit is not None:
+                return await _run_bounded_git(
+                    [git, "--no-pager", "-c", "core.fsmonitor=false", *args],
+                    cwd,
+                    env,
+                    review_limit,
+                    data,
+                )
             return await asyncio.to_thread(
                 subprocess.run,
                 [git, *args],
@@ -391,6 +456,8 @@ class ProjectService:
                 creationflags=NO_WINDOW,
                 check=False,
             )
+        except TimeoutError as exc:
+            raise UnavailableError("Git 검토 명령의 실행 시간 제한을 넘었다.") from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise UnavailableError(f"git을 실행하지 못했다: {exc}") from exc
 
@@ -429,6 +496,47 @@ class ProjectService:
             return None
         key = normalize_path(path)
         return any(normalize_path(w.path) == key for w in worktrees)
+
+
+async def _run_bounded_git(
+    args: list[str], cwd: str, env: dict[str, str], limit: int, data: bytes | None
+) -> subprocess.CompletedProcess[bytes]:
+    process = await asyncio.create_subprocess_exec(
+        *args,
+        cwd=cwd,
+        env=env,
+        stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
+        stdout=subprocess.PIPE,
+        stderr=subprocess.PIPE,
+        creationflags=NO_WINDOW,
+    )
+    if data is not None:
+        assert process.stdin is not None
+        process.stdin.write(data)
+        process.stdin.close()
+    assert process.stdout is not None and process.stderr is not None
+    capture = asyncio.gather(
+        _read_git_output(process.stdout, limit + 1), _read_git_output(process.stderr, 4096)
+    )
+    try:
+        async with asyncio.timeout(_REVIEW_GIT_TIMEOUT):
+            stdout, stderr = await asyncio.shield(capture)
+            returncode = await process.wait()
+    finally:
+        if process.returncode is None:
+            with suppress(ProcessLookupError):
+                process.kill()
+        await asyncio.gather(capture, process.wait(), return_exceptions=True)
+    if len(stdout) > limit:
+        raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
+    return subprocess.CompletedProcess(args, returncode, stdout, stderr)
+
+
+async def _read_git_output(stream: asyncio.StreamReader, limit: int) -> bytes:
+    data = bytearray()
+    while chunk := await stream.read(65_536):
+        data.extend(chunk[: limit - len(data)])
+    return bytes(data)
 
 
 def parse_worktree_porcelain(text: str, *, nul: bool) -> list[_Worktree]:

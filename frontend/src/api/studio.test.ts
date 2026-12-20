@@ -46,6 +46,9 @@ const sshInput = {
   role: "test" as const,
 };
 
+const reviewInput = { path: "src/io.c", side: "add" as const, line: 2, text: "value", context: "+value", body: "검토" };
+const reviewPath = "/api/studio/projects/p%201/workspaces/w%2F2/changes";
+
 const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "search"> & { search?: string }][] = [
   ["bootstrap", (api) => api.bootstrap(), { method: "GET", path: "/api/studio/bootstrap", body: undefined }],
   ["listProjects", (api) => api.listProjects(), { method: "GET", path: "/api/studio/projects", body: undefined }],
@@ -72,6 +75,26 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
     "removeWorktree closing its terminals",
     (api) => api.removeWorktree("p1", "w2", { closeTerminals: true }),
     { method: "DELETE", path: "/api/studio/projects/p1/worktrees/w2", body: undefined, search: "?close_terminals=true" },
+  ],
+  [
+    "workspace changes",
+    (api) => api.getWorkspaceChanges("p 1", "w/2"),
+    { method: "GET", path: reviewPath, body: undefined },
+  ],
+  [
+    "create a review comment",
+    (api) => api.createReviewComment("p 1", "w/2", reviewInput),
+    { method: "POST", path: `${reviewPath}/comments`, body: reviewInput },
+  ],
+  [
+    "edit a review comment",
+    (api) => api.updateReviewComment("p 1", "w/2", "c 1", "수정"),
+    { method: "PATCH", path: `${reviewPath}/comments/c%201`, body: { body: "수정" } },
+  ],
+  [
+    "delete a review comment",
+    (api) => api.deleteReviewComment("p 1", "w/2", "c 1"),
+    { method: "DELETE", path: `${reviewPath}/comments/c%201`, body: undefined },
   ],
   ["listEnvironments", (api) => api.listEnvironments(), { method: "GET", path: "/api/studio/environments", body: undefined, search: "" }],
   [

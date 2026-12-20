@@ -65,6 +65,44 @@ describe("AgentSidebar", () => {
   });
 
   it.each([
+    { remembered: undefined, available: true, label: "Codex" },
+    { remembered: "claude", available: true, label: "Claude" },
+    { remembered: undefined, available: false, label: "Claude" },
+  ])("opens $label with saved choice $remembered and Codex available=$available", async ({ remembered, available, label }) => {
+    const user = userEvent.setup();
+    const choiceKey = "ssd-studio.agent.provider";
+    const savedChoices = remembered ? JSON.stringify({ w1: remembered }) : null;
+    if (savedChoices) window.localStorage.setItem(choiceKey, savedChoices);
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "saved-claude" }));
+    renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          ...providers,
+          providers: [...providers.providers, { id: "codex", label: "Codex", kind: "codex", available }],
+        },
+        ...agentRoutes("w1", {
+          "GET /agent/w1/claude/api/sessions/saved-claude": {
+            id: "saved-claude", messages: [{ role: "user", id: "saved", content: "저장된 대화" }],
+          },
+        }),
+        ...providerRoutes("w1", "codex"),
+      },
+    });
+
+    if (label === "Claude") {
+      const log = within(await screen.findByRole("log", { name: "대화 내용" }));
+      expect(await log.findByText("저장된 대화")).toBeVisible();
+    }
+    await user.click(await screen.findByRole("button", { name: label }));
+    const dialog = await screen.findByRole("dialog", { name: "모델 설정" });
+    expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Codex", "Claude", "Local LLM"]);
+    expect(within(dialog).getByRole("tab", { name: label })).toHaveAttribute("aria-selected", "true");
+    expect(window.localStorage.getItem(choiceKey)).toBe(savedChoices);
+  });
+
+  it.each([
     { id: "claude", label: "Claude", kind: "claude" },
     { id: "qwen", label: "Qwen 로컬", kind: "local" },
   ])("runs two $kind worktrees and scopes approval, cancellation and results to their chats", async (provider) => {
@@ -604,14 +642,14 @@ describe("providerGroups", () => {
       },
     );
 
-    expect(groups.map((group) => group.label)).toEqual(["Claude", "Codex", "Local LLM", "OpenAI 호환"]);
+    expect(groups.map((group) => group.label)).toEqual(["Codex", "Claude", "Local LLM", "OpenAI 호환"]);
     expect(groups.map((group) => group.providers.map((item) => item.id))).toEqual([
-      ["claude"],
       ["codex"],
+      ["claude"],
       ["local-b", "local-a"],
       ["oa"],
     ]);
-    const [claude, , local, openai] = groups;
+    const [, claude, local, openai] = groups;
     expect(claude?.providers[0]?.activity).toBe("running");
     expect(local?.providers.map((item) => item.activity)).toEqual([null, "awaiting_user"]); // another workspace's run is not this one's
     expect(local?.preferred).toBe("local-a");

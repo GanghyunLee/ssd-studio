@@ -25,9 +25,13 @@ from ssd_studio.models import (
     EnvironmentRole,
     ExecResult,
     Project,
+    ReviewComment,
+    ReviewCommentCreate,
+    ReviewCommentEdit,
     SshHost,
     Terminal,
     Workspace,
+    WorkspaceChanges,
 )
 from ssd_studio.services import StudioServices, dialogs
 from ssd_studio.services.artifacts import ArtifactSpec
@@ -39,6 +43,7 @@ from ssd_studio.services.environments import (
 from ssd_studio.services.events import EventBus, Subscription
 from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.services.projects import WorktreeRemoval
+from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
 
 _LOG = logging.getLogger(__name__)
@@ -115,7 +120,7 @@ class Features(BaseModel):
     freeze_dry: bool = False
     vm: bool = False
     sds_cli: bool = False
-    codex: bool = False
+    codex: bool = True
 
 
 class ClaudeShellEnvironments(BaseModel):
@@ -185,6 +190,35 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     @router.get("/projects/{project_id}/workspaces")
     async def list_workspaces(project_id: str) -> list[Workspace]:
         return await projects.workspaces(project_id)
+
+    def review_service() -> WorktreeReviewService:
+        return WorktreeReviewService(projects, services.state)
+
+    @router.get("/projects/{project_id}/workspaces/{workspace_id}/changes")
+    async def workspace_changes(project_id: str, workspace_id: str) -> WorkspaceChanges:
+        return await review_service().changes(project_id, workspace_id)
+
+    @router.post("/projects/{project_id}/workspaces/{workspace_id}/changes/comments")
+    async def create_review_comment(
+        project_id: str, workspace_id: str, body: ReviewCommentCreate
+    ) -> ReviewComment:
+        return await review_service().create(project_id, workspace_id, body)
+
+    @router.patch("/projects/{project_id}/workspaces/{workspace_id}/changes/comments/{comment_id}")
+    async def update_review_comment(
+        project_id: str, workspace_id: str, comment_id: str, body: ReviewCommentEdit
+    ) -> ReviewComment:
+        return await review_service().update(project_id, workspace_id, comment_id, body)
+
+    @router.delete(
+        "/projects/{project_id}/workspaces/{workspace_id}/changes/comments/{comment_id}",
+        status_code=204,
+    )
+    async def delete_review_comment(
+        project_id: str, workspace_id: str, comment_id: str
+    ) -> Response:
+        await review_service().delete(project_id, workspace_id, comment_id)
+        return Response(status_code=204)
 
     @router.post("/projects/{project_id}/worktrees")
     async def add_worktree(project_id: str, body: WorktreeCreate) -> Workspace:

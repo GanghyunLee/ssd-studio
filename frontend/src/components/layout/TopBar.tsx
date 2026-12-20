@@ -1,5 +1,5 @@
 import { ChevronRight, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
-import type { Ref } from "react";
+import type { ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
 import { IconButton } from "../ui/Button";
@@ -13,9 +13,12 @@ export interface TopBarProps {
   onToggleLeft: () => void;
   onToggleRight: () => void;
   agentToggleRef?: Ref<HTMLButtonElement>;
+  workspaceAction?: ReactNode;
 }
 
-export function TopBar({ leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight, agentToggleRef }: TopBarProps) {
+export function TopBar({
+  leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight, agentToggleRef, workspaceAction,
+}: TopBarProps) {
   const { activeProject, activeWorkspace, activeTerminal } = useSelection();
   const events = useEventsConnection();
 
@@ -50,6 +53,7 @@ export function TopBar({ leftCollapsed, rightCollapsed, onToggleLeft, onToggleRi
           <span className="ss-breadcrumb__empty">Workspace를 선택하세요</span>
         )}
       </nav>
+      {workspaceAction}
       <div className="ss-topbar__spacer" />
       {events.disconnected && (
         <button

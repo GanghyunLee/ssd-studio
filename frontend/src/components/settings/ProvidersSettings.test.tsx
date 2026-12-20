@@ -2,8 +2,9 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { AgentProvider, AgentProviderCatalog } from "../../api";
-import { jsonResponse, renderStudio, type FetchCall } from "../../test/harness";
+import { bootstrapFixture, jsonResponse, renderStudio, type FetchCall } from "../../test/harness";
 import { ProvidersSettings } from "./ProvidersSettings";
+import { SettingsDialog } from "./SettingsDialog";
 
 const CONFIG_PATH = "C:\\Users\\qa\\AppData\\Local\\SSDStudio\\providers.yaml";
 const claude: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true, managed: false };
@@ -38,6 +39,26 @@ function failure(status: number, code: string, message: string): Response {
 }
 
 describe("ProvidersSettings", () => {
+  it("shows Codex setup help for an edited catalog and reports runtime support in About", async () => {
+    const user = userEvent.setup();
+    renderStudio(<SettingsDialog initialSection="providers" onClose={() => {}} />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, codex: true } },
+      routes: { "GET /api/studio/agent/providers": catalogOf([claude]) },
+    });
+
+    expect(await screen.findByText("- {id: codex, kind: codex}")).toBeVisible();
+    expect(screen.getByText("codex login")).toBeVisible();
+    expect(screen.getByText(CONFIG_PATH)).toBeVisible();
+    const providers = screen.getByRole("list", { name: "Provider 목록" });
+    expect(within(providers).getAllByRole("listitem")).toHaveLength(1);
+    expect(within(providers).getByText("Claude")).toBeVisible();
+
+    await user.click(screen.getByRole("tab", { name: "정보" }));
+    const features = within(screen.getByRole("region", { name: "기능 상태" }));
+    expect(features.getByText("Codex 런타임").closest("li")).toHaveTextContent("사용 가능");
+    expect(features.getByText("가상 머신 (QEMU)").closest("li")).toHaveTextContent("미구현");
+  });
+
   it("lists Local LLMs apart from the read-only providers.yaml entries", async () => {
     renderStudio(<ProvidersSettings />, {
       routes: { "GET /api/studio/agent/providers": catalogOf([claude, handWritten, lab]) },
@@ -61,6 +82,7 @@ describe("ProvidersSettings", () => {
     expect(within(others).getAllByRole("listitem")).toHaveLength(1);
     expect(within(others).getByText("Claude")).toBeInTheDocument();
     expect(screen.getByText(CONFIG_PATH)).toBeInTheDocument();
+    expect(screen.queryByText("codex login")).not.toBeInTheDocument();
   });
 
   it("adds a Local LLM from the form and reloads the provider catalog", async () => {

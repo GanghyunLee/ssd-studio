@@ -26,7 +26,7 @@ def test_bootstrap_info(make_studio) -> None:
     assert info["user"]["name"]
     assert info["host"]["os"] in ("windows", "linux", "macos")
     assert info["version"]
-    assert info["features"] and not any(info["features"].values())
+    assert info["features"] == {"codex": True, "freeze_dry": False, "vm": False, "sds_cli": False}
 
 
 @pytest.mark.parametrize("windows", [True, False])
@@ -49,6 +49,12 @@ def test_security_headers_on_api_and_static(make_studio) -> None:
     for path in (f"{API}/projects", "/"):
         headers = studio.client.get(path).headers
         assert headers["content-security-policy"] == CSP
+        assert "frame-ancestors 'none'" in CSP
+        assert "connect-src 'self';" in CSP
+        assert (
+            "frame-src http://localhost:* https://localhost:* http://127.0.0.1:* "
+            "https://127.0.0.1:*;"
+        ) in CSP
         assert headers["x-content-type-options"] == "nosniff"
         assert headers["x-frame-options"] == "DENY"
         assert headers["referrer-policy"] == "no-referrer"

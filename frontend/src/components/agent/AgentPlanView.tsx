@@ -5,6 +5,8 @@ import { Button } from "../ui/Button";
 
 export interface PlanViewHost {
   container: HTMLDivElement;
+  covered?: boolean;
+  reveal?: () => void;
   focusAgentToggle: () => void;
 }
 

@@ -35,7 +35,7 @@ import { TerminalView } from "./TerminalView";
  * (hidden when not shown), so scrollback, state and background activity survive switching tabs
  * and workspaces.
  */
-export function TerminalWorkspace() {
+export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {}) {
   const terminals = useTerminals();
   const { activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal } = useSelection();
   const { workspaces } = useProjects();
@@ -235,7 +235,7 @@ export function TerminalWorkspace() {
   }
 
   return (
-    <section className="ss-terminals" aria-label="터미널">
+    <section className="ss-terminals" aria-label="터미널" aria-hidden={covered || undefined} inert={covered || undefined}>
       <TerminalTabs
         terminals={visibleTerminals}
         activeId={activeId}

@@ -33,7 +33,7 @@ const ROADMAP: { stage: number; title: string; summary: string; inMvp: boolean; 
     stage: 3,
     title: "Agent Integration",
     summary:
-      "실행 환경 역할·테스트 SSD 지정·Claude 셸 명령 정책(구현), sds CLI, 디스크 판별, Codex 런타임, 공유 터미널 안정화(OSC 133), 산출물 배포, 데스크톱 패키징",
+      "실행 환경 역할·테스트 SSD 지정·Claude 셸 명령 정책(구현), sds CLI, 디스크 판별, 공유 터미널 안정화(OSC 133), 산출물 배포, 데스크톱 패키징",
     inMvp: false,
     partial: true,
   },
