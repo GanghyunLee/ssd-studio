@@ -247,6 +247,84 @@ describe("AgentChat", () => {
     await waitFor(() => expect(within(dialog).getByLabelText("실행 환경")).toHaveValue("wsl:Ubuntu"));
   });
 
+  it.each([
+    { provider, tool: "mcp__host__artifact_propose", path: "out\\Release x64\\flash.exe", environment: "powershell", cwd: null },
+    { provider: localProvider, tool: "artifact_propose", path: "/opt/out/Debug/flash", environment: "ssh:lab", cwd: "/opt" },
+  ])("reviews and explicitly saves executable suggestions from $provider.label", async ({ provider, tool, path, environment, cwd }) => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const base = `/agent/w1/${provider.id}/api`;
+    const registration = "/api/studio/projects/p1/artifacts";
+    const payload = { name: "Flash", path, environment_id: environment, cwd };
+    const content = JSON.stringify({ ...payload, kind: "artifact_proposal" });
+    const { calls } = renderStudio(
+      <AgentChat
+        workspace={workspaceFixture()}
+        provider={provider}
+        active
+        sessionId="s1"
+        onSessionChange={() => {}}
+        activeTerminal={null}
+      />,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/environments": [
+            environmentFixture(),
+            environmentFixture({ id: "ssh:lab", kind: "ssh", location: "remote", label: "Linux lab" }),
+          ],
+          "GET /api/studio/ssh-hosts": [],
+          [`GET ${base}/runtime`]: { catalog: provider.kind === "local" ? reasoningCatalog() : null },
+          [`GET ${base}/sessions/s1`]: { id: "s1", messages: [] },
+          [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
+          [`POST ${registration}`]: ({ body }: { body: unknown }) => ({ id: "a1", project_id: "p1", ...(body as object) }),
+        },
+      },
+    );
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    await user.type(composer, "빌드 결과 등록해 줘{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      const completions = [
+        ["error", tool, true],
+        ["other", "terminal_read", false],
+        ["proposed", tool, false],
+        ["repeated", tool, false],
+      ];
+      for (const [id, name, isError] of completions) {
+        stream.send({ type: "tool_call_started", run_id: "r1", call_id: id, tool_name: name, arguments: JSON.stringify(payload) });
+        stream.send({ type: "tool_call_completed", run_id: "r1", call_id: id, tool_name: name, content, is_error: isError });
+      }
+      stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
+    });
+    const card = await screen.findByRole("article", { name: "Flash" });
+    expect(screen.getAllByRole("article", { name: "Flash" })).toHaveLength(1);
+    expect(card).toHaveTextContent(path);
+    await user.click(within(card).getByRole("button", { name: "확인하고 등록" }));
+    const dialog = screen.getByRole("dialog", { name: "실행 파일 등록 확인" });
+    await waitFor(() => expect(dialog).toHaveTextContent("프로젝트 firmware"));
+    expect(within(dialog).getByRole("radio", { name: "실행 파일 경로" })).toBeChecked();
+    expect(within(dialog).getByLabelText("경로")).toHaveValue(path);
+    expect(within(dialog).getByLabelText("실행 환경")).toHaveValue(environment);
+    expect(within(dialog).getByLabelText(/작업 폴더/)).toHaveValue(cwd ?? "");
+    await user.click(within(dialog).getByRole("button", { name: "취소" }));
+    expect(calls.filter((call) => call.path === registration)).toHaveLength(0);
+
+    await user.click(within(card).getByRole("button", { name: "나중에" }));
+    expect(screen.queryByRole("article", { name: "Flash" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: /도구 4개/ }));
+    const actions = screen.getAllByRole("button", { name: "실행 파일 등록 확인" });
+    expect(actions).toHaveLength(2);
+    await user.click(actions[0]!);
+    const reopened = screen.getByRole("dialog", { name: "실행 파일 등록 확인" });
+    await user.click(within(reopened).getByRole("button", { name: "등록" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).not.toBeInTheDocument());
+    expect(calls.filter((call) => call.path === registration).map((call) => call.body)).toEqual([
+      { ...payload, kind: "program", args: [], description: null },
+    ]);
+  });
+
   it("answers question cards, shows todos and keeps the mode a run switched to", async () => {
     const user = userEvent.setup();
     const local: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };

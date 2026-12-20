@@ -62,6 +62,39 @@
   display: none;
 }
 
+.ss-agent__artifact-proposals {
+  display: flex;
+  flex: none;
+  flex-direction: column;
+  gap: var(--ss-space-2);
+  max-height: 35%;
+  overflow-y: auto;
+  padding: var(--ss-space-2) var(--ss-space-3);
+  border-top: 1px solid var(--ss-border);
+}
+
+.ss-agent__artifact-proposal {
+  display: grid;
+  gap: var(--ss-space-1);
+  padding: var(--ss-space-2);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  font-size: var(--ss-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ss-agent__artifact-proposal p > span,
+.ss-agent__artifact-proposal code {
+  color: var(--ss-text-muted);
+}
+
+.ss-agent__artifact-actions {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ss-space-1);
+}
+
 /* Hidden panels with a run in progress or waiting for an approval. */
 .ss-agent__background {
   display: inline-flex;

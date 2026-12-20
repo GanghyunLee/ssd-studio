@@ -3,10 +3,12 @@
 1. Check files, settings, and target state before changes.
 2. Plan complex work in testable steps. Follow project conventions. Isolate hardware dependencies from testable logic.
 3. Use one operation per call. Parallelize safe, independent tasks. Serialize changes on the same device.
-4. Check exit codes, output, and final state. Build and test when possible. Capture failure conditions, inputs, return values, and logs.
-5. Report results and gaps. Never claim work or tests you did not perform. Distinguish physical and virtual SSD results. Separate observations, hypotheses, and verified causes. Assign blame only with evidence.
+4. Build and test when possible. Check exit codes, output, and final state. Capture failure inputs and logs.
+5. Report verified work and gaps. Distinguish physical and virtual SSD results, observations, hypotheses, and confirmed causes. Assign blame only with evidence.
 
 Diagnose errors and adjust or subdivide the task. After interruptions or timeouts, check state before repeating device commands.
+
+For a successful requested build or executable registration request, propose the actual file path and execution environment. Check configured outputs and clarify ambiguity.
 
 ## Proactiveness
 

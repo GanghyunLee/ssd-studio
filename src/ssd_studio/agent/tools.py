@@ -41,6 +41,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
 import re
 from abc import abstractmethod
@@ -56,7 +57,7 @@ from agent_core import (
     ToolContext,
     ToolError,
 )
-from pydantic import BaseModel, Field, model_validator
+from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
 from ssd_studio.agent.command_policy import (
     CommandDecision,
@@ -77,6 +78,7 @@ from ssd_studio.models import (
 )
 from ssd_studio.safety import CommandRisk, DeviceOp
 from ssd_studio.safety.devices import DiskIndex, system_disk
+from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.terminal.session import AgentState, WriteGuard
 
 logger = logging.getLogger(__name__)
@@ -85,6 +87,7 @@ CAP_TERMINAL_READ = "studio.terminal.read"
 CAP_TERMINAL_CONTROL = "studio.terminal.control"
 CAP_EXEC = "studio.exec"
 CAP_ARTIFACT_READ = "studio.artifact.read"
+CAP_ARTIFACT_PROPOSE = "studio.artifact.propose"
 CAP_ARTIFACT_RUN = "studio.artifact.run"
 
 MAX_TIMEOUT_SECONDS = 600
@@ -1271,6 +1274,78 @@ class ArtifactListTool(_StudioTool[NoInput]):
         return "\n".join(lines)
 
 
+class ArtifactProposalInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+
+    name: str = Field(min_length=1, max_length=200, description="Display name in the project.")
+    path: str = Field(
+        min_length=1,
+        max_length=4096,
+        description=(
+            "Actual executable file path, without shell quotes or arguments. For local or WSL, "
+            "a relative path is relative to the workspace. For SSH, prefer an absolute remote path."
+        ),
+    )
+    environment_id: str = Field(
+        min_length=1, max_length=300, description="Registered environment ID that runs the binary."
+    )
+    cwd: str | None = Field(
+        default=None,
+        max_length=4096,
+        description="Working directory in that environment, if required to run the executable.",
+    )
+
+
+class ArtifactProposeTool(_StudioTool[ArtifactProposalInput]):
+    name = "artifact_propose"
+    description = (
+        "Show a review card for one Windows or Linux executable in this project. Use the actual "
+        "output path after a successful build, or the path supplied by the user. The card lets "
+        "the user edit the entry. Registration occurs when the user saves it."
+    )
+    input_model = ArtifactProposalInput
+    capabilities: ClassVar[frozenset[str]] = frozenset({CAP_ARTIFACT_PROPOSE})
+
+    async def run(self, args: ArtifactProposalInput, ctx: ToolContext) -> str:
+        scope = self._scope
+        environment = scope.find_environment(args.environment_id)
+        if environment is None:
+            raise ToolError("Choose a registered execution environment from the runtime context.")
+        path = args.path
+        if "/" not in path and "\\" not in path:
+            path = f"./{path}"
+        try:
+            spec = ArtifactSpec(
+                name=args.name, path=path, environment_id=environment.id, cwd=args.cwd
+            )
+            artifacts = scope.services.artifacts.list(scope.project_id)
+        except ValidationError as exc:
+            raise ToolError("Check the executable name, path and working directory.") from exc
+        except StudioError as exc:
+            raise ToolError(exc.message) from exc
+
+        for artifact in artifacts:
+            if (
+                artifact.kind == "program"
+                and artifact.environment_id == spec.environment_id
+                and artifact.path == spec.path
+                and artifact.cwd == spec.cwd
+                and not artifact.args
+            ):
+                return f"This executable is already registered as {artifact.name!r}."
+
+        return json.dumps(
+            {
+                "kind": "artifact_proposal",
+                "name": spec.name,
+                "path": spec.path,
+                "environment_id": spec.environment_id,
+                "cwd": spec.cwd,
+            },
+            ensure_ascii=False,
+        )
+
+
 class ArtifactRunInput(BaseModel):
     name: str = Field(min_length=1, description="Artifact name from artifact_list.")
     args: list[str] = Field(
@@ -1459,6 +1534,7 @@ def studio_tools(scope: WorkspaceScope) -> list[Tool[Any]]:
         TerminalSendInputTool(scope),
         ExecCommandTool(scope),
         ArtifactListTool(scope),
+        ArtifactProposeTool(scope),
         ArtifactRunTool(scope),
     ]
 

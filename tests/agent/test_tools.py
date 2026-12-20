@@ -31,12 +31,14 @@ from ssd_studio.agent.providers import ClaudeProvider, OpenAIProvider
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import (
+    CAP_ARTIFACT_PROPOSE,
     CAP_ARTIFACT_READ,
     CAP_ARTIFACT_RUN,
     CAP_EXEC,
     CAP_TERMINAL_CONTROL,
     CAP_TERMINAL_READ,
     ArtifactListTool,
+    ArtifactProposalInput,
     ArtifactRunInput,
     ArtifactRunTool,
     ExecCommandInput,
@@ -98,6 +100,7 @@ def test_registered_tools_and_capabilities(world: Any) -> None:
         "terminal_send_input",
         "exec_command",
         "artifact_list",
+        "artifact_propose",
         "artifact_run",
     ]
     policy = policy_for(tools)
@@ -106,6 +109,7 @@ def test_registered_tools_and_capabilities(world: Any) -> None:
         CAP_TERMINAL_CONTROL,
         CAP_EXEC,
         CAP_ARTIFACT_READ,
+        CAP_ARTIFACT_PROPOSE,
         CAP_ARTIFACT_RUN,
     }
     assert all(policy.is_allowed(tool, STUDIO_PRINCIPAL) for tool in tools)
@@ -143,6 +147,9 @@ def test_only_read_tools_run_without_approval(world: Any, ws: str, tool_ctx: Too
         "terminal_send_input": TerminalSendInputInput(terminal_id="t1", text="y"),
         "exec_command": ExecCommandInput(environment_id="powershell", command="dir"),
         "artifact_list": NoInput(),
+        "artifact_propose": ArtifactProposalInput(
+            name="fwtool", path="fwtool.exe", environment_id="powershell"
+        ),
         "artifact_run": ArtifactRunInput(name="fwtool"),
     }
     asking = {
@@ -916,13 +923,55 @@ async def test_lookup_tools_run_in_plan_mode_without_asking(
     assert world.exec.calls == []
 
 
-def test_no_tool_writes_artifacts(world: Any) -> None:
-    # 산출물은 사용자가 화면의 대화 상자에서만 만든다(docs 6.1, 9.4).
-    names = {tool.name for tool in studio_tools(world.scope)}
-    assert {name for name in names if name.startswith("artifact_")} == {
-        "artifact_list",
-        "artifact_run",
+@pytest.mark.parametrize(
+    ("environment_id", "path", "proposed_path", "cwd"),
+    [
+        ("powershell", r"out\Release\flash tool.exe", r"out\Release\flash tool.exe", None),
+        ("wsl:Ubuntu", "flash-tool", "./flash-tool", None),
+        ("ssh:lab", "/opt/build-debug/flash-tool", "/opt/build-debug/flash-tool", "/opt"),
+    ],
+)
+async def test_propose_artifact_without_writes_or_exec(
+    world: Any, environment_id: str, path: str, proposed_path: str, cwd: str | None
+) -> None:
+    arguments = {"name": "Flash tool", "path": path, "environment_id": environment_id, "cwd": cwd}
+    channel = RecordingChannel(answer=False)
+    result = await execute(world, "artifact_propose", arguments, channel, "ask")
+    assert not result.is_error
+    assert json.loads(result.content) == {
+        **arguments,
+        "kind": "artifact_proposal",
+        "path": proposed_path,
     }
+    assert world.services.artifacts.list(world.project.id) == []
+    assert channel.requests == [] and world.exec.calls == [] and world.terminals.commands == []
+
+    artifact(world, name="Saved entry", environment_id=environment_id, path=proposed_path, cwd=cwd)
+    result = await execute(world, "artifact_propose", arguments, channel, "bypass")
+    assert not result.is_error and "already registered as 'Saved entry'" in result.content
+    assert len(world.services.artifacts.list(world.project.id)) == 1
+
+
+@pytest.mark.parametrize(
+    ("environment_id", "path", "mode", "error"),
+    [
+        ("ssh:other", "/out/tool", "ask", "registered execution environment"),
+        ("wsl:Ubuntu", "./out/bad\npath", "bypass", "Check the executable"),
+        ("powershell", "./out/tool.exe", "read_only", "not marked read-only"),
+    ],
+)
+async def test_rejects_unusable_artifact_proposals(
+    world: Any, environment_id: str, path: str, mode: Any, error: str
+) -> None:
+    result = await execute(
+        world,
+        "artifact_propose",
+        {"name": "Tool", "path": path, "environment_id": environment_id},
+        RecordingChannel(answer=True),
+        mode,
+    )
+    assert result.is_error and error in result.content
+    assert world.services.artifacts.list(world.project.id) == []
 
 
 async def test_artifact_terminals_refuse_commands_before_asking(

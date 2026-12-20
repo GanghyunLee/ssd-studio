@@ -23,7 +23,7 @@ export interface PinCommand {
 export function usePinCommand(projectId: string): PinCommand {
   const { claude_shell_environments: shellEnvironments } = useBootstrap();
   const { projects } = useProjects();
-  const [prefill, setPrefill] = useState<ArtifactPrefill | null>(null);
+  const [prefill, setPrefill] = useState<Extract<ArtifactPrefill, { kind: "command" }> | null>(null);
 
   const getToolCallActions = useCallback(
     (call: ToolCallActionTarget): readonly ToolCallAction[] | undefined => {

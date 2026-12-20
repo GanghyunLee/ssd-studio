@@ -17,20 +17,20 @@ import { cleanPath } from "../paths";
 import { joinArgs, splitArgs } from "./args";
 import { isCmdEnvironment, MAX_COMMAND_LENGTH, normalizeNewlines, sshHostId } from "./artifactText";
 
-/**
- * Values the "에이전트 명령 고정" dialog starts with (architecture.md §9.4): always a command
- * line, the description left empty.
- */
-export interface ArtifactPrefill {
-  kind: "command";
+interface ArtifactPrefillBase {
   environmentId: string;
-  command: string;
   /** Empty: the workspace folder at run time. */
   cwd: string;
   name: string;
   /** Extra help under 작업 폴더 (Claude shell calls: the folder the agent used may differ). */
   cwdHint?: string;
 }
+
+/** Values from an agent command pin or executable proposal (architecture.md §9.4). */
+export type ArtifactPrefill = ArtifactPrefillBase & (
+  | { kind: "command"; command: string }
+  | { kind: "program"; path: string }
+);
 
 export interface ArtifactEditorProps {
   projectId: string;
@@ -40,7 +40,7 @@ export interface ArtifactEditorProps {
   artifact: Artifact | null;
   /** Preselected environment for a new artifact (e.g. the active terminal's). */
   defaultEnvironmentId?: string;
-  /** Pins an agent command: titled "에이전트 명령 고정", fields filled from the tool call. */
+  /** Fields filled from an agent command pin or a registration proposal. */
   prefill?: ArtifactPrefill;
   onSaved?: (artifact: Artifact) => void;
   onClose: () => void;
@@ -85,10 +85,10 @@ function initialForm(artifact: Artifact | null, prefill: ArtifactPrefill | undef
   if (prefill) {
     return {
       name: prefill.name,
-      kind: "command",
-      path: "",
+      kind: prefill.kind,
+      path: prefill.kind === "program" ? prefill.path : "",
       args: "",
-      command: prefill.command,
+      command: prefill.kind === "command" ? prefill.command : "",
       environmentId: prefill.environmentId,
       cwd: prefill.cwd,
       description: "",
@@ -106,7 +106,7 @@ function initialForm(artifact: Artifact | null, prefill: ArtifactPrefill | undef
   };
 }
 
-/** Register / edit dialog for one artifact; also the "에이전트 명령 고정" dialog. */
+/** Register or edit an artifact, with optional values from the agent. */
 export function ArtifactEditor({
   projectId,
   projectName,
@@ -208,10 +208,13 @@ export function ArtifactEditor({
       : environments.status === "error"
         ? `실행 환경 목록을 불러오지 못했습니다: ${errorMessage(environments.error)}`
         : "산출물을 실행할 셸과 위치입니다. 경로는 이 환경에서 해석됩니다.";
+  const title = artifact ? "실행 파일 편집"
+    : prefill?.kind === "command" ? "에이전트 명령 고정"
+      : prefill?.kind === "program" ? "실행 파일 등록 확인" : "실행 파일 추가";
 
   return (
     <Dialog
-      title={artifact ? "실행 파일 편집" : prefill ? "에이전트 명령 고정" : "실행 파일 추가"}
+      title={title}
       description="빌드 결과물 같은 CLI 실행 파일이나 자주 쓰는 명령을 등록해 두면 + 메뉴에서 새 터미널로 실행할 수 있습니다."
       onClose={saving ? () => {} : onClose}
       footer={

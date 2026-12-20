@@ -83,7 +83,7 @@ export function commandName(command: string): string {
 export function pinPrefill(
   call: ToolCallActionTarget,
   claudeShellEnvironments: ClaudeShellEnvironments | undefined,
-): ArtifactPrefill | null {
+): Extract<ArtifactPrefill, { kind: "command" }> | null {
   const isExec = EXEC_TOOLS.has(call.toolName);
   const isShell = CLAUDE_SHELL_TOOLS.has(call.toolName);
   if (!isExec && !isShell) return null;

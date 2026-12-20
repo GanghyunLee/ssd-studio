@@ -25,6 +25,7 @@ import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
 import { Dialog } from "../ui/Dialog";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
+import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 
 /**
@@ -32,7 +33,7 @@ import { usePinCommand } from "./usePinCommand";
  * question/plan/todo tools).
  */
 const READ_ONLY_TOOL =
-  /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
+  /(^|__)(terminal_list|terminal_read|artifact_list|artifact_propose|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
 /** Delay before re-reading the project's workspaces after a tool call outside `READ_ONLY_TOOL` completes. */
 export const WORKSPACE_RELOAD_DELAY_MS = 500;
 
@@ -390,6 +391,8 @@ export function AgentChat({
   // added a worktree, so the project's workspaces are re-read after such tool calls.
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
+  const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
+  const runSessionId = useRef<string | null>(null);
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -402,12 +405,14 @@ export function AgentChat({
       const state = tracker.current;
       switch (event.type) {
         case "run_started":
+          runSessionId.current = event.session_id;
           state.run = true;
           publish();
           return;
         case "run_completed":
         case "run_failed":
         case "run_cancelled":
+          runSessionId.current = null;
           state.run = false;
           state.waits.clear();
           publish();
@@ -423,6 +428,7 @@ export function AgentChat({
           publish();
           return;
         case "tool_call_completed":
+          onToolCompleted(event, runSessionId.current);
           if (READ_ONLY_TOOL.test(event.tool_name)) return;
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
           reloadTimer.current = setTimeout(() => reloadWorkspaces(projectId), WORKSPACE_RELOAD_DELAY_MS);
@@ -431,7 +437,7 @@ export function AgentChat({
           return;
       }
     },
-    [reloadWorkspaces, projectId, publish],
+    [reloadWorkspaces, projectId, publish, onToolCompleted],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -445,8 +451,8 @@ export function AgentChat({
         onSelect: () => setChild({ ...result, parentId: call.sessionId }),
       }];
     }
-    return pin.getToolCallActions(call);
-  }, [pin.getToolCallActions]);
+    return actionFor(call) ?? pin.getToolCallActions(call);
+  }, [actionFor, pin.getToolCallActions]);
 
   useEffect(() => {
     if (!active || (child && child.parentId !== sessionId)) setChild(null);
@@ -498,7 +504,9 @@ export function AgentChat({
         onPermissionModeChange={handlePermissionModeChange}
         showTodos
       />
+      {cards}
       {pin.dialog}
+      {active && artifactDialog}
       {active && child && child.parentId === sessionId && (
         <Dialog
           title={`자식 실행 기록 · ${child.label}`}

@@ -412,12 +412,13 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 | `terminal_send_input` | 필요 | 대화형 프롬프트에 입력 전송 |
 | `exec_command` | 필요 | 비대화형 실행, stdout/stderr/exit code 분리 |
 | `artifact_list` | 없음 | 등록된 산출물. `command` 종류는 `path` 대신 `command=…`로 보인다 |
+| `artifact_propose` | 저장할 때 사용자 확인 | 실행 파일 경로를 등록 카드로 제안한다(9.4). Tool은 조회와 검증만 한다 |
 | `artifact_run` | 필요 | 산출물 실행(출력 캡처, 새 공유 터미널, 기존 공유 터미널). 상대 경로 산출물은 Tool의 Workspace(worktree 포함) 기준. `command` 종류는 저장한 명령 줄을 그대로 쓰고 추가 인수를 받지 않는다(9.1) |
 | 파일 Tool (Local/OpenAI) | 쓰기만 필요 | agent-loom Workspace 파일 Tool |
 
 - 터미널 Tool은 그 Workspace의 터미널과 Workspace에 속하지 않은 터미널만 다룬다. 다른 Workspace의 터미널은 없는 것으로 취급한다.
 - 산출물 터미널(9.3): `terminal_list`와 Runtime Context의 터미널 줄에 `runs artifact '<이름>' (not a shell)`을 붙인다. 이름은 지금 등록된 산출물에서 찾고, 지워졌으면 터미널 제목을 쓴다. test 환경이면 `terminal_list`는 지정 목록 대신 `SSD test PC`만 붙인다(지정할 수 없다). `terminal_read`, `terminal_send_input`(실행 중인 프로그램의 프롬프트에 답하기)은 셸 터미널과 같다. `terminal_run`과 `terminal_id`를 준 `artifact_run`은 승인을 묻기 전에 셸이 아니라는 오류로 끝난다. 지정 조건 3(프롬프트 확인)이 생기지 않으므로 테스트 SSD 지정은 적용되지 않는다.
-- 산출물을 등록·수정·삭제하는 Agent Tool은 없다. 산출물은 사용자가 화면의 대화 상자에서만 만든다(9.2, 9.4).
+- 산출물은 사용자가 화면의 대화 상자에서 저장한다(9.2, 9.4). 계획 모드에서는 실행 파일 등록 제안을 호출할 수 없다.
 - 승인은 agent-loom 승인 게이트(`Tool.approval`)가 묻는다. `terminal_open`은 판정 없이 일반 승인을 요청한다. 명령을 실행하거나 터미널에 입력하는 Tool(이하 명령 Tool: `terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류하고(7.2) 판정 규칙(7.5)으로 `force`와 카드 내용을 정한다. 다른 호스트로 넘어가는 명령은 묻지 않고 실행하지 않는다. 사용자가 등록한 `artifact_run`만 예외로 실행한다(7.5).
 - 권한 모드와 게이트:
 
@@ -980,7 +981,13 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - 탭: 제목은 산출물 이름이고 바꿀 수 있다. 툴팁에 `실행 파일: <이름>`(지금 등록된 이름, 없으면 탭 제목), `명령: <명령 줄>`을 더한다. 역할 배지는 보이고 테스트 SSD 줄은 보이지 않는다(7.4). 종료 배지 색은 셸 탭에도 같이 적용된다. 실행 중인 산출물 탭을 닫을 때 확인 문구는 "<제목>에서 실행 중인 프로세스가 종료됩니다."다. 종료 줄의 버튼은 "탭 닫기"와 "다시 실행"이다. "다시 실행"은 같은 산출물을 같은 Workspace에서 새 탭으로 실행하고, 새 탭이 열리면 누른 (끝난) 탭을 닫는다. 같은 산출물의 다른 탭, 실행 중인 탭은 건드리지 않는다. 실행이 실패하면 끝난 탭을 그대로 둔다. 요청이 끝날 때까지 그 버튼은 busy(비활성)라 연타해도 한 번만 실행한다. `Terminal`에 프로젝트 id가 없으므로 터미널의 `workspace_id`로 프로젝트를 찾는다. 산출물이 지워졌거나 프로젝트를 찾지 못하면 "실행 파일을 실행하지 못했습니다" 오류 토스트를 보인다.
 - 사용자 실행은 명령 분류와 승인을 거치지 않는다. 사용자가 터미널에 직접 입력하는 명령과 같다(7.8). 에이전트 Tool이 산출물 터미널을 다루는 규칙은 6.1이다.
 
-### 9.4 에이전트 명령 고정
+### 9.4 에이전트의 실행 파일 제안과 명령 고정
+
+- Claude와 Local/OpenAI 에이전트는 요청받은 빌드가 성공해 실행 파일을 확인했거나 사용자가 실행 파일 등록을 요청하면 `artifact_propose`를 호출한다. 파일과 실행 환경은 빌드 설정·출력 또는 사용자 입력을 확인해 정한다. `.exe`와 확장자 없는 Linux 실행 파일을 모두 `program`으로 제안한다.
+- `artifact_propose`는 `{name, path, environment_id, cwd?}`를 받는다. 로컬·WSL의 상대 경로는 Workspace 기준이며 SSH는 원격 절대 경로 또는 원격 작업 폴더와 상대 경로를 사용한다. 파일 이름만 오면 `./`를 붙여 실행 경로로 취급한다. `ArtifactSpec`과 환경 목록을 이용해 검증하고, 같은 프로젝트에 같은 환경·경로·작업 폴더로 기본 인수 없이 등록된 실행 파일이 있으면 모델에 기존 등록을 알려 준다.
+- 검증된 제안은 기존 Tool 결과 이벤트에 `{kind: "artifact_proposal", name, path, environment_id, cwd}`로 실린다. 채팅의 등록 카드에서 `확인하고 등록`을 누르면 대화가 속한 프로젝트의 실행 파일 등록 양식이 채워진다. 같은 대화에서 같은 환경·경로·작업 폴더를 다시 제안하면 대기 중인 카드를 공유한다. 채팅 기록의 제안 Tool에도 같은 양식을 여는 버튼이 있다. 사용자가 양식에서 저장하면 기존 REST가 등록하고 `artifacts_changed`로 목록을 갱신한다.
+
+기존 에이전트 명령의 고정도 같은 등록 양식을 쓴다.
 
 `AgentChat`이 chat-ui에 `getToolCallActions`(2.3)를 넘긴다. 아래 대상 Tool이고 조건을 모두 만족하는 호출에 "고정" 버튼(핀 아이콘, 설명 "이 명령을 실행 파일로 등록")을 돌려준다.
 
@@ -1013,7 +1020,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - 이름: 첫 낱말 앞의 PowerShell 호출 연산자(`& `)는 건너뛰고, 따옴표로 묶인 첫 낱말은 통째로 읽는다. 남는 것이 없으면 "명령"이다. Claude 셸의 작업 폴더 도움말은 일반 작업 폴더 도움말 뒤에 덧붙인다.
 - `timeout_seconds`, `timeout`, `run_in_background`, `dangerouslyDisableSandbox`는 쓰지 않는다. 사용자 실행에는 시한이 없다.
 - 저장은 기존 `POST /projects/{id}/artifacts`다. 사용자가 저장을 눌러야 등록된다. 고정해 만든 산출물은 손으로 등록한 것과 구별하지 않는다.
-- 에이전트가 쓰는 경로는 없다: 새 Agent Tool, 쓰기 REST, 이벤트를 더하지 않는다(`/bootstrap`에 더한 값은 읽기 전용이다). 버튼은 브라우저 화면에만 있고 chat-ui는 버튼을 눌러도 서버에 보내지 않는다(2.3). REST는 세션 쿠키가 필요하다(4.1). 그래서 `artifact_run`의 다른 호스트 예외(7.5)가 기대는 "사용자가 등록한 명령"이 그대로 성립한다. 고정한 명령도 에이전트가 `artifact_run`으로 실행하면 매번 분류·판정한다.
+- 고정과 등록 제안 모두 브라우저 양식에서 사용자가 확인한 뒤 저장한다. REST는 세션 쿠키가 필요하다(4.1). `artifact_run`은 매번 분류·판정한다(7.5).
 
 ### 9.5 테스트
 
@@ -1045,7 +1052,7 @@ Frontend(vitest):
 - 명령이 끝난 뒤 그 탭을 셸로 남기기, 같은 탭에서 다시 실행. 셸 통합(OSC 133)으로 종료 코드를 sentinel 없이 받게 되면 다시 본다([roadmap.md](roadmap.md)).
 - `terminal_run`, `terminal_send_input`, `artifact_run` 호출의 고정. Claude 하위 에이전트의 셸 호출(이벤트에 나오지 않는다), 인자가 가려진 셸 호출, 백그라운드 셸 호출의 고정.
 - Claude 셸 호출이 실제로 실행된 폴더를 알아내 작업 폴더로 채우기.
-- 에이전트가 산출물을 등록하거나 등록을 제안하는 Tool. 산출물 출처(고정 여부) 기록.
+- 에이전트의 직접 등록. 산출물 출처 기록.
 - 에이전트가 세션 쿠키나 부트스트랩 토큰을 얻어 REST를 직접 부르는 의도적 우회(4.1 한계, 7절의 방어 대상 밖).
 - 이전 빌드로 되돌렸을 때의 `studio.json` 호환.
 
