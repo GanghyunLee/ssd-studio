@@ -16,6 +16,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ssd_studio import __version__
 from ssd_studio.models import (
     Artifact,
+    DiskInventory,
     Environment,
     EnvironmentRole,
     ExecResult,
@@ -180,6 +181,11 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     @router.put("/environments/{environment_id}/role")
     async def set_environment_role(environment_id: str, body: EnvironmentRoleUpdate) -> Environment:
         return environments.set_role(environment_id, body.role)
+
+    @router.get("/environments/{environment_id}/disks")
+    async def environment_disks(environment_id: str, refresh: bool = False) -> DiskInventory:
+        # 조회 실패는 200에 `error`다(docs 5.4). 없는 실행 환경만 404.
+        return await services.disks.inventory(environment_id, refresh=refresh)
 
     @router.get("/ssh-hosts")
     async def list_ssh_hosts() -> list[SshHost]:

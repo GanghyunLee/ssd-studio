@@ -1,0 +1,99 @@
+@@lsblk
+{
+   "blockdevices": [
+      {
+         "name": "nvme0n1",
+         "kname": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "pkname": null,
+         "type": "disk",
+         "size": 2000398934016,
+         "model": "Samsung SSD 990 PRO 2TB",
+         "serial": "S7DNNJ0W123456X",
+         "wwn": "eui.0025384b31a0b2c4",
+         "tran": "nvme",
+         "maj:min": "259:0",
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme0n1p1",
+               "kname": "nvme0n1p1",
+               "path": "/dev/nvme0n1p1",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 1127219200,
+               "model": null,
+               "serial": null,
+               "wwn": "eui.0025384b31a0b2c4",
+               "tran": null,
+               "maj:min": "259:1",
+               "fstype": "vfat"
+            },
+            {
+               "name": "nvme0n1p2",
+               "kname": "nvme0n1p2",
+               "path": "/dev/nvme0n1p2",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 1999269691392,
+               "model": null,
+               "serial": null,
+               "wwn": "eui.0025384b31a0b2c4",
+               "tran": null,
+               "maj:min": "259:2",
+               "fstype": "ext4"
+            }
+         ]
+      },
+      {
+         "name": "nvme1n1",
+         "kname": "nvme1n1",
+         "path": "/dev/nvme1n1",
+         "pkname": null,
+         "type": "disk",
+         "size": 1000204886016,
+         "model": "WD_BLACK SN850X 1000GB",
+         "serial": "23104L801234",
+         "wwn": "eui.e8238fa6bf530001001b448b4a1b2c3d",
+         "tran": "nvme",
+         "maj:min": "259:3",
+         "fstype": null
+      }
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+24 28 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=8126452k,mode=755
+28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme0n1p2 rw,errors=remount-ro
+30 28 259:1 / /boot/efi rw,relatime shared:3 - vfat /dev/nvme0n1p1 rw,fmask=0077,dmask=0077
+@@swaps
+Filename				Type		Size		Used		Priority
+@@links
+/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_2TB_S7DNNJ0W123456X	/dev/nvme0n1
+/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_2TB_S7DNNJ0W123456X-part1	/dev/nvme0n1p1
+/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_2TB_S7DNNJ0W123456X-part2	/dev/nvme0n1p2
+/dev/disk/by-id/nvme-eui.0025384b31a0b2c4	/dev/nvme0n1
+/dev/disk/by-id/nvme-WD_BLACK_SN850X_1000GB_23104L801234	/dev/nvme1n1
+/dev/disk/by-id/nvme-eui.e8238fa6bf530001001b448b4a1b2c3d	/dev/nvme1n1
+/dev/disk/by-path/pci-0000:01:00.0-nvme-1	/dev/nvme0n1
+/dev/disk/by-path/pci-0000:02:00.0-nvme-1	/dev/nvme1n1
+/dev/disk/by-uuid/5C1E-2A3B	/dev/nvme0n1p1
+@@nvme
+ctrl	nvme0	model	Samsung SSD 990 PRO 2TB                 
+ctrl	nvme0	serial	S7DNNJ0W123456X     
+ctrl	nvme0	firmware_rev	4B2QJXD7
+ctrl	nvme0	subsysnqn	nqn.1994-11.com.samsung:nvme:990PRO:M.2:S7DNNJ0W123456X
+ctrl	nvme0	transport	pcie
+path	nvme0	nvme0n1
+ctrl	nvme1	model	WD_BLACK SN850X 1000GB                  
+ctrl	nvme1	serial	23104L801234        
+ctrl	nvme1	firmware_rev	620311WD
+ctrl	nvme1	subsysnqn	nqn.2018-01.com.wdc:nguid:E8238FA6BF53-0001-001B448B4A1B2C3D
+ctrl	nvme1	transport	pcie
+path	nvme1	nvme1n1
+subsys	nvme-subsys0	nqn.1994-11.com.samsung:nvme:990PRO:M.2:S7DNNJ0W123456X
+member	nvme-subsys0	nvme0
+subsys	nvme-subsys1	nqn.2018-01.com.wdc:nguid:E8238FA6BF53-0001-001B448B4A1B2C3D
+member	nvme-subsys1	nvme1
+@@end

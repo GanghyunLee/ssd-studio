@@ -1,0 +1,169 @@
+import { RotateCw, TriangleExclamationPoint } from "lucide-react";
+import { useState, type ReactNode } from "react";
+import { errorMessage, type Disk } from "../../api";
+import type { DiskList } from "../../state/disks";
+import { Button } from "../ui/Button";
+import { Badge } from "../ui/Feedback";
+import { LoadingBlock } from "../ui/Spinner";
+import { describeDisk, formatSize, formatTime, type DiskIndex } from "./disks";
+
+export const SYSTEM_DISK_WARNING = "시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다";
+
+/** Why there is no list to pick from (its own `error` or a failed request), as shown; else null. */
+export function diskListFailure(list: DiskList | undefined): string | null {
+  const reason = list?.inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
+  return reason ? `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. 장치 경로를 직접 입력하세요.` : null;
+}
+
+const shorten = (text: string) => (text.length > 24 ? `${text.slice(0, 23)}…` : text);
+
+export function DiskWarning({ id, children }: { id?: string; children: ReactNode }) {
+  return (
+    <p id={id} className="ss-test-devices__notice ss-test-devices__warning">
+      <TriangleExclamationPoint size={12} aria-hidden className="ss-test-devices__notice-icon" />
+      {children}
+    </p>
+  );
+}
+
+export interface DiskListPanelProps {
+  id: string;
+  list: DiskList | undefined;
+  index: DiskIndex;
+  devices: string[];
+  /** A designation change is in flight. */
+  locked: boolean;
+  onPick: (path: string) => void;
+  onRefresh: () => void;
+  onClose: () => void;
+}
+
+/** Disks to pick from (a disk or NVMe controller `path`); a system disk takes a confirming click. */
+export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefresh, onClose }: DiskListPanelProps) {
+  const [confirming, setConfirming] = useState<string | null>(null);
+  const inventory = list?.inventory ?? null;
+  const failure = diskListFailure(list);
+  const designated = new Set(devices.map(index.key));
+
+  function pickButton(path: string) {
+    const done = designated.has(index.key(path));
+    const asking = confirming === path && !done;
+    const label = done ? "지정됨" : asking ? "그래도 지정" : "지정";
+    const pick = () => {
+      const system = index.system(path).length > 0;
+      setConfirming(system && !asking ? path : null);
+      if (!system || asking) onPick(path);
+    };
+    return (
+      <Button
+        size="sm"
+        variant={asking ? "danger" : "secondary"}
+        className="ss-test-devices__end"
+        aria-label={`${path} ${label}`}
+        disabled={locked || done}
+        onClick={pick}
+      >
+        {label}
+      </Button>
+    );
+  }
+
+  function row(disk: Disk) {
+    const by = disk.by_id;
+    const parts = disk.partitions.map((part) => {
+      const where = [part.drive_letter, ...part.mountpoints].filter(Boolean).join(" ");
+      return where ? `${part.path} (${where})` : part.path;
+    });
+    const controllers = disk.nvme?.controllers ?? [];
+    return (
+      <li key={disk.path} className="ss-test-devices__disk">
+        <div className="ss-test-devices__row">
+          <code className="ss-test-devices__path">{disk.path}</code>
+          {disk.system && (
+            <Badge tone="danger" title={disk.system_reasons.join("\n")}>
+              시스템 디스크
+            </Badge>
+          )}
+          <span className="ss-test-devices__meta" title={disk.wwn ? `WWN ${disk.wwn}` : undefined}>
+            {[describeDisk(disk), formatSize(disk.size), disk.bus, disk.wwn && `WWN ${shorten(disk.wwn)}`]
+              .filter(Boolean)
+              .join(" · ")}
+          </span>
+          {pickButton(disk.path)}
+        </div>
+        {disk.system && disk.system_reasons.length > 0 && (
+          <p className="ss-test-devices__meta">근거: {disk.system_reasons.join(", ")}</p>
+        )}
+        {by.length > 0 && (
+          <p className="ss-test-devices__row ss-test-devices__meta" title={by.join("\n")}>
+            <code className="ss-test-devices__path">{by[0]}</code>
+            {by.length > 1 && ` 외 ${by.length - 1}개`}
+          </p>
+        )}
+        {parts.length > 0 && <p className="ss-test-devices__meta">파티션: {parts.join(", ")}</p>}
+        {controllers.map((controller) => (
+          <div key={controller.path} className="ss-test-devices__row">
+            <code className="ss-test-devices__path">{controller.path}</code>
+            <span className="ss-test-devices__meta">
+              {["NVMe 컨트롤러", controller.transport, describeDisk(controller)].filter(Boolean).join(" · ")}
+            </span>
+            {pickButton(controller.path)}
+          </div>
+        ))}
+        {[disk.path, ...controllers.map((controller) => controller.path)].includes(confirming ?? "") && (
+          <DiskWarning>{SYSTEM_DISK_WARNING}</DiskWarning>
+        )}
+      </li>
+    );
+  }
+
+  return (
+    <div
+      id={id}
+      className="ss-test-devices__panel"
+      role="region"
+      aria-label="디스크 목록"
+      onKeyDown={(event) => event.key === "Escape" && onClose()}
+    >
+      <div className="ss-test-devices__row">
+        <strong>디스크 목록</strong>
+        {inventory?.fetched_at && (
+          <span className="ss-test-devices__meta" title={new Date(inventory.fetched_at).toLocaleString()}>
+            조회: {formatTime(inventory.fetched_at)}
+          </span>
+        )}
+        <Button
+          size="sm"
+          variant="ghost"
+          className="ss-test-devices__end"
+          icon={<RotateCw size={12} aria-hidden />}
+          busy={list?.refreshing ?? false}
+          onClick={onRefresh}
+        >
+          새로고침
+        </Button>
+      </div>
+      {inventory?.note && <p className="ss-test-devices__meta">{inventory.note}</p>}
+      {inventory?.warnings.map((warning) => <DiskWarning key={warning}>{warning}</DiskWarning>)}
+      {failure !== null ? (
+        <>
+          <DiskWarning>{failure}</DiskWarning>
+          {inventory?.last_good && (
+            <p className="ss-test-devices__meta">
+              시스템 디스크 판별은 마지막으로 성공한 목록
+              {inventory.last_good.fetched_at && `(조회: ${formatTime(inventory.last_good.fetched_at)})`}을 계속 씁니다.
+            </p>
+          )}
+        </>
+      ) : !inventory ? (
+        <LoadingBlock>디스크 목록을 불러오는 중…</LoadingBlock>
+      ) : inventory.disks.length === 0 ? (
+        <p className="ss-test-devices__meta">디스크가 없습니다</p>
+      ) : (
+        <ul className="ss-test-devices__list ss-test-devices__disks" aria-label="디스크">
+          {inventory.disks.map(row)}
+        </ul>
+      )}
+    </div>
+  );
+}

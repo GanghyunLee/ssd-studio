@@ -365,6 +365,75 @@ def test_deleting_a_test_ssh_host_turns_its_terminals_to_dev(studio: Studio) -> 
     assert listed["test_devices"] == []
 
 
+def test_ssh_host_connection_change_retires_open_terminals(
+    studio: Studio, published: list[dict[str, Any]]
+) -> None:
+    body = {"name": "bench", "host": "10.0.0.9", "role": "test"}
+    host = studio.client.post(f"{API}/ssh-hosts", json=body, headers={"origin": ORIGIN}).json()
+    env_id, path = f"ssh:{host['id']}", f"/ssh-hosts/{host['id']}"
+    if not _env(studio, env_id)["available"]:
+        pytest.skip("ssh 클라이언트가 없다")
+    old = _open(studio, env_id)  # 가짜 PTY라 ssh를 실행하지 않는다
+    assert _devices(studio, old["id"], ["/dev/sdb"]).status_code == 200
+
+    # 이름만 바꾸면 접속 대상이 그대로라 지정을 남긴다.
+    published.clear()
+    assert _put(studio, path, {**body, "name": "renamed"}).status_code == 200
+    assert studio.services.terminals.test_devices(old["id"])[0] == ("/dev/sdb",)
+    assert not [e for e in published if e["type"] in ("test_devices_cleared", "disks_changed")]
+
+    # 접속 설정을 바꾸면 그 전에 연 터미널은 다른 기계에 붙어 있을 수 있다.
+    assert _put(studio, path, {**body, "host": "10.0.0.10"}).status_code == 200
+    assert studio.services.terminals.test_devices(old["id"])[0] == ()
+    cleared = {"type": "test_devices_cleared", "terminal_id": old["id"], "reason": "host_changed"}
+    assert cleared in published
+    refused = _devices(studio, old["id"], ["/dev/sdb"])
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "environment_changed"
+    assert refused.json()["error"]["message"] == (
+        "SSH 호스트 설정을 바꾸기 전에 연 터미널이다. 새 터미널을 열어 지정하라"
+    )
+    # 새로 연 터미널은 지정할 수 있다. 역할만 바꾸는 것은 터미널을 묶지 않는다.
+    new = _open(studio, env_id)
+    assert _devices(studio, new["id"], ["/dev/sdb"]).status_code == 200
+    assert _put(studio, path, {**body, "host": "10.0.0.10", "role": "dev"}).status_code == 200
+    assert _role(studio, env_id, "test").status_code == 200
+    assert _devices(studio, new["id"], ["/dev/sdc"]).status_code == 200
+    # 지운 호스트의 터미널도 묶는다(역할이 dev가 되므로 먼저 environment_not_test다).
+    published.clear()
+    studio.client.delete(f"{API}{path}", headers={"origin": ORIGIN})
+    assert {**cleared, "terminal_id": new["id"]} in published
+    assert _devices(studio, new["id"], ["/dev/sdb"]).json()["error"]["code"] == (
+        "environment_not_test"
+    )
+
+
+def test_terminal_opened_while_its_ssh_host_changes_is_retired(
+    studio: Studio, backend: FakeBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    body = {"name": "bench", "host": "10.0.0.9", "role": "test"}
+    host = studio.client.post(f"{API}/ssh-hosts", json=body, headers={"origin": ORIGIN}).json()
+    env_id = f"ssh:{host['id']}"
+    if not _env(studio, env_id)["available"]:
+        pytest.skip("ssh 클라이언트가 없다")
+    spawn = backend.spawn
+
+    def spawn_during_edit(spec: LaunchSpec, cols: int, rows: int) -> PtyProcess:
+        # 예전 설정으로 실행 명세를 만든 뒤, 세션을 등록하기 전에 접속 설정이 바뀐다.
+        studio.services.terminals.host_changed(env_id)
+        return spawn(spec, cols, rows)
+
+    monkeypatch.setattr(backend, "spawn", spawn_during_edit)
+    terminal = _open(studio, env_id)
+    refused = _devices(studio, terminal["id"], ["/dev/sdb"])
+    assert refused.status_code == 409
+    assert refused.json()["error"]["code"] == "environment_changed"
+    # 설정이 그대로인 동안 연 터미널은 지정할 수 있다.
+    monkeypatch.setattr(backend, "spawn", spawn)
+    fresh = _open(studio, env_id)
+    assert _devices(studio, fresh["id"], ["/dev/sdb"]).status_code == 200
+
+
 def test_designation_is_cleared_when_the_shell_exits(
     studio: Studio, local_env: str, backend: FakeBackend, published: list[dict[str, Any]]
 ) -> None:

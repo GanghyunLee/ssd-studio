@@ -59,6 +59,7 @@ from ssd_studio.models import (
 )
 from ssd_studio.services import StudioServices
 from ssd_studio.services.artifacts import ArtifactService
+from ssd_studio.services.disks import DiskService
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.projects import ProjectService, workspace_id_for
 from ssd_studio.services.state import StateStore
@@ -166,15 +167,26 @@ class FakeTerminals:
 
     # --- 테스트 SSD 지정 (실제 서비스와 같은 규칙: test 환경, 실행 중인 터미널만) ---
 
-    def set_test_devices(self, terminal_id: str, devices: list[str]) -> Terminal:
+    def set_test_devices(
+        self,
+        terminal_id: str,
+        devices: list[str],
+        *,
+        expected_version: int | None = None,
+        check: Callable[[Terminal], None] | None = None,
+    ) -> Terminal:
         terminal = self.get(terminal_id)
         if terminal.artifact_id is not None:
             raise ConflictError("산출물 터미널이다", code="not_shell_terminal")
         if terminal.environment.role != "test":
             raise ConflictError("test 환경이 아니다", code="environment_not_test")
+        _, version = self._devices.get(terminal_id, ((), 0))
+        if expected_version is not None and expected_version != version:
+            raise ConflictError("지정이 바뀌었다", code="test_devices_changed")
+        if check is not None:
+            check(terminal)
         if terminal.status != "running":
             raise ConflictError("종료된 터미널이다", code="terminal_exited")
-        _, version = self._devices.get(terminal_id, ((), 0))
         self._devices[terminal_id] = (tuple(dict.fromkeys(devices)), version + 1)
         return self._sync(terminal_id)
 
@@ -203,8 +215,9 @@ class FakeTerminals:
             self._sync(terminal_id)
 
     def _sync(self, terminal_id: str) -> Terminal:
-        devices, _ = self._devices.get(terminal_id, ((), 0))
-        terminal = self._terminals[terminal_id].model_copy(update={"test_devices": list(devices)})
+        devices, version = self._devices.get(terminal_id, ((), 0))
+        update = {"test_devices": list(devices), "test_devices_version": version}
+        terminal = self._terminals[terminal_id].model_copy(update=update)
         self._terminals[terminal_id] = terminal
         return terminal
 
@@ -416,6 +429,9 @@ def world(tmp_path: Path) -> World:
         exec=cast(Any, exec_service),
         artifacts=artifacts,
         terminals=cast(Any, terminals),
+        disks=DiskService(
+            cast(Any, environments), cast(Any, exec_service), cast(Any, terminals), events
+        ),
     )
     workspace_id = workspace_id_for(project.path)
     return World(

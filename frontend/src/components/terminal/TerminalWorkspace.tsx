@@ -4,11 +4,12 @@ import type { Artifact, Environment, Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
 import { useArtifacts } from "../../state/artifacts";
 import { useEnvironments } from "../../state/catalog";
+import { isDisksChanged, useDiskLists } from "../../state/disks";
 import { useStudioEvents } from "../../state/events";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
-import { isTestDevicesChanged, useTerminals } from "../../state/terminals";
+import { isEnvironmentChanged, isTestDevicesChanged, useTerminals } from "../../state/terminals";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -19,6 +20,8 @@ import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
 import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
 import {
+  DISKS_CHANGED_MESSAGE,
+  ENVIRONMENT_CHANGED_MESSAGE,
   hasTestDeviceBar,
   TEST_DEVICES_CHANGED_MESSAGE,
   TestDevicesBar,
@@ -55,6 +58,8 @@ export function TerminalWorkspace() {
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
+  // Disk lists of the environments that have a test-SSD bar, shared by their bars.
+  const disks = useDiskLists(terminals.terminals.filter(hasTestDeviceBar).map((terminal) => terminal.environment.id));
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
   // The latest list, for steps that run after an await.
@@ -199,13 +204,19 @@ export function TerminalWorkspace() {
     }
   }
 
-  async function setTestDevices(terminal: Terminal, devices: string[]) {
+  async function setTestDevices(terminal: Terminal, devices: string[], disksVersion: number | undefined) {
     try {
-      await terminals.setTestDevices(terminal.id, devices, terminal.test_devices_version);
+      await terminals.setTestDevices(terminal.id, devices, terminal.test_devices_version, disksVersion);
     } catch (error) {
       if (isTestDevicesChanged(error)) {
         // The list on screen was stale (the server cleared or changed it); it has been refetched.
         notify.info(`'${terminal.title}' 터미널: ${TEST_DEVICES_CHANGED_MESSAGE}`);
+      } else if (isDisksChanged(error)) {
+        // The machine's disks were queried again since the list on screen was loaded.
+        notify.info(`'${terminal.title}' 터미널: ${DISKS_CHANGED_MESSAGE}`);
+        disks.reload(terminal.environment.id);
+      } else if (isEnvironmentChanged(error)) {
+        notify.info(`'${terminal.title}' 터미널: ${ENVIRONMENT_CHANGED_MESSAGE}`);
       } else {
         notify.error("테스트 SSD 지정을 바꾸지 못했습니다", error);
       }
@@ -260,7 +271,12 @@ export function TerminalWorkspace() {
               <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
               {/* Rendered for hidden test terminals too, so switching tabs does not resize them. */}
               {hasTestDeviceBar(terminal) && (
-                <TestDevicesBar terminal={terminal} onChange={(devices) => setTestDevices(terminal, devices)} />
+                <TestDevicesBar
+                  terminal={terminal}
+                  disks={disks.lists[terminal.environment.id]}
+                  onRefreshDisks={() => disks.refresh(terminal.environment.id)}
+                  onChange={(devices, disksVersion) => setTestDevices(terminal, devices, disksVersion)}
+                />
               )}
               <div className="ss-terminal-layer__view">
                 <TerminalView

@@ -117,6 +117,80 @@ class ExecResult(_Model):
     truncated: bool = False
 
 
+class DiskPartition(_Model):
+    """Linux path는 "/dev/<kname>", Windows path는 "disk:N:pM"(표시·내부 키)이다(docs 3.3)."""
+
+    path: str
+    number: int | None = None
+    size: int | None = None
+    fstype: str | None = None
+    mountpoints: list[str] = []
+    drive_letter: str | None = None  # Windows "E:"
+    aliases: list[str] = []
+    gitbash_path: str | None = None  # Windows에서 Git Bash가 쓰는 /dev/sdXM
+
+
+class NvmeController(_Model):
+    path: str  # "/dev/nvmeK"
+    model: str | None = None
+    serial: str | None = None
+    firmware: str | None = None
+    transport: str | None = None
+
+
+class NvmeInfo(_Model):
+    subsystem: str | None = None
+    subsysnqn: str | None = None
+    controllers: list[NvmeController] = []  # 이 네임스페이스로 가는 경로가 있는 컨트롤러
+
+
+class Disk(_Model):
+    r"""Linux path는 "/dev/<kname>", Windows path는 "\\.\PhysicalDriveN"이다(docs 3.3)."""
+
+    path: str
+    number: int | None = None
+    model: str | None = None
+    serial: str | None = None
+    wwn: str | None = None
+    size: int | None = None
+    bus: str | None = None
+    by_id: list[str] = []
+    aliases: list[str] = []
+    gitbash_path: str | None = None
+    partitions: list[DiskPartition] = []
+    nvme: NvmeInfo | None = None
+    system: bool = False
+    system_reasons: list[str] = []
+
+
+class StackedDevice(_Model):
+    """Linux dm·md 장치. parents는 바로 아래 장치의 "/dev/<kname>"이다(여럿일 수 있다)."""
+
+    path: str  # "/dev/mapper/vg-root"
+    kname_path: str  # "/dev/dm-0"
+    type: str
+    parents: list[str] = []
+    aliases: list[str] = []
+    mountpoints: list[str] = []
+
+
+class DiskInventory(_Model):
+    """실행 환경의 디스크 목록(docs 3.3, 5.4). version은 machine별로 조회할 때마다 오른다."""
+
+    environment_id: str
+    machine: str
+    platform: Literal["linux", "windows"] | None = None
+    version: int = 0
+    fetched_at: datetime | None = None
+    disks: list[Disk] = []
+    stacked: list[StackedDevice] = []
+    warnings: list[str] = []
+    error: str | None = None
+    note: str | None = None
+    last_good: DiskInventory | None = None
+    """error가 있고 그 machine에 앞서 성공한 조회가 있으면 그 목록(그 안의 last_good은 None)."""
+
+
 class CommandResult(_Model):
     """공유 터미널에서 에이전트가 실행한 명령의 결과. PTY라 stdout/stderr가 합쳐진다."""
 

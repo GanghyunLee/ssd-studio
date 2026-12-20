@@ -84,6 +84,16 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
     (api) => api.setEnvironmentRole("wsl:Ubuntu", "test"),
     { method: "PUT", path: "/api/studio/environments/wsl%3AUbuntu/role", body: { role: "test" } },
   ],
+  [
+    "getEnvironmentDisks",
+    (api) => api.getEnvironmentDisks("wsl:Ubuntu"),
+    { method: "GET", path: "/api/studio/environments/wsl%3AUbuntu/disks", body: undefined, search: "" },
+  ],
+  [
+    "getEnvironmentDisks (refresh)",
+    (api) => api.getEnvironmentDisks("ssh:h1", { refresh: true }),
+    { method: "GET", path: "/api/studio/environments/ssh%3Ah1/disks", body: undefined, search: "?refresh=true" },
+  ],
   ["listSshHosts", (api) => api.listSshHosts(), { method: "GET", path: "/api/studio/ssh-hosts", body: undefined }],
   ["createSshHost", (api) => api.createSshHost(sshInput), { method: "POST", path: "/api/studio/ssh-hosts", body: sshInput }],
   ["updateSshHost", (api) => api.updateSshHost("h1", sshInput), { method: "PUT", path: "/api/studio/ssh-hosts/h1", body: sshInput }],
@@ -114,6 +124,15 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
       method: "PUT",
       path: "/api/studio/terminals/t1/test-devices",
       body: { devices: ["/dev/nvme1n1", "\\\\.\\PhysicalDrive2"], version: 3 },
+    },
+  ],
+  [
+    "setTerminalTestDevices from a disk list",
+    (api) => api.setTerminalTestDevices("t1", ["/dev/nvme1"], 3, 7),
+    {
+      method: "PUT",
+      path: "/api/studio/terminals/t1/test-devices",
+      body: { devices: ["/dev/nvme1"], version: 3, disks_version: 7 },
     },
   ],
   [

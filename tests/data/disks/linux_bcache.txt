@@ -1,0 +1,133 @@
+@@lsblk
+{
+   "blockdevices": [
+      {
+         "name": "sdb",
+         "kname": "sdb",
+         "path": "/dev/sdb",
+         "pkname": null,
+         "type": "disk",
+         "size": 2000398934016,
+         "model": "ST2000DM008-2FR102",
+         "serial": "ZFL1A2B3",
+         "wwn": "0x5000c500c1a2b3c4",
+         "tran": "sata",
+         "maj:min": "8:16",
+         "fstype": "bcache",
+         "children": [
+            {
+               "name": "bcache0",
+               "kname": "bcache0",
+               "path": "/dev/bcache0",
+               "pkname": "sdb",
+               "type": "disk",
+               "size": 2000398925824,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "250:0",
+               "fstype": "ext4"
+            }
+         ]
+      },
+      {
+         "name": "sdc",
+         "kname": "sdc",
+         "path": "/dev/sdc",
+         "pkname": null,
+         "type": "disk",
+         "size": 1000204886016,
+         "model": "CT1000MX500SSD1",
+         "serial": "2219E5F1A2B3",
+         "wwn": "0x500a0751e5f1a2b3",
+         "tran": "sata",
+         "maj:min": "8:32",
+         "fstype": null
+      },
+      {
+         "name": "zram0",
+         "kname": "zram0",
+         "path": "/dev/zram0",
+         "pkname": null,
+         "type": "disk",
+         "size": 8589934592,
+         "model": null,
+         "serial": null,
+         "wwn": null,
+         "tran": null,
+         "maj:min": "251:0",
+         "fstype": "swap"
+      },
+      {
+         "name": "nvme0n1",
+         "kname": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "pkname": null,
+         "type": "disk",
+         "size": 500107862016,
+         "model": "Samsung SSD 970 EVO Plus 500GB",
+         "serial": "S4EWNX0R123456",
+         "wwn": "eui.0025385391b2c3d4",
+         "tran": "nvme",
+         "maj:min": "259:0",
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme0n1p1",
+               "kname": "nvme0n1p1",
+               "path": "/dev/nvme0n1p1",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 107374182400,
+               "model": null,
+               "serial": null,
+               "wwn": "eui.0025385391b2c3d4",
+               "tran": null,
+               "maj:min": "259:1",
+               "fstype": "bcache",
+               "children": [
+                  {
+                     "name": "bcache0",
+                     "kname": "bcache0",
+                     "path": "/dev/bcache0",
+                     "pkname": "nvme0n1p1",
+                     "type": "disk",
+                     "size": 2000398925824,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "250:0",
+                     "fstype": "ext4"
+                  }
+               ]
+            }
+         ]
+      }
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+28 1 250:0 / / rw,relatime shared:1 - ext4 /dev/bcache0 rw,errors=remount-ro
+@@swaps
+Filename				Type		Size		Used		Priority
+/dev/zram0                              partition	8388604		0		100
+@@links
+/dev/bcache/by-uuid/7d3e1a2b-4c5d-4e6f-8a9b-0c1d2e3f4a5b	/dev/bcache0
+/dev/disk/by-uuid/7d3e1a2b-4c5d-4e6f-8a9b-0c1d2e3f4a5b	/dev/bcache0
+/dev/disk/by-id/ata-ST2000DM008-2FR102_ZFL1A2B3	/dev/sdb
+/dev/disk/by-id/ata-CT1000MX500SSD1_2219E5F1A2B3	/dev/sdc
+/dev/disk/by-id/nvme-Samsung_SSD_970_EVO_Plus_500GB_S4EWNX0R123456	/dev/nvme0n1
+/dev/disk/by-id/nvme-Samsung_SSD_970_EVO_Plus_500GB_S4EWNX0R123456-part1	/dev/nvme0n1p1
+@@nvme
+ctrl	nvme0	model	Samsung SSD 970 EVO Plus 500GB          
+ctrl	nvme0	serial	S4EWNX0R123456      
+ctrl	nvme0	firmware_rev	2B2QEXM7
+ctrl	nvme0	subsysnqn	nqn.2014.08.org.nvmexpress:144d144dS4EWNX0R123456 Samsung SSD 970 EVO Plus 500GB
+ctrl	nvme0	transport	pcie
+path	nvme0	nvme0n1
+subsys	nvme-subsys0	nqn.2014.08.org.nvmexpress:144d144dS4EWNX0R123456 Samsung SSD 970 EVO Plus 500GB
+member	nvme-subsys0	nvme0
+@@end

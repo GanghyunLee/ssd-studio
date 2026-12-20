@@ -71,7 +71,9 @@ def create_app(
     app.include_router(auth.router())
     app.include_router(create_studio_router(services), prefix=API_PREFIX, dependencies=guard)
     app.include_router(
-        create_terminal_router(services.terminals), prefix=API_PREFIX, dependencies=guard
+        create_terminal_router(services.terminals, services.disks),
+        prefix=API_PREFIX,
+        dependencies=guard,
     )
 
     # ---- 에이전트 허브 마운트 지점 ----

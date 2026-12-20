@@ -21,6 +21,7 @@ from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ssd_studio.errors import ConflictError, NotFoundError
 from ssd_studio.models import Terminal
+from ssd_studio.services.disks import DiskService
 from ssd_studio.terminal.service import (
     MAX_COLS,
     MAX_READ_LINES,
@@ -70,6 +71,8 @@ class TestDevicesUpdate(_Request):
     devices: list[str]
     version: int
     """화면이 본 `Terminal.test_devices_version`. 다르면 409 `test_devices_changed`."""
+    disks_version: int | None = None
+    """화면이 보던 디스크 목록의 `version`(목록에서 골랐을 때). 다르면 409 `disks_changed`."""
 
 
 class TerminalOutput(_Request):
@@ -92,7 +95,7 @@ _client_message = TypeAdapter[_InputMessage | _ResizeMessage](
 )
 
 
-def create_terminal_router(terminals: TerminalService) -> APIRouter:
+def create_terminal_router(terminals: TerminalService, disks: DiskService) -> APIRouter:
     router = APIRouter()
 
     @router.get("/terminals")
@@ -128,7 +131,9 @@ def create_terminal_router(terminals: TerminalService) -> APIRouter:
     async def set_test_devices(terminal_id: str, body: TestDevicesUpdate) -> Terminal:
         # 사용자만 지정한다: 이 경로는 세션 쿠키와 Host·Origin 검사(라우터 의존성)를 거친다.
         # 에이전트 Tool에는 지정 API가 없다.
-        return terminals.set_test_devices(terminal_id, body.devices, expected_version=body.version)
+        return disks.set_test_devices(
+            terminal_id, body.devices, version=body.version, disks_version=body.disks_version
+        )
 
     @router.get("/terminals/{terminal_id}/output")
     async def read_terminal_output(

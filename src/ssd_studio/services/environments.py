@@ -164,6 +164,7 @@ class EnvironmentService:
         self._detected: _Detected | None = None
         self._protected = protected_env or ProtectedEnv()
         self._role_listeners: list[Callable[[str, EnvironmentRole], None]] = []
+        self._host_listeners: list[Callable[[str], None]] = []
 
     def add_role_listener(self, listener: Callable[[str, EnvironmentRole], None]) -> None:
         """환경 역할이 바뀌거나 SSH 호스트가 지워지면(역할 dev로 봄) `listener(env_id, role)`.
@@ -172,12 +173,24 @@ class EnvironmentService:
         """
         self._role_listeners.append(listener)
 
+    def add_host_listener(self, listener: Callable[[str], None]) -> None:
+        """SSH 호스트의 접속 설정(host·port·user·identity_file·remote_shell)을 고치거나 호스트를
+        지우면 `listener("ssh:<id>")`(같은 id가 다른 기계일 수 있다)."""
+        self._host_listeners.append(listener)
+
     def _role_changed(self, environment_id: str, role: EnvironmentRole) -> None:
         for listener in self._role_listeners:
             try:
                 listener(environment_id, role)
             except Exception:
                 _LOG.exception("환경 역할 변경 알림 실패: %s", environment_id)
+
+    def _host_changed(self, environment_id: str) -> None:
+        for listener in self._host_listeners:
+            try:
+                listener(environment_id)
+            except Exception:
+                _LOG.exception("SSH 호스트 변경 알림 실패: %s", environment_id)
 
     # --- 탐지 ---
 
@@ -428,15 +441,18 @@ class EnvironmentService:
         return created
 
     def update_ssh_host(self, host_id: str, spec: SshHostSpec) -> SshHost:
-        def replace(state: StudioState) -> SshHost:
+        def replace(state: StudioState) -> tuple[SshHost, SshHost]:
             for index, existing in enumerate(state.ssh_hosts):
                 if existing.id == host_id:
                     updated = SshHost(id=host_id, **spec.model_dump())
                     state.ssh_hosts[index] = updated
-                    return updated
+                    return existing, updated
             raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
-        updated = self._state.update(replace)
+        existing, updated = self._state.update(replace)
+        same = {"id", "name", "role"}  # 이름·역할만 바꾸면 접속 대상은 그대로다
+        if existing.model_dump(exclude=same) != updated.model_dump(exclude=same):
+            self._host_changed(f"ssh:{host_id}")
         self._role_changed(f"ssh:{host_id}", updated.role)
         self._events.publish({"type": "environments_changed"})
         return updated
@@ -449,6 +465,7 @@ class EnvironmentService:
                 raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
         self._state.update(remove)
+        self._host_changed(f"ssh:{host_id}")
         self._role_changed(f"ssh:{host_id}", "dev")
         self._events.publish({"type": "environments_changed"})
 

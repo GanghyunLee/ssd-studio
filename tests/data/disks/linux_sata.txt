@@ -1,0 +1,50 @@
+@@lsblk
+{
+   "blockdevices": [
+      {"name":"sda", "kname":"sda", "path":"/dev/sda", "pkname":null, "type":"disk", "size":500107862016, "model":"Samsung SSD 860 EVO 500GB", "serial":"S3Z1NB0K123456A", "wwn":"0x5002538e40a1b2c3", "tran":"sata", "maj:min":"8:0", "fstype":null,
+         "children": [
+            {"name":"sda1", "kname":"sda1", "path":"/dev/sda1", "pkname":"sda", "type":"part", "size":536870912, "model":null, "serial":null, "wwn":"0x5002538e40a1b2c3", "tran":null, "maj:min":"8:1", "fstype":"vfat"},
+            {"name":"sda2", "kname":"sda2", "path":"/dev/sda2", "pkname":"sda", "type":"part", "size":499569442304, "model":null, "serial":null, "wwn":"0x5002538e40a1b2c3", "tran":null, "maj:min":"8:2", "fstype":"ext4"}
+         ]
+      },
+      {"name":"sdb", "kname":"sdb", "path":"/dev/sdb", "pkname":null, "type":"disk", "size":1000204886016, "model":"CT1000MX500SSD1  ", "serial":"2219E5F1A2B3", "wwn":"0x500a0751e5f1a2b3", "tran":"sata", "maj:min":"8:16", "fstype":null,
+         "children": [
+            {"name":"sdb1", "kname":"sdb1", "path":"/dev/sdb1", "pkname":"sdb", "type":"part", "size":1000203837440, "model":null, "serial":null, "wwn":"0x500a0751e5f1a2b3", "tran":null, "maj:min":"8:17", "fstype":"xfs"}
+         ]
+      },
+      {"name":"sr0", "kname":"sr0", "path":"/dev/sr0", "pkname":null, "type":"rom", "size":1073741312, "model":"DVD+-RW GH24NSD1", "serial":"K8DF3C12345", "wwn":null, "tran":"sata", "maj:min":"11:0", "fstype":null},
+      {"name":"loop0", "kname":"loop0", "path":"/dev/loop0", "pkname":null, "type":"loop", "size":66711552, "model":null, "serial":null, "wwn":null, "tran":null, "maj:min":"7:0", "fstype":"squashfs"},
+      {"name":"zram0", "kname":"zram0", "path":"/dev/zram0", "pkname":null, "type":"disk", "size":8589934592, "model":null, "serial":null, "wwn":null, "tran":null, "maj:min":"252:0", "fstype":"swap"}
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+24 28 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=8126452k,nr_inodes=2031613,mode=755
+28 1 8:2 / / rw,relatime shared:1 - ext4 /dev/sda2 rw,errors=remount-ro
+30 28 8:1 / /boot/efi rw,relatime shared:3 - vfat /dev/sda1 rw,fmask=0077,dmask=0077,codepage=437,iocharset=iso8859-1,shortname=mixed,errors=remount-ro
+31 28 8:17 / /mnt/test\040ssd rw,relatime shared:4 - xfs /dev/sdb1 rw,attr2,inode64,logbufs=8,logbsize=32k,noquota
+32 28 7:0 / /snap/core22/1380 ro,nodev,relatime shared:5 - squashfs /dev/loop0 ro,errors=continue
+@@swaps
+Filename				Type		Size		Used		Priority
+/swap.img                               file		4194300		0		-2
+/dev/zram0                              partition	8388604		0		100
+@@links
+/dev/disk/by-id/ata-Samsung_SSD_860_EVO_500GB_S3Z1NB0K123456A	/dev/sda
+/dev/disk/by-id/ata-Samsung_SSD_860_EVO_500GB_S3Z1NB0K123456A-part1	/dev/sda1
+/dev/disk/by-id/ata-Samsung_SSD_860_EVO_500GB_S3Z1NB0K123456A-part2	/dev/sda2
+/dev/disk/by-id/wwn-0x5002538e40a1b2c3	/dev/sda
+/dev/disk/by-id/wwn-0x5002538e40a1b2c3-part2	/dev/sda2
+/dev/disk/by-id/ata-CT1000MX500SSD1_2219E5F1A2B3	/dev/sdb
+/dev/disk/by-id/ata-CT1000MX500SSD1_2219E5F1A2B3-part1	/dev/sdb1
+/dev/disk/by-id/wwn-0x500a0751e5f1a2b3	/dev/sdb
+/dev/disk/by-path/pci-0000:00:17.0-ata-1	/dev/sda
+/dev/disk/by-path/pci-0000:00:17.0-ata-2	/dev/sdb
+/dev/disk/by-path/pci-0000:00:17.0-ata-2-part1	/dev/sdb1
+/dev/disk/by-uuid/0f1e2d3c-4b5a-6978-8796-a5b4c3d2e1f0	/dev/sda2
+/dev/disk/by-uuid/ABCD-1234	/dev/sda1
+/dev/disk/by-uuid/7d1b8c2e-3f4a-4b5c-8d6e-9f0a1b2c3d4e	/dev/sdb1
+/dev/block/8:0	/dev/sda
+/dev/block/8:16	/dev/sdb
+@@nvme
+@@end

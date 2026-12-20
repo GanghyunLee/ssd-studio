@@ -8,12 +8,15 @@ agent-loom Claude Runtime의 `command_policy`(PreToolUse 훅)로 건다. 모든 
 3. 그 밖: "모두 허용"(SDK `acceptEdits`)이면 `allow`, 그 밖의 모드면 None(SDK 기본 흐름).
 
 Claude의 셸은 Studio 서버가 도는 기계의 로컬 환경에서 돈다. 역할은 그 로컬 환경의 역할이고, 터미널
-지정이 없으므로 test 환경이어도 위험한 작업은 묻는다(`decide(risk, role, None)`).
+지정이 없으므로 test 환경이어도 위험한 작업은 묻는다(`decide(risk, role, None, disks)`).
+`disks`는 `local` machine의 캐시된 디스크 목록이며(Windows `Bash`는 Git Bash 이름 포함)
+조회하지 않는다. 대상 중 시스템 디스크가 있으면 사유에 근거를 붙인다.
 """
 
 from __future__ import annotations
 
 import asyncio
+from collections.abc import Sequence
 
 from agent_claude import CommandPolicy, CommandRequest, CommandVerdict
 
@@ -60,12 +63,16 @@ def _describe(op: DeviceOp) -> str:
     return f"{op.reason} (대상: {', '.join(op.targets)}{unknown})"
 
 
-def ask_reason(risk: CommandRisk, role: EnvironmentRole | None) -> str:
+def ask_reason(
+    risk: CommandRisk, role: EnvironmentRole | None, system_reasons: Sequence[str] = ()
+) -> str:
     """승인 카드에 붙일 사유: 한 줄, 1,000자 이하."""
     found = [_describe(op) for op in risk.ops if op.tool != "?"]
     unknown = [op.reason for op in risk.ops if op.tool == "?"]
     head = "위험한 장치 작업" if found else "저장 장치에 쓰는지 확인할 수 없음"
     reason = f"{head}: " + "; ".join(dict.fromkeys([*found, *unknown]))
+    if system_reasons:
+        reason += " — 시스템 디스크: " + "; ".join(system_reasons)
     if role == "test":
         reason += " — 테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음"
     reason = _one_line(reason)
@@ -95,11 +102,12 @@ class ClaudeCommandPolicy:
         else:
             risk = await asyncio.to_thread(classify, command, family)
         role = self.role(request.tool_name)
-        decision = decide(risk, role, None)
+        disks = self._services.disks.index_for(local_environment_id(request.tool_name))
+        decision = decide(risk, role, None, disks)
         if decision.refuse:
             return CommandVerdict.deny(remote_hop_message(decision.refuse))
         if decision.force:
-            return CommandVerdict.ask(ask_reason(risk, role))
+            return CommandVerdict.ask(ask_reason(risk, role, decision.system_reasons))
         if request.permission_mode == ALLOW_ALL_MODE:
             return CommandVerdict.allow()
         return None

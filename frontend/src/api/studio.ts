@@ -9,6 +9,7 @@ import type {
   CreateTerminalInput,
   CreateWorktreeInput,
   DiscoveredSshHost,
+  DiskInventory,
   Environment,
   EnvironmentRole,
   ExecInput,
@@ -77,6 +78,12 @@ export function createStudioApi(http: HttpClient) {
      */
     setEnvironmentRole: (environmentId: string, role: EnvironmentRole) =>
       http.put<Environment>(`/environments/${seg(environmentId)}/role`, { role }),
+    /** Answers from the server's cache unless `refresh`. A failed query is a 200 with `error`. */
+    getEnvironmentDisks: (environmentId: string, options: { refresh?: boolean; signal?: AbortSignal } = {}) =>
+      http.get<DiskInventory>(`/environments/${seg(environmentId)}/disks`, {
+        query: options.refresh ? { refresh: true } : undefined,
+        signal: options.signal,
+      }),
     listSshHosts: (signal?: AbortSignal) => http.get<SshHost[]>("/ssh-hosts", { signal }),
     createSshHost: (input: SshHostInput) => http.post<SshHost>("/ssh-hosts", input),
     updateSshHost: (hostId: string, input: SshHostInput) =>
@@ -102,9 +109,13 @@ export function createStudioApi(http: HttpClient) {
      * `version` is the `test_devices_version` the list was edited from. 409
      * `test_devices_changed` when the server's list moved on since (e.g. it cleared it), and
      * `environment_not_test` / `terminal_exited`; the server trims and de-duplicates entries.
+     * `disksVersion`: of the disk list on screen; 409 `disks_changed` if queried again since.
      */
-    setTerminalTestDevices: (terminalId: string, devices: string[], version: number) =>
-      http.put<Terminal>(`${terminalPath(terminalId)}/test-devices`, { devices, version }),
+    setTerminalTestDevices: (terminalId: string, devices: string[], version: number, disksVersion?: number) =>
+      http.put<Terminal>(
+        `${terminalPath(terminalId)}/test-devices`,
+        disksVersion === undefined ? { devices, version } : { devices, version, disks_version: disksVersion },
+      ),
     readTerminalOutput: (terminalId: string, options: { lines?: number } = {}) =>
       http.get<{ text: string }>(`${terminalPath(terminalId)}/output`, {
         query: { lines: options.lines },

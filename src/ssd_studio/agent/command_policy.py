@@ -8,11 +8,15 @@
 | `remote` hop | 실행하지 않는다(`refuse`). 승인을 묻지 않는다 |
 | 대화형 `container` hop | 실행은 한다. 실행하면 그 터미널의 지정을 지운다(`clear_designation`) |
 | 파괴적이 아님 | `force=False` |
+| 파괴적 + 대상 중 시스템 디스크가 있음(`disks`가 있을 때) | `force=True`. 역할·지정과 상관없다 |
 | 파괴적 + 환경 dev(또는 모름) | `force=True` |
 | 파괴적 + 환경 test | 아래 조건을 모두 만족하면 `force=False`, 아니면 `force=True` |
 
 test 환경의 조건: 지정을 적용할 수 있고(`designated`가 None이 아니고 비어 있지 않음), 모든 op가
 대상을 알며(`target_unknown=False`이고 대상이 하나 이상), 모든 대상이 지정에 포함된다(`covers`).
+
+`disks`(캐시된 목록의 색인)가 None이면 시스템 디스크 판별과 목록 보강(docs 7.3)이 없다. 별칭
+대응(`aliases`)은 hop이 있으면 쓰지 않는다(안쪽 장치 이름은 이 목록의 이름이 아닐 수 있다).
 
 `force=False`는 "모두 허용" 모드에서 묻지 않는다는 뜻이다. "일반" 모드는 언제나 묻는다.
 """
@@ -26,7 +30,7 @@ from typing import Literal, cast
 
 from ssd_studio.models import EnvironmentRole, ShellFamily
 from ssd_studio.safety import CommandRisk, DeviceOp, Hop, classify_command
-from ssd_studio.safety.devices import covers
+from ssd_studio.safety.devices import DiskIndex, covers, system_disk
 
 logger = logging.getLogger(__name__)
 
@@ -123,25 +127,43 @@ class CommandDecision:
     """`clear_designation`의 까닭(`test_devices_cleared` 이벤트의 `reason`)."""
     designation_used: bool = False
     """파괴적인데 지정 덕에 "모두 허용"에서 묻지 않는다. 입력 직전에 지정 상태를 다시 확인한다."""
+    system: frozenset[str] = frozenset()
+    """시스템 디스크에 걸린 op 대상(`system_disk`)."""
+    system_reasons: tuple[str, ...] = ()
+    """그 근거(카드·Claude 사유 표시용)."""
 
 
 def decide(
-    risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence[str] | None
+    risk: CommandRisk,
+    role: EnvironmentRole | None,
+    designated: Sequence[str] | None,
+    disks: DiskIndex | None = None,
+    *,
+    aliases: bool = False,
 ) -> CommandDecision:
     """`role`: 명령이 실행될 환경의 역할(None: 확인할 수 없음, dev로 본다).
 
     `designated`: 이 호출에 적용할 수 있는 테스트 SSD 지정. 터미널이 없거나, 줄이 깨끗하지 않거나,
     사용자가 마지막으로 조작했거나, 셸 프롬프트로 돌아왔는지 모르면(시한을 넘긴 명령, 에이전트
     입력, 사용자 입력 뒤) None이다.
+    `disks`: 명령이 도는 기계의 캐시된 목록 색인. `aliases`: 별칭 대응을 쓸 수 있는가(docs 7.4).
     """
     refuse = tuple(dict.fromkeys(hop.tool for hop in risk.hops if hop.kind == "remote"))
     clear = any(hop.kind == "container" and hop.interactive for hop in risk.hops)
     applies = role == "test" and designated is not None
     devices = tuple(designated or ()) if applies else ()
-    covered = frozenset(t for t in risk.targets if devices and covers(devices, t))
+    use_aliases = aliases and not risk.hops
+    covered = frozenset(
+        t for t in risk.targets if devices and covers(devices, t, disks, aliases=use_aliases)
+    )
+    system: dict[str, str] = {}
+    for t in risk.targets:  # 대상이나, 대상을 포함하는 지정 장치가 시스템 디스크면 묻는다
+        names = [t, *(d for d in devices if covers(d, t, disks, aliases=use_aliases))]
+        if reason := next(filter(None, (system_disk(n, disks) for n in names)), None):
+            system[t] = reason
     if not risk.destructive:
         force = False
-    elif not applies or not devices:
+    elif system or not applies or not devices:
         force = True
     else:
         force = not all(
@@ -149,7 +171,10 @@ def decide(
             for op in risk.ops
         )
     used = risk.destructive and applies and not force
-    return CommandDecision(refuse, force, clear, covered, applies, designation_used=used)
+    hit, reasons = frozenset(system), tuple(dict.fromkeys(system.values()))
+    return CommandDecision(
+        refuse, force, clear, covered, applies, "container_hop", used, hit, reasons
+    )
 
 
 def remote_hop_message(tools: Sequence[str]) -> str:

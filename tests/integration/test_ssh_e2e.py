@@ -25,6 +25,7 @@ import pytest
 from ssd_studio.errors import ConflictError
 from ssd_studio.models import Terminal
 from ssd_studio.services.artifacts import ArtifactSpec
+from ssd_studio.services.disks import LINUX_COMMAND, WINDOWS_SCRIPT, encoded_powershell
 from ssd_studio.services.environments import find_git_bash, find_posix_bash, find_ssh
 from ssd_studio.terminal import OutputEvent
 
@@ -491,3 +492,39 @@ async def test_server_shutdown_ends_the_open_terminal(studio: SshStudio) -> None
     (session,) = studio.server.sessions
     assert session.process and not await studio.wait_gone(session.process)
     assert len(clients) == 1 and not await studio.wait_gone(clients)
+
+
+# ---- 디스크 목록 (docs 5.4): 읽기 전용 조회 명령이 원격 셸에 그대로 도착한다 ----
+
+
+async def test_disk_inventory_on_a_posix_remote(studio: SshStudio) -> None:
+    inventory = await studio.services.disks.inventory(studio.environment_id)
+    assert studio.server.sessions[-1].command == LINUX_COMMAND
+    assert (inventory.machine, inventory.platform, inventory.version) == (
+        studio.environment_id,
+        "linux",
+        1,
+    )
+    if sys.platform == "win32":
+        # 원격 POSIX 셸이 Git Bash라 lsblk가 없다: 오류인 목록이 된다.
+        assert inventory.error is not None and "lsblk" in inventory.error, inventory
+        assert inventory.disks == []
+        assert studio.services.disks.index_for(studio.environment_id) is None
+    else:
+        assert inventory.error is None or "lsblk" in inventory.error, inventory
+
+
+@pytest.mark.parametrize("remote_family", ["powershell"], indirect=True)
+async def test_disk_inventory_on_a_windows_remote(studio: SshStudio) -> None:
+    inventory = await studio.services.disks.inventory(studio.environment_id)
+    assert studio.server.sessions[-1].command == encoded_powershell(WINDOWS_SCRIPT)
+    assert inventory.error is None, inventory
+    assert inventory.platform == "windows"
+    assert inventory.disks, inventory
+    assert all(d.path == f"\\\\.\\PhysicalDrive{d.number}" for d in inventory.disks)
+    # 이 기계의 부팅 디스크가 시스템 디스크로 보인다.
+    assert any(d.system for d in inventory.disks), inventory
+    index = studio.services.disks.index_for(studio.environment_id)
+    assert index is not None
+    boot = next(d for d in inventory.disks if d.system)
+    assert index.system_reason(f"disk:{boot.number}") is not None

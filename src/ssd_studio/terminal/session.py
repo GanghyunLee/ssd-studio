@@ -364,6 +364,8 @@ class TerminalSession:
         # 사용자가 지정한 테스트 SSD와 그 버전(바꿀 때마다 오른다. 실행 직전 재판정이 비교한다).
         self._test_devices: tuple[str, ...] = ()
         self._test_devices_version = 0
+        # SSH 호스트의 접속 설정을 바꾸기 전에 연 터미널(다시 지정할 수 없다).
+        self.host_changed = False
 
         self._status: str = "running"
         self._exit_code: int | None = None

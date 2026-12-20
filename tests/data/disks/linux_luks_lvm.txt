@@ -1,0 +1,157 @@
+@@lsblk
+{
+   "blockdevices": [
+      {
+         "name": "nvme0n1",
+         "kname": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "pkname": null,
+         "type": "disk",
+         "size": 1024209543168,
+         "model": "SAMSUNG MZVL21T0HCLR-00BL2",
+         "serial": "S64PNX0T123456",
+         "wwn": "eui.002538b231a1b2c3",
+         "tran": "nvme",
+         "maj:min": "259:0",
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme0n1p1",
+               "kname": "nvme0n1p1",
+               "path": "/dev/nvme0n1p1",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 629145600,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "259:1",
+               "fstype": "vfat"
+            },
+            {
+               "name": "nvme0n1p2",
+               "kname": "nvme0n1p2",
+               "path": "/dev/nvme0n1p2",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 1073741824,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "259:2",
+               "fstype": "ext4"
+            },
+            {
+               "name": "nvme0n1p3",
+               "kname": "nvme0n1p3",
+               "path": "/dev/nvme0n1p3",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 1022505943040,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "259:3",
+               "fstype": "crypto_LUKS",
+               "children": [
+                  {
+                     "name": "luks-0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+                     "kname": "dm-0",
+                     "path": "/dev/mapper/luks-0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d",
+                     "pkname": "nvme0n1p3",
+                     "type": "crypt",
+                     "size": 1022489165824,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "253:0",
+                     "fstype": "LVM2_member",
+                     "children": [
+                        {
+                           "name": "fedora-root",
+                           "kname": "dm-1",
+                           "path": "/dev/mapper/fedora-root",
+                           "pkname": "dm-0",
+                           "type": "lvm",
+                           "size": 75161927680,
+                           "model": null,
+                           "serial": null,
+                           "wwn": null,
+                           "tran": null,
+                           "maj:min": "253:1",
+                           "fstype": "xfs"
+                        },
+                        {
+                           "name": "fedora-swap",
+                           "kname": "dm-2",
+                           "path": "/dev/mapper/fedora-swap",
+                           "pkname": "dm-0",
+                           "type": "lvm",
+                           "size": 8589934592,
+                           "model": null,
+                           "serial": null,
+                           "wwn": null,
+                           "tran": null,
+                           "maj:min": "253:2",
+                           "fstype": "swap"
+                        },
+                        {
+                           "name": "fedora-home",
+                           "kname": "dm-3",
+                           "path": "/dev/mapper/fedora-home",
+                           "pkname": "dm-0",
+                           "type": "lvm",
+                           "size": 938735779840,
+                           "model": null,
+                           "serial": null,
+                           "wwn": null,
+                           "tran": null,
+                           "maj:min": "253:3",
+                           "fstype": "xfs"
+                        }
+                     ]
+                  }
+               ]
+            }
+         ]
+      }
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+24 28 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=8126452k,mode=755
+60 1 253:1 / / rw,relatime shared:1 - xfs /dev/mapper/fedora-root rw,attr2,inode64,noquota
+61 60 259:2 / /boot rw,relatime shared:3 - ext4 /dev/nvme0n1p2 rw
+62 61 259:1 / /boot/efi rw,relatime shared:4 - vfat /dev/nvme0n1p1 rw,fmask=0077
+63 60 253:3 / /home rw,relatime shared:5 - xfs /dev/mapper/fedora-home rw,attr2,inode64
+@@swaps
+Filename				Type		Size		Used		Priority
+/dev/dm-2                               partition	8388604		0		-2
+@@links
+/dev/disk/by-id/dm-name-fedora-root	/dev/dm-1
+/dev/disk/by-id/dm-name-luks-0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d	/dev/dm-0
+/dev/disk/by-id/nvme-SAMSUNG_MZVL21T0HCLR-00BL2_S64PNX0T123456	/dev/nvme0n1
+/dev/disk/by-id/nvme-SAMSUNG_MZVL21T0HCLR-00BL2_S64PNX0T123456-part3	/dev/nvme0n1p3
+/dev/fedora/home	/dev/dm-3
+/dev/fedora/root	/dev/dm-1
+/dev/fedora/swap	/dev/dm-2
+/dev/mapper/fedora-home	/dev/dm-3
+/dev/mapper/fedora-root	/dev/dm-1
+/dev/mapper/fedora-swap	/dev/dm-2
+/dev/mapper/luks-0a1b2c3d-4e5f-6a7b-8c9d-0e1f2a3b4c5d	/dev/dm-0
+@@nvme
+ctrl	nvme0	model	SAMSUNG MZVL21T0HCLR-00BL2              
+ctrl	nvme0	serial	S64PNX0T123456      
+ctrl	nvme0	firmware_rev	GXA7801Q
+ctrl	nvme0	subsysnqn	nqn.1994-11.com.samsung:nvme:PM9A1:M.2:S64PNX0T123456
+ctrl	nvme0	transport	pcie
+path	nvme0	nvme0c0n1
+subsys	nvme-subsys0	nqn.1994-11.com.samsung:nvme:PM9A1:M.2:S64PNX0T123456
+member	nvme-subsys0	nvme0
+member	nvme-subsys0	nvme0n1
+@@end

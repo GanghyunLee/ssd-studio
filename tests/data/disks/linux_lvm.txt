@@ -1,0 +1,132 @@
+@@lsblk
+{
+   "blockdevices": [
+      {
+         "name": "sda",
+         "kname": "sda",
+         "path": "/dev/sda",
+         "pkname": null,
+         "type": "disk",
+         "size": 480103981056,
+         "model": "INTEL SSDSC2KB480G8",
+         "serial": "PHYF912345AB480BGN",
+         "wwn": "0x55cd2e415102a1b2",
+         "tran": "sata",
+         "maj:min": "8:0",
+         "fstype": null,
+         "children": [
+            {
+               "name": "sda1",
+               "kname": "sda1",
+               "path": "/dev/sda1",
+               "pkname": "sda",
+               "type": "part",
+               "size": 1127219200,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:1",
+               "fstype": "vfat"
+            },
+            {
+               "name": "sda2",
+               "kname": "sda2",
+               "path": "/dev/sda2",
+               "pkname": "sda",
+               "type": "part",
+               "size": 2147483648,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:2",
+               "fstype": "ext4"
+            },
+            {
+               "name": "sda3",
+               "kname": "sda3",
+               "path": "/dev/sda3",
+               "pkname": "sda",
+               "type": "part",
+               "size": 476828106752,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:3",
+               "fstype": "LVM2_member",
+               "children": [
+                  {
+                     "name": "vg0-root",
+                     "kname": "dm-0",
+                     "path": "/dev/mapper/vg0-root",
+                     "pkname": "sda3",
+                     "type": "lvm",
+                     "size": 107374182400,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "253:0",
+                     "fstype": "ext4"
+                  },
+                  {
+                     "name": "vg0-swap",
+                     "kname": "dm-1",
+                     "path": "/dev/mapper/vg0-swap",
+                     "pkname": "sda3",
+                     "type": "lvm",
+                     "size": 8589934592,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "253:1",
+                     "fstype": "swap"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "sdb",
+         "kname": "sdb",
+         "path": "/dev/sdb",
+         "pkname": null,
+         "type": "disk",
+         "size": 3840755982336,
+         "model": "SAMSUNG MZ7LH3T8HMLT-00005",
+         "serial": "S455NY0M123456",
+         "wwn": "0x5002538e00112233",
+         "tran": "sata",
+         "maj:min": "8:16",
+         "fstype": null
+      }
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+24 28 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=8126452k,mode=755
+28 1 253:0 / / rw,relatime shared:1 - ext4 /dev/mapper/vg0-root rw,errors=remount-ro
+29 28 8:2 / /boot rw,relatime shared:3 - ext4 /dev/sda2 rw
+30 29 8:1 / /boot/efi rw,relatime shared:4 - vfat /dev/sda1 rw,fmask=0077,dmask=0077
+@@swaps
+Filename				Type		Size		Used		Priority
+/dev/dm-1                               partition	8388604		0		-2
+@@links
+/dev/disk/by-id/ata-INTEL_SSDSC2KB480G8_PHYF912345AB480BGN	/dev/sda
+/dev/disk/by-id/ata-INTEL_SSDSC2KB480G8_PHYF912345AB480BGN-part3	/dev/sda3
+/dev/disk/by-id/ata-SAMSUNG_MZ7LH3T8HMLT-00005_S455NY0M123456	/dev/sdb
+/dev/disk/by-id/dm-name-vg0-root	/dev/dm-0
+/dev/disk/by-id/dm-uuid-LVM-q1w2e3r4t5y6u7i8o9p0	/dev/dm-0
+/dev/disk/by-id/dm-name-vg0-swap	/dev/dm-1
+/dev/disk/by-id/lvm-pv-uuid-AbCdEf-1234-5678-9abc-DeFg-HiJk-LmNoPq	/dev/sda3
+/dev/disk/by-uuid/2b3c4d5e-6f70-4182-93a4-b5c6d7e8f901	/dev/dm-0
+/dev/mapper/vg0-root	/dev/dm-0
+/dev/mapper/vg0-swap	/dev/dm-1
+/dev/vg0/root	/dev/dm-0
+/dev/vg0/swap	/dev/dm-1
+@@nvme
+@@end

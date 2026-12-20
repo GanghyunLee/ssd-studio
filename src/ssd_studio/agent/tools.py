@@ -11,7 +11,8 @@
   (`command_policy.decide`). dev 환경은 언제나 `force`다. test 환경은 기존 공유 터미널에서, 사용자가
   마지막으로 조작하지 않은 깨끗한 줄이고, 모든 op의 대상을 알며 그 대상이 모두 그 터미널에 사용자가
   지정한 테스트 SSD에 포함될 때만 `force`를 내린다. 지정은 사용자만 REST로 하며 Tool에는 지정 API가
-  없다.
+  없다. 캐시된 디스크 목록(docs 5.4)이 있으면 같은 장치 판정을 보강하고, 시스템 디스크가 대상이면
+  역할·지정과 상관없이 `force`다. Tool은 목록을 조회하지 않는다.
 - 다른 호스트로 넘어가는 명령(`ssh` 등, `Hop.kind == "remote"`)은 묻지 않고 실행하지 않는다.
   대화형 컨테이너·VM 셸로 들어가는 명령은 실행하되, 입력하기 전에 그 터미널의 지정을 지운다.
 
@@ -75,6 +76,7 @@ from ssd_studio.models import (
     Terminal,
 )
 from ssd_studio.safety import CommandRisk, DeviceOp
+from ssd_studio.safety.devices import DiskIndex, system_disk
 from ssd_studio.terminal.session import AgentState, WriteGuard
 
 logger = logging.getLogger(__name__)
@@ -217,6 +219,10 @@ class _CommandCall:
     """그 터미널이 test 환경이면 지정 상태."""
     refusal: str | None = None
     """묻지 않고 실행하지 않는 까닭(셸이 아닌 산출물 터미널에 명령 실행). 모델에 오류로 돌려준다."""
+    disks: DiskIndex | None = None
+    """명령이 도는 기계의 캐시된 디스크 목록 색인."""
+    aliases: int | None = None
+    """지정에 목록의 별칭 대응을 쓸 수 있으면 판정 때 목록 버전(docs 7.4). 입력 직전에 비교한다."""
 
     @property
     def designated(self) -> tuple[str, ...] | None:
@@ -234,18 +240,26 @@ class _CommandCall:
         return (self.role, devices.version if devices else None)
 
 
+def _tagged(target: str, decision: CommandDecision) -> str:
+    tags: list[str] = []
+    if decision.designation_applies:
+        tags.append("테스트 SSD" if target in decision.covered else "지정 안 됨")
+    if target in decision.system:
+        tags.append("시스템 디스크")
+    return " ".join([target, *(f"[{tag}]" for tag in tags)])
+
+
 def _describe(op: DeviceOp, decision: CommandDecision | None = None) -> str:
     """카드에 보일 사유: 사유와 대상(모르는 대상이 있으면 그 표시).
 
-    test 환경에서 지정을 적용할 수 있으면 대상마다 지정에 포함됐는지 붙인다.
+    test 환경에서 지정을 적용할 수 있으면 대상마다 지정에 포함됐는지, 시스템 디스크면 그 표시를
+    붙인다.
     """
     if not op.targets:
         return f"{op.reason} (대상 모름)"
     targets = list(op.targets)
-    if decision is not None and decision.designation_applies:
-        targets = [
-            f"{t} [테스트 SSD]" if t in decision.covered else f"{t} [지정 안 됨]" for t in targets
-        ]
+    if decision is not None:
+        targets = [_tagged(t, decision) for t in targets]
     unknown = ", 그 밖에 모르는 대상" if op.target_unknown else ""
     return f"{op.reason} (대상: {', '.join(targets)}{unknown})"
 
@@ -262,7 +276,10 @@ def _designation_note(call: _CommandCall, decision: CommandDecision) -> str | No
     if not devices.devices:
         return "지정 없음"
     note = f"지정: {', '.join(devices.devices)}"
-    if not decision.force:
+    system = sorted(decision.covered & decision.system)
+    if system:
+        note += f" — 지정에 포함되지만 시스템 디스크라 묻는다({', '.join(system)})"
+    elif not decision.force:
         note += " — 모든 대상이 지정에 포함됨(모두 허용 모드에서는 묻지 않음)"
     return note
 
@@ -290,6 +307,8 @@ def _request(
     warning = _DESTRUCTIVE_WARNING if found else _UNDECIDABLE_WARNING
     reasons = list(dict.fromkeys([*found, *unknown]))
     details.update({"경고": warning, "사유": reasons})
+    if decision.system_reasons:
+        details["시스템 디스크"] = list(decision.system_reasons)
     note = _designation_note(call, decision)
     if note is not None:
         details.setdefault("테스트 SSD", note)
@@ -581,6 +600,18 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
             blocked = "터미널 줄이 깨끗한 프롬프트라고 확인되지 않음"
         return _TestDevices(terminal.id, state.devices, state.version, state.user_activity, blocked)
 
+    def _disks(self, environment_id: str | None) -> DiskIndex | None:
+        """그 실행 환경 machine의 캐시된 디스크 목록 색인. 조회하지 않는다."""
+        if environment_id is None:
+            return None
+        return self._scope.services.disks.index_for(environment_id)
+
+    def _aliases(self, devices: _TestDevices | None) -> int | None:
+        """지정에 별칭 대응을 쓸 수 있는가(지정할 때나 그 뒤의 목록이 캐시에 있다)."""
+        if devices is None or devices.blocked is not None:
+            return None
+        return self._scope.services.disks.aliases_allowed(devices.terminal_id, devices.version)
+
     def _terminal_line(self, terminal: Terminal | None) -> TerminalLine:
         """그 터미널이 마지막으로 깨끗한 프롬프트였다고 아는 때 뒤로 에이전트가 보낸 글."""
         if terminal is None:
@@ -703,7 +734,8 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         if remote and self.allows_remote_hops and devices is not None and not devices.blocked:
             blocked = replace(devices, blocked=_REMOTE_HOP_BLOCKED)
             call = replace(call, test_devices=blocked)
-        decision = decide(risk, call.role, call.designated)
+        aliases = call.aliases is not None
+        decision = decide(risk, call.role, call.designated, call.disks, aliases=aliases)
         if remote and self.allows_remote_hops:
             # 공유 터미널에서는 원격 셸이 남을 수 있다(대화형 접속, 시한 초과). 그 뒤 원격에서 끝난
             # 명령이 프롬프트 확인을 풀어도 이 기계의 지정이 원격 장치에 쓰이지 않게, 대화형
@@ -743,25 +775,29 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
                 call.terminal_id, decision.clear_reason
             )
 
-    @staticmethod
-    def _write_guard(call: _CommandCall, decision: CommandDecision) -> WriteGuard | None:
+    def _write_guard(self, call: _CommandCall, decision: CommandDecision) -> WriteGuard | None:
         """지정 덕에 묻지 않은 파괴적 호출: 입력 직전(서비스의 쓰기 락 안)에 확인할 조건.
 
         판정과 입력 사이에는 대기가 있다(사용자 입력이 멎기를 기다림, Ctrl-C 뒤 정리, 쓰기 락).
         그사이 지정이 바뀌었거나, 사용자가 조작했거나, 프롬프트로 돌아왔는지 모르게 됐으면
         입력하지 않는다(`approval_stale`). 같은 호출이 지정을 지웠으면(대화형 컨테이너 진입)
-        버전이 달라 역시 입력하지 않는다.
+        버전이 달라 역시 입력하지 않는다. 별칭 대응을 썼으면 그사이 디스크 목록이 바뀌어도(다시
+        조회) 입력하지 않는다.
         """
         devices = call.test_devices
         if not decision.designation_used or devices is None:
             return None
-        version, activity = devices.version, devices.user_activity
+        version, activity, listed = devices.version, devices.user_activity, call.aliases
+        disks = self._scope.services.disks
 
         def guard(state: AgentState) -> bool:
             return (
                 state.version == version
                 and state.user_activity == activity
                 and not state.prompt_unknown
+                and (
+                    listed is None or disks.aliases_allowed(devices.terminal_id, version) == listed
+                )
             )
 
         return guard
@@ -848,10 +884,26 @@ class TerminalListTool(_StudioTool[NoInput]):
                     line += " | SSD test PC"
             elif terminal.environment.role == "test":
                 # 지정은 사용자만 바꾼다. 에이전트는 어느 장치에 묻지 않고 쓸 수 있는지만 안다.
-                devices = ", ".join(terminal.test_devices) or "none"
-                line += f" | SSD test PC, test SSDs set by the user: {one_line(devices, 300)}"
+                index = self._disks(terminal.environment.id)  # 캐시만 읽는다
+                devices = (
+                    ", ".join(_device_label(d, index) for d in terminal.test_devices) or "none"
+                )
+                line += f" | SSD test PC, test SSDs set by the user: {one_line(devices, 600)}"
             lines.append(line)
         return "\n".join(lines)
+
+
+def _device_label(device: str, index: DiskIndex | None) -> str:
+    """`terminal_list`의 지정 장치: 캐시된 목록에서 찾으면 모델·일련번호와 시스템 디스크 표시."""
+    if index is None:
+        return device
+    label, found = device, index.identity(device)
+    if found is not None and len(found) == 1:
+        model, serial = found[0]
+        label += f" ({model + ', ' if model else ''}S/N {serial})"
+    if system_disk(device, index) is not None:
+        label += " [system disk: destructive ops always ask]"
+    return label
 
 
 class TerminalReadInput(BaseModel):
@@ -986,6 +1038,7 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
         left_over = _left_over(line)
         if left_over is not None:
             details["줄에 남은 입력"] = left_over[1]
+        devices = self._test_devices(terminal, line)
         return _CommandCall(
             details,
             args.command,
@@ -994,7 +1047,9 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
             where=(args.terminal_id, environment.id if environment else None, line),
             role=environment.role if environment else None,
             terminal_id=args.terminal_id,
-            test_devices=self._test_devices(terminal, line),
+            test_devices=devices,
+            disks=self._disks(environment.id if environment else None),
+            aliases=self._aliases(devices),
         )
 
     async def run(self, args: TerminalRunInput, ctx: ToolContext) -> str:
@@ -1054,6 +1109,7 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
         if not line.clean:
             details["줄에 남은 입력"] = _show_line(line)
         composed = _compose_input(line, args.text + ("\r" if args.press_enter else ""))
+        devices = self._test_devices(terminal, line)
         return _CommandCall(
             details,
             composed.text,
@@ -1063,7 +1119,9 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
             where=(args.terminal_id, environment.id if environment else None, line),
             role=environment.role if environment else None,
             terminal_id=args.terminal_id,
-            test_devices=self._test_devices(terminal, line),
+            test_devices=devices,
+            disks=self._disks(environment.id if environment else None),
+            aliases=self._aliases(devices),
         )
 
     async def run(self, args: TerminalSendInputInput, ctx: ToolContext) -> str:
@@ -1153,6 +1211,7 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
             family,
             where=(args.environment_id, cwd),
             role=environment.role if environment else None,
+            disks=self._disks(args.environment_id),
         )
 
     async def run(self, args: ExecCommandInput, ctx: ToolContext) -> str:
@@ -1306,6 +1365,8 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
             role=role,
             terminal_id=terminal_id,
             test_devices=test_devices,
+            disks=self._disks(artifact.environment_id),
+            aliases=self._aliases(test_devices),
         )
 
     async def run(self, args: ArtifactRunInput, ctx: ToolContext) -> str:

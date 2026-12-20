@@ -128,6 +128,7 @@ Agent Tool ───────────┘            (StudioServices)
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD, 실행 환경 역할 |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 테스트 SSD 지정 |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
+| `DiskService` | 실행 환경별 디스크 목록 조회(읽기 전용)·캐시, 테스트 SSD 지정의 장치 식별 기록과 장치 바뀜 확인(5.4, 7.4) |
 | `ArtifactService` | 프로젝트별 CLI 산출물 등록, 명령 줄 생성, 사용자 실행(새 산출물 터미널, 9.3) |
 | `EventBus` | 상태 변경 알림(`projects_changed`, `terminals_changed`, …) |
 
@@ -163,6 +164,28 @@ Artifact    { id, project_id, name, kind: "program"|"command", path?, command?, 
             kind "program": path(+ args). kind "command": command(실행 환경 셸 문법의 명령 줄).
             기본 "program" (9.1)
 ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
+DiskInventory { environment_id, machine, platform: "linux"|"windows"|null, version: int,
+              fetched_at?, disks: Disk[], stacked: StackedDevice[], warnings: string[],
+              error?, note?, last_good?: DiskInventory }        (5.4)
+            machine: 목록을 공유하는 단위. "local"(Studio 서버 기계. Windows의 PowerShell·CMD·Git
+            Bash가 공유), "wsl:<배포판>", "ssh:<host_id>". version: machine별로 조회할 때마다 오른다
+            (서버 시작 시 0, 첫 조회가 1). error가 있으면 disks·stacked는 비어 있고, 그 machine에서
+            앞서 성공한 조회가 있으면 last_good이 그 목록이다(그 last_good은 비어 있다)
+Disk        { path, number?, model?, serial?, wwn?, size?, bus?, by_id: string[], aliases: string[],
+              gitbash_path?, partitions: DiskPartition[], nvme?: NvmeInfo,
+              system: bool, system_reasons: string[] }
+            path: Linux "/dev/<kname>", Windows "\\.\PhysicalDriveN"(number가 N). wwn: Linux WWN·
+            EUI·NGUID, Windows UniqueId. bus: lsblk TRAN, Windows BusType. aliases: by-id 밖의 다른
+            이름(by-path, /dev/<vg>/<lv> 등 이 디스크를 가리키는 링크, Windows "disk:N").
+            gitbash_path: Windows에서 Git Bash(Cygwin)가 쓰는 /dev/sdX
+DiskPartition { path, number?, size?, fstype?, mountpoints: string[], drive_letter?, aliases: string[],
+              gitbash_path? }
+            Windows path는 "disk:N:pM"(표시·내부 키), drive_letter는 "E:"
+NvmeInfo    { subsystem?, subsysnqn?, controllers: NvmeController[] }
+NvmeController { path, model?, serial?, firmware?, transport? }   path: "/dev/nvmeK"
+StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mountpoints: string[] }
+            Linux dm·md 장치(LVM, dm-crypt, md RAID, dm-multipath). path "/dev/mapper/vg-root",
+            kname_path "/dev/dm-0", parents는 바로 아래 장치의 "/dev/<kname>"
 ```
 
 `location`은 UI와 에이전트 Context 모두에서 실행 대상을 구분하는 기준이다.
@@ -199,6 +222,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | DELETE | `/projects/{id}/worktrees/{workspace_id}` | `?force=&close_terminals=` → `{removed, already_removed, leftover_path}`. main worktree는 거부(409 `main_worktree`). 실행 중인 터미널이 있으면 409 `worktree_in_use`(`close_terminals=true`면 그 Workspace의 터미널을 닫고 진행). Git 등록이 지워졌으면 폴더 삭제에 실패해도 성공으로 보고 남은 폴더를 `leftover_path`로 알린다(빈 폴더만 지우고 재귀 삭제하지 않음). 이미 제거한 Workspace 재요청은 `already_removed: true` |
 | GET | `/environments?refresh=` | `Environment[]`. `refresh=true`면 로컬 셸을 다시 탐지한다 |
 | PUT | `/environments/{id}/role` | `{role: "dev"\|"test"}` → `Environment`. 실행 환경 역할(7.1) |
+| GET | `/environments/{id}/disks?refresh=` | `DiskInventory`(5.4). 캐시가 없거나 `refresh=true`면 조회한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
 | GET/POST | `/ssh-hosts` | `SshHost[]` / 생성 |
 | PUT/DELETE | `/ssh-hosts/{id}` | 수정 / 삭제 |
 | GET | `/ssh-hosts/discovered` | `~/.ssh/config`의 Host 항목 |
@@ -207,7 +231,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | PATCH | `/terminals/{id}` | `{title}` |
 | DELETE | `/terminals/{id}` | 세션 종료 |
 | POST | `/terminals/{id}/takeover` | 사용자가 에이전트로부터 제어권 회수 `{interrupt: bool}` |
-| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int}` → `Terminal`. 테스트 SSD 목록 전체를 바꾼다. `version`은 화면이 본 `test_devices_version`이고 필수다(7.4). 산출물 터미널은 409 `not_shell_terminal` |
+| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int, disks_version?: int}` → `Terminal`. 테스트 SSD 목록 전체를 바꾼다. `version`은 화면이 본 `test_devices_version`이고 필수다(7.4). `disks_version`은 화면이 보던 디스크 목록의 `version`이고, 지금 목록과 다르면 409 `disks_changed`(7.4). SSH 호스트 접속 설정을 바꾸기 전에 연 터미널은 409 `environment_changed`. 산출물 터미널은 409 `not_shell_terminal` |
 | GET | `/terminals/{id}/output` | `?lines=` → `{text}` (ANSI 제거) |
 | GET | `/projects/{id}/artifacts` | `Artifact[]` |
 | POST | `/projects/{id}/artifacts` | `{name, kind?, path?, command?, environment_id, args?, cwd?, description?}` → `Artifact`. 검증은 9.1 |
@@ -227,7 +251,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 | C→S | `{type:"input", data}` , `{type:"resize", cols, rows}` |
 | S→C | `{type:"output", data}` (접속 직후 버퍼 재생 포함), `{type:"state", terminal: Terminal}`, `{type:"input_rejected", reason}` |
 
-`/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다. 테스트 SSD 지정이 사용자 조작 밖에서 지워지면 `{type: "test_devices_cleared", terminal_id, reason: "exited"|"container_hop"|"remote_hop"|"role_changed"}`를 보낸다(7.4).
+`/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다. 테스트 SSD 지정이 사용자 조작 밖에서 지워지면 `{type: "test_devices_cleared", terminal_id, reason: "exited"|"container_hop"|"remote_hop"|"role_changed"|"device_changed"|"host_changed"}`를 보낸다(7.4). 디스크 목록을 새로 조회하면 `{type: "disks_changed", machine}`을 보낸다(5.4). UI는 그 machine의 목록을 캐시로 다시 읽는다(`refresh` 없이).
 
 ### 4.4 Agent
 
@@ -270,6 +294,48 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 로컬 셸(PowerShell/cmd/Git Bash/bash)은 cwd가 없으면 실행 전에 422 `invalid_request`로 거부한다.
 
 `EnvironmentService.set_protected_env(names)`로 지정한 변수(Provider API 키 등)는 모든 `LaunchSpec.unset_env`에 들어간다. 터미널과 exec 자식은 이 변수를 상속하지 않는다. ProjectService도 같은 목록(`ProtectedEnv`, `create_services`가 두 서비스에 같은 객체를 넘긴다)으로 git 자식(저장소 hook 등)의 환경에서 뺀다. Windows에서는 대소문자를 구분하지 않는다. 상속한 `WSLENV`에서도 빠지고, SSH는 로컬 ssh 프로세스 환경에서 빼므로 `SendEnv`로도 넘어가지 않는다. `spec.env`에 명시한 값은 그대로 넘긴다.
+
+### 5.4 디스크 목록 (`DiskService`)
+
+실행 환경의 디스크 목록을 읽기 전용 명령으로 조회해 서버 메모리에 machine별로 캐시한다. 테스트 SSD 지정 UI(7.4), 같은 장치 판정(7.3), 시스템 디스크 판별(7.5)이 쓴다. 장치에 쓰는 명령은 실행하지 않는다. 루트·관리자 권한 없이 도는 명령만 쓴다.
+
+| 실행 환경 | machine | 조회 경로 | 명령 |
+|---|---|---|---|
+| 로컬 PowerShell·CMD·Git Bash (Windows) | `local` | `ExecService`, 로컬 `powershell` 실행 환경 | Windows 스크립트 |
+| 로컬 `bash` (Linux 서버) | `local` | `ExecService`, `bash` | Linux 스크립트 |
+| WSL | `wsl:<배포판>` | `ExecService` | Linux 스크립트. `note`: "WSL VM의 가상 디스크 목록이다(Windows 물리 디스크가 아니다)" |
+| SSH `remote_shell=posix` | `ssh:<id>` | `ExecService`(`BatchMode=yes`, 키 인증만) | Linux 스크립트 |
+| SSH `remote_shell=powershell`·`cmd` | `ssh:<id>` | 같음 | `powershell -NoProfile -NonInteractive -EncodedCommand <Windows 스크립트>` |
+
+- 비밀번호 인증 호스트는 `BatchMode`에서 접속에 실패한다. ssh가 접속하지 못하면(종료 코드 255) `error`는 "SSH로 접속하지 못했다(디스크 목록은 키 인증으로 접속되는 호스트에서만 조회한다)"와 ssh stderr 마지막 줄이다. 공유 터미널에 조회 명령을 입력하는 방식은 쓰지 않는다(사용자 입력과 겹친다).
+- 시한 30초. 실패(실행 불가, 시한 초과, 종료 코드, 출력 해석 실패)는 `error`가 있는 목록이 되고 캐시에 남는다. 화면은 까닭을 보이고 직접 입력으로 떨어진다. 다시 조회는 `refresh=true`다.
+- 실패해도 그 machine의 마지막 성공 목록은 버리지 않는다. 시스템 디스크 판별과 multipath 교정(더 묻는 방향)은 그 목록으로 계속 하고, 별칭 대응(덜 묻는 방향)은 다음 성공까지 쓰지 않는다(7.3, 7.5). 응답의 `last_good`이 그 목록이다. 한 번도 성공하지 못했으면 목록이 없는 것과 같다.
+- SSH 호스트의 접속 설정(`host`, `port`, `user`, `identity_file`, `remote_shell`)을 고치거나 호스트를 지우면 그 machine의 캐시와 마지막 성공 목록을 버리고 `version`을 올린 뒤 `disks_changed`를 보낸다(같은 id가 다른 기계를 가리킬 수 있어서다). 이름·역할만 바꾸면 목록을 버리지 않는다. 화면이 들고 있던 `disks_version`은 409 `disks_changed`를 받는다. 그때 진행 중이던 조회의 결과는 오류 목록("조회하는 동안 SSH 호스트 설정이 바뀌었다. 다시 조회하라", `last_good` 없음)이 된다. 그 호스트로 열려 있던 터미널은 바꾸기 전 설정으로 접속한 세션이라 새 목록으로 확인할 수 없으므로, 지정을 지우고(`host_changed`) 그 터미널에서는 다시 지정하지 못한다(409 `environment_changed`, 7.4).
+- 같은 machine의 조회는 하나씩 한다. 조회 중에 온 요청은 그 결과를 함께 받는다.
+- 조회가 끝나면(실패 포함) `version`이 오르고 `disks_changed`를 보낸다. 성공한 조회면 그 뒤 장치 바뀜을 확인한다(7.4).
+- 명령마다 다시 조회하거나 정기적으로 감시하지 않는다. 사용자가 화면에서 조회·새로고침할 때만 조회한다(테스트 SSD 줄이 처음 보일 때 캐시가 없으면 한 번 조회한다).
+
+**Linux 스크립트**(POSIX sh, `LC_ALL=C`). 구획 표식(`@@lsblk` 등) 뒤에 출력을 이어 쓰고 서버가 나눠 읽는다. 일부 구획이 실패하면 나머지로 만든 목록과 `warnings`를 낸다. lsblk가 없거나 JSON을 지원하지 않으면(util-linux 2.27 미만) `error`다. nvme-cli에 의존하지 않는다.
+
+| 구획 | 명령 | 쓰는 곳 |
+|---|---|---|
+| `lsblk` | `lsblk -J -b -o NAME,KNAME,PATH,PKNAME,TYPE,SIZE,MODEL,SERIAL,WWN,TRAN,MAJ:MIN,FSTYPE`. 실패하면 `PATH` 없이 다시(첫 시도의 stderr는 버린다). 둘 다 실패하면 `@@failed` 뒤에 낸 오류가 `error`가 된다 | 장치 트리. PATH가 없으면 dm 장치는 `/dev/mapper/<NAME>`, 그 밖은 `/dev/<KNAME>`. 값이 문자열인 옛 출력도 읽는다. loop·rom·ram·zram은 버린다 |
+| `mountinfo` | `cat /proc/self/mountinfo` | 마운트 위치. lsblk의 `MOUNTPOINT`는 한 곳만 보이고(WSL에서 `/`가 빠지는 것을 확인했다) `MOUNTPOINTS`는 2.37 이상이라 쓰지 않는다. `major:minor`로 lsblk 장치(`MAJ:MIN`)를 찾고, 없으면(btrfs 등) 마운트 원본 경로로 찾는다 |
+| `swaps` | `cat /proc/swaps` | 스왑 장치. 스왑 파일은 버린다 |
+| `links` | `/dev/disk/by-*/*`, `/dev/*/*` 중 블록 장치를 가리키는 링크와 `readlink -f` | 별칭(by-id, by-path, by-uuid, `/dev/mapper/*`, `/dev/<vg>/<lv>`, `/dev/md/*`) |
+| `nvme` | `/sys/class/nvme/nvme*/{model,serial,firmware_rev,subsysnqn,transport}`와 그 아래 `nvme*` 항목, `/sys/class/nvme-subsystem/nvme-subsys*/subsysnqn`과 그 아래 `nvme*` 항목 | 컨트롤러와 네임스페이스 대응(아래) |
+
+- 디스크: 부모가 없는 장치(`TYPE`과 상관없다. 버린 loop·rom·ram·zram 제외). 파티션: `TYPE=part`. 그 밖은 `stacked`이고 lsblk 트리의 부모를 모두 `parents`에 둔다(md RAID1처럼 부모가 여럿일 수 있다). bcache·drbd처럼 lsblk가 `TYPE=disk`로 내더라도 부모가 있으면 `stacked`다.
+- NVMe 대응: 컨트롤러 `nvmeK` 디렉터리 아래 항목 `nvmeKnY`는 비 multipath 네임스페이스 `/dev/nvmeKnY`, `nvmeScKnY`는 네이티브 multipath 경로로 그 네임스페이스는 서브시스템 S의 `/dev/nvmeSnY`다. 컨트롤러가 속한 서브시스템은 서브시스템 디렉터리 아래 `nvmeK` 항목으로, 없으면 `subsysnqn`이 같은 것으로 정한다. 네임스페이스 디스크의 `nvme.controllers`는 그 네임스페이스로 가는 경로가 있는 컨트롤러다.
+
+**Windows 스크립트**(PowerShell 5.1 호환, 출력 UTF-8, 진행률 끔). `Get-Disk`의 Number, FriendlyName, Model, SerialNumber, BusType, Size, IsBoot, IsSystem, UniqueId와 `Get-Partition`의 DiskNumber, PartitionNumber, DriveLetter, IsBoot, IsSystem, Size, Type을 `[pscustomobject]@{disks=@(…); partitions=@(…); warnings=@(…)} | ConvertTo-Json -Depth 4 -Compress` 하나로 `@@json` 표식 뒤에 낸다(서버는 마지막 표식 뒤만 읽는다. 원격 셸 프로필의 출력이 앞에 붙어도 된다). ASCII 밖 글자는 `\uXXXX`로 낸다. 배열은 `@()`로 감싸 항목이 하나여도 배열이게 하고, 읽을 때도 객체 하나·`{value: […]}` 꼴을 배열로 받는다. DriveLetter는 문자열로 바꾸고 빈 문자(`\0`)는 없음으로 본다. `Get-Partition`이 실패하면 디스크만 내고 경고한다.
+
+- `gitbash_path`: Git Bash(Cygwin)는 디스크 N을 `/dev/sd<N의 글자>`(0=`a`, 25=`z`, 26=`aa` …), 그 파티션 M을 `/dev/sd<글자><M>`으로 보인다. 이 PC에서 `/proc/partitions`의 디스크·파티션 번호와 드라이브 문자가 `Get-Partition`과 일치함을 확인했다. 이 이름은 Git Bash 실행 환경(`gitbash`, Windows의 Claude `Bash`)의 판정에만 쓴다(7.3).
+
+**시스템 디스크.** `system_reasons`에 근거를 적는다.
+
+- Linux: `/`, `/boot`, `/boot/efi`, `/efi`에 마운트된 장치와 스왑 장치에서 `parents`를 따라 올라가 닿는 디스크 전부(LVM, md, dm-crypt를 거친다). 예: "`/` ← /dev/mapper/vg-root ← /dev/sda3". WSL은 배포판의 루트 VHD가 여기에 걸린다. 이 마운트 위치의 장치를 목록에서 찾지 못하면(ZFS 등) 경고("`/`의 장치 X를 목록에서 찾지 못해 시스템 디스크를 판별하지 못했다")를, 찾았지만 부모를 따라 디스크에 닿지 못하면(loop 위의 `/` 등) "…를 디스크까지 따라가지 못해 …" 경고를 내고 그 근거는 빠진다. zram·ram 스왑은 디스크가 없으므로 경고하지 않는다.
+- Windows: `IsBoot` 또는 `IsSystem`인 디스크. 근거는 "부팅 디스크(IsBoot, C:)", "시스템 디스크(IsSystem)".
 
 ## 6. Agent 연동
 
@@ -402,7 +468,7 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 - 실행 환경 역할(7.1)이 "묻지 않고 장치에 쓸 수 있는 곳"의 기준이다.
 - 분류기(7.2)는 명령 문자열에서 장치 작업(op)과 그 대상, 다른 호스트·컨테이너 진입(hop)을 찾는다.
-- 테스트 PC의 터미널에서는 사용자가 지정한 테스트 SSD(7.3, 7.4)만 대상인 작업을 "모두 허용"에서 묻지 않는다.
+- 테스트 PC의 터미널에서는 사용자가 지정한 테스트 SSD(7.3, 7.4)만 대상인 작업을 "모두 허용"에서 묻지 않는다. 시스템 디스크(5.4)가 대상이면 지정했어도 묻는다(7.5).
 - 판정 규칙(7.5)은 Studio 명령 Tool과 Claude 자체 셸(7.7)이 함께 쓴다.
 
 ### 7.1 실행 환경 역할
@@ -509,7 +575,21 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
 
 ### 7.3 같은 장치 판정 `covers()`
 
-`ssd_studio.safety.devices.covers(designated: str | Iterable[str], target: str) -> bool`. 지정한 장치 중 하나가 `target`과 같거나 그 상위 장치면 참이다. 장치 목록을 조회하지 않고 문자열만 보는 순수 함수이며 예외를 던지지 않는다.
+```python
+# ssd_studio/safety/devices.py — 순수 함수. 조회하지 않고 예외를 던지지 않는다.
+class DiskIndex:
+    def __init__(self, inventory: DiskInventory, *, gitbash: bool = False): ...
+    # 목록(5.4)에서 이름 → 장치 키, 부모, NVMe 컨트롤러↔네임스페이스, 시스템 디스크를 찾는 색인.
+    # gitbash: Windows 목록의 Git Bash 이름(/dev/sdX)도 쓴다. error가 있는 목록은 빈 색인이다.
+
+def covers(designated: str | Iterable[str], target: str,
+           disks: DiskIndex | None = None, *, aliases: bool = False) -> bool
+def system_disk(target: str, disks: DiskIndex | None) -> str | None   # 시스템 디스크면 근거 한 줄
+```
+
+`covers`는 지정한 장치가 `target`과 같거나 그 상위 장치면 참이다. `disks`가 None이면 아래 문자열 규칙만 쓴다(목록이 없거나 조회가 실패했을 때, 지금까지와 같은 동작). `DiskIndex`는 `ssd_studio.models.DiskInventory`만 받으므로 `safety`는 `services`를 import하지 않는다.
+
+**문자열 규칙.**
 
 - 문자열이 같으면 같은 장치다. 빈 값은 아무것도 포함하지 않는다.
 - Windows 꼴(`\\.\PhysicalDriveN`, `disk:N`, `E:`, `volume:N`)은 대소문자를 가리지 않는다. `\\.\PhysicalDriveN`(`\\?\…`, `//./…` 꼴 포함)과 `disk:N`은 같은 장치다. `disk:N`과 `E:`, `volume:N`은 서로 대응하지 않는다.
@@ -521,7 +601,23 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
   - `/dev/sgN` → 그 자신만
 - 반대 방향은 포함하지 않는다. 파티션이나 네임스페이스만 지정했으면 디스크·컨트롤러를 대상으로 하는 작업은 묻는다.
 - by-id, mapper, md 같은 그 밖의 경로는 문자열이 같을 때만 같은 장치다.
-- 한계: NVMe 네이티브 multipath에서는 `/dev/nvmeXnY`의 X가 서브시스템 번호라 컨트롤러 `/dev/nvmeX`의 번호와 다를 수 있다. 그러면 컨트롤러 규칙이 다른 장치를 포함하거나 같은 장치를 빠뜨린다. 그런 테스트 PC에서는 네임스페이스 단위로 지정한다.
+- 한계: NVMe 네이티브 multipath에서는 `/dev/nvmeXnY`의 X가 서브시스템 번호라 컨트롤러 `/dev/nvmeX`의 번호와 다를 수 있다. 목록이 없으면 컨트롤러 규칙이 다른 장치를 포함하거나 같은 장치를 빠뜨린다.
+
+**목록으로 하는 보강.** 방향에 따라 쓸 수 있는 목록이 다르다.
+
+| 보강 | 방향 | 쓰는 목록 |
+|---|---|---|
+| multipath 교정: 문자열 규칙이 컨트롤러 `/dev/nvmeK`가 `target`을 포함한다고 해도, 목록이 그 컨트롤러와 `target`의 네임스페이스를 알고 그 네임스페이스로 가는 경로가 그 컨트롤러에 없으면 포함하지 않는다. 목록에 네이티브 multipath(네임스페이스와 컨트롤러 번호가 어긋난 경로)가 하나라도 있으면, 컨트롤러나 네임스페이스 중 목록에 없는 쪽이 있을 때와 `/dev/ngXnY`일 때 컨트롤러 규칙을 쓰지 않는다(문자열이 같을 때만 포함). 그런 목록이 아니면 `/dev/ngXnY`는 `/dev/nvmeXnY`로 본다 | 더 묻는다 | 알고 있는 목록(`disks`가 있으면. 마지막 성공 목록 포함, 5.4) |
+| 별칭 대응: 지정과 `target`을 목록의 장치 키로 바꿔 비교한다. 아래 | 덜 묻는다 | `aliases=True`일 때만. 호출자가 정한다(7.4, 7.5) |
+
+별칭 대응(`aliases=True`):
+
+- 이름 → 장치 키: Linux는 `/dev/<kname>`. 장치 경로, lsblk PATH(`/dev/mapper/…`), `links` 구획의 링크(by-id, by-path, `/dev/<vg>/<lv>` …)가 모두 그 키로 간다. Windows는 디스크 `\\.\PhysicalDriveN`·`disk:N`, 파티션은 드라이브 문자 `E:`·`\\.\E:`, Git Bash 색인이면 `/dev/sdX`·`/dev/sdXM`도.
+- 포함: 지정 키 집합 D에 대해 키 T는 T ∈ D이거나, T의 부모가 있고 그 부모가 모두 포함되면 포함된다. 디스크는 그 파티션과 그 위의 LVM·dm-crypt를 포함하고, md RAID처럼 부모가 여럿이면 모두 지정에 들어야 한다. 지정한 NVMe 컨트롤러는 그 경로가 있는 네임스페이스를 포함한다(multipath 서브시스템 번호가 달라도).
+- 예: `/dev/nvme1n1` 지정 → `/dev/disk/by-id/nvme-Samsung_…-part1` 포함. `\\.\PhysicalDrive2` 지정 → 그 디스크의 `E:` 포함(반대 방향 `E:` 지정 → `disk:2`는 포함하지 않는다). Git Bash에서 `disk:1` 지정 → `/dev/sdb1` 포함.
+- 이름을 목록에서 찾지 못하면 별칭 대응은 거짓이다(문자열 규칙 결과만 남는다).
+
+**`system_disk(target, disks)`**: `target`이 시스템 디스크(5.4)이거나 그 파티션·하위 장치(파티션 위의 LVM 등)이거나, 시스템 디스크인 네임스페이스로 가는 경로가 있는 NVMe 컨트롤러면 근거를 돌려준다. 별칭으로 찾고(더 묻는 방향이라 알고 있는 목록이면 쓴다), 목록에서 찾지 못한 이름은 문자열 규칙으로 시스템 디스크에 포함되는지 본다(목록을 만든 뒤 생긴 `/dev/sda5` 등, 시스템 네임스페이스로 가는 컨트롤러). `/dev/ngXnY`는 `/dev/nvmeXnY`가 시스템이면 시스템으로 본다. multipath로 번호가 어긋난 목록에서는 ng 이름의 X가 컨트롤러 번호(경로별 문자 장치)인지 서브시스템 번호(multipath 헤드)인지 이름으로 정할 수 없으므로, `/dev/nvmeXnY`와 컨트롤러 `/dev/nvmeX`가 경로를 가진 nsid Y 네임스페이스 중 하나라도 시스템이면 시스템으로 본다. `volume:N`, `\\.\HarddiskVolumeN`, `/dev/sgN`은 대응하지 않는다(7.8).
 
 ### 7.4 테스트 SSD 지정
 
@@ -533,12 +629,20 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
   |---|---|
   | 산출물 터미널(9.3) | 409 `not_shell_terminal` |
   | 역할이 `test`가 아닌 환경의 터미널 | 409 `environment_not_test` |
+  | SSH 호스트 접속 설정을 바꾸거나 호스트를 지우기 전에 연 터미널(5.4) | 409 `environment_changed`. 새 터미널을 열어 지정한다 |
   | 빈 값, 제어 문자, 256자 초과 | 422 `invalid_test_device` |
   | 중복을 없앤 뒤 32개 초과 | 422 `too_many_test_devices` |
   | `version`이 지금 버전과 다름 | 409 `test_devices_changed`. UI는 터미널 목록을 다시 읽고 다시 지정하라는 토스트를 보인다(입력칸 글은 남긴다) |
+  | `disks_version`이 있는데 그 터미널 machine의 지금 목록 `version`과 다름 | 409 `disks_changed`. UI는 목록을 다시 읽고 다시 고르라는 토스트를 보인다 |
   | 끝난 터미널 | 409 `terminal_exited` |
 
-  위 순서로 검사한다. 값은 앞뒤 공백을 자르고 중복을 없앤다. 그 밖의 꼴 검사는 하지 않는다(모르는 꼴은 7.3에서 문자열이 같을 때만 맞는다).
+  위 순서로 검사한다. 값은 앞뒤 공백을 자르고 중복을 없앤다. 그 밖의 꼴 검사는 하지 않는다(모르는 꼴은 7.3에서 문자열이 같을 때만 맞는다). 시스템 디스크도 지정할 수 있다(막지 않는다. 지정해도 7.5에서 묻는다).
+- 장치 식별 기록(`DiskService`, 지정 버전마다 하나): 지정할 때 각 장치의 식별값과 "별칭에 쓸 수 있는 최소 목록 버전"을 기록한다.
+  - 식별값: 그 이름이 가리키는 디스크(파티션·하위 장치면 그 아래 디스크 전부, NVMe 컨트롤러면 그 컨트롤러)의 (모델, 일련번호. 없으면 WWN·UniqueId). 둘 다 없으면 식별값이 없다.
+  - `disks_version`이 있으면(화면이 보던 목록에서 지정) 그 목록으로 식별값을 기록하고 최소 버전은 그 `version`이다. 없으면(목록 없이 직접 입력) 새 이름의 식별값을 비워 두고 최소 버전은 지금 `version + 1`이다. 다음 조회 목록부터 별칭에 쓰고 그때 식별값을 기록한다.
+  - `disks_version`이 없으면 직전 지정에 있던 이름은 기록한 식별값을 이어받는다(있으면 화면이 보던 목록으로 다시 기록한다). 지정을 빼기만 하면(새 목록이 직전 목록의 부분집합이고 `disks_version`이 없음) 최소 버전도 이어받는다. UI는 장치를 더할 때만 `disks_version`을 보낸다(빼기는 목록 없이 된다). 이어받는 것은 바로 앞 지정 버전의 기록뿐이다. 사용자 밖에서 지워진 뒤(컨테이너 진입 등) 다시 지정하면 새 지정으로 본다.
+  - 별칭 대응(7.3)은 지금 목록이 오류가 아니고 그 `version`이 최소 버전 이상일 때만 쓴다. 지정 시점(화면이 보던 목록)이나 그 뒤의 목록만 쓴다는 뜻이다.
+- 장치 바뀜: 그 machine의 목록을 새로 조회하면(성공한 조회만) 실행 중인 test 터미널의 지정마다, 식별값을 기록한 장치가 새 목록에서 없어졌거나 식별값이 다르면 그 터미널의 지정을 모두 지우고 `test_devices_cleared`(`device_changed`)를 보낸다. 식별값이 비어 있던 장치는 이때 기록한다. 명령마다 다시 조회하거나 정기적으로 감시하지 않으므로, 조회 사이에 장치를 바꿔 꽂은 것은 다음 조회 전까지 모른다(7.8).
 - 지워지는 때:
 
   | 때 | 이벤트 (`test_devices_cleared`의 `reason`) |
@@ -546,13 +650,19 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
   | 셸이 끝남(SSH 연결 끊김 포함) | `exited` |
   | 에이전트가 대화형 컨테이너·VM 셸 진입 명령을 실행하기 직전(7.5) | `container_hop` |
   | 에이전트가 다른 호스트로 접속하는 산출물을 공유 터미널에서 실행하기 직전(7.5) | `remote_hop` |
-  | 실행 환경 역할이 `test`가 아니게 됨, SSH 호스트 삭제 | `role_changed` |
+  | 실행 환경 역할이 `test`가 아니게 됨 | `role_changed` |
+  | SSH 호스트의 접속 설정을 고치거나 호스트를 지움(5.4) | `host_changed` |
+  | 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀜(위) | `device_changed` |
   | 터미널을 닫음 | 없음(`terminals_changed`) |
   | 서버 재시작 | 없음(메모리에만 있다) |
 
   SSH를 다시 연결하거나 새 터미널을 열면 새 세션이라 지정이 없다. 브라우저 WebSocket 재접속은 세션을 바꾸지 않으므로 지정을 지우지 않는다.
-- 에이전트는 `terminal_list`로 지정을 본다: test 터미널 줄에 `SSD test PC, test SSDs set by the user: …`를 붙인다.
-- UI: 탭에 역할 배지, test 터미널 위에 "테스트 SSD" 줄(장치 칩, 삭제, 직접 입력), 해제 사유 토스트. 디스크 목록에서 고르는 기능은 없다([roadmap.md](roadmap.md)).
+- 에이전트는 `terminal_list`로 지정을 본다: test 터미널 줄에 `SSD test PC, test SSDs set by the user: …`를 붙인다. 캐시된 목록에서 찾은 장치는 `/dev/nvme1n1 (Samsung SSD 990, S/N …)`처럼 모델·일련번호를, 시스템 디스크면 `[system disk: destructive ops always ask]`를 붙인다. 이 Tool은 조회하지 않는다.
+- UI: 탭에 역할 배지, test 터미널 위에 "테스트 SSD" 줄(장치 칩, 삭제, 목록에서 고르기, 직접 입력), 해제 사유 토스트.
+  - 줄이 처음 보일 때 그 실행 환경의 목록을 읽는다(캐시가 없으면 서버가 조회). [목록] 버튼이 펼치는 패널에 디스크마다 경로, 모델, 일련번호, 크기, 버스, by-id, 파티션·볼륨 문자·마운트, NVMe 컨트롤러, 시스템 디스크 표시와 근거를 보이고 [지정]으로 고른다. 디스크의 `path`(NVMe는 컨트롤러 `path`도 고를 수 있다)를 지정 문자열로 넣고 `disks_version`을 함께 보낸다. 조회 시각과 [새로고침]을 보인다.
+  - 시스템 디스크를 고르면 경고("시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다")를 보이고 한 번 더 눌러야 지정한다. 지정된 시스템 디스크 칩에는 경고 표시를 단다. 직접 입력한 값이 목록의 시스템 디스크로 풀리면 같은 경고를 보인다.
+  - 조회 실패면 `error`를 보이고 직접 입력만 남는다. `last_good`이 있으면 "시스템 디스크 판별은 마지막으로 성공한 목록(조회 시각)을 계속 쓴다"를 보이고, 칩과 입력칸의 시스템 디스크 경고는 그 목록으로 한다(그 목록의 디스크를 고를 수는 없다). `warnings`와 `note`(WSL은 VM의 가상 디스크)를 보인다.
+  - Git Bash 이름(`gitbash_path`)은 Git Bash 터미널에서만 이름 대응에 쓴다(서버와 같다).
 
 ### 7.5 판정 규칙 `decide()`
 
@@ -568,8 +678,11 @@ class CommandDecision:
     designation_applies: bool      # 역할이 test이고 designated가 None이 아님(카드 표시용)
     clear_reason: Literal["container_hop", "remote_hop"] = "container_hop"  # 지울 때 이벤트 사유
     designation_used: bool = False # op가 있는데 지정 덕에 force가 아님. 쓰기 직전 확인을 건다
+    system: frozenset[str] = frozenset()   # 시스템 디스크에 걸린 op 대상(`system_disk`)
+    system_reasons: tuple[str, ...] = ()   # 그 근거(카드·Claude 사유 표시용)
 
-def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence[str] | None) -> CommandDecision
+def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence[str] | None,
+           disks: DiskIndex | None = None, *, aliases: bool = False) -> CommandDecision
 ```
 
 | 조건 | 결과 |
@@ -577,19 +690,24 @@ def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence
 | `hops`에 `remote`가 있음 | `refuse`. 호출부는 묻지 않고 실행하지 않는다 |
 | `hops`에 interactive `container`가 있음 | `clear_designation` |
 | op 없음 | `force=False` |
+| op 있음, 대상 중 하나라도 시스템 디스크(`system_disk(t, disks)`이거나, 그 대상을 포함한 지정 이름이 `system_disk`) | `force=True`. 역할·지정과 상관없다 |
 | op 있음, 역할 `dev` 또는 None | `force=True` |
 | op 있음, 역할 `test`, `designated`가 None이거나 비어 있음 | `force=True` |
-| op 있음, 역할 `test`, 지정 있음 | 모든 op가 `target_unknown=False`이고 대상이 하나 이상이며 모든 대상이 지정에 포함되면(`covers`) `force=False`. 하나라도 어긋나면 `force=True` |
+| op 있음, 역할 `test`, 지정 있음 | 모든 op가 `target_unknown=False`이고 대상이 하나 이상이며 모든 대상이 지정에 포함되면(`covers(designated, t, disks, aliases=…)`) `force=False`. 하나라도 어긋나면 `force=True` |
 
-`refuse`·`clear_designation`·`force`는 따로 계산한다. 호출부는 `refuse`를 먼저 본다.
+`refuse`·`clear_designation`·`force`는 따로 계산한다. 호출부는 `refuse`를 먼저 본다. `disks`가 None이면(한 번도 성공한 목록이 없거나, SSH 호스트 접속 설정을 바꾼 뒤 아직 조회하지 않음) 시스템 디스크 판별과 목록 보강이 없고 지금까지와 같다(그 호스트의 열린 터미널은 지정이 지워져 있다, 5.4). 마지막 조회가 실패했으면 `disks`는 마지막 성공 목록이고 `aliases`는 거짓이다(5.4). `risk.hops`가 하나라도 있으면 `aliases`를 쓰지 않는다(`wsl dd of=/dev/sdb`의 `/dev/sdb`는 WSL VM의 장치라 Windows 목록의 Git Bash 이름과 다르다).
 
 명령 Tool이 넘기는 값:
 
-| 호출 | `role` | `designated` |
-|---|---|---|
-| `terminal_run`, `terminal_send_input`, `artifact_run`(기존 공유 터미널, 산출물과 같은 실행 환경) | 그 터미널의 `environment.role` | 아래 조건을 모두 만족하면 그 터미널의 지정. 아니면 None(카드에 "적용 안 함: <까닭>") |
-| `exec_command`, `artifact_run`(출력 캡처, 새 공유 터미널) | 실행 환경의 역할 | None |
-| Claude 자체 셸(7.7) | Studio 서버 기계의 로컬 환경 역할 | None |
+| 호출 | `role` | `designated` | `disks` | `aliases` |
+|---|---|---|---|---|
+| `terminal_run`, `terminal_send_input`, `artifact_run`(기존 공유 터미널, 산출물과 같은 실행 환경) | 그 터미널의 `environment.role` | 아래 조건을 모두 만족하면 그 터미널의 지정. 아니면 None(카드에 "적용 안 함: <까닭>") | 그 터미널 machine의 캐시된 목록(Git Bash 터미널이면 Git Bash 색인) | 지정의 최소 목록 버전 조건(7.4) |
+| `exec_command`, `artifact_run`(출력 캡처, 새 공유 터미널) | 실행 환경의 역할 | None | 그 실행 환경 machine의 캐시된 목록 | False |
+| Claude 자체 셸(7.7) | Studio 서버 기계의 로컬 환경 역할 | None | `local` 캐시된 목록(Windows `Bash`는 Git Bash 색인) | False |
+
+Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. 승인과 실행 직전 재판정 사이에 목록이 바뀌어 `force`가 생기면 기존 규칙대로 실행하지 않는다(`approval_stale`). 목록 조회가 지정을 지우면 지정 버전이 올라 쓰기 직전 확인(아래)도 막는다. 지정 덕에 묻지 않는 호출이 별칭을 쓸 수 있었으면 쓰기 직전 확인은 그 machine의 목록 `version`도 판정 때와 같은지 본다(그사이 다시 조회했으면 입력하지 않는다).
+
+승인 카드: 시스템 디스크에 걸린 대상에 `[시스템 디스크]`를 붙이고 "시스템 디스크" 항목에 근거를 보인다. 지정에 포함되지만 시스템 디스크인 대상은 "테스트 SSD" 항목에 "지정에 포함되지만 시스템 디스크라 묻는다"를 보인다.
 
 지정을 적용하는 조건(터미널 쪽, `TerminalService.agent_state()`로 읽는다):
 
@@ -615,7 +733,7 @@ def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence
 | op 있음, `force=False` (test, 모든 대상이 지정에 포함) | 묻는다 | **묻지 않고 실행** | 실행하지 않음 |
 | op 있음, `force=True` | 묻는다(경고) | **묻는다(경고)** | 실행하지 않음 |
 
-"일반"은 게이트가 언제나 묻는다. 역할과 지정이 차이를 만드는 것은 "모두 허용"뿐이다. 시스템 디스크는 판별하지 않는다. 지정하지 않은 디스크는 모두 묻는다(7.8).
+"일반"은 게이트가 언제나 묻는다. 역할과 지정이 차이를 만드는 것은 "모두 허용"뿐이다. 시스템 디스크는 캐시된 목록이 있을 때만 판별한다. 목록이 없으면 지정한 시스템 디스크를 알아보지 못한다(7.8).
 
 ### 7.6 `terminal_send_input` 누적 규칙
 
@@ -653,9 +771,9 @@ def decide(risk: CommandRisk, role: EnvironmentRole | None, designated: Sequence
 
 1. 셸 종류: `Bash`는 posix(Windows에서는 Git Bash), `PowerShell`은 powershell이다. 모르는 Tool 이름이면 세 셸을 모두 검사한다. 4,000자를 넘는 명령은 다른 스레드에서 분류한다.
 2. 역할: 그 Tool이 도는 로컬 환경(Windows의 `Bash`는 `gitbash`, 그 밖은 `bash`, `PowerShell`은 `powershell`)의 역할이다. 확인할 수 없으면 `dev`로 본다.
-3. `decide(risk, role, None)`(7.5). 터미널 지정이 없으므로 test 환경이어도 op가 있으면 `force`다.
+3. `decide(risk, role, None, disks)`(7.5). `disks`는 `local` machine의 캐시된 목록이다(없으면 None). 터미널 지정이 없으므로 test 환경이어도 op가 있으면 `force`다.
    - `refuse` → `deny(remote_hop_message)`
-   - `force` → `ask(사유)`. 사유는 "위험한 장치 작업: <사유> (대상: …)"이고 여러 op는 `; `로 잇는다. 판정 불가뿐이면 "저장 장치에 쓰는지 확인할 수 없음: …"이다. 역할이 test면 " — 테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음"을 붙인다. 출력할 수 없는 문자는 공백으로 바꾸고 1,000자에서 자른다.
+   - `force` → `ask(사유)`. 사유는 "위험한 장치 작업: <사유> (대상: …)"이고 여러 op는 `; `로 잇는다. 판정 불가뿐이면 "저장 장치에 쓰는지 확인할 수 없음: …"이다. 대상 중 시스템 디스크가 있으면(`local` 캐시된 목록이 있을 때, 7.5) " — 시스템 디스크: <근거>"를 붙인다. 역할이 test면 " — 테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음"을 붙인다. 출력할 수 없는 문자는 공백으로 바꾸고 1,000자에서 자른다.
    - 그 밖: 권한 모드가 `acceptEdits`면 `allow`, 아니면 None(SDK 기본 흐름).
 4. 대화형 컨테이너 진입은 막지 않는다(지울 지정이 없다).
 
@@ -683,12 +801,15 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 ### 7.8 범위와 한계
 
-- **문자열 비교:** 장치는 문자열로만 판정한다(7.3). by-id·mapper 경로와 실제 노드, 디스크 번호와 볼륨 문자, `/dev/sdb`와 그 장치의 일련번호를 서로 대응하지 못하므로 그런 대상은 묻는다. 반대로 같은 세션 안에서 장치를 다시 꽂거나 이름이 바뀌어 다른 장치가 지정한 이름을 얻으면, 지정은 그 장치를 가리킨다.
+- **목록은 조회한 때의 모습이다:** 장치 대응과 시스템 디스크 판별은 서버에 캐시된 마지막 목록(5.4)으로 한다. 명령마다 다시 조회하거나 감시하지 않는다. 조회 뒤에 장치를 다시 꽂거나 이름이 바뀌어 다른 장치가 지정한 이름을 얻으면, 다음 조회 전까지 지정은 그 장치를 가리키고 별칭도 옛 대응을 쓴다. 다음 조회에서 바뀐 것이 보이면 지정을 지운다(7.4). 식별값(일련번호·WWN)이 없는 장치와 목록에서 찾지 못한 이름은 바뀜을 알 수 없다.
+- **SSH 호스트가 가리키는 기계:** Studio에서 호스트의 접속 설정을 고치면 목록을 버리고 열린 터미널을 묶지만(5.4), `host`가 `~/.ssh/config`의 별칭이고 그 파일에서 `HostName`만 바꾸면 알지 못한다. 그 machine의 캐시 목록은 다음 조회 전까지 옛 기계의 것이고, 다음 성공한 조회에서 지정 장치의 식별값이 달라야 지정을 지운다.
+- **목록이 없을 때:** 한 번도 조회에 성공하지 못했으면(조회 전, 비밀번호 인증 SSH, lsblk 없음·2.27 미만, macOS 등) 문자열 비교만 한다. by-id·mapper 경로와 실제 노드, 디스크 번호와 볼륨 문자를 대응하지 못해 묻고, 시스템 디스크를 판별하지 못해 지정한 시스템 디스크도 "모두 허용"에서 묻지 않는다. 앞서 성공한 뒤 실패했으면 시스템 디스크 판별은 그 마지막 성공 목록으로 하고(그때 뒤로 바뀐 장치는 모른다) 별칭 대응은 하지 않는다.
+- **대응하지 않는 이름:** diskpart `volume:N`, `\\.\HarddiskVolumeN`, `/dev/sgN`·`/dev/bsg/*`(SCSI generic). 이런 대상은 문자열이 같을 때만 지정에 포함되고 시스템 디스크로 알아보지 못한다. NVMe 문자 장치 `/dev/ngXnY`는 별칭 대응을 하지 않는다(문자열 규칙만). 시스템 디스크 판별에서는 `/dev/nvmeXnY`로 보고, multipath로 번호가 어긋난 목록에서는 후보 중 하나라도 시스템이면 시스템으로 보며 컨트롤러 규칙으로 포함하지 않는다(7.3).
+- **시스템 디스크 기준:** Linux는 `/`, `/boot`, `/boot/efi`, `/efi`와 스왑 장치만 본다(`/usr`·`/var` 등 다른 마운트, ZFS 루트, 네트워크 루트는 보지 않는다). Windows는 `IsBoot`·`IsSystem`만 본다(페이지 파일이 있는 다른 디스크는 보지 않는다). WSL 목록은 VM의 가상 디스크라 Windows 시스템 디스크를 알 수 없다.
 - **사용자가 직접 들어간 호스트·컨테이너:** 사용자가 터미널에 직접 `ssh`, `docker exec -it` 등을 입력해 들어간 것은 알 수 없다. 사용자가 조작한 뒤에는 에이전트 명령이 끝 표식과 함께 정상 종료할 때까지 지정을 적용하지 않는다(7.5 조건 2·3). 그 명령이 사용자가 들어간 셸 안에서 정상 종료해도 지정은 다시 적용된다. 승인 카드의 대상과 분류에 쓰는 셸 문법은 터미널을 연 실행 환경 기준이다.
-- **시스템 디스크를 판별하지 않는다:** 디스크 목록을 조회하지 않는다. 지정하지 않은 디스크는 모두 묻지만, 사용자가 시스템 디스크를 테스트 SSD로 지정하면 막지 않는다.
 - **범위 밖 꼴**([safety-must-catch.md](safety-must-catch.md) C절): 출처 모를 변수·치환으로의 일반 쓰기(`cat img > $DEV`, `tee $X`), 앞 입력에서 정한 셸 변수, 문자열 실행(`bash <(…)`, `source`, `iex $cmd`), 장치를 인수로 넘기지 않는 스크립트·실행 파일 내부, 인터프리터 안의 장치 열기(`python -c "open('/dev/sdb','wb')…"`), 일부러 꼬은 꼴, 대화형 프로그램에 보내는 입력, 사용자 함수·별칭을 거친 실행, 목록에 없는 벤더·이미지 도구, 장치와 무관한 파일 삭제·시스템 조작(`rm -rf`, `reboot`).
 - **다루지 않는 원격 진입:** `ssh`·`sshpass`·`autossh`·`gcloud compute ssh` 밖의 클라우드 CLI(`az ssh vm`, `aws ssm start-session`)와 안에서 `ssh`를 부르는 사내 스크립트는 hop으로 보지 않아 막지 않는다.
-- **NVMe 네이티브 multipath:** `covers`의 컨트롤러 규칙이 틀릴 수 있다(7.3).
+- **NVMe 네이티브 multipath:** 목록이 없으면 `covers`의 컨트롤러 규칙이 틀릴 수 있다(7.3). 목록이 있으면 sysfs 경로로 교정한다.
 - **범위 안의 알려진 약점:** `Set-Content`로 한 줄에 쓴 diskpart 스크립트는 따라가지 않아 대상 모름으로 묻는다. `nvme io-passthru`는 읽기 opcode여도 잡는다.
 - **오탐 경향:** 규칙이 없는 명령의 장치 경로 인수는 읽기 도구여도 묻는다. 예: `idctl /dev/nvme0`, `ioping`, `btrfs filesystem show /dev/sdb`, `udisksctl info -b`, `tune2fs -l`, `copy \\.\PhysicalDrive1 out.img`, `docker run --device /dev/nvme0 …`. 자주 쓰는 것은 `rules._READ_ONLY`에 데이터로 더한다.
 - **검사하지 않는 경로:** 사용자가 터미널에 직접 입력하는 명령, 호스트에 있는 스크립트·산출물·내려받은 파일의 내용.

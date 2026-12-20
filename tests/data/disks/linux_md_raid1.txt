@@ -1,0 +1,187 @@
+@@lsblk
+{
+   "blockdevices": [
+      {
+         "name": "sda",
+         "kname": "sda",
+         "path": "/dev/sda",
+         "pkname": null,
+         "type": "disk",
+         "size": 240057409536,
+         "model": "KINGSTON SA400S37240G",
+         "serial": "50026B7782A1B2C3",
+         "wwn": "0x50026b7782a1b2c3",
+         "tran": "sata",
+         "maj:min": "8:0",
+         "fstype": null,
+         "children": [
+            {
+               "name": "sda1",
+               "kname": "sda1",
+               "path": "/dev/sda1",
+               "pkname": "sda",
+               "type": "part",
+               "size": 49999998976,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:1",
+               "fstype": "linux_raid_member",
+               "children": [
+                  {
+                     "name": "md0",
+                     "kname": "md0",
+                     "path": "/dev/md0",
+                     "pkname": "sda1",
+                     "type": "raid1",
+                     "size": 49999998976,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "9:0",
+                     "fstype": "ext4"
+                  }
+               ]
+            },
+            {
+               "name": "sda2",
+               "kname": "sda2",
+               "path": "/dev/sda2",
+               "pkname": "sda",
+               "type": "part",
+               "size": 4294967296,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:2",
+               "fstype": "linux_raid_member",
+               "children": [
+                  {
+                     "name": "md1",
+                     "kname": "md1",
+                     "path": "/dev/md1",
+                     "pkname": "sda2",
+                     "type": "raid1",
+                     "size": 4294901760,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "9:1",
+                     "fstype": "swap"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "sdb",
+         "kname": "sdb",
+         "path": "/dev/sdb",
+         "pkname": null,
+         "type": "disk",
+         "size": 240057409536,
+         "model": "KINGSTON SA400S37240G",
+         "serial": "50026B7782D4E5F6",
+         "wwn": "0x50026b7782d4e5f6",
+         "tran": "sata",
+         "maj:min": "8:16",
+         "fstype": null,
+         "children": [
+            {
+               "name": "sdb1",
+               "kname": "sdb1",
+               "path": "/dev/sdb1",
+               "pkname": "sdb",
+               "type": "part",
+               "size": 49999998976,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:17",
+               "fstype": "linux_raid_member",
+               "children": [
+                  {
+                     "name": "md0",
+                     "kname": "md0",
+                     "path": "/dev/md0",
+                     "pkname": "sdb1",
+                     "type": "raid1",
+                     "size": 49999998976,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "9:0",
+                     "fstype": "ext4"
+                  }
+               ]
+            },
+            {
+               "name": "sdb2",
+               "kname": "sdb2",
+               "path": "/dev/sdb2",
+               "pkname": "sdb",
+               "type": "part",
+               "size": 4294967296,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "8:18",
+               "fstype": "linux_raid_member",
+               "children": [
+                  {
+                     "name": "md1",
+                     "kname": "md1",
+                     "path": "/dev/md1",
+                     "pkname": "sdb2",
+                     "type": "raid1",
+                     "size": 4294901760,
+                     "model": null,
+                     "serial": null,
+                     "wwn": null,
+                     "tran": null,
+                     "maj:min": "9:1",
+                     "fstype": "swap"
+                  }
+               ]
+            }
+         ]
+      },
+      {
+         "name": "sdc",
+         "kname": "sdc",
+         "path": "/dev/sdc",
+         "pkname": null,
+         "type": "disk",
+         "size": 960197124096,
+         "model": "Micron_5300_MTFDDAK960TDS",
+         "serial": "21012A1B2C3D",
+         "wwn": "0x500a07512a1b2c3d",
+         "tran": "sata",
+         "maj:min": "8:32",
+         "fstype": null
+      }
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+24 28 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=8126452k,mode=755
+28 1 9:0 / / rw,relatime shared:1 - ext4 /dev/md0 rw,stripe=256
+@@swaps
+Filename				Type		Size		Used		Priority
+/dev/md1                                partition	4194236		0		-2
+@@links
+/dev/disk/by-id/md-name-server:0	/dev/md0
+/dev/disk/by-id/md-uuid-1a2b3c4d:5e6f7a8b:9c0d1e2f:3a4b5c6d	/dev/md0
+/dev/md/server:0	/dev/md0
+/dev/md/server:1	/dev/md1
+/dev/disk/by-id/ata-Micron_5300_MTFDDAK960TDS_21012A1B2C3D	/dev/sdc
+@@nvme
+@@end

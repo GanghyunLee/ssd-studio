@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from ssd_studio.errors import ConflictError, NotFoundError
 from ssd_studio.services._proc import ProtectedEnv
 from ssd_studio.services.artifacts import ArtifactService
+from ssd_studio.services.disks import DiskService
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.exec import ExecService
@@ -34,6 +35,7 @@ class StudioServices:
     exec: ExecService
     artifacts: ArtifactService
     terminals: TerminalService
+    disks: DiskService
 
     async def remove_worktree(
         self,
@@ -69,8 +71,9 @@ class StudioServices:
         return await self.projects.remove_worktree(project_id, workspace_id, force=force)
 
     async def aclose(self) -> None:
-        """터미널과 실행 중인 명령을 정리하고 이벤트 구독을 끝낸다."""
+        """디스크 조회, 터미널, 실행 중인 명령을 정리하고 이벤트 구독을 끝낸다."""
         try:
+            await self.disks.aclose()
             await self.terminals.aclose()
         finally:
             try:
@@ -102,6 +105,10 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
     )
     environments.add_role_listener(terminals.set_environment_role)
     artifacts = ArtifactService(state, events, projects, environments, terminals)
+    disks = DiskService(environments, exec_service, terminals, events)
+    # 지정을 먼저 지우고(그 터미널은 다시 지정할 수 없다) 그 machine의 목록을 버린다.
+    environments.add_host_listener(terminals.host_changed)
+    environments.add_host_listener(disks.forget)
     return StudioServices(
         data_dir=root,
         state=state,
@@ -111,6 +118,7 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
         exec=exec_service,
         artifacts=artifacts,
         terminals=terminals,
+        disks=disks,
     )
 
 

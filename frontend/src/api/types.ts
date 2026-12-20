@@ -128,6 +128,78 @@ export interface ExecResult {
   truncated: boolean;
 }
 
+// ---- Disk inventory (§3.3, §5.4) ------------------------------------------------------------
+
+/** `GET /environments/{id}/disks`, cached per `machine`; `version` rises on every query. */
+export interface DiskInventory {
+  environment_id: string;
+  machine: string;
+  platform: "linux" | "windows" | null;
+  version: number;
+  fetched_at: string | null;
+  disks: Disk[];
+  stacked: StackedDevice[];
+  warnings: string[];
+  error: string | null;
+  note: string | null;
+  /** With `error`: the last successful list, still used for system-disk detection. */
+  last_good?: DiskInventory | null;
+}
+
+export interface Disk {
+  /** Linux "/dev/<kname>", Windows "\\.\PhysicalDriveN". */
+  path: string;
+  number: number | null;
+  model: string | null;
+  serial: string | null;
+  wwn: string | null;
+  /** Bytes. */
+  size: number | null;
+  bus: string | null;
+  by_id: string[];
+  aliases: string[];
+  gitbash_path: string | null;
+  partitions: DiskPartition[];
+  nvme: NvmeInfo | null;
+  system: boolean;
+  system_reasons: string[];
+}
+
+export interface DiskPartition {
+  path: string;
+  number: number | null;
+  size: number | null;
+  fstype: string | null;
+  mountpoints: string[];
+  drive_letter: string | null;
+  aliases: string[];
+  gitbash_path: string | null;
+}
+
+export interface NvmeInfo {
+  subsystem: string | null;
+  subsysnqn: string | null;
+  controllers: NvmeController[];
+}
+
+export interface NvmeController {
+  path: string;
+  model: string | null;
+  serial: string | null;
+  firmware: string | null;
+  transport: string | null;
+}
+
+/** Linux dm / md device (LVM, dm-crypt, md RAID, multipath). */
+export interface StackedDevice {
+  path: string;
+  kname_path: string;
+  type: string;
+  parents: string[];
+  aliases: string[];
+  mountpoints: string[];
+}
+
 export interface Bootstrap {
   user: { name: string };
   host: { os: string; hostname: string };
@@ -254,12 +326,20 @@ export const STUDIO_EVENT_TYPES = [
   "artifacts_changed",
   "environments_changed",
   "test_devices_cleared",
+  // `{machine}`: that machine's disk list was queried again (reload it without `refresh`).
+  "disks_changed",
 ] as const;
 
 export type StudioEventType = (typeof STUDIO_EVENT_TYPES)[number];
 
 /** Why the server cleared a terminal's test devices without the user asking. */
-export type TestDevicesClearedReason = "container_hop" | "remote_hop" | "exited" | "role_changed";
+export type TestDevicesClearedReason =
+  | "container_hop"
+  | "remote_hop"
+  | "exited"
+  | "role_changed"
+  | "device_changed"
+  | "host_changed";
 
 /** `/api/studio/events` message. Extra fields (e.g. ids) may accompany the type. */
 export interface StudioEvent {

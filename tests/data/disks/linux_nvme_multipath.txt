@@ -1,0 +1,120 @@
+@@lsblk
+{
+   "blockdevices": [
+      {
+         "name": "nvme0n1",
+         "kname": "nvme0n1",
+         "path": "/dev/nvme0n1",
+         "pkname": null,
+         "type": "disk",
+         "size": 3840755982336,
+         "model": "KCM6XRUL3T84",
+         "serial": "X1A0A0B1C2D3",
+         "wwn": "eui.00000000000000008ce38e0400a1b2c3",
+         "tran": "nvme",
+         "maj:min": "259:4",
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme0n1p1",
+               "kname": "nvme0n1p1",
+               "path": "/dev/nvme0n1p1",
+               "pkname": "nvme0n1",
+               "type": "part",
+               "size": 3840753885184,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "259:5",
+               "fstype": "xfs"
+            }
+         ]
+      },
+      {
+         "name": "nvme1n1",
+         "kname": "nvme1n1",
+         "path": "/dev/nvme1n1",
+         "pkname": null,
+         "type": "disk",
+         "size": 500107862016,
+         "model": "Samsung SSD 980 500GB",
+         "serial": "S649NF0R123456",
+         "wwn": "eui.002538d111a1b2c3",
+         "tran": "nvme",
+         "maj:min": "259:0",
+         "fstype": null,
+         "children": [
+            {
+               "name": "nvme1n1p1",
+               "kname": "nvme1n1p1",
+               "path": "/dev/nvme1n1p1",
+               "pkname": "nvme1n1",
+               "type": "part",
+               "size": 536870912,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "259:1",
+               "fstype": "vfat"
+            },
+            {
+               "name": "nvme1n1p2",
+               "kname": "nvme1n1p2",
+               "path": "/dev/nvme1n1p2",
+               "pkname": "nvme1n1",
+               "type": "part",
+               "size": 499568394240,
+               "model": null,
+               "serial": null,
+               "wwn": null,
+               "tran": null,
+               "maj:min": "259:2",
+               "fstype": "ext4"
+            }
+         ]
+      }
+   ]
+}
+@@mountinfo
+22 28 0:21 / /sys rw,nosuid,nodev,noexec,relatime shared:7 - sysfs sysfs rw
+23 28 0:22 / /proc rw,nosuid,nodev,noexec,relatime shared:14 - proc proc rw
+24 28 0:5 / /dev rw,nosuid,relatime shared:2 - devtmpfs udev rw,size=8126452k,mode=755
+28 1 259:2 / / rw,relatime shared:1 - ext4 /dev/nvme1n1p2 rw,errors=remount-ro
+30 28 259:1 / /boot/efi rw,relatime shared:3 - vfat /dev/nvme1n1p1 rw,fmask=0077
+31 28 259:5 / /srv/test rw,relatime shared:4 - xfs /dev/nvme0n1p1 rw
+@@swaps
+Filename				Type		Size		Used		Priority
+@@links
+/dev/disk/by-id/nvme-KCM6XRUL3T84_X1A0A0B1C2D3	/dev/nvme0n1
+/dev/disk/by-id/nvme-KCM6XRUL3T84_X1A0A0B1C2D3-part1	/dev/nvme0n1p1
+/dev/disk/by-id/nvme-Samsung_SSD_980_500GB_S649NF0R123456	/dev/nvme1n1
+/dev/disk/by-id/nvme-Samsung_SSD_980_500GB_S649NF0R123456-part2	/dev/nvme1n1p2
+@@nvme
+ctrl	nvme0	model	Samsung SSD 980 500GB                   
+ctrl	nvme0	serial	S649NF0R123456      
+ctrl	nvme0	firmware_rev	3B4QFXO7
+ctrl	nvme0	subsysnqn	nqn.1994-11.com.samsung:nvme:980:M.2:S649NF0R123456
+ctrl	nvme0	transport	pcie
+path	nvme0	nvme1c0n1
+ctrl	nvme1	model	KCM6XRUL3T84                            
+ctrl	nvme1	serial	X1A0A0B1C2D3        
+ctrl	nvme1	firmware_rev	0107
+ctrl	nvme1	subsysnqn	nqn.2019-10.com.kioxia:KCM6XRUL3T84:X1A0A0B1C2D3
+ctrl	nvme1	transport	pcie
+path	nvme1	nvme0c1n1
+ctrl	nvme2	model	KCM6XRUL3T84                            
+ctrl	nvme2	serial	X1A0A0B1C2D3        
+ctrl	nvme2	firmware_rev	0107
+ctrl	nvme2	subsysnqn	nqn.2019-10.com.kioxia:KCM6XRUL3T84:X1A0A0B1C2D3
+ctrl	nvme2	transport	pcie
+path	nvme2	nvme0c2n1
+subsys	nvme-subsys0	nqn.2019-10.com.kioxia:KCM6XRUL3T84:X1A0A0B1C2D3
+member	nvme-subsys0	nvme0n1
+member	nvme-subsys0	nvme1
+member	nvme-subsys0	nvme2
+subsys	nvme-subsys1	nqn.1994-11.com.samsung:nvme:980:M.2:S649NF0R123456
+member	nvme-subsys1	nvme0
+member	nvme-subsys1	nvme1n1
+@@end

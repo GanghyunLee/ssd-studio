@@ -29,7 +29,7 @@ interface TerminalsContextValue extends TerminalsState {
    * Replaces the list edited from `version`. On 409 `test_devices_changed` it refetches the
    * terminals (so the stale list is not shown) and rethrows.
    */
-  setTestDevices: (terminalId: string, devices: string[], version: number) => Promise<void>;
+  setTestDevices: (terminalId: string, devices: string[], version: number, disksVersion?: number) => Promise<void>;
 }
 
 const TerminalsContext = createContext<TerminalsContextValue | null>(null);
@@ -89,9 +89,9 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         const terminal = await api.takeoverTerminal(terminalId, { interrupt });
         dispatch({ type: "upserted", terminal });
       },
-      setTestDevices: async (terminalId, devices, version) => {
+      setTestDevices: async (terminalId, devices, version, disksVersion) => {
         try {
-          const terminal = await api.setTerminalTestDevices(terminalId, devices, version);
+          const terminal = await api.setTerminalTestDevices(terminalId, devices, version, disksVersion);
           dispatch({ type: "upserted", terminal });
         } catch (error) {
           if (isTestDevicesChanged(error)) reload();
@@ -108,6 +108,11 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
 /** The designation PUT was made from a stale list (409 `test_devices_changed`). */
 export function isTestDevicesChanged(error: unknown): boolean {
   return error instanceof ApiError && error.code === "test_devices_changed";
+}
+
+/** The terminal was opened before its SSH host's connection settings changed (409 `environment_changed`). */
+export function isEnvironmentChanged(error: unknown): boolean {
+  return error instanceof ApiError && error.code === "environment_changed";
 }
 
 export function useTerminals(): TerminalsContextValue {

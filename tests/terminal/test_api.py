@@ -10,7 +10,7 @@ from concurrent.futures import TimeoutError as FutureTimeoutError
 from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from functools import partial
-from typing import TYPE_CHECKING, Any
+from typing import TYPE_CHECKING, Any, cast
 
 import pytest
 from fastapi import FastAPI
@@ -21,6 +21,8 @@ from ssd_studio.api.errors import install_error_handlers
 from ssd_studio.api.terminals import MAX_WS_MESSAGE_CHARS, create_terminal_router
 from ssd_studio.errors import NotFoundError
 from ssd_studio.models import CommandResult, Environment, LaunchSpec
+from ssd_studio.services.disks import DiskService
+from ssd_studio.services.events import EventBus
 from ssd_studio.terminal import TerminalService
 from ssd_studio.terminal.pty import PtyBackend
 from ssd_studio.terminal.screen import strip_ansi
@@ -73,7 +75,9 @@ def api(any_shell: ShellCase, tracking_backend: PtyBackend) -> Iterator[Api]:
 
     app = FastAPI(lifespan=lifespan)
     install_error_handlers(app)
-    app.include_router(create_terminal_router(service), prefix=PREFIX)
+    # 디스크 목록은 쓰지 않는다(지정 API의 목록 버전 검사는 tests/test_disks.py).
+    disks = DiskService(cast(Any, None), cast(Any, None), service, EventBus())
+    app.include_router(create_terminal_router(service, disks), prefix=PREFIX)
     # with로 써야 요청과 웹소켓이 같은 이벤트 루프를 쓴다(세션은 만든 루프에 묶인다).
     with TestClient(app) as client:
         yield Api(client, service, any_shell)

@@ -102,6 +102,34 @@ def test_ssh_host_crud_and_environment(environments: EnvironmentService, events:
 
 
 @pytest.mark.parametrize(
+    ("change", "notified"),
+    [
+        ({"name": "renamed"}, False),
+        ({"role": "test"}, False),
+        ({"host": "10.0.0.6"}, True),
+        ({"port": 2200}, True),
+        ({"user": "root"}, True),
+        ({"identity_file": "other_key"}, True),
+        ({"remote_shell": "powershell"}, True),
+    ],
+)
+def test_host_listener_only_for_connection_changes(
+    environments: EnvironmentService, change: dict[str, object], notified: bool
+) -> None:
+    base = {"name": "n", "host": "10.0.0.5", "user": "me", "identity_file": "key"}
+    host = environments.create_ssh_host(SshHostSpec.model_validate(base))
+    calls: list[str] = []
+    environments.add_host_listener(calls.append)
+    environments.update_ssh_host(host.id, SshHostSpec.model_validate(base))  # 그대로
+    assert calls == []
+    environments.update_ssh_host(host.id, SshHostSpec.model_validate({**base, **change}))
+    assert calls == ([f"ssh:{host.id}"] if notified else [])
+    calls.clear()
+    environments.delete_ssh_host(host.id)  # 지우면 언제나
+    assert calls == [f"ssh:{host.id}"]
+
+
+@pytest.mark.parametrize(
     "fields",
     [
         {"host": "-oProxyCommand=calc"},

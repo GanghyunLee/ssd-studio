@@ -1,10 +1,11 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
-import type { Terminal } from "../../api";
+import type { Disk, DiskInventory, EnvironmentKind, Terminal } from "../../api";
 import {
   environmentFixture,
   FakeWebSocket,
+  type FetchCall,
   jsonResponse,
   projectFixture,
   renderStudio,
@@ -208,5 +209,385 @@ describe("test SSD designation", () => {
       await screen.findByText("'rig' 터미널: 에이전트가 컨테이너·VM 셸로 들어가 테스트 SSD 지정을 지웠습니다"),
     ).toBeInTheDocument();
     await waitFor(() => expect(within(bar).getByText("지정한 장치 없음")).toBeInTheDocument());
+  });
+});
+
+const DISKS_PATH = "/api/studio/environments/wsl%3AUbuntu/disks";
+
+function diskFixture(overrides: Partial<Disk> & { path: string }): Disk {
+  return {
+    number: null,
+    model: null,
+    serial: null,
+    wwn: null,
+    size: null,
+    bus: null,
+    by_id: [],
+    aliases: [],
+    gitbash_path: null,
+    partitions: [],
+    nvme: null,
+    system: false,
+    system_reasons: [],
+    ...overrides,
+  };
+}
+
+function inventoryFixture(overrides: Partial<DiskInventory> = {}): DiskInventory {
+  return {
+    environment_id: "wsl:Ubuntu",
+    machine: "wsl:Ubuntu",
+    platform: "linux",
+    version: 3,
+    fetched_at: "2026-12-20T01:02:03Z",
+    disks: [
+      diskFixture({
+        path: "/dev/sda",
+        model: "Virtual Disk",
+        size: 274877906944,
+        bus: "scsi",
+        partitions: [
+          { path: "/dev/sda1", number: 1, size: null, fstype: "ext4", mountpoints: ["/"], drive_letter: null, aliases: [], gitbash_path: null },
+        ],
+        system: true,
+        system_reasons: ["`/` ← /dev/sda"],
+      }),
+      diskFixture({
+        path: "/dev/nvme1n1",
+        model: "Samsung SSD 990 PRO",
+        serial: "S7KX123",
+        wwn: "eui.002538b231b4c3a1",
+        size: 2000398934016,
+        bus: "nvme",
+        by_id: ["/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_S7KX123", "/dev/disk/by-id/nvme-eui.0025"],
+        partitions: [
+          {
+            path: "/dev/nvme1n1p1",
+            number: 1,
+            size: 1000000000,
+            fstype: "ext4",
+            mountpoints: ["/mnt/t"],
+            drive_letter: null,
+            aliases: [],
+            gitbash_path: null,
+          },
+        ],
+        nvme: {
+          subsystem: "nvme-subsys1",
+          subsysnqn: "nqn.2014.08.org.nvmexpress:144d",
+          controllers: [{ path: "/dev/nvme1", model: "Samsung SSD 990 PRO", serial: "S7KX123", firmware: "4B2QJXD7", transport: "pcie" }],
+        },
+      }),
+      diskFixture({
+        path: "/dev/sdb",
+        model: "SanDisk Ultra",
+        serial: "4C53",
+        wwn: "naa.5000c500a1b2c3d4e5f60718293a4b5c",
+        size: 64000000000,
+        bus: "usb",
+      }),
+    ],
+    stacked: [],
+    warnings: [],
+    error: null,
+    note: "WSL VM의 가상 디스크 목록이다(Windows 물리 디스크가 아니다)",
+    ...overrides,
+  };
+}
+
+describe("test SSD disk list", () => {
+  beforeEach(() => {
+    FakeWebSocket.reset();
+    onStateByTerminal.clear();
+    window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+  });
+
+  /** Renders with a PUT that applies the body, and opens the rig tab and its disk list. */
+  async function openList(overrides: Record<string, unknown> = {}) {
+    const user = userEvent.setup();
+    const puts: unknown[] = [];
+    let version = 1;
+    const rendered = renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        [`GET ${DISKS_PATH}`]: inventoryFixture(),
+        "PUT /api/studio/terminals/t2/test-devices": ({ body }: { body: unknown }) => {
+          puts.push(body);
+          version += 1;
+          return { ...testShell, test_devices: (body as { devices: string[] }).devices, test_devices_version: version };
+        },
+        ...overrides,
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /rig/ }));
+    const bar = screen.getByRole("region", { name: "테스트 SSD" });
+    await user.click(within(bar).getByRole("button", { name: "목록" }));
+    const panel = within(bar).getByRole("region", { name: "디스크 목록" });
+    return { user, bar, panel, puts, calls: rendered.calls };
+  }
+
+  const diskGets = (calls: FetchCall[]) => calls.filter((call) => call.method === "GET" && call.path === DISKS_PATH);
+
+  it("lists the environment's disks and picks one with the list's version", async () => {
+    const { user, bar, panel, puts, calls } = await openList();
+
+    const sdb = await within(panel).findByText("/dev/sdb");
+    const sdbMeta = within(sdb.closest("li")!).getByText(/^SanDisk Ultra/);
+    expect(sdbMeta).toHaveTextContent("SanDisk Ultra · S/N 4C53 · 64.0 GB · usb · WWN naa.5000c500a1b2c3d4e5f…");
+    expect(sdbMeta).toHaveAttribute("title", "WWN naa.5000c500a1b2c3d4e5f60718293a4b5c");
+    const nvme = within(panel).getByText("/dev/nvme1n1").closest("li")!;
+    expect(nvme).toHaveTextContent("Samsung SSD 990 PRO · S/N S7KX123 · 2.00 TB · nvme · WWN eui.002538b231b4c3a1");
+    expect(nvme).toHaveTextContent("/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_S7KX123 외 1개");
+    expect(nvme).toHaveTextContent("파티션: /dev/nvme1n1p1 (/mnt/t)");
+    expect(nvme).toHaveTextContent("NVMe 컨트롤러 · pcie");
+    expect(within(panel).getByText("시스템 디스크").closest("li")).toHaveTextContent("근거: `/` ← /dev/sda");
+    expect(panel).toHaveTextContent("WSL VM의 가상 디스크 목록이다");
+    expect(panel).toHaveTextContent(/조회: \d{2}:\d{2}:\d{2}/);
+    expect(bar).toHaveTextContent("디스크 목록에서 시스템 디스크로 확인된 장치는 지정해도 묻습니다");
+    expect(within(bar).getByText("/dev/nvme1n1", { selector: ".ss-test-devices__chip code" })).toHaveAttribute(
+      "title",
+      "/dev/nvme1n1\nSamsung SSD 990 PRO · S/N S7KX123",
+    );
+    expect(within(panel).getByRole("button", { name: "/dev/nvme1n1 지정됨" })).toBeDisabled();
+    expect(diskGets(calls).map((call) => call.search)).toEqual([""]);
+
+    await user.click(within(panel).getByRole("button", { name: "/dev/sdb 지정" }));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1, disks_version: 3 }]));
+    expect(await within(panel).findByRole("button", { name: "/dev/sdb 지정됨" })).toBeDisabled();
+
+    await user.click(within(panel).getByRole("button", { name: "/dev/nvme1 지정" }));
+    await waitFor(() => expect(puts).toHaveLength(2));
+    expect(puts[1]).toEqual({ devices: ["/dev/nvme1n1", "/dev/sdb", "/dev/nvme1"], version: 2, disks_version: 3 });
+
+    // Removing never needs a list (the server keeps the remaining devices' binding).
+    await user.click(within(bar).getByRole("button", { name: "/dev/nvme1n1 지정 해제" }));
+    await waitFor(() => expect(puts).toHaveLength(3));
+    expect(puts[2]).toEqual({ devices: ["/dev/sdb", "/dev/nvme1"], version: 3 });
+
+    act(() => within(panel).getByRole("button", { name: "새로고침" }).focus());
+    await user.keyboard("{Escape}");
+    expect(within(bar).queryByRole("region", { name: "디스크 목록" })).not.toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "목록" })).toHaveFocus();
+  });
+
+  it("asks for a second click before designating a system disk and marks its chip", async () => {
+    const { user, bar, panel, puts } = await openList();
+
+    await user.click(await within(panel).findByRole("button", { name: "/dev/sda 지정" }));
+    expect(panel).toHaveTextContent("시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다");
+    expect(puts).toEqual([]);
+
+    await user.click(within(panel).getByRole("button", { name: "/dev/sda 그래도 지정" }));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sda"], version: 1, disks_version: 3 }]));
+    const chip = (await within(bar).findByText("/dev/sda", { selector: ".ss-test-devices__chip code" })).closest("li")!;
+    expect(within(chip).getByRole("img", { name: "시스템 디스크" })).toBeInTheDocument();
+    expect(within(chip).getByText("/dev/sda").title).toContain("시스템 디스크: `/` ← /dev/sda");
+  });
+
+  it("warns under the input when a typed name is a system disk, and still adds it", async () => {
+    const { user, bar, puts } = await openList();
+    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    await screen.findByText("/dev/sdb");
+
+    await user.type(input, "/dev/sdb");
+    expect(input).not.toHaveAccessibleDescription();
+    await user.clear(input);
+    await user.type(input, "/dev/sda");
+    expect(input).toHaveAccessibleDescription("시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다");
+    await user.click(within(bar).getByRole("button", { name: "추가" }));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sda"], version: 1, disks_version: 3 }]));
+  });
+
+  it.each([
+    [
+      "the query failed",
+      inventoryFixture({ disks: [], note: null, error: "키 인증 호스트만 디스크 목록을 조회할 수 있다: Permission denied." }),
+      "키 인증 호스트만 디스크 목록을 조회할 수 있다: Permission denied",
+    ],
+    [
+      "the request failed",
+      jsonResponse({ error: { code: "internal", message: "서버 오류" } }, 500),
+      "서버 오류",
+    ],
+  ])("falls back to direct input without a list version when %s", async (_case, answer, reason) => {
+    const { user, bar, panel, puts } = await openList({ [`GET ${DISKS_PATH}`]: () => answer });
+
+    expect(
+      await within(panel).findByText(`디스크 목록을 가져오지 못했습니다: ${reason}. 장치 경로를 직접 입력하세요.`),
+    ).toBeInTheDocument();
+    expect(bar).not.toHaveTextContent("시스템 디스크");
+    await user.type(within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" }), "/dev/sdb");
+    await user.click(within(bar).getByRole("button", { name: "추가" }));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1 }]));
+  });
+
+  it("queries again on refresh and designates with the new version", async () => {
+    let release: (() => void) | undefined;
+    const { user, panel, puts, calls } = await openList({
+      [`GET ${DISKS_PATH}`]: ({ url }: { url: URL }) =>
+        url.searchParams.get("refresh") === "true"
+          ? new Promise((resolve) => {
+              release = () => resolve(inventoryFixture({ version: 4, fetched_at: "2026-12-20T02:00:00Z" }));
+            })
+          : inventoryFixture(),
+    });
+    await within(panel).findByText("/dev/sdb");
+
+    const refresh = within(panel).getByRole("button", { name: "새로고침" });
+    await user.click(refresh);
+    expect(refresh).toHaveAttribute("aria-busy", "true");
+    expect(diskGets(calls).map((call) => call.search)).toEqual(["", "?refresh=true"]);
+    act(() => release!());
+    await waitFor(() => expect(refresh).not.toHaveAttribute("aria-busy"));
+
+    await user.click(within(panel).getByRole("button", { name: "/dev/sdb 지정" }));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1, disks_version: 4 }]));
+  });
+
+  it("says to open a new terminal when its SSH host changed since it was opened", async () => {
+    const { user, panel } = await openList({
+      "PUT /api/studio/terminals/t2/test-devices": () =>
+        jsonResponse({ error: { code: "environment_changed", message: "새 터미널을 열어라" } }, 409),
+    });
+    await user.click(await within(panel).findByRole("button", { name: "/dev/sdb 지정" }));
+    expect(
+      await screen.findByText(
+        "'rig' 터미널: SSH 호스트 접속 설정을 바꾸기 전에 연 터미널이라 테스트 SSD를 지정할 수 없습니다. 새 터미널을 열어 지정하세요",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("reloads the list and says so when it changed since it was shown", async () => {
+    let listed = inventoryFixture();
+    const { user, panel, calls } = await openList({
+      [`GET ${DISKS_PATH}`]: () => listed,
+      "PUT /api/studio/terminals/t2/test-devices": () => {
+        listed = inventoryFixture({ version: 4, disks: listed.disks.filter((disk) => disk.path !== "/dev/sdb") });
+        return jsonResponse({ error: { code: "disks_changed", message: "바뀌었다" } }, 409);
+      },
+    });
+
+    await user.click(await within(panel).findByRole("button", { name: "/dev/sdb 지정" }));
+    expect(
+      await screen.findByText("'rig' 터미널: 그사이 디스크 목록이 바뀌어 반영하지 않았습니다. 새 목록을 확인하고 다시 고르세요"),
+    ).toBeInTheDocument();
+    await waitFor(() => expect(within(panel).queryByText("/dev/sdb")).not.toBeInTheDocument());
+    expect(diskGets(calls).map((call) => call.search)).toEqual(["", ""]);
+  });
+
+  it("reloads the list when its machine was queried again, and says why a designation was cleared", async () => {
+    const { panel, calls } = await openList();
+    await within(panel).findByText("/dev/sdb");
+    act(() => eventsSocket().open());
+    await waitFor(() => expect(diskGets(calls)).toHaveLength(2));
+
+    act(() => eventsSocket().receive({ type: "disks_changed", machine: "local" }));
+    act(() => eventsSocket().receive({ type: "disks_changed", machine: "wsl:Ubuntu" }));
+    await waitFor(() => expect(diskGets(calls)).toHaveLength(3));
+
+    act(() => eventsSocket().receive({ type: "test_devices_cleared", terminal_id: "t2", reason: "device_changed" }));
+    expect(
+      await screen.findByText(
+        "'rig' 터미널: 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀌어 테스트 SSD 지정을 지웠습니다",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it("says when an SSH host edit cleared a designation", async () => {
+    await openList();
+    act(() => eventsSocket().receive({ type: "test_devices_cleared", terminal_id: "t2", reason: "host_changed" }));
+    expect(
+      await screen.findByText(
+        "'rig' 터미널: SSH 호스트 접속 설정이 바뀌어 테스트 SSD 지정을 지웠습니다. 새 터미널을 열어 지정하세요",
+      ),
+    ).toBeInTheDocument();
+  });
+
+  it.each([
+    ["gitbash", true],
+    ["powershell", false],
+  ])("matches Git Bash names of a Windows list only in a Git Bash terminal (%s)", async (environmentId, gitbash) => {
+    const user = userEvent.setup();
+    const kind = environmentId as EnvironmentKind;
+    const local = environmentFixture({ id: environmentId, kind, label: environmentId, role: "test" });
+    const windows = inventoryFixture({
+      environment_id: environmentId,
+      machine: "local",
+      platform: "windows",
+      note: null,
+      disks: [
+        diskFixture({
+          path: "\\\\.\\PhysicalDrive0",
+          number: 0,
+          gitbash_path: "/dev/sda",
+          system: true,
+          system_reasons: ["부팅 디스크(IsBoot, C:)"],
+          partitions: [
+            {
+              path: "disk:0:p3",
+              number: 3,
+              size: null,
+              fstype: "NTFS",
+              mountpoints: [],
+              drive_letter: "C:",
+              aliases: [],
+              gitbash_path: "/dev/sda3",
+            },
+          ],
+        }),
+      ],
+    });
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/terminals": [terminalFixture({ id: "t3", title: "local", environment: local })],
+        "GET /api/studio/environments": [local],
+        [`GET /api/studio/environments/${environmentId}/disks`]: windows,
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /local/ }));
+    const bar = screen.getByRole("region", { name: "테스트 SSD" });
+    await within(bar).findByText(/시스템 디스크로 확인된 장치는 지정해도 묻습니다/);
+    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+
+    await user.type(input, "/dev/sda3");
+    if (gitbash) expect(input).toHaveAccessibleDescription(/^시스템 디스크입니다/);
+    else expect(input).not.toHaveAccessibleDescription();
+    // Windows names match in any Windows terminal, ignoring case.
+    await user.clear(input);
+    await user.type(input, "c:");
+    expect(input).toHaveAccessibleDescription(/^시스템 디스크입니다/);
+  });
+
+  it.each([
+    ["keeps", inventoryFixture({ version: 2, fetched_at: "2026-12-20T00:30:00Z" })],
+    ["has no", null],
+  ])("%s system-disk warnings from the last successful list after a failed query", async (_case, lastGood) => {
+    const failed = inventoryFixture({ version: 3, disks: [], note: null, error: "lsblk 실패", last_good: lastGood });
+    const { user, bar, panel, puts } = await openList({
+      "GET /api/studio/terminals": [devShell, { ...testShell, test_devices: ["/dev/sda"] }],
+      [`GET ${DISKS_PATH}`]: failed,
+    });
+    expect(await within(panel).findByText("디스크 목록을 가져오지 못했습니다: lsblk 실패. 장치 경로를 직접 입력하세요.")).toBeInTheDocument();
+    // Never pickable from the last successful list.
+    expect(within(panel).queryByRole("list", { name: "디스크" })).not.toBeInTheDocument();
+    const chip = within(bar).getByText("/dev/sda", { selector: ".ss-test-devices__chip code" }).closest("li")!;
+    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    await user.type(input, "/dev/sdb");
+    await user.clear(input);
+    await user.type(input, "/dev/sda1");
+
+    if (lastGood) {
+      expect(panel).toHaveTextContent(/시스템 디스크 판별은 마지막으로 성공한 목록\(조회: \d{2}:\d{2}:\d{2}\)을 계속 씁니다\./);
+      expect(within(chip).getByRole("img", { name: "시스템 디스크" })).toBeInTheDocument();
+      expect(input).toHaveAccessibleDescription(/^시스템 디스크입니다/);
+      expect(bar).toHaveTextContent("시스템 디스크로 확인된 장치는 지정해도 묻습니다");
+    } else {
+      expect(panel).not.toHaveTextContent("마지막으로 성공한 목록");
+      expect(within(chip).queryByRole("img", { name: "시스템 디스크" })).not.toBeInTheDocument();
+      expect(input).not.toHaveAccessibleDescription();
+      expect(bar).not.toHaveTextContent("시스템 디스크로 확인된");
+    }
+    // Adding still goes without a list version: the shown list failed.
+    await user.click(within(bar).getByRole("button", { name: "추가" }));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/sda", "/dev/sda1"], version: 1 }]));
   });
 });

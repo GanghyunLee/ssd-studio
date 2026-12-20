@@ -18,6 +18,7 @@ import logging
 import re
 import secrets
 from collections.abc import Callable
+from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import (
@@ -40,8 +41,13 @@ MAX_READ_LINES = 5000
 MAX_TEST_DEVICES = 32
 MAX_TEST_DEVICE_CHARS = 256
 
-# 테스트 SSD 지정이 사용자 아닌 이유로 지워짐: (터미널 id, 사유). 사유는 "exited"(셸이 끝남),
-# "container_hop"(에이전트가 컨테이너·VM 셸로 들어감), "role_changed"(환경이 test가 아니게 됨).
+# 테스트 SSD 지정이 사용자 아닌 이유로 지워진 까닭(`test_devices_cleared`의 `reason`, docs 7.4):
+# 셸이 끝남, 에이전트가 컨테이너·VM 셸로 들어감, 원격 접속 산출물을 공유 터미널에서 실행함,
+# 환경이 test가 아니게 됨, 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀜.
+ClearedReason = Literal[
+    "exited", "container_hop", "remote_hop", "role_changed", "device_changed", "host_changed"
+]
+# (터미널 id, 사유)
 TestDevicesCleared = Callable[[str, str], None]
 
 ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
@@ -79,6 +85,8 @@ class TerminalService:
         self._on_test_devices_cleared = on_test_devices_cleared
         self._backend = backend if backend is not None else default_backend()
         self._sessions: dict[str, TerminalSession] = {}
+        # 환경별 SSH 호스트 접속 설정 변경 횟수. 여는 도중에 바뀐 터미널도 `host_changed`로 연다.
+        self._host_generations: dict[str, int] = {}
         self._closed = False
 
     def _notify(self) -> None:
@@ -116,6 +124,7 @@ class TerminalService:
             raise InvalidRequestError("command와 artifact_id는 함께 줘야 한다")
         _check_size(cols, rows)
         title = self._clean_title(title) if title is not None else None
+        generation = self._host_generations.get(environment_id, 0)
         if command is None:
             environment, spec = self._resolve_launch(environment_id, cwd)
         elif self._resolve_command_launch is None:
@@ -148,6 +157,8 @@ class TerminalService:
             on_change=self._notify,
             on_test_devices_cleared=lambda reason: self._devices_cleared(terminal_id, reason),
         )
+        if self._host_generations.get(environment_id, 0) != generation:
+            session.host_changed = True  # 실행 명세를 만든 뒤 접속 설정이 바뀌었다
         self._sessions[terminal_id] = session
         session.start()
         self._notify()
@@ -189,14 +200,20 @@ class TerminalService:
         return self._session(terminal_id).test_devices
 
     def set_test_devices(
-        self, terminal_id: str, devices: list[str], *, expected_version: int | None = None
+        self,
+        terminal_id: str,
+        devices: list[str],
+        *,
+        expected_version: int | None = None,
+        check: Callable[[Terminal], None] | None = None,
     ) -> Terminal:
         """테스트 SSD 목록 전체를 바꾼다. 환경 역할이 test인 실행 중 터미널에서만 된다.
 
         앞뒤 공백을 자르고 중복을 없앤다. 빈 값, 제어 문자, 너무 긴 값, 너무 많은 목록은
         `InvalidRequestError`다. `expected_version`이 지금 버전(`Terminal.test_devices_version`)과
         다르면 `ConflictError(code="test_devices_changed")`다. 화면의 오래된 목록으로 서버가 지운
-        지정(컨테이너 진입, 역할 변경)을 되살리지 않게 한다.
+        지정(컨테이너 진입, 역할 변경)을 되살리지 않게 한다. `check(터미널)`은 그 뒤, 끝난 터미널
+        검사 앞에서 부르는 추가 검사다(디스크 목록 버전, docs 7.4). 예외를 내면 바꾸지 않는다.
         """
         session = self._session(terminal_id)
         if session.artifact_id is not None:
@@ -209,22 +226,43 @@ class TerminalService:
                 "테스트 PC로 지정한 실행 환경의 터미널에서만 테스트 SSD를 지정할 수 있다",
                 code="environment_not_test",
             )
+        if session.host_changed:
+            raise ConflictError(
+                "SSH 호스트 설정을 바꾸기 전에 연 터미널이다. 새 터미널을 열어 지정하라",
+                code="environment_changed",
+            )
         cleaned = _clean_devices(devices)
         if expected_version is not None and expected_version != session.test_devices[1]:
             raise ConflictError(
                 "그사이 테스트 SSD 지정이 바뀌었다. 목록을 다시 읽고 다시 지정하라",
                 code="test_devices_changed",
             )
+        if check is not None:
+            check(session.snapshot())
         session.set_test_devices(cleaned)
         return session.snapshot()
 
-    def clear_test_devices(self, terminal_id: str, reason: str) -> bool:
-        """지정을 지운다(에이전트가 컨테이너 셸로 들어감 등). 지운 것이 있었으면 알리고 True."""
+    def clear_test_devices(self, terminal_id: str, reason: ClearedReason) -> bool:
+        """지정을 지운다(에이전트가 컨테이너 셸로 들어감, 장치 바뀜 등). 지운 것이 있었으면 알리고
+        True."""
         session = self._sessions.get(terminal_id)
         if session is None or not session.clear_test_devices():
             return False
         self._devices_cleared(terminal_id, reason)
         return True
+
+    def host_changed(self, environment_id: str) -> None:
+        """SSH 호스트의 접속 설정이 바뀌었거나 호스트를 지웠다. 그 환경의 실행 중 터미널은 예전
+        설정으로 연 것(다른 기계일 수 있다)이라 지정을 지우고(`host_changed`) 다시 지정하지 못하게
+        한다."""
+        self._host_generations[environment_id] = self._host_generations.get(environment_id, 0) + 1
+        for session in list(self._sessions.values()):
+            terminal = session.snapshot()
+            if terminal.environment.id != environment_id or terminal.status != "running":
+                continue
+            session.host_changed = True
+            if session.clear_test_devices():
+                self._devices_cleared(session.id, "host_changed")
 
     def set_environment_role(self, environment_id: str, role: EnvironmentRole) -> None:
         """실행 환경의 역할이 바뀌었다. 그 환경의 터미널에 반영하고, test가 아니면 지정을 지운다."""
