@@ -79,4 +79,14 @@ def system_prompt(kind: ProviderKind, features: Mapping[str, bool] = FEATURES) -
     sections = (load_prompt("domain"), capabilities_section(features))
     if kind == "claude":
         return compose_system_prompt(*sections, load_prompt("claude"), base=None)
-    return compose_system_prompt(*sections, load_prompt("loop"))
+    delegation = (
+        "## Fixture verification delegation\n\n"
+        "Use delegate_task for independent fixture QA. Pass the complete task and relevant "
+        "Workspace-relative paths. The child runs on your selected Local model. "
+        "For executable checks, provide a JSON fixture manifest and "
+        "an import-free WebAssembly build of the parser exposing memory, alloc and parse. "
+        "Check the tool evidence before reporting a pass."
+        if kind == "local"
+        else ""
+    )
+    return compose_system_prompt(*sections, delegation, load_prompt("loop"))

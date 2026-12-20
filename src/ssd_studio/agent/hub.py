@@ -17,12 +17,13 @@ from typing import Any
 from agent_claude import PermissionModeLabel
 from agent_core import SQLiteSessionStore, ToolRegistry
 from agent_core.tools import ToolApprovalMode
+from agent_core.tools.delegation import DelegateTaskTool
 from agent_core.tools.web_config import WebToolsConfig
 from agent_server.app import create_app
 from agent_server.auth import Authenticator
 from agent_server.composition import ConfigurationError, WebToolProfile, build_agent_service
 from agent_server.settings import ServerSettings
-from agent_workspace import workspace_tools
+from agent_workspace import WorkspaceRoot, workspace_tools
 from fastapi import FastAPI
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
@@ -40,6 +41,7 @@ from ssd_studio.agent.providers import (
     ProviderEntry,
     env_value,
 )
+from ssd_studio.agent.qa import QA_PROMPT, RunFixtureTool
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import policy_for, studio_tools
@@ -164,10 +166,22 @@ def tool_profile(config: ProviderConfig, scope: WorkspaceScope) -> WebToolProfil
     tools = studio_tools(scope)
     if not isinstance(config, ClaudeProvider):
         tools += workspace_tools(scope.workspace_path)
+        delegated = None
+        if isinstance(config, LocalProvider):
+            root = WorkspaceRoot(scope.workspace_path)
+            qa_tools = [*workspace_tools(root, read_only=True), RunFixtureTool(root)]
+            delegated = WebToolProfile(
+                tools=ToolRegistry(qa_tools),
+                tool_policy=policy_for(qa_tools),
+                context_providers=(),
+                system_prompt=QA_PROMPT,
+            )
+            tools.append(DelegateTaskTool())
         return WebToolProfile(
             tools=ToolRegistry(tools),
             tool_policy=policy_for(tools),
             context_providers=(StudioContextProvider(scope),),
+            delegated=delegated,
         )
     return WebToolProfile(
         tools=ToolRegistry(tools),

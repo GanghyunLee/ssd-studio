@@ -10,6 +10,7 @@ import {
   type PlanOpenHandler,
   type PlanRequestChangeHandler,
   type RunOptions,
+  type ToolCallActionTarget,
   type RuntimePickerFocus,
   type RuntimeProviderSwitch,
   type UseRuntimeOptionsResult,
@@ -22,6 +23,7 @@ import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
+import { Dialog } from "../ui/Dialog";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { usePinCommand } from "./usePinCommand";
 
@@ -30,7 +32,7 @@ import { usePinCommand } from "./usePinCommand";
  * question/plan/todo tools).
  */
 const READ_ONLY_TOOL =
-  /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode)$/;
+  /(^|__)(terminal_list|terminal_read|artifact_list|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
 /** Delay before re-reading the project's workspaces after a tool call outside `READ_ONLY_TOOL` completes. */
 export const WORKSPACE_RELOAD_DELAY_MS = 500;
 
@@ -103,6 +105,27 @@ async function* trackStream<T>(events: AsyncIterable<T>, onStart: () => void, on
 
 const asText = (value: unknown) => (typeof value === "string" ? value : undefined);
 const asFlag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
+
+function readDelegation(result: string | null) {
+  if (result === null) return null;
+  try {
+    const value = JSON.parse(result) as {
+      child_session_id?: unknown;
+      run_status?: unknown;
+      status?: unknown;
+    } | null;
+    const id = value?.child_session_id;
+    if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
+    const label = value?.run_status === "cancelled" ? "취소됨"
+      : value?.run_status === "failed" ? "실행 실패"
+      : value?.status === "failed" ? "실패"
+      : value?.status === "passed" ? "통과"
+      : "검증 불가";
+    return { id, label };
+  } catch {
+    return null;
+  }
+}
 
 /**
  * How each saved run option is read; `undefined` means not chosen. Every `RunOptions` field must
@@ -226,6 +249,7 @@ export function AgentChat({
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const [preview, setPreview] = useState<PlanViewState | null>(null);
+  const [child, setChild] = useState<{ id: string; label: string; parentId: string | null } | null>(null);
   const planViewRef = useRef<HTMLElement>(null);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
@@ -409,6 +433,21 @@ export function AgentChat({
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
   const pin = usePinCommand(projectId);
+  const getToolCallActions = useCallback((call: ToolCallActionTarget) => {
+    if (provider.kind === "local" && call.toolName === "delegate_task") {
+      const result = readDelegation(call.result);
+      if (result) return [{
+        id: "open-delegation",
+        label: `자식 실행 기록 · ${result.label}`,
+        onSelect: () => setChild({ ...result, parentId: call.sessionId }),
+      }];
+    }
+    return pin.getToolCallActions(call);
+  }, [pin.getToolCallActions, provider.kind]);
+
+  useEffect(() => {
+    if (!active || (child && child.parentId !== sessionId)) setChild(null);
+  }, [active, child, sessionId]);
 
   // Plan approval switches the run's permission mode; the next turn starts in that mode too.
   const handlePermissionModeChange = useCallback(
@@ -449,13 +488,24 @@ export function AgentChat({
             ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
             : null,
         )}
-        getToolCallActions={pin.getToolCallActions}
+        getToolCallActions={getToolCallActions}
+        reloadHistoryOnCancel={provider.kind === "local"}
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}
         showTodos
       />
       {pin.dialog}
+      {active && child && child.parentId === sessionId && (
+        <Dialog
+          title={`자식 실행 기록 · ${child.label}`}
+          size="lg"
+          className="ss-agent-delegation"
+          onClose={() => setChild(null)}
+        >
+          <ChatPanel client={client} sessionId={child.id} theme={resolvedTheme} readOnly />
+        </Dialog>
+      )}
       {planHost && preview && createPortal(
         <AgentPlanView ref={planViewRef} preview={preview} hidden={!active} theme={resolvedTheme} onClose={closePlan} />,
         planHost.container,

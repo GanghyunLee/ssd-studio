@@ -62,6 +62,88 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
+  it.each(["completed", "cancelled"])("opens the local child transcript when the run is %s", async (runStatus) => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const stream = eventStream();
+    const created_at = "2026-12-18T00:00:00Z";
+    const args = JSON.stringify({ instruction: "Verify SMART fixture", references: ["smart.json"] });
+    const result = JSON.stringify({
+      child_session_id: "child",
+      child_run_id: "r2",
+      run_status: runStatus,
+      status: runStatus === "completed" ? "passed" : "unverifiable",
+    });
+    const call = { id: "c1", name: "delegate_task", arguments: args };
+    let cancelled = false;
+    const { calls } = renderStudio(
+      <AgentChat
+        workspace={workspaceFixture()}
+        provider={localProvider}
+        active
+        sessionId="parent"
+        onSessionChange={() => {}}
+        activeTerminal={null}
+      />,
+      {
+        routes: {
+          [`GET ${base}/runtime`]: { catalog: reasoningCatalog() },
+          [`GET ${base}/sessions/parent`]: () => ({
+            id: "parent",
+            created_at,
+            messages: cancelled ? [
+              { role: "user", id: "u1", content: "Verify SMART" },
+              { role: "assistant", id: "a1", content: "", tool_calls: [call] },
+              { role: "tool", id: "t1", tool_call_id: "c1", tool_name: "delegate_task", content: result, is_error: true },
+            ] : [],
+          }),
+          [`GET ${base}/sessions/child`]: {
+            id: "child",
+            created_at,
+            delegation: { parent_session_id: "parent", parent_run_id: "r1", parent_call_id: "c1", child_run_id: "r2" },
+            messages: [
+              { role: "user", id: "u2", content: "Verify SMART fixture" },
+              { role: "assistant", id: "a2", content: "Child fixture transcript", tool_calls: [] },
+            ],
+          },
+          [`POST ${base}/sessions/parent/messages`]: () => stream.response(),
+          [`POST ${base}/sessions/parent/cancel`]: () => {
+            cancelled = true;
+            return { cancelled: true };
+          },
+        },
+      },
+    );
+
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    await user.type(composer, "Verify SMART{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "parent" });
+      stream.send({ type: "tool_call_started", run_id: "r1", call_id: "c1", tool_name: call.name, arguments: args });
+    });
+    const group = await screen.findByRole("button", { name: /delegate_task/ });
+    await user.click(group);
+    expect(screen.queryByRole("button", { name: /자식 실행 기록/ })).not.toBeInTheDocument();
+    if (runStatus === "cancelled") {
+      await user.click(screen.getByRole("button", { name: /중지/ }));
+      await waitFor(() => expect(calls.filter((item) => item.path === `${base}/sessions/parent`)).toHaveLength(2));
+      await user.click(await screen.findByRole("button", { name: /도구 1개.*delegate_task/ }));
+    } else {
+      act(() => {
+        stream.send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: call.name, content: result, is_error: false });
+        stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
+      });
+    }
+    const name = `자식 실행 기록 · ${runStatus === "completed" ? "통과" : "취소됨"}`;
+    await user.click(await screen.findByRole("button", { name }));
+    const dialog = screen.getByRole("dialog", { name });
+    expect(await within(dialog).findByText("Child fixture transcript")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
+    await user.click(within(dialog).getByRole("button", { name: "닫기" }));
+    expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();
+  });
+
   it("puts 고정 on a successful exec_command row of the real chat panel and opens the pin dialog", async () => {
     const user = userEvent.setup();
     const stream = eventStream();

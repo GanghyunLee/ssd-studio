@@ -283,6 +283,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱은 첫 요청 시 지연 생성한다.
 
+- `delegate_task`가 시작한 자식 세션은 같은 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 응답 `delegation`에는 부모 세션·Run·도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부한다. 부모 Tool 카드에서 기록을 읽기 전용으로 연다.
+
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
 - 없는 Workspace·Provider는 404(`not_found`, `provider_not_found`), 쓸 수 없는 Provider는 503(`provider_unavailable`, `message`가 이유)이다. 형식은 4.2와 같다.
 - 인증은 4.1과 같다. 세션이 없는 요청은 Runtime을 만들기 전에 거부한다.
@@ -496,6 +498,15 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
   - gpt-oss(harmony)는 `reasoning: {replay: current_turn}`을 검토한다. 도구 호출 중에 이전 추론을 다시 보내는 것이 권장되는 모델이다. 그 엔드포인트에 `server_type`이 있어야 한다.
   - 템플릿이 `<think>`를 미리 넣고 서버가 추론을 나누지 않는 모델(QwQ, R1-Distill 등)은 `reasoning: {starts_open: true}`를 쓴다.
 - 확인 범위: 실제 로컬 LLM 서버와 실제 Claude API로는 확인하지 못했다(agent-loom 13.3). Studio 자동 테스트는 가짜 이벤트로 블록 표시, 활동 추적, 목록 새로 고침, 토글 상태 복원을 확인한다.
+
+### 6.4 로컬 작업 위임과 fixture 검증
+
+- Local Provider 부모는 `delegate_task`에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)를 전달한다. 자식은 같은 Local Provider의 선택 모델을 사용하고, 전달받은 지시와 참조로 새 세션을 시작한다. 부모 Run에서 한 번에 한 자식이 실행되며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 자식 Run과 도구를 종료하고 정리를 기다린다. Claude Code의 네이티브 하위 에이전트는 기존 경로를 쓴다.
+- 자식 Provider와 모델은 Studio가 부모의 Local 모델 선택으로 고정한다. `delegate_task`에 Provider나 모델 지정을 넣으면 인자 검증에서 거부한다. Local 부모에서 Claude나 Codex로 위임하는 경로는 제공하지 않는다.
+- Studio는 자식에게 Workspace 파일 읽기 도구와 `qa_run_fixture`만 준다. 이 MVP는 실제 장치를 사용하지 않는다. 부모의 장치·명령 도구는 기존 대상 지정 및 승인 정책을 따른다.
+- `qa_run_fixture`는 Workspace 상대 경로 `manifest`에 있는 JSON을 읽는다. 형식은 `{"module":"build/parser.wasm","cases":[{"name":"zero","input_hex":"0000","expected":-273}]}`다. `module`은 Workspace 상대 경로이고, WebAssembly 모듈은 import 없이 `memory`, `alloc(i32) -> i32`, `parse(i32, i32) -> i32`를 export한다. 도구가 각 사례마다 새 인스턴스에 가짜 응답 바이트를 복사하고 `parse(주소, 길이)`를 호출한다. 기존 파서를 검증하려면 그 파서를 이 ABI로 감싼 모듈을 빌드한다. 모듈은 호스트 파일·환경·네트워크·장치를 열 수 없고 연산량과 메모리 한도를 적용받는다.
+- 부모 도구 결과는 모델 요약, Run 종료 상태, 도구가 관측한 검증 기록을 구분한다. 기록에 사례 이름, 기대·실제 값, 재현할 manifest와 모듈·manifest 체크섬을 담는다. WebAssembly 호출에는 프로세스 종료 코드가 없다. 완료된 검증이 없으면 결과는 검증 불가다. 채팅은 기존 Tool 이벤트로 진행과 결과를 표시하고, 완료·실패·취소 후 기록 열기 버튼을 제공한다.
+- 부모 연결을 남기는 방식과 도구 정책은 [OpenCode Task 구현](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts)을 참고했다. 별도 문맥으로 작업을 시작하고 종료와 취소를 결과에 남기는 방식은 [Pi의 subagent 확장 예제](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/subagent/index.ts)를 참고했다.
 
 ## 7. 안전 정책
 

@@ -15,6 +15,7 @@ dependencies = [
     "pyyaml>=6.0",
     "uvicorn[standard]>=0.57.0",
     "pywinpty>=2.0.14; sys_platform == 'win32'",
+    "wasmtime>=40",
 ]
 
 [project.scripts]
