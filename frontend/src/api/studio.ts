@@ -14,6 +14,8 @@ import type {
   EnvironmentRole,
   ExecInput,
   ExecResult,
+  FolderDialogInput,
+  FolderDialogResult,
   LocalLLMFile,
   LocalLLMInput,
   Project,
@@ -138,6 +140,15 @@ export function createStudioApi(http: HttpClient) {
 
     exec: (input: ExecInput, signal?: AbortSignal) =>
       http.post<ExecResult>("/exec", input, { signal }),
+
+    /**
+     * Opens the Windows folder picker on the server's desktop and resolves once the user chooses
+     * (`path`) or cancels (`path: null`), so it can take as long as the user browses. 409
+     * `dialog_open` while another one is open; 501 `unsupported` when the server is not on Windows.
+     * Aborting the request makes the server close the window it opened.
+     */
+    pickFolder: (input: FolderDialogInput = {}, signal?: AbortSignal) =>
+      http.post<FolderDialogResult>("/dialogs/folder", input, { signal }),
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),

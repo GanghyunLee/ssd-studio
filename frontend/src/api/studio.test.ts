@@ -164,6 +164,12 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
     (api) => api.exec({ environment_id: "cmd", command: "ver" }),
     { method: "POST", path: "/api/studio/exec", body: { environment_id: "cmd", command: "ver" } },
   ],
+  [
+    "pickFolder",
+    (api) => api.pickFolder({ initial: "D:\\work" }),
+    { method: "POST", path: "/api/studio/dialogs/folder", body: { initial: "D:\\work" } },
+  ],
+  ["pickFolder (no initial)", (api) => api.pickFolder(), { method: "POST", path: "/api/studio/dialogs/folder", body: {} }],
   ["listAgentProviders", (api) => api.listAgentProviders(), { method: "GET", path: "/api/studio/agent/providers", body: undefined }],
 ];
 

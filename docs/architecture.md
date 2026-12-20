@@ -139,6 +139,19 @@ Agent Tool ───────────┘            (StudioServices)
 | `ArtifactService` | 프로젝트별 CLI 산출물 등록, 명령 줄 생성, 사용자 실행(새 산출물 터미널, 9.3) |
 | `EventBus` | 상태 변경 알림(`projects_changed`, `terminals_changed`, …) |
 
+컨테이너에 넣지 않는 함수:
+
+- `services/dialogs.py`의 `pick_folder(initial: Path | None, title: str, *, cancel: threading.Event | None = None) -> Path | None`: 서버 기계에 Windows 탐색기 형식 폴더 선택 창을 띄우고 고른 폴더를 돌려준다. 취소하면 None. 블로킹 호출이다(REST는 `asyncio.to_thread`로 부른다, 4.2). 서버가 사용자 데스크톱에서 `127.0.0.1`로만 돌기 때문에(4.1) 이 창이 브라우저를 쓰는 사용자 화면에 뜬다.
+  - 구현: 표준 라이브러리 ctypes로 같은 프로세스에서 COM `IFileOpenDialog`를 부른다. `FOS_PICKFOLDERS | FOS_FORCEFILESYSTEM | FOS_PATHMUSTEXIST | FOS_NOCHANGEDIR`(서버의 현재 디렉터리를 바꾸지 않는다)이고, 결과는 `IShellItem::GetDisplayName(SIGDN_FILESYSPATH)`다. 탐색기와 같은 화면이라 주소 표시줄에 경로를 입력하거나 붙여 넣을 수 있다.
+  - 받아들인 위험: 같은 프로세스의 `IFileDialog`는 다른 데스크톱 앱의 파일 창처럼 설치된 제3자 셸 확장(미리 보기, 아이콘 오버레이, 클라우드 동기화 등)을 서버 프로세스에 불러온다. 확장이 죽으면 서버도 함께 죽는다. 문제가 생기면 대화 상자만 자식 프로세스에서 띄우는 방식으로 바꾼다.
+  - 쓰지 않는 것: 새 의존성, PowerShell `Add-Type`(회사 PC의 Constrained Language Mode가 막는다), tkinter(exe 번들에서 뺐다, 10절), 옛 트리 대화 상자(`SHBrowseForFolder`, .NET Framework `FolderBrowserDialog`).
+  - 스레드: 호출마다 전용 스레드에서 `CoInitializeEx(COINIT_APARTMENTTHREADED)`부터 `CoUninitialize`까지 하고, 끝날 때까지 기다린다. 그 스레드는 모니터별 DPI(PMv2)로 창을 만든다.
+  - 처음 폴더: `initial`이 있는 디렉터리의 절대 경로면 그 폴더에서 연다(`SetFolder`). 아니면 무시하고 Windows 기본 위치에서 연다.
+  - 앞에 띄우기: 서버는 사용자 입력을 받지 않은 백그라운드 프로세스라 포그라운드 잠금에 걸린다. 그대로 열면 창이 브라우저 뒤에 숨는다(이 PC에서 확인했다). 그래서 보이지 않는 `WS_EX_TOPMOST | WS_EX_TOOLWINDOW` 소유자 창을 `Show`에 넘겨 대화 상자를 최상위 띠에 띄운다. 소유자 창은 그 스레드에서 만들고 없애며, 작업 표시줄 버튼은 없다. 소유자 창을 만들지 못하면 열지 않고 `UnavailableError`다(소유자 없이 열면 브라우저 뒤에 숨고 취소 신호도 닿지 않는다).
+  - 위치와 포커스: 보이기 직전(`WM_SHOWWINDOW`. 스레드 `WH_CALLWNDPROCRET` 훅으로 받는다)에 대화 상자 창을 기억하고, 마우스 포인터가 있는 모니터의 작업 영역 가운데로 옮기고 훅을 뗀다(창이 저장해 둔 위치 대신). 훅을 걸지 못했으면 타이머가 소유자의 활성 팝업(`GW_ENABLEDPOPUP`)으로 찾는다. 훅과 타이머는 `Show`를 감싼 `try`/`finally` 안에서 걸고 뗀다. 보이면 `SetForegroundWindow`로 포커스를 준다. 거부되면 지금 포그라운드 창(방금 사용자가 누른 브라우저)의 입력 스레드에 잠깐 붙어(`AttachThreadInput`) 다시 시도하고 바로 뗀다. 그래도 거부되면 최상위로 보이기만 한다. 이미 취소 신호가 왔으면 포커스를 가져오지 않는다.
+  - 취소 신호: `cancel`이 설정되면 열린 창에 `WM_COMMAND(IDCANCEL)`(Esc 키와 같은 명령)을 보내 닫는다. 0.1초 타이머로 확인하고, 창이 띄운 상자(오류 메시지 등)가 있으면 그것부터 닫히므로 닫힐 때까지 1초마다 맨 위 활성 창에 다시 보낸다. `IFileDialog::Close`는 이 타이머에서 부르면 `S_OK`만 돌려주고 창을 닫지 않아 쓰지 않는다.
+  - 오류: Windows가 아니면 `UnsupportedError`(501 `unsupported`), COM 호출이 실패하면 `UnavailableError`(503 `unavailable`, HRESULT 포함)다.
+
 데이터 디렉터리: Windows `%LOCALAPPDATA%\SSDStudio`, 그 외 `~/.local/share/ssd-studio`. `SSD_STUDIO_HOME`으로 재정의한다. POSIX에서는 0700으로 만들고, 이미 있으면 그룹·기타 권한을 뺀다. Windows는 상속 ACL을 그대로 쓴다.
 
 ```
@@ -246,6 +259,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | PUT/DELETE | `/projects/{id}/artifacts/{artifact_id}` | 수정(본문은 등록과 같다) / 삭제 |
 | POST | `/projects/{id}/artifacts/{artifact_id}/run` | `{workspace_id?, cols?, rows?}` → `Terminal`. 산출물을 새 산출물 터미널에서 실행한다(9.3). `workspace_id`(이 프로젝트 소속, 아니면 422)가 있으면 새 터미널을 그 Workspace에 두고 cwd 기본값과 상대 경로 산출물의 기준을 그 경로로 한다(`artifact.cwd`가 우선). 없으면 루트 Workspace. 그 밖의 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422다. 출력 캡처와 기존 터미널 실행은 에이전트 `artifact_run`에만 있다 |
 | POST | `/exec` | `{environment_id, command, cwd?, timeout?}` → `ExecResult` |
+| POST | `/dialogs/folder` | `{initial?}` → `{path: string \| null}`. 서버 기계에 폴더 선택 창(3.2 `pick_folder`, 제목 "폴더 선택 - SSD Studio")을 띄우고, 사용자가 고르거나 취소할 때까지 응답하지 않는다. 취소하면 `path: null`. `initial`(32,767자 이하)은 앞뒤 공백을 지우고, 있는 디렉터리의 절대 경로일 때만 처음 폴더로 쓴다. 한 번에 하나만 연다: 열려 있는 동안 온 요청은 409 `dialog_open`. Windows가 아닌 서버는 501 `unsupported`. 브라우저가 요청을 버리면(폼이 사라짐, 새로 고침. 0.5초마다 연결 끊김을 확인한다) 열린 창을 취소로 닫고, 창이 닫힐 때까지 잠금을 쥔다. 요청 작업이 취소되거나(서버 종료) 기다리다 예외가 나도 창을 닫고, 닫힐 때까지 최대 5초 잠금을 쥔다. 요청이 버린 창의 오류는 응답으로 갈 곳이 없어 로그에 남긴다. 서버를 정상 종료(Ctrl+C)하면 uvicorn은 다른 진행 중 요청처럼 이 요청이 끝날 때까지 기다리므로 열린 창을 닫아야 종료가 끝난다. 화면은 프로젝트 추가 폼의 "찾아보기…" 단추다. `/bootstrap`의 `host.os`가 `windows`일 때만 보인다. 누르면 응답이 올 때까지 단추가 진행 중(비활성)이고, 그동안 경로 칸은 읽기 전용이고 등록은 막힌다. 취소 단추와 Escape는 폼을 닫지 않고 요청을 중단해(`AbortSignal`) 서버가 열린 창을 닫게 한다. 폼이 사라져도(사이드바 "+") 요청을 중단한다. 중단 직후(서버가 끊김을 알아채고 창을 닫기 전, 1초 이내)에 다시 누르면 409일 수 있다. 고르면 경로 칸을 채우고 등록은 사용자가 누른다. 취소하면 그대로이고, 실패하면 폼의 다른 오류처럼 경로 칸 아래에 보인다. 처음 폴더는 경로 칸의 값(따옴표 제거)이다. 에이전트 Tool은 없다 |
 | GET | `/agent/providers` | `{providers: [{id, label, kind, available, reason?, managed, local_llm_id?}], config_path, error?}`. `config_path`는 사용자가 편집할 `providers.yaml`의 절대 경로, `error`는 파일 전체를 읽지 못한 이유. `managed`는 설정 화면에서 관리하는 Local LLM(`<data>/local-llms/`의 파일, 6)이면 true. `local_llm_id`는 그 파일을 가리키는 아래 `/agent/local-llms/{id}`의 id다(파일 이름이 id 규칙에 맞을 때만. 정상 항목에서는 `id`와 같다) |
 | POST | `/agent/local-llms` | `{label, id?, server_type: "ollama"\|"llama.cpp"\|"openai", base_url, models: string[], context_window?, api_key_env?}` → `{id, path, text}`. 주석이 달린 agent-loom Local LLM YAML을 만들어 agent-loom 로더로 검증한 뒤 `<data>/local-llms/<id>.yaml`로 새로 만든다(덮어쓰지 않는다). `models`의 첫 모델이 `default_model`, `context_window`는 모든 모델에 적용한다. `id`를 생략하면 `label`의 영문자·숫자로 만들고(겹치면 `-2`, `-3`…), 남는 것이 없으면 `local-N`이다. 이때 대화 기록 DB(`<data>/sessions/*/<id>.sqlite3`)가 남은 id(지운 Local LLM)도 겹치는 것으로 본다. 같은 이름으로 다시 추가한 다른 서버가 이전 대화를 이어받아 그 내용을 받지 않게 하기 위함이며, `id`를 직접 적으면 그대로 써서 그 기록을 이어 간다. Windows 장치 이름(`con`, `nul`, `com1` 등)은 id로 쓰지 않는다. `api_key_env`에 시스템 환경 변수(`PATH`, `USERPROFILE` 등. 키 보호가 터미널에서 빼 버린다, 7.10)는 받지 않는다. 다른 Provider id와 겹치면(대소문자 무시) 409 `provider_exists`, `providers.yaml`을 읽지 못하고 이 서버 실행 중 한 번도 읽은 적이 없으면(겹치는지 알 수 없다) 503 `providers_unreadable`, 그 밖의 검증 실패는 422 |
 | GET | `/agent/local-llms/{id}` | `{id, path, text}`(파일 원문). 없으면 404 `local_llm_not_found`. `{id}`는 파일 이름과 대소문자까지 같아야 한다(GET/PUT/DELETE 모두. Windows에서 대소문자만 다른 이름으로 고쳐 Provider id가 바뀌지 않게) |
@@ -1002,3 +1016,21 @@ Frontend(vitest):
 - 에이전트가 산출물을 등록하거나 등록을 제안하는 Tool. 산출물 출처(고정 여부) 기록.
 - 에이전트가 세션 쿠키나 부트스트랩 토큰을 얻어 REST를 직접 부르는 의도적 우회(4.1 한계, 7절의 방어 대상 밖).
 - 이전 빌드로 되돌렸을 때의 `studio.json` 호환.
+
+## 10. 배포: Windows 실행 파일
+
+`packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe` + `_internal/` + `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다. onefile은 실행할 때마다 번들(Claude CLI 포함 수백 MB)을 임시 폴더에 풀므로 쓰지 않는다.
+
+| 항목 | 계약 |
+|---|---|
+| 진입점 | `packaging/launcher.py` → `ssd_studio.frozen.run()` → `ssd_studio.__main__.main()`. 콘솔 앱이다(접속 주소와 로그 표시, 창을 닫으면 종료) |
+| 프론트엔드 | spec이 `frontend/dist`를 번들의 `frontend/dist`에 넣는다. `_frontend_dist()`는 `sys.frozen`이면 `sys._MEIPASS/frontend/dist`를 쓴다(`SSD_STUDIO_FRONTEND_DIST`가 우선) |
+| 프롬프트 | `ssd_studio/agent/prompts/*.md`를 데이터 파일로 넣는다(`importlib.resources`로 읽는다) |
+| ConPTY | pywinpty의 DLL과 실행 중에 띄우는 `OpenConsole.exe`·`winpty-agent.exe`를 `winpty/`에 넣는다 |
+| Claude CLI | 기본으로 넣지 않는다. agent-loom `locate_cli` 순서(`cli_path` → SDK 번들 → PATH의 `claude.exe`·`~/.local/bin/claude.exe`)에서 번들이 없으므로 실행 PC에 설치된 CLI를 쓴다(Orca 등 다른 Claude Code 앱과 같은 CLI). `--with-claude-cli`면 `claude_agent_sdk/_bundled/claude.exe`를 넣고, 그러면 번들이 설치된 CLI보다 먼저다 |
+| `fs_grep` | 묶인 앱에는 인터프리터가 없다. `run()`이 agent-loom `enable_frozen_search()`로 이 exe를 `SEARCH_PROCESS_ARG` 인수 하나로 다시 띄우게 하고, argv가 정확히 `[SEARCH_PROCESS_ARG]`이면 서버 모듈을 import하지 않고 `run_search_process()`만 실행한 뒤 끝낸다 |
+| 자식 프로세스 격리 | 부트로더가 남기는 상속 상태를 서버 모듈 import 직후, 서버 시작 전에 되돌린다. `SetDllDirectoryW(_internal)`은 `os.add_dll_directory(_internal)`(이 프로세스에만 적용, 핸들 유지)로 바꾼 뒤 `SetDllDirectoryW(None)`으로 지우고, PATH에서 `_internal` 하위 항목(`pywin32_system32`)을 빼고, `PYINSTALLER_RESET_ENVIRONMENT=1`을 둔다. 이 프로세스가 나중에 import하는 확장 모듈은 `_internal`의 DLL(vcruntime140_1.dll, python3.dll 등)을 계속 찾고, 터미널·git·Claude CLI는 번들 DLL을 먼저 읽지 않는다 |
+| 콘솔 | 콘솔에 붙은 프로세스가 자신뿐일 때(탐색기에서 실행)만 창 제목을 바꾸고 빠른 편집(QuickEdit)을 끈다(끝날 때 되돌린다)(선택 중에는 콘솔 쓰기가 막혀 이벤트 루프의 로그 출력이 서버를 멈춘다) |
+| 시작 실패 | `main()`이 0이 아닌 `SystemExit`(정수 코드는 그대로 반환)이나 예외로 끝나면 메시지를 출력하고, 탐색기에서 실행했을 때만 Enter를 기다린다. Ctrl+C는 조용히 0으로 끝난다 |
+
+빌드 확인은 만든 exe로 `--version`을 실행해 시작할 때 import하는 모듈이 있는지 본다. 나중에 import하는 모듈과 빌드 PC에만 있는 시스템 DLL 의존은 확인하지 못한다. 서명, 설치 프로그램, 자동 업데이트, Linux 번들은 없다.

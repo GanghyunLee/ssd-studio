@@ -7,13 +7,17 @@
 from __future__ import annotations
 
 import asyncio
+import logging
+import threading
 from contextlib import suppress
+from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
 from ssd_studio import __version__
+from ssd_studio.errors import ConflictError
 from ssd_studio.models import (
     Artifact,
     DiskInventory,
@@ -25,7 +29,7 @@ from ssd_studio.models import (
     Terminal,
     Workspace,
 )
-from ssd_studio.services import StudioServices
+from ssd_studio.services import StudioServices, dialogs
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.environments import (
     DiscoveredSshHost,
@@ -37,7 +41,11 @@ from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.services.projects import WorktreeRemoval
 from ssd_studio.services.system import host_name, host_os, user_name
 
+_LOG = logging.getLogger(__name__)
 Timeout = Annotated[float, Field(gt=0, le=MAX_TIMEOUT)]
+FOLDER_DIALOG_TITLE = "폴더 선택 - SSD Studio"
+FOLDER_DIALOG_POLL_SECONDS = 0.5  # 브라우저가 요청을 버렸는지 보는 간격
+FOLDER_DIALOG_CLOSE_SECONDS = 5.0  # 요청이 끝날 때 열린 창이 닫히기를 기다리는 한도
 
 
 class _Request(BaseModel):
@@ -80,6 +88,18 @@ class ArtifactRunRequest(_Request):
     rows: int = 30
 
 
+class FolderDialogRequest(_Request):
+    """`initial`: 처음 열 폴더. 있는 디렉터리의 절대 경로가 아니면 무시한다."""
+
+    initial: str | None = Field(default=None, max_length=32_767)
+
+
+class FolderDialogResult(BaseModel):
+    """고른 폴더의 절대 경로. 취소하면 null."""
+
+    path: str | None
+
+
 class UserInfo(BaseModel):
     name: str
 
@@ -111,6 +131,16 @@ class BootstrapInfo(BaseModel):
     version: str
     features: Features
     claude_shell_environments: ClaudeShellEnvironments
+
+
+def _log_abandoned_dialog(task: asyncio.Future[Path | None], cancel: threading.Event) -> None:
+    """대화 상자 작업의 예외를 꺼낸다("Task exception was never retrieved" 방지). 요청이 버린
+    창(`cancel` 설정)의 예외는 응답으로 갈 곳이 없으니 로그에 남긴다."""
+    if task.cancelled():
+        return
+    error = task.exception()
+    if error is not None and cancel.is_set():
+        _LOG.warning("닫힌 요청의 폴더 선택 창이 실패했다: %s", error)
 
 
 def create_studio_router(services: StudioServices) -> APIRouter:
@@ -247,6 +277,52 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         return await services.exec.run(
             body.environment_id, body.command, cwd=body.cwd, timeout=body.timeout
         )
+
+    # --- 서버 기계의 대화 상자 (docs 3.2) ---
+
+    folder_dialog = asyncio.Lock()  # 한 번에 하나만 연다
+
+    @router.post("/dialogs/folder")
+    async def pick_folder(
+        request: Request, body: FolderDialogRequest | None = None
+    ) -> FolderDialogResult:
+        if folder_dialog.locked():
+            raise ConflictError(
+                "폴더 선택 창이 이미 열려 있다. 열린 창에서 폴더를 고르거나 닫은 뒤 다시 시도한다.",
+                code="dialog_open",
+            )
+        initial = ((body.initial if body else None) or "").strip()
+        cancel = threading.Event()
+        async with folder_dialog:
+            # 사용자가 폴더를 고르는 동안 걸리므로 이벤트 루프 밖에서 기다린다.
+            picking = asyncio.ensure_future(
+                asyncio.to_thread(
+                    dialogs.pick_folder,
+                    Path(initial) if initial else None,
+                    FOLDER_DIALOG_TITLE,
+                    cancel=cancel,
+                )
+            )
+            picking.add_done_callback(lambda task: _log_abandoned_dialog(task, cancel))
+            try:
+                while not picking.done():
+                    await asyncio.wait({picking}, timeout=FOLDER_DIALOG_POLL_SECONDS)
+                    # 브라우저가 요청을 버렸으면(폼을 닫음, 새로 고침) 주인 없는 창을 닫는다.
+                    # 창이 닫힐 때까지 잠금을 쥐고 기다린다.
+                    if (
+                        not picking.done()
+                        and not cancel.is_set()
+                        and await request.is_disconnected()
+                    ):
+                        cancel.set()
+            finally:
+                if not picking.done():
+                    # 요청 작업이 취소됐거나(서버 종료) 기다리다 예외가 났다. 열린 창을 닫고, 닫힐
+                    # 때까지 잠금을 쥔다. 창이 응답하지 않으면 오래 붙잡지 않는다.
+                    cancel.set()
+                    await asyncio.wait({picking}, timeout=FOLDER_DIALOG_CLOSE_SECONDS)
+            path = picking.result()
+        return FolderDialogResult(path=None if path is None else str(path))
 
     # --- 이벤트 ---
 

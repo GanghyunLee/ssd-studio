@@ -60,6 +60,37 @@ uv run ssd-studio --dev --no-browser     # 콘솔에 5173 포트 주소가 출�
 npm --prefix frontend run dev            # 다른 터미널에서
 ```
 
+### Windows 실행 파일(배포용)
+
+Python, Node.js, uv가 없는 Windows PC에서 실행할 수 있도록 PyInstaller로 묶는다. 위 1~2단계(agent-loom과 SSD Studio 의존성 설치)를 마친 개발 PC에서 빌드한다.
+
+```powershell
+uv run --group build python packaging/build_exe.py
+```
+
+프론트엔드 빌드 → PyInstaller → 만든 exe로 `--version` 확인 → 빌드 정보 기록 → zip 순서로 진행한다. `node_modules`가 없거나 `package-lock.json`보다 오래됐으면 먼저 `npm ci`를 실행한다(네트워크 필요). 커밋한 뒤에 빌드해야 zip 이름과 빌드 정보에 커밋이 정확히 남는다(커밋하지 않은 변경이 있으면 `-dirty`).
+
+| 결과 | 설명 |
+|---|---|
+| `dist\SSDStudio\ssd-studio.exe` | 실행 파일. 같은 폴더의 `_internal\`이 있어야 실행된다(폴더째 옮긴다) |
+| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, ssd-studio·agent-loom 커밋, Claude CLI 포함 여부 |
+| `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 배포용 압축. 풀면 `SSDStudio\` 폴더가 나온다 |
+
+| 빌드 옵션 | 설명 |
+|---|---|
+| `--with-claude-cli` | Claude Agent SDK에 포함된 Claude Code CLI(약 300MB)를 넣는다. 넣으면 실행 PC에 설치된 CLI보다 먼저 쓴다(`cli_path`를 적으면 그것이 우선). 기본은 넣지 않는다 |
+| `--skip-frontend` | `frontend\dist`를 다시 빌드하지 않는다 |
+| `--no-zip` | zip을 만들지 않는다 |
+
+실행 PC에서는 zip을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 콘솔 창에 접속 주소가 나오고 브라우저가 열린다. 콘솔 창을 닫으면 종료된다. 옵션(`--port`, `--no-browser`, `--data-dir`)과 데이터 디렉터리(`%LOCALAPPDATA%\SSDStudio`)는 소스 실행과 같다. `--dev`는 쓰지 않는다.
+
+- Claude: 실행 PC에 설치된 Claude Code CLI를 쓴다. 찾는 순서는 `providers.yaml`의 `claude` 항목 `cli_path` → PATH의 `claude.exe` → `~\.local\bin\claude.exe`(네이티브 설치 위치)다. npm으로 설치해 `claude.cmd`만 있으면 SDK가 실행하지 않는다. 네이티브 설치 프로그램으로 설치한 `claude.exe`가 필요하다. CLI는 그 PC 사용자의 `~\.claude` 로그인과 `settings.json`(Bedrock·Vertex `env` 포함)을 그대로 읽는다. 소스 실행(`uv run ssd-studio`)은 SDK에 포함된 CLI를 먼저 쓴다.
+- WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
+- 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.
+- 시작하다 실패하면(포트 바인딩 실패 등) 창이 바로 닫히지 않고 오류를 보여 준 뒤 Enter를 기다린다.
+- 탐색기에서 실행하면 콘솔 창의 빠른 편집(QuickEdit)을 끈다. 켜져 있으면 창을 클릭했을 때 로그 출력이 막혀 서버가 멈춘다. 접속 주소를 복사하려면 창 메뉴의 편집 → 표시를 쓰고, 선택하는 동안에는 서버가 멈추므로 바로 Enter로 복사한다.
+- 빌드 PC에서 하는 확인(`--version`)은 시작할 때 import하는 모듈만 본다. 빌드 PC에만 있는 시스템 DLL(VC++ 런타임 등)에 기대는 문제는 깨끗한 Windows에서 실행해 봐야 드러난다.
+
 ## Provider 설정
 
 `<데이터 디렉터리>\providers.yaml`이 첫 실행 때 만들어진다. 저장하면 다음 요청부터 반영된다. 설정 화면의 Provider 탭에 파일 경로와 상태가 표시된다.
@@ -92,7 +123,7 @@ Local LLM은 설정 화면의 Provider 탭에서 "Local LLM 추가"로도 만든
 
 | 항목 | 방법 |
 |---|---|
-| 프로젝트 등록·전환 | 좌측 "프로젝트"의 + 버튼에 폴더 경로 입력. Git 저장소면 Worktree가 하위에 표시된다. Worktree 추가·제거는 프로젝트 메뉴에서 한다 |
+| 프로젝트 등록·전환 | 좌측 "프로젝트"의 + 버튼에 폴더 경로를 입력하거나, Windows에서는 "찾아보기…"로 탐색기 형식 폴더 선택 창을 열어 고른다(주소 표시줄에 경로를 붙여 넣어도 된다). 창은 서버가 도는 PC 화면에 뜬다. Git 저장소면 Worktree가 하위에 표시된다. Worktree 추가·제거는 프로젝트 메뉴에서 한다 |
 | 로컬 터미널 | 중앙 탭의 + 메뉴에서 PowerShell, CMD, Git Bash, WSL 선택. 셸은 활성 Workspace 폴더에서 시작한다 |
 | SSH | 설정 → SSH 호스트에서 등록(또는 `~/.ssh/config`에서 가져오기) 후 + 메뉴에서 선택. 비밀번호는 터미널에 직접 입력한다 |
 | 실행 환경 역할·테스트 SSD | 설정 → 실행 환경(로컬·WSL) 또는 SSH 호스트 폼에서 역할을 "테스트 PC"로 고른다. 그 환경의 터미널 위 "테스트 SSD" 줄에서 [목록]을 펼쳐 디스크를 고르거나 장치 경로를 입력한다. 시스템 디스크에는 표시와 근거가 붙는다 |
@@ -132,6 +163,7 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 | 인증(쿠키, Host, Origin) | 자동 테스트 + 실제 서버에 요청 |
 | 명령 분류기, 역할·테스트 SSD 판정 규칙, Claude 셸 정책 | 자동 테스트. 장치 명령은 실행하지 않고 문자열로 분류만 한다. 터미널 쪽은 가짜 PTY로 돈다 |
 | 디스크 목록 조회, 시스템 디스크 판별, 이름 대응 | 로컬 Windows(`Get-Disk`, 관리자 아님)와 WSL Ubuntu(lsblk 2.41)에서 실제 조회, 루프백 SSH 서버의 PowerShell 원격으로 실제 `Get-Disk` 조회. Git Bash `/dev/sdX`와 디스크 번호·파티션·드라이브 문자의 대응은 Git Bash `/proc/partitions`로 확인. Linux 실기 구성(NVMe·LVM·md RAID1·dm-crypt·NVMe multipath·bcache·옛 lsblk)은 직접 만든 표본으로 자동 테스트. 목록 고르기와 시스템 디스크 경고는 브라우저에서 확인. 실제 Claude(Haiku 5.5) 에이전트로 '모두 허용'에서 확인: WSL에서 목록으로 지정한 가상 디스크의 by-id 경로 대상 `nvme format`(echo만 하는 가짜 셸 함수)은 카드 없이 실행, 지정한 시스템 디스크와 지정하지 않은 디스크의 by-id는 카드. PowerShell에서 지정한 `\\.\PhysicalDriveN`의 `E:` 대상 `Format-Volume`(가짜 함수)은 카드 없이 실행 |
+| Windows 폴더 선택 창(프로젝트 추가의 "찾아보기…") | 이 PC(Windows 10, 모니터 2대)에서 `pick_folder`로 실제 창을 띄워 창 메시지·UI Automation·실제 키 입력으로 확인: 탐색기 형식 화면(주소 표시줄, 검색, 탐색 창), 처음 폴더, 폴더 칸 입력과 주소 표시줄 입력 뒤 선택, Esc·취소 단추·취소 신호는 None(창이 띄운 오류 상자가 열려 있어도 닫힌다), 마우스 포인터가 있는 모니터 가운데 배치, 실제 uvicorn에서 HTTP 연결을 끊으면 열린 창이 1초 안에 닫힘. 포그라운드 권한이 없는 프로세스(WMI로 시작)에서 Chromium 앱이 포그라운드이고 방금 입력을 받은 상태로 열어 최상위·포커스를 확인했다(소유자 창이 최상위가 아니면 그 앱 뒤에 열린다). REST와 화면은 자동 테스트(창은 대역) |
 
 ### 검증하지 못한 범위
 
@@ -142,6 +174,7 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 - 질문·계획·할 일 도구의 실제 Claude·로컬 모델 호출
 - 추론("생각") 표시의 실제 Claude·로컬 모델 호출 (블록 표시와 패널 동작은 가짜 이벤트로 자동 테스트)
 - Claude API 키 인증
+- Windows 폴더 선택 창: 빌드한 exe와 실제 브라우저에서 단추로 여는 흐름, 회사 PC(그룹 정책)에서의 포커스
 - Linux/macOS 호스트, PowerShell 7(`pwsh`)
 
 ## 구조

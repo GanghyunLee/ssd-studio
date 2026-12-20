@@ -72,6 +72,8 @@ def main(argv: list[str] | None = None) -> int:
             flush=True,
         )
     print(f"열기: {url}", flush=True)
+    if getattr(sys, "frozen", False):
+        print("이 창을 닫거나 Ctrl+C를 누르면 SSD Studio가 종료된다.", flush=True)
     if not args.no_browser:
         _open_browser(url)
 
@@ -152,6 +154,10 @@ def _frontend_dist() -> Path:
     override = os.environ.get(FRONTEND_DIST_ENV)
     if override:
         return Path(override)
+    bundle = getattr(sys, "_MEIPASS", None)
+    if getattr(sys, "frozen", False) and bundle:
+        # PyInstaller 실행 파일: packaging/ssd-studio.spec이 frontend/dist를 번들에 넣는다.
+        return Path(bundle) / "frontend" / "dist"
     # src/ssd_studio/__main__.py → 저장소 루트/frontend/dist
     return Path(__file__).resolve().parents[2] / "frontend" / "dist"
 

@@ -346,6 +346,17 @@ export interface ExecInput {
   timeout?: number;
 }
 
+/** `POST /dialogs/folder` (architecture.md §4.2): a native folder picker on the server's (Windows) desktop. */
+export interface FolderDialogInput {
+  /** Folder to open in; ignored unless it is an existing absolute directory. */
+  initial?: string;
+}
+
+export interface FolderDialogResult {
+  /** Absolute path of the chosen folder; `null` when the user cancelled. */
+  path: string | null;
+}
+
 // ---- WebSocket messages (§4.3) --------------------------------------------------------------
 
 export type TerminalClientMessage =

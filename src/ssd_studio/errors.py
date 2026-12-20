@@ -34,3 +34,10 @@ class UnavailableError(StudioError):
 
     code = "unavailable"
     status = 503
+
+
+class UnsupportedError(StudioError):
+    """이 서버 OS에서는 지원하지 않는 기능(예: Windows 폴더 선택 창)."""
+
+    code = "unsupported"
+    status = 501

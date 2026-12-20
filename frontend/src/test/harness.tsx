@@ -83,6 +83,8 @@ export interface FetchCall {
   path: string;
   search: string;
   body: unknown;
+  /** Only present when the request was given an `AbortSignal`. */
+  signal?: AbortSignal;
 }
 
 export function jsonResponse(body: unknown, status = 200): Response {
@@ -95,21 +97,32 @@ export function jsonResponse(body: unknown, status = 200): Response {
 /**
  * `fetch` answering `"<METHOD> <path>"` routes (path without query). A handler may return a
  * `Response` or a JSON-serialisable value, or a promise of either. Unknown routes answer 404 with the error shape.
+ * Like the real `fetch`, a request whose `AbortSignal` fires before the answer rejects with an `AbortError`.
  */
 export function createFetchMock(routes: Record<string, unknown | RouteHandler>) {
   const calls: FetchCall[] = [];
-  const fetchMock = vi.fn(async (input: RequestInfo | URL, init?: RequestInit) => {
+  const fetchMock = vi.fn((input: RequestInfo | URL, init?: RequestInit): Promise<Response> => {
     const url = new URL(String(input), "http://127.0.0.1:5173");
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
-    calls.push({ method, path: url.pathname, search: url.search, body });
-    const route = routes[`${method} ${url.pathname}`];
-    if (route === undefined) {
-      return jsonResponse({ error: { code: "not_found", message: `no route ${method} ${url.pathname}` } }, 404);
-    }
-    // A handler may also return a promise (e.g. to hold a response back).
-    const result: unknown = await (typeof route === "function" ? (route as RouteHandler)({ url, method, body }) : route);
-    return result instanceof Response ? result : jsonResponse(result);
+    const signal = init?.signal ?? undefined;
+    calls.push({ method, path: url.pathname, search: url.search, body, ...(signal ? { signal } : {}) });
+    const answer = (async () => {
+      const route = routes[`${method} ${url.pathname}`];
+      if (route === undefined) {
+        return jsonResponse({ error: { code: "not_found", message: `no route ${method} ${url.pathname}` } }, 404);
+      }
+      // A handler may also return a promise (e.g. to hold a response back).
+      const result: unknown = await (typeof route === "function" ? (route as RouteHandler)({ url, method, body }) : route);
+      return result instanceof Response ? result : jsonResponse(result);
+    })();
+    if (!signal) return answer;
+    return new Promise<Response>((resolve, reject) => {
+      const abort = () => reject(new DOMException("The operation was aborted.", "AbortError"));
+      if (signal.aborted) abort();
+      signal.addEventListener("abort", abort, { once: true });
+      answer.then(resolve, reject).finally(() => signal.removeEventListener("abort", abort));
+    });
   });
   return { fetch: fetchMock as unknown as typeof fetch, calls };
 }
