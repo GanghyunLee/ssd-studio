@@ -20,7 +20,7 @@ import {
   combineAgentActivity,
   useAgentActivity,
   workspaceAgentActivity,
-  type AgentActivity,
+  type BusyActivity,
   type AgentActivitySnapshot,
 } from "../../state/agentActivity";
 import { useProjects, type WorkspaceList } from "../../state/projects";
@@ -342,16 +342,17 @@ interface WorkspaceRowProps {
   active: boolean;
   activity: TerminalActivity | undefined;
   /** The workspace's agent panels: a run in progress or waiting for the user. */
-  agent: AgentActivity | null;
+  agent: BusyActivity | null;
   onDialog: (dialog: DialogState) => void;
 }
 
 /** Small agent mark: pulsing while a run goes on, a warning colour while it waits for the user. */
-function AgentMarker({ activity }: { activity: AgentActivity }) {
-  const text = activity.awaitingUser ? "에이전트가 승인이나 답변을 기다립니다" : "에이전트 작업 중";
+function AgentMarker({ activity }: { activity: BusyActivity }) {
+  const waiting = activity === "awaiting_user";
+  const text = waiting ? "에이전트가 승인이나 답변을 기다립니다" : "에이전트 작업 중";
   return (
-    <span className="ss-tree__agent" data-state={activity.awaitingUser ? "approval" : "running"} title={text}>
-      {activity.awaitingUser ? <ShieldQuestion size={12} aria-hidden /> : <Bot size={12} aria-hidden />}
+    <span className="ss-tree__agent" data-state={waiting ? "approval" : "running"} title={text}>
+      {waiting ? <ShieldQuestion size={12} aria-hidden /> : <Bot size={12} aria-hidden />}
       <span className="ss-visually-hidden">{text}</span>
     </span>
   );

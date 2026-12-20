@@ -416,7 +416,7 @@ describe("AgentChat", () => {
     // The todo list sits above the composer; a question counts as waiting for the user.
     expect(await screen.findByRole("region", { name: "할 일" })).toHaveTextContent("할 일 0/2");
     const card = await screen.findByRole("region", { name: /질문이 있어요/ });
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: true, awaitingUser: true }));
+    await waitFor(() => expect(activities.at(-1)).toBe("awaiting_user"));
 
     await user.click(within(card).getByRole("radio", { name: /build/ }));
     await user.click(within(card).getByRole("button", { name: "답변 보내기" }));
@@ -430,14 +430,14 @@ describe("AgentChat", () => {
     act(() => {
       streams[0]!.send({ type: "user_input_resolved", run_id: "r1", request_id: "q1", resolution: "answered" });
     });
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: true, awaitingUser: false }));
+    await waitFor(() => expect(activities.at(-1)).toBe("running"));
 
     // A plan approval switches the run's mode (the plan card itself is chat-ui's).
     act(() => {
       streams[0]!.send({ type: "permission_mode_changed", run_id: "r1", mode: "bypassPermissions" });
       streams[0]!.send({ type: "run_completed", run_id: "r1" });
     });
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+    await waitFor(() => expect(activities.at(-1)).toBe("completed"));
 
     // The next turn starts in that mode.
     await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "계속{Enter}");
@@ -556,7 +556,7 @@ describe("AgentChat", () => {
       });
       message.send({ type: "run_completed", run_id: "r1" });
     });
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+    await waitFor(() => expect(activities.at(-1)).toBe("completed"));
 
     // The command list offers /compact; Enter runs it with the message's run options.
     await user.type(input, "/comp");
@@ -569,13 +569,13 @@ describe("AgentChat", () => {
     });
     expect(request?.body).toEqual({ options: (sent?.body as { options: unknown }).options });
     // The open summary stream counts as running, before the server's `run_started`.
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: true, awaitingUser: false }));
+    await waitFor(() => expect(activities.at(-1)).toBe("running"));
     expect(await screen.findByText("대화 요약 중…")).toBeInTheDocument();
 
     // Stopping ends the stream without a terminal event; the tracked stream still ends the run.
     act(() => summary.send({ type: "run_started", run_id: "r2", session_id: "s1" }));
     await user.click(await screen.findByRole("button", { name: "중지" }));
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+    await waitFor(() => expect(activities.at(-1)).toBe("cancelled"));
     expect(screen.queryByText("대화 요약 중…")).not.toBeInTheDocument();
   });
 
@@ -646,7 +646,7 @@ describe("AgentChat", () => {
       });
     });
     // Waiting for the approval after the block closed.
-    await waitFor(() => expect(activities.at(-1)?.awaitingUser).toBe(true));
+    await waitFor(() => expect(activities.at(-1)).toBe("awaiting_user"));
     expect(screen.getByRole("button", { name: /2초 동안 생각함/ })).toHaveAttribute("aria-expanded", "false");
     // No reload was pending before these events, so one they scheduled would have run by now.
     await pastReloadDelay();
@@ -663,7 +663,7 @@ describe("AgentChat", () => {
         is_error: false,
       });
     });
-    await waitFor(() => expect(activities.at(-1)?.awaitingUser).toBe(false));
+    await waitFor(() => expect(activities.at(-1)).toBe("running"));
     // The write tool's completion re-reads them.
     await waitFor(() => expect(workspaceLoads()).toBe(2));
 
@@ -696,7 +696,7 @@ describe("AgentChat", () => {
       stream.send({ type: "run_completed", run_id: "r1" });
     });
     // The run ends as usual.
-    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+    await waitFor(() => expect(activities.at(-1)).toBe("completed"));
     expect(await screen.findByText("빌드했어요.")).toBeInTheDocument();
     expect(screen.getAllByRole("button", { name: /동안 생각함/ })).toHaveLength(2);
   });

@@ -1,4 +1,4 @@
-"""Local model delegation through Studio, a local HTTP server and Claude's host MCP bridge."""
+"""Local chat and delegation through Studio, a local HTTP server and Claude's host MCP bridge."""
 
 from __future__ import annotations
 
@@ -266,6 +266,65 @@ async def test_local_chat_applies_instructions_and_loads_selected_skills(
     assert "TEST_PROJECT_AGENTS_RELOADED" in explicit["messages"][0]["content"]
     assert "MANUAL_BODY: one two" in explicit["messages"][0]["content"]
     assert reference["messages"][-1]["content"] == "MANUAL_REFERENCE"
+
+
+async def test_parallel_local_chats_write_only_in_their_own_worktrees(
+    world: World, repo: Path, git: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    projects = world.services.projects
+    monkeypatch.setattr(projects, "_git", git)  # The world fixture normally disables Git.
+    project = projects.register(str(repo))
+    trees = [await projects.add_worktree(project.id, name, True) for name in ("job-a", "job-b")]
+    files = [Path(tree.path) / "result.txt" for tree in trees]
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["role"] == "user":
+            return _call(model, "tool_search", {"query": "fs_write"})
+        if last.get("tool_call_id") == "tool_search-call":
+            name = next(msg["content"] for msg in messages if msg["role"] == "user")
+            return _call(model, "fs_write", {"path": "result.txt", "content": name})
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(world, reply=reply),
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        paths: list[str] = []
+        streams: list[StreamingCall] = []
+        for tree in trees:
+            base = f"/agent/{tree.id}/local"
+            path = f"{base}/api/sessions/{await new_session(client, base)}"
+            stream = studio.stream(
+                f"{path}/messages",
+                {
+                    "content": tree.branch,
+                    "options": {"model": "selected-model"},
+                    "tool_approvals": True,
+                },
+            )
+            paths.append(path)
+            streams.append(stream)
+
+        tasks = [stream.start() for stream in streams]
+        try:
+            approvals = await asyncio.gather(
+                *(_wait_for_approval(stream, tool_name="fs_write") for stream in streams)
+            )
+            assert not any(file.exists() for file in files)
+            for i in (1, 0):
+                await _answer_approval(client, paths[i], approvals[i])
+                await asyncio.wait_for(tasks[i], 10)
+                assert streams[i].events[-1]["type"] == "run_completed"
+                if i == 1:
+                    assert not tasks[0].done() and not files[0].exists()
+            assert [file.read_text(encoding="utf-8") for file in files] == ["job-a", "job-b"]
+            assert not (repo / "result.txt").exists()
+        finally:
+            for stream in streams:
+                stream.disconnect()
+            await asyncio.gather(*tasks, return_exceptions=True)
 
 
 async def test_local_chat_remembers_across_sessions_within_one_workspace(

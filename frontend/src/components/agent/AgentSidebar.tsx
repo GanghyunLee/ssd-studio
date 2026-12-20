@@ -4,22 +4,26 @@ import type {
   RuntimeProviderSource,
   RuntimeProviderSwitch,
 } from "@agent-loom/chat-ui";
-import { Bot, FolderOpen, Settings, ShieldQuestion } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentProvider, AgentProviderCatalog, Workspace } from "../../api";
 import {
+  Ban, Bot, ChevronDown, CircleCheck, CircleX, FolderOpen, GitBranchPlus, ListChecks, Settings, ShieldQuestion,
+} from "lucide-react";
+import { useCallback, useEffect, useRef, useState } from "react";
+import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
+import {
+  isBusy,
   useAgentActivity,
   useReportAgentActivity,
   type AgentActivity,
   type AgentActivitySnapshot,
-  type AgentPanelActivity,
 } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
 import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { parseStringRecord, usePersistentState } from "../../state/storage";
 import { useShell } from "../layout/shellContext";
+import { basename } from "../paths";
 import { workspaceLabel } from "../projects/workspaceLabel";
+import { CreateWorktreeDialog } from "../projects/WorktreeDialogs";
 import { Button } from "../ui/Button";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { MenuButton } from "../ui/Menu";
@@ -102,13 +106,13 @@ export function providerGroups(
         id: kind,
         label,
         providers: members.map((provider) => {
-          const busy = activity.get(sessionKey(workspaceId, provider.id));
+          const status = activity.get(sessionKey(workspaceId, provider.id))?.status;
           return {
             id: provider.id,
             label: provider.label,
             available: provider.available,
             detail: provider.available ? null : provider.reason || null,
-            activity: busy ? (busy.awaitingUser ? "awaiting_user" : "running") : null,
+            activity: isBusy(status) ? status : null,
           };
         }),
         preferred: preferredByKind[kind] ?? null,
@@ -198,14 +202,23 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   // (not recency), so a shown panel is never moved in the DOM.
   const [panels, setPanels] = useState<Panel[]>([]);
 
+  const [creating, setCreating] = useState<{ project: Project; provider: AgentProvider } | null>(null);
   const workspaceId = activeWorkspace?.id;
   const catalog = providers.data;
   // The provider each workspace last showed (see keptProvider).
   const [shownProvider, setShownProvider] = useState<Record<string, string>>({});
   const remembered = workspaceId ? providerByWorkspace[workspaceId] : undefined;
+  // A removed or unavailable provider can still have an approval or cancel endpoint in use.
+  const requested = remembered ?? (workspaceId && shownProvider[workspaceId]);
+  const requestedKey = workspaceId && requested ? sessionKey(workspaceId, requested) : null;
+  const liveProvider =
+    requestedKey && isBusy(activity.get(requestedKey)?.status)
+      ? panels.find((panel) => panel.key === requestedKey)?.provider
+      : null;
   const provider =
     catalog && workspaceId
-      ? (keptProvider(catalog, panels, workspaceId, remembered, shownProvider[workspaceId]) ??
+      ? (liveProvider ??
+        keptProvider(catalog, panels, workspaceId, remembered, shownProvider[workspaceId]) ??
         pickProvider(catalog.providers, remembered))
       : null;
   const activeKey = workspaceId && provider ? sessionKey(workspaceId, provider.id) : null;
@@ -230,41 +243,37 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   // or, once idle, its provider (e.g. a Local LLM deleted in Settings); never because a list
   // failed to load (or `providers.yaml` could not be read), or to make room while it is busy.
   useEffect(() => {
+    const busy = (key: string) => isBusy(activity.get(key)?.status);
+    const gone = (key: string, projectId: string, workspaceId: string, providerId: string) =>
+      isWorkspaceGone(projects, workspaces, projectId, workspaceId) ||
+      (isProviderGone(catalog, providerId) && !busy(key));
+    for (const [key, item] of activity) {
+      if (gone(key, item.projectId, item.workspaceId, item.providerId)) reportActivity(key, null);
+    }
     setPanels((previous) =>
       prunePanels(previous, {
         activeKey,
-        isGone: (panel) =>
-          isWorkspaceGone(projects, workspaces, panel.projectId, panel.workspace.id) ||
-          (isProviderGone(catalog, panel.provider.id) && !activity.has(panel.key)),
-        isBusy: (key) => activity.has(key),
+        isGone: (panel) => gone(panel.key, panel.projectId, panel.workspace.id, panel.provider.id),
+        isBusy: busy,
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces, catalog]);
+  }, [activeKey, activity, projects, workspaces, catalog, reportActivity]);
 
   const sessionHandlers = useRef(new Map<string, (sessionId: string | null) => void>());
   const sessionHandler = (key: string) => {
     let handler = sessionHandlers.current.get(key);
     if (!handler) {
-      handler = (sessionId) =>
+      handler = (sessionId) => {
+        reportActivity(key, null);
         setSessions((previous) => {
           const next = { ...previous };
           if (sessionId) next[key] = sessionId;
           else delete next[key];
           return next;
         });
+      };
       sessionHandlers.current.set(key, handler);
-    }
-    return handler;
-  };
-
-  const activityHandlers = useRef(new Map<string, (activity: AgentActivity) => void>());
-  const activityHandler = (panel: Panel) => {
-    let handler = activityHandlers.current.get(panel.key);
-    if (!handler) {
-      handler = (next) =>
-        reportActivity(panel.key, { ...next, workspaceId: panel.workspace.id, providerId: panel.provider.id });
-      activityHandlers.current.set(panel.key, handler);
     }
     return handler;
   };
@@ -277,10 +286,12 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     catalog?.providers.find((item) => item.id === panel.provider.id) ?? panel.provider;
 
   const showPanel = useCallback(
-    (panel: Panel) => {
-      dispatch({ type: "selectWorkspace", projectId: panel.projectId, workspaceId: panel.workspace.id });
-      setProviderByWorkspace((previous) => ({ ...previous, [panel.workspace.id]: panel.provider.id }));
-      setProviderByKind((previous) => ({ ...previous, [panel.provider.kind]: panel.provider.id }));
+    (workspace: Workspace, chosen: AgentProvider) => {
+      setPicker(null);
+      dispatch({ type: "expandProject", projectId: workspace.project_id });
+      dispatch({ type: "selectWorkspace", projectId: workspace.project_id, workspaceId: workspace.id });
+      setProviderByWorkspace((previous) => ({ ...previous, [workspace.id]: chosen.id }));
+      setProviderByKind((previous) => ({ ...previous, [chosen.kind]: chosen.id }));
     },
     [dispatch, setProviderByWorkspace, setProviderByKind],
   );
@@ -332,27 +343,49 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     placeholder = <NoProvider catalog={catalog} onOpenSettings={() => openSettings("providers")} onReload={providers.reload} />;
   }
 
-  const background = panels.flatMap((panel) => {
-    const busy = activity.get(panel.key);
-    return busy && panel.key !== activeKey ? [{ panel, busy }] : [];
+  const tasks = [...activity].flatMap(([key, item]) => {
+    // An idle panel may already have been evicted. Its saved session reopens on selection.
+    const panel = panels.find((entry) => entry.key === key);
+    const workspace = workspaces[item.projectId]?.data?.find((entry) => entry.id === item.workspaceId) ?? panel?.workspace;
+    const listed = catalog?.providers.find((entry) => entry.id === item.providerId);
+    const chosen = listed ?? panel?.provider;
+    if (!workspace || !chosen) return [];
+    const project = projects.data?.find((entry) => entry.id === item.projectId);
+    const place = workspace.head && !workspace.branch
+      ? `${basename(workspace.path)} · ${workspaceLabel(workspace)}`
+      : workspaceLabel(workspace);
+    return [{
+      key,
+      status: item.status,
+      place: project ? `${project.name} · ${place}` : place,
+      workspace,
+      provider: chosen,
+      unavailable: !listed?.available && !isBusy(item.status),
+      current: key === activeKey,
+    }];
   });
+  const canCreate = activeProject?.is_git && activeProject.exists && catalog?.providers.some(
+    (entry) => entry.id === provider?.id && entry.available,
+  );
 
   return (
     <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
       <div className="ss-agent__bar">
         <Bot size={15} aria-hidden className="ss-agent__bar-icon" />
         <h2 ref={titleRef} className="ss-agent__title" tabIndex={-1}>에이전트</h2>
-        {background.length > 0 && (
-          <BackgroundWork
-            items={background.map(({ panel, busy }) => ({
-              panel,
-              busy,
-              label: panelLabel(currentWorkspace(panel), projects.data, currentProvider(panel)),
-            }))}
-            onShow={showPanel}
-          />
-        )}
+        <AgentTasks
+          items={tasks}
+          onShow={showPanel}
+          onCreate={canCreate && provider ? () => setCreating({ project: activeProject, provider }) : undefined}
+        />
       </div>
+      {creating && (
+        <CreateWorktreeDialog
+          project={creating.project}
+          onCreated={(workspace) => showPanel(workspace, creating.provider)}
+          onClose={() => setCreating(null)}
+        />
+      )}
       {activeWorkspace && (
         <p className="ss-agent__scope" title={activeWorkspace.path}>
           <span className="ss-truncate">
@@ -373,7 +406,12 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                 active={shown}
                 sessionId={sessions[panel.key]}
                 onSessionChange={sessionHandler(panel.key)}
-                onActivity={activityHandler(panel)}
+                onActivity={(status) => reportActivity(panel.key, {
+                  status,
+                  projectId: panel.projectId,
+                  workspaceId: workspace.id,
+                  providerId: panel.provider.id,
+                })}
                 activeTerminal={shown ? activeTerminal : null}
                 planHost={planHost}
                 agentTitleRef={titleRef}
@@ -395,45 +433,74 @@ function withProvider(providers: AgentProvider[], provider: AgentProvider): Agen
   return providers.some((item) => item.id === provider.id) ? providers : [provider, ...providers];
 }
 
-function panelLabel(workspace: Workspace, projects: { id: string; name: string }[] | undefined, provider: AgentProvider) {
-  const project = projects?.find((item) => item.id === workspace.project_id);
-  return {
-    place: `${project ? `${project.name} · ` : ""}${workspaceLabel(workspace)}`,
-    provider: provider.label,
-  };
+const TASK_STATES = {
+  running: { label: "실행 중", Icon: Bot },
+  awaiting_user: { label: "응답 대기", Icon: ShieldQuestion },
+  completed: { label: "완료", Icon: CircleCheck },
+  failed: { label: "실패", Icon: CircleX },
+  cancelled: { label: "취소", Icon: Ban },
+};
+
+interface TaskItem {
+  key: string;
+  status: AgentActivity;
+  place: string;
+  workspace: Workspace;
+  provider: AgentProvider;
+  current: boolean;
+  unavailable: boolean;
 }
 
-interface BackgroundItem {
-  panel: Panel;
-  busy: AgentPanelActivity;
-  label: { place: string; provider: string };
-}
-
-/** Header badge for hidden panels whose run goes on or waits for the user; opens one. */
-function BackgroundWork({ items, onShow }: { items: BackgroundItem[]; onShow: (panel: Panel) => void }) {
-  const waiting = items.filter((item) => item.busy.awaitingUser).length;
-  const label = `다른 에이전트 작업 ${items.length}개${waiting > 0 ? ` · 응답 대기 ${waiting}개` : ""}`;
+function AgentTasks({ items, onShow, onCreate }: {
+  items: TaskItem[];
+  onShow: (workspace: Workspace, provider: AgentProvider) => void;
+  onCreate?: () => void;
+}) {
+  if (!items.length && !onCreate) return null;
+  const waiting = items.filter((item) => item.status === "awaiting_user").length;
+  const running = items.filter((item) => item.status === "running").length;
+  const badge = waiting ? `응답 대기 ${waiting}` : running ? `실행 중 ${running}` : null;
+  const summary = [
+    `에이전트 작업 ${items.length}개`,
+    running && `실행 중 ${running}개`,
+    waiting && `응답 대기 ${waiting}개`,
+  ].filter(Boolean).join(" · ");
   return (
     <MenuButton
-      label={label}
+      label={summary}
       className={`ss-agent__background${waiting > 0 ? " ss-agent__background--approval" : ""}`}
       align="end"
       sections={[
         {
-          id: "background",
-          label: "다른 패널에서 진행 중",
-          items: items.map(({ panel, busy, label: itemLabel }) => ({
-            id: panel.key,
-            label: itemLabel.place,
-            description: `${itemLabel.provider} · ${busy.awaitingUser ? "승인이나 답변을 기다리는 중" : "실행 중"}`,
-            icon: busy.awaitingUser ? <ShieldQuestion size={14} aria-hidden /> : <Bot size={14} aria-hidden />,
-            onSelect: () => onShow(panel),
-          })),
+          id: "tasks",
+          label: "에이전트 작업",
+          items: items.map(({ key, status, place, workspace, provider, current, unavailable }) => {
+            const { label, Icon } = TASK_STATES[status];
+            return {
+              id: key,
+              label: <span title={workspace.path}>{place}</span>,
+              description: `${provider.label} · ${label}${unavailable ? " · Provider 사용 불가" : ""}`,
+              icon: <Icon className="ss-agent-task-icon" data-status={status} size={15} aria-hidden />,
+              meta: current ? "현재" : undefined,
+              disabled: unavailable,
+              onSelect: () => onShow(workspace, provider),
+            };
+          }),
+        },
+        {
+          id: "start",
+          items: onCreate ? [{
+            id: "new-worktree",
+            label: "새 Worktree에서 작업…",
+            icon: <GitBranchPlus size={15} aria-hidden />,
+            onSelect: onCreate,
+          }] : [],
         },
       ]}
     >
-      <span className="ss-agent__background-dot" aria-hidden />
-      <span aria-hidden>{waiting > 0 ? `응답 대기 ${waiting}` : `진행 중 ${items.length}`}</span>
+      {badge ? <span className="ss-agent__background-dot" aria-hidden /> : <ListChecks size={14} aria-hidden />}
+      <span aria-hidden>{badge ?? (items.length ? `작업 ${items.length}` : "작업")}</span>
+      <ChevronDown size={12} aria-hidden />
     </MenuButton>
   );
 }

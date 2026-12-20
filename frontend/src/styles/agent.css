@@ -95,7 +95,23 @@
   gap: var(--ss-space-1);
 }
 
-/* Hidden panels with a run in progress or waiting for an approval. */
+/* The task menu also lists the current chat and the latest outcomes. */
+.ss-agent-task-icon[data-status="running"] {
+  color: var(--ss-accent);
+}
+
+.ss-agent-task-icon[data-status="awaiting_user"] {
+  color: var(--ss-warning);
+}
+
+.ss-agent-task-icon[data-status="failed"] {
+  color: var(--ss-danger);
+}
+
+.ss-agent-task-icon[data-status="completed"] {
+  color: var(--ss-success);
+}
+
 .ss-agent__background {
   display: inline-flex;
   flex: none;

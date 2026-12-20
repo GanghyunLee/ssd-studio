@@ -60,10 +60,7 @@ export interface AgentChatProps {
   activeTerminal: Terminal | null;
   planHost?: PlanViewHost | null;
   agentTitleRef?: RefObject<HTMLHeadingElement | null>;
-  /**
-   * Called whenever the panel starts or stops running or waiting for the user (a tool approval, a
-   * question or a plan review).
-   */
+  /** Latest stream state, including the outcome when it ends. */
   onActivity?: (activity: AgentActivity) => void;
   /**
    * Provider tabs in the model picker, the only place to choose the provider. With it the picker
@@ -94,13 +91,55 @@ async function isForbidden(response: Response): Promise<boolean> {
   }
 }
 
-/** Runs `onStart` when iteration begins and `onEnd` however it ends (done, thrown, abandoned). */
-async function* trackStream<T>(events: AsyncIterable<T>, onStart: () => void, onEnd: () => void): AsyncGenerator<T> {
-  onStart();
+/** Each stream owns its waits and outcome. A late close after cancellation cannot update a newer run. */
+async function* trackStream(
+  events: AsyncIterable<AgentEvent>,
+  signal: AbortSignal | undefined,
+  publish: (status: AgentActivity) => void,
+): AsyncGenerator<AgentEvent> {
+  const waits = new Set<string>();
+  let ended = false;
+  const finish = (status: "completed" | "failed" | "cancelled") => {
+    if (ended) return;
+    ended = true;
+    publish(status);
+  };
+  const cancel = () => finish("cancelled");
+  if (signal?.aborted) return;
+  signal?.addEventListener("abort", cancel);
+  publish("running");
   try {
-    yield* events;
+    for await (const event of events) {
+      if (ended) return;
+      switch (event.type) {
+        case "tool_approval_requested":
+        case "user_input_requested":
+          waits.add(`${event.type}:${event.request_id}`);
+          publish("awaiting_user");
+          break;
+        case "tool_approval_resolved":
+        case "user_input_resolved": {
+          const request = event.type === "tool_approval_resolved" ? "tool_approval_requested" : "user_input_requested";
+          waits.delete(`${request}:${event.request_id}`);
+          if (!waits.size) publish("running");
+          break;
+        }
+        case "run_completed":
+          finish("completed");
+          break;
+        case "run_failed":
+          finish("failed");
+          break;
+        case "run_cancelled":
+          finish("cancelled");
+          break;
+      }
+      yield event;
+    }
   } finally {
-    onEnd();
+    signal?.removeEventListener("abort", cancel);
+    // EOF or transport error without a terminal event.
+    finish("failed");
   }
 }
 
@@ -291,28 +330,11 @@ export function AgentChat({
     setPreview(null);
   }, [preview, sessionId, restorePlanFocus]);
 
-  // ---- Activity: a run in progress or waiting for the user (tool approval, question, plan) ----
-  // Events say when a run starts and ends; the stream wrapper below covers the ends no event
-  // reports (the user stops it, the stream breaks), when chat-ui just abandons the stream.
   const onActivityRef = useRef(onActivity);
-  useEffect(() => {
+  useLayoutEffect(() => {
     onActivityRef.current = onActivity;
-  });
-  // `waits`: pending tool approvals and question/plan cards, by request id.
-  const tracker = useRef({ streams: 0, run: false, waits: new Set<string>(), mounted: true });
-  const publish = useCallback(() => {
-    const state = tracker.current;
-    if (!state.mounted) return;
-    onActivityRef.current?.({ running: state.streams > 0 || state.run, awaitingUser: state.waits.size > 0 });
-  }, []);
-  useEffect(() => {
-    const state = tracker.current;
-    state.mounted = true;
-    return () => {
-      state.mounted = false;
-      onActivityRef.current?.({ running: false, awaitingUser: false });
-    };
-  }, []);
+    return () => { onActivityRef.current = undefined; };
+  }, [onActivity]);
 
   const client = useMemo<AgentClient>(() => {
     const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
@@ -325,34 +347,32 @@ export function AgentChat({
       return response;
     };
     const base = createHttpAgentClient({ baseUrl: agentBaseUrl(workspace.id, provider.id), fetch: fetchWithSession });
-    const track = (events: AsyncIterable<AgentEvent>) =>
-      trackStream(
-        events,
-        () => {
-          tracker.current.streams += 1;
-          publish();
-        },
-        () => {
-          const state = tracker.current;
-          state.streams -= 1;
-          // Whatever the reason the stream ended, this client no longer follows the run (the
-          // server cancels a run whose stream disconnects).
-          state.run = false;
-          state.waits.clear();
-          publish();
-        },
-      );
+    const publish = (status: AgentActivity) => onActivityRef.current?.(status);
     // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
     // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
     const client: AgentClient = {
       ...base,
-      sendMessage: (id, input, signal) => track(base.sendMessage(id, input, signal)),
+      // Keep the panel even if the user switches away before the first session is ready.
+      async createSession(signal) {
+        const cancel = () => publish("cancelled");
+        signal?.addEventListener("abort", cancel);
+        publish("running");
+        try {
+          return await base.createSession(signal);
+        } catch (error) {
+          if (!signal?.aborted) publish("failed");
+          throw error;
+        } finally {
+          signal?.removeEventListener("abort", cancel);
+        }
+      },
+      sendMessage: (id, input, signal) => trackStream(base.sendMessage(id, input, signal), signal, publish),
     };
     // `/compact` streams a summary run on the same run slot: tracked like a message stream.
     const compact = base.compact?.bind(base);
-    if (compact) client.compact = (id, input, signal) => track(compact(id, input, signal));
+    if (compact) client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     return client;
-  }, [fetchOverride, session, workspace.id, provider.id, publish]);
+  }, [fetchOverride, session, workspace.id, provider.id]);
 
   const storageKey = runOptionsStorageKey(provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
@@ -402,30 +422,14 @@ export function AgentChat({
   );
   const handleEvent = useCallback(
     (event: AgentEvent) => {
-      const state = tracker.current;
       switch (event.type) {
         case "run_started":
           runSessionId.current = event.session_id;
-          state.run = true;
-          publish();
           return;
         case "run_completed":
         case "run_failed":
         case "run_cancelled":
           runSessionId.current = null;
-          state.run = false;
-          state.waits.clear();
-          publish();
-          return;
-        case "tool_approval_requested":
-        case "user_input_requested":
-          state.waits.add(event.request_id);
-          publish();
-          return;
-        case "tool_approval_resolved":
-        case "user_input_resolved":
-          state.waits.delete(event.request_id);
-          publish();
           return;
         case "tool_call_completed":
           onToolCompleted(event, runSessionId.current);
@@ -437,7 +441,7 @@ export function AgentChat({
           return;
       }
     },
-    [reloadWorkspaces, projectId, publish, onToolCompleted],
+    [reloadWorkspaces, projectId, onToolCompleted],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).

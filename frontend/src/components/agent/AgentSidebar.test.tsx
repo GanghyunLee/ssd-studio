@@ -48,8 +48,8 @@ function eventStream() {
   };
 }
 
-function agentRoutes(workspaceId: string, extra: Record<string, unknown> = {}) {
-  const base = `/agent/${workspaceId}/claude/api`;
+function agentRoutes(workspaceId: string, extra: Record<string, unknown> = {}, providerId = "claude") {
+  const base = `/agent/${workspaceId}/${providerId}/api`;
   return {
     [`GET ${base}/runtime`]: { catalog: null },
     [`GET ${base}/sessions`]: { sessions: [] },
@@ -62,6 +62,201 @@ describe("AgentSidebar", () => {
   beforeEach(() => {
     FakeWebSocket.reset();
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+  });
+
+  it.each([
+    { id: "claude", label: "Claude", kind: "claude" },
+    { id: "qwen", label: "Qwen 로컬", kind: "local" },
+  ])("runs two $kind worktrees and scopes approval, cancellation and results to their chats", async (provider) => {
+    const user = userEvent.setup();
+    const a = eventStream();
+    const b = eventStream();
+    const second = { ...feature, id: "w3", branch: "feature/y", path: "D:\\work\\firmware-y" };
+    const pathA = `/agent/w2/${provider.id}/api/sessions/s-w2`;
+    const pathB = `/agent/w3/${provider.id}/api/sessions/s-w3`;
+    const approval = `${pathA}/runs/ra/approvals/req`;
+    const answer = `${pathB}/runs/rb/inputs/req`;
+    let created = false;
+    window.localStorage.setItem("ssd-studio.agent.provider", JSON.stringify({ w2: provider.id }));
+    const { calls } = renderStudio(
+      <>
+        <ProjectSidebar hidden={false} />
+        <AgentSidebar hidden={false} />
+      </>,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": () => created ? [main, feature, second] : [main, feature],
+          "POST /api/studio/projects/p1/worktrees": () => {
+            created = true;
+            return second;
+          },
+          "GET /api/studio/agent/providers": provider.kind === "local"
+            ? { ...providers, providers: [...providers.providers, { ...provider, available: true }] }
+            : providers,
+          ...agentRoutes("w1"),
+          ...agentRoutes("w2", {
+            [`POST ${pathA}/messages`]: () => a.response(),
+            [`POST ${approval}`]: () => new Response(null, { status: 204 }),
+            [`POST ${pathA}/cancel`]: { cancelled: true },
+            [`GET ${pathA}`]: { id: "s-w2", messages: [] },
+          }, provider.id),
+          ...agentRoutes("w3", {
+            [`POST ${pathB}/messages`]: () => b.response(),
+            [`POST ${answer}`]: () => new Response(null, { status: 204 }),
+          }, provider.id),
+        },
+      },
+    );
+    const menu = async () => {
+      await user.click(screen.getByRole("button", { name: /^에이전트 작업/ }));
+      return within(screen.getByRole("menu"));
+    };
+    const controls = () => calls.filter(({ path }) => /\/(approvals|inputs)\/|\/cancel$/.test(path));
+    const messages = () => calls.filter(({ path }) => path.endsWith("/messages"));
+
+    await user.click(await screen.findByRole("button", { name: "feature/x worktree" }));
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업 A{Enter}");
+    await waitFor(() => expect(messages()).toHaveLength(1));
+    act(() => a.send({ type: "run_started", run_id: "ra", session_id: "s-w2" }));
+
+    await user.click((await menu()).getByRole("menuitem", { name: /새 Worktree에서 작업/ }));
+    const dialog = screen.getByRole("dialog", { name: "새 Worktree" });
+    await user.type(within(dialog).getByLabelText("새 브랜치 이름"), "feature/y");
+    await user.click(within(dialog).getByRole("button", { name: "만들기" }));
+    expect(await screen.findByRole("button", { name: "feature/y worktree" })).toHaveAttribute("aria-current", "true");
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "작업 B{Enter}");
+    await waitFor(() => expect(messages()).toHaveLength(2));
+    expect(messages()).toMatchObject([
+      { path: `${pathA}/messages`, body: { content: "작업 A", client_context: { active_workspace_id: "w2" } } },
+      { path: `${pathB}/messages`, body: { content: "작업 B", client_context: { active_workspace_id: "w3" } } },
+    ]);
+    act(() => {
+      b.send({ type: "run_started", run_id: "rb", session_id: "s-w3" });
+      a.send({ type: "tool_approval_requested", run_id: "ra", request_id: "req", tool_name: "terminal_run", details: "make A" });
+      b.send({ type: "text_delta", run_id: "rb", text: "B 진행 중" });
+    });
+    expect(await screen.findByText("B 진행 중")).toBeVisible();
+    const tasks = await menu();
+    const rowA = tasks.getByRole("menuitem", { name: /firmware · feature\/x/ });
+    expect(rowA).toHaveTextContent(`${provider.label} · 응답 대기`);
+    const rowB = tasks.getByRole("menuitem", { name: /firmware · feature\/y/ });
+    expect(rowB).toHaveTextContent(`${provider.label} · 실행 중`);
+    expect(rowB).toHaveTextContent("현재");
+    await user.click(rowA);
+    expect(screen.getByText("B 진행 중")).not.toBeVisible();
+    expect(controls()).toHaveLength(0);
+    expect([a.state.cancelled, b.state.cancelled]).toEqual([false, false]);
+    await user.click(await screen.findByRole("button", { name: "이번만 허용" }));
+    expect(controls()).toMatchObject([{ path: approval, body: { decision: "allow" } }]);
+    act(() => a.send({ type: "tool_approval_resolved", run_id: "ra", request_id: "req", resolution: "allow" }));
+    await screen.findByRole("button", { name: "에이전트 작업 2개 · 실행 중 2개" });
+    // B asks a question in the background. Cancelling A must leave B's card actionable.
+    const question = {
+      question: "빌드 대상은?",
+      header: "대상",
+      options: [{ label: "debug", description: "디버그" }, { label: "release", description: "배포" }],
+      multiSelect: false,
+    };
+    act(() => b.send({
+      type: "user_input_requested", run_id: "rb", request_id: "req", call_id: "c",
+      tool_name: "AskUserQuestion", request: { kind: "ask_user_question", questions: [question] },
+      expires_at: null,
+    }));
+    await screen.findByRole("button", { name: /실행 중 1개 · 응답 대기 1개/ });
+    await user.click(screen.getByRole("button", { name: "중지" }));
+    expect(controls().map((call) => call.path)).toEqual([approval, `${pathA}/cancel`]);
+    expect(b.state.cancelled).toBe(false);
+    expect(messages()[1]?.signal?.aborted).toBe(false);
+    await user.click((await menu()).getByRole("menuitem", { name: /feature\/y.*응답 대기/ }));
+    const card = await screen.findByRole("region", { name: /질문이 있어요/ });
+    await user.click(within(card).getByRole("radio", { name: /debug/ }));
+    await user.click(within(card).getByRole("button", { name: "답변 보내기" }));
+    expect(controls()[2]).toMatchObject({ path: answer, body: { action: "answer", answers: { "빌드 대상은?": "debug" } } });
+    await user.click((await menu()).getByRole("menuitem", { name: /feature\/x.*취소/ }));
+    act(() => {
+      b.send({ type: "user_input_resolved", run_id: "rb", request_id: "req", resolution: "answered" });
+      b.send({ type: "message_completed", run_id: "rb", message: { id: "m", role: "assistant", content: "B 결과", tool_calls: [] } });
+      b.send({ type: "run_completed", run_id: "rb" });
+    });
+    await screen.findByRole("button", { name: "에이전트 작업 2개" });
+    const results = await menu();
+    expect(results.getByRole("menuitem", { name: /feature\/x/ })).toHaveTextContent("취소");
+    await user.click(results.getByRole("menuitem", { name: /feature\/y.*완료/ }));
+    expect(await screen.findByText("B 결과")).toBeVisible();
+    expect(messages()).toHaveLength(2);
+    expect(controls()).toHaveLength(3);
+  }, 15000);
+
+  it("reopens a completed chat from history after eviction and clears its status on a new chat", async () => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const others = [2, 3, 4, 5].map((i) => ({ ...feature, id: `w${i}`, branch: `test-${i}` }));
+    const reply = { role: "assistant", id: "msg", content: "저장된 결과", tool_calls: [] };
+    const { calls } = renderStudio(
+      <>
+        <ProjectSidebar hidden={false} />
+        <AgentSidebar hidden={false} />
+      </>,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [main, ...others],
+          "GET /api/studio/agent/providers": providers,
+          ...agentRoutes("w1", {
+            "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response(),
+            "GET /agent/w1/claude/api/sessions/s-w1": { id: "s-w1", messages: [reply] },
+          }),
+          ...Object.assign({}, ...others.map((tree) => agentRoutes(tree.id))),
+        },
+      },
+    );
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "시작{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r", session_id: "s-w1" });
+      stream.send({ type: "message_completed", run_id: "r", message: reply });
+      stream.send({ type: "run_completed", run_id: "r" });
+    });
+    expect(await screen.findByText(reply.content)).toBeVisible();
+    for (const tree of others) {
+      await user.click(screen.getByRole("button", { name: `${tree.branch} worktree` }));
+    }
+    await waitFor(() => expect(screen.queryByText(reply.content)).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "에이전트 작업 1개" }));
+    await user.click(screen.getByRole("menuitem", { name: /main.*완료/ }));
+    expect(await screen.findByText(reply.content)).toBeVisible();
+    expect(calls.filter((call) => call.path.endsWith("/sessions/s-w1"))).toHaveLength(1);
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "/clear{Enter}");
+    await screen.findByRole("button", { name: "에이전트 작업 0개" });
+    expect(screen.queryByText(reply.content)).not.toBeInTheDocument();
+  });
+
+  it.each([
+    ["run_failed", "실패"],
+    ["run_cancelled", "취소"],
+    ["disconnected", "실패"],
+  ])("does not report %s as success", async (end, label) => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", { "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response() }),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "시작{Enter}");
+    await screen.findByRole("button", { name: /에이전트 작업 1개 · 실행 중/ });
+    act(() => {
+      stream.send({ type: "run_started", run_id: "ra", session_id: "s-w1" });
+      if (end !== "disconnected") stream.send({ type: end, run_id: "ra", error: { code: "run_timeout", message: "Timed out" } });
+      stream.close();
+    });
+    await user.click(await screen.findByRole("button", { name: "에이전트 작업 1개" }));
+    const task = screen.getByRole("menuitem", { name: /firmware · main/ });
+    expect(task).toHaveTextContent(`Claude · ${label}`);
+    expect(task).not.toHaveTextContent("완료");
   });
 
   it("keeps a run and its approval request going while another workspace is shown, and points to it", async () => {
@@ -110,7 +305,7 @@ describe("AgentSidebar", () => {
     expect(screen.queryByRole("button", { name: "중지" })).not.toBeInTheDocument();
     const mainRow = screen.getByRole("button", { name: "main 에이전트 작업 중" });
     expect(within(mainRow).getByText("에이전트 작업 중")).toBeInTheDocument();
-    expect(screen.getByRole("button", { name: "다른 에이전트 작업 1개" })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "에이전트 작업 1개 · 실행 중 1개" })).toBeInTheDocument();
 
     // A tool approval requested meanwhile is pointed out in the tree and the agent header.
     act(() =>
@@ -137,11 +332,11 @@ describe("AgentSidebar", () => {
     expect(stream.state.cancelled).toBe(false);
 
     // The header badge leads back; the run and its approval card are still there.
-    await user.click(screen.getByRole("button", { name: "다른 에이전트 작업 1개 · 응답 대기 1개" }));
+    await user.click(screen.getByRole("button", { name: "에이전트 작업 1개 · 응답 대기 1개" }));
     await user.click(within(screen.getByRole("menu")).getByRole("menuitem", { name: /main/ }));
     expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "중지" })).toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: /다른 에이전트 작업/ })).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "에이전트 작업 1개 · 응답 대기 1개" })).toBeInTheDocument();
 
     // The run ends: the markers go.
     act(() => {
@@ -382,7 +577,7 @@ describe("providerGroups", () => {
   });
   const busy = (providerId: string, awaitingUser: boolean): [string, AgentPanelActivity] => [
     `w1/${providerId}`,
-    { running: true, awaitingUser, workspaceId: "w1", providerId },
+    { status: awaitingUser ? "awaiting_user" : "running", projectId: "p1", workspaceId: "w1", providerId },
   ];
 
   it("groups by kind in a fixed order with activity, reasons and the remembered provider", () => {
@@ -398,7 +593,12 @@ describe("providerGroups", () => {
       ],
       {
         workspaceId: "w1",
-        activity: new Map([busy("claude", false), busy("local-a", true), ["w2/local-b", { running: true, awaitingUser: false, workspaceId: "w2", providerId: "local-b" }]]),
+        activity: new Map([
+          busy("claude", false),
+          busy("local-a", true),
+          ["w2/local-b", { status: "running", projectId: "p1", workspaceId: "w2", providerId: "local-b" }],
+          ["w1/local-b", { status: "completed", projectId: "p1", workspaceId: "w1", providerId: "local-b" }],
+        ]),
         preferredByKind: { local: "local-a" },
         onManageLocal,
       },
