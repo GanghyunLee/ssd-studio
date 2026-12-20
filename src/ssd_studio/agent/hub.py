@@ -234,10 +234,17 @@ class AgentHub:
         # 요청을 처리 중인 앱은 설정을 보지 않고 그대로 쓴다. 그 사이 Provider가 바뀌거나 지워지거나
         # 쓸 수 없게 돼도, 진행 중인 Run의 승인·취소 요청은 그 Run을 가진 앱으로 가야 한다.
         if slot is None or slot.active == 0:
-            entry = self._entry(provider_id)
+            try:
+                entry = self._entry(provider_id)
+            except NotFoundError:
+                # 항목이 없어졌다(providers.yaml에서 지웠거나 local-llms/의 파일을 지웠다). 유휴
+                # 앱은 닫는다.
+                if slot is not None:
+                    self._close(slot)
+                raise
             fingerprint = _fingerprint(entry)
             if slot is not None and slot.fingerprint != fingerprint:
-                # providers.yaml(또는 Local LLM YAML)이 바뀌었다. 유휴 상태이므로 다시 만든다.
+                # 설정(providers.yaml, Local LLM YAML)이 바뀌었다. 유휴 상태이므로 다시 만든다.
                 self._close(slot)
                 slot = None
             if slot is None:
@@ -276,6 +283,11 @@ class AgentHub:
             if not slot.ready.done() and slot.worker is not None:
                 slot.worker.cancel()
         await asyncio.gather(*workers, return_exceptions=True)
+
+    @property
+    def sessions_dir(self) -> Path:
+        """대화 기록 DB 디렉터리(`<sessions_dir>/<workspace_id>/<provider_id>.sqlite3`)."""
+        return self._sessions_dir
 
     # --- 내부 ---
 
@@ -349,17 +361,27 @@ class AgentHub:
         settings = provider_settings(config, label, workspace.path, self.providers.path)
         profile = tool_profile(config, scope)
         sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}.sqlite3")
+        # agent-loom은 여기서 Local LLM YAML을 다시 읽는다. 위의 await 동안 파일이 바뀌었으면 새
+        # api_key_env 이름이 그 설정으로 앱을 만들기 전에 보호되게 한 번 더 읽는다.
+        self.providers.load()
+        if isinstance(config, LocalProvider):
+            # 카탈로그의 스탬프 캐시와 상관없이 이 파일의 이름을 지금 읽어 보호한다. 읽지 못하면
+            # 앱을 만들지 않는다(UnavailableError).
+            self.providers.protect_local_keys(config.config)
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
         return create_app(composed, self._authenticator, settings)
 
 
 def _fingerprint(entry: ProviderEntry) -> object:
-    """앱을 다시 만들어야 하는지 판단하는 값. 설정 내용과 Local LLM YAML의 수정 시각이다."""
+    """앱을 다시 만들어야 하는지 판단하는 값. 설정 내용과 Local LLM YAML의 수정 시각·크기·파일
+    id다(설정 화면은 파일을 새 파일로 바꿔 저장한다)."""
     config = entry.config
-    stamp: int | None = None
+    stamp: tuple[int, int, int] | None = None
     if isinstance(config, LocalProvider):
         try:
-            stamp = config.config.stat().st_mtime_ns
+            stat = config.config.stat()
         except OSError:
             stamp = None
+        else:
+            stamp = (stat.st_mtime_ns, stat.st_size, stat.st_ino)
     return (entry, stamp)

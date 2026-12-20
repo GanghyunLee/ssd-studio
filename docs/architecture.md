@@ -87,6 +87,13 @@ interface ChatPanelProps {
 - Tool 이름과 인자는 이벤트에 실린 값 그대로다. chat-ui는 인자를 다시 가리거나 복원하지 않는다. Claude Runtime(`agent_claude/_convert.py`)은 호스트 Tool을 등록 이름(`exec_command`)과 원본 인자로 기록하고, Claude 자체 Tool은 SDK 이름(`Bash`, `PowerShell`)으로 기록한다. 승인 채널이 있는 Run에서는 자체 Tool 인자를 표시 허용 목록(`_permissions.preview`)으로 줄인 값을 싣는다(9.4). 호스트는 `mcp__host__exec_command` 꼴도 `exec_command`로 받아야 한다.
 - agent-loom 테스트(vitest): prop이 없으면 버튼이 없다, 돌려준 버튼만 해당 호출 줄에 보인다, 누르면 `onSelect`가 불리고 줄이 펼쳐지지 않는다, 인자가 JSON 객체가 아니면 `parsedArguments`가 null이다, 상태가 바뀌면 다시 불린다, 대화 기록에서 불러온 호출에도 보인다.
 
+에이전트 패널에는 Provider 선택 컨트롤이 따로 없다. 모델 설정 팝업(chat-ui `RuntimePicker`)의 Provider 탭에서 고른다(`AgentSidebar`). 이를 위해 chat-ui에 다음을 더했고, 계약은 agent-loom `docs/chat-ui-design.md` 8.8에 있다.
+
+- `providers`: 탭과 그룹별 Provider 목록, 활성 Provider(`groups`, `selected`), `onSelect(providerId, source)`. `source`는 전환에 쓴 컨트롤이다(`"tab"` | `"list"`).
+- `open`·`onOpenChange`: 호스트가 팝업 열림을 제어한다. Provider마다 패널이 따로 있어서, 전환한 뒤 새로 보이는 패널의 팝업을 열린 채로 둔다.
+- `focusOnOpen`: 열릴 때 포커스 대상이다(`"model"` | `"provider"` | `"provider-row"`). 전환한 뒤에는 사용자가 누른 탭이나 Provider 행에 포커스를 둔다.
+- `catalog: null`과 `status`·`error`·`onRetry`: 모델 설정을 불러오는 중이거나 실패했거나 없을 때도 팝업이 열려서 다른 Provider로 바꿀 수 있다.
+
 ## 3. SSD Studio 구조
 
 ```
@@ -137,6 +144,7 @@ Agent Tool ───────────┘            (StudioServices)
 ```
 <data>/studio.json                         프로젝트, SSH 호스트, 산출물, 로컬·WSL 환경 역할(`environment_roles`)
 <data>/providers.yaml                      Provider 설정 (사용자 편집)
+<data>/local-llms/<id>.yaml                설정 화면에서 추가한 Local LLM (agent-loom Local LLM YAML, 6)
 <data>/sessions/<workspace_id>/<provider_id>.sqlite3   대화 기록
 ```
 
@@ -238,7 +246,11 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | PUT/DELETE | `/projects/{id}/artifacts/{artifact_id}` | 수정(본문은 등록과 같다) / 삭제 |
 | POST | `/projects/{id}/artifacts/{artifact_id}/run` | `{workspace_id?, cols?, rows?}` → `Terminal`. 산출물을 새 산출물 터미널에서 실행한다(9.3). `workspace_id`(이 프로젝트 소속, 아니면 422)가 있으면 새 터미널을 그 Workspace에 두고 cwd 기본값과 상대 경로 산출물의 기준을 그 경로로 한다(`artifact.cwd`가 우선). 없으면 루트 Workspace. 그 밖의 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422다. 출력 캡처와 기존 터미널 실행은 에이전트 `artifact_run`에만 있다 |
 | POST | `/exec` | `{environment_id, command, cwd?, timeout?}` → `ExecResult` |
-| GET | `/agent/providers` | `{providers: [{id, label, kind, available, reason?}], config_path, error?}`. `config_path`는 사용자가 편집할 `providers.yaml`의 절대 경로, `error`는 파일 전체를 읽지 못한 이유 |
+| GET | `/agent/providers` | `{providers: [{id, label, kind, available, reason?, managed, local_llm_id?}], config_path, error?}`. `config_path`는 사용자가 편집할 `providers.yaml`의 절대 경로, `error`는 파일 전체를 읽지 못한 이유. `managed`는 설정 화면에서 관리하는 Local LLM(`<data>/local-llms/`의 파일, 6)이면 true. `local_llm_id`는 그 파일을 가리키는 아래 `/agent/local-llms/{id}`의 id다(파일 이름이 id 규칙에 맞을 때만. 정상 항목에서는 `id`와 같다) |
+| POST | `/agent/local-llms` | `{label, id?, server_type: "ollama"\|"llama.cpp"\|"openai", base_url, models: string[], context_window?, api_key_env?}` → `{id, path, text}`. 주석이 달린 agent-loom Local LLM YAML을 만들어 agent-loom 로더로 검증한 뒤 `<data>/local-llms/<id>.yaml`로 새로 만든다(덮어쓰지 않는다). `models`의 첫 모델이 `default_model`, `context_window`는 모든 모델에 적용한다. `id`를 생략하면 `label`의 영문자·숫자로 만들고(겹치면 `-2`, `-3`…), 남는 것이 없으면 `local-N`이다. 이때 대화 기록 DB(`<data>/sessions/*/<id>.sqlite3`)가 남은 id(지운 Local LLM)도 겹치는 것으로 본다. 같은 이름으로 다시 추가한 다른 서버가 이전 대화를 이어받아 그 내용을 받지 않게 하기 위함이며, `id`를 직접 적으면 그대로 써서 그 기록을 이어 간다. Windows 장치 이름(`con`, `nul`, `com1` 등)은 id로 쓰지 않는다. `api_key_env`에 시스템 환경 변수(`PATH`, `USERPROFILE` 등. 키 보호가 터미널에서 빼 버린다, 7.10)는 받지 않는다. 다른 Provider id와 겹치면(대소문자 무시) 409 `provider_exists`, `providers.yaml`을 읽지 못하고 이 서버 실행 중 한 번도 읽은 적이 없으면(겹치는지 알 수 없다) 503 `providers_unreadable`, 그 밖의 검증 실패는 422 |
+| GET | `/agent/local-llms/{id}` | `{id, path, text}`(파일 원문). 없으면 404 `local_llm_not_found`. `{id}`는 파일 이름과 대소문자까지 같아야 한다(GET/PUT/DELETE 모두. Windows에서 대소문자만 다른 이름으로 고쳐 Provider id가 바뀌지 않게) |
+| PUT | `/agent/local-llms/{id}` | `{text}` → `{id, path, text}`(64KB 이하). YAML 문법, 키 값 필드 금지(6), 시스템 환경 변수인 `api_key_env` 금지, agent-loom 로더 순으로 검증한 뒤 원자적으로 바꾼다. 실패하면 422 `invalid_request`(짧은 이유, 입력 값은 싣지 않는다)이고 파일은 그대로다 |
+| DELETE | `/agent/local-llms/{id}` | 파일을 지운다(204). 그 Provider의 대화 기록 DB는 남긴다(같은 `id`를 직접 적어 다시 만들면 이어진다. 삭제 확인 화면이 알린다) |
 
 오류는 `{ "error": { "code", "message" } }`와 적절한 HTTP 상태로 반환한다.
 
@@ -340,8 +352,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 ## 6. Agent 연동
 
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
-  - 세 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
-  - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML)이 바뀌면 해당 앱을 유휴일 때 다시 만든다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
+  - 세 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
+  - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
   - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
 - Provider는 `providers.yaml`에서 읽는다. `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`claude` 항목 하나)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
@@ -349,6 +361,14 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - `api_key_env`가 없는 Claude 항목에서는 인증 선택의 "API 키"가 사용 불가로 보이고, 안내 문구가 `providers.yaml`의 실제 경로와 `api_key_env` 필드를 알려 준다(agent-loom 기본 안내인 `AGENT_CLAUDE_API_KEY`는 나오지 않는다).
   - Claude `auth`: 채팅에서 처음 선택되는 인증(`auto` | `subscription` | `api_key` | `cloud`, 생략하면 `auto`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auto`는 agent-loom이 카탈로그를 만들 때마다 정한다. 클라우드 공급자가 감지되면(회사 PC처럼 Claude Code `settings.json`에 Bedrock 설정이 있으면) `cloud`, 아니면 `subscription`이다(agent-loom 15.7). `auth: api_key`인데 `api_key_env`가 없으면 그 항목은 설정 오류다. 모델 목록도 이 인증으로 조회하며, 이 인증을 쓸 수 없으면 기본 목록이 보인다(agent-loom 10.2, 14.5). 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
   - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목(예: Codex)은 만들지 않는다.
+- 설정 화면(Provider)에서 추가하는 Local LLM은 사용자가 주석을 달아 고치는 `providers.yaml`을 다시 쓰지 않고 `<data>/local-llms/<id>.yaml`에 agent-loom Local LLM YAML 그대로 둔다(`agent/local_llms.py`, REST는 4.2).
+  - 파일 하나가 `kind: local` Provider 하나다. id는 파일 이름(`.yaml` 제외), 이름은 YAML의 `label`(없으면 id)이다. 목록에는 `providers.yaml` 항목 다음에 파일 이름 순으로 붙고 `managed: true`다. `.yaml`이 아닌 파일과 `.`으로 시작하는 파일(쓰는 중인 임시 파일)은 보지 않는다.
+  - 파일 이름이 id 규칙에 맞지 않거나, 다른 Provider id와 겹치거나(대소문자 무시. Windows에서 대화 기록 DB 이름이 겹치지 않게), 키 값으로 보이는 필드(`providers.yaml`과 같은 이름 목록, 어느 깊이든)가 있으면 그 파일은 `available: false`인 오류 항목이 된다. 겹친 쪽이 앞의 항목을 가리지 않는다. 목록의 id가 겹치지 않게 id가 겹친 파일과 이름이 규칙에 맞지 않는 파일의 항목 id는 `managed-N`이다(겹친 파일의 `local_llm_id`는 파일 이름 그대로, 이름이 맞지 않는 파일에는 없다). 키 값 필드가 있는 파일은 파일 이름을 id로 쓴다.
+  - `providers.yaml`을 지금 읽지 못하면(편집 중 문법 오류, 저장하는 순간의 잠금) 마지막으로 읽은 `providers.yaml`의 id와 겹치는지 본다. 이 서버 실행 중 한 번도 읽지 못했으면 겹치는지 알 수 없으므로 관리 파일은 모두 `available: false`다. 파일이 잠깐 깨진 사이에 관리 파일이 `claude` 같은 id를 차지해 메시지가 다른 서버로 가지 않게 하기 위함이다.
+  - 파일을 열지 못하면(백신·인덱서·편집기가 잠깐 잠근 경우 등) 내용(`api_key_env`)을 모르므로 그 파일 이름을 id로 쓰는 `available: false` 오류 항목이 되고, 파일이 바뀌지 않아도 다음 요청에서 다시 읽는다(7.10).
+  - 사용 가능 여부는 `providers.yaml`의 `local` 항목과 같다(agent-loom 로더로 읽힐 것). 파일을 추가·수정·삭제하면 `providers.yaml`을 바꾼 것과 같이 다음 요청부터 반영된다. 설정 화면이 파일을 바꾸면 서버가 바로 다시 읽는다(키 보호, 7.10).
+  - 만들기·고치기는 같은 디렉터리의 임시 파일에 쓰고 agent-loom 로더로 검증한 뒤 바꾼다(만들기는 하드 링크로 기존 파일을 덮어쓰지 않는다). 지워도 대화 기록 DB는 남는다.
+  - 화면에서 고칠 수 있는 것은 이 디렉터리의 파일뿐이다. `providers.yaml`의 `local` 항목은 화면에 "providers.yaml에서 관리"로 읽기 전용으로 보인다. 기본 `providers.yaml`의 안내 주석(새로 만들 때만)은 설정 화면에서도 Local LLM을 추가할 수 있다고 알린다.
 - 시스템 프롬프트는 세 부분으로 나눈다.
   - 공통 도메인 지시: `agent/prompts/domain.md`
   - Provider별 지시: Claude는 preset + append, Local/OpenAI는 agent-loom 기본 Agent Prompt + 도메인 지시
@@ -834,7 +854,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 ### 7.10 그 밖의 보호와 한계
 
-- Provider 키 보호: `providers.yaml`의 모든 `api_key_env` 이름(꺼진 항목, 잘못된 항목 포함), `local` 항목이 가리키는 Local LLM YAML의 endpoint별 `api_key_env` 이름, Claude 인증 변수(`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, Bedrock API 키 `AWS_BEARER_TOKEN_BEDROCK`. 터미널의 `aws` 명령이 쓸 수 있는 `AWS_SECRET_ACCESS_KEY`·`AWS_SESSION_TOKEN`은 넣지 않는다)는 터미널과 `ExecService` 자식 프로세스의 환경에서 뺀다(`EnvironmentService.set_protected_env`). 모델이 `env`를 실행해 키가 Tool 결과, 대화 기록, 다른 Provider의 LLM 호출로 새는 것을 막는다. 서버 시작 시와 `providers.yaml` 또는 Local LLM YAML이 바뀌어 다시 읽을 때(그 설정으로 앱을 만들기 전에) 적용하며, 실행 중에는 목록을 줄이지 않는다. 읽지 못하는 Local LLM YAML은 그 파일의 이름만 빠지고(그 Provider도 쓸 수 없다) 나머지 보호는 유지된다. Provider 자신은 서버 프로세스 환경에서 키를 읽으므로 영향이 없다.
+- Provider 키 보호: `providers.yaml`의 모든 `api_key_env` 이름(꺼진 항목, 잘못된 항목 포함), `local` 항목이 가리키는 Local LLM YAML의 endpoint별 `api_key_env` 이름, `<data>/local-llms/`의 파일의 endpoint별 `api_key_env` 이름(YAML로 읽히면 오류 항목도 포함), Claude 인증 변수(`ANTHROPIC_API_KEY`, `ANTHROPIC_AUTH_TOKEN`, `CLAUDE_CODE_OAUTH_TOKEN`, Bedrock API 키 `AWS_BEARER_TOKEN_BEDROCK`. 터미널의 `aws` 명령이 쓸 수 있는 `AWS_SECRET_ACCESS_KEY`·`AWS_SESSION_TOKEN`은 넣지 않는다)는 터미널과 `ExecService` 자식 프로세스의 환경에서 뺀다(`EnvironmentService.set_protected_env`). 모델이 `env`를 실행해 키가 Tool 결과, 대화 기록, 다른 Provider의 LLM 호출로 새는 것을 막는다. 서버 시작 시와 `providers.yaml` 또는 Local LLM YAML(`local-llms/`의 파일 추가·수정·삭제 포함)이 바뀌어 다시 읽을 때(그 설정으로 앱을 만들기 전에, 설정 화면에서 바꾸면 응답하기 전에) 적용하며, 실행 중에는 목록을 줄이지 않는다. 읽지 못하는 Local LLM YAML은 그 파일의 이름만 빠지고(그 Provider도 쓸 수 없다) 나머지 보호는 유지된다. 파일을 열지 못한 경우(잠깐 잠김)는 그 읽기 결과를 기억하지 않고 다음 요청에서 다시 읽어 적용한다. 또 Local LLM으로 앱을 만들기 직전에는 다시 읽었는지와 상관없이 그 파일의 이름을 지금 읽어 적용하고, 열지 못하면 앱을 만들지 않는다(503 `provider_unavailable`). Provider 자신은 서버 프로세스 환경에서 키를 읽으므로 영향이 없다.
   - 한계: 이름이 추가될 때 이미 열려 있던 터미널은 닫을 때까지 그 변수를 환경에 그대로 가진다. 설정 파일을 고친 뒤 다음 요청(Provider 목록 조회나 에이전트 요청)에서 다시 읽기 전에 연 터미널도 같다.
   - 보호된 변수는 새 터미널에 없다. 사용자가 터미널에서 그 변수를 쓰려면 직접 설정해야 한다.
   - 한계(Claude): Claude Code CLI는 서버 환경을 상속하므로, Claude Code 자체 셸 Tool로 실행한 명령에서는 이 변수들이 보일 수 있다.

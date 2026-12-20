@@ -14,6 +14,8 @@ import type {
   EnvironmentRole,
   ExecInput,
   ExecResult,
+  LocalLLMFile,
+  LocalLLMInput,
   Project,
   SshHost,
   SshHostInput,
@@ -139,6 +141,15 @@ export function createStudioApi(http: HttpClient) {
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),
+    /** 409 `provider_exists` when the id is taken (case-insensitive); 422 when invalid. */
+    createLocalLLM: (input: LocalLLMInput) => http.post<LocalLLMFile>("/agent/local-llms", input),
+    getLocalLLM: (localLlmId: string, signal?: AbortSignal) =>
+      http.get<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { signal }),
+    /** Replaces the whole file; 422 with the reason (file unchanged) when it does not validate. */
+    updateLocalLLM: (localLlmId: string, text: string) =>
+      http.put<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { text }),
+    /** Removes the file; the provider's chat history stays. */
+    deleteLocalLLM: (localLlmId: string) => http.delete(`/agent/local-llms/${seg(localLlmId)}`),
   };
 }
 

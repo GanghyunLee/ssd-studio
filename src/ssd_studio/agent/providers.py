@@ -3,13 +3,18 @@
 사용자가 직접 고치는 파일이므로 잘못된 내용이 앱을 멈추지 않게 한다. 항목 하나가 틀리면 그 항목만,
 파일 전체를 읽을 수 없으면 목록 대신 `error`로 이유를 돌려준다. API 키 값은 이 파일에 두지 않고
 환경 변수 이름만 받는다.
+
+설정 화면에서 추가한 Local LLM은 `<data_dir>/local-llms/<id>.yaml`에 하나씩 있다. 카탈로그는 그
+파일들을 `providers.yaml` 항목 다음에 `kind: local` 항목으로 붙인다(쓰기는 `local_llms.py`).
 """
 
 from __future__ import annotations
 
 import asyncio
+import itertools
 import os
 import re
+import stat as stat_module
 from collections.abc import Callable
 from dataclasses import dataclass, replace
 from pathlib import Path
@@ -27,10 +32,15 @@ from pydantic import (
     model_validator,
 )
 
+from ssd_studio.errors import UnavailableError
+
 if TYPE_CHECKING:
     from agent_claude import CliVerifier
 
 FILE_NAME = "providers.yaml"
+MANAGED_DIR = "local-llms"
+"""설정 화면에서 관리하는 Local LLM YAML 디렉터리(`providers.yaml`과 같은 디렉터리 아래)."""
+MANAGED_SUFFIX = ".yaml"
 
 # URL 경로(`/agent/<workspace>/<provider>`)와 세션 DB 파일 이름에 그대로 쓰인다.
 ProviderId = Annotated[str, StringConstraints(pattern=r"^[A-Za-z0-9][A-Za-z0-9_-]{0,39}$")]
@@ -40,8 +50,14 @@ _ENV_NAME = re.compile(r"[A-Za-z_][A-Za-z0-9_]*")
 _EnvName = Annotated[str, StringConstraints(pattern=r"^[A-Za-z_][A-Za-z0-9_]*$", max_length=100)]
 
 _ID = re.compile(r"[A-Za-z0-9][A-Za-z0-9_-]{0,39}")
+# Windows에서 파일 이름으로 쓸 수 없는 장치 이름. 관리 디렉터리의 파일 이름과 대화 기록 DB 이름이
+# id에서 나오므로 그 id는 받지 않는다.
+_RESERVED_NAMES = frozenset(
+    {"con", "prn", "aux", "nul"} | {f"com{n}" for n in range(10)} | {f"lpt{n}" for n in range(10)}
+)
 # 키 값을 파일에 적으려는 시도로 보이는 필드. 값은 오류 문구에 싣지 않는다.
 _SECRET_FIELDS = frozenset({"api_key", "apikey", "key", "token", "secret", "password"})
+SECRET_FIELD_ERROR = "API 키 값은 파일에 저장하지 않는다. api_key_env에 환경 변수 이름을 지정한다."
 _DEFAULT_LABELS = {"claude": "Claude", "local": "Local LLM", "openai": "OpenAI 호환"}
 
 DEFAULT_FILE = """\
@@ -66,7 +82,8 @@ providers:
     # auth: auto
 
   # agent-loom Local LLM YAML(Ollama, llama.cpp 등). 형식은 agent-loom의
-  # examples/local-llm.example.yaml을 따른다.
+  # examples/local-llm.example.yaml을 따른다. 설정 > Provider에서 "Local LLM 추가"를 쓰면 이
+  # 파일은 그대로 두고 local-llms/ 디렉터리에 그 YAML이 하나씩 만들어진다(화면에서 편집·삭제).
   # 추론 모델은 그 YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 채팅의 모델 선택에서
   # "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 qwen3:8b처럼
   # `enabled: false`로 기본을 꺼 두고, 자주 켜려면 context_window와 max_output_tokens를 함께
@@ -155,6 +172,10 @@ class ProviderEntry:
     error: str | None = None
     key_env: str | None = None
     """항목이 `api_key_env`로 가리키는 환경 변수 이름. 다른 이유로 잘못된 항목에서도 읽는다."""
+    managed: bool = False
+    """설정 화면에서 관리하는 `local-llms/`의 파일에서 온 항목."""
+    local_llm_id: str | None = None
+    """그 파일을 가리키는 `/agent/local-llms/{id}`의 id. 파일 이름이 id 규칙에 맞을 때만 있다."""
 
 
 @dataclass(frozen=True)
@@ -179,6 +200,9 @@ def parse_providers(text: str, base_dir: Path) -> ProviderFile:
         mark = getattr(exc, "problem_mark", None)
         where = f" ({mark.line + 1}번째 줄)" if mark is not None else ""
         return ProviderFile(error=f"YAML 문법 오류{where}.")
+    except (ValueError, RecursionError):
+        # 없는 날짜(예: 2001-02-30) 같은 값은 YAMLError가 아닌 ValueError로 나온다.
+        return ProviderFile(error="YAML 값을 해석하지 못했다(날짜 형식 등).")
     if data is None:
         return ProviderFile()
     if not isinstance(data, dict) or set(data) - {"providers"}:
@@ -231,12 +255,7 @@ def _parse_entry(raw: object, index: int, base_dir: Path) -> ProviderEntry:
     label = raw_label.strip() if isinstance(raw_label, str) and raw_label.strip() else None
     label = (label or _DEFAULT_LABELS.get(kind) or entry_id)[:80]
     if _SECRET_FIELDS & {key.lower() for key in values}:
-        return ProviderEntry(
-            entry_id,
-            kind,
-            label,
-            error="API 키 값은 파일에 저장하지 않는다. api_key_env에 환경 변수 이름을 지정한다.",
-        )
+        return ProviderEntry(entry_id, kind, label, error=SECRET_FIELD_ERROR)
     try:
         config = _config.validate_python(values)
     except ValidationError as exc:
@@ -264,18 +283,203 @@ def _describe(exc: ValidationError) -> str:
     return "설정 오류 — " + "; ".join(parts)
 
 
+def is_provider_id(value: str) -> bool:
+    """Provider id 규칙(`ProviderId`)에 맞고 Windows 장치 이름이 아닌가."""
+    return bool(_ID.fullmatch(value)) and not is_device_name(value)
+
+
+def is_device_name(value: str) -> bool:
+    """Windows 장치 이름(CON, NUL, COM1 등). 파일 이름으로 쓸 수 없다."""
+    return value.casefold() in _RESERVED_NAMES
+
+
+def has_secret_field(value: object) -> bool:
+    """어느 깊이든 키 값으로 보이는 필드(`providers.yaml`과 같은 이름 목록)가 있는가.
+
+    YAML 앵커로 같은 노드를 여러 번(또는 자기 자신을) 가리켜도 노드마다 한 번만 본다.
+    """
+    seen: set[int] = set()
+    pending: list[object] = [value]
+    while pending:
+        node = pending.pop()
+        if not isinstance(node, dict | list) or id(node) in seen:
+            continue
+        seen.add(id(node))
+        if isinstance(node, dict):
+            if any(isinstance(key, str) and key.lower() in _SECRET_FIELDS for key in node):
+                return True
+            pending.extend(node.values())
+        else:
+            pending.extend(node)
+    return False
+
+
+# --- 설정 화면에서 관리하는 Local LLM 파일 (`local-llms/<id>.yaml`) ---
+
+_ManagedStamp = tuple[tuple[str, int, int, int], ...]
+
+
+@dataclass(frozen=True)
+class _ManagedFile:
+    """관리 디렉터리의 파일 하나. 이름이 id 규칙에 맞지 않으면 `entry.id`는 비어 있다."""
+
+    path: Path
+    entry: ProviderEntry
+    key_names: frozenset[str]
+    """YAML의 endpoint별 `api_key_env` 이름. 오류 항목이어도 YAML로 읽히면 모은다."""
+    unread: bool = False
+    """파일을 열지 못했다(백신·인덱서·편집기가 잠깐 잠근 경우 등). 다음 `load()`에서 다시 읽는다."""
+
+
+def is_managed_file_name(name: str) -> bool:
+    """관리 디렉터리에서 Provider로 읽는 파일 이름. `.`으로 시작하면 쓰는 중인 임시 파일이다."""
+    return name.endswith(MANAGED_SUFFIX) and not name.startswith(".")
+
+
+def _managed_stamp(directory: Path) -> _ManagedStamp:
+    """관리 디렉터리의 파일 이름과 수정 시각·크기·파일 id. 디렉터리가 없으면 빈 값이다."""
+    items: list[tuple[str, int, int, int]] = []
+    try:
+        with os.scandir(directory) as scan:
+            names = [entry.name for entry in scan if is_managed_file_name(entry.name)]
+    except OSError:
+        return ()
+    for name in names:
+        # 디렉터리 목록에 캐시된 값이 아니라 파일 자체의 값을 본다(Windows는 목록 쪽 갱신이 늦다).
+        try:
+            stat = os.stat(directory / name)
+        except OSError:
+            continue
+        if stat_module.S_ISREG(stat.st_mode):
+            items.append((name, stat.st_mtime_ns, stat.st_size, stat.st_ino))
+    return tuple(sorted(items))
+
+
+def _read_managed(path: Path) -> _ManagedFile:
+    """관리 파일 하나를 항목으로 만든다. 내용의 검증(agent-loom 로더)은 사용 가능 여부에서 한다."""
+    stem = path.name.removesuffix(MANAGED_SUFFIX)
+    valid_name = is_provider_id(stem)
+    common: dict[str, Any] = {"managed": True, "local_llm_id": stem if valid_name else None}
+    data: object = None
+    read_error: str | None = None
+    try:
+        data = yaml.safe_load(path.read_text(encoding="utf-8-sig"))
+    except OSError as exc:
+        # 내용을 모르면 api_key_env 이름도 모른다. 이대로 앱을 만들면 그 키가 보호되지 않으므로
+        # 오류 항목으로 두고, 파일이 그대로여도 다음 load()에서 다시 읽는다(ProviderCatalog.load).
+        read_error = f"설정 파일을 읽지 못했다: {exc.strerror or exc} ({path})"
+    except (UnicodeError, yaml.YAMLError, ValueError, RecursionError):
+        # 읽지 못하는 내용은 사용 가능 여부(agent-loom 로더도 읽지 못한다)에서 이유가 된다.
+        # 잘못된 날짜 같은 값은 YAMLError가 아닌 ValueError로 나온다.
+        data = None
+    raw_label = data.get("label") if isinstance(data, dict) else None
+    label = raw_label.strip()[:80] if isinstance(raw_label, str) and raw_label.strip() else None
+    label = label or (stem[:80] if valid_name else _DEFAULT_LABELS["local"])
+    keys = _raw_key_names(data)
+    unread = read_error is not None
+    if not valid_name:
+        error = (
+            "파일 이름을 Provider id로 쓸 수 없다(영문자·숫자로 시작하고 영문자·숫자·`_`·`-`만, "
+            f"40자 이하): {path}"
+        )
+        entry = ProviderEntry("", "local", label, error=error, **common)
+        return _ManagedFile(path, entry, keys, unread=unread)
+    if read_error is not None:
+        entry = ProviderEntry(stem, "local", label, error=read_error, **common)
+        return _ManagedFile(path, entry, keys, unread=True)
+    if has_secret_field(data):
+        entry = ProviderEntry(stem, "local", label, error=SECRET_FIELD_ERROR, **common)
+        return _ManagedFile(path, entry, keys)
+    config = LocalProvider(id=stem, kind="local", label=label, config=path)
+    return _ManagedFile(path, ProviderEntry(stem, "local", label, config=config, **common), keys)
+
+
+def _raw_key_names(data: object) -> frozenset[str]:
+    """Local LLM YAML의 `providers.<endpoint>.api_key_env` 이름. 로더 검증과 무관하게 읽는다."""
+    endpoints = data.get("providers") if isinstance(data, dict) else None
+    if not isinstance(endpoints, dict):
+        return frozenset()
+    return frozenset(
+        name for name in (_key_env(endpoint) for endpoint in endpoints.values()) if name is not None
+    )
+
+
+def _merge(
+    base: ProviderFile, managed: tuple[_ManagedFile, ...], known_ids: frozenset[str] | None
+) -> ProviderFile:
+    """`providers.yaml` 항목 다음에 관리 파일 항목을 붙인다.
+
+    id가 앞의 항목과 겹치면(대소문자 무시: Windows에서는 대화 기록 DB 이름이 같아진다) 그 파일은
+    앞의 항목을 가리지 않고 오류 항목이 된다. 목록 안에서 id가 겹치지 않게 그 오류 항목에는
+    `managed-N`을 준다(`local_llm_id`는 파일 이름 그대로라 화면에서 지울 수 있다).
+
+    `providers.yaml`을 지금 읽지 못하면 마지막으로 읽은 id(`known_ids`, 소문자)와 겹치는지 본다.
+    한 번도 읽지 못했으면 겹치는지 알 수 없으므로 관리 파일을 쓰지 않는다. 파일이 잠깐 깨진 사이에
+    관리 파일이 `claude` 같은 id를 차지해 다른 서버로 메시지가 가지 않게 하기 위함이다.
+    """
+    if not managed:
+        return base
+    used = {entry.id.casefold() for entry in base.entries}
+    unknown = base.error is not None and known_ids is None
+    if base.error is not None and known_ids is not None:
+        used |= known_ids
+    placed: list[ProviderEntry] = []
+    for item in managed:
+        entry = item.entry
+        if entry.id and unknown:
+            if entry.config is not None:
+                error = "providers.yaml을 읽지 못해 id가 겹치는지 확인할 수 없다. 그 파일을 고친다."
+                entry = replace(entry, config=None, error=error)
+            used.add(entry.id.casefold())
+        elif entry.id:
+            if entry.id.casefold() in used:
+                error = (
+                    f"id '{entry.id}'가 다른 Provider와 겹친다(대소문자 구분 없음). 파일 이름을 "
+                    f"바꾸거나 지운다: {item.path}"
+                )
+                entry = replace(entry, id="", config=None, error=error)
+            else:
+                used.add(entry.id.casefold())
+        placed.append(entry)
+    numbers = itertools.count(1)
+    entries = list(base.entries)
+    for entry in placed:
+        if not entry.id:
+            fallback = next(f"managed-{n}" for n in numbers if f"managed-{n}" not in used)
+            used.add(fallback)
+            entry = replace(entry, id=fallback)
+        entries.append(entry)
+    return ProviderFile(entries=tuple(entries), error=base.error)
+
+
 class ProviderCatalog:
-    """`providers.yaml`을 읽고 항목별 사용 가능 여부를 판단한다. 파일이 바뀌면 다시 읽는다."""
+    """`providers.yaml`과 관리 디렉터리(`local-llms/`)를 읽고 항목별 사용 가능 여부를 판단한다.
+    파일이 바뀌면 다시 읽는다."""
 
     def __init__(
-        self, path: Path, *, on_reload: Callable[[frozenset[str]], None] | None = None
+        self,
+        path: Path,
+        *,
+        managed_dir: Path | None = None,
+        on_reload: Callable[[frozenset[str]], None] | None = None,
     ) -> None:
-        """`on_reload`: 설정(이 파일 또는 항목이 가리키는 Local LLM YAML)을 다시 읽을 때마다, 그
-        내용이 쓰이기 전에 `key_variables()`의 값으로 호출된다."""
+        """`managed_dir`: 설정 화면에서 관리하는 Local LLM 디렉터리. 생략하면 `path` 옆의
+        `local-llms/`.
+
+        `on_reload`: 설정(이 파일, 관리 디렉터리의 파일, 항목이 가리키는 Local LLM YAML)을 다시
+        읽을 때마다, 그 내용이 쓰이기 전에 `key_variables()`의 값으로 호출된다."""
         self.path = path.absolute()
+        self.managed_dir = (
+            managed_dir.absolute() if managed_dir is not None else self.path.parent / MANAGED_DIR
+        )
         self._on_reload = on_reload
         self._stamp: tuple[int, int] | None = None
-        self._local_stamp: tuple[tuple[int, int] | None, ...] = ()
+        self._base = ProviderFile()
+        self._known_ids: frozenset[str] | None = None
+        """마지막으로 읽은 `providers.yaml`의 id(소문자). 잠깐 읽지 못할 때 겹침 검사에 쓴다."""
+        self._managed_stamp: _ManagedStamp | None = None
+        self._managed: tuple[_ManagedFile, ...] = ()
+        self._local_stamp: tuple[tuple[int, int] | None, ...] | None = ()
         self._file = ProviderFile()
         self._cli_checks: dict[Path | None, CliVerifier] = {}
 
@@ -289,6 +493,31 @@ class ProviderCatalog:
             pass
 
     def load(self) -> ProviderFile:
+        base_changed = self._load_base()
+        managed_stamp = _managed_stamp(self.managed_dir)
+        managed_changed = managed_stamp != self._managed_stamp
+        if managed_changed:
+            self._managed = tuple(
+                _read_managed(self.managed_dir / item[0]) for item in managed_stamp
+            )
+            # 열지 못한 파일이 있으면 스탬프를 남기지 않는다. 잠깐 잠겼던 파일이 바뀌지 않은 채
+            # 다시 읽을 수 있게 되면 그 내용(api_key_env)을 보기 전에는 쓰지 않게 하기 위함이다.
+            unread = any(item.unread for item in self._managed)
+            self._managed_stamp = None if unread else managed_stamp
+        if base_changed or managed_changed:
+            self._file = _merge(self._base, self._managed, self._known_ids)
+        # Local LLM YAML만 고쳐도(예: endpoint에 api_key_env 추가) 다시 읽은 것으로 다룬다.
+        local_stamp = tuple(_file_stamp(path) for path in self._local_configs())
+        if base_changed or managed_changed or local_stamp != self._local_stamp:
+            names, complete = self._collect_key_variables()
+            # 읽지 못한 Local LLM YAML이 있으면 다음 load()에서 다시 읽고 다시 알린다.
+            self._local_stamp = local_stamp if complete else None
+            if self._on_reload is not None:
+                self._on_reload(names)
+        return self._file
+
+    def _load_base(self) -> bool:
+        """`providers.yaml`이 바뀌었으면 다시 읽는다. 다시 읽었거나 오류 상태가 바뀌었으면 True."""
         try:
             stat = self.path.stat()
         except FileNotFoundError:
@@ -297,32 +526,79 @@ class ProviderCatalog:
                 self.ensure_default()
                 stat = self.path.stat()
             except OSError as exc:
-                return ProviderFile(error=f"설정 파일을 만들지 못했다: {exc.strerror or exc}")
+                return self._base_error(f"설정 파일을 만들지 못했다: {exc.strerror or exc}")
         except OSError as exc:
-            return ProviderFile(error=f"설정 파일을 읽지 못했다: {exc.strerror or exc}")
+            return self._base_error(f"설정 파일을 읽지 못했다: {exc.strerror or exc}")
         stamp = (stat.st_mtime_ns, stat.st_size)
-        changed = stamp != self._stamp
-        if changed:
-            try:
-                text = self.path.read_text(encoding="utf-8-sig")
-            except (OSError, UnicodeError):
-                self._file = ProviderFile(error="설정 파일을 UTF-8로 읽지 못했다.")
-            else:
-                self._file = parse_providers(text, self.path.parent)
-            self._stamp = stamp
-        # Local LLM YAML만 고쳐도(예: endpoint에 api_key_env 추가) 다시 읽은 것으로 다룬다.
-        local_stamp = tuple(_file_stamp(path) for path in self._local_configs())
-        if changed or local_stamp != self._local_stamp:
-            self._local_stamp = local_stamp
-            if self._on_reload is not None:
-                self._on_reload(self.key_variables())
-        return self._file
+        if stamp == self._stamp:
+            return False
+        try:
+            text = self.path.read_text(encoding="utf-8-sig")
+        except (OSError, UnicodeError):
+            self._base = ProviderFile(error="설정 파일을 UTF-8로 읽지 못했다.")
+        else:
+            self._base = parse_providers(text, self.path.parent)
+        if self._base.error is None:
+            self._known_ids = frozenset(entry.id.casefold() for entry in self._base.entries)
+        self._stamp = stamp
+        return True
+
+    def _base_error(self, message: str) -> bool:
+        # 파일을 다시 읽을 수 있게 되면 내용이 같아도 다시 읽는다.
+        self._stamp = None
+        file = ProviderFile(error=message)
+        if file == self._base:
+            return False
+        self._base = file
+        return True
 
     def key_variables(self) -> frozenset[str]:
-        """Provider 키가 든 환경 변수 이름 전체. Local LLM YAML의 endpoint별 이름도 포함한다."""
+        """Provider 키가 든 환경 변수 이름 전체. Local LLM YAML의 endpoint별 이름도 포함한다.
+
+        관리 디렉터리의 파일은 YAML로 읽히면 오류 항목(이름이 겹치거나 키 값 필드가 있는 파일)의
+        이름도 넣는다. `providers.yaml`의 잘못된 항목과 같은 기준이다."""
+        return self._collect_key_variables()[0]
+
+    def _collect_key_variables(self) -> tuple[frozenset[str], bool]:
+        """`key_variables()`와, 가리키는 Local LLM YAML을 모두 읽었는지(False면 잠깐 못 읽은 파일이
+        있어 빠진 이름이 있을 수 있다)."""
         names = set(self._file.key_variables())
+        complete = True
         for path in self._local_configs():
-            names |= _local_key_variables(path)
+            found = _local_key_variables(path)
+            if found is None:
+                complete = False
+            else:
+                names |= found
+        for item in self._managed:
+            names |= item.key_names
+        return frozenset(names), complete
+
+    def protect_local_keys(self, path: Path) -> None:
+        """Local LLM YAML로 앱을 만들기 직전에 부른다. 그 파일의 `api_key_env` 이름을 스탬프
+        캐시와 상관없이 지금 읽어 `on_reload`로 알린다(보호 목록은 줄지 않는다).
+
+        파일을 읽지 못하면 `UnavailableError`: 이름을 모르는 채로 앱을 만들지 않는다."""
+        names = _local_key_variables(path)
+        if names is None:
+            raise UnavailableError(
+                f"Local LLM 설정 파일을 읽지 못했다. 잠시 뒤 다시 시도한다: {path}",
+                code="provider_unavailable",
+            )
+        if self._on_reload is not None:
+            self._on_reload(self.key_variables() | names)
+
+    def reserved_ids(self) -> frozenset[str] | None:
+        """새 관리 파일이 쓸 수 없는 id(소문자로 맞춘 값). `providers.yaml` 항목과 관리 파일
+        이름이다. `providers.yaml`을 지금 읽지 못하면 마지막으로 읽은 id를 쓰고, 한 번도 읽지
+        못했으면 None(겹치는지 알 수 없다)."""
+        self.load()
+        names = {entry.id.casefold() for entry in self._base.entries}
+        if self._base.error is not None:
+            if self._known_ids is None:
+                return None
+            names |= self._known_ids
+        names |= {item.path.name.removesuffix(MANAGED_SUFFIX).casefold() for item in self._managed}
         return frozenset(names)
 
     def _local_configs(self) -> list[Path]:
@@ -359,9 +635,12 @@ class ProviderCatalog:
                 "label": entry.label,
                 "kind": entry.kind,
                 "available": reason is None,
+                "managed": entry.managed,
             }
             if reason is not None:
                 item["reason"] = reason
+            if entry.local_llm_id is not None:
+                item["local_llm_id"] = entry.local_llm_id
             providers.append(item)
         body: dict[str, Any] = {"providers": providers, "config_path": str(self.path)}
         if file.error is not None:
@@ -391,20 +670,39 @@ def _file_stamp(path: Path) -> tuple[int, int] | None:
     return (stat.st_mtime_ns, stat.st_size)
 
 
-def _local_key_variables(path: Path) -> frozenset[str]:
-    """Local LLM YAML의 endpoint들이 `api_key_env`로 가리키는 이름. 읽지 못하면 빈 집합이다.
+def _local_key_variables(path: Path) -> frozenset[str] | None:
+    """Local LLM YAML의 endpoint들이 `api_key_env`로 가리키는 이름.
+
+    파일이 없거나 내용이 잘못됐으면 빈 집합이다(agent-loom도 그 파일로 앱을 만들지 못한다).
+    파일을 열지 못하면(백신·편집기가 잠깐 잠근 경우 등) None이다. 이름을 모르므로 부른 쪽이 다시
+    읽거나 앱을 만들지 않는다.
 
     agent-loom의 로더로 읽는다. 그 Runtime이 실제로 키를 찾는 필드와 어긋나지 않게 하기 위함이다.
+    로더가 따로 파일을 다시 읽으므로, 직접 읽은 내용의 이름(`_raw_key_names`)도 더한다.
     """
     from agent_openai import LocalLLMConfigError, load_local_llm_config
 
     try:
-        config = load_local_llm_config(path)
-    except (LocalLLMConfigError, OSError):
+        text = path.read_text(encoding="utf-8-sig")
+    except FileNotFoundError:
         return frozenset()
-    return frozenset(
+    except OSError:
+        return None
+    except UnicodeError:
+        return frozenset()
+    try:
+        names = set(_raw_key_names(yaml.safe_load(text)))
+    except (yaml.YAMLError, ValueError, RecursionError):
+        names = set()
+    try:
+        config = load_local_llm_config(path)
+    except (LocalLLMConfigError, OSError, ValueError, RecursionError):
+        # 로더는 잘못된 날짜 같은 YAML 값을 ValueError 그대로 낸다. 목록 읽기를 멈추지 않는다.
+        return frozenset(names)
+    names.update(
         endpoint.api_key_env for endpoint in config.providers.values() if endpoint.api_key_env
     )
+    return frozenset(names)
 
 
 def _local_reason(path: Path) -> str | None:
@@ -416,4 +714,6 @@ def _local_reason(path: Path) -> str | None:
         load_local_llm_config(path)
     except LocalLLMConfigError as exc:
         return f"Local LLM 설정을 읽지 못했다: {exc}"
+    except (ValueError, RecursionError):
+        return "Local LLM 설정을 읽지 못했다: YAML 값을 해석하지 못했다(날짜 형식 등)."
     return None

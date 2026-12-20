@@ -16,7 +16,8 @@ export function Field({ label, hint, error, optional = false, children, classNam
   const id = useId();
   const hintId = `${id}-hint`;
   const errorId = `${id}-error`;
-  const describedBy = [hint ? hintId : null, error ? errorId : null].filter(Boolean).join(" ") || undefined;
+  // The hint is not rendered while an error is shown, so only the error describes the control then.
+  const describedBy = error ? errorId : hint ? hintId : undefined;
   return (
     <div className={className ? `ss-field ${className}` : "ss-field"}>
       <label className="ss-field__label" htmlFor={id}>

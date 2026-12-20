@@ -10,6 +10,7 @@ import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { isEnvironmentChanged, isTestDevicesChanged, useTerminals } from "../../state/terminals";
+import { useShell } from "../layout/shellContext";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -312,7 +313,7 @@ export function TerminalWorkspace() {
             ) : terminals.status === "error" ? (
               <InlineError title="터미널 목록을 불러오지 못했습니다" error={terminals.error} onRetry={terminals.reload} />
             ) : (
-              <QuickStart workspacePath={activeWorkspace?.path ?? null} onOpen={(environment) => void openTerminal(environment)} />
+              <QuickStart hasWorkspace={activeWorkspace != null} onOpen={(environment) => void openTerminal(environment)} />
             )}
           </div>
         )}
@@ -399,28 +400,28 @@ function ExitedBar({
 }
 
 function QuickStart({
-  workspacePath,
+  hasWorkspace,
   onOpen,
 }: {
-  workspacePath: string | null;
+  hasWorkspace: boolean;
   onOpen: (environment: Environment) => void;
 }) {
   const environments = useEnvironments();
+  const { openSettings } = useShell();
   const available = environments.data?.filter((environment) => environment.available) ?? [];
+  // Registered hosts show up as buttons above; without a usable one, point to the SSH settings.
+  const sshRegistered = environments.data?.some((environment) => environment.location === "remote") ?? false;
+  const sshAvailable = available.some((environment) => environment.location === "remote");
+  const RemoteIcon = LOCATION_META.remote.Icon;
 
   return (
     <EmptyState
       icon={<SquareTerminal size={20} aria-hidden />}
       title="열린 터미널이 없습니다"
       description={
-        workspacePath ? (
-          <>
-            새 터미널은 <code className="ss-inline-code">{workspacePath}</code>에서 시작합니다. 에이전트도 같은
-            터미널을 함께 사용합니다.
-          </>
-        ) : (
-          "왼쪽에서 Workspace를 선택하면 그 폴더에서 터미널이 열립니다. 선택하지 않으면 Workspace에 속하지 않은 터미널이 됩니다."
-        )
+        hasWorkspace
+          ? "탭 줄의 + 버튼이나 아래 실행 환경을 눌러 새 터미널을 엽니다."
+          : "왼쪽에서 Workspace를 선택하면 그 폴더에서 터미널이 열립니다. 선택하지 않으면 Workspace에 속하지 않은 터미널이 됩니다."
       }
     >
       {environments.status === "loading" && !environments.data && <LoadingBlock>실행 환경을 확인하는 중…</LoadingBlock>}
@@ -447,6 +448,19 @@ function QuickStart({
           </button>
         );
       })}
+      {environments.data && !sshAvailable && (
+        <button
+          type="button"
+          className="ss-quickstart"
+          data-location="remote"
+          onClick={() => openSettings("ssh")}
+          title="설정 › SSH 호스트에서 원격 PC(Windows·Linux)를 등록합니다"
+        >
+          <RemoteIcon size={14} aria-hidden />
+          <span className="ss-quickstart__label">{sshRegistered ? "SSH 호스트 관리…" : "SSH 호스트 추가…"}</span>
+          <span className="ss-quickstart__location">{LOCATION_META.remote.short}</span>
+        </button>
+      )}
     </EmptyState>
   );
 }

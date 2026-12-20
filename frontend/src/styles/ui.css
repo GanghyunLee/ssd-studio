@@ -407,6 +407,9 @@
   inset: 0;
   z-index: 100;
   display: grid;
+  /* One viewport-sized cell: the dialog's max-height/height percentages resolve against it, so a
+     tall body scrolls inside the dialog instead of growing the cell past the viewport. */
+  grid-template: minmax(0, 1fr) / minmax(0, 1fr);
   place-items: center;
   padding: var(--ss-space-6);
   background: var(--ss-scrim);

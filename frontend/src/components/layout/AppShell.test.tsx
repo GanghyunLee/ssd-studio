@@ -247,13 +247,14 @@ describe("AppShell", () => {
     act(() => send({ type: "user_input_resolved", run_id: "r1", request_id: "p1", resolution: "rejected" }));
     await waitFor(() => expect(centre.getByRole("status")).toHaveTextContent("계속 계획 요청됨"));
     expect(centre.getByText("롤백 단계 추가")).toBeInTheDocument();
-    const provider = screen.getByRole("combobox", { name: "Provider" });
-    provider.focus();
+    // Focus outside the chat panel (inside it, chat-ui moves focus to the arriving card).
+    const outside = screen.getByRole("button", { name: /^main/ });
+    outside.focus();
     act(() => requestPlan("p2", "## 새 검증 순서"));
     expect(await centre.findByRole("heading", { name: "새 검증 순서" })).toBeInTheDocument();
     expect(centre.getByRole("status")).toHaveTextContent("대기 중");
     expect(centre.queryByText("롤백 단계 추가")).not.toBeInTheDocument();
-    expect(provider).toHaveFocus();
+    expect(outside).toHaveFocus();
   });
 
   it("keeps an explicitly opened rejected record when a live request arrives", async () => {

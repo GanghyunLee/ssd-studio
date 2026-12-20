@@ -136,6 +136,15 @@
   letter-spacing: 0;
 }
 
+/* Group title with an action on the right (e.g. "Local LLM 추가"). */
+.ss-settings-group__head {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  gap: var(--ss-space-2);
+  min-width: 0;
+}
+
 .ss-settings-notice {
   display: flex;
   align-items: flex-start;
@@ -441,6 +450,74 @@
   font-size: var(--ss-text-sm);
 }
 
+/* ---- Local LLMs (Provider) ---------------------------------------------------------------- */
+
+.ss-settings-llm-form {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-3);
+}
+
+/* YAML editor heading: which Local LLM is open (it replaces that item's row). */
+.ss-settings-llm-form__head {
+  display: flex;
+  flex-direction: column;
+  gap: 2px;
+  min-width: 0;
+}
+
+.ss-settings-llm-form__title {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ss-space-2);
+  min-width: 0;
+  font-size: var(--ss-text-md);
+  font-weight: 600;
+}
+
+.ss-settings-llm-form__id {
+  flex: none;
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+  font-weight: 400;
+}
+
+.ss-settings-llm-form__path {
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+  overflow-wrap: anywhere;
+}
+
+.ss-settings-llm-form__grid {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) minmax(0, 1fr);
+  gap: var(--ss-space-3);
+}
+
+.ss-settings-llm-form__wide {
+  grid-column: 1 / -1;
+}
+
+.ss-settings-llm-form__note {
+  color: var(--ss-text-subtle);
+  font-size: var(--ss-text-xs);
+  line-height: 1.5;
+}
+
+.ss-settings-llm-form__actions {
+  display: flex;
+  justify-content: flex-end;
+  gap: var(--ss-space-2);
+}
+
+.ss-settings-yaml {
+  min-height: 260px;
+  white-space: pre;
+  overflow-wrap: normal;
+  overflow-x: auto;
+  tab-size: 2;
+}
+
 /* ---- About -------------------------------------------------------------------------------- */
 
 .ss-settings-about {
@@ -517,6 +594,10 @@
   .ss-settings-ssh-form__grid > :first-child,
   .ss-settings-ssh-form__shell {
     grid-column: 1 / -1;
+  }
+
+  .ss-settings-llm-form__grid {
+    grid-template-columns: minmax(0, 1fr);
   }
 }
 

@@ -42,7 +42,8 @@ def create_app(
     """`services`의 수명은 앱 lifespan이 맡는다(종료 시 `aclose`).
 
     `extra_setup`: 라우터 조립 뒤에 호출된다. 에이전트 허브가 여기서
-    `/agent/{workspace_id}/{provider_id}`와 `/api/studio/agent/providers`를 붙인다.
+    `/agent/{workspace_id}/{provider_id}`, `/api/studio/agent/providers`,
+    `/api/studio/agent/local-llms`를 붙인다.
     """
 
     @asynccontextmanager

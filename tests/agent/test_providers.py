@@ -50,6 +50,8 @@ def test_default_file_is_created_once_and_enables_claude(tmp_path: Path) -> None
     text = catalog.path.read_text(encoding="utf-8")
     assert "api_key_env" in text and text.lstrip().startswith("#")
     assert "# auth: auto" in text
+    # Local LLM은 설정 화면에서도 추가할 수 있다(이 파일이 아닌 local-llms/에 만든다).
+    assert "Local LLM 추가" in text and "local-llms/" in text
 
     (entry,) = catalog.load().entries
     assert (entry.id, entry.kind, entry.label) == ("claude", "claude", "Claude")
@@ -405,12 +407,13 @@ providers:
     body = await catalog.describe()
     assert body == {
         "providers": [
-            {"id": "open", "label": "사내", "kind": "openai", "available": True},
+            {"id": "open", "label": "사내", "kind": "openai", "available": True, "managed": False},
             {
                 "id": "keyed",
                 "label": "OpenAI 호환",
                 "kind": "openai",
                 "available": False,
+                "managed": False,
                 "reason": "환경 변수 SSD_TEST_KEY가 설정되지 않았다.",
             },
         ],

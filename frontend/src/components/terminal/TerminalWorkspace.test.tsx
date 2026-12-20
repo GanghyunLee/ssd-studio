@@ -233,6 +233,29 @@ describe("TerminalWorkspace", () => {
     expect(await screen.findByText("열린 터미널이 없습니다")).toBeInTheDocument();
     expect(await screen.findByRole("button", { name: /Ubuntu/ })).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /CMD/ })).not.toBeInTheDocument();
+    // A usable SSH host is its own button, so no settings shortcut.
+    expect(screen.queryByRole("button", { name: /SSH 호스트 (추가|관리)/ })).not.toBeInTheDocument();
+  });
+
+  it("points to the SSH settings when no SSH host can be used", async () => {
+    const user = userEvent.setup();
+    const openSettings = vi.fn();
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({ "GET /api/studio/terminals": [], "GET /api/studio/environments": [environmentFixture(), wsl] }),
+      shell: { openSettings },
+    });
+    await user.click(await screen.findByRole("button", { name: /SSH 호스트 추가/ }));
+    expect(openSettings).toHaveBeenCalledWith("ssh");
+  });
+
+  it("offers to manage SSH hosts when the registered ones are unavailable", async () => {
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/terminals": [],
+        "GET /api/studio/environments": [environmentFixture(), { ...ssh, available: false }],
+      }),
+    });
+    expect(await screen.findByRole("button", { name: /SSH 호스트 관리/ })).toBeInTheDocument();
   });
 });
 

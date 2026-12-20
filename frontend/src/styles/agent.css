@@ -1,4 +1,7 @@
-/* Right sidebar: provider bar + embedded chat-ui panel themed with SSD Studio tokens. */
+/*
+ * Right sidebar: title bar + embedded chat-ui panel themed with SSD Studio tokens. The provider is
+ * chosen in chat-ui's model picker (provider tabs), not in the bar.
+ */
 
 .ss-agent {
   display: flex;
@@ -27,13 +30,6 @@
   min-width: 0;
   font-size: var(--ss-text-md);
   font-weight: 600;
-}
-
-.ss-agent__provider {
-  width: auto;
-  max-width: 60%;
-  height: var(--ss-control-h-sm);
-  font-size: var(--ss-text-sm);
 }
 
 .ss-agent__scope {

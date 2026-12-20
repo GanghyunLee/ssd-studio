@@ -10,6 +10,8 @@ import {
   type PlanOpenHandler,
   type PlanRequestChangeHandler,
   type RunOptions,
+  type RuntimePickerFocus,
+  type RuntimeProviderSwitch,
   type UseRuntimeOptionsResult,
 } from "@agent-loom/chat-ui";
 import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
@@ -60,6 +62,23 @@ export interface AgentChatProps {
    * question or a plan review).
    */
   onActivity?: (activity: AgentActivity) => void;
+  /**
+   * Provider tabs in the model picker, the only place to choose the provider. With it the picker
+   * always shows (also while its options load, failed or do not exist) so the user can switch.
+   */
+  providerSwitch?: RuntimeProviderSwitch;
+  /** The model picker's open state when the host controls it (it outlives a provider switch). */
+  pickerOpen?: boolean;
+  /** What gets focus when the picker opens: the selected model, provider tab or provider row. */
+  pickerFocus?: RuntimePickerFocus;
+  onPickerOpenChange?: (open: boolean) => void;
+}
+
+interface PickerControl {
+  providers: RuntimeProviderSwitch;
+  open?: boolean;
+  focus?: RuntimePickerFocus;
+  onOpenChange?: (open: boolean) => void;
 }
 
 /** The auth layer's 403 (`{error: {code: "forbidden"}}`), as opposed to an agent-level denial. */
@@ -128,8 +147,31 @@ function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean 
   return RUN_OPTION_FIELDS.every((field) => (a[field] ?? null) === (b[field] ?? null));
 }
 
-/** Model picker, or its loading/failed state; nothing when the provider takes no run options. */
-function runtimeActions(runtime: UseRuntimeOptionsResult): ReactNode {
+/**
+ * Model picker. With provider tabs it always shows (loading, failed and option-less states
+ * included). Without them: its loading/failed chip, or nothing when the provider takes no options.
+ */
+function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl | null): ReactNode {
+  if (picker) {
+    return (
+      <RuntimePicker
+        catalog={runtime.catalog}
+        status={runtime.status}
+        error={runtime.error}
+        onRetry={runtime.refresh}
+        options={runtime.options}
+        onChange={runtime.setOptions}
+        // Opening re-reads the options (login state), but not while the first load is in flight
+        // (a panel shown by a provider switch opens as it mounts) nor after a failure: there the
+        // dialog shows why, with its own retry.
+        onOpen={runtime.status === "ready" || runtime.status === "unsupported" ? runtime.refresh : undefined}
+        providers={picker.providers}
+        open={picker.open}
+        onOpenChange={picker.onOpenChange}
+        focusOnOpen={picker.focus}
+      />
+    );
+  }
   if (runtime.status === "ready" && runtime.catalog) {
     return (
       <RuntimePicker
@@ -176,6 +218,10 @@ export function AgentChat({
   planHost,
   agentTitleRef,
   onActivity,
+  providerSwitch,
+  pickerOpen,
+  pickerFocus,
+  onPickerOpenChange,
 }: AgentChatProps) {
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
@@ -392,7 +438,12 @@ export function AgentChat({
             </ChatChip>
           ) : undefined
         }
-        composerActions={runtimeActions(runtime)}
+        composerActions={runtimeActions(
+          runtime,
+          providerSwitch
+            ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
+            : null,
+        )}
         getToolCallActions={pin.getToolCallActions}
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}

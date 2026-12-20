@@ -615,12 +615,13 @@ async def test_providers_endpoint_lists_availability_and_the_config_path(
     assert response.status_code == 200
     assert response.json() == {
         "providers": [
-            {"id": "mock", "label": "Mock", "kind": "openai", "available": True},
+            {"id": "mock", "label": "Mock", "kind": "openai", "available": True, "managed": False},
             {
                 "id": "nokey",
                 "label": "OpenAI 호환",
                 "kind": "openai",
                 "available": False,
+                "managed": False,
                 "reason": "환경 변수 SSD_STUDIO_TEST_MISSING_KEY가 설정되지 않았다.",
             },
         ],

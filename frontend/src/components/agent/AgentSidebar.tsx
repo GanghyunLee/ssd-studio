@@ -1,10 +1,17 @@
+import type {
+  RuntimePickerFocus,
+  RuntimeProviderGroup,
+  RuntimeProviderSource,
+  RuntimeProviderSwitch,
+} from "@agent-loom/chat-ui";
 import { Bot, FolderOpen, Settings, ShieldQuestion } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState } from "react";
+import { useCallback, useEffect, useRef, useState } from "react";
 import type { AgentProvider, AgentProviderCatalog, Workspace } from "../../api";
 import {
   useAgentActivity,
   useReportAgentActivity,
   type AgentActivity,
+  type AgentActivitySnapshot,
   type AgentPanelActivity,
 } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
@@ -33,8 +40,105 @@ export function pickProvider(providers: AgentProvider[], remembered: string | un
   return available.find((provider) => provider.id === remembered) ?? available[0] ?? null;
 }
 
+/**
+ * The provider to keep showing while `providers.yaml` cannot be read (`catalog.error`): the list
+ * then lacks that file's providers, which are not removed. Rather than falling back to another
+ * provider, the one last shown in the workspace stays: from the list, or as its mounted panel last
+ * saw it when missing. `null` (pick as usual) when the list is whole, the remembered provider is
+ * usable, or nothing can stay.
+ */
+export function keptProvider(
+  catalog: AgentProviderCatalog,
+  panels: readonly { key: string; provider: AgentProvider }[],
+  workspaceId: string,
+  remembered: string | undefined,
+  lastShown: string | undefined,
+): AgentProvider | null {
+  if (!catalog.error || !lastShown) return null;
+  if (catalog.providers.some((provider) => provider.id === remembered && provider.available)) return null;
+  const listed = catalog.providers.find((provider) => provider.id === lastShown);
+  if (listed) return listed.available ? listed : null;
+  return panels.find((panel) => panel.key === sessionKey(workspaceId, lastShown))?.provider ?? null;
+}
+
 export function sessionKey(workspaceId: string, providerId: string): string {
   return `${workspaceId}/${providerId}`;
+}
+
+/**
+ * Tabs of the model picker's provider switch, by `kind`, in this order. A kind gets a tab only
+ * when it has providers (no made-up entries, architecture.md §6), except Local LLM, which always
+ * shows so it can point to where Local LLMs are added. Other kinds are left out (Settings lists them).
+ */
+const PROVIDER_TABS: readonly { kind: string; label: string; always?: boolean }[] = [
+  { kind: "claude", label: "Claude" },
+  { kind: "codex", label: "Codex" },
+  { kind: "local", label: "Local LLM", always: true },
+  { kind: "openai", label: "OpenAI 호환" },
+];
+
+/** The picker's provider tabs for one workspace: availability, reasons and panel activity. */
+export function providerGroups(
+  providers: readonly AgentProvider[],
+  {
+    workspaceId,
+    activity,
+    preferredByKind,
+    onManageLocal,
+  }: {
+    workspaceId: string;
+    activity: AgentActivitySnapshot;
+    /** The last provider the user chose per kind; a tab switches to it when it is available. */
+    preferredByKind: Record<string, string>;
+    onManageLocal: () => void;
+  },
+): RuntimeProviderGroup[] {
+  return PROVIDER_TABS.flatMap(({ kind, label, always }) => {
+    const members = providers.filter((provider) => provider.kind === kind);
+    if (members.length === 0 && !always) return [];
+    const local = kind === "local";
+    return [
+      {
+        id: kind,
+        label,
+        providers: members.map((provider) => {
+          const busy = activity.get(sessionKey(workspaceId, provider.id));
+          return {
+            id: provider.id,
+            label: provider.label,
+            available: provider.available,
+            detail: provider.available ? null : provider.reason || null,
+            activity: busy ? (busy.awaitingUser ? "awaiting_user" : "running") : null,
+          };
+        }),
+        preferred: preferredByKind[kind] ?? null,
+        emptyText: local ? "등록된 Local LLM이 없어요. 설정에서 추가하세요." : undefined,
+        manage: local ? { label: "Local LLM 관리", onSelect: onManageLocal } : null,
+      },
+    ];
+  });
+}
+
+/**
+ * A provider confirmed gone: missing from a catalog that loaded in full. Not from one that failed to
+ * load, nor while `providers.yaml` cannot be read (`error`): the list then holds only what could be
+ * recovered (the Local LLMs managed in Settings), not that file's providers.
+ */
+export function isProviderGone(catalog: AgentProviderCatalog | undefined, providerId: string): boolean {
+  return catalog !== undefined && !catalog.error && !catalog.providers.some((provider) => provider.id === providerId);
+}
+
+/**
+ * The model picker's open state, lifted here because a provider switch shows another panel (each
+ * (workspace, provider) has its own): the picker stays open in the panel `key`.
+ */
+interface PickerState {
+  key: string;
+  /**
+   * What gets focus when it opens: the selected model (from the chip), or after a switch the control
+   * the user switched with: the provider tab, or the provider row in the tab's list.
+   */
+  focus: RuntimePickerFocus;
 }
 
 interface Panel {
@@ -83,21 +187,36 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   const activity = useAgentActivity();
   const reportActivity = useReportAgentActivity();
   const { openSettings } = useShell();
-  const selectId = useId();
   const titleRef = useRef<HTMLHeadingElement>(null);
   const [providerByWorkspace, setProviderByWorkspace] = usePersistentState("agent.provider", {}, parseStringRecord);
+  // The last provider chosen per kind (e.g. which Local LLM), for every workspace.
+  const [providerByKind, setProviderByKind] = usePersistentState("agent.providerByKind", {}, parseStringRecord);
   const [sessions, setSessions] = usePersistentState("agent.sessions", {}, parseStringRecord);
-
-  const workspaceId = activeWorkspace?.id;
-  const catalog = providers.data;
-  const provider =
-    catalog && workspaceId ? pickProvider(catalog.providers, providerByWorkspace[workspaceId]) : null;
-  const activeKey = workspaceId && provider ? sessionKey(workspaceId, provider.id) : null;
 
   // Every visited (workspace, provider) keeps its chat mounted, hidden while another is shown:
   // unmounting a chat cancels its run and drops its pending approval requests. First-visit order
   // (not recency), so a shown panel is never moved in the DOM.
   const [panels, setPanels] = useState<Panel[]>([]);
+
+  const workspaceId = activeWorkspace?.id;
+  const catalog = providers.data;
+  // The provider each workspace last showed (see keptProvider).
+  const [shownProvider, setShownProvider] = useState<Record<string, string>>({});
+  const remembered = workspaceId ? providerByWorkspace[workspaceId] : undefined;
+  const provider =
+    catalog && workspaceId
+      ? (keptProvider(catalog, panels, workspaceId, remembered, shownProvider[workspaceId]) ??
+        pickProvider(catalog.providers, remembered))
+      : null;
+  const activeKey = workspaceId && provider ? sessionKey(workspaceId, provider.id) : null;
+  if (workspaceId && provider && shownProvider[workspaceId] !== provider.id) {
+    setShownProvider({ ...shownProvider, [workspaceId]: provider.id });
+  }
+
+  // Belongs to one panel: showing any other panel (another workspace, a background run) closes it.
+  const [picker, setPicker] = useState<PickerState | null>(null);
+  if (picker && picker.key !== activeKey) setPicker(null);
+
   if (activeKey && activeWorkspace && provider && !panels.some((panel) => panel.key === activeKey)) {
     setPanels([...panels, { key: activeKey, projectId: activeWorkspace.project_id, workspace: activeWorkspace, provider }]);
   }
@@ -107,18 +226,21 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     if (activeKey) shownAt.current.set(activeKey, performance.now());
   }, [activeKey]);
 
-  // A panel goes only when its workspace is really gone (worktree removed, project unregistered),
-  // never because a list failed to load, or to make room while it is busy.
+  // A panel goes only when its workspace is really gone (worktree removed, project unregistered)
+  // or, once idle, its provider (e.g. a Local LLM deleted in Settings); never because a list
+  // failed to load (or `providers.yaml` could not be read), or to make room while it is busy.
   useEffect(() => {
     setPanels((previous) =>
       prunePanels(previous, {
         activeKey,
-        isGone: (panel) => isWorkspaceGone(projects, workspaces, panel.projectId, panel.workspace.id),
+        isGone: (panel) =>
+          isWorkspaceGone(projects, workspaces, panel.projectId, panel.workspace.id) ||
+          (isProviderGone(catalog, panel.provider.id) && !activity.has(panel.key)),
         isBusy: (key) => activity.has(key),
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces]);
+  }, [activeKey, activity, projects, workspaces, catalog]);
 
   const sessionHandlers = useRef(new Map<string, (sessionId: string | null) => void>());
   const sessionHandler = (key: string) => {
@@ -158,9 +280,40 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     (panel: Panel) => {
       dispatch({ type: "selectWorkspace", projectId: panel.projectId, workspaceId: panel.workspace.id });
       setProviderByWorkspace((previous) => ({ ...previous, [panel.workspace.id]: panel.provider.id }));
+      setProviderByKind((previous) => ({ ...previous, [panel.provider.kind]: panel.provider.id }));
     },
-    [dispatch, setProviderByWorkspace],
+    [dispatch, setProviderByWorkspace, setProviderByKind],
   );
+
+  // The provider is chosen in the model picker's tabs (the panel header has no control for it).
+  // Switching shows that provider's own panel, whose picker opens with focus where the user chose
+  // it: on the tab, or on the provider row when picked from the tab's list.
+  const selectProvider = (workspace: Workspace, providerId: string, source: RuntimeProviderSource) => {
+    const chosen = catalog?.providers.find((item) => item.id === providerId);
+    if (!chosen?.available) return;
+    setProviderByWorkspace((previous) => ({ ...previous, [workspace.id]: providerId }));
+    setProviderByKind((previous) => ({ ...previous, [chosen.kind]: providerId }));
+    setPicker({
+      key: sessionKey(workspace.id, providerId),
+      focus: source === "list" ? "provider-row" : "provider",
+    });
+  };
+  const providerSwitch = (panel: Panel, workspace: Workspace): RuntimeProviderSwitch | undefined =>
+    catalog
+      ? {
+          // A kept panel (see keptProvider) still lists its own provider, so the chip names it.
+          groups: providerGroups(withProvider(catalog.providers, panel.provider), {
+            workspaceId: workspace.id,
+            activity,
+            preferredByKind: providerByKind,
+            onManageLocal: () => openSettings("providers"),
+          }),
+          selected: panel.provider.id,
+          onSelect: (providerId, source) => selectProvider(workspace, providerId, source),
+        }
+      : undefined;
+  const pickerOpenChange = (key: string) => (open: boolean) =>
+    setPicker((previous) => (open ? { key, focus: "model" } : previous?.key === key ? null : previous));
 
   let placeholder = null;
   if (!activeWorkspace || !activeProject) {
@@ -199,31 +352,6 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
             onShow={showPanel}
           />
         )}
-        {activeWorkspace && catalog && provider && (
-          <>
-            <label htmlFor={selectId} className="ss-visually-hidden">
-              Provider
-            </label>
-            <select
-              id={selectId}
-              className="ss-select ss-agent__provider"
-              value={provider.id}
-              onChange={(event) =>
-                setProviderByWorkspace((previous) => ({ ...previous, [activeWorkspace.id]: event.target.value }))
-              }
-            >
-              {catalog.providers.map((item) => {
-                const busy = activity.get(sessionKey(activeWorkspace.id, item.id));
-                const state = busy ? (busy.awaitingUser ? " · 응답 대기" : " · 실행 중") : "";
-                return (
-                  <option key={item.id} value={item.id} disabled={!item.available}>
-                    {item.available ? `${item.label}${state}` : `${item.label} — 사용 불가${item.reason ? `: ${item.reason}` : ""}`}
-                  </option>
-                );
-              })}
-            </select>
-          </>
-        )}
       </div>
       {activeWorkspace && (
         <p className="ss-agent__scope" title={activeWorkspace.path}>
@@ -236,10 +364,11 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
         {placeholder}
         {panels.map((panel) => {
           const shown = panel.key === activeKey && placeholder === null;
+          const workspace = currentWorkspace(panel);
           return (
             <div key={panel.key} className="ss-agent__panel" hidden={!shown}>
               <AgentChat
-                workspace={currentWorkspace(panel)}
+                workspace={workspace}
                 provider={currentProvider(panel)}
                 active={shown}
                 sessionId={sessions[panel.key]}
@@ -248,6 +377,10 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                 activeTerminal={shown ? activeTerminal : null}
                 planHost={planHost}
                 agentTitleRef={titleRef}
+                providerSwitch={providerSwitch(panel, workspace)}
+                pickerOpen={shown && picker?.key === panel.key}
+                pickerFocus={picker?.focus}
+                onPickerOpenChange={pickerOpenChange(panel.key)}
               />
             </div>
           );
@@ -255,6 +388,11 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
       </div>
     </aside>
   );
+}
+
+/** `providers` with `provider` first when it is missing (as a kept panel last saw it). */
+function withProvider(providers: AgentProvider[], provider: AgentProvider): AgentProvider[] {
+  return providers.some((item) => item.id === provider.id) ? providers : [provider, ...providers];
 }
 
 function panelLabel(workspace: Workspace, projects: { id: string; name: string }[] | undefined, provider: AgentProvider) {

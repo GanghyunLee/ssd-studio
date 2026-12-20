@@ -221,6 +221,17 @@ export interface AgentProvider {
   available: boolean;
   /** Why it is unavailable (present only when `available` is false). */
   reason?: string | null;
+  /**
+   * A Local LLM managed from Settings (`<data>/local-llms/<id>.yaml`), editable through
+   * `/agent/local-llms/{local_llm_id}`. `false` for `providers.yaml` entries (read-only here).
+   */
+  managed?: boolean;
+  /**
+   * Id for `/agent/local-llms/{id}` (managed entries whose file name is a valid id). Equals `id`
+   * except for error entries (a file whose id clashes with another provider is listed as
+   * `managed-N`).
+   */
+  local_llm_id?: string | null;
 }
 
 /** `GET /api/studio/agent/providers`. */
@@ -247,6 +258,32 @@ export interface CreateWorktreeInput {
 }
 
 export type SshHostInput = Omit<SshHost, "id">;
+
+/** agent-loom Local LLM endpoint `server_type`; `openai` is any other OpenAI-compatible server. */
+export type LocalLLMServerType = "ollama" | "llama.cpp" | "openai";
+
+/**
+ * `POST /agent/local-llms`: the server writes a commented agent-loom Local LLM YAML. The first
+ * model is the default; `context_window` applies to every model; `api_key_env` is a variable
+ * name, never a key. Without `id` the server derives one from `label`.
+ */
+export interface LocalLLMInput {
+  label: string;
+  id?: string | null;
+  server_type: LocalLLMServerType;
+  base_url: string;
+  models: string[];
+  context_window?: number | null;
+  api_key_env?: string | null;
+}
+
+/** A managed Local LLM file (`<data>/local-llms/<id>.yaml`) as raw YAML text. */
+export interface LocalLLMFile {
+  id: string;
+  /** Absolute path on the Studio server. */
+  path: string;
+  text: string;
+}
 
 /**
  * A `Host` entry of `~/.ssh/config` (`GET /ssh-hosts/discovered`, `DiscoveredSshHost` in

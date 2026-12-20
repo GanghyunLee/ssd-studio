@@ -96,7 +96,13 @@ async def test_provider_keys_do_not_reach_commands_run_through_the_services(
         catalog = app.state.agent_hub.providers
         listed = (await catalog.describe())["providers"]
         assert listed == [
-            {"id": "two", "label": "OpenAI 호환", "kind": "openai", "available": True}
+            {
+                "id": "two",
+                "label": "OpenAI 호환",
+                "kind": "openai",
+                "available": True,
+                "managed": False,
+            }
         ]
         after = await values(*names)
         assert "sk-secret" not in after

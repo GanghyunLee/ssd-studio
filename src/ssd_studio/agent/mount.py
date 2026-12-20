@@ -1,7 +1,8 @@
 """에이전트 연동을 SSD Studio 앱에 붙이는 진입점 (docs/architecture.md 4.4).
 
 앱 팩토리는 `install_agent`만 호출한다. `/agent/{workspace_id}/{provider_id}/...`를 해당 agent-loom
-앱으로 넘기는 ASGI 디스패처와 `GET /api/studio/agent/providers`를 붙이고, 서버 종료 시 Hub를 닫는다.
+앱으로 넘기는 ASGI 디스패처, `GET /api/studio/agent/providers`, 설정 화면의 Local LLM 관리
+(`/api/studio/agent/local-llms`)를 붙이고, 서버 종료 시 Hub를 닫는다.
 """
 
 from __future__ import annotations
@@ -14,11 +15,13 @@ from typing import Any, Protocol
 
 from agent_core import Principal
 from agent_server.auth import AccessDeniedError, AuthenticationError
-from fastapi import Depends, FastAPI, Request
+from fastapi import APIRouter, Depends, FastAPI, Request, Response
+from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ssd_studio.agent.hub import AgentHub
+from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
 from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
 from ssd_studio.api.errors import error_response
 from ssd_studio.errors import InvalidRequestError, StudioError
@@ -29,6 +32,7 @@ logger = logging.getLogger(__name__)
 
 MOUNT_PATH = "/agent"
 PROVIDERS_PATH = "/api/studio/agent/providers"
+LOCAL_LLMS_PATH = "/api/studio/agent/local-llms"
 
 # 서버 환경에 있으면 Claude Code CLI가 인증에 쓰는 변수. agent_claude가 Run마다 CLI 환경에서
 # 직접 다루는 세 가지(API 키, Bearer 토큰, 구독 토큰)와 Bedrock API 키다. `providers.yaml`에 이름이
@@ -138,6 +142,44 @@ class KeyProtection:
             self._names.add(name)
 
 
+class LocalLLMText(BaseModel):
+    """`PUT /agent/local-llms/{id}` 본문: 파일 전체."""
+
+    model_config = ConfigDict(extra="forbid")
+
+    text: str = Field(max_length=MAX_TEXT)
+
+
+def local_llm_router(store: LocalLLMStore, guard: SessionGuard) -> APIRouter:
+    """설정 화면의 Local LLM 관리(docs 4.2). 파일 처리와 검증은 `LocalLLMStore`가 한다.
+
+    파일 작업(64KB 이하의 로컬 파일)은 스레드로 넘기지 않고 이벤트 루프에서 한다. 저장 뒤
+    `ProviderCatalog.load()`가 키 보호(`on_reload` → `EnvironmentService`)를 응답 전에 고치는데,
+    카탈로그는 Hub의 요청 처리와 같은 루프 스레드에서만 다뤄야 상태가 섞이지 않기 때문이다. 잠긴
+    파일을 다시 시도하며 기다리는 동안만 루프를 놓는다(`asyncio.sleep`).
+    """
+    router = APIRouter(prefix=LOCAL_LLMS_PATH, dependencies=[Depends(guard.require_session)])
+
+    @router.post("")
+    async def create_local_llm(body: LocalLLMSpec) -> LocalLLMFile:
+        return store.create(body)
+
+    @router.get("/{local_llm_id}")
+    async def read_local_llm(local_llm_id: str) -> LocalLLMFile:
+        return store.read(local_llm_id)
+
+    @router.put("/{local_llm_id}")
+    async def update_local_llm(local_llm_id: str, body: LocalLLMText) -> LocalLLMFile:
+        return await store.update(local_llm_id, body.text)
+
+    @router.delete("/{local_llm_id}", status_code=204)
+    async def delete_local_llm(local_llm_id: str) -> Response:
+        await store.delete(local_llm_id)
+        return Response(status_code=204)
+
+    return router
+
+
 def install_agent(
     app: FastAPI,
     services: StudioServices,
@@ -174,6 +216,8 @@ def install_agent(
         methods=["GET"],
         dependencies=[Depends(auth.require_session)],
     )
+    store = LocalLLMStore(providers, sessions_dir=hub.sessions_dir)
+    app.include_router(local_llm_router(store, auth))
     # 하위 앱도 요청마다 같은 검사를 하지만, 인증되지 않은 요청이 Runtime 생성을 일으키지 않게
     # 디스패처 앞에서 먼저 막는다.
     app.mount(MOUNT_PATH, auth.protect(AgentDispatcher(hub)), name="agent")

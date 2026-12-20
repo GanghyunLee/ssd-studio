@@ -1,12 +1,14 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
-import type { AgentProviderCatalog, Project, Workspace } from "../../api";
+import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
+import type { AgentPanelActivity } from "../../state/agentActivity";
+import { useAgentProviders } from "../../state/catalog";
 import { isWorkspaceGone, type WorkspaceList } from "../../state/projects";
 import type { Resource } from "../../state/useResource";
 import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
-import { AgentSidebar, prunePanels } from "./AgentSidebar";
+import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels } from "./AgentSidebar";
 
 const main = workspaceFixture();
 const feature = workspaceFixture({
@@ -158,6 +160,316 @@ describe("AgentSidebar", () => {
     });
     await waitFor(() => expect(screen.queryByRole("button", { name: "feature/x worktree" })).not.toBeInTheDocument());
     await waitFor(() => expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1));
+  });
+
+  it("chooses the provider in the model picker's tabs, keeping it open across the switch", async () => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    let catalog: AgentProviderCatalog = {
+      providers: [
+        { id: "claude", label: "Claude", kind: "claude", available: true },
+        { id: "qwen", label: "Qwen 로컬", kind: "local", available: true },
+        { id: "llama", label: "Llama 서버", kind: "local", available: false, reason: "서버에 연결할 수 없습니다" },
+        { id: "gemma", label: "Gemma", kind: "local", available: true },
+        { id: "odd", label: "Odd", kind: "unknown", available: false, reason: "알 수 없는 kind" },
+      ],
+      config_path: "C:\\providers.yaml",
+    };
+    renderStudio(
+      <>
+        <AgentSidebar hidden={false} />
+        <ReloadProviders />
+      </>,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [main],
+          "GET /api/studio/agent/providers": () => catalog,
+          ...agentRoutes("w1", {
+            "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response(),
+          }),
+          ...providerRoutes("w1", "qwen"),
+          ...providerRoutes("w1", "gemma"),
+        },
+      },
+    );
+
+    // No provider control in the header; the chip names the provider (this runtime has no options).
+    expect(await screen.findByRole("button", { name: "Claude" })).toHaveAttribute("aria-haspopup", "dialog");
+    expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
+
+    // A run in the Claude panel shows on its tab.
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "빌드해 줘{Enter}");
+    act(() => stream.send({ type: "run_started", run_id: "r1", session_id: "s-w1" }));
+    expect(await screen.findByRole("button", { name: "중지" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "Claude" }));
+    let dialog = screen.getByRole("dialog", { name: "모델 설정" });
+    // Claude and Local LLM only: no made-up Codex/OpenAI tabs, unknown kinds left to Settings.
+    expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Claude", "Local LLM"]);
+    expect(within(dialog).getByRole("tab", { name: "Claude · 실행 중" })).toHaveAttribute("aria-selected", "true");
+
+    // The Local LLM tab switches to its first available one, shown in its own panel, picker open.
+    await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
+    dialog = await screen.findByRole("dialog", { name: "모델 설정" });
+    expect(screen.getByRole("button", { name: "Qwen 로컬" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(dialog).getByRole("tab", { name: "Local LLM" })).toHaveFocus();
+    expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(2);
+    expect(stream.state.cancelled).toBe(false); // the Claude run goes on, hidden
+
+    // The group's providers, the unavailable one with its reason; picking one switches again.
+    const local = within(dialog).getByRole("radiogroup", { name: "Provider" });
+    expect(within(local).getByRole("radio", { name: "Qwen 로컬" })).toHaveAttribute("aria-checked", "true");
+    expect(within(local).getByRole("radio", { name: "Llama 서버" })).toHaveAttribute("aria-disabled", "true");
+    expect(within(local).getByRole("radio", { name: "Llama 서버" })).toHaveAccessibleDescription("서버에 연결할 수 없습니다");
+    await user.click(within(local).getByRole("radio", { name: "Gemma" }));
+    dialog = await screen.findByRole("dialog", { name: "모델 설정" });
+    expect(screen.getByRole("button", { name: "Gemma" })).toHaveAttribute("aria-expanded", "true");
+    // Picked from the list, so focus stays on that row (a tab switch focuses the tab).
+    expect(
+      within(within(dialog).getByRole("radiogroup", { name: "Provider" })).getByRole("radio", { name: "Gemma" }),
+    ).toHaveFocus();
+    expect(JSON.parse(window.localStorage.getItem("ssd-studio.agent.provider") ?? "null")).toEqual({ w1: "gemma" });
+    expect(JSON.parse(window.localStorage.getItem("ssd-studio.agent.providerByKind") ?? "null")).toEqual({
+      local: "gemma",
+    });
+
+    // Back to Claude (its panel and run are still there), then Local LLM again: the last one used.
+    await user.click(within(dialog).getByRole("tab", { name: "Claude · 실행 중" }));
+    dialog = await screen.findByRole("dialog", { name: "모델 설정" });
+    expect(screen.getByRole("button", { name: "중지" })).toBeInTheDocument();
+    expect(within(dialog).getByRole("tab", { name: "Claude · 실행 중" })).toHaveFocus();
+    await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Gemma" })).toHaveAttribute("aria-expanded", "true"));
+
+    // Escape closes it, focus back on the chip.
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Gemma" })).toHaveFocus();
+
+    // A Local LLM deleted in Settings lets its idle, hidden panel go; the busy Claude panel stays.
+    await user.click(screen.getByRole("button", { name: "Gemma" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("radio", { name: "Qwen 로컬" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Qwen 로컬" })).toHaveAttribute("aria-expanded", "true"));
+    expect(within(screen.getByRole("dialog")).getByRole("radio", { name: "Qwen 로컬" })).toHaveFocus();
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(3);
+    catalog = { ...catalog, providers: catalog.providers.filter((provider) => provider.id !== "gemma") };
+    await user.click(screen.getByRole("button", { name: "reload providers" }));
+    await waitFor(() => expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(2));
+    expect(stream.state.cancelled).toBe(false);
+  });
+
+  it("keeps the shown panel while providers.yaml cannot be read", async () => {
+    const user = userEvent.setup();
+    const gemma: AgentProvider = {
+      id: "gemma",
+      label: "Gemma",
+      kind: "local",
+      available: false,
+      reason: "서버에 연결할 수 없습니다",
+      managed: true,
+    };
+    let catalog: AgentProviderCatalog = {
+      providers: [{ id: "claude", label: "Claude", kind: "claude", available: true }, gemma],
+      config_path: "C:\\providers.yaml",
+    };
+    const reload: { current: (() => void) | null } = { current: null };
+    renderStudio(
+      <>
+        <AgentSidebar hidden={false} />
+        <CaptureReload into={reload} />
+      </>,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [main],
+          "GET /api/studio/agent/providers": () => catalog,
+          ...agentRoutes("w1"),
+          ...providerRoutes("w1", "gemma"),
+        },
+      },
+    );
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "초안");
+    await user.click(screen.getByRole("button", { name: "Claude" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("tab", { name: "Local LLM" }));
+    expect(within(screen.getByRole("dialog")).getByRole("radio", { name: "Gemma" })).toHaveAttribute(
+      "aria-disabled",
+      "true",
+    );
+
+    // A syntax error: only the managed Local LLMs come back (Gemma now reachable), no Claude.
+    catalog = {
+      providers: [{ ...gemma, available: true, reason: null }],
+      config_path: "C:\\providers.yaml",
+      error: "YAML 문법 오류(3번째 줄).",
+    };
+    await act(async () => reload.current?.());
+    await waitFor(() =>
+      expect(within(screen.getByRole("dialog")).getByRole("radio", { name: "Gemma" })).not.toHaveAttribute(
+        "aria-disabled",
+      ),
+    );
+    // The Claude panel stays shown with its draft and open picker, still naming Claude.
+    expect(screen.getByRole("button", { name: "Claude" })).toHaveAttribute("aria-expanded", "true");
+    expect(within(screen.getByRole("dialog")).getByRole("tab", { name: "Claude" })).toBeInTheDocument();
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toHaveValue("초안");
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1);
+
+    // Choosing Gemma still switches; the hidden, idle Claude panel is not let go meanwhile.
+    await user.click(within(screen.getByRole("dialog")).getByRole("radio", { name: "Gemma" }));
+    await waitFor(() => expect(screen.getByRole("button", { name: "Gemma" })).toHaveAttribute("aria-expanded", "true"));
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(2);
+  });
+
+  it("shows the Local LLM tab without Local LLMs and leads to Settings", async () => {
+    const user = userEvent.setup();
+    const { shell } = renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1"),
+      },
+    });
+
+    await user.click(await screen.findByRole("button", { name: "Claude" }));
+    const dialog = screen.getByRole("dialog", { name: "모델 설정" });
+    await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
+    // Only looked at: the provider stays.
+    expect(within(dialog).getByRole("tab", { name: "Local LLM" })).toHaveAttribute("aria-selected", "true");
+    expect(within(dialog).getByRole("tabpanel")).toHaveTextContent("등록된 Local LLM이 없어요. 설정에서 추가하세요.");
+    expect(screen.getByRole("button", { name: "Claude" })).toBeInTheDocument();
+
+    await user.click(within(dialog).getByRole("button", { name: "Local LLM 관리" }));
+    expect(shell.openSettings).toHaveBeenCalledWith("providers");
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "Claude" })).toHaveFocus();
+  });
+});
+
+/** Hands a test the catalog's reload without a click (which would close an open popover). */
+function CaptureReload({ into }: { into: { current: (() => void) | null } }) {
+  into.current = useAgentProviders().reload;
+  return null;
+}
+
+/** Lets a test reload the provider catalog, as Settings does after adding or deleting one. */
+function ReloadProviders() {
+  const { reload } = useAgentProviders();
+  return (
+    <button type="button" onClick={reload}>
+      reload providers
+    </button>
+  );
+}
+
+function providerRoutes(workspaceId: string, providerId: string) {
+  const base = `/agent/${workspaceId}/${providerId}/api`;
+  return {
+    [`GET ${base}/runtime`]: { catalog: null },
+    [`GET ${base}/sessions`]: { sessions: [] },
+  };
+}
+
+describe("providerGroups", () => {
+  const provider = (id: string, kind: string, extra: Partial<AgentProvider> = {}): AgentProvider => ({
+    id,
+    label: id.toUpperCase(),
+    kind,
+    available: true,
+    ...extra,
+  });
+  const busy = (providerId: string, awaitingUser: boolean): [string, AgentPanelActivity] => [
+    `w1/${providerId}`,
+    { running: true, awaitingUser, workspaceId: "w1", providerId },
+  ];
+
+  it("groups by kind in a fixed order with activity, reasons and the remembered provider", () => {
+    const onManageLocal = () => {};
+    const groups = providerGroups(
+      [
+        provider("oa", "openai", { available: false, reason: "API 키 없음" }),
+        provider("local-b", "local"),
+        provider("claude", "claude"),
+        provider("mystery", "unknown", { available: false }),
+        provider("codex", "codex"),
+        provider("local-a", "local"),
+      ],
+      {
+        workspaceId: "w1",
+        activity: new Map([busy("claude", false), busy("local-a", true), ["w2/local-b", { running: true, awaitingUser: false, workspaceId: "w2", providerId: "local-b" }]]),
+        preferredByKind: { local: "local-a" },
+        onManageLocal,
+      },
+    );
+
+    expect(groups.map((group) => group.label)).toEqual(["Claude", "Codex", "Local LLM", "OpenAI 호환"]);
+    expect(groups.map((group) => group.providers.map((item) => item.id))).toEqual([
+      ["claude"],
+      ["codex"],
+      ["local-b", "local-a"],
+      ["oa"],
+    ]);
+    const [claude, , local, openai] = groups;
+    expect(claude?.providers[0]?.activity).toBe("running");
+    expect(local?.providers.map((item) => item.activity)).toEqual([null, "awaiting_user"]); // another workspace's run is not this one's
+    expect(local?.preferred).toBe("local-a");
+    expect(local?.manage).toEqual({ label: "Local LLM 관리", onSelect: onManageLocal });
+    expect(openai?.providers[0]).toMatchObject({ available: false, detail: "API 키 없음" });
+    expect(openai?.manage).toBeNull();
+  });
+
+  it("always has a Local LLM tab, empty with a hint, and never a made-up one", () => {
+    const groups = providerGroups([provider("claude", "claude")], {
+      workspaceId: "w1",
+      activity: new Map(),
+      preferredByKind: {},
+      onManageLocal: () => {},
+    });
+    expect(groups.map((group) => [group.label, group.providers.length])).toEqual([
+      ["Claude", 1],
+      ["Local LLM", 0],
+    ]);
+    expect(groups[1]?.emptyText).toBe("등록된 Local LLM이 없어요. 설정에서 추가하세요.");
+  });
+});
+
+describe("isProviderGone", () => {
+  it("is confirmed only by a loaded catalog without it", () => {
+    expect(isProviderGone(undefined, "gemma")).toBe(false);
+    expect(isProviderGone(providers, "claude")).toBe(false);
+    expect(isProviderGone(providers, "gemma")).toBe(true);
+  });
+
+  it("is never confirmed while providers.yaml cannot be read", () => {
+    const broken: AgentProviderCatalog = { ...providers, providers: [], error: "YAML 문법 오류." };
+    expect(isProviderGone(broken, "claude")).toBe(false);
+  });
+});
+
+describe("keptProvider", () => {
+  const claude: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
+  const gemma: AgentProvider = { id: "gemma", label: "Gemma", kind: "local", available: true, managed: true };
+  const qwen: AgentProvider = { id: "qwen", label: "Qwen", kind: "local", available: true, managed: true };
+  const panels = [{ key: "w1/claude", provider: claude }];
+  const broken: AgentProviderCatalog = { providers: [qwen, gemma], config_path: "C:\\providers.yaml", error: "오류" };
+
+  it("keeps the last shown provider while providers.yaml cannot be read", () => {
+    // Missing from the list: as its mounted panel saw it; not mounted: nothing to keep.
+    expect(keptProvider(broken, panels, "w1", undefined, "claude")).toBe(claude);
+    expect(keptProvider(broken, panels, "w1", "claude", "claude")).toBe(claude);
+    expect(keptProvider(broken, [], "w1", undefined, "claude")).toBeNull();
+    // Listed: stays on it rather than the first available.
+    expect(keptProvider(broken, panels, "w1", "claude", "gemma")).toBe(gemma);
+  });
+
+  it("leaves the choice to the usual pick otherwise", () => {
+    expect(keptProvider({ ...broken, error: null }, panels, "w1", undefined, "claude")).toBeNull();
+    expect(keptProvider(broken, panels, "w1", "qwen", "claude")).toBeNull(); // the user's choice
+    expect(keptProvider(broken, panels, "w1", undefined, undefined)).toBeNull();
+    const down = { ...broken, providers: [qwen, { ...gemma, available: false }] };
+    expect(keptProvider(down, panels, "w1", undefined, "gemma")).toBeNull();
   });
 });
 
