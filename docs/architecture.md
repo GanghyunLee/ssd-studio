@@ -212,6 +212,11 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 `location`은 UI와 에이전트 Context 모두에서 실행 대상을 구분하는 기준이다.
 
+### 3.4 프로젝트 트리
+
+- 프로젝트와 Workspace를 우클릭하면 행의 `…` 버튼과 같은 작업 메뉴가 포인터 위치에 열린다.
+- `경로 복사`는 해당 행의 `Project.path` 또는 `Workspace.path`를 브라우저 클립보드에 그대로 쓰고, 성공 또는 실패를 알림으로 표시한다.
+
 ## 4. HTTP/WS 계약
 
 모든 경로는 같은 origin이다. JSON 필드는 snake_case.

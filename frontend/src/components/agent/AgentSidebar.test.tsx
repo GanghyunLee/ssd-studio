@@ -108,7 +108,7 @@ describe("AgentSidebar", () => {
     expect(cancels).toEqual([]);
     expect(stream.state.cancelled).toBe(false);
     expect(screen.queryByRole("button", { name: "중지" })).not.toBeInTheDocument();
-    const mainRow = screen.getByRole("button", { name: /^main/ });
+    const mainRow = screen.getByRole("button", { name: "main 에이전트 작업 중" });
     expect(within(mainRow).getByText("에이전트 작업 중")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "다른 에이전트 작업 1개" })).toBeInTheDocument();
 

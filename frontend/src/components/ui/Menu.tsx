@@ -41,6 +41,13 @@ export interface MenuButtonProps {
   emptyText?: ReactNode;
   disabled?: boolean;
   showTooltip?: boolean;
+  /** An additional element that opens this menu on contextmenu. */
+  contextTrigger?: RefObject<HTMLElement | null>;
+}
+
+interface MenuPoint {
+  x: number;
+  y: number;
 }
 
 /**
@@ -57,10 +64,23 @@ export function MenuButton({
   emptyText = "항목이 없습니다.",
   disabled,
   showTooltip = true,
+  contextTrigger,
 }: MenuButtonProps) {
-  const [open, setOpen] = useState(false);
+  const [opening, setOpening] = useState<"button" | MenuPoint | null>(null);
   const triggerRef = useRef<HTMLButtonElement>(null);
   const menuId = useId();
+  const open = opening !== null;
+
+  useEffect(() => {
+    const trigger = contextTrigger?.current;
+    if (!trigger || disabled) return;
+    function handleContextMenu(event: MouseEvent) {
+      event.preventDefault();
+      setOpening({ x: event.clientX, y: event.clientY });
+    }
+    trigger.addEventListener("contextmenu", handleContextMenu);
+    return () => trigger.removeEventListener("contextmenu", handleContextMenu);
+  }, [contextTrigger, disabled]);
 
   return (
     <>
@@ -74,7 +94,7 @@ export function MenuButton({
         aria-expanded={open}
         aria-controls={open ? menuId : undefined}
         disabled={disabled}
-        onClick={() => setOpen((value) => !value)}
+        onClick={() => setOpening((value) => (value === null ? "button" : null))}
       >
         {children}
       </button>
@@ -83,11 +103,12 @@ export function MenuButton({
           id={menuId}
           label={label}
           anchor={triggerRef}
+          point={opening === "button" ? null : opening}
           sections={sections}
           align={align}
           emptyText={emptyText}
           onClose={(refocus) => {
-            setOpen(false);
+            setOpening(null);
             if (refocus) triggerRef.current?.focus();
           }}
         />
@@ -100,13 +121,14 @@ interface MenuPopoverProps {
   id: string;
   label: string;
   anchor: RefObject<HTMLElement | null>;
+  point: MenuPoint | null;
   sections: MenuSection[];
   align: "start" | "end";
   emptyText: ReactNode;
   onClose: (refocus: boolean) => void;
 }
 
-function MenuPopover({ id, label, anchor, sections, align, emptyText, onClose }: MenuPopoverProps) {
+function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onClose }: MenuPopoverProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const onCloseRef = useRef(onClose);
@@ -122,12 +144,13 @@ function MenuPopover({ id, label, anchor, sections, align, emptyText, onClose }:
     const width = menu.offsetWidth;
     const height = menu.offsetHeight;
     const margin = 8;
-    let left = align === "end" ? rect.right - width : rect.left;
+    let left = point?.x ?? (align === "end" ? rect.right - width : rect.left);
     left = Math.max(margin, Math.min(left, window.innerWidth - width - margin));
-    let top = rect.bottom + 4;
-    if (top + height > window.innerHeight - margin) top = Math.max(margin, rect.top - height - 4);
+    let top = point?.y ?? rect.bottom + 4;
+    if (top + height > window.innerHeight - margin) top = (point?.y ?? rect.top - 4) - height;
+    top = Math.max(margin, top);
     setPosition({ top, left });
-  }, [anchor, align]);
+  }, [anchor, align, point]);
 
   useEffect(() => {
     menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus() ??

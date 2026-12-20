@@ -182,7 +182,7 @@ describe("AppShell", () => {
 
     await openSavedPlan(user);
     const feature = screen.getByRole("button", { name: "feature/x worktree" });
-    const main = screen.getByRole("button", { name: /^main/ });
+    const main = screen.getByRole("button", { name: "main" });
     await user.click(feature);
     expect(screen.queryByRole("region", { name: "계획 크게 보기" })).not.toBeInTheDocument();
     await openSavedPlan(user);
@@ -248,7 +248,7 @@ describe("AppShell", () => {
     await waitFor(() => expect(centre.getByRole("status")).toHaveTextContent("계속 계획 요청됨"));
     expect(centre.getByText("롤백 단계 추가")).toBeInTheDocument();
     // Focus outside the chat panel (inside it, chat-ui moves focus to the arriving card).
-    const outside = screen.getByRole("button", { name: /^main/ });
+    const outside = screen.getByRole("button", { name: /^main/, current: true });
     outside.focus();
     act(() => requestPlan("p2", "## 새 검증 순서"));
     expect(await centre.findByRole("heading", { name: "새 검증 순서" })).toBeInTheDocument();

@@ -2,6 +2,7 @@ import {
   Bot,
   ChevronRight,
   CircleExclamationPoint,
+  Copy,
   Ellipsis,
   Folder,
   FolderGit2,
@@ -28,7 +29,7 @@ import { useTerminals } from "../../state/terminals";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
-import { MenuButton } from "../ui/Menu";
+import { MenuButton, type MenuItem } from "../ui/Menu";
 import { LoadingBlock, Spinner } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
 import { workspaceLabel } from "./workspaceLabel";
@@ -178,10 +179,29 @@ interface ProjectNodeProps {
   onDialog: (dialog: DialogState) => void;
 }
 
+function useCopyPathItem(path: string): MenuItem {
+  const notify = useNotify();
+  return {
+    id: "copy-path",
+    label: "경로 복사",
+    icon: <Copy size={14} aria-hidden />,
+    onSelect: async () => {
+      try {
+        await navigator.clipboard.writeText(path);
+        notify.info("경로를 복사했습니다");
+      } catch {
+        notify.error("경로를 복사하지 못했습니다");
+      }
+    },
+  };
+}
+
 function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activity, agents, onDialog }: ProjectNodeProps) {
   const { dispatch } = useSelection();
   const { reloadWorkspaces } = useProjects();
   const [renaming, setRenaming] = useState(false);
+  const rowRef = useRef<HTMLDivElement>(null);
+  const copyPathItem = useCopyPathItem(project.path);
   const groupId = `ss-project-${project.id}`;
   const ProjectIcon = project.is_git ? FolderGit2 : Folder;
   const list = workspaces?.data ?? [];
@@ -192,7 +212,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
 
   return (
     <li className="ss-tree__project" data-missing={!project.exists || undefined}>
-      <div className="ss-tree__row ss-tree__row--project">
+      <div ref={rowRef} className="ss-tree__row ss-tree__row--project">
         {renaming ? (
           <RenameInput project={project} onDone={() => setRenaming(false)} />
         ) : (
@@ -238,6 +258,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
               label={`${project.name} 작업`}
               className="ss-tree__action"
               align="end"
+              contextTrigger={rowRef}
               sections={[
                 {
                   id: "project",
@@ -258,6 +279,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
                       icon: <Pencil size={14} aria-hidden />,
                       onSelect: () => setRenaming(true),
                     },
+                    copyPathItem,
                   ],
                 },
                 {
@@ -337,12 +359,14 @@ function AgentMarker({ activity }: { activity: AgentActivity }) {
 
 function WorkspaceRow({ project, workspace, active, activity, agent, onDialog }: WorkspaceRowProps) {
   const { dispatch } = useSelection();
+  const rowRef = useRef<HTMLLIElement>(null);
+  const copyPathItem = useCopyPathItem(workspace.path);
   const label = workspaceLabel(workspace);
   const removable = workspace.kind === "worktree" && !workspace.is_main;
   const Icon = project.is_git ? GitBranch : Folder;
 
   return (
-    <li className="ss-tree__row ss-tree__row--workspace" data-active={active || undefined}>
+    <li ref={rowRef} className="ss-tree__row ss-tree__row--workspace" data-active={active || undefined}>
       <button
         type="button"
         className="ss-tree__select"
@@ -375,31 +399,33 @@ function WorkspaceRow({ project, workspace, active, activity, agent, onDialog }:
         )}
         {agent && <AgentMarker activity={agent} />}
       </button>
-      {removable && (
-        <div className="ss-tree__actions">
-          <MenuButton
-            label={`${label} 작업`}
-            className="ss-tree__action"
-            align="end"
-            sections={[
-              {
-                id: "worktree",
-                items: [
-                  {
-                    id: "remove",
-                    label: "Worktree 제거…",
-                    icon: <Trash size={14} aria-hidden />,
-                    tone: "danger",
-                    onSelect: () => onDialog({ type: "removeWorktree", project, workspace }),
-                  },
-                ],
-              },
-            ]}
-          >
-            <Ellipsis size={14} aria-hidden />
-          </MenuButton>
-        </div>
-      )}
+      <div className="ss-tree__actions">
+        <MenuButton
+          label={`${label} 작업`}
+          className="ss-tree__action"
+          align="end"
+          contextTrigger={rowRef}
+          sections={[
+            { id: "workspace", items: [copyPathItem] },
+            {
+              id: "danger",
+              items: removable
+                ? [
+                    {
+                      id: "remove",
+                      label: "Worktree 제거…",
+                      icon: <Trash size={14} aria-hidden />,
+                      tone: "danger",
+                      onSelect: () => onDialog({ type: "removeWorktree", project, workspace }),
+                    },
+                  ]
+                : [],
+            },
+          ]}
+        >
+          <Ellipsis size={14} aria-hidden />
+        </MenuButton>
+      </div>
     </li>
   );
 }
