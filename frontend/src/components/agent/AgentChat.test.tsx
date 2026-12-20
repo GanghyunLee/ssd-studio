@@ -333,6 +333,76 @@ describe("AgentChat", () => {
     expect(JSON.parse(window.localStorage.getItem(key) ?? "null")).toEqual({});
   });
 
+  it("mentions / commands and tracks a /compact stream like a message stream", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const message = eventStream();
+    const summary = eventStream();
+    const activities: AgentActivity[] = [];
+    const { calls } = renderStudio(
+      <AgentChat
+        workspace={workspaceFixture()}
+        provider={localProvider}
+        active
+        sessionId={undefined}
+        onSessionChange={() => {}}
+        activeTerminal={null}
+        onActivity={(activity) => activities.push(activity)}
+      />,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+          [`GET ${base}/runtime`]: { catalog: reasoningCatalog() },
+          [`GET ${base}/sessions`]: { sessions: [] },
+          [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-20T00:00:00Z" },
+          [`POST ${base}/sessions/s1/messages`]: () => message.response(),
+          [`POST ${base}/sessions/s1/compact`]: () => summary.response(),
+          [`POST ${base}/sessions/s1/cancel`]: { cancelled: true },
+        },
+      },
+    );
+    const input = await screen.findByRole("textbox", { name: "메시지 입력" });
+    expect(input).toHaveAttribute("placeholder", "에이전트에게 요청 · / 명령 · Enter 전송, Shift+Enter 줄바꿈");
+
+    await user.type(input, "안녕{Enter}");
+    const sent = await waitFor(() => {
+      const found = calls.find((call) => call.path === `${base}/sessions/s1/messages`);
+      expect(found).toBeDefined();
+      return found;
+    });
+    act(() => {
+      message.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      message.send({
+        type: "message_completed",
+        run_id: "r1",
+        message: { role: "assistant", id: "m1", content: "반가워요", tool_calls: [] },
+      });
+      message.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+
+    // The command list offers /compact; Enter runs it with the message's run options.
+    await user.type(input, "/comp");
+    expect(screen.getByRole("option", { name: /\/compact/ })).toHaveAttribute("aria-selected", "true");
+    await user.keyboard("{Enter}");
+    const request = await waitFor(() => {
+      const found = calls.find((call) => call.path === `${base}/sessions/s1/compact`);
+      expect(found).toBeDefined();
+      return found;
+    });
+    expect(request?.body).toEqual({ options: (sent?.body as { options: unknown }).options });
+    // The open summary stream counts as running, before the server's `run_started`.
+    await waitFor(() => expect(activities.at(-1)).toEqual({ running: true, awaitingUser: false }));
+    expect(await screen.findByText("대화 요약 중…")).toBeInTheDocument();
+
+    // Stopping ends the stream without a terminal event; the tracked stream still ends the run.
+    act(() => summary.send({ type: "run_started", run_id: "r2", session_id: "s1" }));
+    await user.click(await screen.findByRole("button", { name: "중지" }));
+    await waitFor(() => expect(activities.at(-1)).toEqual({ running: false, awaitingUser: false }));
+    expect(screen.queryByText("대화 요약 중…")).not.toBeInTheDocument();
+  });
+
   it("shows reasoning without changing approval waits or workspace reloads", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";

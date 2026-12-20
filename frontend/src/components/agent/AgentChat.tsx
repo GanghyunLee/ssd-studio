@@ -297,28 +297,33 @@ export function AgentChat({
       return response;
     };
     const base = createHttpAgentClient({ baseUrl: agentBaseUrl(workspace.id, provider.id), fetch: fetchWithSession });
+    const track = (events: AsyncIterable<AgentEvent>) =>
+      trackStream(
+        events,
+        () => {
+          tracker.current.streams += 1;
+          publish();
+        },
+        () => {
+          const state = tracker.current;
+          state.streams -= 1;
+          // Whatever the reason the stream ended, this client no longer follows the run (the
+          // server cancels a run whose stream disconnects).
+          state.run = false;
+          state.waits.clear();
+          publish();
+        },
+      );
     // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
     // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
-    return {
+    const client: AgentClient = {
       ...base,
-      sendMessage: (id, input, signal) =>
-        trackStream(
-          base.sendMessage(id, input, signal),
-          () => {
-            tracker.current.streams += 1;
-            publish();
-          },
-          () => {
-            const state = tracker.current;
-            state.streams -= 1;
-            // Whatever the reason the stream ended, this client no longer follows the run (the
-            // server cancels a run whose stream disconnects).
-            state.run = false;
-            state.waits.clear();
-            publish();
-          },
-        ),
+      sendMessage: (id, input, signal) => track(base.sendMessage(id, input, signal)),
     };
+    // `/compact` streams a summary run on the same run slot: tracked like a message stream.
+    const compact = base.compact?.bind(base);
+    if (compact) client.compact = (id, input, signal) => track(compact(id, input, signal));
+    return client;
   }, [fetchOverride, session, workspace.id, provider.id, publish]);
 
   const storageKey = runOptionsStorageKey(provider.id);
@@ -421,7 +426,7 @@ export function AgentChat({
         onSessionChange={onSessionChange}
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
-        placeholder="에이전트에게 요청 · Enter 전송, Shift+Enter 줄바꿈"
+        placeholder="에이전트에게 요청 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
         theme={resolvedTheme}
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
