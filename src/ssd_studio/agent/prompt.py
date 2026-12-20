@@ -1,9 +1,10 @@
 """시스템 프롬프트 계층 (docs/architecture.md 6).
 
-- 공통 도메인 지시: `prompts/domain.md`
+- 역할과 시스템 규칙: `prompts/domain.md`
 - 구현되지 않은 기능 안내: `FEATURES`에서 생성한다. 모델이 없는 기능을 제안하지 않게 하기 위함이다.
 - Provider별 지시: Claude는 Claude Code 기본 프롬프트 뒤에 덧붙일 내용만 만들고,
   Local/OpenAI는 agent-loom 기본 Agent Prompt 위에 얹는다.
+- 작업 절차와 응답 지시: `prompts/workflow.md`로 마무리한다.
 
 Runtime Context는 `context.py`의 ContextProvider가 매 턴 따로 붙인다.
 """
@@ -26,31 +27,21 @@ ProviderKind = Literal["claude", "local", "openai"]
 FEATURES: Mapping[str, bool] = {**Features().model_dump(), "device_protection": False}
 
 _UNAVAILABLE: Mapping[str, str] = {
-    "freeze_dry": (
-        "SSD freeze-dry profiles (capturing a real SSD's command responses into a profile and "
-        "replaying them)."
-    ),
-    "vm": (
-        "QEMU virtual machines and virtual SSDs. No VM can be created, started or controlled "
-        "from SSD Studio."
-    ),
+    "freeze_dry": "SSD freeze-dry profiles for capturing and replaying device responses.",
+    "vm": "QEMU VM creation and control, including virtual SSDs.",
     "sds_cli": "The `sds` command-line tool. Do not run or suggest `sds` commands.",
     "device_protection": (
-        "Device-identity based protection. SSD Studio does not know which disk is the OS disk "
-        "and has no protected-device list or per-device lock. A pattern check asks the user to "
-        "approve commands that look storage-destructive, but it cannot verify the target. "
-        "Identify the target device yourself (path, serial number, model) and confirm it with "
-        "the user before any state-changing command. What exists: in a test-PC terminal the "
-        "user (only the user) may designate test SSDs by device path, and in a mode that runs "
-        "tool calls without asking, a destructive command in that terminal whose every target "
-        "is a designated device is not asked about. The match is by path only."
+        "Device-identity based protection or per-device locks. Cached disk data can flag "
+        "system disks but cannot guarantee target identity. Only users can designate test "
+        "SSDs in a test-PC terminal. Auto-approval may skip the card if all targets are "
+        "covered by those designations. Detected system disks still require approval."
     ),
 }
 
 _UNAVAILABLE_HEADER = (
-    "## Not available in this build\n\n"
-    "These SSD Studio features are not implemented yet. Do not offer them, plan around them or "
-    "describe them as usable. If the user asks for one, say it is not available yet."
+    "### Not available in this build\n\n"
+    "These features are not implemented yet. Do not offer them or rely on them. "
+    "If asked, say they are unavailable."
 )
 
 
@@ -81,13 +72,11 @@ def system_prompt(
     않는다. Context 블록까지 합쳐 `agent_claude.runtime.MAX_SYSTEM_APPEND_CHARS`를 넘으면 잘리므로
     짧게 유지한다(테스트가 여유를 확인한다).
     """
-    sections = (load_prompt("domain"), capabilities_section(features))
     delegation = ""
     if kind == "claude":
         delegation = (
-            "Stay with Claude and its native subagents unless the current user explicitly "
-            "requests or permits delegation to another provider. Use only the registered Studio "
-            "delegation tool for any cross-provider handoff."
+            "Use Claude and its native subagents by default. Cross-provider delegation "
+            "requires explicit user permission and a registered Studio tool."
         )
     if kind == "local":
         delegation = (
@@ -101,12 +90,19 @@ def system_prompt(
         lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
         cross_provider = (
             f"Use `{tool}` with `target` only when the current user explicitly requests or "
-            "permits Local LLM delegation. A mention or a question about a model is insufficient. "
-            "Use the requested name or ID. If the user permits multiple locals, call once per "
-            "target, sequentially. Give only the task and relevant paths. Continue as the parent."
-            f"\nRegistered Local LLM targets (ID and name):\n{lines[:1200]}"
+            "permits Local LLM delegation. Mentions or questions do not count. Call once per "
+            "approved name or ID, sequentially. Send only the task and relevant paths. "
+            "Continue as the parent."
+            f"\nRegistered Local LLMs (ID and name):\n{lines[:1200]}"
         )
         delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
+    sections = (
+        load_prompt("domain"),
+        capabilities_section(features),
+        f"### Delegation\n\n{delegation}" if delegation else "",
+        load_prompt("claude" if kind == "claude" else "loop"),
+        load_prompt("workflow"),
+    )
     if kind == "claude":
-        return compose_system_prompt(*sections, delegation, load_prompt("claude"), base=None)
-    return compose_system_prompt(*sections, delegation, load_prompt("loop"))
+        return compose_system_prompt(*sections, base=None)
+    return compose_system_prompt(*sections)

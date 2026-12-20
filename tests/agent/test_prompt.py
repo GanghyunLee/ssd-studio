@@ -31,7 +31,7 @@ OPENAI = OpenAIProvider.model_validate(
 
 def test_prompts_are_packaged_with_the_module() -> None:
     prompts = resources.files("ssd_studio.agent").joinpath("prompts")
-    for name in ("domain", "claude", "loop"):
+    for name in ("domain", "claude", "loop", "workflow"):
         assert prompts.joinpath(f"{name}.md").is_file()
     assert load_prompt("domain").startswith("# SSD Studio")
 
@@ -41,7 +41,6 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     # Claude Code 기본 프롬프트를 유지하므로 agent-loom 기본 Agent Prompt를 넣지 않는다.
     assert BASE_AGENT_PROMPT not in prompt
     assert prompt.startswith(load_prompt("domain"))
-    assert prompt.endswith(load_prompt("claude"))
     assert "act on this local PC only" in prompt and "mcp__host__terminal_run" in prompt
     assert "fs_*" not in prompt
 
@@ -50,18 +49,31 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
 def test_loop_runtimes_get_the_base_agent_prompt_first(kind: ProviderKind) -> None:
     prompt = system_prompt(kind)
     assert prompt.startswith(BASE_AGENT_PROMPT)
-    assert prompt.endswith(load_prompt("loop"))
     assert "mcp__host__" not in prompt
-    order = [
-        prompt.index(BASE_AGENT_PROMPT),
-        prompt.index(load_prompt("domain")),
-        prompt.index(capabilities_section()),
-        prompt.index(load_prompt("loop")),
+
+
+@pytest.mark.parametrize("kind", ["claude", "local", "openai"])
+def test_studio_instruction_order(kind: ProviderKind) -> None:
+    prompt = system_prompt(kind, local_targets={"local": "Lab"})
+    studio = prompt[prompt.index(load_prompt("domain")) :]
+    assert re.findall(r"^## (.+)$", studio, re.MULTILINE) == [
+        "Identity",
+        "System",
+        "Doing tasks",
+        "Proactiveness",
+        "Tone and style",
+        "Output efficiency",
     ]
-    assert order == sorted(order)
+    system = studio.split("## System\n", 1)[1].split("## Doing tasks\n", 1)[0]
+    assert capabilities_section() in system
+    assert load_prompt("claude" if kind == "claude" else "loop") in system
+    assert ("delegate_task" in system) == (kind in ("claude", "local"))
+    assert studio.endswith(load_prompt("workflow"))
 
 
-@pytest.mark.parametrize("local_targets", [None, {"local": "Lab"}])
+@pytest.mark.parametrize(
+    "local_targets", [None, {"local": "Lab"}, {f"local-{i}": "Lab" * 20 for i in range(25)}]
+)
 def test_claude_append_leaves_room_for_the_context_block(
     local_targets: dict[str, str] | None,
 ) -> None:
