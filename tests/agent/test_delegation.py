@@ -1,4 +1,4 @@
-"""Local model delegation through the authenticated SSD Studio mount and a loopback LLM."""
+"""Local model delegation through Studio, a local HTTP server and Claude's host MCP bridge."""
 
 from __future__ import annotations
 
@@ -9,20 +9,49 @@ from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from pathlib import Path
 from threading import Event
-from typing import Any
+from typing import Any, Literal, cast
 
+import agent_claude
+import httpx
 import pytest
 import uvicorn
 import wasmtime
+from agent_claude import (
+    AccountStatus,
+    ClaudeCodeRuntime,
+    ClaudeRuntimeConfig,
+    CliStatus,
+    CliVerifier,
+)
+from claude_agent_sdk import AssistantMessage as SdkAssistantMessage
+from claude_agent_sdk import (
+    ClaudeAgentOptions,
+    McpSdkServerConfig,
+    Message,
+    ResultMessage,
+    StreamEvent,
+    ToolResultBlock,
+    ToolUseBlock,
+)
+from claude_agent_sdk import UserMessage as SdkUserMessage
+from claude_agent_sdk._internal.sdk_mcp_bridge import SdkMcpBridge
 from fastapi import FastAPI, Response
 
 from ssd_studio.agent import qa
 from ssd_studio.services.projects import workspace_id_for
 
-from .conftest import World, running_studio
+from .conftest import StreamingCall, World, running_studio
 from .test_hub import new_session
 
-PROVIDERS = "providers:\n  - {id: local, kind: local, config: local.yaml}\n"
+PROVIDERS = "providers:\n  - {id: local, kind: local, label: Lab Analyzer, config: local.yaml}\n"
+CLAUDE_PROVIDERS = PROVIDERS + "  - {id: claude, kind: claude}\n"
+OTHER_PROVIDERS = (
+    "  - {id: gateway, kind: openai, base_url: 'http://127.0.0.1:1/v1', "
+    "model: frontier, no_api_key: true}\n"
+    "  - {id: disabled, kind: local, enabled: false, config: local.yaml}\n"
+    "  - {id: invalid, kind: local, config: missing.yaml}\n"
+)
+CLAUDE_DELEGATE_TOOL = "mcp__host__delegate_task"
 PARSER = """
 (module
   (memory (export "memory") 1)
@@ -81,7 +110,13 @@ def _call(model: str, name: str, arguments: dict[str, Any]) -> Response:
 
 @asynccontextmanager
 async def _model_server(
-    world: World, *, child_error: bool = False, target_override: dict[str, str] | None = None
+    world: World,
+    *,
+    model_id: str = "selected-model",
+    default_model: str = "default-model",
+    config_name: str = "local.yaml",
+    child_error: bool = False,
+    target_override: dict[str, str] | None = None,
 ) -> AsyncIterator[list[dict[str, Any]]]:
     app = FastAPI()
     calls: list[dict[str, Any]] = []
@@ -94,7 +129,7 @@ async def _model_server(
     async def chat(body: dict[str, Any]) -> Response:
         calls.append(body)
         model, messages = body["model"], body["messages"]
-        assert model == "selected-model"
+        assert model == model_id
         child = messages[0]["content"].startswith("You are the SSD Studio QA agent.")
         last = messages[-1]
         if last["role"] == "tool":
@@ -119,8 +154,8 @@ async def _model_server(
         listener.bind(("127.0.0.1", 0))
         port = listener.getsockname()[1]
         world.data_dir.mkdir(parents=True, exist_ok=True)
-        (world.data_dir / "local.yaml").write_text(
-            f"""default_model: default-model
+        (world.data_dir / config_name).write_text(
+            f"""default_model: {default_model}
 providers:
   fixture:
     server_type: openai
@@ -147,17 +182,411 @@ providers:
             await asyncio.wait_for(task, 10)
 
 
-def _delegation_result(events: list[dict[str, Any]]) -> dict[str, Any]:
-    (event,) = [
+class _FakeClaude:
+    def __init__(
+        self, monkeypatch: pytest.MonkeyPatch, *, targets: tuple[str | None, ...] = ("local",)
+    ) -> None:
+        self.targets = targets
+        self.options: list[ClaudeAgentOptions] = []
+        self.before_echo: asyncio.Event | None = None
+
+        async def check(_verifier: CliVerifier) -> CliStatus:
+            return CliStatus(path="unused-claude.exe")
+
+        def build(config: ClaudeRuntimeConfig) -> ClaudeCodeRuntime:
+            return ClaudeCodeRuntime(config, query=self.query, account_probe=self)
+
+        monkeypatch.setattr(CliVerifier, "check", check)
+        monkeypatch.setattr(agent_claude, "ClaudeCodeRuntime", build)
+
+    async def status(self) -> AccountStatus:
+        return AccountStatus(logged_in=True, auth_method="claude.ai")
+
+    async def query(self, *, prompt: str, options: ClaudeAgentOptions) -> AsyncIterator[Message]:
+        assert "PARENT_PRIVATE_CONTEXT" in prompt
+        self.options.append(options)
+        if CLAUDE_DELEGATE_TOOL in options.allowed_tools:
+            assert isinstance(options.mcp_servers, dict)
+            server = cast(McpSdkServerConfig, options.mcp_servers["host"])
+            bridge = SdkMcpBridge("host", server["instance"])
+            try:
+                await bridge.handle(
+                    {
+                        "jsonrpc": "2.0",
+                        "id": 1,
+                        "method": "initialize",
+                        "params": {
+                            "protocolVersion": "2025-06-18",
+                            "capabilities": {},
+                            "clientInfo": {"name": "fake-cli", "version": "0"},
+                        },
+                    }
+                )
+                await bridge.handle({"jsonrpc": "2.0", "method": "notifications/initialized"})
+                for index, target in enumerate(self.targets, 2):
+                    arguments: dict[str, Any] = {
+                        "instruction": "Verify SMART parser fixture boundary cases.",
+                        "references": ["smart_fixtures.json"],
+                    }
+                    if target is not None:
+                        arguments["target"] = target
+                    tool_id = f"toolu_fixture_{index}"
+                    yield SdkAssistantMessage(
+                        content=[
+                            ToolUseBlock(id=tool_id, name=CLAUDE_DELEGATE_TOOL, input=arguments)
+                        ],
+                        model="fake-claude",
+                        message_id=f"fixture-message-{index}",
+                    )
+                    yield StreamEvent(
+                        uuid="u", session_id="fixture", event={"type": "message_stop"}
+                    )
+                    response = await bridge.handle(
+                        {
+                            "jsonrpc": "2.0",
+                            "id": index,
+                            "method": "tools/call",
+                            "params": {"name": "delegate_task", "arguments": arguments},
+                        }
+                    )
+                    assert response is not None and "result" in response, response
+                    result = response["result"]
+                    if self.before_echo is not None:
+                        # Cancellation interrupts the SDK before it echoes the host result.
+                        self.before_echo.set()
+                        await asyncio.Future[None]()
+                    yield SdkUserMessage(
+                        content=[
+                            ToolResultBlock(
+                                tool_use_id=tool_id,
+                                content=result["content"],
+                                is_error=result["isError"],
+                            )
+                        ]
+                    )
+            finally:
+                await bridge.aclose()
+        yield ResultMessage("success", 0, 0, False, 1, "fixture")
+
+
+def _delegation_events(events: list[dict[str, Any]]) -> list[dict[str, Any]]:
+    return [
         event
         for event in events
         if event["type"] == "tool_call_completed" and event["tool_name"] == "delegate_task"
     ]
+
+
+def _delegation_result(events: list[dict[str, Any]]) -> dict[str, Any]:
+    (event,) = _delegation_events(events)
     return json.loads(event["content"])
 
 
-def _user_message() -> dict[str, Any]:
-    return {"content": "PARENT_PRIVATE_CONTEXT", "options": {"model": "selected-model"}}
+def _user_message(provider: str = "local", instruction: str = "") -> dict[str, Any]:
+    message: dict[str, Any] = {"content": f"PARENT_PRIVATE_CONTEXT {instruction}".rstrip()}
+    if provider == "local":
+        message["options"] = {"model": "selected-model"}
+    else:
+        message["tool_approvals"] = True
+    return message
+
+
+async def _wait_for_approval(stream: StreamingCall, index: int = 0) -> dict[str, Any]:
+    await stream.wait_for("tool_approval_requested")
+    async with asyncio.timeout(10):
+        while True:
+            requests = [
+                event for event in stream.events if event["type"] == "tool_approval_requested"
+            ]
+            if len(requests) > index:
+                request = requests[index]
+                assert request["tool_name"] == "delegate_task"
+                return request
+            await asyncio.sleep(0.01)
+
+
+async def _answer_approval(
+    client: httpx.AsyncClient,
+    parent_path: str,
+    request: dict[str, Any],
+    decision: Literal["allow", "deny"] = "allow",
+) -> None:
+    response = await client.post(
+        f"{parent_path}/runs/{request['run_id']}/approvals/{request['request_id']}",
+        json={"decision": decision},
+    )
+    assert response.status_code == 204, response.text
+
+
+async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mount(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixtures(world)
+    claude = _FakeClaude(monkeypatch)
+    async with (
+        _model_server(world, model_id="default-model") as requests,
+        running_studio(world, CLAUDE_PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        parent_path = f"{base}/api/sessions/{parent}"
+        message = _user_message("claude", "Delegate the parser QA to Lab Analyzer.")
+        message["options"] = {"permission_mode": "acceptEdits"}
+        stream = studio.stream(parent_path + "/messages", message)
+        task = stream.start()
+        request = await _wait_for_approval(stream)
+        assert requests == []
+        assert json.loads(request["details"]) == {
+            "target": "local",
+            "label": "Lab Analyzer",
+            "instruction": "Verify SMART parser fixture boundary cases.",
+            "references": ["smart_fixtures.json"],
+        }
+        await _answer_approval(client, parent_path, request)
+        await asyncio.wait_for(task, 15)
+
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert CLAUDE_DELEGATE_TOOL in repr(claude.options[0].system_prompt)
+        assert "Lab Analyzer" in repr(claude.options[0].system_prompt)
+        result = _delegation_result(stream.events)
+        assert result["target"] == "local"
+        assert result["status"] == "passed" and result["model_summary"] == "Independent QA summary"
+        assert [request["model"] for request in requests] == ["default-model", "default-model"]
+        assert "PARENT_PRIVATE_CONTEXT" not in json.dumps(requests)
+        assert {tool["function"]["name"] for tool in requests[0]["tools"]} == {
+            "fs_read",
+            "fs_list",
+            "fs_glob",
+            "fs_grep",
+            "qa_run_fixture",
+        }
+
+        path = f"/api/sessions/{result['child_session_id']}"
+        child = await client.get(base + path)
+        assert child.status_code == 200
+        assert child.json()["delegation"]["parent_session_id"] == parent
+        assert child.json()["delegation"]["child_run_id"] == result["child_run_id"]
+        assert child.json()["delegation"]["target"] == "local"
+        assert (await client.get(f"/agent/{world.workspace_id}/local{path}")).status_code == 404
+        attempt = studio.stream(base + path + "/messages", _user_message("claude"))
+        await asyncio.wait_for(attempt.start(), 10)
+        assert attempt.status == 501
+
+
+async def test_cancelling_claude_after_local_completion_keeps_child_record_before_sdk_echo(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixtures(world)
+    claude = _FakeClaude(monkeypatch)
+    claude.before_echo = asyncio.Event()
+    async with (
+        _model_server(world, model_id="default-model") as requests,
+        running_studio(world, CLAUDE_PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        parent_path = f"{base}/api/sessions/{parent}"
+        stream = studio.stream(parent_path + "/messages", _user_message("claude"))
+        task = stream.start()
+        await _answer_approval(client, parent_path, await _wait_for_approval(stream))
+        await asyncio.wait_for(claude.before_echo.wait(), 10)
+        assert len(requests) == 2
+        assert (await client.post(parent_path + "/cancel")).json() == {"cancelled": True}
+        await asyncio.wait_for(task, 10)
+
+        assert stream.events[-1]["type"] == "run_cancelled"
+        result = _delegation_result(stream.events)
+        assert result["run_status"] == "completed"
+        assert result["status"] == "passed"
+        child = (await client.get(f"{base}/api/sessions/{result['child_session_id']}")).json()
+        link = child["delegation"]
+        assert link["parent_session_id"] == parent
+        parent_snapshot = (await client.get(parent_path)).json()
+        (stored_result,) = [
+            message
+            for message in parent_snapshot["messages"]
+            if message["role"] == "tool" and message["tool_call_id"] == link["parent_call_id"]
+        ]
+        assert json.loads(stored_result["content"]) == result
+
+
+async def test_claude_hides_delegation_when_no_valid_local_provider_is_registered(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = _FakeClaude(monkeypatch)
+    providers = "providers:\n  - {id: claude, kind: claude}\n" + OTHER_PROVIDERS
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", _user_message("claude"))
+        await asyncio.wait_for(stream.start(), 15)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        options = claude.options[0]
+        assert CLAUDE_DELEGATE_TOOL not in options.allowed_tools
+        assert CLAUDE_DELEGATE_TOOL not in repr(options.system_prompt)
+
+
+async def test_regular_claude_chat_requires_an_explicit_delegation_request_in_prompt(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    claude = _FakeClaude(monkeypatch, targets=())
+    async with (
+        _model_server(world, model_id="default-model") as requests,
+        running_studio(world, CLAUDE_PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        message = _user_message("claude", "What can Lab Analyzer do?")
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", message)
+        await asyncio.wait_for(stream.start(), 10)
+
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert "only when the current user explicitly requests or permits" in repr(
+            claude.options[0].system_prompt
+        )
+        assert not any(event["type"] == "tool_approval_requested" for event in stream.events)
+        assert requests == []
+
+
+@pytest.mark.parametrize(
+    "target", [None, "missing", "claude", "codex", "gateway", "disabled", "invalid"]
+)
+async def test_claude_rejects_an_unspecified_or_ineligible_target_before_approval(
+    world: World, monkeypatch: pytest.MonkeyPatch, target: str | None
+) -> None:
+    _FakeClaude(monkeypatch, targets=(target,))
+    async with (
+        _model_server(world, model_id="default-model") as requests,
+        running_studio(world, CLAUDE_PROVIDERS + OTHER_PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", _user_message("claude"))
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        (refused,) = _delegation_events(stream.events)
+        assert refused["is_error"]
+        assert not any(event["type"] == "tool_approval_requested" for event in stream.events)
+        assert requests == []
+
+
+@pytest.mark.parametrize("has_approval_channel", [True, False])
+async def test_claude_does_not_delegate_to_local_without_user_approval(
+    world: World, monkeypatch: pytest.MonkeyPatch, has_approval_channel: bool
+) -> None:
+    _FakeClaude(monkeypatch)
+    async with (
+        _model_server(world, model_id="default-model") as requests,
+        running_studio(world, CLAUDE_PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        parent_path = f"{base}/api/sessions/{parent}"
+        message = _user_message("claude")
+        message["tool_approvals"] = has_approval_channel
+        stream = studio.stream(parent_path + "/messages", message)
+        task = stream.start()
+        if has_approval_channel:
+            await _answer_approval(client, parent_path, await _wait_for_approval(stream), "deny")
+        await asyncio.wait_for(task, 10)
+        (refused,) = _delegation_events(stream.events)
+        assert refused["is_error"]
+        assert "child_session_id" not in refused["content"]
+        assert requests == []
+
+
+async def test_claude_runs_multiple_named_local_targets_with_separate_approvals(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _fixtures(world)
+    claude = _FakeClaude(monkeypatch, targets=("lab analyzer", "probe"))
+    providers = (
+        CLAUDE_PROVIDERS + "  - {id: probe, kind: local, label: Lab Probe, config: probe.yaml}\n"
+    )
+    async with (
+        _model_server(world, model_id="default-model") as analyzer,
+        _model_server(world, default_model="selected-model", config_name="probe.yaml") as probe,
+        running_studio(world, providers) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/claude"
+        parent = await new_session(client, base)
+        parent_path = f"{base}/api/sessions/{parent}"
+        message = _user_message("claude", "Delegate separate checks to Lab Analyzer and Lab Probe.")
+        stream = studio.stream(parent_path + "/messages", message)
+        task = stream.start()
+
+        first = await _wait_for_approval(stream)
+        assert json.loads(first["details"])["target"] == "local"
+        assert analyzer == probe == []
+        await _answer_approval(client, parent_path, first)
+        second = await _wait_for_approval(stream, index=1)
+        assert json.loads(second["details"])["target"] == "probe"
+        assert len(analyzer) == 2 and probe == []
+        await _answer_approval(client, parent_path, second)
+        await asyncio.wait_for(task, 15)
+
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert "Lab Analyzer" in repr(claude.options[0].system_prompt)
+        assert "Lab Probe" in repr(claude.options[0].system_prompt)
+        assert [request["model"] for request in analyzer] == ["default-model", "default-model"]
+        assert [request["model"] for request in probe] == ["selected-model", "selected-model"]
+        results = [json.loads(event["content"]) for event in _delegation_events(stream.events)]
+        assert [result["target"] for result in results] == ["local", "probe"]
+        assert len({result["child_session_id"] for result in results}) == 2
+        assert all(result["status"] == "passed" for result in results)
+
+
+@pytest.mark.parametrize("target", ["Lab Probe", "gateway"])
+async def test_local_parent_only_delegates_to_registered_locals_after_approval(
+    world: World, target: str
+) -> None:
+    _fixtures(world)
+    providers = (
+        PROVIDERS
+        + "  - {id: probe, kind: local, label: Lab Probe, config: probe.yaml}\n"
+        + OTHER_PROVIDERS
+    )
+    async with (
+        _model_server(world, target_override={"target": target}) as analyzer,
+        _model_server(world, model_id="default-model", config_name="probe.yaml") as probe,
+        running_studio(world, providers) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        parent = await new_session(client, base)
+        parent_path = f"{base}/api/sessions/{parent}"
+        message = _user_message("local", f"Delegate fixture QA to {target}.")
+        message["options"]["permission_mode"] = "bypassPermissions"
+        message["tool_approvals"] = True
+        stream = studio.stream(parent_path + "/messages", message)
+        task = stream.start()
+        if target == "Lab Probe":
+            approval = await _wait_for_approval(stream)
+            assert json.loads(approval["details"])["target"] == "probe"
+            assert len(analyzer) == 1 and probe == []
+            await _answer_approval(client, parent_path, approval)
+        await asyncio.wait_for(task, 15)
+
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert [request["model"] for request in analyzer] == ["selected-model", "selected-model"]
+        if target == "Lab Probe":
+            result = _delegation_result(stream.events)
+            assert result["status"] == "passed" and result["target"] == "probe"
+            assert [request["model"] for request in probe] == ["default-model", "default-model"]
+            assert "PARENT_PRIVATE_CONTEXT" not in json.dumps(probe)
+            child = (await client.get(f"{base}/api/sessions/{result['child_session_id']}")).json()
+            assert child["delegation"]["target"] == "probe"
+        else:
+            (refused,) = _delegation_events(stream.events)
+            assert refused["is_error"] and "registered Local LLM" in refused["content"]
+            assert not any(event["type"] == "tool_approval_requested" for event in stream.events)
+            assert probe == []
 
 
 @pytest.mark.parametrize(
@@ -165,6 +594,8 @@ def _user_message() -> dict[str, Any]:
     [
         {"provider": "claude", "model": "claude-sonnet"},
         {"provider": "codex", "model": "gpt-5-codex"},
+        {"target": "claude"},
+        {"target": "codex"},
         {"model": "default-model"},
     ],
 )
@@ -184,8 +615,12 @@ async def test_local_parent_cannot_override_child_target(
         assert stream.events[-1]["type"] == "run_completed", stream.text
         (refused,) = [e for e in stream.events if e["type"] == "tool_call_completed"]
         assert refused["tool_name"] == "delegate_task" and refused["is_error"]
-        assert "invalid arguments" in refused["content"]
-        assert all(f"{field}:" in refused["content"] for field in target_override)
+        if "target" in target_override:
+            assert "target" in refused["content"] or "Local LLM" in refused["content"]
+        else:
+            assert "invalid arguments" in refused["content"]
+            assert all(f"{field}:" in refused["content"] for field in target_override)
+        assert not any(event["type"] == "tool_approval_requested" for event in stream.events)
         assert len(requests) == 2
         assert requests[-1]["messages"][-1]["content"] == refused["content"]
         sessions = (await client.get(f"{base}/api/sessions")).json()["sessions"]
@@ -253,6 +688,7 @@ async def test_delegation_round_trip(
             "parent_run_id": stream.events[0]["run_id"],
             "parent_call_id": "delegate_task-call",
             "child_run_id": result["child_run_id"],
+            "target": None,
         }
         other_base = f"/agent/{workspace_id_for(other.path)}/local"
         assert (await client.get(other_base + child_path)).status_code == 404
@@ -284,8 +720,9 @@ async def test_delegation_round_trip(
                 assert retried["evidence"] == result["evidence"]
 
 
+@pytest.mark.parametrize("provider", ["local", "claude"])
 async def test_cancelling_parent_joins_fixture_work_and_persists_link(
-    world: World, monkeypatch: pytest.MonkeyPatch
+    world: World, monkeypatch: pytest.MonkeyPatch, provider: str
 ) -> None:
     _fixtures(world)
     started, finished = asyncio.Event(), asyncio.Event()
@@ -303,31 +740,43 @@ async def test_cancelling_parent_joins_fixture_work_and_persists_link(
             loop.call_soon_threadsafe(finished.set)
 
     monkeypatch.setattr(qa, "_run_fixture", wait_for_cancel)
+    if provider == "claude":
+        _FakeClaude(monkeypatch)
     async with (
-        _model_server(world) as requests,
-        running_studio(world, PROVIDERS) as studio,
+        _model_server(
+            world, model_id="default-model" if provider == "claude" else "selected-model"
+        ) as requests,
+        running_studio(world, CLAUDE_PROVIDERS if provider == "claude" else PROVIDERS) as studio,
         studio.client() as client,
     ):
-        base = f"/agent/{world.workspace_id}/local"
+        base = f"/agent/{world.workspace_id}/{provider}"
         session = await new_session(client, base)
         parent_path = f"{base}/api/sessions/{session}"
-        stream = studio.stream(parent_path + "/messages", _user_message())
+        stream = studio.stream(parent_path + "/messages", _user_message(provider))
         task = stream.start()
+        if provider == "claude":
+            await _answer_approval(client, parent_path, await _wait_for_approval(stream))
         await asyncio.wait_for(started.wait(), 10)
         assert not task.done()
-        assert len(requests) == 2
+        assert len(requests) == (2 if provider == "local" else 1)
 
         response = await client.post(parent_path + "/cancel")
         assert response.json() == {"cancelled": True}
         assert finished.is_set()
         await asyncio.wait_for(task, 10)
         assert stream.events[-1]["type"] == "run_cancelled"
-        assert len(requests) == 2
+        assert len(requests) == (2 if provider == "local" else 1)
         result = _delegation_result(stream.events)
         assert result["run_status"] == "cancelled"
         parent = (await client.get(parent_path)).json()
-        assert json.loads(parent["messages"][-1]["content"]) == result
         child_path = f"{base}/api/sessions/{result['child_session_id']}"
-        assert (await client.get(child_path)).json()["delegation"]["parent_session_id"] == session
+        link = (await client.get(child_path)).json()["delegation"]
+        assert link["parent_session_id"] == session
+        (stored_result,) = [
+            message
+            for message in parent["messages"]
+            if message["role"] == "tool" and message["tool_call_id"] == link["parent_call_id"]
+        ]
+        assert json.loads(stored_result["content"]) == result
         assert (await client.post(child_path + "/cancel")).json() == {"cancelled": False}
         assert world.exec.calls == []

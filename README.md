@@ -117,6 +117,8 @@ providers:
 
 Local LLM은 설정 화면의 Provider 탭에서 "Local LLM 추가"로도 만든다(이름, 서버 종류 Ollama·llama.cpp·OpenAI 호환, 주소, 모델, 컨텍스트 길이, API 키 환경 변수 이름). `providers.yaml`은 그대로 두고 `<데이터 디렉터리>\local-llms\<id>.yaml`에 agent-loom Local LLM YAML이 하나씩 만들어지며, 같은 화면에서 YAML을 편집하거나 삭제한다(삭제해도 대화 기록은 남는다). `providers.yaml`의 `kind: local` 항목은 화면에 "providers.yaml에서 관리"로 보이고 화면에서는 고치지 않는다.
 
+Claude 채팅은 기본적으로 Claude에서 진행한다. 일반·모두 허용 모드에서 "로컬 모델 ‘실험실 Ollama’에게 이 파일 검토를 맡겨 줘"처럼 등록 이름이나 ID를 지정할 수 있다. "여러 로컬 모델에 같은 검토를 맡겨 비교해 줘"라고 요청하면 모델별로 위임할 수 있다. 승인 카드에서 대상과 전달 내용을 확인하면 지시와 참조가 자식 세션으로 넘어간다. 상세 기록은 부모 채팅의 **자식 실행 기록**에서 연다. Local 채팅에서는 같은 모델로 자식 작업을 분리할 수 있고, 다른 모델을 지목하는 Studio 위임은 등록된 Local LLM만 대상으로 한다.
+
 추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다(`docs/architecture.md` 6.3).
 
 ## 기능 확인 방법

@@ -15,7 +15,7 @@ import itertools
 import os
 import re
 import stat as stat_module
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
@@ -36,6 +36,7 @@ from ssd_studio.errors import UnavailableError
 
 if TYPE_CHECKING:
     from agent_claude import CliVerifier
+    from agent_openai import LocalLLMConfig
 
 FILE_NAME = "providers.yaml"
 MANAGED_DIR = "local-llms"
@@ -586,6 +587,17 @@ class ProviderCatalog:
                 code="provider_unavailable",
             )
         if self._on_reload is not None:
+            self._on_reload(self.key_variables() | names)
+
+    def protect_local_config_keys(self, configs: Iterable[LocalLLMConfig]) -> None:
+        """위임에 사용할 설정 스냅샷의 키 이름을 보호한다."""
+        if self._on_reload is not None:
+            names = {
+                endpoint.api_key_env
+                for config in configs
+                for endpoint in config.providers.values()
+                if endpoint.api_key_env is not None
+            }
             self._on_reload(self.key_variables() | names)
 
     def reserved_ids(self) -> frozenset[str] | None:

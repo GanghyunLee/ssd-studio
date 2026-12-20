@@ -69,7 +69,12 @@ def capabilities_section(features: Mapping[str, bool] = FEATURES) -> str:
     return "\n".join([_UNAVAILABLE_HEADER, "", *(f"- {text}" for text in missing)])
 
 
-def system_prompt(kind: ProviderKind, features: Mapping[str, bool] = FEATURES) -> str:
+def system_prompt(
+    kind: ProviderKind,
+    features: Mapping[str, bool] = FEATURES,
+    *,
+    local_targets: Mapping[str, str] | None = None,
+) -> str:
     """Runtime에 넘길 시스템 프롬프트.
 
     Claude Runtime은 이 값을 Claude Code 기본 프롬프트 뒤에 덧붙이므로 기본 Agent Prompt를 넣지
@@ -77,16 +82,31 @@ def system_prompt(kind: ProviderKind, features: Mapping[str, bool] = FEATURES) -
     짧게 유지한다(테스트가 여유를 확인한다).
     """
     sections = (load_prompt("domain"), capabilities_section(features))
+    delegation = ""
     if kind == "claude":
-        return compose_system_prompt(*sections, load_prompt("claude"), base=None)
-    delegation = (
-        "## Fixture verification delegation\n\n"
-        "Use delegate_task for independent fixture QA. Pass the complete task and relevant "
-        "Workspace-relative paths. The child runs on your selected Local model. "
-        "For executable checks, provide a JSON fixture manifest and "
-        "an import-free WebAssembly build of the parser exposing memory, alloc and parse. "
-        "Check the tool evidence before reporting a pass."
-        if kind == "local"
-        else ""
-    )
+        delegation = (
+            "Stay with Claude and its native subagents unless the current user explicitly "
+            "requests or permits delegation to another provider. Use only the registered Studio "
+            "delegation tool for any cross-provider handoff."
+        )
+    if kind == "local":
+        delegation = (
+            "Use `delegate_task` for independent read-only review and fixture QA when useful. "
+            "Omit `target` to use your selected model. Give one task and relevant workspace paths. "
+            "Keep large reads in the child. Require tool evidence before reporting a test pass. "
+            "Never delegate to a frontier model."
+        )
+    if kind in ("claude", "local") and local_targets:
+        tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
+        lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
+        cross_provider = (
+            f"Use `{tool}` with `target` only when the current user explicitly requests or "
+            "permits Local LLM delegation. A mention or a question about a model is insufficient. "
+            "Use the requested name or ID. If the user permits multiple locals, call once per "
+            "target, sequentially. Give only the task and relevant paths. Continue as the parent."
+            f"\nRegistered Local LLM targets (ID and name):\n{lines[:1200]}"
+        )
+        delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
+    if kind == "claude":
+        return compose_system_prompt(*sections, delegation, load_prompt("claude"), base=None)
     return compose_system_prompt(*sections, delegation, load_prompt("loop"))

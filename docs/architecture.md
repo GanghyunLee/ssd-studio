@@ -283,7 +283,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱은 첫 요청 시 지연 생성한다.
 
-- `delegate_task`가 시작한 자식 세션은 같은 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 응답 `delegation`에는 부모 세션·Run·도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부한다. 부모 Tool 카드에서 기록을 읽기 전용으로 연다.
+- `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. Claude에서 로컬 모델로 위임해도 부모 Claude 마운트 아래에 기록한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
 - 없는 Workspace·Provider는 404(`not_found`, `provider_not_found`), 쓸 수 없는 Provider는 503(`provider_unavailable`, `message`가 이유)이다. 형식은 4.2와 같다.
@@ -501,11 +501,13 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 ### 6.4 로컬 작업 위임과 fixture 검증
 
-- Local Provider 부모는 `delegate_task`에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)를 전달한다. 자식은 같은 Local Provider의 선택 모델을 사용하고, 전달받은 지시와 참조로 새 세션을 시작한다. 부모 Run에서 한 번에 한 자식이 실행되며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 자식 Run과 도구를 종료하고 정리를 기다린다. Claude Code의 네이티브 하위 에이전트는 기존 경로를 쓴다.
-- 자식 Provider와 모델은 Studio가 부모의 Local 모델 선택으로 고정한다. `delegate_task`에 Provider나 모델 지정을 넣으면 인자 검증에서 거부한다. Local 부모에서 Claude나 Codex로 위임하는 경로는 제공하지 않는다.
+- `delegate_task`는 새 세션에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)만 전달한다. 부모 Run에서 한 번에 한 자식이 실행되며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 자식 Run과 도구를 종료하고 정리를 기다린다.
+- 다른 Provider로 작업을 넘기려면 사용자의 현재 요청에 명시적인 지시나 허용이 있어야 한다. Claude는 기본적으로 자체 도구와 Claude Code 네이티브 하위 에이전트를 쓴다. Local은 독립 조사나 fixture QA를 같은 선택 모델의 자식 세션으로 위임할 수 있다.
+- 이름이 있는 위임은 `target`으로 활성 `kind: local` Provider의 ID 또는 고유한 표시 이름을 받는다. Claude는 `target`이 필요하고, Local은 생략 시 자신의 선택 모델을 쓴다. 이름으로 지정한 경우 사용자 승인 카드에 대상과 전달 내용을 제시하고, 승인을 받은 뒤에만 자식을 시작한다. 사용자가 여러 모델 사용을 허용하면 모델마다 별도 호출과 기록이 생긴다. 지정 대상은 해당 Local LLM YAML의 기본 모델을 쓰고, 기본값이 없으면 등록된 사용 가능 모델 중 첫 번째를 쓴다. 대상 설정 변경은 부모 앱이 유휴 상태일 때 반영한다.
+- Studio의 위임 도구는 등록된 로컬 대상만 선택할 수 있다. 임의 모델·URL 인자, Claude·Codex·OpenAI 호환 Provider 대상과 자식의 재위임은 서버에서 거부한다.
 - Studio는 자식에게 Workspace 파일 읽기 도구와 `qa_run_fixture`만 준다. 이 MVP는 실제 장치를 사용하지 않는다. 부모의 장치·명령 도구는 기존 대상 지정 및 승인 정책을 따른다.
 - `qa_run_fixture`는 Workspace 상대 경로 `manifest`에 있는 JSON을 읽는다. 형식은 `{"module":"build/parser.wasm","cases":[{"name":"zero","input_hex":"0000","expected":-273}]}`다. `module`은 Workspace 상대 경로이고, WebAssembly 모듈은 import 없이 `memory`, `alloc(i32) -> i32`, `parse(i32, i32) -> i32`를 export한다. 도구가 각 사례마다 새 인스턴스에 가짜 응답 바이트를 복사하고 `parse(주소, 길이)`를 호출한다. 기존 파서를 검증하려면 그 파서를 이 ABI로 감싼 모듈을 빌드한다. 모듈은 호스트 파일·환경·네트워크·장치를 열 수 없고 연산량과 메모리 한도를 적용받는다.
-- 부모 도구 결과는 모델 요약, Run 종료 상태, 도구가 관측한 검증 기록을 구분한다. 기록에 사례 이름, 기대·실제 값, 재현할 manifest와 모듈·manifest 체크섬을 담는다. WebAssembly 호출에는 프로세스 종료 코드가 없다. 완료된 검증이 없으면 결과는 검증 불가다. 채팅은 기존 Tool 이벤트로 진행과 결과를 표시하고, 완료·실패·취소 후 기록 열기 버튼을 제공한다.
+- 부모 도구 결과는 모델 요약, Run 종료 상태, 도구가 관측한 검증 기록을 구분한다. 기록에 사례 이름, 기대·실제 값, 재현할 manifest와 모듈·manifest 체크섬을 담는다. WebAssembly 호출에는 프로세스 종료 코드가 없다. 완료된 검증이 없으면 결과는 검증 불가다. 부모에게 돌려주는 JSON은 최대 4,000자로 제한하고 전체 기록은 자식 세션에서 읽는다. 채팅은 기존 Tool 이벤트로 진행과 결과를 표시하고, 완료·실패·취소 후 기록 열기 버튼을 제공한다.
 - 부모 연결을 남기는 방식과 도구 정책은 [OpenCode Task 구현](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts)을 참고했다. 별도 문맥으로 작업을 시작하고 종료와 취소를 결과에 남기는 방식은 [Pi의 subagent 확장 예제](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/subagent/index.ts)를 참고했다.
 
 ## 7. 안전 정책

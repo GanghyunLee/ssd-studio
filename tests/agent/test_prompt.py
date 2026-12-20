@@ -61,9 +61,12 @@ def test_loop_runtimes_get_the_base_agent_prompt_first(kind: ProviderKind) -> No
     assert order == sorted(order)
 
 
-def test_claude_append_leaves_room_for_the_context_block() -> None:
+@pytest.mark.parametrize("local_targets", [None, {"local": "Lab"}])
+def test_claude_append_leaves_room_for_the_context_block(
+    local_targets: dict[str, str] | None,
+) -> None:
     limits = provider_settings(CLAUDE, "Claude", ".").run_limits()
-    prompt = system_prompt("claude")
+    prompt = system_prompt("claude", local_targets=local_targets)
     # Runtime은 시스템 프롬프트와 Context 블록을 합친 길이를 자른다. 이스케이프로 가장 길어지는
     # 내용(`&` → `&amp;`)으로 채운 Context에서도 넘지 않아야 한다.
     worst = ContextItem(source=SOURCE, title="t" * 200, content="&" * 20_000)

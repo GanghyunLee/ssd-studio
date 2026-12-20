@@ -113,14 +113,17 @@ function readDelegation(result: string | null) {
       child_session_id?: unknown;
       run_status?: unknown;
       status?: unknown;
+      target?: unknown;
     } | null;
     const id = value?.child_session_id;
     if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
-    const label = value?.run_status === "cancelled" ? "취소됨"
+    const status = value?.run_status === "cancelled" ? "취소됨"
       : value?.run_status === "failed" ? "실행 실패"
       : value?.status === "failed" ? "실패"
       : value?.status === "passed" ? "통과"
-      : "검증 불가";
+      : "완료 · 검증 근거 없음";
+    const target = asText(value?.target);
+    const label = target ? `${target} · ${status}` : status;
     return { id, label };
   } catch {
     return null;
@@ -434,7 +437,7 @@ export function AgentChat({
   // "고정" buttons on agent command calls (architecture.md §9.4).
   const pin = usePinCommand(projectId);
   const getToolCallActions = useCallback((call: ToolCallActionTarget) => {
-    if (provider.kind === "local" && call.toolName === "delegate_task") {
+    if (call.toolName === "delegate_task") {
       const result = readDelegation(call.result);
       if (result) return [{
         id: "open-delegation",
@@ -443,7 +446,7 @@ export function AgentChat({
       }];
     }
     return pin.getToolCallActions(call);
-  }, [pin.getToolCallActions, provider.kind]);
+  }, [pin.getToolCallActions]);
 
   useEffect(() => {
     if (!active || (child && child.parentId !== sessionId)) setChild(null);
@@ -489,7 +492,7 @@ export function AgentChat({
             : null,
         )}
         getToolCallActions={getToolCallActions}
-        reloadHistoryOnCancel={provider.kind === "local"}
+        reloadHistoryOnCancel={provider.kind === "local" || provider.kind === "claude"}
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}

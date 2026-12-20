@@ -62,24 +62,34 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
-  it.each(["completed", "cancelled"])("opens the local child transcript when the run is %s", async (runStatus) => {
+  it.each([
+    ["local", "completed"],
+    ["local", "cancelled"],
+    ["claude", "completed"],
+    ["claude", "cancelled"],
+  ] as const)("opens the local child transcript on the %s mount when the run is %s", async (kind, runStatus) => {
     const user = userEvent.setup();
-    const base = "/agent/w1/local/api";
+    const parentProvider = kind === "local" ? localProvider : provider;
+    const base = `/agent/w1/${parentProvider.id}/api`;
     const stream = eventStream();
     const created_at = "2026-12-18T00:00:00Z";
-    const args = JSON.stringify({ instruction: "Verify SMART fixture", references: ["smart.json"] });
+    const target = kind === "claude" ? "lab-review" : undefined;
+    const args = JSON.stringify({ instruction: "Verify SMART fixture", references: ["smart.json"], target });
     const result = JSON.stringify({
       child_session_id: "child",
       child_run_id: "r2",
       run_status: runStatus,
       status: runStatus === "completed" ? "passed" : "unverifiable",
+      target,
     });
     const call = { id: "c1", name: "delegate_task", arguments: args };
+    // Claude's MCP handler assigns an internal call ID independently of the SDK tool-use ID.
+    const resultCallId = kind === "claude" && runStatus === "cancelled" ? "host-c1" : call.id;
     let cancelled = false;
     const { calls } = renderStudio(
       <AgentChat
         workspace={workspaceFixture()}
-        provider={localProvider}
+        provider={parentProvider}
         active
         sessionId="parent"
         onSessionChange={() => {}}
@@ -87,20 +97,23 @@ describe("AgentChat", () => {
       />,
       {
         routes: {
-          [`GET ${base}/runtime`]: { catalog: reasoningCatalog() },
+          [`GET ${base}/runtime`]: { catalog: kind === "local" ? reasoningCatalog() : null },
           [`GET ${base}/sessions/parent`]: () => ({
             id: "parent",
             created_at,
             messages: cancelled ? [
               { role: "user", id: "u1", content: "Verify SMART" },
               { role: "assistant", id: "a1", content: "", tool_calls: [call] },
-              { role: "tool", id: "t1", tool_call_id: "c1", tool_name: "delegate_task", content: result, is_error: true },
+              { role: "tool", id: "t1", tool_call_id: resultCallId, tool_name: "delegate_task", content: result, is_error: true },
+              ...(resultCallId !== call.id ? [
+                { role: "tool", id: "t2", tool_call_id: call.id, tool_name: call.name, content: "Tool interrupted", is_error: true, interrupted: true },
+              ] : []),
             ] : [],
           }),
           [`GET ${base}/sessions/child`]: {
             id: "child",
             created_at,
-            delegation: { parent_session_id: "parent", parent_run_id: "r1", parent_call_id: "c1", child_run_id: "r2" },
+            delegation: { parent_session_id: "parent", parent_run_id: "r1", parent_call_id: resultCallId, child_run_id: "r2", target },
             messages: [
               { role: "user", id: "u2", content: "Verify SMART fixture" },
               { role: "assistant", id: "a2", content: "Child fixture transcript", tool_calls: [] },
@@ -128,17 +141,20 @@ describe("AgentChat", () => {
     if (runStatus === "cancelled") {
       await user.click(screen.getByRole("button", { name: /중지/ }));
       await waitFor(() => expect(calls.filter((item) => item.path === `${base}/sessions/parent`)).toHaveLength(2));
-      await user.click(await screen.findByRole("button", { name: /도구 1개.*delegate_task/ }));
+      await user.click(await screen.findByRole("button", { name: /도구 .*delegate_task/ }));
     } else {
       act(() => {
         stream.send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: call.name, content: result, is_error: false });
         stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
       });
     }
-    const name = `자식 실행 기록 · ${runStatus === "completed" ? "통과" : "취소됨"}`;
+    const status = runStatus === "completed" ? "통과" : "취소됨";
+    const name = ["자식 실행 기록", target, status].filter(Boolean).join(" · ");
     await user.click(await screen.findByRole("button", { name }));
     const dialog = screen.getByRole("dialog", { name });
     expect(await within(dialog).findByText("Child fixture transcript")).toBeInTheDocument();
+    expect(calls.filter((item) => item.path.endsWith("/sessions/child")).map((item) => item.path))
+      .toEqual([`${base}/sessions/child`]);
     expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
     await user.click(within(dialog).getByRole("button", { name: "닫기" }));
     expect(screen.queryByRole("dialog", { name })).not.toBeInTheDocument();

@@ -712,9 +712,9 @@ async def test_all_apps_share_the_hubs_terminal_inputs(
     scopes: list[WorkspaceScope] = []
     build_profile = hub_module.tool_profile
 
-    def recording_profile(config: Any, scope: WorkspaceScope) -> Any:
+    def recording_profile(config: Any, scope: WorkspaceScope, **kwargs: Any) -> Any:
         scopes.append(scope)
-        return build_profile(config, scope)
+        return build_profile(config, scope, **kwargs)
 
     monkeypatch.setattr(hub_module, "tool_profile", recording_profile)
     hub = make_hub(world, TWO_PROVIDERS, max_apps=1)

@@ -20,10 +20,10 @@ _MEMORY_BYTES = 2 * 1024 * 1024
 _CASE_FUEL = 1_000_000
 
 QA_PROMPT = (
-    "You are the SSD Studio QA agent. Verify the assigned task in this Workspace. "
-    "Use qa_run_fixture on the supplied fixture manifest for executable evidence. "
-    "State which cases ran, observed differences and how to reproduce them. "
-    "If you lack a runnable fixture, explain what is missing and report verification unavailable. "
+    "You are the SSD Studio QA agent. Perform the assigned read-only investigation in this "
+    "Workspace. Return concise findings and relevant paths. For executable checks, use "
+    "qa_run_fixture on the supplied fixture manifest and report the observed differences. "
+    "If executable verification was requested but a fixture is missing, explain what is needed. "
     "Never claim a test ran based on inspection alone."
 )
 

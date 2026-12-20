@@ -10,6 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
+from collections.abc import Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -19,6 +20,7 @@ from agent_core import SQLiteSessionStore, ToolRegistry
 from agent_core.tools import ToolApprovalMode
 from agent_core.tools.delegation import DelegateTaskTool
 from agent_core.tools.web_config import WebToolsConfig
+from agent_openai import LocalLLMConfig, parse_local_llm_config
 from agent_server.app import create_app
 from agent_server.auth import Authenticator
 from agent_server.composition import ConfigurationError, WebToolProfile, build_agent_service
@@ -81,6 +83,7 @@ CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
 CLAUDE_HOST_TOOL_APPROVAL_MODES: dict[str, ToolApprovalMode] = {"acceptEdits": "bypass"}
 # 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
 _NO_API_KEY = "not-needed"
+type LocalTargets = Mapping[str, tuple[str, LocalLLMConfig]]
 
 
 class _Settings(ServerSettings):
@@ -103,11 +106,16 @@ class _Settings(ServerSettings):
 
 
 def provider_settings(
-    config: ProviderConfig, label: str, workspace_path: str, config_path: Path | None = None
+    config: ProviderConfig,
+    label: str,
+    workspace_path: str,
+    config_path: Path | None = None,
+    *,
+    local_targets: Mapping[str, str] | None = None,
 ) -> ServerSettings:
     """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
     values: dict[str, Any] = {
-        "system_prompt": system_prompt(config.kind),
+        "system_prompt": system_prompt(config.kind, local_targets=local_targets),
         "run_timeout": RUN_TIMEOUT,
         "max_steps": MAX_STEPS,
         # 웹 Tool은 SSD Studio가 제공하는 기능이 아니다. 켜 두면 프롬프트에 안내만 붙는다.
@@ -158,30 +166,38 @@ def _api_key_hint(provider_id: str, config_path: Path | None) -> str:
     )
 
 
-def tool_profile(config: ProviderConfig, scope: WorkspaceScope) -> WebToolProfile:
+def tool_profile(
+    config: ProviderConfig,
+    scope: WorkspaceScope,
+    *,
+    local_targets: LocalTargets | None = None,
+) -> WebToolProfile:
     """Provider 종류에 맞는 Tool, 정책, Context.
 
     Claude Code는 자체 파일 Tool이 있으므로 Workspace 파일 Tool은 Loop Runtime에만 준다.
     """
     tools = studio_tools(scope)
+    delegated = None
+    named = local_targets or {}
+    if isinstance(config, LocalProvider) or (isinstance(config, ClaudeProvider) and named):
+        root = WorkspaceRoot(scope.workspace_path)
+        qa_tools = [*workspace_tools(root, read_only=True), RunFixtureTool(root)]
+        delegated = WebToolProfile(
+            tools=ToolRegistry(qa_tools),
+            tool_policy=policy_for(qa_tools),
+            context_providers=(),
+            system_prompt=QA_PROMPT,
+        )
+        tools.append(DelegateTaskTool({id_: label for id_, (label, _) in named.items()}))
+    local_configs = {id_: local for id_, (_, local) in named.items()}
     if not isinstance(config, ClaudeProvider):
         tools += workspace_tools(scope.workspace_path)
-        delegated = None
-        if isinstance(config, LocalProvider):
-            root = WorkspaceRoot(scope.workspace_path)
-            qa_tools = [*workspace_tools(root, read_only=True), RunFixtureTool(root)]
-            delegated = WebToolProfile(
-                tools=ToolRegistry(qa_tools),
-                tool_policy=policy_for(qa_tools),
-                context_providers=(),
-                system_prompt=QA_PROMPT,
-            )
-            tools.append(DelegateTaskTool())
         return WebToolProfile(
             tools=ToolRegistry(tools),
             tool_policy=policy_for(tools),
             context_providers=(StudioContextProvider(scope),),
             delegated=delegated,
+            delegated_local_configs=local_configs,
         )
     return WebToolProfile(
         tools=ToolRegistry(tools),
@@ -190,6 +206,8 @@ def tool_profile(config: ProviderConfig, scope: WorkspaceScope) -> WebToolProfil
         command_policy=claude_command_policy(scope.services),
         permission_mode_labels=CLAUDE_PERMISSION_MODE_LABELS,
         host_tool_approval_modes=CLAUDE_HOST_TOOL_APPROVAL_MODES,
+        delegated=delegated,
+        delegated_local_configs=local_configs,
     )
 
 
@@ -203,6 +221,7 @@ class AgentApp:
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     worker: asyncio.Task[None] | None = None
     active: int = 0
+    retry_when_idle: bool = False
 
     @property
     def asgi(self) -> ASGIApp:
@@ -256,15 +275,19 @@ class AgentHub:
                 if slot is not None:
                     self._close(slot)
                 raise
-            fingerprint = _fingerprint(entry)
-            if slot is not None and slot.fingerprint != fingerprint:
+            targets = self._delegation_targets(entry.config)
+            fingerprint = (
+                _fingerprint(entry),
+                tuple(_fingerprint(target) for target in targets),
+            )
+            if slot is not None and (slot.retry_when_idle or slot.fingerprint != fingerprint):
                 # 설정(providers.yaml, Local LLM YAML)이 바뀌었다. 유휴 상태이므로 다시 만든다.
                 self._close(slot)
                 slot = None
             if slot is None:
                 # 조회와 등록 사이에 await가 없으므로 키 하나에 빌드는 하나만 돈다.
                 slot = AgentApp(key, fingerprint, asyncio.get_running_loop().create_future())
-                slot.worker = asyncio.create_task(self._serve(slot, entry, workspace_id))
+                slot.worker = asyncio.create_task(self._serve(slot, entry, workspace_id, targets))
                 self._live.add(slot)
                 self._apps[key] = slot
         self._apps.move_to_end(key)
@@ -318,6 +341,30 @@ class AgentHub:
             )
         return entry
 
+    def _delegation_targets(self, parent: ProviderConfig | None) -> tuple[ProviderEntry, ...]:
+        if not isinstance(parent, (ClaudeProvider, LocalProvider)):
+            return ()
+        return tuple(
+            entry
+            for entry in self.providers.load().entries
+            if isinstance(entry.config, LocalProvider) and entry.config.enabled
+        )
+
+    async def _read_delegation_config(
+        self, slot: AgentApp, target: ProviderEntry
+    ) -> LocalLLMConfig | None:
+        if not isinstance(target.config, LocalProvider):
+            return None
+        try:
+            content = await asyncio.to_thread(target.config.config.read_text, encoding="utf-8-sig")
+            return parse_local_llm_config(content)
+        except (FileNotFoundError, ValueError, RecursionError):
+            return None
+        except OSError:
+            # 파일이 잠겨 있을 때는 타임스탬프가 그대로여도 다음 유휴 요청에서 다시 시도한다.
+            slot.retry_when_idle = True
+            return None
+
     def _close(self, slot: AgentApp) -> None:
         """유휴 앱을 캐시에서 빼고 닫는다. 실제 정리는 `_serve` Task가 한다."""
         if self._apps.get(slot.key) is slot:
@@ -333,7 +380,13 @@ class AgentHub:
         for slot in idle[:excess]:
             self._close(slot)
 
-    async def _serve(self, slot: AgentApp, entry: ProviderEntry, workspace_id: str) -> None:
+    async def _serve(
+        self,
+        slot: AgentApp,
+        entry: ProviderEntry,
+        workspace_id: str,
+        targets: tuple[ProviderEntry, ...],
+    ) -> None:
         """앱을 만들고 닫힐 때까지 lifespan을 유지한다. 실패하면 이유를 `ready`에 싣고 끝난다."""
         failure: StudioError = UnavailableError(
             "에이전트를 시작하지 못했다. 서버 로그를 확인한다.", code="provider_unavailable"
@@ -344,7 +397,15 @@ class AgentHub:
             if reason is not None or entry.config is None:
                 failure = UnavailableError(reason or "설정 오류.", code="provider_unavailable")
                 return
-            app = await self._build(entry.config, entry.label, project, workspace)
+            local_configs = await asyncio.gather(
+                *(self._read_delegation_config(slot, target) for target in targets)
+            )
+            local_targets = {
+                target.id: (target.label, config)
+                for target, config in zip(targets, local_configs, strict=True)
+                if config is not None
+            }
+            app = await self._build(entry.config, entry.label, project, workspace, local_targets)
             async with app.router.lifespan_context(app):
                 slot.ready.set_result(app)
                 await slot.stop.wait()
@@ -364,7 +425,12 @@ class AgentHub:
                 del self._apps[slot.key]
 
     async def _build(
-        self, config: ProviderConfig, label: str, project: Project, workspace: Workspace
+        self,
+        config: ProviderConfig,
+        label: str,
+        project: Project,
+        workspace: Workspace,
+        local_targets: LocalTargets,
     ) -> FastAPI:
         services = self._services
         # Tool의 approval()이 루프에서 블로킹 탐지를 일으키지 않게 실행 환경을 미리 탐지해 둔다.
@@ -372,9 +438,6 @@ class AgentHub:
         scope = WorkspaceScope(
             services, project.id, workspace.id, workspace.path, self.terminal_inputs
         )
-        settings = provider_settings(config, label, workspace.path, self.providers.path)
-        profile = tool_profile(config, scope)
-        sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}.sqlite3")
         # agent-loom은 여기서 Local LLM YAML을 다시 읽는다. 위의 await 동안 파일이 바뀌었으면 새
         # api_key_env 이름이 그 설정으로 앱을 만들기 전에 보호되게 한 번 더 읽는다.
         self.providers.load()
@@ -382,6 +445,17 @@ class AgentHub:
             # 카탈로그의 스탬프 캐시와 상관없이 이 파일의 이름을 지금 읽어 보호한다. 읽지 못하면
             # 앱을 만들지 않는다(UnavailableError).
             self.providers.protect_local_keys(config.config)
+        if local_targets:
+            self.providers.protect_local_config_keys(config for _, config in local_targets.values())
+        settings = provider_settings(
+            config,
+            label,
+            workspace.path,
+            self.providers.path,
+            local_targets={id_: label for id_, (label, _) in local_targets.items()},
+        )
+        profile = tool_profile(config, scope, local_targets=local_targets)
+        sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}.sqlite3")
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
         return create_app(composed, self._authenticator, settings)
 
