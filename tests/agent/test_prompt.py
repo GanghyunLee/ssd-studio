@@ -79,6 +79,8 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     assert capabilities_section() in system
     assert load_prompt(kind if kind in ("claude", "codex") else "loop") in system
     assert ("delegate_task" in system) == (kind in ("claude", "local"))
+    doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
+    assert "### Code review" in doing_tasks and "`code-reviewer`" in doing_tasks
     assert studio.endswith(load_prompt("workflow"))
 
 
