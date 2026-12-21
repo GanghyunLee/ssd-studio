@@ -137,10 +137,18 @@ def make_studio(
     stack = ExitStack()
     counter = itertools.count()
 
-    def make(*, dev: bool = False, frontend_dist: Path | None = None, login: bool = True) -> Studio:
+    def make(
+        *,
+        dev: bool = False,
+        frontend_dist: Path | None = None,
+        login: bool = True,
+        update_token: str | None = None,
+    ) -> Studio:
         services = create_services(tmp_path / f"data-{next(counter)}")
         auth = StudioAuth(port=TEST_PORT, dev=dev)
-        app = create_app(services, auth=auth, frontend_dist=frontend_dist, dev=dev)
+        app = create_app(
+            services, auth=auth, frontend_dist=frontend_dist, dev=dev, update_token=update_token
+        )
         client = stack.enter_context(TestClient(app, base_url=f"http://127.0.0.1:{TEST_PORT}"))
         studio = Studio(client, auth, services)
         if login:

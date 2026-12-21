@@ -1,7 +1,9 @@
 import { ShieldExclamationPoint } from "lucide-react";
 import type { Bootstrap } from "../../api";
 import { useBootstrap } from "../../state/catalog";
+import type { StudioUpdates } from "../../state/updates";
 import { Badge } from "../ui/Feedback";
+import { UpdateSettings } from "./UpdateSettings";
 import { SettingsNotice } from "./settingsCommon";
 
 const FEATURES: { key: keyof Bootstrap["features"]; label: string }[] = [
@@ -63,7 +65,7 @@ const ROADMAP: { stage: number; title: string; summary: string; inMvp: boolean; 
   },
 ];
 
-export function AboutSettings() {
+export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
   const bootstrap = useBootstrap();
 
   return (
@@ -81,6 +83,8 @@ export function AboutSettings() {
           <p className="ss-settings-about__version ss-mono">v{bootstrap.version}</p>
         </div>
       </div>
+
+      {updates && <UpdateSettings updates={updates} />}
 
       <dl className="ss-settings-dl">
         <dt>사용자</dt>

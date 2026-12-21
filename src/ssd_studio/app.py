@@ -20,6 +20,7 @@ from ssd_studio.api.auth import StudioAuth
 from ssd_studio.api.errors import error_response, install_error_handlers
 from ssd_studio.api.studio import create_studio_router
 from ssd_studio.api.terminals import create_terminal_router
+from ssd_studio.api.updates import create_update_router
 from ssd_studio.services import StudioServices
 
 API_PREFIX = "/api/studio"
@@ -38,6 +39,7 @@ def create_app(
     auth: StudioAuth,
     frontend_dist: Path | None,
     dev: bool = False,
+    update_token: str | None = None,
     extra_setup: Callable[[FastAPI], None] | None = None,
 ) -> FastAPI:
     """`services`의 수명은 앱 lifespan이 맡는다(종료 시 `aclose`).
@@ -72,6 +74,9 @@ def create_app(
     guard = [Depends(auth.require_session)]
     app.include_router(auth.router())
     app.include_router(create_studio_router(services), prefix=API_PREFIX, dependencies=guard)
+    app.include_router(
+        create_update_router(services.data_dir, update_token), prefix=API_PREFIX, dependencies=guard
+    )
     app.include_router(
         create_terminal_router(services.terminals, services.disks),
         prefix=API_PREFIX,

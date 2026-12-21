@@ -12,6 +12,10 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 
 Windows x64에서 바로 실행하려면 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)에서 `win-x64.zip`을 받아 압축을 풀고, `SSDStudio\ssd-studio.exe`를 실행한다. 브라우저가 열리며 Python, Node.js, uv를 설치할 필요가 없다.
 
+Studio를 열면 GitHub의 최신 정식 릴리스를 확인한다. 새 버전 알림이나 **설정 → 정보 → 업데이트 확인**에서 릴리스를 확인하고 **새 버전 준비**를 누른다. 새 Windows 배포본은 데이터 디렉터리의 `updates` 아래에 풀린다. 현재 Studio를 종료하고 화면에 표시된 새 `ssd-studio.exe`를 실행한다. 기존 실행에 `--data-dir`을 지정했다면 새 실행에도 같은 경로를 지정한다.
+
+릴리스 확인과 ZIP 다운로드에는 agent-loom의 네트워크 설정이 적용된다. 저장된 설정이 없으면 시스템 프록시와 시스템 CA를 사용한다. Windows에서 저장 설정을 읽는 경로는 `%LOCALAPPDATA%\AgentLoom\network.json`이다. 비공개 저장소는 SSD Studio 시작 환경의 `SSD_STUDIO_GITHUB_TOKEN`에 해당 저장소의 Contents 읽기 권한이 있는 GitHub 토큰을 지정한다.
+
 ## 소스 개발·빌드 요구 사항
 
 - Windows 10/11 (개발과 검증을 Windows에서 했다. Linux 호스트용 코드는 있으나 실제 Linux에서 실행해 보지 않았다)

@@ -3,6 +3,20 @@
  * Field names stay snake_case, exactly as the backend sends them.
  */
 
+export interface UpdateStatus {
+  current_version: string;
+  update: {
+    version: string;
+    release_url: string;
+    asset_name: string | null;
+    can_prepare: boolean;
+  } | null;
+}
+
+export interface PreparedUpdate {
+  executable: string;
+}
+
 export type EnvironmentKind = "powershell" | "cmd" | "gitbash" | "wsl" | "ssh" | "bash";
 /** Execution target. Drives the colour/icon of every environment badge. */
 export type Location = "local" | "wsl" | "remote";

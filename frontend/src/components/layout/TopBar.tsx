@@ -14,10 +14,11 @@ export interface TopBarProps {
   onToggleRight: () => void;
   agentToggleRef?: Ref<HTMLButtonElement>;
   workspaceAction?: ReactNode;
+  updateAction?: ReactNode;
 }
 
 export function TopBar({
-  leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight, agentToggleRef, workspaceAction,
+  leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight, agentToggleRef, workspaceAction, updateAction,
 }: TopBarProps) {
   const { activeProject, activeWorkspace, activeTerminal } = useSelection();
   const events = useEventsConnection();
@@ -55,6 +56,7 @@ export function TopBar({
       </nav>
       {workspaceAction}
       <div className="ss-topbar__spacer" />
+      {updateAction}
       {events.disconnected && (
         <button
           type="button"

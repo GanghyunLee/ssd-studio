@@ -1104,4 +1104,11 @@ Frontend(vitest):
 | 콘솔 | 콘솔에 붙은 프로세스가 자신뿐일 때(탐색기에서 실행)만 창 제목을 바꾸고 빠른 편집(QuickEdit)을 끈다(끝날 때 되돌린다)(선택 중에는 콘솔 쓰기가 막혀 이벤트 루프의 로그 출력이 서버를 멈춘다) |
 | 시작 실패 | `main()`이 0이 아닌 `SystemExit`(정수 코드는 그대로 반환)이나 예외로 끝나면 메시지를 출력하고, 탐색기에서 실행했을 때만 Enter를 기다린다. Ctrl+C는 조용히 0으로 끝난다 |
 
-빌드 확인은 만든 exe로 `--version`을 실행해 시작할 때 import하는 모듈이 있는지 본다. 나중에 import하는 모듈과 빌드 PC에만 있는 시스템 DLL 의존은 확인하지 못한다. 서명, 설치 프로그램, 자동 업데이트, Linux 번들은 없다.
+빌드 확인은 만든 exe로 `--version`을 실행해 시작할 때 import하는 모듈이 있는지 본다. 나중에 import하는 모듈과 빌드 PC에만 있는 시스템 DLL 의존은 확인하지 못한다. 서명, 설치 프로그램, Linux 번들은 없다.
+
+### 10.1 업데이트
+
+- 화면을 열면 인증된 `GET /api/studio/updates`로 `GanghyunLee/ssd-studio`의 GitHub 최신 정식 Release를 확인한다. 더 높은 버전이면 상단에 알리고 설정 → 정보에서 다시 확인할 수 있다. 버전은 정수 세 부분을 비교하고 초기 배포 태그 `v0.01`은 `0.0.1`로 취급한다. 조회 실패는 정보 화면에 표시한다.
+- 응답은 `{current_version, update}`다. `update`는 새 버전이 없으면 null, 있으면 `{version, release_url, asset_name, can_prepare}`다. `asset_name`에는 Windows x64 ZIP 이름 또는 null이 들어간다. `win-x64.zip`과 이 장의 빌드 스크립트가 만드는 이름을 인식한다.
+- Windows의 인증된 `POST /api/studio/updates/prepare`는 `{version}`을 받아 현재 Release를 다시 확인한 뒤 해당 ZIP을 준비한다. GitHub 메타데이터의 크기와 제공된 SHA-256을 검증하고, 예상 배포 구조와 안전한 경로를 검사한 후 데이터 디렉터리의 `updates/<버전>-<릴리스 자산 ID>/SSDStudio/`에 완성된 폴더를 게시한다. 응답은 `{executable}`이다. 사용자는 현재 Studio를 종료한 후 새 실행 파일을 연다.
+- 확인과 다운로드는 SSD Studio 서버에서 agent-loom의 `create_http_client`를 사용한다. agent-loom 기본 경로의 `network.json`을 요청마다 읽고, 파일이 없으면 시스템 프록시와 시스템 CA를 사용한다. 저장된 수동 프록시, 프록시 제외 목록, PEM CA 설정도 같은 정책을 따른다. Studio 시작 시 `SSD_STUDIO_GITHUB_TOKEN`을 환경에서 읽어 제거하고 비공개 저장소 확인에 필요한 GitHub API 요청에 사용한다.

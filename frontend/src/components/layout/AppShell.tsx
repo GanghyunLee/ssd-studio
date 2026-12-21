@@ -1,4 +1,4 @@
-import { GitCompareArrows, PanelsTopLeft } from "lucide-react";
+import { Download, GitCompareArrows, PanelsTopLeft } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Group,
@@ -9,6 +9,7 @@ import {
   type PanelImperativeHandle,
 } from "react-resizable-panels";
 import { useSelection } from "../../state/selection";
+import { useUpdates } from "../../state/updates";
 import type { PlanViewHost } from "../agent/AgentPlanView";
 import { AgentSidebar } from "../agent/AgentSidebar";
 import { ReviewTargetProvider } from "../agent/reviewTarget";
@@ -45,6 +46,7 @@ function toggle(ref: RefObject<PanelImperativeHandle | null>): void {
  */
 export function AppShell() {
   const { activeProject, activeWorkspace } = useSelection();
+  const updates = useUpdates();
   const scope = activeProject && activeWorkspace && activeWorkspace.project_id === activeProject.id
     ? JSON.stringify([activeProject.id, activeWorkspace.id])
     : null;
@@ -111,6 +113,11 @@ export function AppShell() {
             onToggleLeft={() => toggle(leftRef)}
             onToggleRight={() => toggle(rightRef)}
             agentToggleRef={agentToggle}
+            updateAction={updates.update && (
+              <Button size="sm" icon={<Download size={14} aria-hidden />} onClick={() => setSettings("about")}>
+                v{updates.update.version} 업데이트
+              </Button>
+            )}
             workspaceAction={scope && <>
               {reviewScope && (
                 <Button
@@ -204,7 +211,7 @@ export function AppShell() {
             </Group>
           </div>
         </div>
-        {settings && <SettingsDialog initialSection={settings} onClose={() => setSettings(null)} />}
+        {settings && <SettingsDialog initialSection={settings} onClose={() => setSettings(null)} updates={updates} />}
       </ShellContext.Provider>
     </ReviewTargetProvider>
   );

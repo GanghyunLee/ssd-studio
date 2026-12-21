@@ -1,5 +1,6 @@
 import { Bot, Info, KeyRound, Package, Server, SlidersHorizontal, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
+import type { StudioUpdates } from "../../state/updates";
 import { Dialog } from "../ui/Dialog";
 import { AboutSettings } from "./AboutSettings";
 import { ArtifactsSettings } from "./ArtifactsSettings";
@@ -22,10 +23,11 @@ const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
 export interface SettingsDialogProps {
   initialSection?: SettingsSection;
   onClose: () => void;
+  updates?: StudioUpdates;
 }
 
 /** Settings: a vertical tab list (roving tabindex) and the selected section's panel. */
-export function SettingsDialog({ initialSection = "general", onClose }: SettingsDialogProps) {
+export function SettingsDialog({ initialSection = "general", onClose, updates }: SettingsDialogProps) {
   const [active, setActive] = useState<SettingsSection>(initialSection);
   const baseId = useId();
   const tabRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
@@ -105,7 +107,7 @@ export function SettingsDialog({ initialSection = "general", onClose }: Settings
         {active === "environments" && <EnvironmentsSettings />}
         {active === "artifacts" && <ArtifactsSettings />}
         {active === "providers" && <ProvidersSettings />}
-        {active === "about" && <AboutSettings />}
+        {active === "about" && <AboutSettings updates={updates} />}
       </div>
     </Dialog>
   );

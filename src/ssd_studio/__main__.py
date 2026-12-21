@@ -24,6 +24,7 @@ import uvicorn
 from ssd_studio import __version__
 from ssd_studio.agent.mount import install_agent
 from ssd_studio.api.auth import DEV_SERVER_PORT, StudioAuth
+from ssd_studio.api.updates import GITHUB_TOKEN_ENV
 from ssd_studio.app import create_app
 from ssd_studio.services import create_services
 
@@ -50,6 +51,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--version", action="version", version=__version__)
     args = parser.parse_args(argv)
     logging.basicConfig(level=logging.INFO, format="%(levelname)s %(name)s: %(message)s")
+    # GitHub 토큰은 요청을 보내는 앱만 보관한다. 하위 셸·Provider에는 상속하지 않는다.
+    update_token = os.environ.pop(GITHUB_TOKEN_ENV, None) or None
 
     sock = _bind(args.port)
     port = sock.getsockname()[1]
@@ -60,6 +63,7 @@ def main(argv: list[str] | None = None) -> int:
         auth=auth,
         frontend_dist=_frontend_dist(),
         dev=args.dev,
+        update_token=update_token,
         extra_setup=lambda app: install_agent(app, services, auth=auth),
     )
     url = auth.bootstrap_url(port=DEV_SERVER_PORT if args.dev else port)

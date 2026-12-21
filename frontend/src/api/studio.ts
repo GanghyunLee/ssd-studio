@@ -19,12 +19,14 @@ import type {
   FolderDialogResult,
   LocalLLMFile,
   LocalLLMInput,
+  PreparedUpdate,
   Project,
   ReviewComment,
   SshHost,
   SshHostInput,
   TakeoverInput,
   Terminal,
+  UpdateStatus,
   Workspace,
   WorkspaceChanges,
   WorktreeRemoval,
@@ -46,6 +48,8 @@ export function createStudioApi(http: HttpClient) {
 
   return {
     bootstrap: (signal?: AbortSignal) => http.get<Bootstrap>("/bootstrap", { signal }),
+    checkForUpdate: (signal?: AbortSignal) => http.get<UpdateStatus>("/updates", { signal }),
+    prepareUpdate: (version: string) => http.post<PreparedUpdate>("/updates/prepare", { version }),
 
     // Projects and workspaces
     listProjects: (signal?: AbortSignal) => http.get<Project[]>("/projects", { signal }),
