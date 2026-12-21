@@ -227,13 +227,14 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 - 브라우저 열기:
   - Windows: URL을 그대로 `webbrowser.open`(ShellExecute)에 넘긴다. URL은 브라우저 명령줄에 남지만 다른 사용자의 프로세스 명령줄은 관리자만 읽을 수 있다.
   - POSIX: ps나 `/proc/<pid>/cmdline`으로 다른 사용자가 볼 수 없게 URL을 인수로 넘기지 않는다. 0700 임시 디렉터리에 0600 HTML 파일을 만들어 그 `file://` 경로만 넘기고, 그 파일이 부트스트랩 주소로 이동시킨다. 파일은 120초 뒤나 종료 시 지운다.
+- Windows 내장 창은 데이터 디렉터리의 전용 WebView2 프로필(`webview2/`)에서 같은 부트스트랩을 수행한다. 레이아웃과 선택 등 로컬 UI 설정은 이 프로필에 저장한다. 내장 창에 전달하는 부트스트랩 토큰은 첫 사용 즉시 무효화하고 주소를 콘솔·접속 로그·오류에 표시하지 않는다. 브라우저 대체 경로는 별도의 기존 브라우저 부트스트랩 주소를 사용한다. 최상위 탐색은 Studio origin으로 제한하고, Python 브리지와 WebView2의 웹 메시지 및 호스트 객체를 비활성화한다.
 - `/api/**`, `/agent/**`와 모든 WebSocket은 쿠키, `Host`, `Origin`을 검증한다. 다른 웹사이트가 로컬 터미널에 접속하는 것을 막기 위함이다.
 - 개발 모드(`--dev`)에서는 Vite(5173) origin을 추가로 허용한다.
 - `sds`는 실행 중인 서버의 `127.0.0.1:<port>` REST API에 별도 `Authorization: Bearer <token>`을 보낸다. 브라우저 사용자가 설정에서 발급하거나 폐기한다. 서버 메모리에 조회 토큰 하나를 두고 재발급·폐기·재시작 시 이전 토큰을 무효화한다. 발급 응답에서만 토큰과 실제 API 포트를 돌려준다. CLI에는 `SDS_TOKEN` 환경 변수 또는 숨김 입력으로 전달한다. Studio가 만드는 터미널·실행 프로세스의 환경에서 `SDS_TOKEN`을 제거한다.
 - 조회 토큰은 `GET /api/studio/projects`, `GET /api/studio/terminals`, `GET /api/studio/environments`, `GET /api/studio/environments/{id}/disks`에만 허용한다. 기존 Host·Origin·Fetch Metadata 검사를 같이 적용한다. Authorization 헤더가 있으면 브라우저 쿠키로 권한을 올리지 않는다. 산출물 관리·실행·배포, 허용 디스크 변경, 승인 응답, 토큰 관리, 터미널 출력과 WebSocket은 기존 사용자 세션이 필요하다. 에이전트 `artifact_run`의 승인·원격 접속 판정은 7.5를 따른다.
 - 한계:
-  - 토큰은 서버가 도는 동안 여러 번 쓸 수 있다. 다른 브라우저나 세션이 밀려난 뒤에 다시 들어올 다른 경로가 없어서다. 따라서 토큰을 본 사람은 서버가 도는 동안 세션을 만들 수 있다.
-  - 토큰은 실행한 콘솔에 출력되고 브라우저 방문 기록에도 남는다.
+  - 외부 브라우저용 토큰은 서버가 도는 동안 여러 번 쓸 수 있다. 다른 브라우저에서 열거나 만료된 세션을 다시 시작할 때 사용한다. 따라서 이 토큰을 본 사람은 서버가 도는 동안 세션을 만들 수 있다.
+  - 외부 브라우저 전용 모드와 `--no-browser`에서는 토큰이 실행 콘솔에 출력된다. 외부 브라우저로 연 주소는 브라우저 방문 기록에 남을 수 있다.
   - snap이나 Flatpak으로 격리된 브라우저는 임시 디렉터리를 읽지 못할 수 있다. 이때는 `TMPDIR`을 브라우저가 읽을 수 있는 곳으로 지정하거나, 콘솔의 주소를 주소창에 붙여 넣는다.
 
 ### 4.2 REST (`/api/studio`)
@@ -1074,6 +1075,7 @@ Frontend(vitest):
 - 중앙 화면의 터미널·변경분·브라우저 미리보기·파일 편집기(9.9) 중 하나를 연다. 계획 보기는 기존 오버레이를 유지한다. 터미널과 AgentSidebar는 화면 전환으로 해제하지 않는다. 미리보기는 선택한 프로젝트·Workspace가 바뀌면 닫고 해당 키의 마지막으로 연 주소만 localStorage에 보관한다. 다시 열기·새로고침은 그 주소에서 시작한다.
 - 사용자가 입력한 HTTP(S) 주소 중 호스트가 `localhost` 또는 `127.0.0.1`이고 현재 Studio 포트와 다른 것만 허용한다. 사용자 정보가 있는 URL은 거부한다. 서버 프록시, 포트 탐색, 자동화, SSH 포워딩은 없다. 서버 CSP는 frame-src에만 두 루프백 호스트의 HTTP(S)를 추가하고 frame-ancestors 'none'과 기존 세션·출처 검사를 유지한다. Vite 응답도 Studio가 프레임에 들어가지 못하게 한다.
 - 쿠키는 포트별로 격리되지 않는다. 미리보기는 `credentialless`를 지원하는 브라우저에서만 해당 속성을 탐색 전에 설정한 iframe으로 연다. sandbox는 scripts, forms, same-origin만 허용한다(개발 서버의 모듈과 자체 API 사용). 상위 페이지 이동, 팝업, 부모 DOM 접근을 허용하지 않는다. referrer는 보내지 않는다. 외부 열기는 Studio 쿠키가 전송되지 않도록 Studio와 같은 호스트를 다른 루프백 이름으로 바꿔 `noopener noreferrer`로 연다. 이때 호스트 변경을 안내한다. 임베딩 차단·연결 실패를 iframe load로 판정하지 않으며 주소 입력과 외부 열기는 항상 프레임 밖에 둔다.
+- 내장 창에서도 `credentialless` 지원을 확인해 같은 조건으로 미리보기를 연다. 미지원 엔진에서는 미리보기 주소를 외부 브라우저로 열 수 있다. 내장 창의 새 창 요청 중 Studio 최상위 문서에서 사용자가 연 HTTP(S) 링크만 기본 브라우저로 보낸다. Studio 서버 자체로 향하는 새 창 요청은 취소한다.
 
 ### 9.9 Workspace 파일 탐색과 편집
 
@@ -1102,17 +1104,19 @@ Frontend(vitest):
 
 | 항목 | 계약 |
 |---|---|
-| 진입점 | `packaging/launcher.py` → `ssd_studio.frozen.run()` → `ssd_studio.__main__.main()`. 콘솔 앱이다(접속 주소와 로그 표시, 창을 닫으면 종료) |
+| 진입점 | `packaging/launcher.py` → `ssd_studio.frozen.run()` → `ssd_studio.__main__.main()`. Windows x64 배포본은 기본으로 pywebview 내장 창을 연다. Windows 소스 실행은 `--desktop`으로 내장 창을 연다. `--browser`는 기본 브라우저, `--no-browser`는 서버만 실행한다. `--dev`는 기존 Vite 경로를 사용한다. |
+| 웹 엔진 | Windows 10/11 x64, .NET Framework 4.6.2 이상, Microsoft Edge WebView2 Evergreen Runtime이 필요하다. ZIP에는 pywebview와 WebView2 SDK DLL/로더가 들어간다. 런타임은 OS에서 제공하거나 사용자가 설치한다. [pywebview 엔진](https://pywebview.flowrl.com/guide/web_engine.html) · [Microsoft 배포 안내](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) |
 | 프론트엔드 | spec이 `frontend/dist`를 번들의 `frontend/dist`에 넣는다. `_frontend_dist()`는 `sys.frozen`이면 `sys._MEIPASS/frontend/dist`를 쓴다(`SSD_STUDIO_FRONTEND_DIST`가 우선) |
 | 프롬프트 | `ssd_studio/agent/prompts/*.md`를 데이터 파일로 넣는다(`importlib.resources`로 읽는다) |
 | ConPTY | pywinpty의 DLL과 실행 중에 띄우는 `OpenConsole.exe`·`winpty-agent.exe`를 `winpty/`에 넣는다 |
 | Claude·Codex | Python SDK만 패키징한다. 배포본에 `claude.exe`나 `codex.exe`가 들어가면 빌드가 실패한다. 실행 PC에 설치된 CLI와 로그인은 6장의 규칙을 따른다. |
 | `fs_grep` | 묶인 앱에는 인터프리터가 없다. `run()`이 agent-loom `enable_frozen_search()`로 이 exe를 `SEARCH_PROCESS_ARG` 인수 하나로 다시 띄우게 하고, argv가 정확히 `[SEARCH_PROCESS_ARG]`이면 서버 모듈을 import하지 않고 `run_search_process()`만 실행한 뒤 끝낸다 |
 | 자식 프로세스 격리 | 부트로더가 남기는 상속 상태를 서버 모듈 import 직후, 서버 시작 전에 되돌린다. `SetDllDirectoryW(_internal)`은 `os.add_dll_directory(_internal)`(이 프로세스에만 적용, 핸들 유지)로 바꾼 뒤 `SetDllDirectoryW(None)`으로 지우고, PATH에서 `_internal` 하위 항목(`pywin32_system32`)을 빼고, `PYINSTALLER_RESET_ENVIRONMENT=1`을 둔다. 이 프로세스가 나중에 import하는 확장 모듈은 `_internal`의 DLL(vcruntime140_1.dll, python3.dll 등)을 계속 찾고, 터미널·git·Claude CLI는 번들 DLL을 먼저 읽지 않는다 |
-| 콘솔 | 콘솔에 붙은 프로세스가 자신뿐일 때(탐색기에서 실행)만 창 제목을 바꾸고 빠른 편집(QuickEdit)을 끈다(끝날 때 되돌린다)(선택 중에는 콘솔 쓰기가 막혀 이벤트 루프의 로그 출력이 서버를 멈춘다) |
-| 시작 실패 | `main()`이 0이 아닌 `SystemExit`(정수 코드는 그대로 반환)이나 예외로 끝나면 메시지를 출력하고, 탐색기에서 실행했을 때만 Enter를 기다린다. Ctrl+C는 조용히 0으로 끝난다 |
+| 콘솔과 로그 | 콘솔은 유지한다. 탐색기가 만든 전용 콘솔에서만 창 제목을 바꾸고 QuickEdit을 끈다. 내장 창 모드의 로그는 데이터 디렉터리의 `logs/studio.log`에도 남긴다. 해당 위치에 쓸 수 없으면 사용자 임시 디렉터리를 사용한다. |
+| 시작과 대체 경로 | 서버가 lifespan 시작과 루프백 소켓 등록을 완료한 뒤에 창을 연다. 포트 바인딩이나 서버 시작 실패는 원인과 로그 위치를 네이티브 대화 상자에 표시한다. WebView2가 없거나 초기화에 실패하면 해당 사유와 로그 위치를 표시하고, 사용자가 선택하면 이미 준비된 서버를 기본 브라우저로 연다. 브라우저 대체 후에는 콘솔의 Ctrl+C로 종료한다. |
+| 내장 창 종료 | 웹 화면을 시작한 뒤 창을 닫을 때는 터미널과 실행 작업 종료를 안내하고 확인받는다. 엔진 초기화 중에도 종료를 요청할 수 있다. 창은 종료 상태를 표시하고, 서버가 lifespan에서 Agent Hub, 터미널 및 Studio가 소유한 자식 프로세스를 정리하고 끝나면 닫힌다. 기존 콘솔 모드에서도 Ctrl+C로 정상 종료할 수 있다. |
 
-빌드 확인은 만든 exe로 `--version`을 실행해 시작할 때 import하는 모듈이 있는지 본다. 나중에 import하는 모듈과 빌드 PC에만 있는 시스템 DLL 의존은 확인하지 못한다. 서명, 설치 프로그램, Linux 번들은 없다.
+빌드 확인에는 `--version`과 WebView2 번들 파일 검사가 포함된다. 배포 검증에서는 ZIP을 풀어 내장 창 시작, 터미널 열기, 창 닫기, 같은 포트 재실행과 브라우저 대체를 확인한다. 서명, 설치 프로그램, Linux 번들은 없다.
 
 ### 10.1 업데이트
 

@@ -53,7 +53,7 @@ exe = EXE(
     bootloader_ignore_signals=False,
     strip=False,
     upx=False,
-    # 콘솔 창에 접속 주소(토큰 포함)와 로그를 표시한다. 창을 닫으면 서버가 끝난다.
+    # 콘솔 모드의 표준 스트림, Ctrl+C, 그리고 내장 창의 진단 출력을 유지한다.
     console=True,
     disable_windowed_traceback=False,
     argv_emulation=False,

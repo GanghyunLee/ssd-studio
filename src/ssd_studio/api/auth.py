@@ -57,7 +57,7 @@ class ForbiddenError(StudioError):
     status = 403
 
 
-_UNAUTHENTICATED_TEXT = "SSD Studio 세션이 없다. 서버를 실행한 콘솔에 출력된 주소로 다시 연다."
+_UNAUTHENTICATED_TEXT = "SSD Studio 세션이 없다. 앱을 다시 실행하거나 콘솔의 실행 링크로 다시 연다."
 _FORBIDDEN_TEXT = "허용되지 않은 요청 출처다."
 _HOP_PAGE = (
     "<!doctype html><meta charset='utf-8'><meta http-equiv='refresh' content='0;url=/'>"
@@ -70,6 +70,7 @@ class StudioAuth:
         self.port = port
         self.dev = dev
         self._token = token or secrets.token_urlsafe(32)
+        self._desktop_token: str | None = None
         self.cookie_name = f"ssd_studio_session_{port}"
         ports = [port, DEV_SERVER_PORT] if dev else [port]
         self.allowed_hosts = frozenset(
@@ -91,6 +92,10 @@ class StudioAuth:
     def bootstrap_url(self, *, port: int | None = None) -> str:
         """브라우저로 열 주소. `--dev`에서는 Vite 포트를 넘겨 쿠키가 Vite origin에 생기게 한다."""
         return f"http://127.0.0.1:{port or self.port}{self.bootstrap_path}"
+
+    def desktop_bootstrap_url(self) -> str:
+        self._desktop_token = secrets.token_urlsafe(32)
+        return f"http://127.0.0.1:{self.port}{BOOTSTRAP_PREFIX}{self._desktop_token}"
 
     # --- 검사 ---
 
@@ -210,9 +215,14 @@ class StudioAuth:
                 or "authorization" in conn.headers
             ):
                 return PlainTextResponse(_FORBIDDEN_TEXT, status_code=403)
-            if not secrets.compare_digest(token.encode(), self._token.encode()):
+            if self._desktop_token and secrets.compare_digest(
+                token.encode(), self._desktop_token.encode()
+            ):
+                self._desktop_token = None
+            elif not secrets.compare_digest(token.encode(), self._token.encode()):
                 return PlainTextResponse(
-                    "유효하지 않은 실행 링크다. 콘솔에 출력된 주소를 연다.", status_code=401
+                    "유효하지 않은 실행 링크다. 앱을 다시 실행하거나 콘솔의 실행 링크를 연다.",
+                    status_code=401,
                 )
             site = conn.headers.get("sec-fetch-site")
             if site is None or site in ("same-origin", "none"):

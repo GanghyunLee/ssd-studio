@@ -40,6 +40,20 @@ def test_bootstrap_sets_strict_session_cookie(make_studio) -> None:
     assert again.headers["set-cookie"].split(";", 1)[0] != cookie.split(";", 1)[0]
 
 
+def test_desktop_bootstrap_is_single_use_and_browser_bootstrap_still_works(make_studio) -> None:
+    studio = make_studio(login=False)
+    desktop_url = studio.auth.desktop_bootstrap_url()
+    assert desktop_url != studio.auth.bootstrap_url()
+    first = studio.client.get(desktop_url, follow_redirects=False)
+    assert first.status_code == 303 and "set-cookie" in first.headers
+    assert studio.client.get(API).status_code == 200
+
+    second = studio.client.get(desktop_url, follow_redirects=False)
+    assert second.status_code == 401 and "set-cookie" not in second.headers
+    browser = studio.client.get(studio.auth.bootstrap_path, follow_redirects=False)
+    assert browser.status_code == 303 and "set-cookie" in browser.headers
+
+
 def test_cross_site_bootstrap_hops_through_same_origin_page(make_studio) -> None:
     # POSIX의 file:// 이동 페이지에서 오면 체인이 cross-site라,
     # 303이면 `/`에 Strict 쿠키가 안 실린다.

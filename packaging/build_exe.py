@@ -19,6 +19,7 @@ from __future__ import annotations
 
 import argparse
 import datetime
+import platform
 import shutil
 import subprocess
 import sys
@@ -42,8 +43,8 @@ def main(argv: list[str] | None = None) -> int:
     parser.add_argument("--no-zip", action="store_true", help="zip 파일을 만들지 않는다")
     args = parser.parse_args(argv)
 
-    if sys.platform != "win32":
-        raise SystemExit("Windows에서만 빌드한다(ConPTY 등 Windows용 실행 파일을 만든다).")
+    if sys.platform != "win32" or platform.machine().lower() != "amd64" or sys.maxsize <= 2**32:
+        raise SystemExit("Windows x64와 64비트 Python으로 빌드한다.")
     if not (AGENT_LOOM / "frontend").is_dir():
         raise SystemExit(f"agent-loom 저장소가 없다: {AGENT_LOOM}")
 
@@ -80,6 +81,7 @@ def main(argv: list[str] | None = None) -> int:
     for path in app_dir.rglob("*.exe"):
         if path.name.lower() in {"claude.exe", "codex.exe"}:
             raise SystemExit(f"배포 파일에 Provider CLI가 들어 있다: {path}")
+    _check_webview_files(app_dir / "_internal")
     _check_version(exe, __version__)
     _write_build_info(
         app_dir / "BUILD-INFO.txt",
@@ -90,6 +92,8 @@ def main(argv: list[str] | None = None) -> int:
             f"agent-loom 커밋: {loom_commit}",
             f"Codex Python SDK: {version('openai-codex')}",
             f"Claude Agent SDK: {version('claude-agent-sdk')}",
+            f"pywebview: {version('pywebview')}",
+            "내장 창: .NET Framework 4.6.2 이상 및 WebView2 Evergreen Runtime 필요",
             "Codex·Claude CLI: 실행 PC에 설치된 CLI 사용",
         ],
     )
@@ -144,6 +148,19 @@ def _check_version(exe: Path, expected: str) -> None:
             f"실행 파일 확인 실패(종료 코드 {completed.returncode}, "
             f"출력 {output!r}, 기대 {expected!r})"
         )
+
+
+def _check_webview_files(bundle: Path) -> None:
+    # The PyInstaller webview and clr hooks collect these SDK and interop files.
+    _step("확인: WebView2 SDK 및 Python.NET")
+    for entry in (
+        "webview/lib/Microsoft.Web.WebView2.Core.dll",
+        "webview/lib/Microsoft.Web.WebView2.WinForms.dll",
+        "webview/lib/runtimes/win-x64/native/WebView2Loader.dll",
+        "pythonnet/runtime/Python.Runtime.dll",
+    ):
+        if not (bundle / entry).is_file():
+            raise SystemExit(f"WebView2 실행에 필요한 번들 파일이 없다: {entry}")
 
 
 def _zip(source: Path, archive: Path) -> None:

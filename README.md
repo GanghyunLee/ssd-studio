@@ -6,11 +6,13 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 ![메인 화면](docs/images/main.png)
 
 **현재 단계: MVP.** 프로젝트·Worktree 관리, 공유 터미널(PowerShell, CMD, Git Bash, WSL2, SSH), 실행 파일(CLI 산출물) 실행, 에이전트 연동이 동작한다.
-0.0.2부터 Codex SDK 채팅, Worktree 변경분 검토, 로컬 개발 서버 미리보기를 지원한다. SSD 동결건조, QEMU 가상 머신, `sds` CLI는 [후속 계획](docs/roadmap.md)에 있다.
+0.0.2부터 Codex SDK 채팅, Worktree 변경분 검토, 로컬 개발 서버 미리보기를 지원한다. Windows 내장 창과 `sds` 조회 CLI도 제공한다. SSD 동결건조와 QEMU 가상 머신은 [후속 계획](docs/roadmap.md)에 있다.
 
 ## Windows 테스트판 다운로드
 
-Windows x64에서 바로 실행하려면 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)에서 `win-x64.zip`을 받아 압축을 풀고, `SSDStudio\ssd-studio.exe`를 실행한다. 브라우저가 열리며 Python, Node.js, uv를 설치할 필요가 없다.
+Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 `win-x64.zip`을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 서버 준비가 끝나면 Studio가 내장 창에 열리고, 콘솔은 로그를 표시한다. Python, Node.js, uv 없이 실행할 수 있다.
+
+내장 창은 Windows 10/11 x64에서 .NET Framework 4.6.2 이상과 Microsoft Edge WebView2 Evergreen Runtime을 사용한다. 런타임이 없으면 Microsoft의 Evergreen Bootstrapper 또는 x64 Standalone Installer로 설치할 수 있다. 엔진을 사용할 수 없으면 오류 창에서 기본 브라우저로 열 수 있다. [Microsoft 다운로드](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) · [pywebview 엔진 요구 사항](https://pywebview.flowrl.com/guide/web_engine.html)
 
 Studio를 열면 GitHub의 최신 정식 릴리스를 확인한다. 새 버전 알림이나 **설정 → 정보 → 업데이트 확인**에서 릴리스를 확인하고 **새 버전 준비**를 누른다. 새 Windows 배포본은 데이터 디렉터리의 `updates` 아래에 풀린다. 현재 Studio를 종료하고 화면에 표시된 새 `ssd-studio.exe`를 실행한다. 기존 실행에 `--data-dir`을 지정했다면 새 실행에도 같은 경로를 지정한다.
 
@@ -52,14 +54,17 @@ npm --prefix frontend run build
 uv run ssd-studio
 ```
 
-실행하면 브라우저가 열린다. 콘솔에 출력되는 `http://127.0.0.1:<port>/_studio/bootstrap/<token>` 주소로 접속해야 세션이 만들어진다. 서버를 다시 시작하면 새 주소로 다시 접속한다.
+소스에서 `uv run ssd-studio`를 실행하면 기본 브라우저가 열린다. Windows에서 내장 창을 확인하려면 `uv run ssd-studio --desktop`을 사용한다. 브라우저에서 다시 접속할 때는 현재 실행 콘솔에 표시된 부트스트랩 주소를 연다.
 
 | 옵션 | 설명 |
 |---|---|
 | `--port PORT` | 포트. 기본 8765, 지정하지 않으면 사용 중일 때 빈 포트를 쓴다 |
-| `--no-browser` | 브라우저를 열지 않는다 |
+| `--desktop` | Windows 내장 창. Windows ZIP 배포본의 기본 모드 |
+| `--browser` | 기본 브라우저. 소스 실행의 기본 모드 |
+| `--no-browser` | 서버만 실행하고 콘솔에 접속 주소를 표시 |
 | `--data-dir DIR` | 데이터 디렉터리. 기본 `%LOCALAPPDATA%\SSDStudio` (`SSD_STUDIO_HOME`으로도 지정) |
-| `--dev` | Vite 개발 서버(5173) origin 허용 |
+| `--dev` | Vite 개발 서버(5173) origin 허용. 브라우저 또는 서버 전용 모드에서 사용 |
+| `--version` | 버전 출력 후 종료 |
 
 ### 개발 모드
 
@@ -76,12 +81,12 @@ Python, Node.js, uv가 없는 Windows PC에서 실행할 수 있도록 PyInstall
 uv run --group build python packaging/build_exe.py
 ```
 
-프론트엔드 빌드 → PyInstaller → 만든 exe로 `--version` 확인 → 빌드 정보 기록 → zip 순서로 진행한다. `node_modules`가 없거나 `package-lock.json`보다 오래됐으면 먼저 `npm ci`를 실행한다(네트워크 필요). 커밋한 뒤에 빌드해야 zip 이름과 빌드 정보에 커밋이 정확히 남는다(커밋하지 않은 변경이 있으면 `-dirty`).
+프론트엔드 빌드 → PyInstaller → WebView2 SDK 파일과 `--version` 확인 → 빌드 정보 기록 → ZIP 순서로 진행한다. `node_modules`가 없거나 `package-lock.json`보다 오래됐으면 먼저 `npm ci`를 실행한다(네트워크 필요). 커밋한 뒤에 빌드해야 ZIP 이름과 빌드 정보에 커밋이 정확히 남는다(커밋하지 않은 변경이 있으면 `-dirty`).
 
 | 결과 | 설명 |
 |---|---|
 | `dist\SSDStudio\ssd-studio.exe` | 실행 파일. 같은 폴더의 `_internal\`이 있어야 실행된다(폴더째 옮긴다) |
-| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex·Claude Python SDK 버전 |
+| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex·Claude Python SDK 및 pywebview 버전 |
 | `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 배포용 압축. 풀면 `SSDStudio\` 폴더가 나온다 |
 
 | 빌드 옵션 | 설명 |
@@ -89,16 +94,14 @@ uv run --group build python packaging/build_exe.py
 | `--skip-frontend` | `frontend\dist`를 다시 빌드하지 않는다 |
 | `--no-zip` | zip을 만들지 않는다 |
 
-실행 PC에서는 zip을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 콘솔 창에 접속 주소가 나오고 브라우저가 열린다. 콘솔 창을 닫으면 종료된다. 옵션(`--port`, `--no-browser`, `--data-dir`)과 데이터 디렉터리(`%LOCALAPPDATA%\SSDStudio`)는 소스 실행과 같다. `--dev`는 쓰지 않는다.
+내장 창을 닫을 때는 터미널과 실행 중인 작업의 종료를 확인한다. 서버가 정리를 끝내면 창이 닫힌다. 기본 브라우저를 사용하려면 `ssd-studio.exe --browser`로 실행하고, 종료하려면 콘솔에서 `Ctrl+C`를 누른다. 내장 창의 시작 오류와 WebView2 대체 대화 상자에 로그 경로가 표시된다. 기본 위치는 `%LOCALAPPDATA%\SSDStudio\logs\studio.log`이며, `--data-dir`이나 `SSD_STUDIO_HOME`을 지정하면 해당 경로의 `logs` 아래에 기록한다. 그 위치에 쓸 수 없으면 사용자 임시 디렉터리를 사용한다.
 
 - Claude와 Codex는 소스 실행과 Windows 배포본 모두 실행 PC에 설치된 CLI를 쓴다. Windows 배포본에는 Python SDK만 들어 있다.
 - Claude는 `providers.yaml`의 `cli_path`, PATH의 `claude.exe`, `~\.local\bin\claude.exe` 순으로 찾는다. Windows에서는 네이티브 `claude.exe`가 필요하다. Studio를 실행한 사용자 환경에서 `claude auth status`로 로그인 상태를 확인할 수 있다.
 - Codex는 PATH의 `codex.exe` 또는 공식 npm 설치의 `codex.cmd`와 함께 설치된 `codex.exe`를 쓴다. 로그인 상태는 `codex login status`로 확인한다. `/compact`를 쓰려면 도구가 격리된 요약 스레드를 지원하는 CLI가 필요하다. Codex CLI 0.179.0은 이 프로토콜을 지원한다.
 - WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
 - 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.
-- 시작하다 실패하면(포트 바인딩 실패 등) 창이 바로 닫히지 않고 오류를 보여 준 뒤 Enter를 기다린다.
-- 탐색기에서 실행하면 콘솔 창의 빠른 편집(QuickEdit)을 끈다. 켜져 있으면 창을 클릭했을 때 로그 출력이 막혀 서버가 멈춘다. 접속 주소를 복사하려면 창 메뉴의 편집 → 표시를 쓰고, 선택하는 동안에는 서버가 멈추므로 바로 Enter로 복사한다.
-- 빌드 PC에서 하는 확인(`--version`)은 시작할 때 import하는 모듈만 본다. 빌드 PC에만 있는 시스템 DLL(VC++ 런타임 등)에 기대는 문제는 깨끗한 Windows에서 실행해 봐야 드러난다.
+- 탐색기에서 실행하면 콘솔 창의 빠른 편집(QuickEdit)을 끈다. 주소가 표시되는 모드에서는 콘솔 메뉴의 편집 → 표시로 접속 주소를 복사할 수 있다.
 
 ## Provider 설정
 
@@ -220,6 +223,7 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 
 | 범위 | 방법 |
 |---|---|
+| Windows 데스크톱 내장 창 | Windows 10 x64에서 소스와 PyInstaller ZIP 확인. 콘솔과 앱 창, PowerShell 입력·출력·크기 조절, 네이티브 폴더 선택 창, 설정 저장, `sds` 조회, 미리보기 격리와 외부 열기, 터미널 자식 종료와 같은 포트 재실행을 확인. WebView2 초기화 실패는 잘못된 런타임 경로로 유도해 브라우저 대체를 확인. 에이전트 승인과 업데이트 확인·준비 UI에는 모의 응답을 사용했고, 준비된 경로에서는 실제 ZIP 실행 파일을 실행 |
 | PowerShell 5.1, CMD, Git Bash, WSL(Ubuntu) 터미널 | 실제 ConPTY 자동 테스트 + 브라우저에서 수동 확인 |
 | 에이전트 명령의 exit code 수집, 입력 중재, 제어권 회수 | 자동 테스트 |
 | SSH 대화형 터미널, 에이전트 명령, 비대화형 실행 | 테스트가 띄우는 루프백 SSH 서버(asyncssh, 키 인증) 대상 자동 테스트 |
@@ -240,7 +244,8 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 - 질문·계획·할 일 도구의 실제 Claude·로컬 모델 호출
 - 추론("생각") 표시의 실제 Claude·로컬 모델 호출 (블록 표시와 패널 동작은 가짜 이벤트로 자동 테스트)
 - Claude API 키 인증
-- Windows 폴더 선택 창: 빌드한 exe와 실제 브라우저에서 단추로 여는 흐름, 회사 PC(그룹 정책)에서의 포커스
+- Windows 폴더 선택 창: ZIP 배포본을 외부 브라우저 모드로 실행했을 때의 포커스, 회사 PC(그룹 정책)에서의 포커스
+- WebView2가 설치되지 않은 새 Windows 환경. 브라우저 대체는 설치된 WebView2의 초기화 실패를 유도해 확인했다.
 - Linux/macOS 호스트, PowerShell 7(`pwsh`)
 
 ## 구조

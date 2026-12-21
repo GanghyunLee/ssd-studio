@@ -51,9 +51,9 @@ def create_app(
 
     @asynccontextmanager
     async def lifespan(app: FastAPI) -> AsyncIterator[None]:
-        # 첫 요청이 탐지(wsl.exe 등)를 기다리지 않게 미리 한다.
-        await asyncio.to_thread(services.environments.detect)
         try:
+            # 첫 요청이 탐지(wsl.exe 등)를 기다리지 않게 미리 한다.
+            await asyncio.to_thread(services.environments.detect)
             yield
         finally:
             await services.aclose()
