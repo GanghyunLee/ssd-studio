@@ -113,7 +113,7 @@ providers:
   - id: codex
     kind: codex
   - id: claude
-    kind: claude            # Claude Code CLI. 구독 로그인 사용
+    kind: claude            # Claude Code CLI. 환경에 맞는 인증 자동 선택
     # api_key_env: ANTHROPIC_API_KEY   # API 키 인증도 쓰려면 환경 변수 "이름"을 적는다
   - id: local
     kind: local             # agent-loom Local LLM YAML (../agent-loom/examples/local-llm.example.yaml)
@@ -124,6 +124,8 @@ providers:
     model: my-model
     api_key_env: MY_API_KEY # 키 값은 파일에 적지 않는다
 ```
+
+사내 Claude Code가 커스텀 HTTPS `ANTHROPIC_BASE_URL`을 사용하면 Studio도 기본 `auth: auto`에서 게이트웨이를 감지한다. 설정이 들어 있는 환경에서 Studio를 시작한다. Claude Code 사용자 설정의 `apiKeyHelper`, API 키, Bearer 토큰, 커스텀 인증 헤더를 사용할 수 있다. 채팅의 모델 설정에서 **Claude Code 게이트웨이**를 선택할 수 있고, Provider의 기본으로 지정하려면 `auth: gateway`를 적는다. 사내 인증서가 필요한 경우 Claude Code 사용자 설정이나 Studio 시작 환경의 `NODE_EXTRA_CA_CERTS`에 사내 PEM 경로를 지정한다.
 
 | Provider | 시스템 프롬프트 | 권한 모드 | Tool |
 |---|---|---|---|

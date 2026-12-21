@@ -90,6 +90,32 @@ def test_inaccessible_release_does_not_look_up_to_date(make_studio: StudioFactor
     assert response.json()["error"]["code"] == "update_release_access"
 
 
+@pytest.mark.parametrize(
+    ("status", "headers", "message", "code"),
+    [
+        (403, {"X-RateLimit-Remaining": "0"}, "Forbidden", "update_rate_limited"),
+        (403, {"Retry-After": "60"}, "Forbidden", "update_rate_limited"),
+        (403, {}, "You have exceeded a secondary rate limit.", "update_rate_limited"),
+        (429, {}, "Too many requests", "update_rate_limited"),
+        (403, {}, "Forbidden", "update_release_forbidden"),
+    ],
+)
+def test_update_forbidden_or_rate_limited(
+    make_studio: StudioFactory,
+    github,
+    status: int,
+    headers: dict[str, str],
+    message: str,
+    code: str,
+) -> None:
+    mock, _, _ = github
+    mock(lambda _: httpx2.Response(status, headers=headers, json={"message": message}))
+    response = make_studio().client.get(_INFO)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == code
+    assert f"HTTP {status}" in response.json()["error"]["message"]
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 배포본")
 @pytest.mark.parametrize("failure", [None, "digest", "path", "redirect"])
 def test_prepare_release_uses_latest_network_settings_and_publishes_only_valid_zip(

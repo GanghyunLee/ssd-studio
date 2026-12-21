@@ -34,14 +34,14 @@ MOUNT_PATH = "/agent"
 PROVIDERS_PATH = "/api/studio/agent/providers"
 LOCAL_LLMS_PATH = "/api/studio/agent/local-llms"
 
-# 서버 환경에 있으면 Claude Code CLI가 인증에 쓰는 변수. agent_claude가 Run마다 CLI 환경에서
-# 직접 다루는 세 가지(API 키, Bearer 토큰, 구독 토큰)와 Bedrock API 키다. `providers.yaml`에 이름이
-# 없어도 터미널과 exec 자식 프로세스에는 넘기지 않는다. 모델이 `env`를 실행해 Tool 결과로 새는
-# 것을 막는다. `AWS_SECRET_ACCESS_KEY`·`AWS_SESSION_TOKEN`은 터미널의 `aws` 명령이 쓸 수 있어
-# 넣지 않는다.
+# Claude Code 인증에 쓰는 비밀 변수. `providers.yaml`에 이름이 없어도 터미널과 exec 자식
+# 프로세스에는 넘기지 않는다. 모델이 `env`를 실행해 Tool 결과로 새는 것을 막는다.
+# `AWS_SECRET_ACCESS_KEY`·`AWS_SESSION_TOKEN`은 터미널의 `aws` 명령이 쓸 수 있다.
 CREDENTIAL_ENV = (
     "ANTHROPIC_API_KEY",
     "ANTHROPIC_AUTH_TOKEN",
+    "ANTHROPIC_CUSTOM_HEADERS",
+    "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
     "CLAUDE_CODE_OAUTH_TOKEN",
     "AWS_BEARER_TOKEN_BEDROCK",
 )

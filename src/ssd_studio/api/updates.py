@@ -133,6 +133,23 @@ def _api_headers(accept: str, token: str | None) -> dict[str, str]:
     return headers
 
 
+def _rate_limited(response: httpx2.Response) -> bool:
+    if response.status_code == 429:
+        return True
+    if response.status_code != 403:
+        return False
+    if response.headers.get("X-RateLimit-Remaining") == "0" or "Retry-After" in response.headers:
+        return True
+    if "json" not in response.headers.get("Content-Type", ""):
+        return False
+    try:
+        body = response.json()
+    except ValueError:
+        return False
+    message = body.get("message") if isinstance(body, dict) else None
+    return isinstance(message, str) and "secondary rate limit" in message.casefold()
+
+
 async def _latest(
     client: httpx2.AsyncClient, token: str | None
 ) -> tuple[AvailableUpdate | None, _Asset | None]:
@@ -145,6 +162,19 @@ async def _latest(
             "GitHub 릴리스를 조회할 수 없습니다. 정식 릴리스 게시 여부와 "
             "비공개 저장소의 토큰 권한을 확인하세요.",
             code="update_release_access",
+        )
+    if _rate_limited(response):
+        raise UnavailableError(
+            f"GitHub API 요청 한도에 도달했습니다 (HTTP {response.status_code}). "
+            "잠시 뒤 다시 확인하거나 브라우저에서 릴리스 페이지를 여세요.",
+            code="update_rate_limited",
+        )
+    if response.status_code == 403:
+        raise UnavailableError(
+            "GitHub 릴리스 조회가 거부됐습니다 (HTTP 403). "
+            "사내 프록시에서 api.github.com 접근을 허용하는지 확인하세요. "
+            "토큰을 사용하는 경우 저장소 읽기 권한도 확인하세요.",
+            code="update_release_forbidden",
         )
     if not response.is_success:
         raise UnavailableError(f"GitHub 릴리스 조회에 실패했습니다 (HTTP {response.status_code}).")

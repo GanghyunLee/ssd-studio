@@ -11,6 +11,7 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
   const { reload, reloading } = useReloading(check);
   const checking = check.status === "loading" || reloading;
   const executable = prepared?.version === update?.version ? prepared?.executable : undefined;
+  const releaseUrl = update?.release_url ?? (check.error ? "https://github.com/GanghyunLee/ssd-studio/releases" : undefined);
 
   async function copyPath(path: string) {
     try {
@@ -30,10 +31,10 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
             {checking ? "GitHub 릴리스 확인 중…" : check.error ? "업데이트 확인 실패" :
               update ? `v${update.version} 업데이트 사용 가능` : "최신 버전입니다"}
           </div>
-          {update && (
+          {releaseUrl && (
             <div className="ss-settings-row__meta">
-              <a href={update.release_url} target="_blank" rel="noreferrer">GitHub 릴리스 보기</a>
-              {!update.asset_name && " · Windows x64 ZIP 없음"}
+              <a href={releaseUrl} target="_blank" rel="noreferrer">GitHub 릴리스 보기</a>
+              {update && !update.asset_name && " · Windows x64 ZIP 없음"}
             </div>
           )}
         </div>

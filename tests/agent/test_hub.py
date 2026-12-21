@@ -733,6 +733,8 @@ async def test_provider_key_variables_are_protected_before_an_app_uses_them(
     well_known = {
         "ANTHROPIC_API_KEY",
         "ANTHROPIC_AUTH_TOKEN",
+        "ANTHROPIC_CUSTOM_HEADERS",
+        "CLAUDE_CODE_CLIENT_KEY_PASSPHRASE",
         "CLAUDE_CODE_OAUTH_TOKEN",
         "AWS_BEARER_TOKEN_BEDROCK",
     }
@@ -925,7 +927,7 @@ def test_claude_api_key_comes_only_from_the_variable_named_in_the_entry(
     assert "sk-from-named-variable" not in repr(keyed)
 
 
-@pytest.mark.parametrize("auth", ["auto", "subscription", "api_key", "cloud"])
+@pytest.mark.parametrize("auth", ["auto", "subscription", "api_key", "cloud", "gateway"])
 def test_claude_default_auth_comes_only_from_the_entry(
     auth: str, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:

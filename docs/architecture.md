@@ -385,9 +385,10 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - 비용 보호를 위해 Studio는 `codex_model="gpt-6.2-sol"`로 고정한다. SDK 모델 목록에서 이 모델과 지원 추론 강도만 제공하고, Sol이 없거나 다른 모델 요청·응답이면 턴을 시작하지 않는다. Astra 또는 CLI 기본 모델로 대체하지 않는다. 실제 검증에도 이 규칙을 적용한다.
   - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex는 모델 설정에서 `계획`을 고를 수 있다. 이 모드에서는 조회 도구만 실행되며 계획은 채팅에 표시된다. 구현하려면 일반 실행 모드를 고르고 다음 메시지를 보낸다. Local LLM 위임은 지원하지 않는다.
   - 실제 모델을 쓰는 Studio 검증은 Codex에서는 GPT Sol, Claude에서는 가장 낮은 등급의 Haiku만 사용한다. 전송 전 모델 ID를 확인할 수 없으면 중단한다(AGENTS.md).
-  - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. 클라우드 공급자 설정이 없는 PC에서는 구독 로그인(`claude auth login`)이다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
+  - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
+  - Claude API 키 모드는 `api_key_env`가 가리키는 키를 `ANTHROPIC_API_KEY`로 CLI에 전달한다. Anthropic 호환 게이트웨이는 Studio 프로세스 환경의 `ANTHROPIC_BASE_URL`로 지정한다. agent-loom은 구독 모드에서 이 URL을 비우고, API 키 모드에서는 `ANTHROPIC_AUTH_TOKEN`을 비운다.
   - `api_key_env`가 없는 Claude 항목에서는 인증 선택의 "API 키"가 사용 불가로 보이고, 안내 문구가 `providers.yaml`의 실제 경로와 `api_key_env` 필드를 알려 준다(agent-loom 기본 안내인 `AGENT_CLAUDE_API_KEY`는 나오지 않는다).
-  - Claude `auth`: 채팅에서 처음 선택되는 인증(`auto` | `subscription` | `api_key` | `cloud`, 생략하면 `auto`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auto`는 agent-loom이 카탈로그를 만들 때마다 정한다. 클라우드 공급자가 감지되면(회사 PC처럼 Claude Code `settings.json`에 Bedrock 설정이 있으면) `cloud`, 아니면 `subscription`이다(agent-loom 15.7). `auth: api_key`인데 `api_key_env`가 없으면 그 항목은 설정 오류다. 모델 목록도 이 인증으로 조회하며, 이 인증을 쓸 수 없으면 기본 목록이 보인다(agent-loom 10.2, 14.5). 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
+  - Claude `auth`: 채팅에서 처음 선택되는 인증(`auto` | `subscription` | `api_key` | `cloud` | `gateway`, 생략하면 `auto`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auto`는 카탈로그를 만들 때 감지된 클라우드 공급자, 커스텀 HTTPS `ANTHROPIC_BASE_URL`, 구독 로그인 순으로 고른다(agent-loom 15.7). 게이트웨이는 기존 환경과 Claude Code 사용자 설정의 인증을 사용한다. `auth: api_key`에는 `api_key_env`가 필요하다. 게이트웨이 모드와 인증을 쓸 수 없는 경우에는 기본 모델 목록이 보인다. 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
   - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목은 만들지 않는다.
 - 설정 화면(Provider)에서 추가하는 Local LLM은 사용자가 주석을 달아 고치는 `providers.yaml`을 다시 쓰지 않고 `<data>/local-llms/<id>.yaml`에 agent-loom Local LLM YAML 그대로 둔다(`agent/local_llms.py`, REST는 4.2).
   - 파일 하나가 `kind: local` Provider 하나다. id는 파일 이름(`.yaml` 제외), 이름은 YAML의 `label`(없으면 id)이다. 목록에는 `providers.yaml` 항목 다음에 파일 이름 순으로 붙고 `managed: true`다. `.yaml`이 아닌 파일과 `.`으로 시작하는 파일(쓰는 중인 임시 파일)은 보지 않는다.
@@ -1109,6 +1110,7 @@ Frontend(vitest):
 ### 10.1 업데이트
 
 - 화면을 열면 인증된 `GET /api/studio/updates`로 `GanghyunLee/ssd-studio`의 GitHub 최신 정식 Release를 확인한다. 더 높은 버전이면 상단에 알리고 설정 → 정보에서 다시 확인할 수 있다. 버전은 정수 세 부분을 비교하고 초기 배포 태그 `v0.01`은 `0.0.1`로 취급한다. 조회 실패는 정보 화면에 표시한다.
+- 조회 응답이 사용량 제한을 나타내면 `update_rate_limited`, 그 외 HTTP 403은 `update_release_forbidden`으로 응답한다. 조회에 실패하면 정보 화면에 GitHub 릴리스 페이지 링크를 표시한다.
 - 응답은 `{current_version, update}`다. `update`는 새 버전이 없으면 null, 있으면 `{version, release_url, asset_name, can_prepare}`다. `asset_name`에는 Windows x64 ZIP 이름 또는 null이 들어간다. `win-x64.zip`과 이 장의 빌드 스크립트가 만드는 이름을 인식한다.
 - Windows의 인증된 `POST /api/studio/updates/prepare`는 `{version}`을 받아 현재 Release를 다시 확인한 뒤 해당 ZIP을 준비한다. GitHub 메타데이터의 크기와 제공된 SHA-256을 검증하고, 예상 배포 구조와 안전한 경로를 검사한 후 데이터 디렉터리의 `updates/<버전>-<릴리스 자산 ID>/SSDStudio/`에 완성된 폴더를 게시한다. 응답은 `{executable}`이다. 사용자는 현재 Studio를 종료한 후 새 실행 파일을 연다.
 - 확인과 다운로드는 SSD Studio 서버에서 agent-loom의 `create_http_client`를 사용한다. agent-loom 기본 경로의 `network.json`을 요청마다 읽고, 파일이 없으면 시스템 프록시와 시스템 CA를 사용한다. 저장된 수동 프록시, 프록시 제외 목록, PEM CA 설정도 같은 정책을 따른다. Studio 시작 시 `SSD_STUDIO_GITHUB_TOKEN`을 환경에서 읽어 제거하고 비공개 저장소 확인에 필요한 GitHub API 요청에 사용한다.

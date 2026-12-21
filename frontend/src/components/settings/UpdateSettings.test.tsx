@@ -44,6 +44,7 @@ it("shows a GitHub connection error and checks again from About", async () => {
   await user.click(screen.getByRole("tab", { name: "정보" }));
   const region = within(screen.getByRole("region", { name: "업데이트" }));
   expect(await region.findByRole("alert")).toHaveTextContent("GitHub 연결 실패");
+  expect(region.getByRole("link", { name: "GitHub 릴리스 보기" })).toHaveAttribute("href", "https://github.com/GanghyunLee/ssd-studio/releases");
   await user.click(region.getByRole("button", { name: "업데이트 확인" }));
   expect(await region.findByText("최신 버전입니다")).toBeVisible();
   expect(check).toHaveBeenCalledTimes(2);
