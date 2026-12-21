@@ -4,13 +4,15 @@ from __future__ import annotations
 
 import asyncio
 import hashlib
+import math
 import re
 import sys
 import zlib
 from collections.abc import AsyncIterator
-from contextlib import asynccontextmanager
+from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
+from time import monotonic, time
 from zipfile import BadZipFile
 
 import httpx2
@@ -33,6 +35,7 @@ GITHUB_TOKEN_ENV = "SSD_STUDIO_GITHUB_TOKEN"
 _REPO = "GanghyunLee/ssd-studio"
 _API = f"https://api.github.com/repos/{_REPO}/releases"
 _RELEASES = f"https://github.com/{_REPO}/releases"
+_PUBLIC_TAG_PATH = f"/{_REPO}/releases/tag/"
 _MAX_ZIP_BYTES = 1024**3
 _VERSION = re.compile(r"v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 _DOWNLOAD_HOSTS = {
@@ -40,6 +43,7 @@ _DOWNLOAD_HOSTS = {
     "objects.githubusercontent.com",
     "github-releases.githubusercontent.com",
 }
+_RELEASE_LOOKUP_ERRORS = (UnavailableError, httpx2.RequestError, httpx2.InvalidURL, TimeoutError)
 
 
 class _Asset(BaseModel):
@@ -75,6 +79,17 @@ class PrepareUpdate(BaseModel):
 
 class PreparedUpdate(BaseModel):
     executable: str
+
+
+class _RateLimited(UnavailableError):
+    def __init__(self, http_status: int, retry_at: float) -> None:
+        super().__init__(
+            f"GitHub API 요청 한도에 도달했습니다 (HTTP {http_status}). "
+            "잠시 뒤 다시 확인하거나 브라우저에서 릴리스 페이지를 여세요.",
+            code="update_rate_limited",
+        )
+        self.http_status = http_status
+        self.retry_at = retry_at
 
 
 def _version(tag: str) -> tuple[int, int, int]:
@@ -150,6 +165,44 @@ def _rate_limited(response: httpx2.Response) -> bool:
     return isinstance(message, str) and "secondary rate limit" in message.casefold()
 
 
+def _number_header(response: httpx2.Response, name: str) -> float:
+    try:
+        value = float(response.headers.get(name, "0"))
+    except ValueError:
+        return 0.0
+    return value if math.isfinite(value) else 0.0
+
+
+def _retry_at(response: httpx2.Response) -> float:
+    retry_after = _number_header(response, "Retry-After")
+    reset_after = 0.0
+    if response.headers.get("X-RateLimit-Remaining") == "0":
+        reset_after = _number_header(response, "X-RateLimit-Reset") - time()
+    wait = max(retry_after, reset_after)
+    return monotonic() + (wait if wait > 0 else 60.0)
+
+
+async def _latest_public_tag(client: httpx2.AsyncClient) -> str:
+    latest_url = httpx2.URL(f"{_RELEASES}/latest")
+    async with asyncio.timeout(8):
+        response = await client.get(latest_url, follow_redirects=False)
+    location = latest_url.join(response.headers.get("Location", ""))
+    if (
+        response.status_code not in {301, 302, 303, 307, 308}
+        or location.scheme != "https"
+        or location.host != "github.com"
+        or location.port not in (None, 443)
+        or location.userinfo
+        or location.query
+        or location.fragment
+        or not location.path.casefold().startswith(_PUBLIC_TAG_PATH.casefold())
+    ):
+        raise UnavailableError("GitHub 공개 릴리스 태그를 확인할 수 없습니다.")
+    tag = location.path[len(_PUBLIC_TAG_PATH) :]
+    _version(tag)
+    return tag
+
+
 async def _latest(
     client: httpx2.AsyncClient, token: str | None
 ) -> tuple[AvailableUpdate | None, _Asset | None]:
@@ -164,11 +217,7 @@ async def _latest(
             code="update_release_access",
         )
     if _rate_limited(response):
-        raise UnavailableError(
-            f"GitHub API 요청 한도에 도달했습니다 (HTTP {response.status_code}). "
-            "잠시 뒤 다시 확인하거나 브라우저에서 릴리스 페이지를 여세요.",
-            code="update_rate_limited",
-        )
+        raise _RateLimited(response.status_code, _retry_at(response))
     if response.status_code == 403:
         raise UnavailableError(
             "GitHub 릴리스 조회가 거부됐습니다 (HTTP 403). "
@@ -246,11 +295,43 @@ async def _download(
 def create_update_router(data_dir: Path, token: str | None = None) -> APIRouter:
     router = APIRouter(prefix="/updates")
     prepare_lock = asyncio.Lock()
+    api_lock = asyncio.Lock()
+    rate_limit: tuple[int, float] | None = None
+
+    async def latest_api(
+        client: httpx2.AsyncClient,
+    ) -> tuple[AvailableUpdate | None, _Asset | None]:
+        nonlocal rate_limit
+        async with api_lock:
+            if rate_limit is not None and monotonic() < rate_limit[1]:
+                raise _RateLimited(*rate_limit)
+            try:
+                return await _latest(client, token)
+            except _RateLimited as exc:
+                rate_limit = (exc.http_status, exc.retry_at)
+                raise
 
     @router.get("")
     async def check_update() -> UpdateStatus:
         async with _github_client() as client:
-            update, _ = await _latest(client, token)
+            tag = None
+            if not token:
+                # The API can still be reachable when the public web URL fails.
+                with suppress(*_RELEASE_LOOKUP_ERRORS):
+                    tag = await _latest_public_tag(client)
+                if tag is not None and _version(tag) <= _version(__version__):
+                    return UpdateStatus(current_version=__version__, update=None)
+            try:
+                update, _ = await latest_api(client)
+            except _RELEASE_LOOKUP_ERRORS:
+                if tag is None:
+                    raise
+                update = AvailableUpdate(
+                    version=tag.removeprefix("v"),
+                    release_url=f"{_RELEASES}/tag/{tag}",
+                    asset_name=None,
+                    can_prepare=False,
+                )
         return UpdateStatus(current_version=__version__, update=update)
 
     @router.post("/prepare")
@@ -258,7 +339,7 @@ def create_update_router(data_dir: Path, token: str | None = None) -> APIRouter:
         if sys.platform != "win32":
             raise UnsupportedError("업데이트 ZIP 준비는 Windows에서 지원됩니다.")
         async with prepare_lock, _github_client() as client:
-            update, asset = await _latest(client, token)
+            update, asset = await latest_api(client)
             if update is None or update.version != body.version or asset is None:
                 raise ConflictError("준비할 업데이트가 변경되었습니다. 업데이트를 다시 확인하세요.")
             root = data_dir / "updates"

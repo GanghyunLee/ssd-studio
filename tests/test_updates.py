@@ -52,6 +52,8 @@ def test_only_newer_stable_release_is_reported(
     mock, _, configs = github
 
     def release(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "github.com":
+            return httpx2.Response(404)
         assert str(request.url) == f"{updates._API}/latest"
         return httpx2.Response(
             200,
@@ -114,6 +116,80 @@ def test_update_forbidden_or_rate_limited(
     assert response.status_code == 503
     assert response.json()["error"]["code"] == code
     assert f"HTTP {status}" in response.json()["error"]["message"]
+
+
+def test_public_latest_installed_does_not_request_the_api(
+    make_studio: StudioFactory, github
+) -> None:
+    mock, _, _ = github
+
+    def redirect(request: httpx2.Request) -> httpx2.Response:
+        assert str(request.url) == f"{updates._RELEASES}/latest"
+        assert "Authorization" not in request.headers
+        return httpx2.Response(302, headers={"Location": f"{updates._PUBLIC_TAG_PATH}v0.0.2"})
+
+    mock(redirect)
+    response = make_studio().client.get(_INFO)
+    assert response.status_code == 200
+    assert response.json() == {"current_version": "0.0.2", "update": None}
+
+
+def test_public_link_remains_available_until_the_api_cooldown_ends(
+    make_studio: StudioFactory, github, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    mock, _, _ = github
+    tag = "v0.0.10"
+    api_calls = 0
+    now = [100.0]
+    monkeypatch.setattr(updates, "monotonic", lambda: now[0])
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        nonlocal api_calls
+        assert "Authorization" not in request.headers
+        if request.url.host == "github.com":
+            return httpx2.Response(302, headers={"Location": f"{updates._RELEASES}/tag/{tag}"})
+        assert str(request.url) == f"{updates._API}/latest"
+        api_calls += 1
+        if api_calls == 1:
+            return httpx2.Response(403, headers={"Retry-After": "120"})
+        return httpx2.Response(
+            200, json={"tag_name": tag, "draft": False, "prerelease": False, "assets": []}
+        )
+
+    mock(respond)
+    studio = make_studio()
+    for tick in (100.0, 219.0):
+        now[0] = tick
+        response = studio.client.get(_INFO)
+        assert response.status_code == 200
+        assert response.json()["update"] == {
+            "version": "0.0.10",
+            "release_url": f"{updates._RELEASES}/tag/{tag}",
+            "asset_name": None,
+            "can_prepare": False,
+        }
+    assert api_calls == 1
+    now[0] = 220.0
+    assert studio.client.get(_INFO).status_code == 200
+    assert api_calls == 2
+
+
+@pytest.mark.parametrize(
+    "location", ["https://example.test/GanghyunLee/ssd-studio/releases/tag/v0.0.10", "/login"]
+)
+def test_public_update_ignores_an_untrusted_redirect(make_studio: StudioFactory, github, location):
+    mock, _, _ = github
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if str(request.url) == f"{updates._RELEASES}/latest":
+            return httpx2.Response(302, headers={"Location": location})
+        assert str(request.url) == f"{updates._API}/latest"
+        return httpx2.Response(429)
+
+    mock(respond)
+    response = make_studio().client.get(_INFO)
+    assert response.status_code == 503
+    assert response.json()["error"]["code"] == "update_rate_limited"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 배포본")

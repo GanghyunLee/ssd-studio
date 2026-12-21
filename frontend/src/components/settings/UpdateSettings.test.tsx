@@ -49,3 +49,21 @@ it("shows a GitHub connection error and checks again from About", async () => {
   expect(await region.findByText("최신 버전입니다")).toBeVisible();
   expect(check).toHaveBeenCalledTimes(2);
 });
+
+it("keeps the release link when the public tag is known but asset information is unavailable", async () => {
+  const user = userEvent.setup();
+  renderStudio(<AppShell />, {
+    routes: {
+      "GET /api/studio/updates": {
+        ...available,
+        update: { ...available.update, asset_name: null, can_prepare: false },
+      },
+    },
+  });
+
+  await user.click(await screen.findByRole("button", { name: "v0.0.10 업데이트" }));
+  const region = within(screen.getByRole("region", { name: "업데이트" }));
+  expect(region.getByRole("link", { name: "GitHub 릴리스 보기" })).toHaveAttribute("href", available.update?.release_url);
+  expect(region.getByText(/릴리스 페이지에서 배포 파일 확인/)).toBeVisible();
+  expect(region.queryByRole("button", { name: "새 버전 준비" })).toBeNull();
+});

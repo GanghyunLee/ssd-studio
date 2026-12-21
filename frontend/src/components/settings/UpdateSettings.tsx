@@ -34,7 +34,7 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
           {releaseUrl && (
             <div className="ss-settings-row__meta">
               <a href={releaseUrl} target="_blank" rel="noreferrer">GitHub 릴리스 보기</a>
-              {update && !update.asset_name && " · Windows x64 ZIP 없음"}
+              {update && !update.asset_name && " · 릴리스 페이지에서 배포 파일 확인"}
             </div>
           )}
         </div>
