@@ -12,6 +12,10 @@ export function terminalPanelId(terminalId: string): string {
   return `ss-terminal-panel-${terminalId}`;
 }
 
+export function hasUnknownSshExit(terminal: Terminal): boolean {
+  return terminal.status === "exited" && terminal.environment.kind === "ssh" && terminal.exit_code === 255;
+}
+
 export interface TerminalTabsProps {
   terminals: Terminal[];
   activeId: string | null;
@@ -100,6 +104,9 @@ export function TerminalTabs({
           const meta = LOCATION_META[terminal.environment.location] ?? LOCATION_META.local;
           const { Icon } = meta;
           const exited = terminal.status === "exited";
+          const unknownSshExit = hasUnknownSshExit(terminal);
+          const exitCode = unknownSshExit ? null : terminal.exit_code;
+          const exitLabel = unknownSshExit ? "SSH 종료, 원격 결과 확인 불가" : `종료됨 코드 ${exitCode ?? "없음"}`;
           const agent = terminal.controller === "agent";
           const disconnected = connection[terminal.id] === "reconnecting";
           const devices = terminal.test_devices ?? [];
@@ -111,7 +118,7 @@ export function TerminalTabs({
             isArtifact && terminal.command ? `명령: ${terminal.command}` : null,
             devices.length > 0 ? `허용 디스크: ${devices.join(", ")}` : null,
             terminal.cwd,
-            exited ? `종료됨 (코드 ${terminal.exit_code ?? "?"})` : null,
+            exited ? exitLabel : null,
             agent ? "에이전트 실행 중" : null,
           ]
             .filter(Boolean)
@@ -120,7 +127,7 @@ export function TerminalTabs({
             terminal.title,
             meta.label,
             agent ? "에이전트 실행 중" : null,
-            exited ? `종료됨 코드 ${terminal.exit_code ?? "없음"}` : null,
+            exited ? exitLabel : null,
             unread.has(terminal.id) ? "새 출력" : null,
           ]
             .filter(Boolean)
@@ -168,8 +175,8 @@ export function TerminalTabs({
                   {!agent && unread.has(terminal.id) && !active && <span className="ss-tab__unread" aria-hidden />}
                   {disconnected && <Unplug size={11} aria-hidden className="ss-tab__offline" />}
                   {exited && (
-                    <span className="ss-tab__exit" aria-hidden data-exit={exitTone(terminal.exit_code)}>
-                      {terminal.exit_code ?? "–"}
+                    <span className="ss-tab__exit" aria-hidden data-exit={exitTone(exitCode)}>
+                      {exitCode ?? "–"}
                     </span>
                   )}
                 </button>

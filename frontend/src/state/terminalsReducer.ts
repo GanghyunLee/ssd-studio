@@ -17,8 +17,14 @@ export const initialTerminalsState: TerminalsState = { status: "loading", termin
 
 export function terminalsReducer(state: TerminalsState, action: TerminalsAction): TerminalsState {
   switch (action.type) {
-    case "loaded":
-      return { status: "ready", terminals: action.terminals, error: null };
+    case "loaded": {
+      const existing = new Map(state.terminals.map((terminal) => [terminal.id, terminal]));
+      const terminals = action.terminals.map((terminal) => {
+        const previous = existing.get(terminal.id);
+        return previous && isOlder(terminal, previous) ? previous : terminal;
+      });
+      return { status: "ready", terminals, error: null };
+    }
     case "failed":
       // Keep showing the last known list; only a first load failure is an error state.
       return state.status === "loading"
@@ -27,7 +33,8 @@ export function terminalsReducer(state: TerminalsState, action: TerminalsAction)
     case "upserted": {
       const index = state.terminals.findIndex((terminal) => terminal.id === action.terminal.id);
       if (index === -1) return { ...state, terminals: [...state.terminals, action.terminal] };
-      if (sameTerminal(state.terminals[index], action.terminal)) return state;
+      const previous = state.terminals[index];
+      if (previous && (isOlder(action.terminal, previous) || sameTerminal(previous, action.terminal))) return state;
       const terminals = state.terminals.slice();
       terminals[index] = action.terminal;
       return { ...state, terminals };
@@ -42,6 +49,7 @@ export function terminalsReducer(state: TerminalsState, action: TerminalsAction)
 function sameTerminal(a: Terminal | undefined, b: Terminal): boolean {
   return (
     a !== undefined &&
+    a.state_version === b.state_version &&
     a.title === b.title &&
     a.status === b.status &&
     a.exit_code === b.exit_code &&
@@ -57,6 +65,11 @@ function sameTerminal(a: Terminal | undefined, b: Terminal): boolean {
     sameList(a.test_devices, b.test_devices) &&
     a.test_devices_version === b.test_devices_version
   );
+}
+
+function isOlder(incoming: Terminal, current: Terminal): boolean {
+  return incoming.state_version != null && current.state_version != null &&
+    incoming.state_version < current.state_version;
 }
 
 function sameList(a: readonly string[] | undefined, b: readonly string[] | undefined): boolean {

@@ -1,7 +1,7 @@
 """터미널 세션 하나: 출력 수집, 구독자 배포, 입력 중재, 공유 명령 실행.
 
-스레드 규칙: PTY의 블로킹 read만 전용 스레드에서 돌고, 세션 상태는 전부 asyncio 루프
-스레드에서만 건드린다. 그래서 세션에는 락이 없다(쓰기 순서를 지키는 asyncio.Lock 제외).
+PTY 읽기는 전용 reader에서, 쓰기는 작업 스레드에서 실행한다. 루프는 쓰기 순서와 명령 추적을
+관리한다. 쓰기 스레드는 `_state_lock`으로 제어권과 쓰기 조건을 검사하고 입력 조각을 보낸다.
 
 입력 중재(docs/architecture.md 5.1)에서 정한 값과 규칙:
 
@@ -32,17 +32,21 @@ from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
+from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import (
     ArtifactDeployment,
+    ArtifactRun,
     CommandResult,
     Controller,
     Environment,
+    ShellCommand,
     ShellFamily,
     Terminal,
 )
-from ssd_studio.terminal.pty import PtyProcess, WriteGate
+from ssd_studio.terminal.integration import parse_marker
+from ssd_studio.terminal.pty import PtyProcess
 from ssd_studio.terminal.screen import ScreenText
 from ssd_studio.terminal.sentinel import END_ABRUPT, CommandScript, build_script, new_nonce
 
@@ -65,6 +69,9 @@ EXIT_AFTER_END_WAIT = 2.0
 CURSOR_REPORT_WINDOW = 2.0
 SUBSCRIBER_MAX_PENDING_CHARS = 4_000_000  # 구독자가 이만큼 밀리면 끊는다
 AGENT_COMMAND_LABEL_CHARS = 200
+INTEGRATION_WAIT = 12.0
+PROMPT_RETURN_WAIT = 2.0
+ARTIFACT_TIMEOUT = 300.0
 
 _OUTPUT_MERGE_CHARS = 65_536
 _PUMP_HIGH_WATER = 1 << 20  # 루프가 처리하지 못한 출력이 이만큼 쌓이면 reader를 멈춘다
@@ -108,6 +115,7 @@ class AgentState:
     user_activity: int
     """사용자 입력·제어권 회수 횟수. 승인 뒤 바뀌었는지 비교한다."""
     require_disk_inventory: bool = True
+    environment_unknown: bool = False
 
 
 WriteGuard = Callable[[AgentState], bool]
@@ -299,9 +307,18 @@ class _OutputPump:
 
 
 class _AgentCommand:
-    """실행 중인 에이전트 명령의 추적 상태."""
+    """터미널에 전송한 Studio 명령 하나의 추적 상태."""
 
-    def __init__(self, script: CommandScript, mark: int, done: asyncio.Future[None]) -> None:
+    def __init__(
+        self,
+        script: CommandScript,
+        mark: int,
+        done: asyncio.Future[None],
+        *,
+        nonce: str,
+        prompt_id: int | None,
+        artifact: bool = False,
+    ) -> None:
         self.script = script
         self.mark = mark  # 명령을 입력한 시점의 커서 줄
         self.scan_from = mark
@@ -313,6 +330,16 @@ class _AgentCommand:
         self.interrupted = False
         self.head: str | None = None  # 출력이 히스토리 한도를 넘을 때를 대비한 앞부분
         self.done = done
+        self.prompt_seen = asyncio.Event()
+        self.nonce = nonce
+        self.prompt_id = prompt_id
+        self.artifact = artifact
+        self.cancel_requested = False
+        self.osc_started = False
+        self.osc_code: int | None = None
+        self.osc_end: tuple[int, int] | None = None
+        self.returned = False
+        self.sentinel_completed = False
 
     def finish(self) -> None:
         if not self.done.done():
@@ -344,11 +371,11 @@ class TerminalSession:
         artifact_id: str | None = None,
         command: str | None = None,
         deployment: tuple[ArtifactDeployment, str] | None = None,
+        integration_scope: str | None = None,
     ) -> None:
         """`on_test_devices_cleared(reason)`: 셸이 끝나 허용 디스크 지정을 지웠을 때(`exited`).
 
-        `artifact_id`가 있으면 산출물 터미널이다(docs 9.3). 셸이 아니라 `command`를 실행하는
-        프로세스이므로 `run_command`를 받지 않고, 셸 프롬프트를 확인할 수 없다.
+        `artifact_id`가 있는 터미널은 `command` 실행 전용이다(docs 9.3).
         """
         self.id = terminal_id
         self.artifact_id = artifact_id
@@ -371,6 +398,7 @@ class TerminalSession:
         self.host_changed = False
 
         self._status: str = "running"
+        self._state_version = 0
         self._exit_code: int | None = None
         self._deployment: ArtifactDeployment | None = None
         self._deployment_pattern: re.Pattern[str] | None = None
@@ -400,6 +428,20 @@ class TerminalSession:
         # 포함) 안에 있을 수 있다. 허용 디스크 지정은 이 값이 거짓일 때만 적용한다.
         self._prompt_unknown = artifact_id is not None
         self._user_activity_count = 0  # 사용자 입력·제어권 회수 횟수
+        self._integration_scope = integration_scope
+        self._integration_started = asyncio.Event()
+        self._prompt_id: int | None = None
+        self._ready = False
+        self._user_command_id: int | None = None
+        self._user_seen_prompt: int | None = None
+        self._user_cancel_requested = False
+        self._shell_command: ShellCommand | None = None
+        self._artifact_run: ArtifactRun | None = None
+        self._artifact_task: asyncio.Task[None] | None = None
+        self._artifact_input_uncertain = False
+        self._artifact_reset_pending = False
+        self._nonce = int(new_nonce(), 16)
+        self._environment_unknown = environment.location == "remote"
         # 지정·역할(버전)과 사용자 조작 횟수를 바꾸는 쪽(루프 스레드)과 에이전트 입력 조각을 쓰는
         # 쪽(작업 스레드)의 경계. 쓰는 쪽은 PTY가 쓰기 가능해진 뒤 이 lock 안에서 `WriteGuard`를
         # 확인하고 그 조각을 쓴다. 그래서 지정 해제는 아직 써지지 않은 조각에 반드시 적용된다.
@@ -442,6 +484,11 @@ class TerminalSession:
             artifact_id=self.artifact_id,
             command=self._command_line,
             deployment=self._deployment,
+            shell_command=self._shell_command,
+            artifact_run=self._artifact_run,
+            artifact_rerun=self._artifact_rerun(),
+            artifact_ready=self._artifact_ready(),
+            state_version=self._state_version,
         )
 
     @property
@@ -457,7 +504,33 @@ class TerminalSession:
             prompt_unknown=self._prompt_unknown or self._lingering is not None,
             user_activity=self._user_activity_count,
             require_disk_inventory=self._require_disk_inventory,
+            environment_unknown=self._environment_unknown,
         )
+
+    def _artifact_rerun(self) -> Literal["same_tab", "new_tab"] | None:
+        if self.artifact_id is None or self._deployment is not None:
+            return None
+        if self._integration_scope is not None and self._status == "running":
+            return "same_tab"
+        return "new_tab"
+
+    def _artifact_ready(self) -> bool:
+        return (
+            self._artifact_rerun() == "same_tab"
+            and self._ready
+            and not self._artifact_input_uncertain
+            and not self._agent_busy
+            and self._command is None
+            and self._lingering is None
+        )
+
+    async def wait_for_integration(self) -> bool:
+        try:
+            async with asyncio.timeout(INTEGRATION_WAIT):
+                await self._integration_started.wait()
+        except TimeoutError:
+            self._integration_scope = None
+        return self._ready and self._status == "running"
 
     def read_output(self, lines: int) -> str:
         return "\n".join(self._screen.tail(lines))
@@ -523,6 +596,7 @@ class TerminalSession:
         return True
 
     def _emit_state(self) -> None:
+        self._state_version += 1
         event = StateEvent(self.snapshot())
         for subscription in list(self._subscribers):
             subscription.push(event)
@@ -608,19 +682,109 @@ class TerminalSession:
         event = OutputEvent(text)
         for subscription in list(self._subscribers):
             subscription.push(event)
+        callback = self._on_osc if self._integration_scope is not None else None
         if self._command is None and self._lingering is None:
-            self._screen.feed(text)
+            self._screen.feed(text, callback)
             return
         # 명령을 추적하는 동안에는 조금씩 그리며 표식을 찾는다. 한 번에 그리면 줄이 많은 출력에서
         # START 줄이 확인하기도 전에 히스토리 한도 밖으로 밀려날 수 있다.
         for offset in range(0, len(text), _SCAN_PIECE_CHARS):
-            self._screen.feed(text[offset : offset + _SCAN_PIECE_CHARS])
+            self._screen.feed(text[offset : offset + _SCAN_PIECE_CHARS], callback)
             self._scan_commands()
 
+    def _on_osc(self, text: str) -> None:
+        if self._integration_scope is None:
+            return
+        marker = parse_marker(text, self._integration_scope)
+        if marker is None:
+            return
+        tracked = self._command or self._lingering
+        if marker.run.startswith("p"):
+            prompt_id = int(marker.run[1:])
+            if marker.kind == "A":
+                self._on_prompt(prompt_id, tracked)
+            elif prompt_id == self._prompt_id and (tracked is None or not tracked.typed):
+                if marker.kind == "C" and self._user_seen_prompt != prompt_id:
+                    self._ready = False
+                    self._user_seen_prompt = prompt_id
+                    self._user_command_id = prompt_id
+                    self._user_cancel_requested = False
+                    self._shell_command = ShellCommand(source="user", status="running")
+                    self._emit_state()
+                elif marker.kind == "D" and self._user_command_id == prompt_id:
+                    self._user_command_id = None
+                    self._shell_command = ShellCommand(
+                        source="user",
+                        status="cancelled" if self._user_cancel_requested else "completed",
+                        exit_code=marker.code,
+                    )
+                    self._emit_state()
+        elif tracked is not None and tracked.typed and marker.run == tracked.nonce:
+            if marker.kind == "C" and not tracked.osc_started and not tracked.returned:
+                tracked.osc_started = True
+                tracked.out_start = self._screen.cursor_line
+                if tracked is self._command and not tracked.artifact and not tracked.done.done():
+                    self._shell_command = ShellCommand(source="agent", status="running")
+                    self._emit_state()
+            elif marker.kind == "D" and tracked.osc_started and tracked.osc_end is None:
+                tracked.osc_end = (self._screen.cursor_line, self._screen.cursor[1])
+                tracked.osc_code = marker.code
+                if marker.code is not None and not tracked.done.done():
+                    tracked.exit_code = marker.code
+                    tracked.end = tracked.osc_end
+                    tracked.finish()
+
+    def _on_prompt(self, prompt_id: int, tracked: _AgentCommand | None) -> None:
+        if self._prompt_id is None and prompt_id != 1:
+            return
+        if self._prompt_id is not None and prompt_id <= self._prompt_id:
+            return
+        self._prompt_id = prompt_id
+        self._integration_started.set()
+        self._ready = True
+        if self._artifact_reset_pending:
+            self._artifact_reset_pending = False
+            self._artifact_input_uncertain = False
+        if self._user_command_id is not None:
+            self._user_command_id = None
+            self._shell_command = ShellCommand(
+                source="user", status="cancelled" if self._user_cancel_requested else "unknown"
+            )
+        if (
+            tracked is not None
+            and tracked.typed
+            and tracked.prompt_id is not None
+            and not tracked.returned
+        ):
+            # The fallback END can appear in the same PTY chunk as A. Read it before settling.
+            self._scan(tracked)
+            if prompt_id == tracked.prompt_id + 1 and tracked.osc_code is not None:
+                if tracked.end is None:
+                    tracked.end = tracked.osc_end
+                tracked.exit_code = tracked.osc_code
+                tracked.abrupt = False
+            tracked.returned = True
+            tracked.finish()
+            tracked.prompt_seen.set()
+            if self._lingering is tracked:
+                self._lingering = None
+        self._emit_state()
+
     def _scan_commands(self) -> None:
-        if self._command is not None and self._scan(self._command):
-            self._command.finish()
-        if self._lingering is not None and self._scan(self._lingering):
+        tracked = self._command
+        if (
+            tracked is not None
+            and tracked.typed
+            and not tracked.returned
+            and self._scan(tracked)
+            and (tracked.prompt_id is None or tracked.sentinel_completed)
+        ):
+            tracked.finish()
+        if (
+            self._lingering is not None
+            and self._lingering.prompt_id is None
+            and self._scan(self._lingering)
+        ):
             # 시한을 넘긴 명령이 끝 표식을 냈다. 다음 에이전트 명령을 받을 수 있다. 그동안 보낸
             # 입력이 셸에 남아(먼저 친 글) 끝 표식 뒤에 실행될 수 있으므로 프롬프트로 돌아왔다고
             # 보지는 않는다(`_prompt_unknown`은 다음 정상 종료한 명령이 푼다).
@@ -633,6 +797,8 @@ class TerminalSession:
         if rest:
             self._handle_output(rest)
         self._status = "exited"
+        if self._user_command_id is not None:
+            self._shell_command = ShellCommand(source="user", status="shell_exited")
         if self._deployment is None:
             self._exit_code = code
         else:
@@ -649,10 +815,12 @@ class TerminalSession:
             self._test_devices = ()
             self._test_devices_version += 1
         self._exited.set()
+        self._integration_started.set()
         self._output_activity.set()
         self._lingering = None
         if self._command is not None:
             self._command.finish()
+            self._command.prompt_seen.set()
         self._user_activity.set()  # 사용자 입력을 기다리던 에이전트를 깨운다
         if self._agent_busy:
             # run_command가 곧 제어권을 놓으며 상태를 알린다. 종료 사실은 지금 알린다.
@@ -677,15 +845,19 @@ class TerminalSession:
             self._test_devices = ()
             self._test_devices_version += 1
         self._exited.set()
+        self._integration_started.set()
         self._output_activity.set()
         self._lingering = None
         if self._command is not None:
             self._command.finish()
+            self._command.prompt_seen.set()
         self._user_activity.set()
         for subscription in list(self._subscribers):
             subscription.close()
         for task in list(self._background):
             task.cancel()
+        if self._artifact_task is not None:
+            self._artifact_task.cancel()
         self._pump.stop()
         # taskkill/시그널 대기가 있어 스레드에서 실행한다.
         await asyncio.to_thread(self._proc.close)
@@ -703,6 +875,7 @@ class TerminalSession:
         agent_turn: int | None = None,
         command: _AgentCommand | None = None,
         guard: WriteGuard | None = None,
+        answering: _AgentCommand | None = None,
     ) -> bool:
         """PTY에 쓴다. 썼으면 True.
 
@@ -736,21 +909,46 @@ class TerminalSession:
                     "승인 뒤 허용 디스크 지정이나 터미널 상태가 바뀌어 입력하지 않았다",
                     code="approval_stale",
                 )
-            if command is not None:
-                command.typed = True
             if "\x03" in data:
                 # 쓰기 전에 기록한다. 셸의 반응이 쓰기 완료보다 먼저 처리될 수 있다.
                 self._interrupted_at = self._loop.time()
-            gate = self._write_gate(guard) if guard is not None else None
+            revoked = threading.Event()
+
+            @contextmanager
+            def gate() -> Iterator[bool]:
+                with self._state_lock:
+                    allowed = (
+                        not revoked.is_set()
+                        and self._status == "running"
+                        and (agent_turn is None or agent_turn == self._takeovers)
+                        and (answering is None or not answering.done.done())
+                        and (guard is None or guard(self.agent_state()))
+                    )
+                    if allowed and command is not None:
+                        command.typed = True
+                    if allowed and (agent_turn is not None or command is not None):
+                        self._ready = False
+                    yield allowed
+
+            checked = any(item is not None for item in (agent_turn, command, guard, answering))
             try:
                 # 자식이 입력을 읽지 않으면 블록할 수 있으므로 루프 밖에서 쓴다.
-                written = await asyncio.to_thread(self._proc.write, payload, gate)
+                written = await asyncio.to_thread(
+                    self._proc.write, payload, gate if checked else None
+                )
+            except asyncio.CancelledError:
+                revoked.set()
+                raise
             except OSError:
                 logger.debug("터미널 %s 쓰기 실패(종료 중)", self.id)
                 return False
             if written < len(payload):  # gate가 거짓이라 멈췄다
-                if command is not None:
-                    command.typed = written > 0
+                if self._status != "running" or (
+                    agent_turn is not None and agent_turn != self._takeovers
+                ):
+                    return False
+                if answering is not None and answering.done.done():
+                    raise self._artifact_idle()
                 if written > 0:
                     await self._discard_partial_line()
                 raise ConflictError(
@@ -759,16 +957,6 @@ class TerminalSession:
                     code="approval_stale",
                 )
         return True
-
-    def _write_gate(self, guard: WriteGuard) -> WriteGate:
-        """작업 스레드가 조각마다 부르는 확인. `_state_lock`을 잡은 채 조각을 쓰게 한다."""
-
-        @contextmanager
-        def gate() -> Iterator[bool]:
-            with self._state_lock:
-                yield guard(self.agent_state())
-
-        return gate
 
     async def _discard_partial_line(self) -> None:
         """쓰다 멈춘 줄을 버린다. 끝의 Enter를 쓰기 전이라 셸은 아직 실행하지 않았다.
@@ -825,16 +1013,44 @@ class TerminalSession:
                 "에이전트가 이 터미널을 사용 중이다. 제어권을 가져온 뒤 입력하라",
                 code="agent_in_control",
             )
+        answering = None
+        if self._artifact_rerun() == "same_tab":
+            run = self._command or self._lingering
+            if data == "\x03" and (run is None or run.done.done()):
+                self._artifact_reset_pending = True
+            else:
+                answering = self._artifact_input_target()
+                if data != "\x03":
+                    self._artifact_input_uncertain = True
+        if answering is not None and "\x03" in data:
+            answering.cancel_requested = True
+        if self._user_command_id is not None and "\x03" in data:
+            self._user_cancel_requested = True
         self._user_partial = not data.endswith(_LINE_END)
         self._last_user_input = self._loop.time()
         with self._state_lock:
             self._user_activity_count += 1
             self._prompt_unknown = True
+            self._environment_unknown = True
+            self._ready = False
         self._user_activity.set()
         # 사용자가 손을 댔으면 남아 있던 에이전트 명령의 상태는 더 믿을 수 없다.
-        self._lingering = None
+        if self._prompt_id is None:
+            self._lingering = None
         self._set_controller("user", None)
-        await self._write(data)
+        await self._write(data, answering=answering)
+
+    @staticmethod
+    def _artifact_idle() -> ConflictError:
+        return ConflictError("실행 중인 산출물에만 입력할 수 있다", code="artifact_idle")
+
+    def _artifact_input_target(self) -> _AgentCommand | None:
+        if self._artifact_rerun() != "same_tab":
+            return None
+        run = self._command or self._lingering
+        if run is None or not run.typed or run.done.done():
+            raise self._artifact_idle()
+        return run
 
     def _user_typing_until(self) -> float | None:
         """사용자가 입력 중이면 그 상태가 저절로 끝나는 시각, 아니면 None."""
@@ -889,6 +1105,8 @@ class TerminalSession:
         self._agent_busy = False
         if self._controller == "agent":
             self._set_controller("none", None)
+        elif self._artifact_ready():
+            self._emit_state()
 
     async def send_agent_input(self, text: str, *, guard: WriteGuard | None = None) -> None:
         """에이전트가 실행 중인 프로그램에 답한다. 줄바꿈은 Enter(CR)로 보낸다.
@@ -900,6 +1118,10 @@ class TerminalSession:
         if len(text) > MAX_AGENT_INPUT_CHARS:
             raise InvalidRequestError("입력이 너무 길다", code="input_too_long")
         self._require_running()
+        if self._artifact_rerun() == "same_tab":
+            raise ConflictError(
+                "전용 산출물 셸에는 에이전트 입력을 보낼 수 없다", code="not_shell_terminal"
+            )
         turn = await self._acquire_agent(None, new_command=False)
         try:
             data = text.replace("\r\n", "\r").replace("\n", "\r")
@@ -908,8 +1130,10 @@ class TerminalSession:
                 if turn != self._takeovers:
                     raise self._taken_over()
                 raise ConflictError("터미널에 쓸 수 없다(종료 중)", code="terminal_exited")
-            self._prompt_unknown = True
-            if "\x03" in text:
+            with self._state_lock:
+                self._prompt_unknown = True
+                self._environment_unknown = True
+            if "\x03" in text and self._prompt_id is None:
                 # 에이전트가 스스로 중단시켰다. Ctrl-C가 실제로 간 뒤에만 남은 명령 추적을 푼다.
                 # 가지 않았는데 풀면 다음 명령이 실행 중인 프로그램의 입력으로 들어간다.
                 self._lingering = None
@@ -917,25 +1141,91 @@ class TerminalSession:
             self._release_agent()
 
     async def takeover(self, *, interrupt: bool) -> None:
-        self._takeovers += 1  # 진행 중이던 에이전트 작업의 쓰기를 무효로 한다
         with self._state_lock:
+            self._takeovers += 1
             self._user_activity_count += 1
             self._prompt_unknown = True
+            self._environment_unknown = True
         command = self._command
         # 아직 쓰기 시작하지 않은 명령(대기 중)은 중단시킬 것이 없고, 이후에도 쓰이지 않는다.
-        agent_running = (command is not None and command.typed) or self._lingering is not None
-        if command is not None:
+        active = command or self._lingering
+        agent_running = active is not None and active.typed and not active.done.done()
+        if command is not None and not command.artifact and not command.done.done():
             command.interrupted = True
             command.finish()
             self._output_activity.set()  # Ctrl-C 뒤의 대기 중이면 깨운다
-        self._lingering = None
+        if self._prompt_id is None:
+            self._lingering = None
         self._user_partial = False
         self._user_activity.set()  # 사용자 입력이 끝나기를 기다리던 에이전트를 깨운다
         self._set_controller("user", None)
         if interrupt and agent_running and self._status == "running":
+            if active is not None:
+                active.cancel_requested = True
             await self._write("\x03")
 
     # ---- 공유 명령 실행 ----
+
+    def _prepare_command(self, line: str, *, artifact: bool = False) -> _AgentCommand:
+        self._nonce = (self._nonce + 1) & 0xFFFFFFFF
+        nonce = f"{self._nonce:08x}"
+        script = build_script(
+            self.shell_family, line, nonce, scope=self._integration_scope, artifact=artifact
+        )
+        return _AgentCommand(
+            script,
+            self._screen.cursor_line,
+            self._loop.create_future(),
+            nonce=nonce,
+            prompt_id=self._prompt_id,
+            artifact=artifact,
+        )
+
+    def start_artifact(self) -> None:
+        if self._artifact_rerun() != "same_tab" or self._command_line is None:
+            raise ConflictError(
+                "이 터미널에서는 새 탭에서 다시 실행해야 한다", code="rerun_unsupported"
+            )
+        if not self._artifact_ready():
+            raise ConflictError("산출물 셸이 아직 입력을 받을 수 없다", code="terminal_busy")
+        tracked = self._prepare_command(self._command_line, artifact=True)
+        self._command = tracked
+        self._ready = False
+        self._artifact_run = ArtifactRun(id=tracked.nonce, source="artifact", status="running")
+        self._artifact_task = self._loop.create_task(self._run_artifact(tracked))
+        self._emit_state()
+
+    async def _run_artifact(self, tracked: _AgentCommand) -> None:
+        status: Literal["completed", "cancelled", "timed_out", "shell_exited", "unknown"]
+        try:
+            tracked.scan_from = self._screen.screen_line
+            async with asyncio.timeout(ARTIFACT_TIMEOUT):
+                if await self._write(tracked.script.text, command=tracked):
+                    await asyncio.shield(tracked.done)
+            if self._status == "exited" and not tracked.returned:
+                status = "shell_exited"
+            elif tracked.cancel_requested:
+                status = "cancelled"
+            elif tracked.exit_code is not None:
+                status = "completed"
+            else:
+                status = "unknown"
+        except TimeoutError:
+            status = "timed_out"
+        except ConflictError:
+            status = "unknown"
+        finally:
+            self._command = None
+            self._artifact_task = None
+        if self._status == "running" and tracked.typed and not tracked.returned:
+            self._lingering = tracked
+        self._artifact_run = ArtifactRun(
+            id=tracked.nonce,
+            source="artifact",
+            status=status,
+            exit_code=tracked.exit_code if status in ("completed", "cancelled") else None,
+        )
+        self._emit_state()
 
     async def run_command(
         self,
@@ -948,21 +1238,27 @@ class TerminalSession:
         돌아왔다고 보고, 그렇지 않으면(시한 초과, 중단, 취소) 알 수 없는 상태로 둔다."""
         if self.artifact_id is not None:
             raise ConflictError(
-                "산출물 터미널은 셸이 아니어서 명령을 실행할 수 없다", code="not_shell_terminal"
+                "산출물 전용 터미널에서 에이전트 명령을 실행할 수 없다", code="not_shell_terminal"
             )
         self._require_running()
         if timeout <= 0:
             raise InvalidRequestError("timeout은 0보다 커야 한다", code="invalid_timeout")
-        script = build_script(self.shell_family, command, new_nonce())
+        # Validate before acquiring control, even when no PTY bytes can be sent yet.
+        tracked = self._prepare_command(command)
         label = command.strip()
         if len(label) > AGENT_COMMAND_LABEL_CHARS:
             label = label[:AGENT_COMMAND_LABEL_CHARS] + "…"
         turn = await self._acquire_agent(label, new_command=True)
-        tracked = _AgentCommand(script, self._screen.cursor_line, self._loop.create_future())
+        if self._prompt_id is not None and not self._ready:
+            self._release_agent()
+            raise ConflictError("셸이 프롬프트로 돌아오지 않았다", code="terminal_busy")
+        tracked.prompt_id = self._prompt_id
         self._command = tracked
         timed_out = False
+        previous_command = self._shell_command
         try:
-            await self._settle_after_interrupt(tracked)
+            if tracked.prompt_id is None:
+                await self._settle_after_interrupt(tracked)
             # 기다리는 동안 사용자가 제어권을 가져갔거나 셸이 끝났으면 입력하지 않는다.
             if not tracked.done.done():
                 prefix = _LINE_CLEAR[self.shell_family] if self._user_partial else ""
@@ -972,26 +1268,57 @@ class TerminalSession:
                 # 옮겨 그릴 때도 있다(크기 변경 직후). nonce가 명령마다 달라 화면 전체를 봐도 된다.
                 tracked.scan_from = self._screen.screen_line
                 if await self._write(
-                    prefix + script.text, agent_turn=turn, command=tracked, guard=guard
+                    prefix + tracked.script.text, agent_turn=turn, command=tracked, guard=guard
                 ):
                     try:
                         async with asyncio.timeout(timeout):
                             await asyncio.shield(tracked.done)
                     except TimeoutError:
                         timed_out = not tracked.done.done()
-                    if tracked.abrupt and not tracked.interrupted:
+                    if tracked.abrupt and tracked.prompt_id is None and not tracked.interrupted:
                         await self._settle_abrupt_end(tracked)
+                    if (
+                        tracked.prompt_id is not None
+                        and tracked.exit_code is not None
+                        and not tracked.returned
+                    ):
+                        # Native OSC D can arrive before ConPTY flushes the next prompt.
+                        # Give ordinary sequential tool calls a chance to use that prompt.
+                        try:
+                            async with asyncio.timeout(PROMPT_RETURN_WAIT):
+                                await tracked.prompt_seen.wait()
+                        except TimeoutError:
+                            pass
         except asyncio.CancelledError:
             # 호출자가 취소해도 이미 쓰기 시작한 명령은 터미널에서 계속 돈다.
-            if self._status == "running" and tracked.typed and tracked.end is None:
+            if (
+                self._status == "running"
+                and tracked.typed
+                and not tracked.returned
+                and (tracked.prompt_id is not None or tracked.end is None)
+            ):
                 self._lingering = tracked
             if tracked.typed:
                 self._prompt_unknown = True
+                self._shell_command = ShellCommand(source="agent", status="cancelled")
+            else:
+                self._shell_command = previous_command
+            raise
+        except ConflictError:
+            self._shell_command = (
+                ShellCommand(source="agent", status="unknown")
+                if tracked.typed
+                else previous_command
+            )
+            if tracked.typed and tracked.prompt_id is not None and not tracked.returned:
+                self._lingering = tracked
             raise
         finally:
             self._command = None
             self._release_agent()
         if not tracked.typed:
+            self._shell_command = previous_command
+            self._emit_state()
             # 입력하기 전에 사용자가 제어권을 가져갔거나(Ctrl-C 뒤의 대기, 쓰기 락 대기 중) 셸이
             # 끝났다. 실행되지 않은 명령을 "실행 중 중단"으로 보고하지 않고 send_agent_input과
             # 같은 오류를 낸다.
@@ -999,17 +1326,49 @@ class TerminalSession:
             if turn != self._takeovers:
                 raise self._taken_over()
             raise ConflictError("터미널에 쓸 수 없다(종료 중)", code="terminal_exited")
-        if timed_out and self._status == "running":
+        if self._status == "running" and (
+            timed_out or (tracked.prompt_id is not None and not tracked.returned)
+        ):
             self._lingering = tracked
         # 끝 표식을 본 정상 종료만 프롬프트로 돌아왔다고 본다.
-        self._prompt_unknown = timed_out or tracked.interrupted or tracked.end is None
+        self._prompt_unknown = (
+            timed_out
+            or tracked.interrupted
+            or tracked.exit_code is None
+            or (tracked.prompt_id is not None and not tracked.returned)
+        )
+        shell_exited = self._status == "exited" and tracked.exit_code is None
+        if (
+            tracked.returned
+            and tracked.sentinel_completed
+            and not self._prompt_unknown
+            and self._controller != "user"
+        ):
+            self._environment_unknown = False
+        self._shell_command = ShellCommand(
+            source="agent",
+            status=(
+                "timed_out"
+                if timed_out
+                else "cancelled"
+                if tracked.interrupted
+                else "shell_exited"
+                if shell_exited
+                else "completed"
+                if tracked.exit_code is not None
+                else "unknown"
+            ),
+            exit_code=None if timed_out or tracked.interrupted else tracked.exit_code,
+        )
+        self._emit_state()
         output, truncated = self._collect_output(tracked)
         return CommandResult(
             output=output,
-            exit_code=tracked.exit_code,
+            exit_code=None if timed_out or tracked.interrupted else tracked.exit_code,
             timed_out=timed_out,
             interrupted=tracked.interrupted,
             truncated=truncated,
+            shell_exited=shell_exited,
         )
 
     async def _settle_abrupt_end(self, tracked: _AgentCommand) -> None:
@@ -1028,6 +1387,13 @@ class TerminalSession:
             for _, end, text in lines:
                 if tracked.script.start.search(text):
                     tracked.out_start = end
+                    if (
+                        tracked is self._command
+                        and not tracked.artifact
+                        and not tracked.done.done()
+                    ):
+                        self._shell_command = ShellCommand(source="agent", status="running")
+                        self._emit_state()
                     break
         # END는 START 아래쪽에서만, START를 본 뒤에만 찾지 않는다. 명령이 커서를 화면 위로 옮겨
         # 다시 그리면 END가 START보다 위에 찍히거나 START 줄이 덮어쓰인다. 숫자까지 채워진 END는
@@ -1039,7 +1405,9 @@ class TerminalSession:
                 if found.group(1) == END_ABRUPT:
                     tracked.abrupt = True
                 else:
-                    tracked.exit_code = int(found.group(1))
+                    if tracked.osc_code is None:
+                        tracked.exit_code = int(found.group(1))
+                    tracked.sentinel_completed = True
                 return True
         # 화면에 있는 줄은 아직 쓰이는 중이거나 다시 그려질 수 있어 다음에 다시 본다. 화면 위로 걸친
         # 줄의 앞부분은 logical_lines가 거슬러 올라가 붙여 준다.

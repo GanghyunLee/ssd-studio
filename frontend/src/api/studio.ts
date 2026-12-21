@@ -139,6 +139,8 @@ export function createStudioApi(http: HttpClient) {
     closeTerminal: (terminalId: string) => http.delete(terminalPath(terminalId)),
     takeoverTerminal: (terminalId: string, input: TakeoverInput) =>
       http.post<Terminal>(`${terminalPath(terminalId)}/takeover`, input),
+    rerunTerminalArtifact: (terminalId: string) =>
+      http.post<Terminal>(`${terminalPath(terminalId)}/rerun`),
     /** Replaces the allowed paths and optionally sets the inventory requirement. */
     setTerminalTestDevices: (
       terminalId: string, devices: string[], version: number, disksVersion?: number, requireDiskInventory?: boolean,

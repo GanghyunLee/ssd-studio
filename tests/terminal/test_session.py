@@ -9,6 +9,7 @@ import threading
 import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import nullcontext
+from dataclasses import replace
 from typing import Any
 
 import pytest
@@ -116,6 +117,10 @@ def nonce_of(written: bytes) -> str:
     return found.group(1).decode()
 
 
+def osc(kind: str, scope: str, run: str, end: str = "\x07") -> str:
+    return f"\x1b]133;{kind};sds={scope}:{run}{end}"
+
+
 def shell_reply(output: str = "out", code: int = 0) -> Callable[[bytes], bytes | None]:
     """명령 줄을 받으면 되울림, START, 출력, END, 프롬프트를 돌려주는 셸 흉내."""
 
@@ -139,11 +144,14 @@ class Fixture:
         self.family: ShellFamily = "posix"
         self.spawn_error: OSError | None = None
         self.loop = asyncio.get_running_loop()
+        self.integrate = False
+        self.prompt_on_launch = True
         self.service = TerminalService(
             self._resolve,
             self._notify,
             backend=self,
             resolve_command_launch=self._resolve_command,
+            resolve_integration=self._integration,
         )
         self.specs: list[LaunchSpec] = []
 
@@ -161,12 +169,24 @@ class Fixture:
     def _notify(self) -> None:
         self.notified += 1
 
+    def _integration(
+        self,
+        environment: Environment,
+        spec: LaunchSpec,
+        cwd: str | None,
+        scope: str,
+        artifact: bool,
+    ) -> LaunchSpec | None:
+        return replace(spec, argv=["osc", scope]) if self.integrate else None
+
     def spawn(self, spec: LaunchSpec, cols: int, rows: int) -> FakeProcess:
         if self.spawn_error is not None:
             raise self.spawn_error
         self.specs.append(spec)
         process = FakeProcess(self.loop)  # spawn은 작업 스레드에서 호출된다
         self.processes.append(process)
+        if spec.argv[0] == "osc" and self.prompt_on_launch:
+            process.emit(osc("A", spec.argv[1], "p1") + "$ ")
         return process
 
     async def open(self, family: ShellFamily = "posix") -> tuple[Terminal, FakeProcess]:
@@ -555,17 +575,18 @@ async def test_shell_exit_before_the_agent_command_was_typed(
     assert fx.service.get(terminal.id).controller == "none"
 
 
-async def test_takeover_during_the_agent_write_sends_ctrl_c_after_it(fx: Fixture) -> None:
+async def test_takeover_revokes_agent_write_waiting_for_the_pty(fx: Fixture) -> None:
     terminal, process = await fx.open()
     process.gate = threading.Event()
     task = asyncio.create_task(fx.service.run_command(terminal.id, "make all"))
-    await asyncio.sleep(0)  # 명령 줄 쓰기가 PTY에서 막힌다(이미 쓰기 시작했다)
-    takeover = asyncio.create_task(fx.service.takeover(terminal.id))
-    await asyncio.sleep(0)
+    await asyncio.sleep(0)  # The worker is waiting for the PTY before writing any bytes.
+    await fx.service.takeover(terminal.id)
+    user = asyncio.create_task(fx.service.write_user_input(terminal.id, "user\r"))
     process.gate.set()
-    await asyncio.wait_for(takeover, 10)
-    assert (await asyncio.wait_for(task, 10)).interrupted
-    assert SCRIPT in process.written[0] and process.written[1:] == [b"\x03"]
+    with pytest.raises(ConflictError, match="제어권"):
+        await asyncio.wait_for(task, 10)
+    await asyncio.wait_for(user, 10)
+    assert process.written == [b"user\r"]
 
 
 async def test_command_cancelled_before_it_was_typed_does_not_block_the_terminal(
@@ -1113,6 +1134,192 @@ async def test_artifact_terminal_is_not_a_shell(fx: Fixture) -> None:
     await process.wait_written(b"y\r")
     shell = await fx.service.create(ENVIRONMENT.id)
     assert shell.artifact_id is None and shell.command is None
+
+
+async def test_scoped_osc_tracks_user_without_restoring_permission(fx: Fixture) -> None:
+    fx.integrate = True
+    terminal, process = await fx.open()
+    scope = fx.specs[-1].argv[1]
+    subscription = fx.service.subscribe(terminal.id)
+    await fx.service.write_user_input(terminal.id, "false\r")
+    process.emit(osc("D;5", scope, "p1"))  # D without C is ignored.
+    process.emit(osc("C", scope, "p1", "\x1b"))
+    await next_output(subscription)
+    process.emit("\\")  # ST split after ESC.
+    started = await next_state(subscription, lambda t: t.shell_command is not None)
+    assert started.shell_command and started.shell_command.source == "user"
+    assert started.shell_command.status == "running"
+    process.emit(osc("D;12", "fedcba9876543210", "p1"))
+    process.emit(osc("D;7", scope, "p1") + osc("A", scope, "p2"))
+    done = await next_state(
+        subscription, lambda t: bool(t.shell_command and t.shell_command.exit_code)
+    )
+    assert done.shell_command and done.shell_command.exit_code == 7
+    assert fx.service.agent_state(terminal.id).environment_unknown
+    assert fx.service.agent_state(terminal.id).prompt_unknown
+    assert done.controller == "user"
+    subscription.close()
+
+
+async def test_persistent_artifact_requires_prompt_and_preserves_isolation(fx: Fixture) -> None:
+    fx.integrate = True
+    shell, _ = await fx.open()
+    fx.service.set_test_devices(shell.id, ["/dev/sdb"])
+    other = await fx.service.create(
+        ENVIRONMENT.id, workspace_id="other", command="tool", artifact_id="a1"
+    )
+    terminal = await fx.service.create(
+        ENVIRONMENT.id, workspace_id="first", command="tool", artifact_id="a1"
+    )
+    process = fx.processes[-1]
+    scope = fx.specs[-1].argv[1]
+    subscription = fx.service.subscribe(terminal.id)
+    first = nonce_of(await process.wait_written(SCRIPT))
+    process.emit(osc("D;42", scope, first) + osc("A", scope, "p1"))
+    with pytest.raises(ConflictError) as busy:
+        fx.service.rerun_artifact(terminal.id)
+    assert busy.value.code == "terminal_busy"
+    process.emit(osc("C", scope, first) + "first output\r\n" + osc("D;0", scope, first))
+    done = await next_state(
+        subscription, lambda t: bool(t.artifact_run and t.artifact_run.status == "completed")
+    )
+    assert done.artifact_run and done.artifact_run.exit_code == 0
+    assert not done.artifact_ready
+    with pytest.raises(ConflictError, match="아직"):
+        fx.service.rerun_artifact(terminal.id)
+    process.emit(osc("A", scope, "p2"))
+    await next_state(subscription, lambda t: t.artifact_ready)
+
+    rerun = fx.service.rerun_artifact(terminal.id)
+    assert rerun.id == terminal.id and rerun.workspace_id == "first" and rerun.status == "running"
+    assert rerun.artifact_run and rerun.artifact_run.id != first
+    second = rerun.artifact_run.id
+    with pytest.raises(ConflictError, match="아직"):
+        fx.service.rerun_artifact(terminal.id)
+    with pytest.raises(ConflictError) as agent_input:
+        await fx.service.send_agent_input(terminal.id, "anything\r")
+    assert agent_input.value.code == "not_shell_terminal"
+    await process.wait_written(second.encode())
+    # Old C/D events and a D with no C cannot take the place of the current sentinel.
+    process.emit(osc("C", scope, first) + osc("D;99", scope, first) + osc("D;42", scope, second))
+    process.emit(
+        f"__SDS_S_{second}__\r\nsecond output\r\n__SDS_E_{second}_7__\r\n" + osc("A", scope, "p3")
+    )
+    done = await next_state(
+        subscription,
+        lambda t: t.artifact_ready and bool(t.artifact_run and t.artifact_run.id == second),
+    )
+    assert done.artifact_run and done.artifact_run.exit_code == 7
+    assert "first output" in fx.service.read_output(terminal.id)
+    assert "second output" in fx.service.read_output(terminal.id)
+    assert len(fx.processes) == 3
+    assert fx.service.get(other.id).artifact_run == other.artifact_run
+    assert fx.service.get(other.id).workspace_id == "other"
+    assert fx.service.get(shell.id).test_devices == ["/dev/sdb"]
+    assert done.test_devices == []
+    subscription.close()
+
+
+async def test_artifact_timeout_late_markers_ctrl_c_and_shell_exit(
+    fx: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fx.integrate = True
+    monkeypatch.setattr(session_module, "ARTIFACT_TIMEOUT", 0.15)
+    terminal = await fx.service.create(ENVIRONMENT.id, command="tool", artifact_id="a1")
+    process = fx.processes[-1]
+    scope = fx.specs[-1].argv[1]
+    subscription = fx.service.subscribe(terminal.id)
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    timeout = await next_state(
+        subscription, lambda t: bool(t.artifact_run and t.artifact_run.status == "timed_out")
+    )
+    assert not timeout.artifact_ready
+    process.emit(osc("C", scope, nonce) + osc("D;0", scope, nonce) + osc("A", scope, "p2"))
+    late = await next_state(subscription, lambda t: t.artifact_ready)
+    assert late.artifact_run == timeout.artifact_run
+
+    monkeypatch.setattr(session_module, "ARTIFACT_TIMEOUT", 10)
+    cancelled = fx.service.rerun_artifact(terminal.id)
+    assert cancelled.artifact_run
+    await process.wait_written(cancelled.artifact_run.id.encode())
+    await fx.service.write_user_input(terminal.id, "\x03")
+    await process.wait_written(b"\x03")
+    with pytest.raises(ConflictError, match="아직"):
+        fx.service.rerun_artifact(terminal.id)
+    process.emit(osc("A", scope, "p3"))  # An interrupted shell can omit D altogether.
+    ready = await next_state(subscription, lambda t: t.artifact_ready)
+    assert ready.artifact_run and ready.artifact_run.status == "cancelled"
+
+    last = fx.service.rerun_artifact(terminal.id)
+    assert last.artifact_run
+    await process.wait_written(last.artifact_run.id.encode())
+    process.finish(5)
+    exited = await next_state(
+        subscription, lambda t: bool(t.artifact_run and t.artifact_run.status == "shell_exited")
+    )
+    assert (
+        exited.status == "exited" and exited.exit_code == 5 and exited.artifact_rerun == "new_tab"
+    )
+    subscription.close()
+
+
+async def test_failed_osc_initialization_falls_back_before_dispatch(
+    fx: Fixture,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    fx.integrate = True
+    fx.prompt_on_launch = False
+    monkeypatch.setattr(session_module, "INTEGRATION_WAIT", 0.05)
+    terminal, process = await fx.open()
+    assert fx.processes[0].closed and not fx.processes[0].written
+    process.reply = shell_reply("fallback", code=8)
+    result = await fx.service.run_command(terminal.id, "fallback")
+    assert (result.output, result.exit_code) == ("fallback", 8)
+    artifact = await fx.service.create(ENVIRONMENT.id, command="tool", artifact_id="a1")
+    assert fx.processes[-2].closed and not fx.processes[-2].written
+    assert fx.specs[-1].argv == ["fake", "-c", "tool"]
+    assert artifact.artifact_rerun == "new_tab" and not artifact.artifact_ready
+
+
+async def test_shared_late_osc_cannot_end_the_next_command(fx: Fixture) -> None:
+    fx.integrate = True
+    terminal, process = await fx.open()
+    scope = fx.specs[-1].argv[1]
+    previous = asyncio.create_task(fx.service.run_command(terminal.id, "first", timeout=0.1))
+    first = nonce_of(await process.wait_written(SCRIPT))
+    result = await asyncio.wait_for(previous, 2)
+    assert result.timed_out and result.exit_code is None
+
+    process.emit(osc("C", scope, first) + osc("D;9", scope, first))
+    with pytest.raises(ConflictError) as busy:
+        await fx.service.run_command(terminal.id, "second")
+    assert busy.value.code == "terminal_busy"
+    process.emit(osc("A", scope, "p2") + "returned\r\n")
+    sub = fx.service.subscribe(terminal.id)
+    try:
+        while "returned" not in fx.service.read_output(terminal.id):
+            await next_output(sub)
+    finally:
+        sub.close()
+    assert fx.service.agent_state(terminal.id).prompt_unknown
+    recorded = fx.service.get(terminal.id).shell_command
+    assert recorded is not None and recorded.status == "timed_out" and recorded.exit_code is None
+
+    def reply(data: bytes) -> bytes:
+        second = nonce_of(data)
+        return (
+            osc("C", scope, first)
+            + osc("D;9", scope, first)
+            + osc("C", scope, second)
+            + "current\r\n"
+            + osc("D;3", scope, second)
+            + osc("A", scope, "p3")
+        ).encode()
+
+    process.reply = reply
+    second = await fx.service.run_command(terminal.id, "second", timeout=2)
+    assert (second.output, second.exit_code, second.timed_out) == ("current", 3, False)
     with pytest.raises(InvalidRequestError):
         await fx.service.create(ENVIRONMENT.id, command="tool")  # artifact_id 없이
 

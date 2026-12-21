@@ -52,7 +52,14 @@ def new_nonce() -> str:
     return secrets.token_hex(4)
 
 
-def build_script(family: ShellFamily, command: str, nonce: str) -> CommandScript:
+def build_script(
+    family: ShellFamily,
+    command: str,
+    nonce: str,
+    *,
+    scope: str | None = None,
+    artifact: bool = False,
+) -> CommandScript:
     """`command`를 표식으로 감싼다. 안전하게 실행할 수 없는 명령은 InvalidRequestError."""
     command = command.replace("\r\n", "\n").replace("\r", "\n").strip("\n")
     if not command.strip():
@@ -72,9 +79,9 @@ def build_script(family: ShellFamily, command: str, nonce: str) -> CommandScript
                 code="unsupported_character",
             )
     if family == "posix":
-        line = _posix(command, nonce)
+        line = _posix(command, nonce, scope, artifact)
     elif family == "powershell":
-        line = _powershell(command, nonce)
+        line = _powershell(command, nonce, scope, artifact)
     else:
         line = _cmd(command, nonce)
     return CommandScript(
@@ -85,16 +92,23 @@ def build_script(family: ShellFamily, command: str, nonce: str) -> CommandScript
     )
 
 
-def _posix(command: str, nonce: str) -> str:
+def _posix(command: str, nonce: str, scope: str | None, artifact: bool) -> str:
     quoted = command.replace("'", "'\\''")
     # 앞의 공백: HISTCONTROL=ignorespace인 셸에서 히스토리에 남지 않는다.
+    osc_start = f"builtin printf '\\033]133;C;sds={scope}:{nonce}\\007'; " if scope else ""
+    osc_end = (
+        f"builtin printf '\\033]133;D;%s;sds={scope}:{nonce}\\007' \"$__sds_rc\"; " if scope else ""
+    )
+    status = "$?" if scope is None else "$__sds_rc"
+    save = "__sds_rc=$?; " if scope else ""
+    cd = 'builtin cd -- "$__sds_artifact_dir" && ' if artifact else ""
     return (
-        f" printf '__SDS_%s_{nonce}__\\n' S; eval '{quoted}'; "
-        f"printf '\\n__SDS_%s_{nonce}_%s__\\n' E \"$?\""
+        f" printf '__SDS_%s_{nonce}__\\n' S; {osc_start}{cd}eval '{quoted}'; {save}{osc_end}"
+        f"printf '\\n__SDS_%s_{nonce}_%s__\\n' E \"{status}\""
     )
 
 
-def _powershell(command: str, nonce: str) -> str:
+def _powershell(command: str, nonce: str, scope: str | None, artifact: bool) -> str:
     quoted = _PS_SINGLE_QUOTES.sub(r"\1\1", command)
     # - $LASTEXITCODE를 비워 이전 명령의 값에 속지 않는다.
     # - Invoke-Expression 뒤의 $?는 항상 참이라, 평가하는 문자열 안에서 $?를 받아 둔다.
@@ -107,14 +121,23 @@ def _powershell(command: str, nonce: str) -> str:
     #   출력되지 않는다.
     # - finally는 exit/break/Ctrl-C에도 표식을 찍는다. 이때는 $__sds가 비어 있어 `x`를 찍는다.
     # - 마지막 문장이 성공하면 0, 아니면 네이티브 exit code, 그것도 없으면 1.
+    start = f"__sdsOsc 'C;sds={scope}:{nonce}'; " if scope else ""
+    cd = (
+        "Set-Location -LiteralPath $global:__sdsArtifactDir -ErrorAction Stop; " if artifact else ""
+    )
+    end = (
+        f"if ($__sdsCode -ne '{END_ABRUPT}') {{ __sdsOsc \"D;$__sdsCode;sds={scope}:{nonce}\" }}; "
+        if scope
+        else ""
+    )
     return (
         "$global:LASTEXITCODE = $null; $__sds = $null; "
-        f"Write-Host ('__SDS_' + 'S_{nonce}__'); "
-        f"try {{ Invoke-Expression ('{quoted}' + \"`n\" + '$__sds = $?') | Out-Default }} "
+        f"Write-Host ('__SDS_' + 'S_{nonce}__'); {start}"
+        f"try {{ {cd}Invoke-Expression ('{quoted}' + \"`n\" + '$__sds = $?') | Out-Default }} "
         'catch { $__sds = $false; Write-Host "$_" -ForegroundColor Red } '
-        f'finally {{ Write-Host ("`n__SDS_E_{nonce}_" + '
-        f"$(if ($null -eq $__sds) {{ '{END_ABRUPT}' }} elseif ($__sds) {{ 0 }} "
-        "elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }) + '__') }"
+        f"finally {{ $__sdsCode = $(if ($null -eq $__sds) {{ '{END_ABRUPT}' }} "
+        "elseif ($__sds) { 0 } elseif ($LASTEXITCODE) { $LASTEXITCODE } else { 1 }); "
+        f"{end}Write-Host (\"`n__SDS_E_{nonce}_\" + $__sdsCode + '__') }}"
     )
 
 

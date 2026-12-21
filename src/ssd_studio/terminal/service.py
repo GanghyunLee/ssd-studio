@@ -3,12 +3,8 @@
 사용자(WebSocket)와 에이전트(Tool)가 같은 세션을 쓴다. 모든 메서드는 서버의 asyncio 루프
 스레드에서 호출한다.
 
-`run_command`의 알려진 한계:
-- 세션의 셸 종류는 생성 시의 `LaunchSpec.shell_family`로 고정된다. 사용자가 세션 안에서 다른
-  프로그램(ssh, python REPL, 다른 셸)을 띄워 두면 표식 문법이 맞지 않아 시한 초과로 끝난다.
-- 셸이 프롬프트에서 입력을 기다리는지 알 수 없다. SSH 터미널이 아직 비밀번호를 묻고 있을 때
-  명령을 보내면 그 입력으로 들어간다.
-- 명령과 표식은 터미널에 그대로 보이고 셸 히스토리에도 남을 수 있다.
+OSC 133 통합을 확인한 셸에서는 시작한 셸의 프롬프트에서 명령을 보낸다. 선행 프롬프트를
+확인할 수 없는 셸은 기존 sentinel을 쓰므로 현재 프로그램과 셸 문법을 확인할 수 없다.
 """
 
 from __future__ import annotations
@@ -29,7 +25,8 @@ from ssd_studio.models import (
     ShellFamily,
     Terminal,
 )
-from ssd_studio.terminal.pty import PtyBackend, default_backend
+from ssd_studio.terminal.pty import PtyBackend, PtyProcess, default_backend
+from ssd_studio.terminal.sentinel import build_script
 from ssd_studio.terminal.session import AgentState, Subscription, TerminalSession, WriteGuard
 
 logger = logging.getLogger(__name__)
@@ -51,6 +48,7 @@ TestDevicesCleared = Callable[[str, str], None]
 ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
 # (environment_id, command, cwd) → 명령 한 줄을 실행하고 끝나는 프로세스(산출물 터미널, docs 9.3)
 ResolveCommandLaunch = Callable[[str, str, str | None], tuple[Environment, LaunchSpec]]
+ResolveIntegration = Callable[[Environment, LaunchSpec, str | None, str, bool], LaunchSpec | None]
 
 
 def _check_size(cols: int, rows: int) -> None:
@@ -70,6 +68,7 @@ class TerminalService:
         backend: PtyBackend | None = None,
         on_test_devices_cleared: TestDevicesCleared | None = None,
         resolve_command_launch: ResolveCommandLaunch | None = None,
+        resolve_integration: ResolveIntegration | None = None,
     ) -> None:
         """`resolve_launch(environment_id, cwd)`는 대화형 셸의 실행 명세를 돌려준다.
         `resolve_command_launch(environment_id, command, cwd)`는 산출물 터미널의 실행 명세다.
@@ -79,6 +78,7 @@ class TerminalService:
         """
         self._resolve_launch = resolve_launch
         self._resolve_command_launch = resolve_command_launch
+        self._resolve_integration = resolve_integration
         self._notify_callback = notify
         self._on_test_devices_cleared = on_test_devices_cleared
         self._backend = backend if backend is not None else default_backend()
@@ -114,9 +114,7 @@ class TerminalService:
         artifact_id: str | None = None,
         deployment: tuple[ArtifactDeployment, str, LaunchSpec] | None = None,
     ) -> Terminal:
-        """새 터미널. `command`가 있으면 셸 대신 그 명령 한 줄을 실행하고 끝나는 산출물 터미널이다
-        (`artifact_id`와 함께 준다, docs 9.3). 산출물 터미널은 `run_command`와 허용 디스크 지정을
-        받지 않는다(`not_shell_terminal`)."""
+        """새 셸이나 `command` 실행 전용 산출물 터미널을 연다(docs 9.3)."""
         if self._closed:
             raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
         if (command is None) != (artifact_id is None):
@@ -137,9 +135,86 @@ class TerminalService:
             raise UnavailableError("명령 터미널을 열 수 없다", code="unsupported")
         else:
             environment, spec = self._resolve_command_launch(environment_id, command, cwd)
+        scope = secrets.token_hex(8)
+        integration = None
+        if self._resolve_integration is not None and deployment is None:
+            integration = self._resolve_integration(
+                environment, spec, cwd, scope, command is not None
+            )
+            if integration is not None and command is not None:
+                try:
+                    build_script(integration.shell_family, command, "00000000", scope=scope)
+                except InvalidRequestError:
+                    integration = None  # Preserve commands valid only for a one-shot launch.
+        terminal_id = secrets.token_hex(6)
+
+        async def open_session(
+            launch: LaunchSpec, integration_scope: str | None
+        ) -> TerminalSession:
+            proc = await self._spawn(environment, launch, cols, rows)
+            session = TerminalSession(
+                terminal_id=terminal_id,
+                title=title or environment.label,
+                environment=environment,
+                shell_family=launch.shell_family,
+                proc=proc,
+                cols=cols,
+                rows=rows,
+                workspace_id=workspace_id,
+                cwd=cwd,
+                artifact_id=artifact_id,
+                command=command,
+                deployment=terminal_deployment,
+                integration_scope=integration_scope,
+                on_change=self._notify,
+                on_test_devices_cleared=lambda reason: self._devices_cleared(terminal_id, reason),
+            )
+            session.start()
+            return session
+
+        session: TerminalSession | None = None
+        try:
+            if integration is not None:
+                try:
+                    session = await open_session(integration, scope)
+                except UnavailableError:
+                    if self._closed:
+                        raise
+                if session is not None:
+                    if not await session.wait_for_integration():
+                        await session.dispose()
+                        session = None
+                    elif command is not None:
+                        session.start_artifact()
+            if session is None:
+                session = await open_session(spec, None)
+            if self._closed:
+                raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
+        except BaseException:
+            if session is not None:
+                await session.dispose()
+            raise
+        if self._host_generations.get(environment_id, 0) != generation:
+            session.host_changed = True
+        self._sessions[terminal_id] = session
+        self._notify()
+        return session.snapshot()
+
+    async def _spawn(
+        self, environment: Environment, spec: LaunchSpec, cols: int, rows: int
+    ) -> PtyProcess:
+        spawn = asyncio.create_task(asyncio.to_thread(self._backend.spawn, spec, cols, rows))
         try:
             # ConPTY 생성과 프로세스 시작은 수십 ms 이상 걸릴 수 있다.
-            proc = await asyncio.to_thread(self._backend.spawn, spec, cols, rows)
+            proc = await asyncio.shield(spawn)
+        except asyncio.CancelledError:
+            try:
+                proc = await spawn
+            except OSError:
+                pass
+            else:
+                await asyncio.to_thread(proc.close)
+            raise
         except OSError as exc:
             raise UnavailableError(
                 f"{environment.label} 터미널을 시작할 수 없다: {exc}", code="spawn_failed"
@@ -147,28 +222,11 @@ class TerminalService:
         if self._closed:
             await asyncio.to_thread(proc.close)
             raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
-        terminal_id = secrets.token_hex(6)
-        session = TerminalSession(
-            terminal_id=terminal_id,
-            title=title or environment.label,
-            environment=environment,
-            shell_family=spec.shell_family,
-            proc=proc,
-            cols=cols,
-            rows=rows,
-            workspace_id=workspace_id,
-            cwd=cwd,
-            artifact_id=artifact_id,
-            command=command,
-            deployment=terminal_deployment,
-            on_change=self._notify,
-            on_test_devices_cleared=lambda reason: self._devices_cleared(terminal_id, reason),
-        )
-        if self._host_generations.get(environment_id, 0) != generation:
-            session.host_changed = True  # 실행 명세를 만든 뒤 접속 설정이 바뀌었다
-        self._sessions[terminal_id] = session
-        session.start()
-        self._notify()
+        return proc
+
+    def rerun_artifact(self, terminal_id: str) -> Terminal:
+        session = self._session(terminal_id)
+        session.start_artifact()
         return session.snapshot()
 
     def list(self, workspace_id: str | None = None) -> list[Terminal]:
@@ -226,7 +284,7 @@ class TerminalService:
         session = self._session(terminal_id)
         if session.artifact_id is not None:
             raise ConflictError(
-                "산출물 터미널은 셸이 아니어서 허용 디스크를 지정할 수 없다",
+                "산출물 전용 터미널에는 허용 디스크를 지정할 수 없다",
                 code="not_shell_terminal",
             )
         if session.host_changed:

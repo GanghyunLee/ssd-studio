@@ -7,6 +7,7 @@ SSH 환경은 저장된 호스트에서 매번 만든다.
 from __future__ import annotations
 
 import asyncio
+import base64
 import glob
 import logging
 import os
@@ -40,6 +41,7 @@ from ssd_studio.services.shell import (
     to_wsl_path,
 )
 from ssd_studio.services.state import StateStore, StudioState
+from ssd_studio.terminal.integration import BASH_LAUNCH, bash_init, powershell_init
 
 _LOG = logging.getLogger(__name__)
 _IS_WINDOWS = sys.platform == "win32"
@@ -232,6 +234,52 @@ class EnvironmentService:
         """대화형 셸 실행 명세. SSH는 cwd를 무시한다(원격 경로를 알 수 없다)."""
         environment, spec = self._terminal_spec(environment_id, cwd)
         return environment, replace(spec, unset_env=self._protected.names)
+
+    def integrated_terminal_launch(
+        self,
+        environment: Environment,
+        spec: LaunchSpec,
+        cwd: str | None,
+        scope: str,
+        artifact: bool,
+    ) -> LaunchSpec | None:
+        """Start an owned interactive shell. The caller verifies its first prompt before use."""
+        kind = environment.kind
+        if kind == "powershell":
+            init = powershell_init(scope, artifact=artifact)
+            if artifact and cwd and spec.cwd:
+                init = _with_remote_cwd("powershell", init, str(Path(spec.cwd).absolute()))
+            encoded = base64.b64encode(init.encode("utf-16-le")).decode("ascii")
+            return replace(
+                spec, argv=[spec.argv[0], "-NoLogo", "-NoExit", "-EncodedCommand", encoded]
+            )
+        if kind in ("bash", "gitbash"):
+            return replace(
+                spec,
+                argv=[spec.argv[0], "-c", BASH_LAUNCH, "bash", bash_init(scope, artifact=artifact)],
+            )
+        if kind == "wsl":
+            target = _wsl_cwd(cwd) or "~"
+            # A non-Bash login shell uses the ordinary launch after this probe exits.
+            launch = (
+                'if [ "${SHELL##*/}" != bash ]; then exit 0; fi\n' if not artifact else ""
+            ) + 'exec bash -c "$1" bash "$2"'
+            return replace(
+                spec,
+                argv=[
+                    *spec.argv[:5],
+                    "--exec",
+                    "sh",
+                    "-c",
+                    f"{_WSL_CHANGE_DIR}shift\n{launch}",
+                    "sh",
+                    target,
+                    BASH_LAUNCH,
+                    bash_init(scope, artifact=artifact),
+                ],
+                env={**spec.env, "WSL_UTF8": "1"},
+            )
+        return None
 
     def exec_launch(self, environment_id: str, command: str, cwd: str | None) -> LaunchSpec:
         """비대화형 실행 명세(docs 5.3). 명령 문자열은 해당 셸이 해석한다."""
@@ -621,11 +669,12 @@ def _local_cwd(cwd: str | None) -> str:
 # WSL 안에서 `$1`로 cd한다. 실패하면 뒤따르는 명령을 실행하지 않는다(exit 1).
 # `wsl --cd`는 없는 리눅스 경로를 만나면 경고만 출력하고 `/`에서 명령을 실행하므로 쓰지 않는다.
 # `$1`: `~`, `~/...`, 리눅스 절대 경로, 또는 Windows 경로(wslpath가 automount 설정대로 변환).
-_WSL_CD = (
+_WSL_CHANGE_DIR = (
     'case $1 in "~") __ssd_cwd=$HOME;; "~/"*) __ssd_cwd=$HOME/${1#"~/"};; '
     '/*) __ssd_cwd=$1;; *) __ssd_cwd=$(wslpath -u "$1") || exit 1;; esac; '
-    'cd -- "$__ssd_cwd" || exit 1; unset __ssd_cwd; set --'
+    'cd -- "$__ssd_cwd" || exit 1; unset __ssd_cwd; '
 )
+_WSL_CD = _WSL_CHANGE_DIR + "set --"
 
 
 def _wsl_cwd(cwd: str | None) -> str | None:

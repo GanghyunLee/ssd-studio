@@ -336,6 +336,53 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(dock.getByText(/Guest 터미널은 로드맵 5단계/)).toBeVisible();
   });
 
+  it("reuses the same terminal view and only reruns its ready artifact", async () => {
+    const user = userEvent.setup();
+    let release: () => void = () => {};
+    const pending = new Promise<void>((resolve) => { release = resolve; });
+    const first = terminalFixture({
+      ...passed, status: "running", exit_code: null, artifact_rerun: "same_tab", artifact_ready: true,
+      state_version: 4,
+      artifact_run: { id: "run-1", source: "artifact", status: "completed", exit_code: 0 },
+    });
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: artifactRoutes({
+        "GET /api/studio/terminals": [shell, first, running, otherWorkspace],
+        "POST /api/studio/terminals/a-ok/rerun": async () => {
+          await pending;
+          return { ...first, state_version: 6, artifact_run: { id: "run-2", source: "artifact", status: "completed", exit_code: 7 } };
+        },
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
+    const xterm = screen.getByTestId("xterm-a-ok");
+    const sibling = screen.getByTestId(`xterm-${running.id}`);
+    const outsideWorkspace = screen.getByTestId("xterm-t3");
+    const button = screen.getByRole("button", { name: "다시 실행" });
+    await user.click(button);
+    await user.dblClick(button);
+    expect(button).toBeDisabled();
+    await act(async () => release());
+    expect(await screen.findByText("7", { selector: "code" })).toBeVisible();
+    expect(screen.getByRole("tab", { name: /내 이름/, selected: true })).toBeInTheDocument();
+    expect(screen.getByTestId("xterm-a-ok")).toBe(xterm);
+    expect(screen.getByTestId(`xterm-${running.id}`)).toBe(sibling);
+    expect(screen.getByTestId("xterm-t3")).toBe(outsideWorkspace);
+    expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
+    expect(calls.filter(({ method }) => method === "POST" || method === "DELETE")
+      .map(({ path }) => path)).toEqual(["/api/studio/terminals/a-ok/rerun"]);
+  });
+
+  it("shows an unknown remote result and a new-tab action after SSH disconnects", async () => {
+    const disconnected = terminalFixture({ ...passed, environment: ssh, exit_code: 255, artifact_rerun: "new_tab" });
+    renderStudio(<TerminalWorkspace />, { routes: artifactRoutes({ "GET /api/studio/terminals": [disconnected] }) });
+    const action = await screen.findByRole("button", { name: "새 탭에서 다시 실행" });
+    const status = screen.getByRole("status", { name: "" });
+    expect(status).toHaveTextContent("원격 실행 결과 확인 불가");
+    expect(within(status).queryByText("255")).not.toBeInTheDocument();
+    expect(action).toBeEnabled();
+  });
+
   it("re-runs the artifact in the same workspace in a new tab that replaces the finished one", async () => {
     const user = userEvent.setup();
     const bodies: unknown[] = [];
@@ -352,7 +399,7 @@ describe("TerminalWorkspace artifact terminals", () => {
     const bar = screen.getByRole("status", { name: "" });
     expect(within(bar).getByRole("button", { name: "탭 닫기" })).toBeInTheDocument();
     expect(within(bar).queryByRole("button", { name: "같은 환경으로 새 터미널" })).not.toBeInTheDocument();
-    await user.click(within(bar).getByRole("button", { name: "다시 실행" }));
+    await user.click(within(bar).getByRole("button", { name: "새 탭에서 다시 실행" }));
 
     await waitFor(() => expect(bodies).toEqual([{ workspace_id: "w1" }]));
     expect(await screen.findByRole("tab", { name: /smart-log/, selected: true })).toBeInTheDocument();
@@ -383,7 +430,7 @@ describe("TerminalWorkspace artifact terminals", () => {
       }),
     });
     await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
-    const button = screen.getByRole("button", { name: "다시 실행" });
+    const button = screen.getByRole("button", { name: "새 탭에서 다시 실행" });
     await user.click(button);
     await waitFor(() => expect(button).toBeDisabled());
     expect(button).toHaveAttribute("aria-busy", "true");
@@ -404,7 +451,7 @@ describe("TerminalWorkspace artifact terminals", () => {
       }),
     });
     await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
-    await user.click(screen.getByRole("button", { name: "다시 실행" }));
+    await user.click(screen.getByRole("button", { name: "새 탭에서 다시 실행" }));
     expect(await screen.findByRole("alert")).toHaveTextContent("실행 파일을 실행하지 못했습니다: 실행 파일을 찾을 수 없습니다");
     // A failed run keeps the finished tab and its output.
     expect(screen.getByRole("tab", { name: /내 이름/ })).toBeInTheDocument();
@@ -427,7 +474,7 @@ describe("TerminalWorkspace artifact terminals", () => {
       }),
     });
     await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
-    await user.click(screen.getByRole("button", { name: "다시 실행" }));
+    await user.click(screen.getByRole("button", { name: "새 탭에서 다시 실행" }));
     // A list refresh says the old terminal runs before the run answers.
     list = [shell, { ...passed, status: "running", exit_code: null }];
     const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"));

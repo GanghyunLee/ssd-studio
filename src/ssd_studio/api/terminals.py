@@ -125,6 +125,10 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
         await terminals.close(terminal_id)
         return Response(status_code=204)
 
+    @router.post("/terminals/{terminal_id}/rerun")
+    async def rerun_artifact(terminal_id: str) -> Terminal:
+        return terminals.rerun_artifact(terminal_id)
+
     @router.post("/terminals/{terminal_id}/takeover")
     async def takeover_terminal(terminal_id: str, body: TakeoverRequest | None = None) -> Terminal:
         interrupt = body.interrupt if body is not None else True

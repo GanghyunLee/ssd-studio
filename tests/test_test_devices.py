@@ -17,6 +17,7 @@ import pytest
 from ssd_studio.errors import StudioError
 from ssd_studio.models import LaunchSpec
 from ssd_studio.services import StudioServices
+from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.state import StateStore
 from ssd_studio.terminal import service as terminal_service_module
 from ssd_studio.terminal.pty import PtyProcess, WriteGate
@@ -73,6 +74,8 @@ class FakeBackend:
 def backend(monkeypatch: pytest.MonkeyPatch) -> FakeBackend:
     fake = FakeBackend()
     monkeypatch.setattr(terminal_service_module, "default_backend", lambda: fake)
+    # The device-policy fixture has no shell to acknowledge an integration probe.
+    monkeypatch.setattr(EnvironmentService, "integrated_terminal_launch", lambda *_args: None)
     return fake
 
 

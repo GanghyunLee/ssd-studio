@@ -254,6 +254,10 @@ async def test_ssh_artifact_runs_its_command_and_ends_with_its_exit_code(
     assert terminal.artifact_id and terminal.command == "echo out''put; pwd; exit 7"
     exited = await studio.wait_state(terminal.id, lambda t: t.status == "exited")
     assert exited.exit_code == 7
+    assert exited.artifact_rerun == "new_tab" and not exited.artifact_ready
+    with pytest.raises(ConflictError) as rerun:
+        studio.services.terminals.rerun_artifact(terminal.id)
+    assert rerun.value.code == "rerun_unsupported"
     text = studio.services.terminals.read_output(terminal.id)
     assert "output" in text and "/작업 폴더" in text, text
     # -tt로 터미널을 요청하고 BatchMode 없이 키 인증으로 접속했다.

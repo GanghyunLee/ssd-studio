@@ -8,6 +8,7 @@ POSIX의 종료 코드 전달은 `tests/terminal/test_session.py`의 가짜 PTY�
 from __future__ import annotations
 
 import asyncio
+import re
 import sys
 from collections.abc import AsyncIterator, Awaitable, Callable
 from pathlib import Path
@@ -21,6 +22,21 @@ from ssd_studio.terminal import StateEvent, TerminalService
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows 전용")
 WAIT = 60.0
 
+INTEGRATED_SHELLS = [
+    (
+        "powershell",
+        "Write-Output ('record-' + $PID); cmd /c exit 7",
+        "Write-Output ('armed-' + 'now'); Start-Sleep -Seconds 45",
+    ),
+    ("gitbash", 'printf "%s%s\\n" record- "$$"; (exit 7)', "printf '%s%s\\n' armed- now; sleep 45"),
+    ("bash", 'printf "%s%s\\n" record- "$$"; (exit 7)', "printf '%s%s\\n' armed- now; sleep 45"),
+    (
+        "wsl:Ubuntu",
+        'printf "%s%s\\n" record- "$$"; (exit 7)',
+        "printf '%s%s\\n' armed- now; sleep 45",
+    ),
+]
+
 
 @pytest.fixture
 async def terminals(environments: EnvironmentService) -> AsyncIterator[TerminalService]:
@@ -32,6 +48,86 @@ async def terminals(environments: EnvironmentService) -> AsyncIterator[TerminalS
         yield service
     finally:
         await service.aclose()
+
+
+@pytest.fixture
+async def integrated_terminals(environments: EnvironmentService) -> AsyncIterator[TerminalService]:
+    service = TerminalService(
+        environments.terminal_launch,
+        resolve_command_launch=environments.command_terminal_launch,
+        resolve_integration=environments.integrated_terminal_launch,
+    )
+    try:
+        yield service
+    finally:
+        await service.aclose()
+
+
+async def _wait_ready(service: TerminalService, terminal_id: str) -> Terminal:
+    subscription = service.subscribe(terminal_id)
+    try:
+        async with asyncio.timeout(WAIT):
+            async for event in subscription:
+                if isinstance(event, StateEvent) and event.terminal.artifact_ready:
+                    return event.terminal
+    finally:
+        subscription.close()
+    raise AssertionError(service.read_output(terminal_id))
+
+
+@pytest.mark.parametrize(
+    ("environment_id", "command"), [(env, cmd) for env, cmd, _ in INTEGRATED_SHELLS]
+)
+async def test_persistent_artifact_retains_shell_pid_and_scrollback(
+    integrated_terminals: TerminalService,
+    need_env,
+    tmp_path: Path,
+    environment_id: str,
+    command: str,
+) -> None:
+    need_env(environment_id)
+    service = integrated_terminals
+    terminal = await service.create(
+        environment_id, command=command, cwd=str(tmp_path), artifact_id="run"
+    )
+    assert terminal.artifact_rerun == "same_tab", service.read_output(terminal.id)
+    before = await _wait_ready(service, terminal.id)
+    assert before.artifact_run and before.artifact_run.exit_code == 7
+    first = re.findall(r"(?m)^record-(\d+)$", service.read_output(terminal.id))
+    assert len(first) == 1
+    rerun = service.rerun_artifact(terminal.id)
+    assert rerun.id == terminal.id and rerun.created_at == terminal.created_at
+    after = await _wait_ready(service, terminal.id)
+    assert after.artifact_run and after.artifact_run.exit_code == 7
+    assert after.artifact_run.id != before.artifact_run.id
+    assert re.findall(r"(?m)^record-(\d+)$", service.read_output(terminal.id)) == first * 2
+
+
+@pytest.mark.parametrize(
+    ("environment_id", "sleep"), [(env, sleep) for env, _, sleep in INTEGRATED_SHELLS]
+)
+async def test_persistent_artifact_ctrl_c_returns_to_the_shell(
+    integrated_terminals: TerminalService,
+    need_env,
+    tmp_path: Path,
+    environment_id: str,
+    sleep: str,
+) -> None:
+    need_env(environment_id)
+    service = integrated_terminals
+    terminal = await service.create(
+        environment_id, command=sleep, cwd=str(tmp_path), artifact_id="sleep"
+    )
+    assert terminal.artifact_rerun == "same_tab", service.read_output(terminal.id)
+    async with asyncio.timeout(WAIT):
+        await _wait_screen(service, terminal.id, "armed-now")
+    await service.write_user_input(terminal.id, "\x03")
+    after = await _wait_ready(service, terminal.id)
+    assert (
+        after.status == "running"
+        and after.artifact_run
+        and after.artifact_run.status == "cancelled"
+    )
 
 
 async def _finish(

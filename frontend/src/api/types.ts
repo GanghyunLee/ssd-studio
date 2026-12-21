@@ -157,6 +157,12 @@ export interface ArtifactDeployResult {
   terminal: Terminal | null;
 }
 
+export interface ShellCommand {
+  source: "user" | "agent" | "artifact";
+  status: "running" | "completed" | "cancelled" | "timed_out" | "shell_exited" | "unknown";
+  exit_code: number | null;
+}
+
 export interface Terminal {
   id: string;
   title: string;
@@ -177,15 +183,16 @@ export interface Terminal {
    */
   test_devices_version: number;
   require_disk_inventory: boolean;
-  /**
-   * Set on an artifact terminal (architecture.md §9.3): a process running one command line
-   * (`command`), not a shell. It ends with the command; shell terminals have both null. It has no
-   * test devices (409 `not_shell_terminal`).
-   */
+  /** Artifact terminals have a fixed initial command and cannot designate test devices. */
   artifact_id: string | null;
   /** The command line an artifact terminal runs. */
   command: string | null;
   deployment?: ArtifactDeployment | null;
+  shell_command?: ShellCommand | null;
+  artifact_run?: (ShellCommand & { id: string }) | null;
+  artifact_rerun?: "same_tab" | "new_tab" | null;
+  artifact_ready?: boolean;
+  state_version?: number;
 }
 
 /**

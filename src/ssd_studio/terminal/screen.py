@@ -18,6 +18,7 @@ from __future__ import annotations
 import re
 import unicodedata
 from collections import deque
+from collections.abc import Callable
 from functools import lru_cache
 from itertools import islice
 
@@ -247,7 +248,7 @@ class ScreenText:
         self._screen = rows or [_Row()]
         self._r, self._c = cursor[0], min(cursor[1], cols)
 
-    def feed(self, text: str) -> None:
+    def feed(self, text: str, on_osc: Callable[[str], None] | None = None) -> None:
         if self._pending:
             text = self._pending + text
             self._pending = ""
@@ -277,6 +278,8 @@ class ScreenText:
                 self._control(token.group())
             elif kind == "esc":
                 self._escape(token.group())
+            elif kind == "osc" and on_osc is not None:
+                on_osc(token.group())
             # OSC(창 제목 등)와 DCS 계열은 화면에 영향이 없다.
 
     # ---- 글자 쓰기 ----

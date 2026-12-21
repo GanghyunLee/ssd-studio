@@ -604,6 +604,8 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
             blocked = "사용자가 마지막으로 이 터미널을 조작했음(다른 호스트·컨테이너 안일 수 있음)"
         elif state.prompt_unknown:
             blocked = "셸 프롬프트로 돌아왔는지 확인되지 않음(시한을 넘긴 명령이나 입력 뒤)"
+        elif state.environment_unknown:
+            blocked = "터미널을 연 실행 환경으로 돌아왔는지 확인되지 않음"
         elif not line.clean:
             blocked = "터미널 줄이 깨끗한 프롬프트라고 확인되지 않음"
         devices = state.devices
@@ -680,8 +682,10 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
                 "terminal_send_input still works, so you can answer a prompt it is waiting on or "
                 'stop it with Ctrl-C (text "\\u0003", press_enter false).'
             )
-        elif result.exit_code is None:
+        elif result.shell_exited:
             lines.append("Exit code: unknown (the shell ended before the command reported one).")
+        elif result.exit_code is None:
+            lines.append("Exit code: unknown (the command did not report one).")
         else:
             lines.append(f"Exit code: {result.exit_code}")
         output, clipped = _clip(result.output)
@@ -834,6 +838,7 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
                 state.version == version
                 and state.user_activity == activity
                 and not state.prompt_unknown
+                and not state.environment_unknown
                 and (
                     listed is None
                     or disks.aliases_allowed(
@@ -1143,6 +1148,8 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
             "터미널": _terminal_ko(terminal, args.terminal_id),
             "입력": _show_controls(args.text) + ("<Enter>" if args.press_enter else ""),
         }
+        if terminal is not None and terminal.artifact_rerun == "same_tab":
+            return _CommandCall(details, args.text, None, refusal=_not_shell(terminal))
         # 입력이 셸 프롬프트에 들어가면 명령으로 실행되므로 같은 분류를 거친다. 셸은 입력 조각이
         # 아니라 누적된 줄을 실행하므로 이 터미널에 보낸 글 전체에 이번 입력을 붙여 분류한다.
         # 사용자가 마지막으로 조작했으면 줄에 사용자의 글자가 남았을 수 있다.

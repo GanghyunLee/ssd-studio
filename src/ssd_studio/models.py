@@ -145,6 +145,16 @@ class ArtifactDeployment(_Model):
     error: str | None = None
 
 
+class ShellCommand(_Model):
+    source: Literal["user", "agent", "artifact"]
+    status: Literal["running", "completed", "cancelled", "timed_out", "shell_exited", "unknown"]
+    exit_code: int | None = None
+
+
+class ArtifactRun(ShellCommand):
+    id: str
+
+
 class Terminal(_Model):
     id: str
     title: str
@@ -161,11 +171,14 @@ class Terminal(_Model):
     # 허용 디스크와 목록 확인 설정을 함께 보호하는 버전.
     test_devices_version: int = 0
     require_disk_inventory: bool = True
-    # 산출물 터미널(docs 9.3): 셸이 아니라 `command` 한 줄을 실행하고 끝나는 프로세스.
-    # 셸 터미널은 둘 다 None이다.
     artifact_id: str | None = None
     command: str | None = None
     deployment: ArtifactDeployment | None = None
+    shell_command: ShellCommand | None = None
+    artifact_run: ArtifactRun | None = None
+    artifact_rerun: Literal["same_tab", "new_tab"] | None = None
+    artifact_ready: bool = False
+    state_version: int = 0
 
 
 ArtifactKind = Literal["program", "command"]
@@ -278,6 +291,7 @@ class CommandResult(_Model):
     timed_out: bool = False
     interrupted: bool = False  # 사용자가 제어권을 가져감
     truncated: bool = False
+    shell_exited: bool = False
 
 
 @dataclass(frozen=True)

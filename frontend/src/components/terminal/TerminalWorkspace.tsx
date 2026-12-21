@@ -21,7 +21,7 @@ import { TerminalDock } from "./TerminalDock";
 import { AgentBannerSlot } from "./AgentControlBanner";
 import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
-import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
+import { hasUnknownSshExit, TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
 import {
   DISKS_CHANGED_MESSAGE,
   ENVIRONMENT_CHANGED_MESSAGE,
@@ -57,7 +57,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     setFocusRequest((previous) => ({ terminalId, seq: (previous?.seq ?? 0) + 1 }));
   }, []);
   const [closing, setClosing] = useState<Terminal | null>(null);
-  // Exited artifact tabs whose "다시 실행" request is in flight: one run per click, not per tap.
+  // Artifact tabs with an in-flight rerun request.
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
@@ -159,11 +159,6 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     return result;
   }
 
-  /**
-   * "다시 실행": the same artifact in the same workspace, in a new tab that replaces the finished
-   * one. The old tab closes only once the new run started (a failed run keeps its output) and only
-   * if it is still exited.
-   */
   async function rerun(terminal: Terminal) {
     const artifactId = terminal.artifact_id;
     if (!artifactId || rerunningRef.current.has(terminal.id)) return;
@@ -174,13 +169,20 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     };
     busy(true);
     try {
-      await rerunArtifact(terminal, artifactId);
+      if (terminal.artifact_rerun === "same_tab") {
+        await terminals.rerunTerminalArtifact(terminal.id);
+        if (activeIdRef.current === terminal.id) requestFocus(terminal.id);
+      } else {
+        await replaceExitedArtifact(terminal, artifactId);
+      }
+    } catch (error) {
+      notify.error("실행 파일을 실행하지 못했습니다", error);
     } finally {
       busy(false);
     }
   }
 
-  async function rerunArtifact(terminal: Terminal, artifactId: string) {
+  async function replaceExitedArtifact(terminal: Terminal, artifactId: string) {
     const workspaceId = terminal.workspace_id ?? null;
     const projectId =
       (workspaceId &&
@@ -204,7 +206,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   }
 
   function requestClose(terminal: Terminal) {
-    if (terminal.status === "running") setClosing(terminal);
+    if (terminal.status === "running" && !terminal.artifact_ready) setClosing(terminal);
     else void close(terminal);
   }
 
@@ -269,6 +271,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;
           const exited = terminal.status === "exited";
+          const showResult = exited || terminal.artifact_run != null;
           return (
             <div
               key={terminal.id}
@@ -301,8 +304,8 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
                   onSize={rememberSize}
                 />
               </div>
-              <div className="ss-exited-slot" data-open={exited || undefined}>
-                {shown && exited && (
+              <div className="ss-exited-slot" data-open={showResult || undefined}>
+                {shown && showResult && (
                   <ExitedBar
                     terminal={terminal}
                     onReopen={() => void openTerminal(terminal.environment)}
@@ -368,6 +371,15 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   );
 }
 
+const RUN_LABELS = {
+  running: "실행 중",
+  completed: "실행이 완료되었습니다",
+  cancelled: "실행이 취소되었습니다",
+  timed_out: "실행 시간이 초과되었습니다",
+  shell_exited: "실행 중 셸이 종료되었습니다",
+  unknown: "실행 결과를 확인할 수 없습니다",
+} as const;
+
 function ExitedBar({
   terminal,
   onReopen,
@@ -379,37 +391,54 @@ function ExitedBar({
   onReopen: () => void;
   /** A "다시 실행" request is in flight: the button is busy until it settles. */
   rerunning: boolean;
-  /** Artifact terminals: runs the artifact again in a new tab. */
   onRerun: () => void;
   onClose: () => void;
 }) {
-  const ok = terminal.exit_code === 0;
+  const run = terminal.artifact_run;
+  const sameTab = terminal.artifact_rerun === "same_tab";
+  const disconnected = hasUnknownSshExit(terminal);
+  const code = run ? run.exit_code : disconnected ? null : terminal.exit_code;
+  const shellCode = run && terminal.status === "exited" ? terminal.exit_code : null;
+  const ok = code === 0;
+  let label = "프로세스가 종료되었습니다";
+  if (disconnected && !terminal.deployment) {
+    label = "SSH 터미널이 종료되었습니다 · 원격 실행 결과 확인 불가";
+  } else if (terminal.deployment?.execution === "unknown") {
+    label = "터미널 연결이 끝났습니다";
+  } else if (run) {
+    label = RUN_LABELS[run.status];
+    if (terminal.status === "exited" && run.status !== "shell_exited") label = `셸이 종료되었습니다 · ${label}`;
+  }
   return (
     <div className="ss-terminal-exited" role="status">
       <CircleStop size={14} aria-hidden data-ok={ok || undefined} className="ss-terminal-exited__icon" />
       <span>
-        {terminal.deployment?.execution === "unknown" ? "터미널 연결이 끝났습니다" : "프로세스가 종료되었습니다"}
-        {!terminal.deployment && terminal.exit_code !== null && (
+        {label}
+        {!terminal.deployment && code !== null && (
           <>
             {" "}
-            · 종료 코드 <code>{terminal.exit_code}</code>
+            · 종료 코드 <code>{code}</code>
           </>
+        )}
+        {shellCode !== null && <> · 셸 종료 코드 <code>{shellCode}</code></>}
+        {sameTab && !terminal.artifact_ready && run?.status !== "running" && (
+          <> · 셸 입력 대기 중. 필요하면 Ctrl+C로 입력을 정리하세요.</>
         )}
       </span>
       <span className="ss-terminal-exited__spacer" />
-      <Button size="sm" variant="ghost" onClick={onClose}>
-        탭 닫기
-      </Button>
+      {terminal.status === "exited" && (
+        <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
+      )}
       {terminal.deployment ? null : terminal.artifact_id != null ? (
         <Button
           size="sm"
           variant="secondary"
           icon={<RotateCw size={13} aria-hidden />}
-          disabled={!terminal.environment.available}
+          disabled={sameTab ? !terminal.artifact_ready : !terminal.environment.available}
           busy={rerunning}
           onClick={onRerun}
         >
-          다시 실행
+          {sameTab ? "다시 실행" : "새 탭에서 다시 실행"}
         </Button>
       ) : (
         <Button size="sm" variant="secondary" disabled={!terminal.environment.available} onClick={onReopen}>

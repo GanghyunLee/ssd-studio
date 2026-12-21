@@ -24,6 +24,7 @@ interface TerminalsContextValue extends TerminalsState {
   create: (input: CreateTerminalInput) => Promise<Terminal>;
   /** Runs an artifact in a new artifact terminal and lists it right away. */
   runArtifact: (projectId: string, artifactId: string, input: ArtifactRunInput) => Promise<Terminal>;
+  rerunTerminalArtifact: (terminalId: string) => Promise<void>;
   deployArtifact: (projectId: string, artifactId: string, input: ArtifactDeployInput) => Promise<ArtifactDeployResult>;
   rename: (terminalId: string, title: string) => Promise<void>;
   close: (terminalId: string) => Promise<void>;
@@ -81,6 +82,11 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         const terminal = await api.runArtifact(projectId, artifactId, input);
         dispatch({ type: "upserted", terminal });
         return terminal;
+      },
+      rerunTerminalArtifact: async (terminalId) => {
+        const terminal = await api.rerunTerminalArtifact(terminalId);
+        dispatch({ type: "upserted", terminal });
+        reload();
       },
       deployArtifact: async (projectId, artifactId, input) => {
         const result = await api.deployArtifact(projectId, artifactId, input);

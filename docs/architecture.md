@@ -177,9 +177,9 @@ SshHost     { id, name, host, port, user, identity_file?, remote_shell: "posix"|
 Terminal    { id, title, environment: Environment, workspace_id?, cwd?, status: "running"|"exited",
               exit_code?, created_at, controller: "none"|"user"|"agent", agent_command?,
               test_devices: string[], test_devices_version: int, require_disk_inventory: bool (7.4),
-              artifact_id?, command? }
-            artifact_id가 있으면 산출물 터미널이다: 셸이 아니라 `command` 한 줄을 실행하고 끝나는
-            프로세스다(9.3). 셸 터미널은 둘 다 null
+              artifact_id?, command?, shell_command?, artifact_run?, artifact_rerun?, artifact_ready,
+              state_version: int }
+            artifact_id가 있으면 전용 산출물 터미널이다(9.3). shell_command는 5.2의 추적 상태다.
 Artifact    { id, project_id, name, kind: "program"|"command", path?, command?, environment_id,
               args, cwd?, description? }
             kind "program": path(+ args). kind "command": command(실행 환경 셸 문법의 명령 줄).
@@ -258,6 +258,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | PATCH | `/terminals/{id}` | `{title}` |
 | DELETE | `/terminals/{id}` | 세션 종료 |
 | POST | `/terminals/{id}/takeover` | 사용자가 에이전트로부터 제어권 회수 `{interrupt: bool}` |
+| POST | `/terminals/{id}/rerun` | 같은 산출물 터미널에서 최초 실행에 사용한 명령을 다시 실행 → `Terminal`. 셸의 프롬프트 복귀가 확인된 탭만 받는다. 준비되지 않았으면 409 `terminal_busy`, 같은 탭 실행을 지원하지 않으면 409 `rerun_unsupported` |
 | PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int, disks_version?: int, require_disk_inventory?: bool}` → `Terminal`. 허용 디스크 목록 전체와 선택적으로 목록 확인 설정을 바꾼다. 새 셸은 목록 확인이 켜진다. `version`은 화면이 본 `test_devices_version`이다. `disks_version`은 화면의 조회 버전이고, 최신 성공 목록과 다르면 409 `disks_changed`다. 접속 설정 변경 전에 연 SSH 터미널은 409 `environment_changed`, 산출물 터미널은 409 `not_shell_terminal`이다. |
 | GET | `/terminals/{id}/output` | `?lines=` → `{text}` (ANSI 제거) |
 | GET | `/projects/{id}/artifacts` | `Artifact[]` |
@@ -284,6 +285,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 |---|---|
 | C→S | `{type:"input", data}` , `{type:"resize", cols, rows}` |
 | S→C | `{type:"output", data}` (접속 직후 버퍼 재생 포함), `{type:"state", terminal: Terminal}`, `{type:"input_rejected", reason}` |
+
+`Terminal.state_version`은 세션 상태가 바뀔 때마다 오른다. 목록과 동작의 REST 응답이 WebSocket보다 늦게 도착하면 UI는 같은 터미널의 최신 버전을 유지한다.
 
 `/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다. 허용 디스크 지정이 사용자 조작 밖에서 지워지면 `{type: "test_devices_cleared", terminal_id, reason: "exited"|"container_hop"|"remote_hop"|"device_changed"|"host_changed"}`를 보낸다(7.4). 디스크 목록을 새로 조회하면 `{type: "disks_changed", machine}`을 보낸다(5.4). UI는 그 machine의 목록을 캐시로 다시 읽는다(`refresh` 없이).
 
@@ -313,10 +316,23 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - 사용자가 제어권을 가져오면 에이전트의 실행은 `user_takeover`로 끝난다.
 - 사용자가 입력 중(마지막 입력이 Enter가 아니고 최근 N초 이내)이면 에이전트는 대기하고, 시한 내에 비지 않으면 실패를 반환한다.
 - 한 세션에서 에이전트 명령은 동시에 하나만 실행한다.
+- 제어권 회수는 대기 중인 모든 에이전트 쓰기를 무효화한다. PTY에 쓸 수 있게 된 시점에도 각 조각을 보내기 전에 회수 여부를 확인한다.
 
 ### 5.2 공유 명령 실행
 
-`TerminalService.run_command(terminal_id, command, timeout)`은 명령 뒤에 고유 sentinel과 exit code 출력을 붙여 보내고, 출력에서 sentinel을 찾아 `{output, exit_code, timed_out, interrupted}`를 반환한다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. 입력하기 전(Ctrl-C 뒤의 대기, 쓰기 대기 중)에 제어권을 가져가면 `send_agent_input`과 같이 `user_takeover`, 셸이 끝났으면 `terminal_exited` 오류를 낸다. 셸 종류(posix/powershell/cmd)별로 문법이 다르다. PTY에서는 stdout과 stderr를 분리할 수 없으므로 분리 수집이 필요하면 `ExecService`를 쓴다. 산출물 터미널(9.3)은 셸이 아니므로 `run_command`를 받지 않는다(`not_shell_terminal`).
+`TerminalService.run_command(terminal_id, command, timeout)`은 `{output, exit_code, timed_out, interrupted, truncated, shell_exited}`를 반환한다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. `shell_exited`는 셸이 실행 결과를 내기 전에 끝났음을 나타낸다. 쓰기 전에 제어권을 회수하거나 셸이 끝나면 각각 `user_takeover`와 `terminal_exited` 오류를 낸다. PTY는 stdout과 stderr를 합친다. 산출물 탭은 `run_command`를 거부한다(`not_shell_terminal`).
+
+Studio가 시작한 셸의 OSC 133 통합은 `A`(프롬프트), `C`(명령 시작), `D`(종료와 가능한 경우 종료 코드)를 읽는다. `sds` 속성으로 셸과 실행을 연결한다. 프롬프트 훅의 순번과 Studio가 입력한 명령의 실행 ID를 구별한다. 범위가 맞지 않는 표식, 이미 지난 프롬프트와 실행, 시작이 확인되지 않은 종료는 실행 결과로 쓰지 않는다. 화면 파서는 BEL과 ST 종결 및 PTY 청크 분할을 처리한다. `Terminal.shell_command`는 확인한 사용자 또는 Studio 명령의 출처, 상태, 종료 코드를 WebSocket `state`와 REST에서 제공한다. 시한 초과·제어권 회수 이후의 표식은 이미 보고한 결과를 바꾸지 않는다.
+
+| 셸·연결 | 경계 추적 |
+|---|---|
+| 로컬 Bash·Git Bash | 세션 시작 시 Bash `PS0`와 `PROMPT_COMMAND`에 훅 설치. 프로필과 시작 파일은 읽기만 한다 |
+| WSL | 기본 Bash 셸에 같은 훅을 설치. 다른 기본 셸은 기존 실행과 POSIX sentinel 사용 |
+| 로컬 PowerShell | 세션의 `prompt`와 사용 가능한 PSReadLine 입력 훅을 감싼다. 직접 입력한 명령의 정확한 종료 코드를 알 수 없으면 비워 둔다 |
+| CMD | 고유 sentinel. 직접 입력 이벤트와 프롬프트 복귀는 확인할 수 없다 |
+| SSH | 시스템 SSH와 설정한 원격 셸 문법의 sentinel. 인증·기본 셸·원격 훅을 확인할 수 없는 연결에서는 통합을 설치하지 않는다 |
+
+지원 셸의 초기 프롬프트 표식을 확인하지 못하면 공유 명령은 기존 sentinel로 추적한다. 전송 계층에서 OSC가 빠지는 경우에도 실행별 sentinel을 사용할 수 있다. OSC 프롬프트만으로 실행 권한을 부여하지 않는다. 통합이 확인된 셸에서 지연되거나 중단된 실행이 있으면 원래 셸의 다음 프롬프트를 확인할 때까지 새 명령을 대기시키지 않고 거부한다.
 
 ### 5.3 ExecService
 
@@ -441,7 +457,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 | 파일 Tool (Local/OpenAI) | 쓰기만 필요 | agent-loom Workspace 파일 Tool |
 
 - 터미널 Tool은 그 Workspace의 터미널과 Workspace에 속하지 않은 터미널만 다룬다. 다른 Workspace의 터미널은 없는 것으로 취급한다.
-- 산출물 터미널(9.3): `terminal_list`와 Runtime Context의 터미널 줄에 `runs artifact '<이름>' (not a shell)`을 붙인다. 이름은 지금 등록된 산출물에서 찾고, 지워졌으면 터미널 제목을 쓴다. `terminal_read`, `terminal_send_input`(실행 중인 프로그램의 프롬프트에 답하기)은 셸 터미널과 같다. `terminal_run`과 `terminal_id`를 준 `artifact_run`은 승인을 묻기 전에 셸이 아니라는 오류로 끝난다. 지정 조건 3(프롬프트 확인)이 생기지 않으므로 허용 디스크 지정은 적용되지 않는다.
+- 산출물 터미널(9.3): `terminal_list`와 Runtime Context의 터미널 줄에 `runs artifact '<이름>' (not a shell)`을 붙인다. 이름은 지금 등록된 산출물에서 찾고, 지워졌으면 터미널 제목을 쓴다. `terminal_read`는 두 방식 모두 지원하고 `terminal_send_input`은 일회성 실행에만 허용한다. 전용 셸 입력, `terminal_run`, `terminal_id`를 준 `artifact_run`은 승인 전에 거부한다. 허용 디스크 지정은 적용되지 않는다.
 - 산출물은 사용자가 화면의 대화 상자에서 저장한다(9.2, 9.4). 계획 모드에서는 실행 파일 등록 제안을 호출할 수 없다.
 - 승인은 agent-loom 승인 게이트(`Tool.approval`)가 묻는다. `terminal_open`은 판정 없이 일반 승인을 요청한다. 명령을 실행하거나 터미널에 입력하는 Tool(이하 명령 Tool: `terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류하고(7.2) 판정 규칙(7.5)으로 `force`와 카드 내용을 정한다. 다른 호스트로 넘어가는 명령은 묻지 않고 실행하지 않는다. 사용자가 등록한 `artifact_run`만 예외로 실행한다(7.5).
 - 권한 모드와 게이트:
@@ -767,10 +783,10 @@ Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. �
 
 1. 기존 공유 셸이 실행 중이다.
 2. 사용자가 마지막 조작자가 아니다(`controller != "user"`).
-3. 셸 프롬프트로 돌아왔다고 확인됐다(`prompt_unknown`이 거짓). 이 확인은 에이전트 명령이 끝 표식과 함께 정상 종료해야 생긴다. 시한 초과, 중단, 입력한 뒤의 취소, 에이전트 입력(`terminal_send_input`), 사용자 입력·제어권 회수 뒤에는 없다. 시한을 넘긴 명령의 끝 표식이 나중에 보여도 생기지 않는다. 다음 정상 종료 명령이 다시 만든다.
+3. 셸 프롬프트와 원래 실행 환경을 확인했다(`prompt_unknown`과 `environment_unknown`이 거짓). 시한 초과, 중단, 입력 후 취소, 원시 입력, 사용자 입력·회수 뒤에는 승인을 생략하지 않는다. 늦게 나온 표식은 기존 판정을 바꾸지 않는다. 통합을 확인한 셸에서 원래 프롬프트에 보낸 에이전트 명령이 sentinel과 다음 프롬프트를 함께 확인해야 실행 환경의 상태를 복구한다.
 4. 에이전트 줄이 깨끗하다(7.6).
 
-그래서 `terminal_send_input`에는 사실상 지정이 적용되지 않는다. 보낸 뒤에는 프롬프트 확인이 없어지고, 프롬프트로 확인된 상태에서 처음 보내는 입력만 남는다. 사용자가 터미널을 조작한 뒤에는 에이전트 명령이 하나 정상 종료해야 다시 적용된다.
+`terminal_send_input`을 보내면 프롬프트와 현재 실행 환경 확인을 잃는다. SSH는 원격 로그인과 시작 셸을 확인할 수 없어 허용 목록이 있어도 승인 생략을 적용하지 않는다.
 
 쓰기 직전 확인: 지정 덕에 묻지 않은 호출(`designation_used`)은 판정과 실제 입력 사이에 대기(사용자 입력이 멎기를 기다림, Ctrl-C 뒤 정리, 쓰기 락)가 있으므로, 입력 직전에 판정 때의 지정 버전과 사용자 조작 횟수가 그대로이고 프롬프트 확인이 있는지 다시 본다(`WriteGuard`). 서비스의 쓰기 락 안에서 한 번 보고, PTY 쓰기 스레드가 PTY가 쓰기 가능해진 뒤 조각마다 세션의 상태 lock 안에서 다시 보고 그 조각을 쓴다. 지정·설정 변경과 사용자 조작도 같은 lock 안에서 버전·횟수를 올린다. 그래서 출력이 많아 쓰기가 늦어져도, 지정 해제는 아직 터미널에 써지지 않은 명령에 적용된다. 이미 실행 중인 명령은 멈추지 않는다. 중간에 어긋나면 남은 조각을 쓰지 않고, 이미 쓴 앞부분은 끝의 Enter 전이므로 Ctrl-C로 버리고 프롬프트 확인을 없앤다. 어긋나면 `approval_stale`(409)로 끝나며, 모델에는 "Nothing was typed … call the tool again to get a fresh approval"을 돌려준다. `terminal_run`, `terminal_send_input`, `artifact_run`(터미널 실행)에 건다. 대화형 컨테이너 진입과 지정에 기댄 op가 한 호출에 같이 있으면 지정을 지우면서 버전이 올라 이렇게 거부된다. 다시 부르면 지정이 비어 있어 묻는다.
 
@@ -859,7 +875,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - **목록이 없을 때:** 한 번도 조회에 성공하지 못했으면(조회 전, SSH 인증 실패, lsblk 없음·2.27 미만, macOS 등) 문자열 비교만 한다. by-id·mapper 경로와 실제 노드, 디스크 번호와 볼륨 문자를 대응하지 못해 묻고, 시스템 디스크를 판별하지 못해 지정한 시스템 디스크도 "모두 허용"에서 묻지 않는다. 앞서 성공한 뒤 실패했으면 시스템 디스크 판별은 그 마지막 성공 목록으로 하고(그때 뒤로 바뀐 장치는 모른다) 별칭 대응은 하지 않는다.
 - **대응하지 않는 이름:** diskpart `volume:N`, `\\.\HarddiskVolumeN`, `/dev/sgN`·`/dev/bsg/*`(SCSI generic). 이런 대상은 문자열이 같을 때만 지정에 포함되고 시스템 디스크로 알아보지 못한다. NVMe 문자 장치 `/dev/ngXnY`는 별칭 대응을 하지 않는다(문자열 규칙만). 시스템 디스크 판별에서는 `/dev/nvmeXnY`로 보고, multipath로 번호가 어긋난 목록에서는 후보 중 하나라도 시스템이면 시스템으로 보며 컨트롤러 규칙으로 포함하지 않는다(7.3).
 - **시스템 디스크 기준:** Linux는 `/`, `/boot`, `/boot/efi`, `/efi`와 스왑 장치만 본다(`/usr`·`/var` 등 다른 마운트, ZFS 루트, 네트워크 루트는 보지 않는다). Windows는 `IsBoot`·`IsSystem`만 본다(페이지 파일이 있는 다른 디스크는 보지 않는다). WSL 목록은 VM의 가상 디스크라 Windows 시스템 디스크를 알 수 없다.
-- **사용자가 직접 들어간 호스트·컨테이너:** 사용자가 터미널에 직접 `ssh`, `docker exec -it` 등을 입력해 들어간 것은 알 수 없다. 사용자가 조작한 뒤에는 에이전트 명령이 끝 표식과 함께 정상 종료할 때까지 지정을 적용하지 않는다(7.5 조건 2·3). 그 명령이 사용자가 들어간 셸 안에서 정상 종료해도 지정은 다시 적용된다. 승인 카드의 대상과 분류에 쓰는 셸 문법은 터미널을 연 실행 환경 기준이다.
+- **사용자가 직접 들어간 호스트·컨테이너:** 셸 안의 `ssh`, `docker exec -it` 등은 원래 프롬프트와 구별해야 한다. 사용자 조작 뒤에는 검증된 원래 프롬프트에서 시작한 별도의 에이전트 명령이 정상적으로 끝날 때까지 지정을 적용하지 않는다. 통합이 없어서 원래 환경을 확인할 수 없으면 새 터미널에서 지정한다. OSC 표식은 제어권 획득이나 승인 생략을 허용하는 단독 근거가 아니다. 승인 카드의 셸 문법은 터미널을 연 실행 환경 기준이다.
 - **범위 밖 꼴**([safety-must-catch.md](safety-must-catch.md) C절): 출처 모를 변수·치환으로의 일반 쓰기(`cat img > $DEV`, `tee $X`), 앞 입력에서 정한 셸 변수, 문자열 실행(`bash <(…)`, `source`, `iex $cmd`), 장치를 인수로 넘기지 않는 스크립트·실행 파일 내부, 인터프리터 안의 장치 열기(`python -c "open('/dev/sdb','wb')…"`), 일부러 꼬은 꼴, 대화형 프로그램에 보내는 입력, 사용자 함수·별칭을 거친 실행, 목록에 없는 벤더·이미지 도구, 장치와 무관한 파일 삭제·시스템 조작(`rm -rf`, `reboot`).
 - **다루지 않는 원격 진입:** `ssh`·`sshpass`·`autossh`·`gcloud compute ssh` 밖의 클라우드 CLI(`az ssh vm`, `aws ssm start-session`)와 안에서 `ssh`를 부르는 사내 스크립트는 hop으로 보지 않아 막지 않는다.
 - **NVMe 네이티브 multipath:** 목록이 없으면 `covers`의 컨트롤러 규칙이 틀릴 수 있다(7.3). 목록이 있으면 sysfs 경로로 교정한다.
@@ -953,7 +969,8 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 ### 9.3 산출물 터미널
 
 - `ArtifactService.run(project_id, artifact_id, *, workspace_id, cols, rows)`: 명령 줄(9.1)과 cwd(`artifact.cwd`, 없으면 SSH가 아닐 때 Workspace 경로)를 만들고 `TerminalService.create(environment_id, workspace_id=…, cwd=…, title=이름[:120], command=명령 줄, artifact_id=…)`로 새 터미널을 연다. 기존 터미널에 입력하지 않는다.
-- 프로세스는 `EnvironmentService.command_terminal_launch(environment_id, command, cwd)`가 돌려주는 `(Environment, LaunchSpec)`(`terminal_launch`와 같은 꼴)의 `LaunchSpec`이다. `TerminalService`는 `resolve_command_launch`로 이것을 받고, `run_command`와 허용 디스크 지정을 `not_shell_terminal`(409)로 거부한다. 셸이 명령 한 줄을 실행하고 끝나며, 프로세스 종료 코드가 명령의 종료 코드다. 보호 변수(`unset_env`)는 다른 실행과 같다(5.3).
+- 로컬 PowerShell·Bash·Git Bash와 WSL Bash는 시작 프롬프트가 확인되면 전용 대화형 셸에서 산출물을 실행한다. 실행 ID와 종료 코드, 원래 셸의 다음 프롬프트를 추적한다. 같은 탭, PTY와 스크롤백을 유지한다. `artifact_run`은 `id`, `status`(`running|completed|cancelled|timed_out|shell_exited|unknown`), `exit_code`를 담는다. `artifact_rerun`(`same_tab|new_tab|null`)과 `artifact_ready`는 가능한 버튼 동작을 나타낸다. `Terminal.status`와 `exit_code`는 셸 프로세스 자체의 상태다. 키 입력은 실행 중인 프로그램에 보낼 수 있고, 실행 사이 입력은 재실행 버튼에서 시작한다. 시한(300초)이 지난 실행은 자동으로 죽이지 않으며, Ctrl+C와 셸의 프롬프트 복귀를 추적한다. 늦은 표식은 기존 결과를 바꾸지 않는다. 서버는 재실행 요청을 받는 즉시 그 탭의 실행을 예약하며 한 탭에 하나만 실행한다. 최초 실행에 사용한 명령, 작업 디렉터리, Workspace는 그 탭에 고정한다.
+- 지원하지 않거나 초기 프롬프트를 확인하지 못하면 `EnvironmentService.command_terminal_launch`로 기존 일회성 프로세스를 시작한다. 이때는 프로세스가 끝난 뒤 새 탭 실행만 가능하다. SSH 클라이언트가 255로 끝나면 연결 오류와 원격 명령의 255를 구별할 수 없어 UI에 원격 결과를 확인할 수 없다고 표시한다. 보호 변수(`unset_env`)는 두 경로 모두 다른 실행과 같다(5.3).
 
   | 환경 | 실행 |
   |---|---|
@@ -963,10 +980,8 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
   | WSL | `ExecService`와 같다(`--exec bash -lc`, `_WSL_CD`로 cwd 이동, 실패하면 1로 끝남) |
   | SSH | `ssh -tt <호스트 옵션> -- <host> <원격 cwd 이동 + 명령>`(5.3의 셸별 이동 문장). `BatchMode`를 쓰지 않아 비밀번호·패스프레이즈·처음 보는 호스트 키 확인을 그 탭에서 사용자가 입력한다. 그래서 SSH 산출물도 로그인된 터미널 없이 실행한다. `remote_shell: "powershell"`이면 명령 뒤에 로컬 PowerShell과 같은 에필로그를 붙인다. cmd는 한 줄만이다. ssh 자체 오류는 255다 |
 
-- 입력과 제어권은 셸 터미널과 같다(5.1). 사용자 키 입력은 실행 중인 프로그램으로 간다.
-- 종료: 프로세스가 끝나면 `status: "exited"`, `exit_code`는 PTY 백엔드가 받은 프로세스 종료 코드다. `terminals_changed`와 WebSocket `state`로 알린다. 탭의 종료 배지(0이면 성공 색, 그 밖은 실패 색, 모르면 `–`)와 탭 아래 종료 줄이 이 값을 보인다. 셸 터미널의 종료 표시와 같은 값이다. 실행 중인 탭을 닫으면 프로세스를 끝낸다.
-- 탭: 제목은 산출물 이름이고 바꿀 수 있다. 툴팁에 `실행 파일: <이름>`(지금 등록된 이름, 없으면 탭 제목), `명령: <명령 줄>`을 더한다. 허용 디스크 설정은 노출하지 않는다(7.4). 종료 배지 색은 셸 탭에도 같이 적용된다. 실행 중인 산출물 탭을 닫을 때 확인 문구는 "<제목>에서 실행 중인 프로세스가 종료됩니다."다. 종료 줄의 버튼은 "탭 닫기"와 "다시 실행"이다. "다시 실행"은 같은 산출물을 같은 Workspace에서 새 탭으로 실행하고, 새 탭이 열리면 누른 (끝난) 탭을 닫는다. 같은 산출물의 다른 탭, 실행 중인 탭은 건드리지 않는다. 실행이 실패하면 끝난 탭을 그대로 둔다. 요청이 끝날 때까지 그 버튼은 busy(비활성)라 연타해도 한 번만 실행한다. `Terminal`에 프로젝트 id가 없으므로 터미널의 `workspace_id`로 프로젝트를 찾는다. 산출물이 지워졌거나 프로젝트를 찾지 못하면 "실행 파일을 실행하지 못했습니다" 오류 토스트를 보인다.
-- 사용자 실행은 명령 분류와 승인을 거치지 않는다. 사용자가 터미널에 직접 입력하는 명령과 같다(7.8). 에이전트 Tool이 산출물 터미널을 다루는 규칙은 6.1이다.
+- 탭은 마지막 실행 상태와 종료 코드를 `terminals_changed`와 WebSocket `state`로 갱신한다. "다시 실행"은 준비가 확인된 전용 셸에서 같은 탭으로 실행한다. 일회성 실행이나 종료된 셸은 "새 탭에서 다시 실행"을 제공하며, 새 탭이 열리면 누른 탭을 닫는다. 한 탭의 요청은 다른 산출물 탭과 Workspace에 영향을 주지 않는다. 배포 탭은 기존 동작을 유지한다.
+- 사용자 실행은 직접 입력과 같은 권한으로 동작한다. 산출물 터미널에서는 `run_command`와 허용 디스크 지정을 409 `not_shell_terminal`로 거부한다. 전용 셸은 프로그램이 읽지 않은 에이전트 입력이 다음 셸 명령으로 실행될 수 있으므로 에이전트 입력도 같은 오류로 거부한다. 사용자 입력은 실행 중인 프로그램에 보낼 수 있다. 프로그램에 보낸 문자가 셸 입력에 남았을 가능성이 있으면 사용자가 Ctrl+C로 입력을 정리하고 프롬프트 복귀가 다시 확인될 때까지 재실행을 잠근다.
 
 ### 9.4 에이전트의 실행 파일 제안과 명령 고정
 
@@ -1020,7 +1035,7 @@ Backend(pytest):
 - `ArtifactService.run`: 새 터미널의 `artifact_id`, `command`, 제목, Workspace, cwd. 지금 열린 터미널에는 입력하지 않는다.
 - 종료 코드: 실제 ConPTY로 PowerShell(`exit 3`, 실패한 네이티브 명령), CMD(`exit /b 4`), Git Bash, WSL(없으면 건너뜀)의 `Terminal.exit_code`. POSIX는 가짜 PTY. SSH는 테스트용 루프백 SSH 서버(키 인증)에서 원격 종료 코드.
 - REST: `/bootstrap`의 `claude_shell_environments`가 `local_environment_id()`와 같다(Windows·그 밖). `run`이 `Terminal`을 돌려준다, 옛 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422, 산출물 터미널의 허용 디스크 지정은 409 `not_shell_terminal`.
-- Agent Tool: 산출물 터미널에 `terminal_run`, `terminal_id`를 준 `artifact_run`은 승인을 묻지 않고 오류, `terminal_read`·`terminal_send_input`은 동작한다. `terminal_list`·Context의 표시. `artifact_list`·Context의 `command=` 표시. `command` 산출물의 `artifact_run` 세 방식이 저장한 문자열로 분류·판정·실행되고, 다른 호스트 예외가 그대로다. `studio_tools()`에 산출물을 쓰는 Tool이 없다.
+- Agent Tool: 산출물 터미널의 `terminal_read`, 일회성 실행의 `terminal_send_input`, 전용 셸 입력 거부, `terminal_run`과 기존 산출물 터미널을 대상으로 한 `artifact_run`의 승인 전 거부를 검증한다. `terminal_list`·Context의 표시. `artifact_list`·Context의 `command=` 표시. `command` 산출물의 `artifact_run` 세 방식이 저장한 문자열로 분류·판정·실행되고, 다른 호스트 예외가 그대로다. `studio_tools()`에 산출물을 쓰는 Tool이 없다.
 
 Frontend(vitest):
 
