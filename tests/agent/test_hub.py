@@ -431,6 +431,36 @@ async def test_client_disconnect_cancels_the_run(studio: Studio, builds: FakeBui
     assert slot.active == 0
 
 
+async def test_reconnecting_run_counts_as_active_work(
+    studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def reconnectable_build(settings: Any, **kwargs: Any) -> ComposedService:
+        return builds(settings.model_copy(update={"reconnect_grace": 30}), **kwargs)
+
+    monkeypatch.setattr(hub_module, "build_agent_service", reconnectable_build)
+    builds.script = lambda: [
+        tool_call_response("exec_command", {"environment_id": "powershell", "command": "dir"}),
+    ]
+    async with studio.client() as client:
+        session_id = await new_session(client, studio.base)
+        session = f"{studio.base}/api/sessions/{session_id}"
+        assert not studio.hub.has_active_work
+        call = studio.stream(
+            f"{session}/messages", {"content": "dir", "reconnect": True, "tool_approvals": True}
+        )
+        task = call.start()
+        await call.wait_for("tool_approval_requested")
+        call.disconnect()
+        await asyncio.wait_for(task, 10)
+
+        slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
+        studio.hub.release(slot)
+        assert slot.active == 0
+        assert studio.hub.has_active_work
+        response = await client.post(f"{session}/cancel")
+        assert response.status_code == 202 and response.json()["cancelled"]
+
+
 # --- 인증 ---
 
 

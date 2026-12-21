@@ -10,7 +10,7 @@ from __future__ import annotations
 import asyncio
 import logging
 from collections import OrderedDict
-from collections.abc import Mapping
+from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -248,6 +248,7 @@ class AgentApp:
     worker: asyncio.Task[None] | None = None
     active: int = 0
     retry_when_idle: bool = False
+    has_active_runs: Callable[[], bool] | None = None
 
     @property
     def asgi(self) -> ASGIApp:
@@ -333,6 +334,13 @@ class AgentHub:
     def release(self, slot: AgentApp) -> None:
         slot.active -= 1
         self._trim()
+
+    @property
+    def has_active_work(self) -> bool:
+        return any(
+            slot.active or (slot.has_active_runs is not None and slot.has_active_runs())
+            for slot in self._live
+        )
 
     async def aclose(self) -> None:
         """모든 앱을 닫는다(Runtime 정리 포함). 이후의 `acquire`는 실패한다."""
@@ -433,6 +441,7 @@ class AgentHub:
             }
             app = await self._build(entry.config, entry.label, project, workspace, local_targets)
             async with app.router.lifespan_context(app):
+                slot.has_active_runs = getattr(app.state, "has_active_runs", None)
                 slot.ready.set_result(app)
                 await slot.stop.wait()
         except StudioError as exc:
@@ -484,7 +493,9 @@ class AgentHub:
         suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
         sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}{suffix}")
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
-        return create_app(composed, self._authenticator, settings)
+        app = create_app(composed, self._authenticator, settings)
+        app.state.has_active_runs = composed.service.has_active_runs
+        return app
 
 
 def _fingerprint(entry: ProviderEntry) -> object:

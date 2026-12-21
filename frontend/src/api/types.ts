@@ -17,6 +17,12 @@ export interface PreparedUpdate {
   executable: string;
 }
 
+export interface LocalUpdateStatus {
+  can_restart: boolean;
+  prepared: (PreparedUpdate & { version: string }) | null;
+  failure: { reason: string; log_path: string } | null;
+}
+
 export type EnvironmentKind = "powershell" | "cmd" | "gitbash" | "wsl" | "ssh" | "bash";
 /** Execution target. Drives the colour/icon of every environment badge. */
 export type Location = "local" | "wsl" | "remote";

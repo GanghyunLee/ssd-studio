@@ -6,7 +6,7 @@
 |---|---|---|
 | 1. Foundation | agent-loom 패키지 의존, 저장소 분리, 범용 Agent UI 재사용 | 구현 완료 |
 | 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 구현 완료 |
-| 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화, Windows 내장 창 | 일부 구현 |
+| 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화, Windows 내장 창 및 업데이트 | 일부 구현 |
 | 4. SSD Freeze-Dry | 실제 SSD 응답 수집, 프로파일 관리, QEMU 정적 응답 재현 | 예정 |
 | 5. Virtual Machine Integration | QEMU ISO 설치·영구 VM, 임시 이미지, 사용자 그래픽·시리얼 콘솔 | 일부 구현 |
 | 6. Advanced Emulation | 상태 머신, 동적 SMART, 오류 주입, Windows/Linux Guest 검증 | 예정 |
@@ -20,6 +20,7 @@
 - 로컬·WSL·SSH에서 디스크 목록을 조회하고 허용 디스크를 고를 수 있다. SSH는 키로 자동 조회하거나 계정 로그인으로 직접 조회한다. 장치 이름 대응(by-id·mapper, Windows 디스크 번호·드라이브 문자, Git Bash 이름, NVMe multipath)과 시스템 디스크 판별을 지원한다. 새 조회에서 지정 장치가 바뀐 것을 확인하면 지정을 해제한다. [아키텍처 5.4절](architecture.md#54-디스크-목록-diskservice)
 - Codex SDK 런타임, Worktree 변경분 검토·초안 첨부, 로컬 주소를 직접 입력하는 브라우저 미리보기를 0.0.2에 추가했다.
 - **Windows 데스크톱 내장 창.** Windows x64 ZIP 배포본은 서버 준비 후 pywebview와 WebView2로 Studio를 연다. 창을 닫으면 Studio가 터미널과 자식 프로세스를 정리한다. `--browser`나 엔진 시작 실패 대화 상자에서 기본 브라우저를 선택할 수 있다. [Windows 배포 방법](../README.md#windows-실행-파일배포용)
+- **Windows 업데이트 후 재시작.** 검증된 ZIP으로 전환하고 시작이 확인된 버전을 기존 바로가기로도 연다. 재시작에는 사용자 지정 데이터 디렉터리와 실행 옵션이 유지된다. 시작 실패 시 이전 버전으로 복구한다. [업데이트 계약](architecture.md#101-업데이트)
 - 파일형 산출물을 POSIX SSH 호스트와 WSL 배포판에 복사해 검증한 뒤 실행한다. 배포 결과에 소스와 대상, SHA-256, 전송 상태와 종료 코드를 표시한다. 실행 상태를 확인할 수 없는 연결 단절은 별도로 표시한다. [산출물 배포](architecture.md#910-복사-후-실행)
 - `sds help`와 프로젝트·터미널·실행 환경·디스크 조회를 제공한다. 조회 토큰은 브라우저 설정에서 발급하고 폐기하며, 실행 중인 Studio의 REST API에서 지정된 조회에만 쓸 수 있다. [CLI 사용법](../README.md#sds-cli)
 - **공유 터미널 안정화.** PowerShell, Bash·Git Bash, WSL Bash에서 OSC 133으로 프롬프트와 명령 경계를 추적한다. CMD·SSH와 통합 초기화 실패에는 sentinel을 사용한다. 지원 셸의 산출물 탭은 출력과 셸을 유지하고 프롬프트 복귀 뒤 같은 탭에서 다시 실행한다. [셸별 지원 범위](architecture.md#52-공유-명령-실행) · [산출물 터미널](architecture.md#93-산출물-터미널)

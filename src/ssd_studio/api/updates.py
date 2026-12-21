@@ -8,7 +8,7 @@ import math
 import re
 import sys
 import zlib
-from collections.abc import AsyncIterator
+from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
 from pathlib import Path
 from tempfile import TemporaryDirectory
@@ -23,13 +23,19 @@ from agent_network import (
     default_settings_path,
     load_network_settings,
 )
-from fastapi import APIRouter
-from pydantic import BaseModel, Field, ValidationError
+from fastapi import APIRouter, BackgroundTasks
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 from starlette.concurrency import run_in_threadpool
 
 from ssd_studio import __version__
 from ssd_studio.errors import ConflictError, UnavailableError, UnsupportedError
-from ssd_studio.services.updates import APP_DIR, EXE_NAME, publish_update
+from ssd_studio.services.updates import (
+    VerifiedRelease,
+    find_prepared,
+    publish_update,
+    version_key,
+)
+from ssd_studio.update_launcher import last_failure
 
 GITHUB_TOKEN_ENV = "SSD_STUDIO_GITHUB_TOKEN"
 _REPO = "GanghyunLee/ssd-studio"
@@ -37,7 +43,6 @@ _API = f"https://api.github.com/repos/{_REPO}/releases"
 _RELEASES = f"https://github.com/{_REPO}/releases"
 _PUBLIC_TAG_PATH = f"/{_REPO}/releases/tag/"
 _MAX_ZIP_BYTES = 1024**3
-_VERSION = re.compile(r"v?(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})\.(0|[1-9][0-9]{0,8})")
 _DOWNLOAD_HOSTS = {
     "release-assets.githubusercontent.com",
     "objects.githubusercontent.com",
@@ -81,6 +86,12 @@ class PreparedUpdate(BaseModel):
     executable: str
 
 
+class ApplyUpdate(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    version: str
+    confirm_stop: bool = False
+
+
 class _RateLimited(UnavailableError):
     def __init__(self, http_status: int, retry_at: float) -> None:
         super().__init__(
@@ -90,16 +101,6 @@ class _RateLimited(UnavailableError):
         )
         self.http_status = http_status
         self.retry_at = retry_at
-
-
-def _version(tag: str) -> tuple[int, int, int]:
-    if tag.removeprefix("v") == "0.01":
-        return (0, 0, 1)
-    match = _VERSION.fullmatch(tag)
-    if match is None:
-        raise UnavailableError("GitHub 릴리스의 버전 태그를 해석할 수 없습니다.")
-    major, minor, patch = match.groups()
-    return int(major), int(minor), int(patch)
 
 
 def _asset_for(release: _Release, version: str) -> _Asset | None:
@@ -199,7 +200,7 @@ async def _latest_public_tag(client: httpx2.AsyncClient) -> str:
     ):
         raise UnavailableError("GitHub 공개 릴리스 태그를 확인할 수 없습니다.")
     tag = location.path[len(_PUBLIC_TAG_PATH) :]
-    _version(tag)
+    version_key(tag)
     return tag
 
 
@@ -231,7 +232,11 @@ async def _latest(
         release = _Release.model_validate_json(response.content)
     except ValidationError:
         raise UnavailableError("GitHub 릴리스 응답을 해석할 수 없습니다.") from None
-    if release.draft or release.prerelease or _version(release.tag_name) <= _version(__version__):
+    if (
+        release.draft
+        or release.prerelease
+        or version_key(release.tag_name) <= version_key(__version__)
+    ):
         return None, None
 
     version = release.tag_name.removeprefix("v")
@@ -292,7 +297,14 @@ async def _download(
             await response.aclose()
 
 
-def create_update_router(data_dir: Path, token: str | None = None) -> APIRouter:
+def create_update_router(
+    data_dir: Path,
+    token: str | None = None,
+    *,
+    start_update: Callable[[VerifiedRelease], Callable[[], None]] | None = None,
+    stop_server: Callable[[], None] | None = None,
+    work_active: Callable[[], bool] | None = None,
+) -> APIRouter:
     router = APIRouter(prefix="/updates")
     prepare_lock = asyncio.Lock()
     api_lock = asyncio.Lock()
@@ -319,7 +331,7 @@ def create_update_router(data_dir: Path, token: str | None = None) -> APIRouter:
                 # The API can still be reachable when the public web URL fails.
                 with suppress(*_RELEASE_LOOKUP_ERRORS):
                     tag = await _latest_public_tag(client)
-                if tag is not None and _version(tag) <= _version(__version__):
+                if tag is not None and version_key(tag) <= version_key(__version__):
                     return UpdateStatus(current_version=__version__, update=None)
             try:
                 update, _ = await latest_api(client)
@@ -344,9 +356,10 @@ def create_update_router(data_dir: Path, token: str | None = None) -> APIRouter:
                 raise ConflictError("준비할 업데이트가 변경되었습니다. 업데이트를 다시 확인하세요.")
             root = data_dir / "updates"
             destination = root / f"{update.version}-{asset.id}"
-            executable = destination / APP_DIR / EXE_NAME
             try:
-                if not executable.is_file():
+                if cached := VerifiedRelease.load(root, destination.name):
+                    executable = await run_in_threadpool(cached.verify)
+                else:
                     root.mkdir(parents=True, exist_ok=True)
                     with TemporaryDirectory(prefix="download-", dir=root) as temporary:
                         archive = Path(temporary) / "release.zip"
@@ -359,5 +372,51 @@ def create_update_router(data_dir: Path, token: str | None = None) -> APIRouter:
             except OSError:
                 raise UnavailableError("업데이트 폴더에 파일을 저장할 수 없습니다.") from None
         return PreparedUpdate(executable=str(executable))
+
+    @router.get("/local")
+    async def local_update():
+        release = await run_in_threadpool(find_prepared, data_dir, __version__)
+        return {
+            "can_restart": start_update is not None,
+            "prepared": {"version": release.version, "executable": str(release.executable)}
+            if release
+            else None,
+            "failure": last_failure(data_dir) or None,
+        }
+
+    @router.post("/apply", status_code=202)
+    async def apply_update(body: ApplyUpdate, background: BackgroundTasks) -> None:
+        if start_update is None or stop_server is None:
+            raise UnsupportedError("자동 재시작은 Windows ZIP 배포본에서 지원됩니다.")
+
+        def confirmation_required() -> bool:
+            return not body.confirm_stop and work_active is not None and work_active()
+
+        def confirmation_error() -> ConflictError:
+            return ConflictError(
+                "실행 중인 터미널 또는 에이전트 작업을 종료해야 합니다.",
+                code="update_work_active",
+            )
+
+        async def stop_after_response() -> None:
+            assert stop_server is not None
+            stop_server()
+
+        async with prepare_lock:
+            release = await run_in_threadpool(find_prepared, data_dir, __version__, body.version)
+            if release is None:
+                raise ConflictError("검증이 완료된 새 버전을 먼저 준비하세요.")
+            if confirmation_required():
+                raise confirmation_error()
+            try:
+                cancel_update = await run_in_threadpool(start_update, release)
+                if confirmation_required():
+                    await run_in_threadpool(cancel_update)
+                    raise confirmation_error()
+            except OSError as exc:
+                raise UnavailableError(
+                    "업데이트 런처를 시작하거나 준비 파일을 읽을 수 없습니다."
+                ) from exc
+            background.add_task(stop_after_response)
 
     return router

@@ -14,7 +14,11 @@ Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/re
 
 내장 창은 Windows 10/11 x64에서 .NET Framework 4.6.2 이상과 Microsoft Edge WebView2 Evergreen Runtime을 사용한다. 런타임이 없으면 Microsoft의 Evergreen Bootstrapper 또는 x64 Standalone Installer로 설치할 수 있다. 엔진을 사용할 수 없으면 오류 창에서 기본 브라우저로 열 수 있다. [Microsoft 다운로드](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) · [pywebview 엔진 요구 사항](https://pywebview.flowrl.com/guide/web_engine.html)
 
-Studio를 열면 GitHub의 최신 정식 릴리스를 확인한다. 새 버전 알림이나 **설정 → 정보 → 업데이트 확인**에서 릴리스를 확인하고 **새 버전 준비**를 누른다. 새 Windows 배포본은 데이터 디렉터리의 `updates` 아래에 풀린다. 현재 Studio를 종료하고 화면에 표시된 새 `ssd-studio.exe`를 실행한다. 기존 실행에 `--data-dir`을 지정했다면 새 실행에도 같은 경로를 지정한다.
+**설정 → 정보 → 업데이트**에서 **새 버전 준비**를 누른다. 다운로드와 검증이 끝나면 **업데이트 후 재시작**을 누른다. 열린 터미널이나 에이전트 작업이 있으면 종료 여부를 확인한다.
+
+새 버전의 시작이 확인되면 다음부터 기존 바로가기로도 새 버전이 열린다. 기존 실행에 지정한 `--data-dir`, 포트와 창 모드는 재시작에 그대로 전달된다. 기존 바로가기가 사용자 지정 데이터 디렉터리를 가리킨다면 그 인수도 유지한다. 새 버전의 시작이 실패하면 직전 버전으로 돌아가며, 실패 원인과 데이터 디렉터리의 `logs/update.log` 경로가 대화 상자와 정보 화면에 표시된다.
+
+자동 재시작을 지원하기 전의 배포본이나 소스 실행에서는 현재 Studio를 닫은 뒤 화면에 표시된 새 `ssd-studio.exe`를 수동으로 연다. `--data-dir`을 사용 중이면 같은 경로를 지정한다. 기존 릴리스에서 처음 옮길 때는 자동 재시작을 지원하는 배포본의 실행 파일을 바로가기에 지정한다. 이후에는 그 바로가기를 계속 사용할 수 있다.
 
 릴리스 확인과 ZIP 다운로드에는 agent-loom의 네트워크 설정이 적용된다. 저장된 설정이 없으면 시스템 프록시와 시스템 CA를 사용한다. Windows에서 저장 설정을 읽는 경로는 `%LOCALAPPDATA%\AgentLoom\network.json`이다. 비공개 저장소는 SSD Studio 시작 환경의 `SSD_STUDIO_GITHUB_TOKEN`에 해당 저장소의 Contents 읽기 권한이 있는 GitHub 토큰을 지정한다.
 
@@ -239,6 +243,7 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 | 범위 | 방법 |
 |---|---|
 | Windows 데스크톱 내장 창 | Windows 10 x64에서 소스와 PyInstaller ZIP 확인. 콘솔과 앱 창, PowerShell 입력·출력·크기 조절, 네이티브 폴더 선택 창, 설정 저장, `sds` 조회, 미리보기 격리와 외부 열기, 터미널 자식 종료와 같은 포트 재실행을 확인. WebView2 초기화 실패는 잘못된 런타임 경로로 유도해 브라우저 대체를 확인. 에이전트 승인과 업데이트 확인·준비 UI에는 모의 응답을 사용했고, 준비된 경로에서는 실제 ZIP 실행 파일을 실행 |
+| Windows 업데이트 후 재시작 | 로컬에서 빌드한 0.0.5·0.0.6 Windows ZIP으로 내장 창의 업데이트 버튼, 기존 바로가기, 터미널 종료 확인, 지정 포트와 한글 사용자 데이터 경로의 프로젝트 유지, 시작 실패와 시간 초과 후 복구를 확인했다. ZIP은 로컬에서 준비했고 GitHub 내려받기·검증은 모의 릴리스 응답으로 테스트했다. |
 | PowerShell 5.1, CMD, Git Bash, WSL(Ubuntu) 터미널 | 실제 ConPTY 자동 테스트 + 브라우저에서 수동 확인 |
 | 에이전트 명령의 exit code 수집, 입력 중재, 제어권 회수 | 자동 테스트 |
 | SSH 대화형 터미널, 에이전트 명령, 비대화형 실행 | 테스트가 띄우는 루프백 SSH 서버(asyncssh, 키 인증) 대상 자동 테스트 |

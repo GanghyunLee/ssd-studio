@@ -22,6 +22,7 @@ from ssd_studio.api.studio import create_studio_router
 from ssd_studio.api.terminals import create_terminal_router
 from ssd_studio.api.updates import create_update_router
 from ssd_studio.services import StudioServices
+from ssd_studio.update_launcher import UpdateLauncher
 
 API_PREFIX = "/api/studio"
 # xterm.js는 인라인 스타일을 쓴다. connect-src 'self'는 같은 origin의 ws:도 허용한다.
@@ -40,6 +41,8 @@ def create_app(
     frontend_dist: Path | None,
     dev: bool = False,
     update_token: str | None = None,
+    updates: UpdateLauncher | None = None,
+    stop_server: Callable[[], None] | None = None,
     extra_setup: Callable[[FastAPI], None] | None = None,
 ) -> FastAPI:
     """`services`의 수명은 앱 lifespan이 맡는다(종료 시 `aclose`).
@@ -75,8 +78,23 @@ def create_app(
     app.include_router(auth.router())
     app.include_router(auth.cli_router(), prefix=API_PREFIX)
     app.include_router(create_studio_router(services), prefix=API_PREFIX, dependencies=guard)
+
+    def work_active() -> bool:
+        hub = getattr(app.state, "agent_hub", None)
+        return any(terminal.status == "running" for terminal in services.terminals.list()) or (
+            hub is not None and hub.has_active_work
+        )
+
     app.include_router(
-        create_update_router(services.data_dir, update_token), prefix=API_PREFIX, dependencies=guard
+        create_update_router(
+            services.data_dir,
+            update_token,
+            start_update=updates.start if updates else None,
+            stop_server=stop_server,
+            work_active=work_active,
+        ),
+        prefix=API_PREFIX,
+        dependencies=guard,
     )
     app.include_router(
         create_terminal_router(services.terminals, services.disks),
@@ -89,6 +107,16 @@ def create_app(
     # 마운트하는 ASGI 앱은 app.state.auth.protect(sub_app)로 감싸서 붙인다.
     if extra_setup is not None:
         extra_setup(app)
+    if updates is not None:
+        close_services = app.router.lifespan_context
+
+        @asynccontextmanager
+        async def update_lifespan(current: FastAPI) -> AsyncIterator[None]:
+            async with close_services(current):
+                yield
+            updates.services_stopped = True
+
+        app.router.lifespan_context = update_lifespan
 
     # "/" 마운트는 모든 경로에 완전 일치해 라우트의 405(메서드 불일치) 판정을 가로챈다.
     # 어떤 라우트에도 맞지 않을 때만 불리는 기본 앱으로 둔다.

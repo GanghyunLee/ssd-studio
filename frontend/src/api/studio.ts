@@ -19,6 +19,7 @@ import type {
   ExecResult,
   FolderDialogInput,
   FolderDialogResult,
+  LocalUpdateStatus,
   LocalLLMFile,
   LocalLLMInput,
   PreparedUpdate,
@@ -73,7 +74,10 @@ export function createStudioApi(http: HttpClient) {
     issueCliToken: () => http.post<{ token: string; port: number }>("/cli-token", {}),
     revokeCliToken: () => http.delete("/cli-token"),
     checkForUpdate: (signal?: AbortSignal) => http.get<UpdateStatus>("/updates", { signal }),
+    localUpdate: (signal?: AbortSignal) => http.get<LocalUpdateStatus>("/updates/local", { signal }),
     prepareUpdate: (version: string) => http.post<PreparedUpdate>("/updates/prepare", { version }),
+    applyUpdate: (version: string, confirmStop: boolean) =>
+      http.post<null>("/updates/apply", { version, confirm_stop: confirmStop }),
 
     // Projects and workspaces
     listProjects: (signal?: AbortSignal) => http.get<Project[]>("/projects", { signal }),

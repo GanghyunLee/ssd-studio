@@ -12,11 +12,15 @@ import pytest
 from agent_network import NetworkSettings, save_network_settings
 from pydantic import SecretStr
 
+from ssd_studio import app
 from ssd_studio.api import updates
+from ssd_studio.errors import ConflictError
+from ssd_studio.services.updates import VerifiedRelease, publish_update
 from tests.conftest import StudioFactory
 
 _INFO = "/api/studio/updates"
 _PREPARE = f"{_INFO}/prepare"
+_APPLY = f"{_INFO}/apply"
 
 
 @pytest.fixture
@@ -268,3 +272,71 @@ def test_prepare_release_uses_latest_network_settings_and_publishes_only_valid_z
     assert exe.read_bytes() == b"exe"
     assert studio.client.post(_PREPARE, json={"version": "0.0.10"}).json() == response.json()
     assert requests.count("/artifact") == 1
+
+
+def test_apply_requires_session_verified_release_and_confirmation(
+    make_studio: StudioFactory, github, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    launches: list[Path] = []
+    stops: list[bool] = []
+    active = True
+
+    def start(release: VerifiedRelease) -> Callable[[], None]:
+        nonlocal active
+        if launches:
+            raise ConflictError("이미 적용 중", code="update_in_progress")
+        launches.append(release.verify())
+        active = True
+        return launches.clear
+
+    def router(data_dir: Path, token: str | None, **_):
+        return updates.create_update_router(
+            data_dir,
+            token,
+            start_update=start,
+            stop_server=lambda: stops.append(True),
+            work_active=lambda: active,
+        )
+
+    monkeypatch.setattr(app, "create_update_router", router)
+    studio = make_studio(login=False)
+    body = {"version": "0.0.10"}
+    assert studio.client.post(_APPLY, json=body).status_code == 401
+    studio.login()
+    target = studio.services.data_dir / "updates" / "0.0.10-42"
+    exe = target / "SSDStudio" / "ssd-studio.exe"
+    exe.parent.mkdir(parents=True)
+    exe.write_bytes(b"unverified")
+    assert studio.client.post(_APPLY, json=body).status_code == 409
+    assert studio.client.post(_APPLY, json={**body, "executable": str(exe)}).status_code == 422
+    exe.write_bytes(b"verified")
+    internal = exe.parent / "_internal" / "python312.dll"
+    internal.parent.mkdir()
+    internal.write_bytes(b"dll")
+    archive = tmp_path / "release.zip"
+    with ZipFile(archive, "w") as bundle:
+        bundle.write(exe, "SSDStudio/ssd-studio.exe")
+        bundle.write(internal, "SSDStudio/_internal/python312.dll")
+    publish_update(archive, target)
+    local = studio.client.get(f"{_INFO}/local").json()
+    assert local["prepared"] == {**body, "executable": str(exe)}
+    response = studio.client.post(_APPLY, json=body)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "update_work_active"
+    assert not launches and not stops
+    active = False
+    response = studio.client.post(_APPLY, json=body)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "update_work_active"
+    assert not launches and not stops
+    confirmed = {**body, "confirm_stop": True}
+    internal.write_bytes(b"modified dll")
+    assert studio.client.post(_APPLY, json=confirmed).status_code == 503
+    assert not launches and not stops
+    internal.write_bytes(b"dll")
+    assert studio.client.post(_APPLY, json=confirmed).status_code == 202
+    assert launches == [exe] and stops == [True]
+    duplicate = studio.client.post(_APPLY, json=confirmed)
+    assert duplicate.status_code == 409
+    assert duplicate.json()["error"]["code"] == "update_in_progress"
+    assert launches == [exe] and stops == [True]

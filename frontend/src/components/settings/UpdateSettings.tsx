@@ -1,17 +1,30 @@
 import { Copy, Download, RotateCw } from "lucide-react";
+import { useEffect } from "react";
 import type { StudioUpdates } from "../../state/updates";
 import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
 import { useNotify } from "../ui/Toasts";
 import { useReloading } from "./settingsCommon";
 
 export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
-  const { check, update, prepared, preparing, prepareError, prepare } = updates;
+  const {
+    check, update, prepared, preparing, prepareError, prepare, canRestart, failure,
+    applying, restarting, applyError, apply, reloadLocal, confirmVersion, closeConfirmation,
+  } = updates;
   const notify = useNotify();
   const { reload, reloading } = useReloading(check);
   const checking = check.status === "loading" || reloading;
-  const executable = prepared?.version === update?.version ? prepared?.executable : undefined;
+  const executable = prepared?.executable;
+  const busy = applying || restarting;
   const releaseUrl = update?.release_url ?? (check.error ? "https://github.com/GanghyunLee/ssd-studio/releases" : undefined);
+
+  useEffect(reloadLocal, [reloadLocal]);
+
+  function refresh() {
+    reloadLocal();
+    reload();
+  }
 
   async function copyPath(path: string) {
     try {
@@ -39,15 +52,15 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
           )}
         </div>
         <div className="ss-settings-row__actions">
-          <Button size="sm" busy={checking} disabled={preparing} icon={<RotateCw size={14} aria-hidden />} onClick={reload}>
+          <Button size="sm" busy={checking} disabled={preparing || busy} icon={<RotateCw size={14} aria-hidden />} onClick={refresh}>
             업데이트 확인
           </Button>
-          {update?.can_prepare && !executable && (
+          {update?.can_prepare && prepared?.version !== update.version && (
             <Button
               size="sm"
               variant="primary"
               busy={preparing}
-              disabled={checking}
+              disabled={checking || busy}
               icon={<Download size={14} aria-hidden />}
               onClick={() => void prepare()}
             >
@@ -58,9 +71,29 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
       </div>
       {check.error ? <InlineError error={check.error} /> : null}
       {prepareError ? <InlineError title="업데이트를 준비하지 못했습니다" error={prepareError} /> : null}
-      {executable && (
-        <div className="ss-settings-update-ready" role="status">
-          <p>새 버전이 준비됐습니다. 현재 Studio를 종료한 뒤 아래 경로를 탐색기에서 여세요.</p>
+      {applyError ? <InlineError title="업데이트를 적용하지 못했습니다" error={applyError} /> : null}
+      {failure && (
+        <div className="ss-settings-update-ready" role="alert">
+          <p>{failure.reason}</p>
+          <p>업데이트 로그 <code>{failure.log_path}</code></p>
+        </div>
+      )}
+      {prepared && executable && (
+        <div className="ss-settings-update-ready">
+          <p role="status">{restarting ? "SSD Studio를 종료하고 새 버전을 시작합니다…" : `v${prepared.version} 업데이트가 준비됐습니다.`}</p>
+          {canRestart && (
+            <Button
+              size="sm"
+              variant="primary"
+              busy={applying}
+              disabled={restarting || preparing || confirmVersion !== null}
+              icon={<RotateCw size={14} aria-hidden />}
+              onClick={() => void apply(prepared.version)}
+            >
+              업데이트 후 재시작
+            </Button>
+          )}
+          <p>수동으로 실행하려면 Studio를 종료한 뒤 아래 파일을 여세요. <code>--data-dir</code>을 사용 중이면 같은 경로를 지정하세요.</p>
           <code>{executable}</code>
           <div>
             <Button size="sm" icon={<Copy size={14} aria-hidden />} onClick={() => void copyPath(executable)}>
@@ -68,6 +101,16 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
             </Button>
           </div>
         </div>
+      )}
+      {confirmVersion && (
+        <ConfirmDialog
+          title="실행 중인 작업을 종료하시겠습니까?"
+          message="업데이트 후 재시작하면 열린 터미널과 실행 중인 에이전트 작업이 종료됩니다."
+          confirmLabel="종료하고 재시작"
+          tone="danger"
+          onConfirm={() => apply(confirmVersion, true)}
+          onClose={closeConfirmation}
+        />
       )}
     </section>
   );

@@ -32,7 +32,19 @@ def run() -> int:
     if sys.argv[1:] == [SEARCH_PROCESS_ARG]:
         run_search_process()
         return 0
+
+    from ssd_studio.update_launcher import TRIAL_ENV, WORKER_ARG
+
+    if sys.platform == "win32" and len(sys.argv) == 4 and sys.argv[1] == WORKER_ARG:
+        from pathlib import Path
+
+        from ssd_studio.update_launcher import run_worker
+
+        _isolate_child_processes()
+        return run_worker(Path(sys.argv[2]), int(sys.argv[3]))
+
     own_console = _owns_console()
+    interactive = own_console and TRIAL_ENV not in os.environ
     if own_console:
         # 다른 셸에서 실행했으면 그 창의 제목과 콘솔 설정을 건드리지 않는다.
         _set_console_title("SSD Studio")
@@ -50,12 +62,12 @@ def run() -> int:
             raise
         if not isinstance(exc.code, int):
             print(exc.code, file=sys.stderr, flush=True)
-        if own_console:
+        if interactive:
             _wait_for_enter()
         return exc.code if isinstance(exc.code, int) else 1
     except BaseException:
         traceback.print_exc()
-        if own_console:
+        if interactive:
             _wait_for_enter()
         return 1
 

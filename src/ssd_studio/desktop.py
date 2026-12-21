@@ -82,7 +82,11 @@ def _has_runtime() -> bool:
 
 
 def show_window(
-    url: str, profile: Path, stop_server: Callable[[], None], server_stopped: Callable[[], bool]
+    url: str,
+    profile: Path,
+    stop_server: Callable[[], None],
+    server_stopped: Callable[[], bool],
+    on_ready: Callable[[], None] | None = None,
 ) -> None:
     if not _has_runtime():
         raise DesktopUnavailable("Microsoft Edge WebView2 Evergreen Runtime을 찾을 수 없다.")
@@ -111,7 +115,7 @@ def show_window(
         )
         if window is None:
             raise DesktopUnavailable("pywebview 창을 만들지 못했다.")
-        shell = _DesktopWindow(url, stop_server, server_stopped, restore_path)
+        shell = _DesktopWindow(url, stop_server, server_stopped, restore_path, on_ready)
         window.events.before_show += shell.configure
         window.events.closing += shell.confirm_close
         webview.start(gui="edgechromium", private_mode=False, storage_path=str(profile))
@@ -135,6 +139,7 @@ class _DesktopWindow:
         stop_server: Callable[[], None],
         server_stopped: Callable[[], bool],
         restore_path: Callable[[], None],
+        on_ready: Callable[[], None] | None = None,
     ) -> None:
         self.url = url
         studio = urlsplit(url)
@@ -143,6 +148,7 @@ class _DesktopWindow:
         self.stop_server = stop_server
         self.server_stopped = server_stopped
         self.restore_path = restore_path
+        self.on_ready = on_ready
         self.failure: str | None = None
         self.navigating = False
         self.ready = False
@@ -159,6 +165,9 @@ class _DesktopWindow:
         self.timer = Forms.Timer()
         self.timer.Interval = _STARTUP_TIMEOUT_MS
         self.timer.Tick += self.on_timeout
+        self.server_timer = Forms.Timer()
+        self.server_timer.Interval = 100
+        self.server_timer.Tick += self.finish_close
         self.form.FormClosed += self.on_closed
         try:
             browser = self.form.browser
@@ -179,6 +188,7 @@ class _DesktopWindow:
         except Exception as exc:
             self.fail(f"WebView2 보호 설정을 적용하지 못했다 ({type(exc).__name__}).")
         self.timer.Start()
+        self.server_timer.Start()
 
     def configure_core(self, core: Any) -> None:
         self.restore_path()
@@ -221,6 +231,11 @@ class _DesktopWindow:
         self.ready = True
         self.timer.Stop()
         self.form.Text = _TITLE
+        if self.on_ready is not None:
+            try:
+                self.on_ready()
+            except OSError:
+                self.fail("새 버전의 시작 확인을 기록하지 못했습니다.")
 
     def on_navigation(self, _sender: Any, args: Any) -> None:
         args.Cancel = not self.is_studio_origin(str(args.Uri))
@@ -299,11 +314,7 @@ class _DesktopWindow:
         self.form.Text = f"{_TITLE} · 종료 중"
         self.form.webview.Enabled = False
         self.timer.Stop()
-        self.timer.Tick -= self.on_timeout
-        self.timer.Interval = 50
-        self.timer.Tick += self.finish_close
         self.stop_server()
-        self.timer.Start()
         return False
 
     def finish_close(self, *_: Any) -> None:
@@ -314,5 +325,7 @@ class _DesktopWindow:
         self.closed = True
         self.timer.Stop()
         self.timer.Dispose()
+        self.server_timer.Stop()
+        self.server_timer.Dispose()
         if not self.failure:
             self.stop_server()
