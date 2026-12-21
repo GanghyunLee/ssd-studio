@@ -84,12 +84,12 @@ export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }
   }, [pendingProjectId, pendingList, dispatch, onPendingHandled]);
 
   if (projects.status === "loading") return <LoadingBlock>프로젝트를 불러오는 중…</LoadingBlock>;
-  if (projects.status === "error" && !projects.data) {
-    return <InlineError title="프로젝트 목록을 불러오지 못했습니다" error={projects.error} onRetry={projects.reload} />;
-  }
+  const failure = projects.status === "error" || projects.error != null ? (
+    <InlineError title="프로젝트 목록을 불러오지 못했습니다" error={projects.error} onRetry={projects.reload} />
+  ) : null;
   const list = projects.data ?? [];
   if (list.length === 0) {
-    return (
+    return failure ?? (
       <EmptyState
         compact
         icon={<FolderPlus size={18} aria-hidden />}
@@ -105,6 +105,7 @@ export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }
 
   return (
     <>
+      {failure}
       <ul className="ss-tree" aria-label="프로젝트와 Workspace">
         {list.map((project) => (
           <ProjectNode

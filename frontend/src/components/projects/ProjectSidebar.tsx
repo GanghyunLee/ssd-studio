@@ -1,12 +1,14 @@
-import { Cpu, Plus, Settings, Snowflake, type LucideIcon } from "lucide-react";
+import { Cpu, Plus, RotateCw, Settings, Snowflake, type LucideIcon } from "lucide-react";
 import { useCallback, useId, useState } from "react";
 import { useBootstrap } from "../../state/catalog";
+import { useProjects } from "../../state/projects";
 import { useShell } from "../layout/shellContext";
 import { IconButton } from "../ui/Button";
 import { AddProjectForm } from "./AddProjectForm";
 import { ProjectTree } from "./ProjectTree";
 
 export function ProjectSidebar({ hidden }: { hidden: boolean }) {
+  const { projects } = useProjects();
   const [adding, setAdding] = useState(false);
   const [pendingProjectId, setPendingProjectId] = useState<string | null>(null);
   const clearPending = useCallback(() => setPendingProjectId(null), []);
@@ -15,6 +17,12 @@ export function ProjectSidebar({ hidden }: { hidden: boolean }) {
     <aside className="ss-sidebar" aria-label="프로젝트" hidden={hidden}>
       <div className="ss-section-header">
         <h2 className="ss-section-header__title">프로젝트</h2>
+        <IconButton
+          size="sm"
+          label="프로젝트 상태 새로고침"
+          icon={<RotateCw size={14} aria-hidden />}
+          onClick={projects.reload}
+        />
         <IconButton
           size="sm"
           label="프로젝트 추가"

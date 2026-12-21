@@ -102,6 +102,41 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
+  it("refreshes the externally checked out branch without switching workspaces", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    let branch = "main";
+    let fail = false;
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/projects": () => fail
+        ? jsonResponse({ error: { code: "unavailable", message: "목록을 읽을 수 없습니다." } }, 503)
+        : [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": () => [workspaceFixture({ branch })],
+      "GET /api/studio/terminals": [terminalFixture()],
+    } });
+
+    const location = within(screen.getByRole("navigation", { name: "현재 위치" }));
+    expect(await location.findByText("main")).toBeInTheDocument();
+    const terminal = await screen.findByRole("tab", { name: /PowerShell/ });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    const refresh = screen.getByRole("button", { name: "프로젝트 상태 새로고침" });
+
+    branch = "feature/external";
+    fail = true;
+    await user.click(refresh);
+    expect(await screen.findByText("프로젝트 목록을 불러오지 못했습니다")).toBeInTheDocument();
+    expect(location.getByText("main")).toBeInTheDocument();
+
+    fail = false;
+    await user.click(refresh);
+    expect(await location.findByText("feature/external")).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "feature/external 1" })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBe(composer);
+    expect(screen.queryByText("프로젝트 목록을 불러오지 못했습니다")).not.toBeInTheDocument();
+  });
+
   it("loads only expanded folders, keeps the chat and terminal mounted, and reopens file tabs", async () => {
     const user = userEvent.setup();
     selectMain();
