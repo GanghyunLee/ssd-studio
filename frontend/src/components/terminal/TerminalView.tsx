@@ -34,6 +34,8 @@ export function rejectedReasonText(reason: string): string {
 
 export interface TerminalViewProps {
   terminal: Terminal;
+  /** A one-shot user-only SSH query socket. */
+  querySocketUrl?: string;
   /** The visible tab. Hidden views stay mounted (scrollback and state survive tab switches). */
   active: boolean;
   /**
@@ -56,7 +58,7 @@ export interface TerminalViewProps {
  * on every (re)connect; the view is reset first so nothing is duplicated.
  */
 export function TerminalView(props: TerminalViewProps) {
-  const { terminal, active, focusRequest, fontSize, theme } = props;
+  const { terminal, querySocketUrl, active, focusRequest, fontSize, theme } = props;
   const { api, createSocket, session } = useStudioDeps();
   const containerRef = useRef<HTMLDivElement>(null);
   const xtermRef = useRef<XTerm | null>(null);
@@ -138,7 +140,7 @@ export function TerminalView(props: TerminalViewProps) {
         },
         onSessionEnd: (reason) => session.expire(reason),
       },
-      { createSocket, checkSession: sessionCheckFor(api) },
+      { createSocket, checkSession: sessionCheckFor(api), url: querySocketUrl, reconnect: !querySocketUrl },
     );
     socketRef.current = socket;
 
@@ -216,7 +218,7 @@ export function TerminalView(props: TerminalViewProps) {
       socketRef.current = null;
       fitRef.current = null;
     };
-  }, [terminal.id, api, createSocket, session]);
+  }, [terminal.id, querySocketUrl, api, createSocket, session]);
 
   useEffect(() => {
     const xterm = xtermRef.current;

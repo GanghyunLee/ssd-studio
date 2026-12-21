@@ -6,8 +6,8 @@
 임시 서버가 실제 원격 sshd와 다른 점(여기서 검증하지 못하는 것):
 - 서버 쪽 PTY가 없다. 되울림과 줄 편집은 asyncssh의 줄 편집기가 흉내 내며, readline·stty·잡 컨트롤이
   없다. Ctrl-C는 break로 서버에 도착하지만 원격 셸에 SIGINT로 전해지지 않는다.
-- 공개 키 인증만 한다. 비밀번호·패스프레이즈 프롬프트, keyboard-interactive, 처음 보는 호스트 키
-  확인 프롬프트는 다루지 않는다.
+- 공개 키 인증과 디스크 조회 전용 연결의 비밀번호 입력을 확인한다. 패스프레이즈,
+  keyboard-interactive와 처음 보는 호스트 키 확인 프롬프트는 다루지 않는다.
 - 원격 "posix" 셸은 Windows에서는 Git Bash다. 로그인 셸 환경(HOME, PATH)은 실제 리눅스와 다르다.
 """
 
@@ -27,7 +27,7 @@ from ssd_studio.models import Terminal
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.disks import LINUX_COMMAND, WINDOWS_SCRIPT, encoded_powershell
 from ssd_studio.services.environments import find_git_bash, find_posix_bash, find_ssh
-from ssd_studio.terminal import OutputEvent
+from ssd_studio.terminal import OutputEvent, StateEvent
 
 if TYPE_CHECKING:
     from conftest import SshStudio
@@ -528,3 +528,57 @@ async def test_disk_inventory_on_a_windows_remote(studio: SshStudio) -> None:
     assert index is not None
     boot = next(d for d in inventory.disks if d.system)
     assert index.system_reason(f"disk:{boot.number}") is not None
+
+
+@pytest.mark.parametrize("remote_family", ["posix", "powershell"], indirect=True)
+@pytest.mark.parametrize("ssh_password", ["test-only disk query password"], indirect=True)
+async def test_disk_inventory_with_password_in_private_ssh_terminal(
+    studio: SshStudio, ssh_password: str
+) -> None:
+    disks = studio.services.disks
+    first = await disks.inventory(studio.environment_id)
+    assert first.error and "SSH 키 인증" in first.error
+
+    async with disks.ssh_query_terminal(studio.environment_id) as (terminal, finish):
+        assert studio.services.terminals.list() == []
+        subscription = terminal.subscribe()
+        output = ""
+        sent = False
+        async with asyncio.timeout(WAIT):
+            async for event in subscription:
+                if isinstance(event, OutputEvent):
+                    output += event.data
+                    if not sent and "password:" in output.lower():
+                        await terminal.write_user_input(ssh_password + "\r")
+                        sent = True
+                if isinstance(event, StateEvent) and event.terminal.status == "exited":
+                    assert event.terminal.exit_code == 0
+                    break
+        assert sent and ssh_password not in output
+        succeeded = finish()
+
+    inventory = await disks.inventory(studio.environment_id)
+    assert inventory.version == first.version + 1
+    if studio.server.shell.family == "posix" and sys.platform == "win32":
+        assert not succeeded and inventory.error and "lsblk" in inventory.error
+    else:
+        assert succeeded and inventory.error is None
+        assert any(disk.system for disk in inventory.disks)
+    assert studio.server.sessions[-1].term_type is None
+
+
+@pytest.mark.parametrize("ssh_password", ["test-only disk query password"], indirect=True)
+async def test_password_disk_query_rejects_a_changed_host_key(studio: SshStudio) -> None:
+    studio.trust_other_host_key()
+    disks = studio.services.disks
+    async with disks.ssh_query_terminal(studio.environment_id) as (terminal, finish):
+        subscription = terminal.subscribe()
+        async with asyncio.timeout(WAIT):
+            async for event in subscription:
+                if isinstance(event, OutputEvent):
+                    assert "password:" not in event.data.lower()
+                if isinstance(event, StateEvent) and event.terminal.status == "exited":
+                    assert event.terminal.exit_code == 255
+                    break
+        assert not finish()
+    assert studio.server.sessions == []

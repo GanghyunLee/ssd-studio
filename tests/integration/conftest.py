@@ -167,9 +167,11 @@ class _ServerOwner(asyncssh.SSHServer):
         if self._conn is not None:
             self._server.connections.discard(self._conn)
 
-    # 공개 키 인증만 받는다(authorized_client_keys). 비밀번호·keyboard-interactive는 끈다.
     def password_auth_supported(self) -> bool:
-        return False
+        return self._server.password is not None
+
+    def validate_password(self, username: str, password: str) -> bool:
+        return username == SSH_USER and password == self._server.password
 
     def kbdint_auth_supported(self) -> bool:
         return False
@@ -178,9 +180,10 @@ class _ServerOwner(asyncssh.SSHServer):
 class SshServer:
     """테스트용 SSH 서버. `start()` 뒤 `port`로 접속한다."""
 
-    def __init__(self, shell: RemoteShell, keys: SshKeys, home: Path) -> None:
+    def __init__(self, shell: RemoteShell, keys: SshKeys, home: Path, password: str | None) -> None:
         self.shell = shell
         self.home = home
+        self.password = password
         self.port = 0
         self.sessions: list[RemoteSession] = []
         self.connections: set[asyncssh.SSHServerConnection] = set()
@@ -199,7 +202,9 @@ class SshServer:
             0,
             server_factory=lambda: _ServerOwner(self),
             server_host_keys=[self._keys.host],
-            authorized_client_keys=asyncssh.import_authorized_keys(client_public),
+            authorized_client_keys=(
+                asyncssh.import_authorized_keys(client_public) if self.password is None else None
+            ),
             process_factory=self._serve,
             encoding="utf-8",
             errors="replace",
@@ -724,15 +729,20 @@ def remote_family(request: pytest.FixtureRequest) -> ShellFamily:
 
 
 @pytest.fixture
+def ssh_password(request: pytest.FixtureRequest) -> str | None:
+    return getattr(request, "param", None)
+
+
+@pytest.fixture
 async def ssh_server(
-    remote_family: ShellFamily, ssh_keys: SshKeys, tmp_path: Path
+    remote_family: ShellFamily, ssh_keys: SshKeys, tmp_path: Path, ssh_password: str | None
 ) -> AsyncIterator[SshServer]:
     shell = remote_shell(remote_family)
     if shell is None:
         pytest.skip(f"원격 셸({remote_family})이 없다")
     home = tmp_path / "remote-home"
     home.mkdir()
-    server = SshServer(shell, ssh_keys, home)
+    server = SshServer(shell, ssh_keys, home, ssh_password)
     await server.start()
     try:
         yield server
@@ -778,6 +788,7 @@ async def studio(
         return _isolated(spec, config, launches) if environment_id.startswith("ssh:") else spec
 
     original_command = EnvironmentService.command_terminal_launch
+    original_query = EnvironmentService.ssh_disk_query_launch
 
     def command_terminal_launch(
         self: EnvironmentService, environment_id: str, command: str, cwd: str | None
@@ -787,10 +798,17 @@ async def studio(
             spec = _isolated(spec, config, launches)
         return environment, spec
 
+    def ssh_disk_query_launch(
+        self: EnvironmentService, environment_id: str, command: str
+    ) -> tuple[Environment, LaunchSpec]:
+        environment, spec = original_query(self, environment_id, command)
+        return environment, _isolated(spec, config, launches)
+
     # create_services 전에 바꿔야 TerminalService가 바뀐 메서드를 받는다.
     monkeypatch.setattr(EnvironmentService, "terminal_launch", terminal_launch)
     monkeypatch.setattr(EnvironmentService, "exec_launch", exec_launch)
     monkeypatch.setattr(EnvironmentService, "command_terminal_launch", command_terminal_launch)
+    monkeypatch.setattr(EnvironmentService, "ssh_disk_query_launch", ssh_disk_query_launch)
     services = create_services(tmp_path / "data")
     host = services.environments.create_ssh_host(
         SshHostSpec(

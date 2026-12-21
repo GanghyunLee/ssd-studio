@@ -10,9 +10,11 @@ import { describeDisk, formatSize, formatTime, type DiskIndex } from "./disks";
 export const SYSTEM_DISK_WARNING = "시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다";
 
 /** Why there is no list to pick from (its own `error` or a failed request), as shown; else null. */
-export function diskListFailure(list: DiskList | undefined): string | null {
+export function diskListFailure(list: DiskList | undefined, sshLogin = false): string | null {
   const reason = list?.inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
-  return reason ? `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. 장치 경로를 직접 입력하세요.` : null;
+  if (!reason) return null;
+  const hint = sshLogin ? "SSH로 로그인해 다시 조회할 수 있습니다." : "장치 경로를 직접 입력하세요.";
+  return `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. ${hint}`;
 }
 
 const shorten = (text: string) => (text.length > 24 ? `${text.slice(0, 23)}…` : text);
@@ -35,14 +37,15 @@ export interface DiskListPanelProps {
   locked: boolean;
   onPick: (path: string) => void;
   onRefresh: () => void;
+  onSshLogin?: () => void;
   onClose: () => void;
 }
 
 /** Disks to pick from (a disk or NVMe controller `path`); a system disk takes a confirming click. */
-export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefresh, onClose }: DiskListPanelProps) {
+export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefresh, onSshLogin, onClose }: DiskListPanelProps) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const inventory = list?.inventory ?? null;
-  const failure = diskListFailure(list);
+  const failure = diskListFailure(list, Boolean(onSshLogin));
   const designated = new Set(devices.map(index.key));
 
   function pickButton(path: string) {
@@ -142,6 +145,11 @@ export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefr
         >
           새로고침
         </Button>
+        {onSshLogin && (
+          <Button size="sm" variant="secondary" disabled={list?.loading} onClick={onSshLogin}>
+            SSH로 로그인해 조회
+          </Button>
+        )}
       </div>
       {inventory?.note && <p className="ss-test-devices__meta">{inventory.note}</p>}
       {inventory?.warnings.map((warning) => <DiskWarning key={warning}>{warning}</DiskWarning>)}

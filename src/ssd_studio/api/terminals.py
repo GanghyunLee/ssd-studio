@@ -13,15 +13,17 @@ from __future__ import annotations
 
 import asyncio
 import logging
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
+from functools import partial
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
-from ssd_studio.errors import ConflictError, NotFoundError
+from ssd_studio.errors import ConflictError, NotFoundError, StudioError
 from ssd_studio.models import Terminal
-from ssd_studio.services.disks import DiskService
+from ssd_studio.services.disks import SSH_QUERY_COLS, SSH_QUERY_TIMEOUT, DiskService
 from ssd_studio.terminal.service import (
     MAX_COLS,
     MAX_READ_LINES,
@@ -150,8 +152,31 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
         except NotFoundError:
             await websocket.close(code=WS_CLOSE_NOT_FOUND, reason="terminal not found")
             return
-        connection = _Connection(websocket, terminals, terminal_id, subscription)
+        connection = _Connection(
+            websocket,
+            subscription,
+            partial(terminals.write_user_input, terminal_id),
+            partial(terminals.resize, terminal_id),
+        )
         await connection.run()
+
+    @router.websocket("/environments/{environment_id}/disks/ssh/ws")
+    async def ssh_disk_query_socket(websocket: WebSocket, environment_id: str) -> None:
+        await websocket.accept()
+        try:
+            async with asyncio.timeout(SSH_QUERY_TIMEOUT):
+                async with disks.ssh_query_terminal(environment_id) as (terminal, finish):
+                    connection = _Connection(
+                        websocket,
+                        terminal.subscribe(),
+                        terminal.write_user_input,
+                        lambda cols, rows: terminal.resize(max(SSH_QUERY_COLS, cols), rows),
+                        finish,
+                    )
+                    await connection.run()
+        except (StudioError, TimeoutError):
+            with suppress(RuntimeError, WebSocketDisconnect, OSError):
+                await websocket.close(code=1000, reason="SSH disk query unavailable")
 
     return router
 
@@ -162,14 +187,16 @@ class _Connection:
     def __init__(
         self,
         websocket: WebSocket,
-        terminals: TerminalService,
-        terminal_id: str,
         subscription: Subscription,
+        write_input: Callable[[str], Awaitable[None]],
+        resize: Callable[[int, int], None],
+        finish: Callable[[], bool] | None = None,
     ) -> None:
         self._websocket = websocket
-        self._terminals = terminals
-        self._terminal_id = terminal_id
         self._subscription = subscription
+        self._write_input = write_input
+        self._resize = resize
+        self._finish = finish
         # 두 루프가 모두 보낸다(출력/상태, input_rejected). 프레임이 섞이지 않게 직렬화한다.
         self._send_lock = asyncio.Lock()
 
@@ -213,8 +240,15 @@ class _Connection:
                 if isinstance(event, OutputEvent):
                     await self._send({"type": "output", "data": event.data})
                 else:
-                    terminal = event.terminal.model_dump(mode="json")
-                    await self._send({"type": "state", "terminal": terminal})
+                    terminal = event.terminal
+                    finish = self._finish if terminal.status == "exited" else None
+                    if finish is not None and not finish():
+                        terminal = terminal.model_copy(update={"exit_code": 1})
+                    await self._send(
+                        {"type": "state", "terminal": terminal.model_dump(mode="json")}
+                    )
+                    if finish is not None:
+                        return 1000, "SSH disk query finished"
         except (WebSocketDisconnect, RuntimeError, OSError):
             return None  # 클라이언트가 먼저 끊었다
         if subscription.overflowed:
@@ -238,9 +272,9 @@ class _Connection:
                 return WS_CLOSE_INVALID_MESSAGE, "invalid message"
             try:
                 if isinstance(parsed, _InputMessage):
-                    await self._terminals.write_user_input(self._terminal_id, parsed.data)
+                    await self._write_input(parsed.data)
                 else:
-                    self._terminals.resize(self._terminal_id, parsed.cols, parsed.rows)
+                    self._resize(parsed.cols, parsed.rows)
             except ConflictError as exc:
                 # agent_in_control 또는 terminal_exited
                 with suppress(WebSocketDisconnect, RuntimeError, OSError):

@@ -447,6 +447,9 @@ class TerminalSession:
     def read_output(self, lines: int) -> str:
         return "\n".join(self._screen.tail(lines))
 
+    def read_logical_output(self) -> str:
+        return "\n".join(text for _, _, text in self._screen.logical_lines())
+
     def subscribe(self) -> Subscription:
         subscription = Subscription(self, SUBSCRIBER_MAX_PENDING_CHARS)
         subscription.push(StateEvent(self.snapshot()))

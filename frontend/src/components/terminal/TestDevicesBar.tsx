@@ -6,6 +6,7 @@ import { Button } from "../ui/Button";
 import { Spinner } from "../ui/Spinner";
 import { describeDisk, diskIndex, type DiskIndex } from "./disks";
 import { DiskListPanel, diskListFailure, DiskWarning, SYSTEM_DISK_WARNING } from "./DiskListPanel";
+import { SshDiskQueryDialog } from "./SshDiskQueryDialog";
 import { environmentRole, RoleBadge } from "./environment";
 
 /** Toast text for `test_devices_cleared` (the server cleared the list, not the user). */
@@ -51,6 +52,7 @@ export interface TestDevicesBarProps {
   /** The disk list of the terminal's environment. */
   disks: DiskList | undefined;
   onRefreshDisks: () => void;
+  onReloadDisks?: () => void;
   /**
    * Replaces the whole list. Adding sends `disksVersion`, that of the disk list on screen if it
    * has no `error`; removing never does. Rejects on failure (the caller reports it).
@@ -65,10 +67,11 @@ export interface TestDevicesBarProps {
  * designated device gone or changed.
  * Takes a real row, so the xterm below is refitted to what is left; the disk list floats over it.
  */
-export function TestDevicesBar({ terminal, disks, onRefreshDisks, onChange }: TestDevicesBarProps) {
+export function TestDevicesBar({ terminal, disks, onRefreshDisks, onReloadDisks, onChange }: TestDevicesBarProps) {
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [open, setOpen] = useState(false);
+  const [sshQueryOpen, setSshQueryOpen] = useState(false);
   const toggleRef = useRef<HTMLButtonElement>(null);
   const panelId = useId();
   const warningId = useId();
@@ -84,7 +87,8 @@ export function TestDevicesBar({ terminal, disks, onRefreshDisks, onChange }: Te
   // System disks still come from the last successful list when the current one failed.
   const detection = listed ? inventory : (inventory?.last_good ?? null);
   const index = useMemo(() => diskIndex(detection, gitbash), [detection, gitbash]);
-  const failure = diskListFailure(disks);
+  const ssh = terminal.environment.kind === "ssh";
+  const failure = diskListFailure(disks, ssh);
   const typedSystem = value !== "" && index.system(value).length > 0;
 
   async function update(next: string[], disksVersion?: number): Promise<boolean> {
@@ -158,10 +162,18 @@ export function TestDevicesBar({ terminal, disks, onRefreshDisks, onChange }: Te
             locked={locked}
             onPick={(path) => void update([...devices, path], listVersion)}
             onRefresh={onRefreshDisks}
+            onSshLogin={ssh ? () => setSshQueryOpen(true) : undefined}
             onClose={() => {
               setOpen(false);
               toggleRef.current?.focus();
             }}
+          />
+        )}
+        {sshQueryOpen && (
+          <SshDiskQueryDialog
+            terminal={terminal}
+            onFinished={() => onReloadDisks?.()}
+            onClose={() => setSshQueryOpen(false)}
           />
         )}
         {exited ? (

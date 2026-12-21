@@ -291,6 +291,29 @@ class EnvironmentService:
         spec = self._exec_spec(environment_id, command, cwd)
         return replace(spec, unset_env=self._protected.names)
 
+    def ssh_disk_query_launch(
+        self, environment_id: str, command: str
+    ) -> tuple[Environment, LaunchSpec]:
+        """Run a fixed query with a local authentication prompt and no remote PTY."""
+        _check_command(command, None)
+        host = self._ssh_host_for(environment_id)
+        argv = [self._require_ssh(), "-T", "-e", "none"]
+        for option in (
+            "BatchMode=no",
+            "ConnectTimeout=15",
+            "StrictHostKeyChecking=yes",
+            "ControlPath=none",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "PermitLocalCommand=no",
+        ):
+            argv.extend(("-o", option))
+        argv.extend((*_ssh_options(host), "--", host.host, command))
+        return _ssh_environment(host, argv[0]), LaunchSpec(
+            argv, shell_family=host.remote_shell, unset_env=self._protected.names
+        )
+
     def command_terminal_launch(
         self, environment_id: str, command: str, cwd: str | None
     ) -> tuple[Environment, LaunchSpec]:

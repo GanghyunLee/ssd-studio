@@ -102,6 +102,7 @@ export interface TerminalSocketOptions {
   createSocket?: WebSocketFactory;
   backoff?: BackoffOptions;
   url?: string;
+  reconnect?: boolean;
   /** Checks the browser session over REST after repeated failed handshakes (see `socket.ts`). */
   checkSession?: () => void;
 }
@@ -131,7 +132,7 @@ export class TerminalSocket {
           return false;
         }
         if (code === WS_CLOSE.normal || code === WS_CLOSE.notFound) return false;
-        return !this.exited;
+        return options.reconnect !== false && !this.exited;
       },
       onHandshakeFailure: (failures) => {
         if (failures >= SESSION_CHECK_AFTER_FAILURES) options.checkSession?.();

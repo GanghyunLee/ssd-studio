@@ -18,9 +18,11 @@ import { TerminalWorkspace } from "./TerminalWorkspace";
 // double keeps that callback so a test can play a frame.
 const onStateByTerminal = new Map<string, (terminal: Terminal) => void>();
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ terminal, onState }: { terminal: Terminal; onState: (terminal: Terminal) => void }) => {
+  TerminalView: ({ terminal, onState, querySocketUrl }: {
+    terminal: Terminal; onState: (terminal: Terminal) => void; querySocketUrl?: string;
+  }) => {
     onStateByTerminal.set(terminal.id, onState);
-    return <div data-testid={`xterm-${terminal.id}`} />;
+    return <div data-testid={`xterm-${terminal.id}`} data-query-url={querySocketUrl} />;
   },
 }));
 
@@ -326,6 +328,34 @@ describe("test SSD disk list", () => {
   }
 
   const diskGets = (calls: FetchCall[]) => calls.filter((call) => call.method === "GET" && call.path === DISKS_PATH);
+
+  it("opens a private SSH login and reloads the disk list after it finishes", async () => {
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", role: "test" });
+    const shell = { ...testShell, environment };
+    const sshDisksPath = "/api/studio/environments/ssh%3Arig/disks";
+    let list = inventoryFixture({
+      machine: environment.id, environment_id: environment.id, disks: [], note: null, error: "SSH 키 인증 실패",
+    });
+    const { user, panel } = await openList({
+      "GET /api/studio/terminals": [devShell, shell],
+      "GET /api/studio/environments": [environmentFixture(), environment],
+      [`GET ${sshDisksPath}`]: () => list,
+    });
+    await within(panel).findByText(/SSH 키 인증 실패/);
+    await user.click(within(panel).getByRole("button", { name: "SSH로 로그인해 조회" }));
+    const dialog = within(screen.getByRole("dialog", { name: "SSH로 디스크 조회" }));
+    const queryId = `ssh-disk-query:${environment.id}`;
+    expect(dialog.getByTestId(`xterm-${queryId}`)).toHaveAttribute(
+      "data-query-url", expect.stringContaining(`${sshDisksPath}/ssh/ws`),
+    );
+    expect(screen.getAllByRole("tab")).toHaveLength(2);
+
+    list = inventoryFixture({ machine: environment.id, environment_id: environment.id, version: 4 });
+    act(() => onStateByTerminal.get(queryId)?.({ ...shell, status: "exited", exit_code: 0 }));
+    expect(dialog.getByRole("status")).toHaveTextContent("디스크 목록을 갱신했습니다");
+    await user.click(dialog.getByRole("button", { name: "목록으로 돌아가기" }));
+    expect(await within(panel).findByText("/dev/sda")).toBeInTheDocument();
+  });
 
   it("lists the environment's disks and picks one with the list's version", async () => {
     const { user, bar, panel, puts, calls } = await openList();

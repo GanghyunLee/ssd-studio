@@ -276,6 +276,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
                   terminal={terminal}
                   disks={disks.lists[terminal.environment.id]}
                   onRefreshDisks={() => disks.refresh(terminal.environment.id)}
+                  onReloadDisks={() => disks.reload(terminal.environment.id)}
                   onChange={(devices, disksVersion) => setTestDevices(terminal, devices, disksVersion)}
                 />
               )}

@@ -17,7 +17,7 @@
 ### 구현 현황
 
 - 실행 환경 역할(`dev`/`test`), 터미널별 테스트 SSD 지정, Claude 자체 셸의 명령 정책과 ‘모두 허용’ 모드를 구현했다. [아키텍처 7절](architecture.md#7-안전-정책)
-- 로컬·WSL·키 인증 SSH에서 디스크 목록을 조회하고 테스트 SSD를 고를 수 있다. 장치 이름 대응(by-id·mapper, Windows 디스크 번호·드라이브 문자, Git Bash 이름, NVMe multipath)과 시스템 디스크 판별을 지원한다. 새 조회에서 지정 장치가 바뀐 것을 확인하면 지정을 해제한다. [아키텍처 5.4절](architecture.md#54-디스크-목록-diskservice)
+- 로컬·WSL·SSH에서 디스크 목록을 조회하고 테스트 SSD를 고를 수 있다. SSH는 키로 자동 조회하거나 계정 로그인으로 직접 조회한다. 장치 이름 대응(by-id·mapper, Windows 디스크 번호·드라이브 문자, Git Bash 이름, NVMe multipath)과 시스템 디스크 판별을 지원한다. 새 조회에서 지정 장치가 바뀐 것을 확인하면 지정을 해제한다. [아키텍처 5.4절](architecture.md#54-디스크-목록-diskservice)
 - Codex SDK 런타임, Worktree 변경분 검토·초안 첨부, 로컬 주소를 직접 입력하는 브라우저 미리보기를 0.0.2에 추가했다. Windows 배포본은 PyInstaller로 빌드하며 실행하면 브라우저를 연다. [Windows 배포 방법](../README.md#windows-실행-파일배포용)
 
 ### 남은 작업
@@ -34,7 +34,7 @@
 
 - **디스크 목록의 최신성과 식별 신뢰도.** 장치 정기 감시 또는 실행 전 재조회를 검토한다. 목록을 조회하지 않았거나 갱신에 실패했거나 장치 식별값이 없으면, 지정된 장치라도 승인으로 돌리는 방향을 우선 검토한다. 목록 패널에 표시하는 조회 시각과 함께 터미널의 지정 표시에서도 현재 승인 조건과 그 이유를 확인할 수 있게 한다. [아키텍처 7.8절](architecture.md#78-범위와-한계)
 - **터미널의 현재 실행 환경 확인.** 사용자가 공유 터미널에서 직접 원격 셸이나 컨테이너에 들어가면 원래 환경의 테스트 SSD 지정이 다시 적용될 수 있다. 시작 환경으로 돌아왔음을 확인한 뒤 지정을 재활성화하는 방안을 공유 터미널 안정화와 함께 검토한다. [아키텍처 7.8절](architecture.md#78-범위와-한계)
-- **디스크 조회 범위 확장.** Windows의 diskpart `volume:N`·`\\.\HarddiskVolumeN`, Linux의 SCSI generic(`/dev/sgN`, `/dev/bsg/*`) 대응과 SATA/SAS 상세 정보, 비밀번호 인증 SSH 조회를 보강한다. 페이지 파일이나 별도 시스템 마운트가 있는 디스크도 보호 대상으로 볼지 검토한다. [아키텍처 7.8절](architecture.md#78-범위와-한계)
+- **디스크 조회 범위 확장.** Windows의 diskpart `volume:N`·`\\.\HarddiskVolumeN`, Linux의 SCSI generic(`/dev/sgN`, `/dev/bsg/*`) 대응과 SATA/SAS 상세 정보를 보강한다. 페이지 파일이나 별도 시스템 마운트가 있는 디스크도 보호 대상으로 볼지 검토한다. [아키텍처 7.8절](architecture.md#78-범위와-한계)
 - **변경 검토와 미리보기 확장.** 브랜치 간 비교, GitHub PR 동기화, 개발 서버 자동 탐지, SSH 포워딩, 에이전트 브라우저 제어를 후속 범위로 검토한다.
 
 ## 4. SSD Freeze-Dry (동결건조)

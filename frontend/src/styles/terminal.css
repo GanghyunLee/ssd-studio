@@ -650,3 +650,8 @@
   margin-top: 2px;
   color: var(--ss-warning);
 }
+
+.ss-ssh-disk-query__terminal {
+  position: relative;
+  height: clamp(160px, 40vh, 360px);
+}

@@ -11,12 +11,15 @@ import base64
 import json
 import logging
 import re
+import secrets
 import sys
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from dataclasses import dataclass
 from datetime import UTC, datetime
 from typing import TYPE_CHECKING, Any, Literal
 
-from ssd_studio.errors import ConflictError, StudioError
+from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError, UnavailableError
 from ssd_studio.models import (
     Disk,
     DiskInventory,
@@ -31,6 +34,8 @@ from ssd_studio.safety.devices import DiskIndex, Identity
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.exec import ExecService
+from ssd_studio.terminal.pty import default_backend
+from ssd_studio.terminal.session import TerminalSession
 
 if TYPE_CHECKING:
     from ssd_studio.terminal.service import TerminalService
@@ -38,6 +43,9 @@ if TYPE_CHECKING:
 logger = logging.getLogger(__name__)
 
 QUERY_TIMEOUT = 30.0
+SSH_QUERY_TIMEOUT = 120.0
+SSH_QUERY_COLS = 120  # Keep the framed base64 rows intact in the local PTY.
+MAX_INTERACTIVE_PAYLOAD = 1_400_000  # Base64 text, before decoding.
 WSL_NOTE = "WSL VM의 가상 디스크 목록이다(Windows 물리 디스크가 아니다)"
 _IS_WINDOWS = sys.platform == "win32"
 _Platform = Literal["linux", "windows"]
@@ -101,6 +109,41 @@ def encoded_powershell(script: str) -> str:
     """원격 Windows 셸(PowerShell·cmd)에 넘길 한 줄. 인용 규칙을 피하려고 UTF-16LE base64로 싼다."""
     encoded = base64.b64encode(script.encode("utf-16-le")).decode("ascii")
     return f"powershell -NoProfile -NonInteractive -EncodedCommand {encoded}"
+
+
+def _ssh_query_command(platform: _Platform, marker: str) -> str:
+    start, data, end = f"{marker}_BEGIN", f"{marker}_DATA ", f"{marker}_END"
+    if platform == "windows":
+        return encoded_powershell(
+            f"'{start}'\n$out = & {{\n{WINDOWS_SCRIPT}\n}}\n"
+            '$bytes = [Text.Encoding]::UTF8.GetBytes(($out -join "`n"))\n'
+            "$encoded = [Convert]::ToBase64String($bytes, "
+            "[Base64FormattingOptions]::InsertLineBreaks)\n"
+            f"$encoded -split '\\r?\\n' | ForEach-Object {{ '{data}' + $_ }}\n'{end}'"
+        )
+    return (
+        f"printf '\\n%s\\n' '{start}'; {LINUX_COMMAND} </dev/null | base64 | sed 's/^/{data}/' && "
+        f"printf '%s\\n' '{end}'"
+    )
+
+
+def _ssh_query_output(text: str, marker: str, platform: _Platform) -> str:
+    lines = text.splitlines()
+    try:
+        start = lines.index(f"{marker}_BEGIN")
+        end = lines.index(f"{marker}_END", start + 1)
+        prefix = f"{marker}_DATA "
+        payload = "".join(
+            line[len(prefix) :] for line in lines[start + 1 : end] if line.startswith(prefix)
+        )
+        if not payload or len(payload) > MAX_INTERACTIVE_PAYLOAD:
+            raise ValueError
+        output = base64.b64decode(payload, validate=True).decode("utf-8")
+        if platform == "linux" and not output.rstrip().endswith("\n@@end"):
+            raise ValueError
+        return output
+    except ValueError as exc:
+        raise DiskParseError("SSH 디스크 조회가 완전한 결과를 반환하지 않았습니다") from exc
 
 
 def machine_of(environment_id: str) -> str:
@@ -509,6 +552,7 @@ class DiskService:
         self._cache: dict[str, DiskInventory] = {}
         self._versions: dict[str, int] = {}
         self._running: dict[str, asyncio.Task[DiskInventory]] = {}
+        self._interactive: set[str] = set()
         self._indexes: dict[tuple[str, bool], DiskIndex | None] = {}
         self._bindings: dict[str, _Binding] = {}
 
@@ -520,6 +564,10 @@ class DiskService:
         self._environments.get(environment_id)
         machine = machine_of(environment_id)
         inventory = self._cache.get(machine)
+        if (inventory is None or refresh) and machine in self._interactive:
+            if inventory is None:
+                raise ConflictError("SSH 디스크 조회가 진행 중입니다", code="disks_busy")
+            refresh = False
         if inventory is None or refresh:
             task = self._running.get(machine)
             if task is None:
@@ -569,12 +617,87 @@ class DiskService:
             return inventory
         inventory.error = _failure(result, ssh=machine.startswith("ssh:"))
         if inventory.error is None:
-            try:
-                parse = parse_windows if inventory.platform == "windows" else parse_linux
-                inventory.disks, inventory.stacked, inventory.warnings = parse(result.stdout)
-            except DiskParseError as exc:
-                inventory.error = str(exc)
+            self._parse_inventory(inventory, result.stdout)
         return inventory
+
+    @staticmethod
+    def _parse_inventory(inventory: DiskInventory, output: str) -> None:
+        try:
+            parse = parse_windows if inventory.platform == "windows" else parse_linux
+            inventory.disks, inventory.stacked, inventory.warnings = parse(output)
+        except DiskParseError as exc:
+            inventory.error = str(exc)
+
+    @asynccontextmanager
+    async def ssh_query_terminal(
+        self, environment_id: str
+    ) -> AsyncIterator[tuple[TerminalSession, Callable[[], bool]]]:
+        if not environment_id.startswith("ssh:"):
+            raise InvalidRequestError("SSH 호스트에서만 로그인으로 디스크를 조회할 수 있습니다")
+        if environment_id in self._running or environment_id in self._interactive:
+            raise ConflictError("SSH 디스크 조회가 진행 중입니다", code="disks_busy")
+        started = self._versions.get(environment_id, 0)
+        _, _, platform = self._route(environment_id, environment_id)
+        marker = f"SDS_DISKS_{secrets.token_hex(12)}"
+        environment, spec = self._environments.ssh_disk_query_launch(
+            environment_id, _ssh_query_command(platform, marker)
+        )
+        self._interactive.add(environment_id)
+        try:
+            cols, rows = SSH_QUERY_COLS, 30
+            spawn = asyncio.create_task(
+                asyncio.to_thread(default_backend().spawn, spec, cols, rows)
+            )
+            try:
+                process = await asyncio.shield(spawn)
+            except asyncio.CancelledError:
+                (result,) = await asyncio.gather(spawn, return_exceptions=True)
+                if not isinstance(result, BaseException):
+                    await asyncio.to_thread(result.close)
+                raise
+            except OSError as exc:
+                raise UnavailableError("디스크 조회용 SSH 연결을 시작하지 못했습니다") from exc
+            terminal = TerminalSession(
+                terminal_id=marker,
+                title="SSH 디스크 조회",
+                environment=environment,
+                shell_family=spec.shell_family,
+                proc=process,
+                cols=cols,
+                rows=rows,
+                workspace_id=None,
+                cwd=None,
+                on_change=lambda: None,
+            )
+            terminal.start()
+
+            def finish() -> bool:
+                if self._versions.get(environment_id, 0) != started:
+                    return False
+                inventory = DiskInventory(
+                    environment_id=environment_id, machine=environment_id, platform=platform
+                )
+                if terminal.snapshot().exit_code != 0:
+                    inventory.error = (
+                        "SSH 로그인을 완료하지 못했거나 디스크 조회 명령이 실패했습니다"
+                    )
+                else:
+                    try:
+                        self._parse_inventory(
+                            inventory,
+                            _ssh_query_output(terminal.read_logical_output(), marker, platform),
+                        )
+                    except DiskParseError as exc:
+                        inventory.error = str(exc)
+                self._store_inventory(environment_id, inventory)
+                return inventory.error is None
+
+            try:
+                yield terminal, finish
+            finally:
+                await terminal.dispose()
+        finally:
+            self._interactive.discard(environment_id)
 
     async def _query(self, environment_id: str, machine: str) -> DiskInventory:
         started = self._versions.get(machine, 0)
@@ -589,6 +712,9 @@ class DiskService:
         if self._versions.get(machine, 0) != started:  # 조회하는 동안 `forget`했다
             error = "조회하는 동안 SSH 호스트 설정이 바뀌었다. 다시 조회하라"
             inventory = DiskInventory(environment_id=environment_id, machine=machine, error=error)
+        return self._store_inventory(machine, inventory)
+
+    def _store_inventory(self, machine: str, inventory: DiskInventory) -> DiskInventory:
         previous = self._cache.get(machine)
         if inventory.error is not None and previous is not None:  # 마지막 성공 목록을 남긴다
             inventory.last_good = previous if previous.error is None else previous.last_good
