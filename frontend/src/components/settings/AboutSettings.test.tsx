@@ -1,6 +1,6 @@
 import { screen, within } from "@testing-library/react";
 import { expect, it } from "vitest";
-import { renderStudio } from "../../test/harness";
+import { bootstrapFixture, renderStudio } from "../../test/harness";
 import { AboutSettings } from "./AboutSettings";
 
 it("shows the first two stages as complete and Agent Integration as partly implemented", () => {
@@ -14,4 +14,15 @@ it("shows the first two stages as complete and Agent Integration as partly imple
   expect(integration).toHaveTextContent("sds 조회, 공유 터미널 안정화");
   expect(integration).toHaveTextContent("남은 작업 · 실제 SSH·SSD 검증, OS 장치 접근 제어");
   expect(roadmap.getAllByText("예정 · 미구현")).toHaveLength(4);
+});
+
+it("marks VM management and the serial console as implemented when the feature is available", () => {
+  renderStudio(<AboutSettings />, { routes: {}, bootstrap: {
+    ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true },
+  } });
+
+  const stage = screen.getByText("Virtual Machine Integration").closest("li");
+  expect(stage).toHaveTextContent("일부 구현");
+  expect(stage).toHaveTextContent("사용자 시리얼 콘솔");
+  expect(stage).toHaveTextContent("남은 작업 · 게스트 에이전트 제어");
 });

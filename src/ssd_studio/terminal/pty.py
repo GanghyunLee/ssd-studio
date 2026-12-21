@@ -1,7 +1,6 @@
 """PTY 백엔드 프로토콜.
 
-세션 계층은 이 프로토콜만 안다. Windows(ConPTY)와 POSIX(pty) 구현이 있고,
-향후 QEMU Guest(Serial/SSH) 콘솔도 같은 프로토콜의 구현으로 추가한다.
+세션 계층은 이 프로토콜만 안다. Windows(ConPTY), POSIX(pty), QEMU 시리얼(파이프) 구현이 있다.
 """
 
 from __future__ import annotations

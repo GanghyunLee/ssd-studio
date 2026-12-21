@@ -21,6 +21,7 @@ from ssd_studio.services.exec import ExecService
 from ssd_studio.services.paths import make_private_dir, resolve_data_dir, state_file
 from ssd_studio.services.projects import ProjectService, WorktreeRemoval, find_git
 from ssd_studio.services.state import StateStore
+from ssd_studio.services.vms import VmService
 from ssd_studio.services.workspace_files import WorkspaceFilesService
 
 if TYPE_CHECKING:
@@ -40,8 +41,10 @@ class StudioServices:
     disks: DiskService
     workspace_files: WorkspaceFilesService = field(init=False)
     deployments: DeploymentService = field(init=False)
+    vms: VmService = field(init=False)
 
     def __post_init__(self) -> None:
+        self.vms = VmService(self.environments, self.terminals, self.exec)
         self.workspace_files = WorkspaceFilesService(self.projects)
         self.deployments = DeploymentService(
             self.artifacts, self.environments, self.exec, self.terminals

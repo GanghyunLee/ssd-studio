@@ -1,6 +1,6 @@
 # SSD Studio Roadmap
 
-1~2단계의 구현을 완료했다. 3단계의 구현 현황과 남은 작업은 아래에 정리한다.
+1~2단계의 구현을 완료했다. 3단계와 5단계의 구현 현황과 남은 작업은 아래에 정리한다.
 
 | 단계 | 내용 | 상태 |
 |---|---|---|
@@ -8,7 +8,7 @@
 | 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 구현 완료 |
 | 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화, Windows 내장 창 | 일부 구현 |
 | 4. SSD Freeze-Dry | 실제 SSD 응답 수집, 프로파일 관리, QEMU 정적 응답 재현 | 예정 |
-| 5. Virtual Machine Integration | QEMU VM 관리, Guest OS 터미널 통합, 에이전트 제어 | 예정 |
+| 5. Virtual Machine Integration | 격리된 QEMU 가상 머신과 사용자 시리얼 콘솔, 후속 에이전트 제어 | 일부 구현 |
 | 6. Advanced Emulation | 상태 머신, 동적 SMART, 오류 주입, Windows/Linux Guest 검증 | 예정 |
 | 7. Automated QA | Build → Deploy → Test → Analyze → Fix → Retest | 예정 |
 
@@ -29,7 +29,7 @@
 
 1. **실제 테스트 PC와 SSD에서 검증.** 로컬 Windows·WSL과 루프백 SSH에는 검증 기록이 있다. 실제 원격 `sshd` 접속과 디스크 조회, SSD 재연결 후 지정 해제, 시스템 디스크 승인 표시, Studio 정책을 단 Claude 자체 셸의 승인 흐름을 확인하고 결과를 기록한다. [현재 검증 범위](../README.md#검증하지-못한-범위)
 2. **테스트 PC의 OS 권한 적용.** 에이전트 실행 계정에 필요한 장치 접근만 부여하고, 미지정 장치와 시스템 디스크에 대한 접근 거부를 운영체제 수준에서 확인한다. 장치 재연결과 SSH 재접속 뒤에도 권한이 올바른 대상에 적용되는지 검증한다. [아키텍처 7.8절](architecture.md#78-범위와-한계)
-3. **격리된 QEMU 환경.** 실제 장치 passthrough와 호스트 중요 자원 접근이 차단된 환경에서 높은 자율성을 허용한다. 격리 확인과 실제 사용은 5단계 VM 관리에 의존한다.
+3. **게스트 에이전트 제어.** 5단계 콘솔은 사용자 전용이다. 에이전트 권한과 게스트 격리 검증 기준을 별도로 마련하고, 호스트 셸에 적용하는 기존 안전 정책은 유지한다.
 
 ### 개선 후보
 
@@ -47,9 +47,22 @@
 
 ## 5. Virtual Machine Integration
 
-- QEMU VM 생성·실행·종료·재시작, QMP 통신, 가상 SSD 연결·해제, 초기 상태 복원.
-- Guest OS 터미널을 `PtyBackend` 구현(Serial Console/SSH)으로 추가해 중앙 터미널 영역에 통합한다. `Environment.kind = "qemu"`, `location = "vm"`으로 표시한다.
-- 저수준 NVMe 장치 에뮬레이션은 QEMU 확장으로 구현.
+하단 도크에서 로컬 Linux·WSL2·등록한 Linux SSH 호스트와 게스트 이미지를 선택하고 QEMU를 시작·조회·중지한다. KVM과 TCG 초기화를 확인한다. 전용 raw 디스크의 임시 스냅샷만 연결하며 장치 passthrough, 폴더 공유, 게스트 네트워크를 사용하지 않는다. 기존 터미널에서 사용자 전용 시리얼 콘솔을 열고 다시 연결할 수 있다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
+
+### 검증 환경
+
+| 실행 경로 | 실제 확인한 동작 |
+|---|---|
+| WSL2 Ubuntu 내부에서 Studio 서비스의 로컬 Linux 경로 실행 | 게스트 부팅, 시리얼 입출력·재연결, 중복 시작 차단, 중지 |
+| Windows → WSL2 Ubuntu | 이미지 선택, 부팅, 시리얼 입출력·재연결, 중복 시작 차단, 중지. Chrome에서도 도크에서 시작하고 터미널에서 커널 버전을 조회한 뒤 전원을 껐다. |
+| Windows OpenSSH → Studio에 임시 등록한 같은 WSL2 Ubuntu의 OpenSSH 서버 | 부팅과 콘솔, 단절 시 상태 확인 불가, 재접속 후 같은 UUID 조회·콘솔 재연결, 중지 |
+
+QEMU 10.2.1에서 실행 계정에 KVM 권한이 없어 TCG를 사용했다. 자동 테스트는 직접 만든 x86 BIOS 시리얼 응답 이미지를 사용한다. 별도로 Ubuntu 커널 7.0.0-38과 BusyBox를 넣은 Linux 이미지에서 셸 응답과 루프백만 있는 네트워크를 확인했다. Studio의 실제 모델 요청은 사용하지 않았다.
+
+### 남은 작업
+
+- 별도 물리 Linux 호스트, 외부망 SSH, KVM 가속 환경에서 검증한다.
+- 게스트 에이전트 제어, 가상 SSD 연결·해제, 저수준 NVMe 에뮬레이션을 검토한다. 실제 SSD 응답 수집과 재현은 4단계 후속 작업이다.
 
 ## 6. Advanced Emulation
 

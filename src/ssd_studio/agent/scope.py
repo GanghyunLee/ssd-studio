@@ -25,11 +25,11 @@ class WorkspaceScope:
     """공유 터미널마다 에이전트가 보낸 입력. Hub가 하나를 가지고 모든 앱이 함께 쓴다."""
 
     def owns(self, terminal: Terminal) -> bool:
-        """이 Workspace의 터미널이거나 어느 Workspace에도 속하지 않은 터미널인가.
+        """이 Workspace에서 에이전트와 공유하는 터미널인가.
 
         다른 프로젝트의 터미널을 이 대화의 에이전트가 조작하지 못하게 하는 기준이다.
         """
-        return terminal.workspace_id is None or terminal.workspace_id == self.workspace_id
+        return terminal.vm_id is None and terminal.workspace_id in (None, self.workspace_id)
 
     def terminals(self) -> list[Terminal]:
         return [t for t in self.services.terminals.list() if self.owns(t)]

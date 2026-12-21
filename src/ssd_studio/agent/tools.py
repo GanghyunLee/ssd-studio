@@ -740,7 +740,9 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
     def _evaluate(self, call: _CommandCall) -> CommandRisk:
         """판정한다. 닫히거나 끝난 터미널에 보낸 입력의 기억도 여기서 지운다."""
         running = self._scope.services.terminals.list()
-        self._scope.terminal_inputs.retain(t.id for t in running if t.status == "running")
+        self._scope.terminal_inputs.retain(
+            t.id for t in running if t.vm_id is None and t.status == "running"
+        )
         risk = classify(call.text, call.family)
         if call.unknown_line is not None:
             risk = _with_unknown(risk, call.unknown_line)

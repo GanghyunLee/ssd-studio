@@ -48,6 +48,7 @@ from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.services.projects import WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
+from ssd_studio.services.vms import VmStatus, VmTarget
 from ssd_studio.services.workspace_files import MAX_FILE_BYTES, MAX_PATH_LENGTH
 
 _LOG = logging.getLogger(__name__)
@@ -66,6 +67,21 @@ class _Request(BaseModel):
 class ProjectCreate(_Request):
     path: str
     name: str | None = None
+
+
+class VmStart(_Request):
+    environment_id: str
+    image: str = Field(min_length=1, max_length=255)
+    target_version: str | None = Field(default=None, max_length=64)
+
+
+class VmInstance(_Request):
+    environment_id: str
+    vm_id: str = Field(min_length=1, max_length=64)
+
+
+class VmConsole(VmInstance):
+    workspace_id: str | None = None
 
 
 class ProjectRename(_Request):
@@ -133,7 +149,7 @@ class Features(BaseModel):
     """미구현 기능은 false. UI와 프롬프트는 false인 기능을 동작하는 것처럼 보여 주지 않는다."""
 
     freeze_dry: bool = False
-    vm: bool = False
+    vm: bool = True
     sds_cli: bool = True
     codex: bool = True
 
@@ -182,6 +198,28 @@ def create_studio_router(services: StudioServices) -> APIRouter:
                 PowerShell=claude_shell_environment_id("PowerShell"),
             ),
         )
+
+    @router.get("/vms/targets")
+    async def vm_targets() -> list[VmTarget]:
+        return services.vms.targets()
+
+    @router.get("/vms/status")
+    async def vm_status(environment_id: str) -> VmStatus:
+        return await services.vms.status(environment_id)
+
+    @router.post("/vms/start")
+    async def start_vm(body: VmStart) -> VmStatus:
+        return await services.vms.start(body.environment_id, body.image, body.target_version)
+
+    @router.post("/vms/stop")
+    async def stop_vm(body: VmInstance) -> VmStatus:
+        return await services.vms.stop(body.environment_id, body.vm_id)
+
+    @router.post("/vms/console")
+    async def vm_console(body: VmConsole) -> Terminal:
+        if body.workspace_id is not None:
+            await projects.resolve_workspace(body.workspace_id)
+        return await services.vms.console(body.environment_id, body.vm_id, body.workspace_id)
 
     # --- 프로젝트 / Workspace ---
 

@@ -372,6 +372,7 @@ class TerminalSession:
         command: str | None = None,
         deployment: tuple[ArtifactDeployment, str] | None = None,
         integration_scope: str | None = None,
+        vm_id: str | None = None,
     ) -> None:
         """`on_test_devices_cleared(reason)`: 셸이 끝나 허용 디스크 지정을 지웠을 때(`exited`).
 
@@ -379,6 +380,7 @@ class TerminalSession:
         """
         self.id = terminal_id
         self.artifact_id = artifact_id
+        self.vm_id = vm_id
         self._command_line = command
         self.shell_family: ShellFamily = shell_family
         self.workspace_id = workspace_id
@@ -417,7 +419,7 @@ class TerminalSession:
         self._screen = ScreenText(cols, rows)
         self._subscribers: list[Subscription] = []
 
-        self._controller: Controller = "none"
+        self._controller: Controller = "user" if vm_id is not None else "none"
         self._agent_command: str | None = None
         self._agent_busy = False
         self._takeovers = 0  # 사용자가 제어권을 가져간 횟수
@@ -481,6 +483,7 @@ class TerminalSession:
             test_devices=list(self._test_devices),
             test_devices_version=self._test_devices_version,
             require_disk_inventory=self._require_disk_inventory,
+            vm_id=self.vm_id,
             artifact_id=self.artifact_id,
             command=self._command_line,
             deployment=self._deployment,
@@ -498,6 +501,7 @@ class TerminalSession:
 
     def agent_state(self) -> AgentState:
         """에이전트 Tool이 허용 디스크 지정을 적용할지 정하고 쓰기 직전에 다시 확인하는 상태."""
+        self._require_agent_access()
         return AgentState(
             devices=self._test_devices,
             version=self._test_devices_version,
@@ -868,6 +872,10 @@ class TerminalSession:
         if self._status != "running":
             raise ConflictError("종료된 터미널이다", code="terminal_exited")
 
+    def _require_agent_access(self) -> None:
+        if self.vm_id is not None:
+            raise ConflictError("가상 머신 콘솔은 사용자 전용이다", code="not_shell_terminal")
+
     async def _write(
         self,
         data: str,
@@ -1000,6 +1008,9 @@ class TerminalSession:
         if not data:
             return
         self._require_running()
+        if self.vm_id is not None:
+            await self._write(data)
+            return
         if _TERMINAL_REPLY.fullmatch(data):
             report = _CURSOR_REPORT.search(data)
             if report and self._loop.time() < self._cursor_report_until:
@@ -1113,6 +1124,7 @@ class TerminalSession:
 
         보낸 뒤에는 셸이 프롬프트에 있는지 알 수 없다(`agent_state().prompt_unknown`).
         """
+        self._require_agent_access()
         if not text:
             raise InvalidRequestError("입력이 비어 있다", code="empty_input")
         if len(text) > MAX_AGENT_INPUT_CHARS:
@@ -1141,6 +1153,8 @@ class TerminalSession:
             self._release_agent()
 
     async def takeover(self, *, interrupt: bool) -> None:
+        if self.vm_id is not None:
+            return
         with self._state_lock:
             self._takeovers += 1
             self._user_activity_count += 1
@@ -1182,6 +1196,10 @@ class TerminalSession:
         )
 
     def start_artifact(self) -> None:
+        if self.vm_id is not None:
+            raise ConflictError(
+                "가상 머신 콘솔에서는 산출물을 실행할 수 없다", code="not_shell_terminal"
+            )
         if self._artifact_rerun() != "same_tab" or self._command_line is None:
             raise ConflictError(
                 "이 터미널에서는 새 탭에서 다시 실행해야 한다", code="rerun_unsupported"
@@ -1236,6 +1254,7 @@ class TerminalSession:
     ) -> CommandResult:
         """`guard`: 쓰기 직전에 확인할 조건(`_write`). 끝 표식과 함께 정상 종료하면 셸이 프롬프트로
         돌아왔다고 보고, 그렇지 않으면(시한 초과, 중단, 취소) 알 수 없는 상태로 둔다."""
+        self._require_agent_access()
         if self.artifact_id is not None:
             raise ConflictError(
                 "산출물 전용 터미널에서 에이전트 명령을 실행할 수 없다", code="not_shell_terminal"

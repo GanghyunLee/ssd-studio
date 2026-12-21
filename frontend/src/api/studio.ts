@@ -28,6 +28,8 @@ import type {
   TakeoverInput,
   Terminal,
   UpdateStatus,
+  VmStatus,
+  VmTarget,
   Workspace,
   WorkspaceChanges,
   WorkspaceFileChange,
@@ -126,6 +128,19 @@ export function createStudioApi(http: HttpClient) {
     deleteSshHost: (hostId: string) => http.delete(`/ssh-hosts/${seg(hostId)}`),
     listDiscoveredSshHosts: (signal?: AbortSignal) =>
       http.get<DiscoveredSshHost[]>("/ssh-hosts/discovered", { signal }),
+
+    // Isolated virtual machines
+    listVmTargets: (signal?: AbortSignal) => http.get<VmTarget[]>("/vms/targets", { signal }),
+    getVmStatus: (environmentId: string, signal?: AbortSignal) =>
+      http.get<VmStatus>("/vms/status", { query: { environment_id: environmentId }, signal }),
+    startVm: (target: VmTarget, image: string) =>
+      http.post<VmStatus>("/vms/start", {
+        environment_id: target.id, image, target_version: target.target_version,
+      }),
+    stopVm: (environmentId: string, vmId: string) =>
+      http.post<VmStatus>("/vms/stop", { environment_id: environmentId, vm_id: vmId }),
+    openVmConsole: (environmentId: string, vmId: string, workspaceId?: string) =>
+      http.post<Terminal>("/vms/console", { environment_id: environmentId, vm_id: vmId, workspace_id: workspaceId }),
 
     // Terminals
     listTerminals: (options: { workspaceId?: string; signal?: AbortSignal } = {}) =>

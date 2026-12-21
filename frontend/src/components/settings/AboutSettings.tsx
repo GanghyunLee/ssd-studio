@@ -44,8 +44,7 @@ const ROADMAP: {
     title: "Agent Integration",
     summary:
       "허용 디스크와 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 검토와 미리보기, SSH·WSL 배포, sds 조회, 공유 터미널 안정화",
-    remaining:
-      "실제 SSH·SSD 검증, OS 장치 접근 제어, QEMU 격리 환경, 데스크톱 셸 패키징",
+    remaining: "실제 SSH·SSD 검증, OS 장치 접근 제어, 데스크톱 셸 패키징",
     status: "partial",
   },
   {
@@ -57,8 +56,9 @@ const ROADMAP: {
   {
     stage: 5,
     title: "Virtual Machine Integration",
-    summary: "QEMU VM 관리, Guest OS 터미널 통합, 에이전트 제어",
-    status: "planned",
+    summary: "격리된 QEMU VM 실행·종료, 사용자 시리얼 콘솔",
+    remaining: "게스트 에이전트 제어, SSD 응답 재현",
+    status: "partial",
   },
   {
     stage: 6,
@@ -133,23 +133,26 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
           로드맵
         </h4>
         <ol className="ss-settings-card ss-settings-list">
-          {ROADMAP.map((item) => (
-            <li key={item.stage} className="ss-settings-row" data-unavailable={item.status === "planned" || undefined}>
-              <div className="ss-settings-row__main">
-                <div className="ss-settings-row__title">
-                  <span className="ss-settings-roadmap__stage">{item.stage}</span>
-                  <span className="ss-truncate">{item.title}</span>
+          {ROADMAP.map((item) => {
+            const status = item.stage === 5 && !bootstrap.features.vm ? "planned" : item.status;
+            return (
+              <li key={item.stage} className="ss-settings-row" data-unavailable={status === "planned" || undefined}>
+                <div className="ss-settings-row__main">
+                  <div className="ss-settings-row__title">
+                    <span className="ss-settings-roadmap__stage">{item.stage}</span>
+                    <span className="ss-truncate">{item.title}</span>
+                  </div>
+                  <div className="ss-settings-row__meta">{item.summary}</div>
+                  {item.remaining && status !== "planned" && (
+                    <div className="ss-settings-row__meta">남은 작업 · {item.remaining}</div>
+                  )}
                 </div>
-                <div className="ss-settings-row__meta">{item.summary}</div>
-                {item.remaining && (
-                  <div className="ss-settings-row__meta">남은 작업 · {item.remaining}</div>
-                )}
-              </div>
-              <div className="ss-settings-row__actions">
-                <Badge tone={ROADMAP_STATUS[item.status].tone}>{ROADMAP_STATUS[item.status].label}</Badge>
-              </div>
-            </li>
-          ))}
+                <div className="ss-settings-row__actions">
+                  <Badge tone={ROADMAP_STATUS[status].tone}>{ROADMAP_STATUS[status].label}</Badge>
+                </div>
+              </li>
+            );
+          })}
         </ol>
       </section>
 

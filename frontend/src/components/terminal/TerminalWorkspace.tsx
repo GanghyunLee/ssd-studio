@@ -129,6 +129,11 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     }
   }
 
+  async function openVmConsole(environmentId: string, vmId: string) {
+    const terminal = await terminals.openVmConsole(environmentId, vmId, activeWorkspace?.id);
+    select(terminal.id, true);
+  }
+
   /** Runs an artifact in a new artifact terminal and shows its tab. Resolves whether it started. */
   async function runArtifact(projectId: string, artifactId: string, workspaceId: string | null): Promise<boolean> {
     try {
@@ -206,7 +211,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   }
 
   function requestClose(terminal: Terminal) {
-    if (terminal.status === "running" && !terminal.artifact_ready) setClosing(terminal);
+    if (terminal.vm_id == null && terminal.status === "running" && !terminal.artifact_ready) setClosing(terminal);
     else void close(terminal);
   }
 
@@ -271,7 +276,8 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;
           const exited = terminal.status === "exited";
-          const showResult = exited || terminal.artifact_run != null;
+          const guestSerial = terminal.vm_id != null;
+          const showResult = exited || (!guestSerial && terminal.artifact_run != null);
           return (
             <div
               key={terminal.id}
@@ -280,12 +286,14 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
               role="tabpanel"
               aria-labelledby={terminalTabId(terminal.id)}
               data-shown={shown || undefined}
-              data-agent={terminal.controller === "agent" || undefined}
+              data-agent={(!guestSerial && terminal.controller === "agent") || undefined}
               aria-hidden={!shown || undefined}
             >
               {/* Banner and exit bar take their own rows, so no terminal line is hidden under them. */}
-              <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
-              {shown && terminal.deployment && (
+              {!guestSerial && (
+                <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
+              )}
+              {shown && !guestSerial && terminal.deployment && (
                 <details className="ss-terminal-deployment">
                   <summary><DeploymentSummary deployment={terminal.deployment} /></summary>
                   <DeploymentDetails deployment={terminal.deployment} />
@@ -330,16 +338,21 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           </div>
         )}
       </div>
-      <TerminalDock disks={diskTerminal && (
-        <AllowedDisks
-          key={diskTerminal.id}
-          terminal={diskTerminal}
-          disks={disks.lists[diskTerminal.environment.id]}
-          onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
-          onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
-          onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
-        />
-      )} />
+      <TerminalDock
+        covered={covered}
+        guestSerial={activeTerminal?.vm_id != null}
+        onOpenVmConsole={openVmConsole}
+        disks={diskTerminal && (
+          <AllowedDisks
+            key={diskTerminal.id}
+            terminal={diskTerminal}
+            disks={disks.lists[diskTerminal.environment.id]}
+            onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
+            onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
+            onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
+          />
+        )}
+      />
       {closing && (
         <ConfirmDialog
           title="터미널 닫기"
@@ -394,6 +407,16 @@ function ExitedBar({
   onRerun: () => void;
   onClose: () => void;
 }) {
+  if (terminal.vm_id != null) {
+    return (
+      <div className="ss-terminal-exited" role="status">
+        <CircleStop size={14} aria-hidden />
+        <span>시리얼 콘솔 연결이 종료되었습니다 · 가상 머신 도크에서 상태를 확인하세요.</span>
+        <span className="ss-terminal-exited__spacer" />
+        <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
+      </div>
+    );
+  }
   const run = terminal.artifact_run;
   const sameTab = terminal.artifact_rerun === "same_tab";
   const disconnected = hasUnknownSshExit(terminal);

@@ -18,7 +18,7 @@ from contextlib import suppress
 from functools import partial
 from typing import Annotated, Any, Literal
 
-from fastapi import APIRouter, Query, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
 
 from ssd_studio.errors import ConflictError, NotFoundError, StudioError
@@ -102,8 +102,11 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
     router = APIRouter()
 
     @router.get("/terminals")
-    async def list_terminals(workspace_id: str | None = None) -> list[Terminal]:
-        return terminals.list(workspace_id)
+    async def list_terminals(request: Request, workspace_id: str | None = None) -> list[Terminal]:
+        sessions = terminals.list(workspace_id)
+        if "authorization" in request.headers:
+            return [session for session in sessions if session.vm_id is None]
+        return sessions
 
     @router.post("/terminals")
     async def create_terminal(body: CreateTerminalRequest) -> Terminal:

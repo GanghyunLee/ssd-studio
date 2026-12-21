@@ -25,11 +25,16 @@ ProviderKind = Literal["codex", "claude", "local", "openai"]
 
 # 구현 여부. UI가 쓰는 `/bootstrap`의 features와 같은 값을 읽어 프롬프트와 화면이 어긋나지 않게
 # 한다. OS 수준 장치 접근 차단은 그 목록에 없는 한계(docs 7)라 여기서 더한다.
-FEATURES: Mapping[str, bool] = {**Features().model_dump(), "device_protection": False}
+FEATURES: Mapping[str, bool] = {
+    **Features().model_dump(),
+    "device_protection": False,
+    "vm_agent": False,
+}
 
 _UNAVAILABLE: Mapping[str, str] = {
     "freeze_dry": "SSD freeze-dry profiles for capturing and replaying device responses.",
-    "vm": "QEMU VM creation and control, including virtual SSDs.",
+    "vm": "The virtual machine dock.",
+    "vm_agent": "Agent control of QEMU VMs and guest serial consoles. These are user-only.",
     "sds_cli": "The `sds` command-line tool. Do not run or suggest `sds` commands.",
     "device_protection": "Device-identity based OS enforcement and per-device locks.",
 }

@@ -185,6 +185,8 @@ export interface Terminal {
   require_disk_inventory: boolean;
   /** Artifact terminals have a fixed initial command and cannot designate test devices. */
   artifact_id: string | null;
+  /** Guest serial terminals have no shell or agent integration. */
+  vm_id?: string | null;
   /** The command line an artifact terminal runs. */
   command: string | null;
   deployment?: ArtifactDeployment | null;
@@ -193,6 +195,23 @@ export interface Terminal {
   artifact_rerun?: "same_tab" | "new_tab" | null;
   artifact_ready?: boolean;
   state_version?: number;
+}
+
+export interface VmTarget {
+  id: string;
+  label: string;
+  target_version: string | null;
+}
+
+export interface VmStatus {
+  environment_id: string;
+  state: "running" | "stopped" | "unknown";
+  vm_id: string | null;
+  image: string | null;
+  images: string[];
+  qemu: boolean;
+  accelerator: "kvm" | "tcg" | null;
+  message: string;
 }
 
 /**

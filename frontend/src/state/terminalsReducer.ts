@@ -58,6 +58,7 @@ function sameTerminal(a: Terminal | undefined, b: Terminal): boolean {
     a.cwd === b.cwd &&
     a.workspace_id === b.workspace_id &&
     a.artifact_id === b.artifact_id &&
+    a.vm_id === b.vm_id &&
     a.command === b.command &&
     a.environment.id === b.environment.id &&
     a.environment.available === b.environment.available &&

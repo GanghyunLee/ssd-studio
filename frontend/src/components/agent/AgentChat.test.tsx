@@ -5,7 +5,7 @@ import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import type { AgentProvider } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
-import { environmentFixture, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { environmentFixture, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./AgentChat";
 
 const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
@@ -669,7 +669,8 @@ describe("AgentChat", () => {
     };
     const { calls } = renderStudio(
       <AgentChat workspace={workspaceFixture()} provider={codex} active sessionId="s1"
-        onSessionChange={() => {}} activeTerminal={null} onActivity={(activity) => activities.push(activity)} />,
+        onSessionChange={() => {}} activeTerminal={terminalFixture({ id: "serial", vm_id: "vm1", title: "Ubuntu 콘솔" })}
+        onActivity={(activity) => activities.push(activity)} />,
       {
         routes: {
           [`GET ${base}/runtime`]: { catalog },
@@ -714,9 +715,10 @@ describe("AgentChat", () => {
     await user.type(input, "빌드 계획을 세워 줘{Enter}");
     await waitFor(() => expect(calls.find((call) => call.path === messages)?.body).toMatchObject({
       options,
-      client_context: { active_workspace_id: "w1" },
+      client_context: { active_workspace_id: "w1", active_terminal_id: null },
       tool_approvals: true,
     }));
+    expect(screen.queryByText("Ubuntu 콘솔")).not.toBeInTheDocument();
     act(() => {
       stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
       stream.send({ type: "message_completed", run_id: "r1", message: {

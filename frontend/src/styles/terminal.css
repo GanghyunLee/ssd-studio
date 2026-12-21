@@ -531,6 +531,35 @@
   font-size: var(--ss-text-sm);
 }
 
+.ss-vm-dock {
+  display: grid;
+  gap: 8px;
+  padding: 8px 12px;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-vm-dock p {
+  margin: 0;
+  color: var(--ss-text-muted);
+  overflow-wrap: anywhere;
+}
+
+.ss-vm-dock__fields,
+.ss-vm-dock__row {
+  display: flex;
+  flex-wrap: wrap;
+  gap: 6px 8px;
+}
+
+.ss-vm-dock__fields .ss-field {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ss-vm-dock__row {
+  align-items: center;
+}
+
 .ss-dock__switch {
   display: inline-flex;
   align-items: center;

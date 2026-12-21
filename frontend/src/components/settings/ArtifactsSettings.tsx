@@ -135,7 +135,7 @@ export function ArtifactsSettings() {
           projectId={activeProject.id}
           projectName={activeProject.name}
           artifact={editing.artifact}
-          defaultEnvironmentId={activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
+          defaultEnvironmentId={activeTerminal?.vm_id == null && activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
           onSaved={(saved) => {
             artifacts.reload();
             notify.info(`실행 파일 '${saved.name}'을(를) ${editing.artifact ? "저장" : "등록"}했습니다.`);

@@ -18,6 +18,7 @@ if not (FRONTEND_DIST / "index.html").is_file():
 datas = [(str(FRONTEND_DIST), "frontend/dist")]
 # ssd_studio.agent.prompt가 importlib.resources로 읽는 프롬프트(*.md).
 datas += collect_data_files("ssd_studio")
+datas.append((str(ROOT / "src/ssd_studio/services/vm_host.py"), "ssd_studio/services"))
 datas += copy_metadata("openai-codex")
 
 binaries = collect_dynamic_libs("wasmtime")

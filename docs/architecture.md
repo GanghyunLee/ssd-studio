@@ -135,6 +135,7 @@ Agent Tool ───────────┘            (StudioServices)
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 허용 디스크 지정 |
+| `VmService` | Linux 실행 대상, 전용 이미지 목록, QEMU 가속기 검사·시작·조회·중지, 게스트 시리얼 연결(5.5) |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
 | `DiskService` | 실행 환경별 디스크 목록 조회(읽기 전용)·캐시, 허용 디스크 지정의 장치 식별 기록과 장치 바뀜 확인(5.4, 7.4) |
 | `ArtifactService` | 프로젝트별 CLI 산출물 등록, 명령 줄 생성, 사용자 실행(새 산출물 터미널, 9.3) |
@@ -305,7 +306,7 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 
 ## 5. Terminal
 
-- PTY: Windows는 ConPTY(pywinpty), POSIX는 pty. 백엔드는 `PtyBackend` 프로토콜 뒤에 둔다. 향후 QEMU Guest(Serial/SSH)도 같은 프로토콜의 구현으로 추가한다.
+- PTY: Windows는 ConPTY(pywinpty), POSIX는 pty. 백엔드는 `PtyBackend` 프로토콜 뒤에 둔다. QEMU 시리얼은 같은 터미널 세션에 파이프 기반 `PtyProcess`를 연결한다(5.5).
 - SSH는 시스템 `ssh` 클라이언트를 PTY 안에서 실행한다. 비밀번호·패스프레이즈는 사용자가 터미널에 직접 입력하며 SSD Studio는 저장하지 않는다.
 - 세션은 서버에서 출력 링 버퍼를 유지한다. 재접속 시 재생하고, 에이전트는 ANSI를 제거한 텍스트를 읽는다.
 
@@ -393,6 +394,16 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - Linux: `/`, `/boot`, `/boot/efi`, `/efi`에 마운트된 장치와 스왑 장치에서 `parents`를 따라 올라가 닿는 디스크 전부(LVM, md, dm-crypt를 거친다). 예: "`/` ← /dev/mapper/vg-root ← /dev/sda3". WSL은 배포판의 루트 VHD가 여기에 걸린다. 이 마운트 위치의 장치를 목록에서 찾지 못하면(ZFS 등) 경고("`/`의 장치 X를 목록에서 찾지 못해 시스템 디스크를 판별하지 못했다")를, 찾았지만 부모를 따라 디스크에 닿지 못하면(loop 위의 `/` 등) "…를 디스크까지 따라가지 못해 …" 경고를 내고 그 근거는 빠진다. zram·ram 스왑은 디스크가 없으므로 경고하지 않는다.
 - Windows: `IsBoot` 또는 `IsSystem`인 디스크. 근거는 "부팅 디스크(IsBoot, C:)", "시스템 디스크(IsSystem)".
 
+### 5.5 격리된 QEMU 가상 머신
+
+- 하단 도크 **가상 머신**에서 사용자가 실행 대상과 해당 대상의 게스트 이미지를 선택한다. 대상은 Studio가 Linux에서 실행될 때의 로컬 Linux(`bash`), 탐지한 WSL 배포판(`wsl:<배포판>`, WSL2만), POSIX 셸로 등록한 SSH 호스트(`ssh:<id>`, Linux만)다. 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. WSL은 배포판을 명시하고 SSH는 기존 등록 설정과 OpenSSH의 비대화형 키 인증·호스트 키 검증을 사용한다. 보호 환경 변수를 제거한다. 대상에서 KVM 초기화가 가능한지 확인하고 실패 시 TCG 사용 가능 여부와 느려질 수 있음을 안내한다.
+- 실행 호스트의 계정별 전용 폴더 `~/.local/share/ssd-studio/vm/images/` 안에 사용자가 준비한 x86-64 BIOS 부팅용 `.raw`·`.img` 일반 파일만 선택한다. 게스트는 ttyS0를 사용하도록 설정한다. 디스크 형식은 raw로 고정하고 자동 탐지·backing chain을 허용하지 않는다([libvirt 이미지 체인 보안 지침](https://libvirt.org/kbase/backing_chains.html)). 경로·심볼릭 링크·하드 링크·장치 파일을 거부하고 열린 파일을 검증해 사용한다. 게스트 쓰기는 임시 스냅샷으로 버리고 중지 시 보존하지 않는다.
+- QEMU 인수는 서버가 고정한다. 기본 장치와 사용자 설정, 그래픽, 모니터 셸, 게스트 네트워크를 끄고 전용 가상 디스크 하나와 시리얼만 추가한다. 실제 디스크·장치 passthrough, 폴더 공유, 포트 전달 및 임의 추가 옵션이 없다. QMP와 시리얼은 실행 호스트의 사용자 전용 디렉터리 안 Unix 소켓으로만 연다. [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html) 협상 후 VM의 UUID와 상태를 확인하고, 사용자의 중지는 QMP quit(즉시 전원 끄기)으로 처리한다. 호스트 계정 자체와 QEMU는 신뢰 경계 안에 있다.
+- 계정당 한 대만 실행한다. 호스트의 파일 잠금과 VM 식별 정보를 사용하며 시작 직전에도 기존 VM을 확인한다. Studio나 콘솔의 연결 수명과 VM 수명은 분리한다. SSH 단절·조회 실패·실행 여부가 모호한 경우 `unknown`으로 표시하고 시작·중지를 차단한다. 재조회 시 동일 호스트의 QMP로 복구한다. 기존 실행 ID를 확인한 뒤에만 중지·콘솔 연결을 허용한다.
+- 인증된 `/api/studio/vms` 아래 `GET /targets`는 `{id,label,target_version: string|null}[]`, `GET /status?environment_id=…`와 `POST /start {environment_id,image,target_version?}`, `POST /stop {environment_id,vm_id}`는 `{environment_id,state: "running"|"stopped"|"unknown",vm_id: string|null,image: string|null,images: string[],qemu: boolean,accelerator: "kvm"|"tcg"|null,message: string}`을 반환한다. `POST /console {environment_id,vm_id,workspace_id?}`은 기존 탭에서 쓸 `Terminal`을 반환한다. 도크에서 주기적으로 상태를 조회한다. CLI 조회 토큰으로 VM API를 사용할 수 없다.
+- SSH 호스트는 같은 ID로 접속 설정을 바꿀 수 있다. 도크는 설정 버전(`target_version`)이 달라지면 대상과 이미지를 다시 선택하게 한다. SSH 시작 요청에 버전이 없거나 현재 설정과 다르면 서버가 접속 전에 409 `environment_changed`로 거절한다. 표시 이름만 바뀌면 버전을 유지한다. 로컬·WSL은 버전이 `null`이다.
+- 시리얼은 `Terminal.vm_id`로 구분하는 사용자 전용 터미널이다. 셸 통합, 허용 디스크, 산출물 실행과 에이전트 도구·컨텍스트에서 제외한다. 탭을 닫으면 연결만 종료한다. SSD 응답 재현·게스트 에이전트 제어는 후속 범위다.
+
 ## 6. Agent 연동
 
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
@@ -425,7 +436,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md` 또는 `loop.md`)를 넣는다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks의 커밋 전 읽기 전용 리뷰 규칙은 모든 프로젝트와 Provider에 적용한다. 위임할 수 없으면 주 에이전트가 직접 리뷰한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
-- 구현되지 않은 기능(동결건조, VM, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`와 같은 값에서 "이 빌드에 없는 기능" 절을 만든다.
+- 구현되지 않은 기능(동결건조, VM 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다.
 - 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
 
 #### 병렬 작업과 전환
@@ -940,7 +951,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 ### 9.2 화면
 
 - 프로젝트 사이드바의 **프로젝트 상태 새로고침** 버튼은 등록된 프로젝트 목록과 각 Workspace 목록을 다시 조회한다. 외부에서 `git checkout`을 하면 이 버튼으로 트리와 상단 경로의 브랜치 이름을 갱신할 수 있다. 같은 경로의 Workspace는 선택과 연결된 터미널·대화를 유지한다. 조회에 실패하면 마지막으로 읽은 목록을 유지하고 오류를 표시한다.
-- 중앙 영역은 위 약 70%에 터미널, 아래 약 30%에 도크를 표시한다. 도크에서 활성 셸의 허용 디스크, 디스크 목록 및 목록 확인 설정을 다룬다. SSD 프로파일과 가상 머신은 도크에서 예정 기능으로 표시한다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
+- 중앙 영역은 위 약 70%에 터미널, 아래 약 30%에 도크를 표시한다. 도크에서 활성 셸의 허용 디스크, 디스크 목록 및 목록 확인 설정과 가상 머신(5.5)을 다룬다. SSD 프로파일은 예정 기능으로 표시한다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
 - 탭 바 + 메뉴(`NewTerminalMenu`)의 구역 순서: 실행 환경 구역들(로컬, WSL, 원격) → "실행 파일 · <프로젝트 이름>" → 관리(실행 환경 다시 탐지, SSH 호스트 관리…).
 - 원격 SSH 구역의 "SSH 호스트 추가…"는 열린 터미널과 등록된 호스트 유무에 관계없이 사용할 수 있다. 이 항목과 빈 터미널 화면의 같은 이름 버튼은 설정 › SSH 호스트를 등록 폼이 열린 상태로 표시한다(`openSettings("ssh-add")`). "SSH 호스트 관리…"는 SSH 호스트 목록을 연다.
 - "실행 파일" 구역:

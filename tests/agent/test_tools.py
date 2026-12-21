@@ -81,6 +81,7 @@ def ws(world: Any) -> str:
     world.terminals.add("t1", workspace_id=world.workspace_id, title="build")
     world.terminals.add("free", "ssh:lab", workspace_id=None, title="lab shell")
     world.terminals.add("other", workspace_id="another-workspace", title="secret")
+    world.terminals.add("serial", "wsl:Ubuntu", workspace_id=world.workspace_id, vm_id="vm-1")
     return world.workspace_id
 
 
@@ -217,8 +218,8 @@ async def test_terminal_read_returns_recent_output(
     ]
 
 
-@pytest.mark.parametrize("terminal_id", ["other", "missing"])
-async def test_terminals_of_other_workspaces_do_not_exist_for_the_tools(
+@pytest.mark.parametrize("terminal_id", ["other", "missing", "serial"])
+async def test_unshared_terminals_do_not_exist_for_the_tools(
     world: Any, ws: str, tool_ctx: ToolContext, terminal_id: str
 ) -> None:
     scope = world.scope
@@ -868,10 +869,11 @@ async def test_artifact_run_rejects_unusable_terminals(
     tool = ArtifactRunTool(world.scope)
     with pytest.raises(ToolError, match="belongs to environment 'wsl:Ubuntu'"):
         await tool.run(ArtifactRunInput(name="fwtool", mode="terminal", terminal_id="t1"), tool_ctx)
-    with pytest.raises(ToolError, match="was not found in this workspace"):
-        await tool.run(
-            ArtifactRunInput(name="fwtool", mode="terminal", terminal_id="other"), tool_ctx
-        )
+    for terminal_id in ("other", "serial"):
+        with pytest.raises(ToolError, match="was not found in this workspace"):
+            await tool.run(
+                ArtifactRunInput(name="fwtool", mode="terminal", terminal_id=terminal_id), tool_ctx
+            )
     with pytest.raises(ToolError, match="already logged in"):
         await tool.run(ArtifactRunInput(name="remote-tool", mode="terminal"), tool_ctx)
     assert world.terminals.commands == [] and world.terminals.created == []

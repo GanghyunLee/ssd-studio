@@ -88,6 +88,9 @@ class FakeEnvironments:
         self.detected = 0
         self.protected: tuple[str, ...] = ()
 
+    def add_host_listener(self, listener: Callable[[str], None]) -> None:
+        pass
+
     def set_protected_env(self, names: Iterable[str]) -> None:
         self.protected = tuple(names)
 

@@ -36,9 +36,9 @@ export const ENVIRONMENT_CHANGED_MESSAGE =
 export const DISKS_CHANGED_MESSAGE =
   "그사이 디스크 목록이 바뀌어 반영하지 않았습니다. 새 목록을 확인하고 다시 고르세요";
 
-/** An artifact terminal runs a command and cannot grant permissions to a shared shell. */
+/** Disk designations apply only to running shell terminals. */
 export function canManageDisks(terminal: Terminal): boolean {
-  return terminal.artifact_id == null && terminal.status === "running";
+  return terminal.vm_id == null && terminal.artifact_id == null && terminal.status === "running";
 }
 
 export interface AllowedDisksProps {

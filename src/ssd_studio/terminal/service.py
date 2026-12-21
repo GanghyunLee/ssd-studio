@@ -26,6 +26,7 @@ from ssd_studio.models import (
     Terminal,
 )
 from ssd_studio.terminal.pty import PtyBackend, PtyProcess, default_backend
+from ssd_studio.terminal.pty_pipe import PipeBackend
 from ssd_studio.terminal.sentinel import build_script
 from ssd_studio.terminal.session import AgentState, Subscription, TerminalSession, WriteGuard
 
@@ -83,6 +84,7 @@ class TerminalService:
         self._on_test_devices_cleared = on_test_devices_cleared
         self._backend = backend if backend is not None else default_backend()
         self._sessions: dict[str, TerminalSession] = {}
+        self._console_lock = asyncio.Lock()
         # 환경별 SSH 호스트 접속 설정 변경 횟수. 여는 도중에 바뀐 터미널도 `host_changed`로 연다.
         self._host_generations: dict[str, int] = {}
         self._closed = False
@@ -200,10 +202,75 @@ class TerminalService:
         self._notify()
         return session.snapshot()
 
+    async def create_console(
+        self,
+        *,
+        environment: Environment,
+        vm_id: str,
+        workspace_id: str | None,
+        spec: LaunchSpec,
+    ) -> Terminal:
+        """서버가 만든 시리얼 연결 명세로 사용자 전용 터미널을 연다(docs 5.5)."""
+        generation = self._host_generations.get(environment.id, 0)
+        async with self._console_lock:
+            if self._closed:
+                raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
+            for session in self._sessions.values():
+                if session.vm_id != vm_id:
+                    continue
+                terminal = session.snapshot()
+                if terminal.status != "running":
+                    continue
+                if (
+                    terminal.environment.id != environment.id
+                    or terminal.workspace_id != workspace_id
+                    or session.host_changed
+                ):
+                    raise ConflictError(
+                        "열려 있는 가상 머신 콘솔 탭을 닫은 뒤 다시 연결하세요.",
+                        code="vm_console_in_use",
+                    )
+                return terminal
+            cols, rows = 120, 30
+            proc = await self._spawn(environment, spec, cols, rows, backend=PipeBackend())
+            try:
+                if self._host_generations.get(environment.id, 0) != generation:
+                    raise ConflictError(
+                        "SSH 호스트 설정이 바뀌었습니다. 가상 머신 상태를 다시 조회하세요.",
+                        code="environment_changed",
+                    )
+                session = TerminalSession(
+                    terminal_id=secrets.token_hex(6),
+                    title=f"가상 머신 · {environment.label}",
+                    environment=environment,
+                    shell_family=spec.shell_family,
+                    proc=proc,
+                    cols=cols,
+                    rows=rows,
+                    workspace_id=workspace_id,
+                    cwd=None,
+                    vm_id=vm_id,
+                    on_change=self._notify,
+                )
+                session.start()
+            except BaseException:
+                await asyncio.to_thread(proc.close)
+                raise
+            self._sessions[session.id] = session
+            self._notify()
+            return session.snapshot()
+
     async def _spawn(
-        self, environment: Environment, spec: LaunchSpec, cols: int, rows: int
+        self,
+        environment: Environment,
+        spec: LaunchSpec,
+        cols: int,
+        rows: int,
+        *,
+        backend: PtyBackend | None = None,
     ) -> PtyProcess:
-        spawn = asyncio.create_task(asyncio.to_thread(self._backend.spawn, spec, cols, rows))
+        backend = backend if backend is not None else self._backend
+        spawn = asyncio.create_task(asyncio.to_thread(backend.spawn, spec, cols, rows))
         try:
             # ConPTY 생성과 프로세스 시작은 수십 ms 이상 걸릴 수 있다.
             proc = await asyncio.shield(spawn)
@@ -249,6 +316,19 @@ class TerminalService:
 
     async def close(self, terminal_id: str) -> None:
         """프로세스 트리를 종료하고 세션을 목록에서 뺀다."""
+        if self._session(terminal_id).vm_id is not None:
+            async with self._console_lock:
+                # 다음 연결은 이전 시리얼 연결이 정리된 뒤에 연다.
+                close = asyncio.create_task(self._close_session(terminal_id))
+                try:
+                    await asyncio.shield(close)
+                except asyncio.CancelledError:
+                    await close
+                    raise
+            return
+        await self._close_session(terminal_id)
+
+    async def _close_session(self, terminal_id: str) -> None:
         session = self._session(terminal_id)
         del self._sessions[terminal_id]
         try:
@@ -282,6 +362,10 @@ class TerminalService:
         예외를 내면 바꾸지 않는다.
         """
         session = self._session(terminal_id)
+        if session.vm_id is not None:
+            raise ConflictError(
+                "가상 머신 콘솔에는 허용 디스크를 지정할 수 없다", code="not_shell_terminal"
+            )
         if session.artifact_id is not None:
             raise ConflictError(
                 "산출물 전용 터미널에는 허용 디스크를 지정할 수 없다",
@@ -399,8 +483,9 @@ class TerminalService:
     async def aclose(self) -> None:
         """모든 세션을 닫는다. 이후 `create`는 실패한다."""
         self._closed = True
-        sessions = list(self._sessions.values())
-        self._sessions.clear()
+        async with self._console_lock:
+            sessions = list(self._sessions.values())
+            self._sessions.clear()
         if not sessions:
             return
         results = await asyncio.gather(

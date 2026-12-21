@@ -297,7 +297,7 @@ export function AgentChat({
   onOpenConversation,
   onConversationDeleted,
   onSessionList,
-  activeTerminal,
+  activeTerminal: selectedTerminal,
   planHost: workspacePlanHost,
   agentTitleRef,
   onActivity,
@@ -306,6 +306,7 @@ export function AgentChat({
   pickerFocus,
   onPickerOpenChange,
 }: AgentChatProps) {
+  const activeTerminal = selectedTerminal?.vm_id == null ? selectedTerminal : null;
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";

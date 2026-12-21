@@ -1,4 +1,4 @@
-import { Unplug, X } from "lucide-react";
+import { Cpu, Unplug, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
@@ -102,22 +102,26 @@ export function TerminalTabs({
         {terminals.map((terminal) => {
           const active = terminal.id === activeId;
           const meta = LOCATION_META[terminal.environment.location] ?? LOCATION_META.local;
-          const { Icon } = meta;
+          const guestSerial = terminal.vm_id != null;
+          const Icon = guestSerial ? Cpu : meta.Icon;
           const exited = terminal.status === "exited";
           const unknownSshExit = hasUnknownSshExit(terminal);
           const exitCode = unknownSshExit ? null : terminal.exit_code;
-          const exitLabel = unknownSshExit ? "SSH 종료, 원격 결과 확인 불가" : `종료됨 코드 ${exitCode ?? "없음"}`;
-          const agent = terminal.controller === "agent";
+          const exitLabel = guestSerial
+            ? "시리얼 콘솔 연결 종료"
+            : unknownSshExit ? "SSH 종료, 원격 결과 확인 불가" : `종료됨 코드 ${exitCode ?? "없음"}`;
+          const agent = !guestSerial && terminal.controller === "agent";
           const disconnected = connection[terminal.id] === "reconnecting";
-          const devices = terminal.test_devices ?? [];
-          const isArtifact = terminal.artifact_id != null;
+          const devices = guestSerial ? [] : terminal.test_devices ?? [];
+          const isArtifact = !guestSerial && terminal.artifact_id != null;
+          const locationLabel = guestSerial ? "VM 시리얼 콘솔" : meta.label;
           const description = [
-            `${meta.label} · ${terminal.environment.label}`,
+            `${locationLabel} · ${terminal.environment.label}`,
             terminal.environment.detail,
             isArtifact ? `실행 파일: ${artifactName?.(terminal.artifact_id as string) ?? terminal.title}` : null,
             isArtifact && terminal.command ? `명령: ${terminal.command}` : null,
             devices.length > 0 ? `허용 디스크: ${devices.join(", ")}` : null,
-            terminal.cwd,
+            guestSerial ? null : terminal.cwd,
             exited ? exitLabel : null,
             agent ? "에이전트 실행 중" : null,
           ]
@@ -125,7 +129,7 @@ export function TerminalTabs({
             .join("\n");
           const accessibleName = [
             terminal.title,
-            meta.label,
+            locationLabel,
             agent ? "에이전트 실행 중" : null,
             exited ? exitLabel : null,
             unread.has(terminal.id) ? "새 출력" : null,
@@ -186,7 +190,7 @@ export function TerminalTabs({
                 className="ss-tab__close"
                 tabIndex={active ? 0 : -1}
                 aria-label={`${terminal.title} 닫기`}
-                title="닫기"
+                title={guestSerial ? "시리얼 콘솔 연결 닫기" : "닫기"}
                 onClick={() => onClose(terminal)}
               >
                 <X size={12} aria-hidden />

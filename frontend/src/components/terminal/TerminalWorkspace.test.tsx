@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "../../api";
 import {
+  bootstrapFixture,
   environmentFixture,
   FakeWebSocket,
   jsonResponse,
@@ -332,8 +333,57 @@ describe("TerminalWorkspace artifact terminals", () => {
     const dock = within(screen.getByRole("region", { name: "터미널 도크" }));
     await user.click(dock.getByRole("button", { name: /SSD 프로파일.*예정/ }));
     expect(dock.getByText(/프로파일 관리는 로드맵 4단계/)).toBeVisible();
-    await user.click(dock.getByRole("button", { name: /가상 머신.*예정/ }));
-    expect(dock.getByText(/Guest 터미널은 로드맵 5단계/)).toBeVisible();
+    await user.click(dock.getByRole("button", { name: /가상 머신.*미구현/ }));
+    expect(dock.getByText(/이 빌드에서는 가상 머신을 사용할 수 없습니다/)).toBeVisible();
+  });
+
+  it("opens a serial console in the selected workspace and closes only the console tab", async () => {
+    const user = userEvent.setup();
+    const console = terminalFixture({ id: "serial", title: "Ubuntu 게스트", environment: wsl, vm_id: "vm1" });
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({
+        "GET /api/studio/vms/targets": [{ id: wsl.id, label: wsl.label, target_version: null }],
+        "GET /api/studio/vms/status": {
+          environment_id: wsl.id, state: "running", vm_id: "vm1", image: "guest.img",
+          images: ["guest.img"], qemu: true, accelerator: "tcg", message: "TCG로 실행합니다. 속도가 느릴 수 있습니다.",
+        },
+        "POST /api/studio/vms/console": console,
+        "DELETE /api/studio/terminals/serial": null,
+      }),
+    });
+    await screen.findByRole("tab", { name: /PowerShell/ });
+    expect(calls.filter(({ path }) => path.includes("/vms/"))).toHaveLength(0);
+
+    await user.click(screen.getByRole("button", { name: "가상 머신" }));
+    const target = await screen.findByRole("combobox", { name: "VM 실행 대상" });
+    expect(calls.filter(({ path }) => path.endsWith("/vms/status"))).toHaveLength(0);
+    await user.selectOptions(target, wsl.id);
+    expect(await screen.findByText(/속도가 느릴 수 있습니다/)).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "시리얼 콘솔 열기" }));
+
+    const tab = await screen.findByRole("tab", { name: /Ubuntu 게스트, VM 시리얼 콘솔/ });
+    expect(tab).toHaveAttribute("aria-selected", "true");
+    expect(calls.find(({ path }) => path.endsWith("/vms/console"))?.body).toEqual({
+      environment_id: wsl.id, vm_id: "vm1", workspace_id: "w1",
+    });
+    await user.click(screen.getByRole("button", { name: "허용 디스크" }));
+    expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "Ubuntu 게스트 닫기" }));
+    await waitFor(() => expect(tab).not.toBeInTheDocument());
+    expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+    expect(calls.some(({ path }) => path === "/api/studio/terminals/serial")).toBe(true);
+    expect(calls.some(({ path }) => path.endsWith("/vms/stop"))).toBe(false);
+  });
+
+  it("offers only closing the tab for an exited VM serial console", async () => {
+    renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/terminals": [terminalFixture({ vm_id: "vm1", status: "exited", title: "게스트" })],
+      }),
+    });
+    expect(await screen.findByText(/시리얼 콘솔 연결이 종료되었습니다/)).toBeVisible();
+    expect(screen.queryByRole("button", { name: "같은 환경으로 새 터미널" })).not.toBeInTheDocument();
   });
 
   it("reuses the same terminal view and only reruns its ready artifact", async () => {

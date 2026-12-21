@@ -226,7 +226,7 @@ export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact, onDeployArti
           projectId={addingProject.id}
           projectName={addingProject.name}
           artifact={null}
-          defaultEnvironmentId={activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
+          defaultEnvironmentId={activeTerminal?.vm_id == null && activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
           onSaved={artifacts.reload}
           onClose={() => setAddingTo(null)}
         />

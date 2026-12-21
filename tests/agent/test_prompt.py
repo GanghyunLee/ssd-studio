@@ -107,8 +107,8 @@ def test_claude_append_leaves_room_for_the_context_block(
 
 
 def test_nothing_unimplemented_is_enabled() -> None:
-    assert {**Features().model_dump(), "device_protection": False} == FEATURES
-    assert {key for key, enabled in FEATURES.items() if enabled} == {"codex", "sds_cli"}
+    assert {**Features().model_dump(), "device_protection": False, "vm_agent": False} == FEATURES
+    assert {key for key, enabled in FEATURES.items() if enabled} == {"codex", "sds_cli", "vm"}
 
 
 def test_unavailable_features_are_listed_as_not_available() -> None:
@@ -124,7 +124,7 @@ def test_unavailable_features_are_listed_as_not_available() -> None:
 
 def test_section_only_speaks_about_missing_features() -> None:
     # 구현된 기능은 이 구역에서 빠질 뿐이다. 사용법은 그 기능과 함께 프롬프트에 추가한다.
-    partly = capabilities_section({**FEATURES, "vm": True, "sds_cli": True})
+    partly = capabilities_section({**FEATURES, "vm_agent": True, "sds_cli": True})
     assert "QEMU" not in partly and "`sds`" not in partly and "freeze-dry" in partly
     assert capabilities_section(dict.fromkeys(FEATURES, True)) == ""
     assert "Not available" not in system_prompt("local", dict.fromkeys(FEATURES, True))

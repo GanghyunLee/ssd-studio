@@ -3,6 +3,7 @@ import type { ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
 import { IconButton } from "../ui/Button";
+import { Badge } from "../ui/Feedback";
 import { EnvironmentBadge } from "../terminal/environment";
 import { workspaceLabel } from "../projects/workspaceLabel";
 import { BrandMark } from "./BrandMark";
@@ -73,8 +74,10 @@ export function TopBar({
         <span className="ss-target__label">실행 대상</span>
         {activeTerminal ? (
           <>
-            <EnvironmentBadge environment={activeTerminal.environment} />
-            {activeTerminal.controller === "agent" && (
+            {activeTerminal.vm_id != null ? (
+              <Badge title={activeTerminal.environment.label}>VM 시리얼 콘솔</Badge>
+            ) : <EnvironmentBadge environment={activeTerminal.environment} />}
+            {activeTerminal.vm_id == null && activeTerminal.controller === "agent" && (
               <span className="ss-target__agent" title="에이전트가 이 터미널에서 명령을 실행 중입니다">
                 에이전트 실행 중
               </span>
