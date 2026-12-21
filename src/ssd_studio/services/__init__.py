@@ -6,7 +6,7 @@
 from __future__ import annotations
 
 from contextlib import suppress
-from dataclasses import dataclass
+from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -20,6 +20,7 @@ from ssd_studio.services.exec import ExecService
 from ssd_studio.services.paths import make_private_dir, resolve_data_dir, state_file
 from ssd_studio.services.projects import ProjectService, WorktreeRemoval, find_git
 from ssd_studio.services.state import StateStore
+from ssd_studio.services.workspace_files import WorkspaceFilesService
 
 if TYPE_CHECKING:
     from ssd_studio.terminal.service import TerminalService
@@ -36,6 +37,10 @@ class StudioServices:
     artifacts: ArtifactService
     terminals: TerminalService
     disks: DiskService
+    workspace_files: WorkspaceFilesService = field(init=False)
+
+    def __post_init__(self) -> None:
+        self.workspace_files = WorkspaceFilesService(self.projects)
 
     async def remove_worktree(
         self,

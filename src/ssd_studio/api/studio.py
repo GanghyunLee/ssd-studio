@@ -13,7 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, ConfigDict, Field
 
 from ssd_studio import __version__
@@ -32,6 +32,8 @@ from ssd_studio.models import (
     Terminal,
     Workspace,
     WorkspaceChanges,
+    WorkspaceDirectory,
+    WorkspaceTextFile,
 )
 from ssd_studio.services import StudioServices, dialogs
 from ssd_studio.services.artifacts import ArtifactSpec
@@ -45,9 +47,12 @@ from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.services.projects import WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
+from ssd_studio.services.workspace_files import MAX_FILE_BYTES, MAX_PATH_LENGTH
 
 _LOG = logging.getLogger(__name__)
 Timeout = Annotated[float, Field(gt=0, le=MAX_TIMEOUT)]
+DirectoryPath = Annotated[str, Query(max_length=MAX_PATH_LENGTH)]
+FilePath = Annotated[str, Query(min_length=1, max_length=MAX_PATH_LENGTH)]
 FOLDER_DIALOG_TITLE = "폴더 선택 - SSD Studio"
 FOLDER_DIALOG_POLL_SECONDS = 0.5  # 브라우저가 요청을 버렸는지 보는 간격
 FOLDER_DIALOG_CLOSE_SECONDS = 5.0  # 요청이 끝날 때 열린 창이 닫히기를 기다리는 한도
@@ -71,6 +76,11 @@ class WorktreeCreate(_Request):
     new_branch: bool
     base: str | None = None
     path: str | None = None
+
+
+class WorkspaceFileUpdate(_Request):
+    text: str = Field(max_length=MAX_FILE_BYTES)
+    version: str = Field(min_length=1, max_length=128)
 
 
 class EnvironmentRoleUpdate(_Request):
@@ -190,6 +200,26 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     @router.get("/projects/{project_id}/workspaces")
     async def list_workspaces(project_id: str) -> list[Workspace]:
         return await projects.workspaces(project_id)
+
+    @router.get("/projects/{project_id}/workspaces/{workspace_id}/files")
+    async def list_workspace_directory(
+        project_id: str, workspace_id: str, path: DirectoryPath = ""
+    ) -> WorkspaceDirectory:
+        return await services.workspace_files.list_directory(project_id, workspace_id, path)
+
+    @router.get("/projects/{project_id}/workspaces/{workspace_id}/file")
+    async def read_workspace_file(
+        project_id: str, workspace_id: str, path: FilePath
+    ) -> WorkspaceTextFile:
+        return await services.workspace_files.read_file(project_id, workspace_id, path)
+
+    @router.put("/projects/{project_id}/workspaces/{workspace_id}/file")
+    async def save_workspace_file(
+        project_id: str, workspace_id: str, path: FilePath, body: WorkspaceFileUpdate
+    ) -> WorkspaceTextFile:
+        return await services.workspace_files.save_file(
+            project_id, workspace_id, path, body.text, body.version
+        )
 
     def review_service() -> WorktreeReviewService:
         return WorktreeReviewService(projects, services.state)

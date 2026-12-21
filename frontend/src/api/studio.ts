@@ -29,6 +29,8 @@ import type {
   UpdateStatus,
   Workspace,
   WorkspaceChanges,
+  WorkspaceFileList,
+  WorkspaceTextFile,
   WorktreeRemoval,
 } from "./types";
 
@@ -40,8 +42,9 @@ const seg = encodeURIComponent;
 /** Typed client for every `/api/studio` route. */
 export function createStudioApi(http: HttpClient) {
   const projectPath = (projectId: string) => `/projects/${seg(projectId)}`;
-  const changesPath = (projectId: string, workspaceId: string) =>
-    `${projectPath(projectId)}/workspaces/${seg(workspaceId)}/changes`;
+  const workspacePath = (projectId: string, workspaceId: string) =>
+    `${projectPath(projectId)}/workspaces/${seg(workspaceId)}`;
+  const changesPath = (projectId: string, workspaceId: string) => `${workspacePath(projectId, workspaceId)}/changes`;
   const artifactPath = (projectId: string, artifactId: string) =>
     `${projectPath(projectId)}/artifacts/${seg(artifactId)}`;
   const terminalPath = (terminalId: string) => `/terminals/${seg(terminalId)}`;
@@ -77,6 +80,14 @@ export function createStudioApi(http: HttpClient) {
           close_terminals: options.closeTerminals || undefined,
         },
       }),
+
+    // Workspace files
+    listWorkspaceFiles: (projectId: string, workspaceId: string, path: string, signal?: AbortSignal) =>
+      http.get<WorkspaceFileList>(`${workspacePath(projectId, workspaceId)}/files`, { query: { path }, signal }),
+    readWorkspaceFile: (projectId: string, workspaceId: string, path: string, signal?: AbortSignal) =>
+      http.get<WorkspaceTextFile>(`${workspacePath(projectId, workspaceId)}/file`, { query: { path }, signal }),
+    saveWorkspaceFile: (projectId: string, workspaceId: string, path: string, text: string, version: string) =>
+      http.put<WorkspaceTextFile>(`${workspacePath(projectId, workspaceId)}/file`, { text, version }, { query: { path } }),
 
     // Worktree changes and review comments
     getWorkspaceChanges: (projectId: string, workspaceId: string, signal?: AbortSignal) =>

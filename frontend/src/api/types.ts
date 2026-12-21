@@ -48,6 +48,24 @@ export interface Workspace {
   prunable: boolean;
 }
 
+export interface WorkspaceFileEntry {
+  name: string;
+  path: string;
+  kind: "directory" | "file" | "unsupported";
+}
+
+export interface WorkspaceFileList {
+  entries: WorkspaceFileEntry[];
+  truncated: boolean;
+}
+
+export interface WorkspaceTextFile {
+  path: string;
+  text: string;
+  /** Identifies the on-disk bytes this text was read from. */
+  version: string;
+}
+
 export interface DiffLine {
   kind: "add" | "delete" | "context" | "hunk";
   old_line: number | null;

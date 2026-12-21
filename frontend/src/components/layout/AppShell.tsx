@@ -1,4 +1,4 @@
-import { Download, GitCompareArrows, PanelsTopLeft } from "lucide-react";
+import { Download, FilePenLine, GitCompareArrows, PanelsTopLeft } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Group,
@@ -8,17 +8,21 @@ import {
   usePanelRef,
   type PanelImperativeHandle,
 } from "react-resizable-panels";
+import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { useUpdates } from "../../state/updates";
 import type { PlanViewHost } from "../agent/AgentPlanView";
 import { AgentSidebar } from "../agent/AgentSidebar";
 import { ReviewTargetProvider } from "../agent/reviewTarget";
+import { WorkspaceFileEditor, type WorkspaceFileTabs } from "../files/WorkspaceFileEditor";
+import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
 import { BrowserPreview } from "../preview/BrowserPreview";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { WorktreeReview } from "../review/WorktreeReview";
 import { SettingsDialog, type SettingsSection } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { Button } from "../ui/Button";
+import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
 import { ShellContext, type ShellActions } from "./shellContext";
 import { TopBar } from "./TopBar";
 
@@ -46,15 +50,21 @@ function toggle(ref: RefObject<PanelImperativeHandle | null>): void {
  */
 export function AppShell() {
   const { activeProject, activeWorkspace } = useSelection();
+  const { projects, workspaces } = useProjects();
   const updates = useUpdates();
   const scope = activeProject && activeWorkspace && activeWorkspace.project_id === activeProject.id
     ? JSON.stringify([activeProject.id, activeWorkspace.id])
     : null;
   const reviewScope = activeProject?.is_git ? scope : null;
-  const [opened, setOpened] = useState<{ scope: string; view: "review" | "browser" } | null>(null);
+  const [opened, setOpened] = useState<{ scope: string; view: "review" | "browser" | "file" } | null>(null);
+  const [rightTab, setRightTab] = useState<RightSidebarTab>("agent");
+  const [files, setFiles] = useState<ReadonlyMap<string, WorkspaceFileTabs>>(() => new Map());
+  const currentFiles = scope ? files.get(scope) : undefined;
   const reviewOpen = opened?.view === "review" && opened.scope === reviewScope;
   const browserOpen = opened?.view === "browser" && opened.scope === scope;
-  if (opened && !reviewOpen && !browserOpen) setOpened(null);
+  const fileOpen = opened?.view === "file" && opened.scope === scope && currentFiles !== undefined;
+  if (opened && !reviewOpen && !browserOpen && !fileOpen) setOpened(null);
+  const covered = reviewOpen || browserOpen || fileOpen;
 
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
@@ -68,12 +78,13 @@ export function AppShell() {
   const agentToggle = useRef<HTMLButtonElement>(null);
   const reviewToggle = useRef<HTMLButtonElement>(null);
   const browserToggle = useRef<HTMLButtonElement>(null);
+  const fileToggle = useRef<HTMLButtonElement>(null);
   const planHost = useMemo<PlanViewHost | null>(() => centrePane && ({
     container: centrePane,
-    covered: reviewOpen || browserOpen,
+    covered,
     reveal: () => setOpened(null),
     focusAgentToggle: () => agentToggle.current?.focus({ preventScroll: true }),
-  }), [centrePane, reviewOpen, browserOpen]);
+  }), [centrePane, covered]);
 
   const track = (key: CollapsiblePanel, ref: RefObject<PanelImperativeHandle | null>) => () => {
     const isCollapsed = ref.current?.isCollapsed() ?? false;
@@ -87,6 +98,14 @@ export function AppShell() {
       // Storage disabled: nothing to clean up.
     }
   }, []);
+
+  useEffect(() => {
+    setFiles((previous) => {
+      const remaining = [...previous].filter(([, group]) =>
+        !isWorkspaceGone(projects, workspaces, group.projectId, group.workspaceId));
+      return remaining.length === previous.size ? previous : new Map(remaining);
+    });
+  }, [projects, workspaces]);
 
   const shell = useMemo<ShellActions>(
     () => ({ openSettings: (section = "general") => setSettings(section) }),
@@ -103,13 +122,52 @@ export function AppShell() {
     browserToggle.current?.focus({ preventScroll: true });
   }
 
+  function openFile(path: string) {
+    if (!scope || !activeProject || !activeWorkspace) return;
+    setFiles((previous) => {
+      const current = previous.get(scope);
+      const paths = current?.paths ?? [];
+      return new Map(previous).set(scope, {
+        projectId: activeProject.id,
+        workspaceId: activeWorkspace.id,
+        paths: paths.includes(path) ? paths : [...paths, path],
+        activePath: path,
+      });
+    });
+    setOpened({ scope, view: "file" });
+  }
+
+  function closeFile(editorScope: string, group: WorkspaceFileTabs, path: string) {
+    const index = group.paths.indexOf(path);
+    const paths = group.paths.filter((item) => item !== path);
+    setFiles((previous) => {
+      const next = new Map(previous);
+      if (paths.length) {
+        const activePath = group.activePath === path ? paths[Math.min(index, paths.length - 1)]! : group.activePath;
+        next.set(editorScope, { ...group, paths, activePath });
+      } else next.delete(editorScope);
+      return next;
+    });
+    if (editorScope === scope && paths.length === 0) {
+      setOpened(null);
+      if (collapsed.right) agentToggle.current?.focus({ preventScroll: true });
+      else document.getElementById(rightSidebarTabId(rightTab))?.focus({ preventScroll: true });
+    }
+  }
+
+  function returnToTerminal() {
+    setOpened(null);
+    fileToggle.current?.focus({ preventScroll: true });
+  }
+
   return (
-    <ReviewTargetProvider onReveal={() => rightRef.current?.expand()}>
+    <ReviewTargetProvider onReveal={() => { setRightTab("agent"); rightRef.current?.expand(); }}>
       <ShellContext.Provider value={shell}>
         <div className="ss-app">
           <TopBar
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
+            rightPanelLabel={rightTab === "agent" ? "에이전트" : "파일"}
             onToggleLeft={() => toggle(leftRef)}
             onToggleRight={() => toggle(rightRef)}
             agentToggleRef={agentToggle}
@@ -146,6 +204,13 @@ export function AppShell() {
               >
                 미리보기
               </Button>
+              {currentFiles && (
+                <Button ref={fileToggle} className="ss-editor-toggle" size="sm" variant={fileOpen ? "primary" : "secondary"}
+                  icon={<FilePenLine size={15} aria-hidden />} aria-label="파일 편집기" title="파일 편집기"
+                  aria-expanded={fileOpen} onClick={() => fileOpen ? returnToTerminal() : setOpened({ scope, view: "file" })}>
+                  편집기
+                </Button>
+              )}
             </>}
           />
           <div className="ss-columns">
@@ -173,8 +238,12 @@ export function AppShell() {
               <Separator className="ss-separator ss-separator--vertical" />
               <Panel id="centre" className="ss-column ss-column--centre" minSize={360}>
                 <div className="ss-centre-pane" ref={setCentrePane} data-review-open={reviewOpen || undefined}
-                  data-preview-open={browserOpen || undefined}>
-                  <TerminalWorkspace covered={reviewOpen || browserOpen} />
+                  data-preview-open={browserOpen || undefined} data-editor-open={fileOpen || undefined}>
+                  <TerminalWorkspace covered={covered} />
+                  {[...files].map(([editorScope, tabs]) => (
+                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={fileOpen && editorScope === scope}
+                      onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal} />
+                  ))}
                   {browserOpen && activeProject && activeWorkspace && (
                     <BrowserPreview
                       key={scope}
@@ -206,7 +275,11 @@ export function AppShell() {
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={track("right", rightRef)}
               >
-                <AgentSidebar hidden={collapsed.right} planHost={planHost} />
+                <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
+                  agent={<AgentSidebar hidden={collapsed.right || rightTab !== "agent"} planHost={planHost} />}
+                  files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
+                    visible={!collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
+                    onOpen={openFile} />} />
               </Panel>
             </Group>
           </div>

@@ -46,6 +46,23 @@ class Workspace(_Model):
     prunable: bool = False
 
 
+class WorkspaceFileEntry(_Model):
+    name: str
+    path: str
+    kind: Literal["directory", "file", "unsupported"]
+
+
+class WorkspaceDirectory(_Model):
+    entries: list[WorkspaceFileEntry]
+    truncated: bool
+
+
+class WorkspaceTextFile(_Model):
+    path: str
+    text: str
+    version: str
+
+
 class DiffLine(_Model):
     kind: Literal["add", "delete", "context", "hunk"]
     old_line: int | None = None

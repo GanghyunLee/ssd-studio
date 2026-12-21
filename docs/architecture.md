@@ -132,6 +132,7 @@ Agent Tool ───────────┘            (StudioServices)
 |---|---|
 | `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물) |
 | `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
+| `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD, 실행 환경 역할 |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 테스트 SSD 지정 |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
@@ -1088,11 +1089,22 @@ Frontend(vitest):
 
 ### 9.8 브라우저 미리보기
 
-중앙 화면에서 변경분이나 미리보기를 열면 현재 확대 계획을 닫는다. 계획 크게 보기를 누르면 `PlanViewHost.reveal`로 다른 중앙 화면을 닫고 계획을 표시한다.
+중앙 화면에서 변경분, 미리보기 또는 파일 편집기를 열면 현재 확대 계획을 닫는다. 계획 크게 보기를 누르면 `PlanViewHost.reveal`로 다른 중앙 화면에서 계획으로 전환한다.
 
-- 중앙 화면의 터미널·변경분·브라우저 미리보기 중 하나를 연다. 계획 보기는 기존 오버레이를 유지한다. 터미널과 AgentSidebar는 화면 전환으로 해제하지 않는다. 미리보기는 선택한 프로젝트·Workspace가 바뀌면 닫고 해당 키의 마지막으로 연 주소만 localStorage에 보관한다. 다시 열기·새로고침은 그 주소에서 시작한다.
+- 중앙 화면의 터미널·변경분·브라우저 미리보기·파일 편집기(9.9) 중 하나를 연다. 계획 보기는 기존 오버레이를 유지한다. 터미널과 AgentSidebar는 화면 전환으로 해제하지 않는다. 미리보기는 선택한 프로젝트·Workspace가 바뀌면 닫고 해당 키의 마지막으로 연 주소만 localStorage에 보관한다. 다시 열기·새로고침은 그 주소에서 시작한다.
 - 사용자가 입력한 HTTP(S) 주소 중 호스트가 `localhost` 또는 `127.0.0.1`이고 현재 Studio 포트와 다른 것만 허용한다. 사용자 정보가 있는 URL은 거부한다. 서버 프록시, 포트 탐색, 자동화, SSH 포워딩은 없다. 서버 CSP는 frame-src에만 두 루프백 호스트의 HTTP(S)를 추가하고 frame-ancestors 'none'과 기존 세션·출처 검사를 유지한다. Vite 응답도 Studio가 프레임에 들어가지 못하게 한다.
 - 쿠키는 포트별로 격리되지 않는다. 미리보기는 `credentialless`를 지원하는 브라우저에서만 해당 속성을 탐색 전에 설정한 iframe으로 연다. sandbox는 scripts, forms, same-origin만 허용한다(개발 서버의 모듈과 자체 API 사용). 상위 페이지 이동, 팝업, 부모 DOM 접근을 허용하지 않는다. referrer는 보내지 않는다. 외부 열기는 Studio 쿠키가 전송되지 않도록 Studio와 같은 호스트를 다른 루프백 이름으로 바꿔 `noopener noreferrer`로 연다. 이때 호스트 변경을 안내한다. 임베딩 차단·연결 실패를 iframe load로 판정하지 않으며 주소 입력과 외부 열기는 항상 프레임 밖에 둔다.
+
+### 9.9 Workspace 파일 탐색과 편집
+
+오른쪽 패널의 `에이전트`와 `파일` 탭으로 전환한다. 대화는 탭을 숨겨도 유지하며, 검토 코멘트를 대화에 첨부하면 `에이전트` 탭을 연다. `파일` 탭은 활성 프로젝트와 Workspace를 기준으로 루트와 사용자가 펼친 디렉터리만 읽고, 새로 고침을 지원한다.
+
+- 인증된 Studio REST 경로 `/api/studio/projects/{project_id}/workspaces/{workspace_id}` 아래에 다음 API를 둔다. Workspace는 `ProjectService`가 해당 프로젝트의 루트 또는 등록된 Worktree에서 찾는다. Git이 없는 프로젝트에도 적용된다.
+  - `GET /files?path=`는 한 디렉터리의 `{entries, truncated}`를 돌려준다. 빈 `path`는 루트다. 항목은 `{name, path, kind: "directory"|"file"|"unsupported"}`이고 디렉터리 우선, 이름순이다. 응답은 최대 5,000개 항목으로 제한하고 잘렸을 때 `truncated`를 표시한다.
+  - `GET /file?path=`는 기존 파일의 `{path, text, version}`을 돌려준다. `PUT /file?path=`는 `{text, version}`을 받아 같은 형식의 저장 결과를 돌려준다. `version`은 읽은 원본 바이트를 식별하는 불투명한 값이다. 현재 파일이 이미 바뀌었으면 `409 file_changed`로 거부한다.
+- `path`는 `/`로 구분한 Workspace 상대 경로다. 절대 경로, `.`과 `..` 구성 요소, 백슬래시, Windows의 장치 경로와 대체 데이터 스트림을 거부한다. `.git`은 목록과 파일 API에서 제외한다. 하위 심볼릭 링크, 정션 등 재분석 지점과 특수 파일은 열거나 따라가지 않는다. 파일을 읽거나 저장할 때 현재 경로를 다시 확인한다.
+- 최대 1 MiB의 UTF-8 텍스트 파일만 연다. 바이너리, 다른 인코딩, 한도를 넘은 파일에는 오류를 돌려준다. API의 `text`는 LF 줄바꿈을 사용한다. 저장 시 원본의 UTF-8 BOM과 줄바꿈 형식을 유지한다. 혼합 줄바꿈은 가장 많이 쓰인 형식으로 정리한다. 같은 디렉터리의 임시 파일로 기록하고 원본 버전을 다시 확인한 뒤 원자적으로 교체한다. Windows에서 암호화되었거나 별도 데이터 스트림이 있는 파일은 읽을 수 있고 저장하면 오류가 표시된다. 파일 생성·이동·삭제는 이 화면에서 지원하지 않는다.
+- 트리에서 파일을 선택하면 중앙의 파일 탭에서 열고 기존 터미널과 대화를 유지한다. 파일 탭마다 저장되지 않은 내용을 메모리에 유지하며, 변경분·미리보기·계획 보기로 전환해도 다시 열 수 있다. 프로젝트나 Workspace를 오갈 때 열린 파일과 초안은 각 범위에만 연결한다. 저장 버튼과 `Ctrl+S`/`Cmd+S`로 저장하고, 닫기나 다시 읽기로 편집 내용을 버리기 전에 확인한다. 저장 충돌은 편집 내용을 유지한 채 표시한다.
 
 ## 10. 배포: Windows 실행 파일
 

@@ -10,6 +10,7 @@ import { BrandMark } from "./BrandMark";
 export interface TopBarProps {
   leftCollapsed: boolean;
   rightCollapsed: boolean;
+  rightPanelLabel?: string;
   onToggleLeft: () => void;
   onToggleRight: () => void;
   agentToggleRef?: Ref<HTMLButtonElement>;
@@ -18,7 +19,7 @@ export interface TopBarProps {
 }
 
 export function TopBar({
-  leftCollapsed, rightCollapsed, onToggleLeft, onToggleRight, agentToggleRef, workspaceAction, updateAction,
+  leftCollapsed, rightCollapsed, rightPanelLabel = "에이전트", onToggleLeft, onToggleRight, agentToggleRef, workspaceAction, updateAction,
 }: TopBarProps) {
   const { activeProject, activeWorkspace, activeTerminal } = useSelection();
   const events = useEventsConnection();
@@ -84,7 +85,7 @@ export function TopBar({
         )}
       </div>
       <IconButton
-        label={rightCollapsed ? "에이전트 패널 열기" : "에이전트 패널 닫기"}
+        label={`${rightPanelLabel} 패널 ${rightCollapsed ? "열기" : "닫기"}`}
         ref={agentToggleRef}
         icon={<PanelRight size={16} aria-hidden />}
         aria-pressed={!rightCollapsed}

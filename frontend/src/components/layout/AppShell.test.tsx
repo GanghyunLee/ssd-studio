@@ -17,6 +17,8 @@ afterEach(() => {
 
 const mainAgent = "/agent/w1/claude/api";
 const featureAgent = "/agent/w2/claude/api";
+const mainWorkspace = "/api/studio/projects/p1/workspaces/w1";
+const featureWorkspace = "/api/studio/projects/p1/workspaces/w2";
 const routes = {
   "GET /api/studio/projects": [projectFixture()],
   "GET /api/studio/projects/p1/workspaces": [workspaceFixture(), workspaceFixture({
@@ -100,9 +102,145 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
-  it("switches between an expanded plan and the browser without losing a pending request", async () => {
+  it("loads only expanded folders, keeps the chat and terminal mounted, and reopens file tabs", async () => {
     const user = userEvent.setup();
-    const { startPlan, cancelled } = renderPlanRun();
+    selectMain();
+    FakeWebSocket.reset();
+    const path = "docs/설계 + #.md";
+    const listFiles = vi.fn(({ url }: { url: URL }) => ({ entries: url.searchParams.get("path") === "" ? [
+      { name: "docs", path: "docs", kind: "directory" },
+      { name: "readme.txt", path: "readme.txt", kind: "file" },
+    ] : [{ name: "설계 + #.md", path, kind: "file" }], truncated: false }));
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/terminals": [terminalFixture()],
+      [`GET ${mainWorkspace}/files`]: listFiles,
+      [`GET ${mainWorkspace}/file`]: ({ url }: { url: URL }) => ({ path: url.searchParams.get("path"), text: "원본", version: "v1" }),
+    } });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    const terminal = await screen.findByRole("tab", { name: /PowerShell/ });
+    const xterm = FakeXTerm.last();
+    expect(listFiles).not.toHaveBeenCalled();
+
+    screen.getByRole("tab", { name: "에이전트" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "파일" })).toHaveFocus();
+    const docs = await screen.findByRole("button", { name: "docs" });
+    expect(listFiles.mock.calls.map(([{ url }]) => url.searchParams.get("path"))).toEqual([""]);
+    await user.click(docs);
+    await user.click(await screen.findByRole("button", { name: "설계 + #.md" }));
+    const editor = await screen.findByRole("textbox", { name: "파일 내용" });
+    expect(editor).toHaveValue("원본");
+    expect(screen.getByRole("tab", { name: "설계 + #.md" })).toHaveFocus();
+    const opened = calls.find((call) => call.path === `${mainWorkspace}/file`);
+    expect(new URLSearchParams(opened?.search).get("path")).toBe(path);
+    expect(screen.queryByRole("region", { name: "터미널" })).toBeNull();
+    expect(xterm.disposed).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "메시지 입력" })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "에이전트" }));
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBe(composer);
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    expect(docs).toHaveAttribute("aria-expanded", "true");
+    await user.click(screen.getByRole("button", { name: "파일 트리 새로 고침" }));
+    await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(4));
+    await user.click(screen.getByRole("button", { name: "readme.txt" }));
+    expect(screen.getByRole("tab", { name: "readme.txt" })).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "설계 + #.md" })).toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "터미널로 돌아가기" }));
+    expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
+    await user.click(screen.getByRole("button", { name: "파일 편집기" }));
+    expect(screen.getByRole("tab", { name: "readme.txt" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("keeps dirty file tabs and saves scoped to their workspace while a save is in progress", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    const path = "memo.txt";
+    const files = { entries: [{ name: path, path, kind: "file" }], truncated: false };
+    let completeSave!: (result: object) => void;
+    const save = vi.fn().mockReturnValueOnce(new Promise<object>((resolve) => { completeSave = resolve; }))
+      .mockReturnValue({ path, text: "추가 편집", version: "main-3" });
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${mainWorkspace}/files`]: files,
+      [`GET ${featureWorkspace}/files`]: files,
+      [`GET ${mainWorkspace}/file`]: { path, text: "메인", version: "main-1" },
+      [`GET ${featureWorkspace}/file`]: { path, text: "워크트리", version: "feature-1" },
+      [`PUT ${mainWorkspace}/file`]: save,
+    } });
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    await user.click(await screen.findByRole("button", { name: path }));
+    const main = await screen.findByRole("textbox", { name: "파일 내용" });
+    fireEvent.change(main, { target: { value: "저장 요청" } });
+    screen.getByRole("tab", { name: path }).focus();
+    await user.keyboard("{Control>}s{/Control}");
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(1));
+    fireEvent.change(main, { target: { value: "추가 편집" } });
+
+    await user.click(screen.getByRole("button", { name: "feature/x worktree" }));
+    await user.click(await screen.findByRole("button", { name: path }));
+    expect(await screen.findByRole("textbox", { name: "파일 내용" })).toHaveValue("워크트리");
+    await act(async () => completeSave({ path, text: "저장 요청", version: "main-2" }));
+    expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "main" }));
+    await user.click(screen.getByRole("button", { name: "파일 편집기" }));
+    expect(screen.getByRole("textbox", { name: "파일 내용" })).toBe(main);
+    expect(main).toHaveValue("추가 편집");
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(save).toHaveBeenCalledTimes(2));
+    expect(calls.filter((call) => call.method === "PUT" && call.path === `${mainWorkspace}/file`)
+      .map((call) => call.body)).toEqual([
+      { text: "저장 요청", version: "main-1" },
+      { text: "추가 편집", version: "main-2" },
+    ]);
+    await waitFor(() => expect(window.dispatchEvent(new Event("beforeunload", { cancelable: true }))).toBe(true));
+  });
+
+  it("keeps a conflicting draft until the user confirms reloading or closing", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    const path = "config.ini";
+    const read = vi.fn().mockReturnValueOnce({ path, text: "old", version: "v1" })
+      .mockReturnValue({ path, text: "external", version: "v2" });
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${mainWorkspace}/files`]: { entries: [{ name: path, path, kind: "file" }], truncated: false },
+      [`GET ${mainWorkspace}/file`]: read,
+      [`PUT ${mainWorkspace}/file`]: () => jsonResponse({ error: { code: "file_changed", message: "외부에서 수정됨" } }, 409),
+    } });
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    await user.click(await screen.findByRole("button", { name: path }));
+    const editor = await screen.findByRole("textbox", { name: "파일 내용" });
+    fireEvent.change(editor, { target: { value: "draft" } });
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    expect(await screen.findByText("디스크의 파일이 변경되었습니다")).toBeInTheDocument();
+    expect(editor).toHaveValue("draft");
+    await user.click(screen.getByRole("button", { name: `${path} 닫기` }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "취소" }));
+    expect(editor).toHaveValue("draft");
+
+    await user.click(screen.getByRole("button", { name: "디스크에서 다시 읽기" }));
+    expect(read).toHaveBeenCalledTimes(1);
+    await user.click(screen.getByRole("button", { name: "변경 버리고 다시 읽기" }));
+    await waitFor(() => expect(editor).toHaveValue("external"));
+    expect(screen.queryByText("디스크의 파일이 변경되었습니다")).toBeNull();
+
+    await user.click(screen.getByRole("button", { name: `${path} 닫기` }));
+    expect(screen.getByRole("region", { name: "터미널" })).toBeInTheDocument();
+    expect(screen.getByRole("tab", { name: "파일" })).toHaveFocus();
+  });
+
+  it("switches between an expanded plan, the browser, and a file without losing a pending request", async () => {
+    const user = userEvent.setup();
+    const { startPlan, cancelled } = renderPlanRun({
+      [`GET ${mainWorkspace}/files`]: {
+        entries: [{ name: "readme.md", path: "readme.md", kind: "file" }], truncated: false,
+      },
+      [`GET ${mainWorkspace}/file`]: { path: "readme.md", text: "# 파일", version: "v1" },
+    });
     const { opener } = await startPlan(user);
     await user.click(screen.getByRole("button", { name: "브라우저 미리보기" }));
     expect(screen.queryByRole("region", { name: "계획 크게 보기" })).toBeNull();
@@ -110,6 +248,14 @@ describe("AppShell", () => {
     await user.click(opener);
     expect(screen.getByRole("region", { name: "계획 크게 보기" })).toBeInTheDocument();
     expect(screen.queryByRole("textbox", { name: "미리보기 주소" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    await user.click(await screen.findByRole("button", { name: "readme.md" }));
+    expect(await screen.findByRole("textbox", { name: "파일 내용" })).toHaveValue("# 파일");
+    expect(screen.queryByRole("region", { name: "계획 크게 보기" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "에이전트" }));
+    await user.click(opener);
+    expect(screen.getByRole("region", { name: "계획 크게 보기" })).toHaveTextContent("대기 중");
+    expect(screen.queryByRole("region", { name: "파일 편집기" })).toBeNull();
     expect(cancelled).not.toHaveBeenCalled();
   });
 
