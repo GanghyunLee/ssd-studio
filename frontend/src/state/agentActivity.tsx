@@ -8,13 +8,14 @@ export interface AgentPanelActivity {
   projectId: string;
   workspaceId: string;
   providerId: string;
+  title?: string;
 }
 
 export function isBusy(status: AgentActivity | undefined): status is BusyActivity {
   return status === "running" || status === "awaiting_user";
 }
 
-/** Latest run for each workspace/provider, independent of the mounted panel cache. */
+/** Latest run for each conversation, independent of the mounted panel cache. */
 export type AgentActivitySnapshot = ReadonlyMap<string, AgentPanelActivity>;
 
 interface AgentActivityStore {
@@ -34,7 +35,8 @@ export function createAgentActivityStore(): AgentActivityStore {
       return () => listeners.delete(listener);
     },
     report: (key, activity) => {
-      if (snapshot.get(key)?.status === activity?.status) return;
+      const previous = snapshot.get(key);
+      if (previous?.status === activity?.status && previous?.title === activity?.title) return;
       const next = new Map(snapshot);
       if (activity) next.set(key, activity);
       else next.delete(key);

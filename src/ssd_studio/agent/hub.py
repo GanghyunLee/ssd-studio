@@ -58,7 +58,7 @@ logger = logging.getLogger(__name__)
 MAX_APPS = 8
 # 에이전트 작업은 빌드·테스트처럼 오래 걸린다. agent-loom 기본값(300초, 8단계)은 챗봇 기준이다.
 # 질문·계획 카드의 답을 기다리는 시간도 이 한도에 들어간다(별도 제한 시간 없음, docs 6.2).
-RUN_TIMEOUT = 1800.0
+RUN_TIMEOUT = 7200.0
 MAX_STEPS = 50
 # Local LLM·OpenAI 호환(agent-loom Agent Loop)이 노출하는 권한 모드. 표시 이름은 agent-loom 기본값
 # ("일반", "모두 허용", "계획")이다. "계획"은 read_only 표식이 있는 Tool만 노출·실행하고, 계획을

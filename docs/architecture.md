@@ -376,7 +376,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
-  - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
+  - Run 한도는 2시간, 50단계다. 승인·질문·계획 카드를 기다리는 시간도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
   - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. PATH의 Codex CLI와 그 CLI의 ChatGPT 로그인을 쓴다. Windows에서는 PATH의 `codex.exe` 또는 PATH의 `codex.cmd`와 함께 설치된 공식 npm 패키지의 `codex.exe`를 실행한다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
@@ -408,12 +408,15 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 #### 병렬 작업과 전환
 
-- 작업 단위는 (Workspace, Provider) 패널의 현재 대화다. 프로젝트 트리에서 기존 Worktree를 선택하거나 새로 만들고 모델 설정에서 Provider를 고른다. 에이전트 헤더의 작업 메뉴에서도 현재 프로젝트에 새 Worktree를 만들어 같은 Provider로 열 수 있다. 실행은 채팅에서 메시지를 보낼 때 시작한다.
-- Claude Code와 Local LLM 모두 Workspace마다 별도 채팅과 스트림을 사용한다. 숨은 패널도 실행과 승인·질문·계획 대기를 유지한다. 승인·응답·중지는 해당 패널의 기존 클라이언트로만 보낸다. 권한 모드와 SSD 명령 정책은 그대로 적용한다. 로컬 서버가 실제로 동시에 추론할 수 있는 요청 수는 서버 설정과 자원에 달려 있다.
+- 작업 단위는 Workspace·Provider 안의 개별 대화다. 채팅 헤더의 `새 대화` 또는 `/clear`로 같은 Worktree와 Provider에서 별도 대화를 열 수 있고, 헤더 작업 메뉴에서 현재 프로젝트의 새 Worktree도 열 수 있다. 새 대화는 첫 메시지를 보낼 때 서버 세션을 만든다. API와 세션 DB는 Workspace·Provider 단위로 유지하며 동시 실행은 세션 ID 단위로 제어한다.
+- 대화마다 채팅과 스트림이 따로 있다. 숨은 패널도 실행과 승인·질문·계획 대기를 유지한다. 승인·응답·중지는 해당 세션으로만 보낸다. 각 대화에는 별도 입력 초안이 있고, 모델 설정은 기존대로 Provider별로 저장한다. 같은 Worktree에서 연 대화는 작업 폴더와 터미널 목록을 공유한다. 로컬 서버가 실제로 동시에 추론할 수 있는 요청 수는 서버 설정과 자원에 달려 있다.
 - `AgentChat`은 메시지와 요약 스트림의 상태를 `agentActivity`에 보고한다. 요청 대기가 하나라도 있으면 응답 대기, 그 밖의 진행 중인 스트림은 실행 중이다. `run_completed`만 완료이며 `run_failed`와 예기치 않은 스트림 종료는 실패, `run_cancelled`와 사용자 중지는 취소다. 프로젝트 트리와 모델 설정에는 진행 중인 작업만 표시한다.
-- 헤더 작업 메뉴에는 현재 패널을 포함해 프로젝트·브랜치 또는 Workspace·Provider와 최근 실행 상태를 표시한다. 선택하면 해당 Workspace와 Provider의 대화로 전환한다. 화면을 연 동안 종료 상태를 보관하고, 유휴 패널이 보관 한도(4개)로 해제돼도 기존 세션 ID로 기록을 다시 연다. 대화를 바꾸거나 Workspace가 제거되거나 유휴 Provider가 삭제되면 해당 항목을 지운다. 새로 고침 후에는 기존 대화 기록을 이용한다.
+- 헤더 작업 메뉴에는 대화별로 프로젝트·브랜치 또는 Workspace, Provider, 최근 요청과 실행 상태를 표시한다. 현재 Workspace에서 열었던 유휴 대화와 작성 중인 초안도 선택할 수 있다. 새 대화는 첫 메시지를 보내거나 초안을 입력하면 메뉴에 나타난다. 저장된 대화의 제목은 대화 기록 목록에서 읽고, 제목이 없으면 세션 ID를 표시한다. 대화 기록에서 같은 세션 ID를 고르면 기존 패널을 다시 연다. 화면을 연 동안 종료 상태와 초안을 메모리에 보관하고, 유휴 패널이 보관 한도(4개)로 해제돼도 해당 대화나 초안으로 돌아갈 수 있다. 대화가 삭제되거나 Workspace가 제거되거나 유휴 Provider가 삭제되면 해당 작업 항목을 지운다. Workspace·Provider를 다시 고르면 마지막으로 본 대화가 열리며 기존에 저장된 세션 ID도 읽는다.
+- Codex와 Claude는 에이전트와 대화의 헤더, 작업 메뉴, 모델 선택에서 브랜드 아이콘을 표시한다. 아이콘은 로컬 에셋으로 제공하며, 이름과 실행 상태도 텍스트로 표시한다. chat-ui의 `ChatPanel.titleIcon`과 `RuntimeProviderGroup.icon`·`RuntimeProviderChoice.icon`은 호스트에서 선택적으로 전달하는 장식 이미지다. [Codex 앱 아이콘 출처](https://github.com/errhythm/ccswap/blob/main/docs/provider-logos.md), [Anthropic 미디어 자료](https://www.anthropic.com/press-kit)
 
 ### 6.1 Agent Tool
+
+`terminal_run`, `exec_command`, `artifact_run`의 `timeout_seconds`는 1~3,600초다. 생략하거나 `null`이면 대상 실행 환경이 WSL일 때 900초, 그 밖에는 120초다. 도구 실행의 바깥 한도는 결과 수집을 포함해 3,660초다. 터미널에서 시한을 넘긴 명령은 계속 실행될 수 있고 비대화형 캡처는 시한에 프로세스 종료를 시도한다.
 
 Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host_exec_command`로 표시한다. 기존 승인·저장·고정 경로에서는 `exec_command` 그대로다.
 
@@ -482,15 +485,15 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
 - 할 일 목록은 chat-ui 기본 위치(입력창 위)에 보인다.
 - 패널 활동: 질문·계획 카드 대기도 승인 대기와 같이 "응답 대기"로 프로젝트 트리와 에이전트 헤더에 표시한다(숨은 패널 포함).
-- 시간: 카드에는 별도 제한 시간이 없고 Run이 끝날 때까지 기다린다. 대기 시간도 Run 한도(30분, `RUN_TIMEOUT`)에 들어가므로, 30분 안에 답하지 않으면 Run이 시간 초과로 끝나고 카드는 닫힌다.
+- 카드에는 별도 제한 시간이 없다. Run 시작부터 2시간이 지나면 `RUN_TIMEOUT`으로 끝나고 카드는 닫힌다.
 
 ### 6.3 추론("생각") 표시
 
-agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui의 "생각" 블록(agent-loom `docs/chat-ui-design.md` 11장)을 그대로 쓴다. 모델이 내놓은 추론을 어시스턴트 답 위에 접을 수 있는 블록으로 보인다.
+agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui의 활동 묶음(agent-loom `docs/chat-ui-design.md` 11장)을 사용한다. 채팅은 연속된 도구 호출과 추론을 기본으로 접힌 한 줄에 모은다. 어시스턴트 본문 앞에 나온 추론은 그 앞의 활동 묶음에 들어가고, 본문은 다음 묶음의 경계를 이룬다.
 
 - 화면: `AgentChat`은 `ChatPanel`에 `showThinking`을 넘기지 않는다(기본 `true`, 표시).
-  - 추론하는 동안 블록을 펼치고 "생각 중 · {경과}"를 보인다. 끝나면 접고 "{시간} 동안 생각함"을 보인다. 사용자가 머리 줄을 눌렀으면 그 선택을 유지한다.
-  - 대화 기록에서는 접혀 있다. 내용이 없는 블록은 끝나면 사라진다.
+  - 실시간 실행과 대화 기록에서 묶음은 기본으로 접혀 있다. 묶음 제목을 누르면 기록 순서대로 추론과 도구 줄을 볼 수 있다. 도구 상세와 명령 고정은 각 호출 줄에서 이용한다.
+  - 대기 중인 승인·질문·계획 카드와 출력 한도·미응답 안내는 묶음 밖에서 바로 볼 수 있다. 내용이 없는 추론 블록은 끝나면 사라진다.
   - 색은 에이전트 패널의 테마 변수(`--ss-*` → `--alc-color-*`, `styles/agent.css`)를 그대로 쓴다.
 - 이벤트: `thinking_started`·`thinking_delta`·`thinking_completed`는 `AgentChat`의 `onEvent`에서 아무것도 하지 않는 기본 분기로 간다.
   - 패널 활동(Run 진행, 승인·질문·계획 대기)은 Run·승인·입력 이벤트와 메시지 스트림의 시작·끝(`trackStream`)으로만 바뀐다.

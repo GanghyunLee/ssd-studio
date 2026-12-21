@@ -9,6 +9,9 @@ import type { Resource } from "../../state/useResource";
 import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels } from "./AgentSidebar";
+import claudeIcon from "./brands/claude.svg";
+import codexIcon from "./brands/codex.png";
+import { ReviewTargetProvider } from "./reviewTarget";
 
 const main = workspaceFixture();
 const feature = workspaceFixture({
@@ -95,6 +98,11 @@ describe("AgentSidebar", () => {
       const log = within(await screen.findByRole("log", { name: "대화 내용" }));
       expect(await log.findByText("저장된 대화")).toBeVisible();
     }
+    const panel = await screen.findByRole("region", { name: `${label} 에이전트` });
+    const logo = label === "Claude" ? claudeIcon : codexIcon;
+    const sidebar = screen.getByRole("complementary", { name: "에이전트" });
+    expect(sidebar.querySelector(".ss-agent__bar img")).toHaveAttribute("src", logo);
+    expect(panel.querySelector(".alc-brand img")).toHaveAttribute("src", logo);
     await user.click(await screen.findByRole("button", { name: label }));
     const dialog = await screen.findByRole("dialog", { name: "모델 설정" });
     expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Codex", "Claude", "Local LLM"]);
@@ -226,7 +234,7 @@ describe("AgentSidebar", () => {
     expect(controls()).toHaveLength(3);
   }, 15000);
 
-  it("reopens a completed chat from history after eviction and clears its status on a new chat", async () => {
+  it("reopens a completed chat after eviction and keeps it available after /clear", async () => {
     const user = userEvent.setup();
     const stream = eventStream();
     const others = [2, 3, 4, 5].map((i) => ({ ...feature, id: `w${i}`, branch: `test-${i}` }));
@@ -265,8 +273,187 @@ describe("AgentSidebar", () => {
     expect(await screen.findByText(reply.content)).toBeVisible();
     expect(calls.filter((call) => call.path.endsWith("/sessions/s-w1"))).toHaveLength(1);
     await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "/clear{Enter}");
-    await screen.findByRole("button", { name: "에이전트 작업 0개" });
-    expect(screen.queryByText(reply.content)).not.toBeInTheDocument();
+    expect(within(screen.getByRole("log", { name: "대화 내용" })).queryByText(reply.content)).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "에이전트 작업 1개" }));
+    await user.click(screen.getByRole("menuitem", { name: /main.*완료/ }));
+    expect(await screen.findByText(reply.content)).toBeVisible();
+  });
+
+  it("runs two conversations in the same worktree and restores the exact conversation from history", async () => {
+    const user = userEvent.setup();
+    const build = eventStream();
+    const question = eventStream();
+    const base = "/agent/w2/claude/api/sessions";
+    const approval = `${base}/build/runs/r1/approvals/p1`;
+    const time = "2026-12-18T00:00:00Z";
+    const ids = ["build", "question"];
+    const history = [
+      { id: "build", title: "빌드해 줘", created_at: time, updated_at: time, message_count: 1 },
+      { id: "question", title: "질문이 있어", created_at: time, updated_at: time, message_count: 1 },
+    ];
+    window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w2" }));
+    const routes = {
+      "GET /api/studio/projects": [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": [main, feature],
+      "GET /api/studio/agent/providers": providers,
+      ...agentRoutes("w2", {
+        [`GET ${base}`]: { sessions: history },
+        [`POST ${base}`]: () => ({ id: ids.shift(), created_at: time }),
+        [`POST ${base}/build/messages`]: () => build.response(),
+        [`POST ${base}/question/messages`]: () => question.response(),
+        [`POST ${approval}`]: () => new Response(null, { status: 204 }),
+        [`GET ${base}/build`]: {
+          id: "build", messages: [{ id: "m1", role: "assistant", content: "저장된 빌드 기록", tool_calls: [] }],
+        },
+        [`GET ${base}/question`]: {
+          id: "question", messages: [{ id: "m2", role: "assistant", content: "저장된 질문 기록", tool_calls: [] }],
+        },
+      }),
+    };
+    const { calls, unmount } = renderStudio(<AgentSidebar hidden={false} />, { routes });
+    const visibleLog = () => within(screen.getByRole("log", { name: "대화 내용" }));
+    const sends = () => calls.filter((call) => call.path.endsWith("/messages"));
+
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "빌드해 줘{Enter}");
+    await waitFor(() => expect(sends()).toHaveLength(1));
+    act(() => build.send({ type: "run_started", run_id: "r1", session_id: "build" }));
+
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(visibleLog().queryByText("빌드해 줘")).not.toBeInTheDocument();
+    expect(sends()[0]?.signal?.aborted).toBe(false);
+
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "질문이 있어{Enter}");
+    await waitFor(() => expect(sends()).toMatchObject([
+      { path: `${base}/build/messages`, body: { content: "빌드해 줘", client_context: { active_workspace_id: "w2" } } },
+      { path: `${base}/question/messages`, body: { content: "질문이 있어", client_context: { active_workspace_id: "w2" } } },
+    ]));
+    act(() => {
+      question.send({ type: "run_started", run_id: "r2", session_id: "question" });
+      build.send({
+        type: "tool_approval_requested", run_id: "r1", request_id: "p1", tool_name: "terminal_run", details: "make all",
+      });
+    });
+    await screen.findByRole("button", { name: "에이전트 작업 2개 · 실행 중 1개 · 응답 대기 1개" });
+
+    await user.click(screen.getByRole("button", { name: "대화 기록" }));
+    const dialog = screen.getByRole("dialog", { name: "대화 기록" });
+    await user.click(await within(dialog).findByRole("button", { name: /빌드해 줘.*메시지/ }));
+    await user.click(await screen.findByRole("button", { name: "이번만 허용" }));
+    expect(calls.filter((call) => call.path.includes("/approvals/"))).toMatchObject([{ path: approval }]);
+    expect(sends().every((call) => !call.signal?.aborted)).toBe(true);
+    expect(calls.filter((call) => call.path === `${base}/build`)).toHaveLength(0);
+
+    act(() => {
+      build.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "p1", resolution: "allow" });
+      build.send({ type: "run_completed", run_id: "r1" });
+      question.send({
+        type: "message_completed", run_id: "r2", message: { id: "m", role: "assistant", content: "질문에 대한 답", tool_calls: [] },
+      });
+      question.send({ type: "run_completed", run_id: "r2" });
+    });
+    await user.click(await screen.findByRole("button", { name: "에이전트 작업 2개" }));
+    await user.click(screen.getByRole("menuitem", { name: /feature\/x.*질문이 있어.*완료/ }));
+    expect(await visibleLog().findByText("질문에 대한 답")).toBeVisible();
+    expect(calls.filter((call) => call.path.endsWith("/cancel"))).toHaveLength(0);
+
+    unmount();
+    renderStudio(<AgentSidebar hidden={false} />, { routes });
+    expect(await screen.findByText("저장된 질문 기록")).toBeVisible();
+    await user.click(await screen.findByRole("button", { name: "에이전트 대화" }));
+    await user.click(await screen.findByRole("menuitem", { name: /feature\/x.*빌드해 줘/ }));
+    expect(await visibleLog().findByText("저장된 빌드 기록")).toBeVisible();
+  });
+
+  it("offers an unsent draft after other conversations evict its panel", async () => {
+    const user = userEvent.setup();
+    const time = "2026-12-18T00:00:00Z";
+    const history = [1, 2, 3, 4].map((i) => ({
+      id: `s${i}`, title: `이전 대화 ${i}`, created_at: time, updated_at: time, message_count: 1,
+    }));
+    renderStudio(
+      <ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [main],
+          "GET /api/studio/agent/providers": providers,
+          ...agentRoutes("w1", {
+            "GET /agent/w1/claude/api/sessions": { sessions: history },
+            ...Object.fromEntries(history.map(({ id, title }) => [`GET /agent/w1/claude/api/sessions/${id}`, {
+              id, messages: [{ id, role: "user", content: title }],
+            }])),
+          }),
+        },
+      },
+    );
+    const input = () => screen.getByRole("textbox", { name: "메시지 입력" });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "아직 보내지 않은 질문");
+    const original = input();
+    for (const { title } of history) {
+      await user.click(screen.getByRole("button", { name: "대화 기록" }));
+      const dialog = within(screen.getByRole("dialog", { name: "대화 기록" }));
+      await user.click(await dialog.findByRole("button", { name: new RegExp(`${title}.*메시지`) }));
+      const log = within(screen.getByRole("log", { name: "대화 내용" }));
+      expect(await log.findByText(title)).toBeVisible();
+    }
+    await waitFor(() => expect(original).not.toBeInTheDocument());
+    await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
+    await user.click(screen.getByRole("menuitem", { name: /main.*새 대화/ }));
+    expect(input()).toHaveValue("아직 보내지 않은 질문");
+  });
+
+  it("keeps deleted drafts and unused blank conversations out of the work menu", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api/sessions";
+    const time = "2026-12-18T00:00:00Z";
+    const history = [
+      { id: "keep", title: "보관할 대화", created_at: time, updated_at: time, message_count: 1 },
+      { id: "remove", title: "삭제할 대화", created_at: time, updated_at: time, message_count: 1 },
+    ];
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "keep", "w1/claude/old-blank": "" }));
+    renderStudio(<ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", {
+          [`GET ${base}`]: () => ({ sessions: history }),
+          [`DELETE ${base}/remove`]: () => {
+            history.pop();
+            return new Response(null, { status: 204 });
+          },
+          ...Object.fromEntries(history.map(({ id, title }) => [`GET ${base}/${id}`, {
+            id, messages: [{ id, role: "user", content: title }],
+          }])),
+        }),
+      },
+    });
+    const openHistory = async () => {
+      await user.click(await screen.findByRole("button", { name: "대화 기록" }));
+      return within(screen.getByRole("dialog", { name: "대화 기록" }));
+    };
+    const openSession = async (title: string) => {
+      const dialog = await openHistory();
+      await user.click(await dialog.findByRole("button", { name: new RegExp(`${title}.*메시지`) }));
+      expect(await within(screen.getByRole("log")).findByText(title)).toBeVisible();
+    };
+
+    await openSession("삭제할 대화");
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "삭제할 초안");
+    await openSession("보관할 대화");
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    await openSession("보관할 대화");
+
+    const dialog = await openHistory();
+    await user.click(await dialog.findByRole("button", { name: "삭제할 대화 삭제" }));
+    await user.click(within(dialog.getByRole("group", { name: "삭제할 대화 삭제" })).getByRole("button", { name: "삭제" }));
+    await waitFor(() => expect(dialog.queryByRole("button", { name: /삭제할 대화.*메시지/ })).not.toBeInTheDocument());
+    await user.click(dialog.getByRole("button", { name: "닫기" }));
+
+    await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
+    const menu = within(screen.getByRole("menu"));
+    expect(menu.queryByRole("menuitem", { name: /새 대화/ })).not.toBeInTheDocument();
+    expect(menu.getAllByRole("menuitem", { name: /보관할 대화/ })).toHaveLength(1);
   });
 
   it.each([

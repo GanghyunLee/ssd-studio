@@ -50,7 +50,7 @@
   min-height: 0;
 }
 
-/* One per visited (workspace, provider); hidden ones keep their run going. */
+/* A panel per conversation; hidden ones keep their run going. */
 .ss-agent__panel {
   display: flex;
   flex: 1;
@@ -96,6 +96,10 @@
 }
 
 /* The task menu also lists the current chat and the latest outcomes. */
+.ss-agent-task-icon {
+  display: inline-flex;
+}
+
 .ss-agent-task-icon[data-status="running"] {
   color: var(--ss-accent);
 }

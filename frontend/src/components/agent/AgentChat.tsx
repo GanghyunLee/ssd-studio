@@ -10,6 +10,7 @@ import {
   type PlanOpenHandler,
   type PlanRequestChangeHandler,
   type RunOptions,
+  type SessionSummary,
   type ToolCallActionTarget,
   type RuntimePickerFocus,
   type RuntimeProviderSwitch,
@@ -25,6 +26,7 @@ import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
 import { Dialog } from "../ui/Dialog";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
+import { ProviderIcon } from "./ProviderIcon";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useReviewDraft } from "./reviewTarget";
@@ -53,16 +55,22 @@ export interface AgentChatProps {
   provider: AgentProvider;
   /**
    * The panel on screen. Hidden panels stay mounted (unmounting cancels the run), so a run and
-   * its approval requests go on while the user looks at another workspace.
+   * its approval requests go on while the user looks at another conversation.
    */
   active: boolean;
+  panelKey?: string;
+  onDraftChange?: (key: string, hasDraft: boolean) => void;
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
+  onNewConversation?: () => void;
+  onOpenConversation?: (sessionId: string) => void;
+  onConversationDeleted?: (sessionId: string) => void;
+  onSessionList?: (sessions: readonly SessionSummary[]) => void;
   activeTerminal: Terminal | null;
   planHost?: PlanViewHost | null;
   agentTitleRef?: RefObject<HTMLHeadingElement | null>;
   /** Latest stream state, including the outcome when it ends. */
-  onActivity?: (activity: AgentActivity) => void;
+  onActivity?: (activity: AgentActivity, title?: string) => void;
   /**
    * Provider tabs in the model picker, the only place to choose the provider. With it the picker
    * always shows (also while its options load, failed or do not exist) so the user can switch.
@@ -272,15 +280,20 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
 }
 
 /**
- * chat-ui `ChatPanel` bound to one workspace + provider. Mount with a `key` per pair: the client,
- * run options and session all belong to that pair.
+ * chat-ui `ChatPanel` bound to one conversation. The workspace and provider determine its API mount.
  */
 export function AgentChat({
   workspace,
   provider,
   active,
+  panelKey,
+  onDraftChange,
   sessionId,
   onSessionChange,
+  onNewConversation,
+  onOpenConversation,
+  onConversationDeleted,
+  onSessionList,
   activeTerminal,
   planHost: workspacePlanHost,
   agentTitleRef,
@@ -339,10 +352,15 @@ export function AgentChat({
   }, [preview, sessionId, restorePlanFocus]);
 
   const onActivityRef = useRef(onActivity);
+  const onSessionListRef = useRef(onSessionList);
+  const runTitle = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     onActivityRef.current = onActivity;
     return () => { onActivityRef.current = undefined; };
   }, [onActivity]);
+  useLayoutEffect(() => {
+    onSessionListRef.current = onSessionList;
+  }, [onSessionList]);
 
   const client = useMemo<AgentClient>(() => {
     const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
@@ -358,13 +376,14 @@ export function AgentChat({
       baseUrl: agentBaseUrl(workspace.id, provider.id),
       fetch: fetchWithSession,
     });
-    const publish = (status: AgentActivity) => onActivityRef.current?.(status);
+    const publish = (status: AgentActivity) => onActivityRef.current?.(status, runTitle.current);
     // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
     // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
     const client: AgentClient = {
       ...base,
       // Keep the panel even if the user switches away before the first session is ready.
       async createSession(signal) {
+        runTitle.current = undefined;
         const cancel = () => publish("cancelled");
         signal?.addEventListener("abort", cancel);
         publish("running");
@@ -377,10 +396,21 @@ export function AgentChat({
           signal?.removeEventListener("abort", cancel);
         }
       },
-      sendMessage: (id, input, signal) => trackStream(base.sendMessage(id, input, signal), signal, publish),
+      sendMessage(id, input, signal) {
+        runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) || undefined;
+        return trackStream(base.sendMessage(id, input, signal), signal, publish);
+      },
     };
     if (compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
+    }
+    const listSessions = base.listSessions;
+    if (listSessions) {
+      client.listSessions = async (signal) => {
+        const list = await listSessions(signal);
+        if (!signal?.aborted && Array.isArray(list?.sessions)) onSessionListRef.current?.(list.sessions);
+        return list;
+      };
     }
     return client;
   }, [fetchOverride, session, workspace.id, provider.id]);
@@ -422,7 +452,7 @@ export function AgentChat({
   // added a worktree, so the project's workspaces are re-read after such tool calls.
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
-  const draft = useReviewDraft(workspace, provider, sessionId, active && !child && !preview);
+  const draft = useReviewDraft(workspace, provider, sessionId, active && !child && !preview, panelKey, onDraftChange);
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
   const runSessionId = useRef<string | null>(null);
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -490,8 +520,12 @@ export function AgentChat({
         onComposerReadyChange={draft.setReady}
         sessionId={sessionId}
         onSessionChange={onSessionChange}
+        onNewConversation={onNewConversation}
+        onOpenConversation={onOpenConversation}
+        onConversationDeleted={onConversationDeleted}
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
+        titleIcon={provider.kind === "claude" || provider.kind === "codex" ? <ProviderIcon kind={provider.kind} /> : undefined}
         placeholder="에이전트에게 요청 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
         theme={resolvedTheme}
         className="ss-chat"

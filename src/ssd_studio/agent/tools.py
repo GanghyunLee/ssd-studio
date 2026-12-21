@@ -79,6 +79,7 @@ from ssd_studio.models import (
 from ssd_studio.safety import CommandRisk, DeviceOp
 from ssd_studio.safety.devices import DiskIndex, system_disk
 from ssd_studio.services.artifacts import ArtifactSpec
+from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.terminal.session import AgentState, WriteGuard
 
 logger = logging.getLogger(__name__)
@@ -90,9 +91,9 @@ CAP_ARTIFACT_READ = "studio.artifact.read"
 CAP_ARTIFACT_PROPOSE = "studio.artifact.propose"
 CAP_ARTIFACT_RUN = "studio.artifact.run"
 
-MAX_TIMEOUT_SECONDS = 600
+_WSL_COMMAND_TIMEOUT = 900.0
 # Tool 실행 제한. 명령 시한에 터미널 생성과 "사용자 입력 대기"를 더한 여유를 둔다.
-_COMMAND_TOOL_TIMEOUT = MAX_TIMEOUT_SECONDS + 60.0
+_COMMAND_TOOL_TIMEOUT = MAX_TIMEOUT + 60.0
 # agent-loom 기본 Tool 결과 한도(16,000자)보다 작게 잘라 끝부분이 실행기에서 잘리지 않게 한다.
 _MAX_OUTPUT_CHARS = 12_000
 _INPUT_ECHO_DELAY = 0.4
@@ -130,13 +131,23 @@ _CONFLICT_HINTS = {
 }
 
 TimeoutSeconds = Annotated[
-    int,
+    int | None,
     Field(
         ge=1,
-        le=MAX_TIMEOUT_SECONDS,
-        description="How long to wait for the command to finish, in seconds (default 120).",
+        le=int(MAX_TIMEOUT),
+        description=(
+            f"How long to wait for the command to finish, in seconds. Defaults to "
+            f"{_WSL_COMMAND_TIMEOUT:g} for WSL and {DEFAULT_TIMEOUT:g} elsewhere. "
+            f"Set up to {MAX_TIMEOUT:g} for long builds or tests."
+        ),
     ),
 ]
+
+
+def _command_wait(seconds: int | None, environment: Environment) -> float:
+    if seconds is not None:
+        return float(seconds)
+    return _WSL_COMMAND_TIMEOUT if environment.location == "wsl" else DEFAULT_TIMEOUT
 
 
 def _tool_error(exc: StudioError) -> ToolError:
@@ -1008,7 +1019,7 @@ class TerminalRunInput(BaseModel):
         description="Command line in the syntax of that terminal's shell "
         "(PowerShell, cmd or POSIX sh).",
     )
-    timeout_seconds: TimeoutSeconds = 120
+    timeout_seconds: TimeoutSeconds = None
 
 
 class TerminalRunTool(_CommandTool[TerminalRunInput]):
@@ -1058,9 +1069,10 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
     async def run(self, args: TerminalRunInput, ctx: ToolContext) -> str:
         call, decision = self._before_run(args, ctx)
         terminal = self._terminal(args.terminal_id)
+        wait = _command_wait(args.timeout_seconds, terminal.environment)
         self._leave_designation(call, decision)
         return await self._run_in_terminal(
-            terminal, args.command, float(args.timeout_seconds), self._write_guard(call, decision)
+            terminal, args.command, wait, self._write_guard(call, decision)
         )
 
 
@@ -1181,7 +1193,7 @@ class ExecCommandInput(BaseModel):
         description="Working directory as a path valid in that environment. Defaults to the "
         "workspace directory for local and WSL environments and to the login directory over SSH.",
     )
-    timeout_seconds: TimeoutSeconds = 120
+    timeout_seconds: TimeoutSeconds = None
 
 
 class ExecCommandTool(_CommandTool[ExecCommandInput]):
@@ -1189,7 +1201,7 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
     description = (
         "Run a non-interactive command in an execution environment and return stdout, stderr "
         "and the exit code separately. The command gets no terminal and no stdin, and the user "
-        "does not see it in their terminals. It is killed when the timeout expires. SSH "
+        "does not see it in their terminals. At the deadline the local process is stopped. SSH "
         "environments only work with key authentication; for password-authenticated hosts, or "
         "for anything interactive or that the user should watch, use a shared terminal "
         "(terminal_run). The result states the execution target."
@@ -1220,9 +1232,9 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
     async def run(self, args: ExecCommandInput, ctx: ToolContext) -> str:
         self._before_run(args, ctx)
         services = self._scope.services
-        timeout = float(args.timeout_seconds)
         try:
             environment = services.environments.get(args.environment_id)
+            timeout = _command_wait(args.timeout_seconds, environment)
             cwd = args.cwd or self._default_cwd(environment)
             result = await services.exec.run(
                 args.environment_id, args.command, cwd=cwd, timeout=timeout
@@ -1364,7 +1376,7 @@ class ArtifactRunInput(BaseModel):
         description='For mode "terminal": an existing shell terminal of the artifact\'s '
         "environment. Omit to open a new one (not possible for SSH environments).",
     )
-    timeout_seconds: TimeoutSeconds = 120
+    timeout_seconds: TimeoutSeconds = None
 
 
 class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
@@ -1449,11 +1461,11 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
         # 않는다.
         call, decision = self._before_run(args, ctx)
         services = self._scope.services
-        timeout = float(args.timeout_seconds)
         artifact = self._artifact(args.name)
         try:
             command = self._command(artifact, args.args)
             environment = services.environments.get(artifact.environment_id)
+            timeout = _command_wait(args.timeout_seconds, environment)
             cwd = self._cwd(artifact, environment)
             if args.mode == "capture":
                 result = await services.exec.run(

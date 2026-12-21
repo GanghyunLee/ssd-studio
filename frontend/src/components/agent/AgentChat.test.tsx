@@ -695,13 +695,16 @@ describe("AgentChat", () => {
     await waitFor(() => expect(calls.some((call) => call.path === `${base}/sessions/s1/messages`)).toBe(true));
     const args = JSON.stringify({ environment_id: "powershell", command: "make all" });
 
-    // Reasoning streams in an open block.
+    // Reasoning is grouped even while streaming.
     act(() => {
       stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
       stream.send({ type: "thinking_started", run_id: "r1" });
       stream.send({ type: "thinking_delta", run_id: "r1", thinking: "make all로 빌드한다." });
     });
-    expect(await screen.findByRole("button", { name: /생각 중/ })).toHaveAttribute("aria-expanded", "true");
+    const activityGroup = await screen.findByRole("button", { name: /추론 1개/ });
+    expect(activityGroup).toHaveAttribute("aria-expanded", "false");
+    expect(screen.queryByRole("region", { name: "생각 내용" })).not.toBeInTheDocument();
+    await user.click(activityGroup);
     expect(screen.getByRole("region", { name: "생각 내용" })).toHaveTextContent("make all로 빌드한다.");
 
     // The Loop's order: the block closes, the message completes, then the tool asks for approval.
@@ -730,7 +733,11 @@ describe("AgentChat", () => {
     });
     // Waiting for the approval after the block closed.
     await waitFor(() => expect(activities.at(-1)).toBe("awaiting_user"));
-    expect(screen.getByRole("button", { name: /2초 동안 생각함/ })).toHaveAttribute("aria-expanded", "false");
+    expect(screen.getByRole("button", { name: /작업 2개.*추론 1개.*도구 1개/ })).toBe(activityGroup);
+    expect(activityGroup).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByText("2초 동안 생각함")).toBeInTheDocument();
+    await user.click(activityGroup);
+    expect(screen.getByRole("region", { name: "도구 실행 승인 요청" })).toBeInTheDocument();
     // No reload was pending before these events, so one they scheduled would have run by now.
     await pastReloadDelay();
     expect(workspaceLoads()).toBe(1);
@@ -755,7 +762,8 @@ describe("AgentChat", () => {
       stream.send({ type: "thinking_started", run_id: "r1" });
       stream.send({ type: "thinking_delta", run_id: "r1", thinking: "빌드가 끝났다." });
     });
-    expect(await screen.findByRole("button", { name: /생각 중/ })).toHaveAttribute("aria-expanded", "true");
+    expect(await screen.findByRole("button", { name: /작업 3개.*추론 2개.*도구 1개/ })).toBe(activityGroup);
+    expect(activityGroup).toHaveAttribute("aria-expanded", "false");
     act(() => {
       stream.send({ type: "thinking_completed", run_id: "r1", duration_ms: 1500, redacted: false, incomplete: false });
     });
@@ -781,6 +789,8 @@ describe("AgentChat", () => {
     // The run ends as usual.
     await waitFor(() => expect(activities.at(-1)).toBe("completed"));
     expect(await screen.findByText("빌드했어요.")).toBeInTheDocument();
-    expect(screen.getAllByRole("button", { name: /동안 생각함/ })).toHaveLength(2);
+    await user.click(activityGroup);
+    expect(screen.getAllByRole("region", { name: "생각 내용" }).map((region) => region.textContent))
+      .toEqual(["make all로 빌드한다.", "빌드가 끝났다."]);
   });
 });

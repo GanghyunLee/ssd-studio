@@ -50,17 +50,25 @@ export function useReviewTarget() {
 }
 
 /** Keep unsent text when a hidden chat is evicted. An old confirmation cannot write to a new panel. */
-export function useReviewDraft(workspace: Workspace, provider: AgentProvider, session: string | undefined, active: boolean) {
+export function useReviewDraft(
+  workspace: Workspace,
+  provider: AgentProvider,
+  session: string | undefined,
+  active: boolean,
+  panelKey?: string,
+  onDraftChange?: (key: string, hasDraft: boolean) => void,
+) {
   const host = useContext(Host);
   const [ready, setReady] = useState(false);
   const [, invalidate] = useState(0);
-  const key = JSON.stringify([workspace.project_id, workspace.id, provider.kind, provider.id, session ?? null]);
+  const key = JSON.stringify([workspace.project_id, workspace.id, provider.kind, provider.id, panelKey ?? null, session ?? null]);
   const onChange = useCallback((value: string) => {
     if (!host) return;
     if (value) host.drafts.set(key, value);
     else host.drafts.delete(key);
+    if (panelKey) onDraftChange?.(panelKey, Boolean(value));
     invalidate((revision) => revision + 1);
-  }, [host, key]);
+  }, [host, key, panelKey, onDraftChange]);
 
   useLayoutEffect(() => {
     if (!host || !active || !ready || !provider.available) return;

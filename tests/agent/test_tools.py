@@ -312,6 +312,21 @@ async def test_terminal_run_returns_output_and_exit_code(
     ]
 
 
+@pytest.mark.parametrize(("requested", "expected"), [(None, 900.0), (3600, 3600.0)])
+async def test_terminal_run_waits_for_wsl_builds(
+    world: Any, tool_ctx: ToolContext, requested: int | None, expected: float
+) -> None:
+    world.terminals.add("wsl-shell", "wsl:Ubuntu", workspace_id=world.workspace_id)
+    world.terminals.on_run = lambda *_: CommandResult(output="", exit_code=None, timed_out=True)
+    args = TerminalRunInput(terminal_id="wsl-shell", command="make all", timeout_seconds=requested)
+
+    text = await TerminalRunTool(world.scope).run(args, tool_ctx)
+
+    assert world.terminals.commands == [("wsl-shell", "make all", expected)]
+    assert f"Timed out after {expected:g}s" in text
+    assert "is still running" in text
+
+
 @pytest.mark.parametrize(
     ("result", "expected"),
     [
@@ -697,13 +712,21 @@ async def test_exec_command_reports_service_errors(world: Any, tool_ctx: ToolCon
         await tool.run(ExecCommandInput(environment_id="ssh:lab", command="ls"), tool_ctx)
 
 
+async def test_exec_command_defaults_to_longer_wsl_wait(world: Any, tool_ctx: ToolContext) -> None:
+    args = ExecCommandInput(environment_id="wsl:Ubuntu", command="make all")
+
+    await ExecCommandTool(world.scope).run(args, tool_ctx)
+
+    assert world.exec.calls[0]["timeout"] == 900.0
+
+
 def test_timeouts_are_bounded_and_covered_by_the_tool_timeout() -> None:
     with pytest.raises(ValidationError):
-        TerminalRunInput(terminal_id="t", command="x", timeout_seconds=601)
+        TerminalRunInput(terminal_id="t", command="x", timeout_seconds=3601)
     with pytest.raises(ValidationError):
         ExecCommandInput(environment_id="e", command="x", timeout_seconds=0)
     for tool_class in (TerminalRunTool, ExecCommandTool, ArtifactRunTool):
-        assert tool_class.timeout is not None and tool_class.timeout > 600
+        assert tool_class.timeout is not None and tool_class.timeout > 3600
 
 
 # --- 산출물 ---
@@ -749,7 +772,7 @@ async def test_artifact_run_capture_uses_the_service_command_line(
             "environment_id": "wsl:Ubuntu",
             "command": command,
             "cwd": world.workspace_path,
-            "timeout": 120.0,
+            "timeout": 900.0,
         }
     ]
     assert text.splitlines()[:3] == [
@@ -790,7 +813,7 @@ async def test_artifact_run_opens_a_terminal_in_this_workspace_when_none_is_give
         {"environment_id": "wsl:Ubuntu", "cwd": world.workspace_path, "title": "fwtool", **SHELL}
     ]
     assert world.terminals.get("new1").workspace_id == ws
-    assert world.terminals.commands == [("new1", "/opt/fwtool", 120.0)]
+    assert world.terminals.commands == [("new1", "/opt/fwtool", 900.0)]
 
 
 async def test_artifact_run_uses_the_build_of_the_tools_own_workspace(
@@ -829,7 +852,7 @@ async def test_artifact_run_uses_the_build_of_the_tools_own_workspace(
             "environment_id": "wsl:Ubuntu",
             "command": wsl_command,
             "cwd": str(worktree),
-            "timeout": 120.0,
+            "timeout": 900.0,
         }
     ]
 

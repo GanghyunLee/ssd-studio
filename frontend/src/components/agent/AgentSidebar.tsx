@@ -3,13 +3,13 @@ import type {
   RuntimeProviderGroup,
   RuntimeProviderSource,
   RuntimeProviderSwitch,
+  SessionSummary,
 } from "@agent-loom/chat-ui";
-import {
-  Ban, Bot, ChevronDown, CircleCheck, CircleX, FolderOpen, GitBranchPlus, ListChecks, Settings, ShieldQuestion,
-} from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { Bot, ChevronDown, FolderOpen, GitBranchPlus, ListChecks, Settings } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
 import {
+  combineAgentActivity,
   isBusy,
   useAgentActivity,
   useReportAgentActivity,
@@ -30,6 +30,7 @@ import { MenuButton } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
 import { AgentChat } from "./AgentChat";
 import type { PlanViewHost } from "./AgentPlanView";
+import { ProviderIcon } from "./ProviderIcon";
 
 /**
  * Chat panels kept mounted, the visible one included. Beyond this the least recently shown idle
@@ -63,11 +64,24 @@ export function keptProvider(
   if (catalog.providers.some((provider) => provider.id === remembered && provider.available)) return null;
   const listed = catalog.providers.find((provider) => provider.id === lastShown);
   if (listed) return listed.available ? listed : null;
-  return panels.find((panel) => panel.key === sessionKey(workspaceId, lastShown))?.provider ?? null;
+  return panels.find((panel) => inConversationScope(panel.key, sessionKey(workspaceId, lastShown)))?.provider ?? null;
 }
 
 export function sessionKey(workspaceId: string, providerId: string): string {
   return `${workspaceId}/${providerId}`;
+}
+
+function inConversationScope(key: string, scope: string): boolean {
+  return key === scope || key.startsWith(`${scope}/`);
+}
+
+function rememberedConversation(scope: string, selected: Record<string, string>): string {
+  const key = selected[scope];
+  return key && inConversationScope(key, scope) ? key : scope;
+}
+
+function providerIcon(kind: string) {
+  return kind === "codex" || kind === "claude" ? <ProviderIcon kind={kind} size={14} /> : undefined;
 }
 
 /**
@@ -98,6 +112,7 @@ export function providerGroups(
     onManageLocal: () => void;
   },
 ): RuntimeProviderGroup[] {
+  const workspaceActivity = [...activity.values()].filter((item) => item.workspaceId === workspaceId);
   return PROVIDER_TABS.flatMap(({ kind, label, always }) => {
     const members = providers.filter((provider) => provider.kind === kind);
     if (members.length === 0 && !always) return [];
@@ -106,14 +121,17 @@ export function providerGroups(
       {
         id: kind,
         label,
+        icon: providerIcon(kind),
         providers: members.map((provider) => {
-          const status = activity.get(sessionKey(workspaceId, provider.id))?.status;
+          const status = combineAgentActivity(workspaceActivity
+            .filter((item) => item.providerId === provider.id).map((item) => item.status));
           return {
             id: provider.id,
             label: provider.label,
+            icon: providerIcon(provider.kind),
             available: provider.available,
             detail: provider.available ? null : provider.reason || null,
-            activity: isBusy(status) ? status : null,
+            activity: status,
           };
         }),
         preferred: preferredByKind[kind] ?? null,
@@ -134,8 +152,7 @@ export function isProviderGone(catalog: AgentProviderCatalog | undefined, provid
 }
 
 /**
- * The model picker's open state, lifted here because a provider switch shows another panel (each
- * (workspace, provider) has its own): the picker stays open in the panel `key`.
+ * The model picker's open state, lifted here so the picker can follow a provider switch.
  */
 interface PickerState {
   key: string;
@@ -197,8 +214,20 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   // The last provider chosen per kind (e.g. which Local LLM), for every workspace.
   const [providerByKind, setProviderByKind] = usePersistentState("agent.providerByKind", {}, parseStringRecord);
   const [sessions, setSessions] = usePersistentState("agent.sessions", {}, parseStringRecord);
+  const [selectedConversations, setSelectedConversations] = usePersistentState("agent.selectedConversations", {}, parseStringRecord);
+  const [historyTitles, setHistoryTitles] = useState<Record<string, Record<string, string>>>({});
+  const [draftKeys, setDraftKeys] = useState(() => new Set<string>());
+  const reportDraft = useCallback((key: string, hasDraft: boolean) => {
+    setDraftKeys((previous) => {
+      if (previous.has(key) === hasDraft) return previous;
+      const next = new Set(previous);
+      if (hasDraft) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
 
-  // Every visited (workspace, provider) keeps its chat mounted, hidden while another is shown:
+  // Every visited conversation keeps its chat mounted, hidden while another is shown:
   // unmounting a chat cancels its run and drops its pending approval requests. First-visit order
   // (not recency), so a shown panel is never moved in the DOM.
   const [panels, setPanels] = useState<Panel[]>([]);
@@ -211,7 +240,9 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   const remembered = workspaceId ? providerByWorkspace[workspaceId] : undefined;
   // A removed or unavailable provider can still have an approval or cancel endpoint in use.
   const requested = remembered ?? (workspaceId && shownProvider[workspaceId]);
-  const requestedKey = workspaceId && requested ? sessionKey(workspaceId, requested) : null;
+  const requestedKey = workspaceId && requested
+    ? rememberedConversation(sessionKey(workspaceId, requested), selectedConversations)
+    : null;
   const liveProvider =
     requestedKey && isBusy(activity.get(requestedKey)?.status)
       ? panels.find((panel) => panel.key === requestedKey)?.provider
@@ -222,7 +253,9 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
         keptProvider(catalog, panels, workspaceId, remembered, shownProvider[workspaceId]) ??
         pickProvider(catalog.providers, remembered))
       : null;
-  const activeKey = workspaceId && provider ? sessionKey(workspaceId, provider.id) : null;
+  const activeKey = workspaceId && provider
+    ? rememberedConversation(sessionKey(workspaceId, provider.id), selectedConversations)
+    : null;
   if (workspaceId && provider && shownProvider[workspaceId] !== provider.id) {
     setShownProvider({ ...shownProvider, [workspaceId]: provider.id });
   }
@@ -236,6 +269,13 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   }
 
   const shownAt = useRef(new Map<string, number>());
+  const focusAfterSwitch = useRef<string | null>(null);
+  useLayoutEffect(() => {
+    if (activeKey && focusAfterSwitch.current === activeKey) {
+      focusAfterSwitch.current = null;
+      titleRef.current?.focus({ preventScroll: true });
+    }
+  }, [activeKey]);
   useEffect(() => {
     if (activeKey) shownAt.current.set(activeKey, performance.now());
   }, [activeKey]);
@@ -261,22 +301,19 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     );
   }, [activeKey, activity, projects, workspaces, catalog, reportActivity]);
 
-  const sessionHandlers = useRef(new Map<string, (sessionId: string | null) => void>());
-  const sessionHandler = (key: string) => {
-    let handler = sessionHandlers.current.get(key);
-    if (!handler) {
-      handler = (sessionId) => {
-        reportActivity(key, null);
-        setSessions((previous) => {
-          const next = { ...previous };
-          if (sessionId) next[key] = sessionId;
-          else delete next[key];
-          return next;
-        });
-      };
-      sessionHandlers.current.set(key, handler);
+  const changeSession = (key: string, sessionId: string | null) => {
+    if (sessionId) {
+      setSessions((previous) => ({ ...previous, [key]: sessionId }));
+      return;
     }
-    return handler;
+    reportActivity(key, null);
+    reportDraft(key, false);
+    setSessions((previous) => {
+      if (!(key in previous)) return previous;
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
   };
 
   const currentWorkspace = (panel: Panel): Workspace =>
@@ -287,15 +324,59 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     catalog?.providers.find((item) => item.id === panel.provider.id) ?? panel.provider;
 
   const showPanel = useCallback(
-    (workspace: Workspace, chosen: AgentProvider) => {
+    (workspace: Workspace, chosen: AgentProvider, key?: string) => {
       setPicker(null);
       dispatch({ type: "expandProject", projectId: workspace.project_id });
       dispatch({ type: "selectWorkspace", projectId: workspace.project_id, workspaceId: workspace.id });
       setProviderByWorkspace((previous) => ({ ...previous, [workspace.id]: chosen.id }));
       setProviderByKind((previous) => ({ ...previous, [chosen.kind]: chosen.id }));
+      if (key) {
+        setSelectedConversations((previous) => ({ ...previous, [sessionKey(workspace.id, chosen.id)]: key }));
+      }
     },
-    [dispatch, setProviderByWorkspace, setProviderByKind],
+    [dispatch, setProviderByWorkspace, setProviderByKind, setSelectedConversations],
   );
+
+  const conversationInScope = (scope: string, id: string) =>
+    Object.keys(sessions).find((key) => inConversationScope(key, scope) && sessions[key] === id);
+
+  const openConversation = (workspace: Workspace, chosen: AgentProvider, sessionId?: string) => {
+    const scope = sessionKey(workspace.id, chosen.id);
+    const existing = sessionId ? conversationInScope(scope, sessionId) : undefined;
+    const key = existing ?? `${scope}/${crypto.randomUUID()}`;
+    if (!existing && sessionId) setSessions((previous) => ({ ...previous, [key]: sessionId }));
+    focusAfterSwitch.current = key;
+    showPanel(workspace, chosen, key);
+  };
+
+  const removeConversation = (workspace: Workspace, chosen: AgentProvider, sessionId: string) => {
+    const scope = sessionKey(workspace.id, chosen.id);
+    const key = conversationInScope(scope, sessionId);
+    if (!key) return;
+    reportActivity(key, null);
+    reportDraft(key, false);
+    setSessions((previous) => {
+      if (previous[key] !== sessionId) return previous;
+      const next = { ...previous };
+      delete next[key];
+      return next;
+    });
+    if (key === activeKey) return;
+    setSelectedConversations((previous) => {
+      if (previous[scope] !== key) return previous;
+      const next = { ...previous };
+      const remaining = Object.keys(sessions).find((other) => other !== key && inConversationScope(other, scope) && sessions[other]);
+      if (remaining) next[scope] = remaining;
+      else delete next[scope];
+      return next;
+    });
+  };
+
+  const rememberTitles = (scope: string, summaries: readonly SessionSummary[]) => {
+    const titles = Object.fromEntries(summaries.flatMap((item) =>
+      typeof item?.id === "string" && typeof item.title === "string" && item.title ? [[item.id, item.title]] : []));
+    setHistoryTitles((previous) => ({ ...previous, [scope]: titles }));
+  };
 
   // The provider is chosen in the model picker's tabs (the panel header has no control for it).
   // Switching shows that provider's own panel, whose picker opens with focus where the user chose
@@ -306,7 +387,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     setProviderByWorkspace((previous) => ({ ...previous, [workspace.id]: providerId }));
     setProviderByKind((previous) => ({ ...previous, [chosen.kind]: providerId }));
     setPicker({
-      key: sessionKey(workspace.id, providerId),
+      key: rememberedConversation(sessionKey(workspace.id, providerId), selectedConversations),
       focus: source === "list" ? "provider-row" : "provider",
     });
   };
@@ -344,26 +425,36 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     placeholder = <NoProvider catalog={catalog} onOpenSettings={() => openSettings("providers")} onReload={providers.reload} />;
   }
 
+  const taskItem = (key: string, workspace: Workspace, chosen: AgentProvider, status?: AgentActivity, title?: string): TaskItem => {
+    const project = projects.data?.find((entry) => entry.id === workspace.project_id);
+    const branch = workspace.head && !workspace.branch
+      ? `${basename(workspace.path)} · ${workspaceLabel(workspace)}` : workspaceLabel(workspace);
+    const id = sessions[key];
+    const titles = historyTitles[sessionKey(workspace.id, chosen.id)];
+    return {
+      key,
+      status,
+      place: project ? `${project.name} · ${branch}` : branch,
+      title: title ?? (id ? (titles?.[id] ?? `대화 ${id.slice(0, 8)}`) : "새 대화"),
+      workspace,
+      provider: chosen,
+      unavailable: !catalog?.providers.some((entry) => entry.id === chosen.id && entry.available) && !isBusy(status),
+      current: key === activeKey,
+    };
+  };
   const tasks = [...activity].flatMap(([key, item]) => {
     // An idle panel may already have been evicted. Its saved session reopens on selection.
     const panel = panels.find((entry) => entry.key === key);
     const workspace = workspaces[item.projectId]?.data?.find((entry) => entry.id === item.workspaceId) ?? panel?.workspace;
-    const listed = catalog?.providers.find((entry) => entry.id === item.providerId);
-    const chosen = listed ?? panel?.provider;
-    if (!workspace || !chosen) return [];
-    const project = projects.data?.find((entry) => entry.id === item.projectId);
-    const place = workspace.head && !workspace.branch
-      ? `${basename(workspace.path)} · ${workspaceLabel(workspace)}`
-      : workspaceLabel(workspace);
-    return [{
-      key,
-      status: item.status,
-      place: project ? `${project.name} · ${place}` : place,
-      workspace,
-      provider: chosen,
-      unavailable: !listed?.available && !isBusy(item.status),
-      current: key === activeKey,
-    }];
+    const chosen = catalog?.providers.find((entry) => entry.id === item.providerId) ?? panel?.provider;
+    return workspace && chosen ? [taskItem(key, workspace, chosen, item.status, item.title)] : [];
+  });
+  const idleKeys = new Set([...Object.keys(sessions).filter((key) => sessions[key]), ...draftKeys]);
+  const idleConversations = [...idleKeys].flatMap((key) => {
+    const [workspaceId, providerId] = key.split("/");
+    if (!activeWorkspace || workspaceId !== activeWorkspace.id || activity.has(key)) return [];
+    const chosen = catalog?.providers.find((entry) => entry.id === providerId);
+    return chosen?.available ? [taskItem(key, activeWorkspace, chosen)] : [];
   });
   const canCreate = activeProject?.is_git && activeProject.exists && catalog?.providers.some(
     (entry) => entry.id === provider?.id && entry.available,
@@ -372,10 +463,11 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   return (
     <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
       <div className="ss-agent__bar">
-        <Bot size={15} aria-hidden className="ss-agent__bar-icon" />
+        <ProviderIcon kind={provider?.kind} size={15} className="ss-agent__bar-icon" />
         <h2 ref={titleRef} className="ss-agent__title" tabIndex={-1}>에이전트</h2>
         <AgentTasks
           items={tasks}
+          idleConversations={idleConversations}
           onShow={showPanel}
           onCreate={canCreate && provider ? () => setCreating({ project: activeProject, provider }) : undefined}
         />
@@ -405,10 +497,17 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                 workspace={workspace}
                 provider={currentProvider(panel)}
                 active={shown}
-                sessionId={sessions[panel.key]}
-                onSessionChange={sessionHandler(panel.key)}
-                onActivity={(status) => reportActivity(panel.key, {
+                panelKey={panel.key}
+                onDraftChange={reportDraft}
+                sessionId={sessions[panel.key] || undefined}
+                onSessionChange={(id) => changeSession(panel.key, id)}
+                onNewConversation={() => openConversation(workspace, currentProvider(panel))}
+                onOpenConversation={(id) => openConversation(workspace, currentProvider(panel), id)}
+                onConversationDeleted={(id) => removeConversation(workspace, currentProvider(panel), id)}
+                onSessionList={(summaries) => rememberTitles(sessionKey(workspace.id, panel.provider.id), summaries)}
+                onActivity={(status, title) => reportActivity(panel.key, {
                   status,
+                  title,
                   projectId: panel.projectId,
                   workspaceId: workspace.id,
                   providerId: panel.provider.id,
@@ -435,37 +534,48 @@ function withProvider(providers: AgentProvider[], provider: AgentProvider): Agen
 }
 
 const TASK_STATES = {
-  running: { label: "실행 중", Icon: Bot },
-  awaiting_user: { label: "응답 대기", Icon: ShieldQuestion },
-  completed: { label: "완료", Icon: CircleCheck },
-  failed: { label: "실패", Icon: CircleX },
-  cancelled: { label: "취소", Icon: Ban },
+  running: "실행 중",
+  awaiting_user: "응답 대기",
+  completed: "완료",
+  failed: "실패",
+  cancelled: "취소",
 };
 
 interface TaskItem {
   key: string;
-  status: AgentActivity;
+  status?: AgentActivity;
   place: string;
+  title: string;
   workspace: Workspace;
   provider: AgentProvider;
   current: boolean;
   unavailable: boolean;
 }
 
-function AgentTasks({ items, onShow, onCreate }: {
+function AgentTasks({ items, idleConversations, onShow, onCreate }: {
   items: TaskItem[];
-  onShow: (workspace: Workspace, provider: AgentProvider) => void;
+  idleConversations: TaskItem[];
+  onShow: (workspace: Workspace, provider: AgentProvider, key: string) => void;
   onCreate?: () => void;
 }) {
-  if (!items.length && !onCreate) return null;
+  if (!items.length && !idleConversations.length && !onCreate) return null;
   const waiting = items.filter((item) => item.status === "awaiting_user").length;
   const running = items.filter((item) => item.status === "running").length;
   const badge = waiting ? `응답 대기 ${waiting}` : running ? `실행 중 ${running}` : null;
   const summary = [
-    `에이전트 작업 ${items.length}개`,
+    !items.length && idleConversations.length ? "에이전트 대화" : `에이전트 작업 ${items.length}개`,
     running && `실행 중 ${running}개`,
     waiting && `응답 대기 ${waiting}개`,
   ].filter(Boolean).join(" · ");
+  const menuItem = ({ key, status, place, title, workspace, provider, current, unavailable }: TaskItem) => ({
+    id: key,
+    label: <span title={`${workspace.path}\n${title}`}>{place} · {title}</span>,
+    description: [provider.label, status && TASK_STATES[status], unavailable && "Provider 사용 불가"].filter(Boolean).join(" · "),
+    icon: <span className="ss-agent-task-icon" data-status={status}><ProviderIcon kind={provider.kind} size={15} /></span>,
+    meta: current ? "현재" : undefined,
+    disabled: unavailable,
+    onSelect: () => onShow(workspace, provider, key),
+  });
   return (
     <MenuButton
       label={summary}
@@ -475,18 +585,12 @@ function AgentTasks({ items, onShow, onCreate }: {
         {
           id: "tasks",
           label: "에이전트 작업",
-          items: items.map(({ key, status, place, workspace, provider, current, unavailable }) => {
-            const { label, Icon } = TASK_STATES[status];
-            return {
-              id: key,
-              label: <span title={workspace.path}>{place}</span>,
-              description: `${provider.label} · ${label}${unavailable ? " · Provider 사용 불가" : ""}`,
-              icon: <Icon className="ss-agent-task-icon" data-status={status} size={15} aria-hidden />,
-              meta: current ? "현재" : undefined,
-              disabled: unavailable,
-              onSelect: () => onShow(workspace, provider),
-            };
-          }),
+          items: items.map(menuItem),
+        },
+        {
+          id: "conversations",
+          label: "이 Workspace의 대화",
+          items: idleConversations.map(menuItem),
         },
         {
           id: "start",
@@ -500,7 +604,7 @@ function AgentTasks({ items, onShow, onCreate }: {
       ]}
     >
       {badge ? <span className="ss-agent__background-dot" aria-hidden /> : <ListChecks size={14} aria-hidden />}
-      <span aria-hidden>{badge ?? (items.length ? `작업 ${items.length}` : "작업")}</span>
+      <span aria-hidden>{badge ?? (items.length ? `작업 ${items.length}` : idleConversations.length ? "대화" : "작업")}</span>
       <ChevronDown size={12} aria-hidden />
     </MenuButton>
   );
