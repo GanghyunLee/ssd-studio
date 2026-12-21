@@ -48,7 +48,7 @@ describe("ArtifactsSettings", () => {
   });
 
   it("is the section after 실행 환경", () => {
-    renderStudio(<SettingsDialog initialSection="artifacts" onClose={() => {}} />, { routes: routes() });
+    renderStudio(<SettingsDialog initialTarget="artifacts" onClose={() => {}} />, { routes: routes() });
     const tabs = screen.getAllByRole("tab").map((tab) => tab.textContent);
     expect(tabs.slice(tabs.indexOf("실행 환경"), tabs.indexOf("실행 환경") + 2)).toEqual(["실행 환경", "실행 파일"]);
     expect(screen.getByRole("tab", { name: "실행 파일" })).toHaveAttribute("aria-selected", "true");

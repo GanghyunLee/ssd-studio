@@ -1,8 +1,8 @@
 import { createContext, useContext } from "react";
-import type { SettingsSection } from "../settings/SettingsDialog";
+import type { SettingsTarget } from "../settings/SettingsDialog";
 
 export interface ShellActions {
-  openSettings: (section?: SettingsSection) => void;
+  openSettings: (target?: SettingsTarget) => void;
 }
 
 export const ShellContext = createContext<ShellActions | null>(null);

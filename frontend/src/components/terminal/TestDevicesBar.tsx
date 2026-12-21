@@ -200,7 +200,9 @@ export function TestDevicesBar({ terminal, disks, onRefreshDisks, onChange }: Te
         <span>
           '모두 허용' 모드에서는 에이전트가 지정한 장치에 대한 위험 작업(포맷, 덮어쓰기 등)을 묻지 않고 실행할 수
           있습니다. 재접속하거나 새 터미널을 열면 지정이 지워집니다.
-          {detection && " 디스크 목록에서 시스템 디스크로 확인된 장치는 지정해도 묻습니다."}
+          {detection
+            ? " 디스크 목록에서 시스템 디스크로 확인된 장치는 지정해도 묻습니다."
+            : failure && " 디스크 목록을 확인할 수 없어 시스템 디스크 여부는 판별할 수 없습니다."}
         </span>
       </p>
     </section>

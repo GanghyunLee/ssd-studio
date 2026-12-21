@@ -343,7 +343,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 | SSH `remote_shell=posix` | `ssh:<id>` | `ExecService`(`BatchMode=yes`, 키 인증만) | Linux 스크립트 |
 | SSH `remote_shell=powershell`·`cmd` | `ssh:<id>` | 같음 | `powershell -NoProfile -NonInteractive -EncodedCommand <Windows 스크립트>` |
 
-- 비밀번호 인증 호스트는 `BatchMode`에서 접속에 실패한다. ssh가 접속하지 못하면(종료 코드 255) `error`는 "SSH로 접속하지 못했다(디스크 목록은 키 인증으로 접속되는 호스트에서만 조회한다)"와 ssh stderr 마지막 줄이다. 공유 터미널에 조회 명령을 입력하는 방식은 쓰지 않는다(사용자 입력과 겹친다).
+- 디스크 목록은 별도의 `BatchMode` 연결에서 조회한다. 터미널에서 비밀번호로 로그인했어도 조회에는 입력 없이 사용할 수 있는 SSH 키가 필요하다. ssh가 접속하지 못하면(종료 코드 255) `error`에 ssh stderr 마지막 줄을 표시한다. `Permission denied (…)`에는 SSH 호스트의 사용자와 키 파일 또는 `ssh-agent` 설정을 확인하고 목록을 다시 조회할 수 있도록 안내한다.
 - 시한 30초. 실패(실행 불가, 시한 초과, 종료 코드, 출력 해석 실패)는 `error`가 있는 목록이 되고 캐시에 남는다. 화면은 까닭을 보이고 직접 입력으로 떨어진다. 다시 조회는 `refresh=true`다.
 - 실패해도 그 machine의 마지막 성공 목록은 버리지 않는다. 시스템 디스크 판별과 multipath 교정(더 묻는 방향)은 그 목록으로 계속 하고, 별칭 대응(덜 묻는 방향)은 다음 성공까지 쓰지 않는다(7.3, 7.5). 응답의 `last_good`이 그 목록이다. 한 번도 성공하지 못했으면 목록이 없는 것과 같다.
 - SSH 호스트의 접속 설정(`host`, `port`, `user`, `identity_file`, `remote_shell`)을 고치거나 호스트를 지우면 그 machine의 캐시와 마지막 성공 목록을 버리고 `version`을 올린 뒤 `disks_changed`를 보낸다(같은 id가 다른 기계를 가리킬 수 있어서다). 이름·역할만 바꾸면 목록을 버리지 않는다. 화면이 들고 있던 `disks_version`은 409 `disks_changed`를 받는다. 그때 진행 중이던 조회의 결과는 오류 목록("조회하는 동안 SSH 호스트 설정이 바뀌었다. 다시 조회하라", `last_good` 없음)이 된다. 그 호스트로 열려 있던 터미널은 바꾸기 전 설정으로 접속한 세션이라 새 목록으로 확인할 수 없으므로, 지정을 지우고(`host_changed`) 그 터미널에서는 다시 지정하지 못한다(409 `environment_changed`, 7.4).
@@ -973,6 +973,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - 프로젝트 사이드바의 **프로젝트 상태 새로고침** 버튼은 등록된 프로젝트 목록과 각 Workspace 목록을 다시 조회한다. 외부에서 `git checkout`을 하면 이 버튼으로 트리와 상단 경로의 브랜치 이름을 갱신할 수 있다. 같은 경로의 Workspace는 선택과 연결된 터미널·대화를 유지한다. 조회에 실패하면 마지막으로 읽은 목록을 유지하고 오류를 표시한다.
 - 중앙 영역은 기본으로 터미널 탭과 화면을 표시한다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
 - 탭 바 + 메뉴(`NewTerminalMenu`)의 구역 순서: 실행 환경 구역들(로컬, WSL, 원격) → "실행 파일 · <프로젝트 이름>" → 관리(실행 환경 다시 탐지, SSH 호스트 관리…).
+- 원격 SSH 구역의 "SSH 호스트 추가…"는 열린 터미널과 등록된 호스트 유무에 관계없이 사용할 수 있다. 이 항목과 빈 터미널 화면의 같은 이름 버튼은 설정 › SSH 호스트를 등록 폼이 열린 상태로 표시한다(`openSettings("ssh-add")`). "SSH 호스트 관리…"는 SSH 호스트 목록을 연다.
 - "실행 파일" 구역:
 
   | 항목 | 내용 |

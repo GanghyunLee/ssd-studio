@@ -105,31 +105,13 @@ export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact }: NewTermina
     );
   }
 
-  const sections: MenuSection[] = [];
-  if (environments.data) {
-    const groups = groupEnvironments(environments.data);
-    for (const group of groups) {
-      sections.push({
-        id: group.location,
-        label: group.label,
-        items: group.environments.map((environment) => environmentItem(environment, onOpen)),
-      });
-    }
-    if (!groups.some((group) => group.location === "remote")) {
-      sections.push({
-        id: "remote-empty",
-        label: LOCATION_META.remote.label,
-        items: [
-          {
-            id: "no-ssh",
-            label: "등록된 SSH 호스트가 없습니다",
-            disabled: true,
-            onSelect: () => {},
-          },
-        ],
-      });
-    }
-  } else if (environments.status === "error") {
+  const groups = groupEnvironments(environments.data ?? []);
+  const sections: MenuSection[] = groups.filter((group) => group.location !== "remote").map((group) => ({
+    id: group.location,
+    label: group.label,
+    items: group.environments.map((environment) => environmentItem(environment, onOpen)),
+  }));
+  if (!environments.data && environments.status === "error") {
     sections.push({
       id: "error",
       items: [
@@ -142,12 +124,24 @@ export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact }: NewTermina
         },
       ],
     });
-  } else {
+  } else if (!environments.data) {
     sections.push({
       id: "loading",
       items: [{ id: "loading", label: "실행 환경을 확인하는 중…", disabled: true, onSelect: () => {} }],
     });
   }
+  const sshHosts = groups.find((group) => group.location === "remote")?.environments ?? [];
+  const sshItems = sshHosts.map((environment) => environmentItem(environment, onOpen));
+  if (environments.data && sshItems.length === 0) {
+    sshItems.push(disabledRow("no-ssh", "등록된 SSH 호스트가 없습니다"));
+  }
+  sshItems.push({
+    id: "add-ssh-host",
+    label: "SSH 호스트 추가…",
+    icon: <SquarePlus size={14} aria-hidden />,
+    onSelect: () => openSettings("ssh-add"),
+  });
+  sections.push({ id: "remote", label: LOCATION_META.remote.label, items: sshItems });
   sections.push({
     id: "artifacts",
     label: activeProject ? `실행 파일 · ${activeProject.name}` : "실행 파일",

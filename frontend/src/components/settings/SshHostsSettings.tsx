@@ -1,5 +1,5 @@
 import { Download, KeyRound, Pencil, Plus, RotateCw, Server, Trash, X } from "lucide-react";
-import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import {
   errorMessage,
   type DiscoveredSshHost,
@@ -30,23 +30,39 @@ import {
   type SshHostFormValues,
 } from "./sshHostForm";
 
-type Editing = { mode: "create" } | { mode: "edit"; hostId: string } | null;
+type Editing =
+  | { mode: "create"; nameRef?: RefObject<HTMLInputElement | null> }
+  | { mode: "edit"; hostId: string }
+  | null;
 
-export function SshHostsSettings() {
+export function SshHostsSettings({
+  initialAddFormFocusRef,
+}: {
+  initialAddFormFocusRef?: RefObject<HTMLInputElement | null>;
+}) {
   const api = useApi();
   const notify = useNotify();
   const hosts = useResource("ssh-hosts", (signal) => api.listSshHosts(signal));
   useStudioEvents(["environments_changed"], hosts.reload);
-  const [editing, setEditing] = useState<Editing>(null);
+  const [editing, setEditing] = useState<Editing>(
+    initialAddFormFocusRef ? { mode: "create", nameRef: initialAddFormFocusRef } : null,
+  );
   const [importOpen, setImportOpen] = useState(false);
   const [deleting, setDeleting] = useState<SshHost | null>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
+  const restoreAddFocus = useRef(false);
+
+  useLayoutEffect(() => {
+    if (!restoreAddFocus.current) return;
+    restoreAddFocus.current = false;
+    addButtonRef.current?.focus();
+  }, [editing]);
 
   const list = hosts.data ?? [];
 
   function finishEditing() {
+    restoreAddFocus.current = true;
     setEditing(null);
-    addButtonRef.current?.focus();
   }
 
   return (
@@ -97,6 +113,7 @@ export function SshHostsSettings() {
       {editing?.mode === "create" && (
         <div className="ss-settings-card ss-settings-card--padded">
           <SshHostForm
+            nameRef={editing.nameRef}
             onCancel={finishEditing}
             onSubmit={async (values) => {
               const host = await api.createSshHost(toSshHostInput(values));
@@ -203,12 +220,13 @@ export function SshHostsSettings() {
 
 interface SshHostFormProps {
   initial?: SshHost;
+  nameRef?: RefObject<HTMLInputElement | null>;
   onCancel: () => void;
   /** May reject; the server's message is shown under the form. */
   onSubmit: (values: SshHostFormValues) => Promise<void>;
 }
 
-function SshHostForm({ initial, onCancel, onSubmit }: SshHostFormProps) {
+function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps) {
   const [values, setValues] = useState(() => formValuesFromHost(initial));
   const [errors, setErrors] = useState<SshHostFormErrors>({});
   const [attempted, setAttempted] = useState(false);
@@ -256,11 +274,12 @@ function SshHostForm({ initial, onCancel, onSubmit }: SshHostFormProps) {
       <div className="ss-settings-ssh-form__grid">
         <Field label="이름" error={errors.name}>
           <input
+            ref={nameRef}
             className="ss-input"
             value={values.name}
             onChange={(event) => change("name", event.currentTarget.value)}
             placeholder="lab-server"
-            autoFocus
+            autoFocus={!nameRef}
             autoComplete="off"
           />
         </Field>

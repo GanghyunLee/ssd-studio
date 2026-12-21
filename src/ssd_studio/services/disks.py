@@ -483,10 +483,14 @@ def _failure(result: ExecResult, *, ssh: bool) -> str | None:
     if result.exit_code == 0:
         return None
     last = next((line.strip() for line in reversed(result.stderr.splitlines()) if line.strip()), "")
-    if ssh and result.exit_code == 255:
-        reason = "SSH로 접속하지 못했다(디스크 목록은 키 인증으로 접속되는 호스트에서만 조회한다)"
-        return f"{reason}: {last}" if last else reason
     detail = f": {last[:300]}" if last else ""
+    if ssh and result.exit_code == 255:
+        if re.search(r"\bPermission denied \([^)]+\)\.?$", last):
+            return (
+                "SSH 키 인증에 실패했습니다. SSH 호스트에 설정한 사용자와 키 파일"
+                f"(또는 ssh-agent에 등록한 키)을 확인한 뒤 다시 조회하세요. {last[:300]}"
+            )
+        return f"SSH로 접속하지 못했습니다{detail}"
     return f"디스크 목록 조회 명령이 실패했다(종료 코드 {result.exit_code}){detail}"
 
 

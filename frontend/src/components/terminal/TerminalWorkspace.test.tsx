@@ -237,7 +237,7 @@ describe("TerminalWorkspace", () => {
     expect(screen.queryByRole("button", { name: /SSH 호스트 (추가|관리)/ })).not.toBeInTheDocument();
   });
 
-  it("points to the SSH settings when no SSH host can be used", async () => {
+  it("opens the SSH registration form from the empty workspace when no host is registered", async () => {
     const user = userEvent.setup();
     const openSettings = vi.fn();
     renderStudio(<TerminalWorkspace />, {
@@ -245,7 +245,7 @@ describe("TerminalWorkspace", () => {
       shell: { openSettings },
     });
     await user.click(await screen.findByRole("button", { name: /SSH 호스트 추가/ }));
-    expect(openSettings).toHaveBeenCalledWith("ssh");
+    expect(openSettings).toHaveBeenCalledWith("ssh-add");
   });
 
   it("offers to manage SSH hosts when the registered ones are unavailable", async () => {

@@ -9,7 +9,8 @@ import { GeneralSettings } from "./GeneralSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { SshHostsSettings } from "./SshHostsSettings";
 
-export type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "about";
+type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "about";
+export type SettingsTarget = SettingsSection | "ssh-add";
 
 const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
   { id: "general", label: "일반", Icon: SlidersHorizontal },
@@ -21,23 +22,26 @@ const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
 ];
 
 export interface SettingsDialogProps {
-  initialSection?: SettingsSection;
+  initialTarget?: SettingsTarget;
   onClose: () => void;
   updates?: StudioUpdates;
 }
 
 /** Settings: a vertical tab list (roving tabindex) and the selected section's panel. */
-export function SettingsDialog({ initialSection = "general", onClose, updates }: SettingsDialogProps) {
-  const [active, setActive] = useState<SettingsSection>(initialSection);
+export function SettingsDialog({ initialTarget = "general", onClose, updates }: SettingsDialogProps) {
+  const [target, setTarget] = useState(initialTarget);
+  const addingSshHost = target === "ssh-add";
+  const active = addingSshHost ? "ssh" : target;
   const baseId = useId();
   const tabRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
   const initialTabRef = useRef<HTMLButtonElement | null>(null);
+  const sshNameRef = useRef<HTMLInputElement | null>(null);
 
   const tabId = (id: SettingsSection) => `${baseId}-tab-${id}`;
   const panelId = (id: SettingsSection) => `${baseId}-panel-${id}`;
 
   function select(id: SettingsSection) {
-    setActive(id);
+    setTarget(id);
     tabRefs.current[id]?.focus();
   }
 
@@ -66,7 +70,13 @@ export function SettingsDialog({ initialSection = "general", onClose, updates }:
   }
 
   return (
-    <Dialog title="설정" onClose={onClose} size="lg" className="ss-settings" initialFocusRef={initialTabRef}>
+    <Dialog
+      title="설정"
+      onClose={onClose}
+      size="lg"
+      className="ss-settings"
+      initialFocusRef={addingSshHost ? sshNameRef : initialTabRef}
+    >
       <div
         className="ss-settings__nav"
         role="tablist"
@@ -79,7 +89,7 @@ export function SettingsDialog({ initialSection = "general", onClose, updates }:
             key={id}
             ref={(element) => {
               tabRefs.current[id] = element;
-              if (id === initialSection) initialTabRef.current = element;
+              if (id === active) initialTabRef.current = element;
             }}
             id={tabId(id)}
             type="button"
@@ -103,7 +113,7 @@ export function SettingsDialog({ initialSection = "general", onClose, updates }:
         tabIndex={0}
       >
         {active === "general" && <GeneralSettings />}
-        {active === "ssh" && <SshHostsSettings />}
+        {active === "ssh" && <SshHostsSettings initialAddFormFocusRef={addingSshHost ? sshNameRef : undefined} />}
         {active === "environments" && <EnvironmentsSettings />}
         {active === "artifacts" && <ArtifactsSettings />}
         {active === "providers" && <ProvidersSettings />}

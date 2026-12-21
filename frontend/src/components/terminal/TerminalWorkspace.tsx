@@ -453,7 +453,7 @@ function QuickStart({
           type="button"
           className="ss-quickstart"
           data-location="remote"
-          onClick={() => openSettings("ssh")}
+          onClick={() => openSettings(sshRegistered ? "ssh" : "ssh-add")}
           title="설정 › SSH 호스트에서 원격 PC(Windows·Linux)를 등록합니다"
         >
           <RemoteIcon size={14} aria-hidden />

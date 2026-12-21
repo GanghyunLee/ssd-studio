@@ -2,8 +2,9 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import userEvent from "@testing-library/user-event";
 import type { Message } from "@agent-loom/chat-ui";
 import { afterEach, describe, expect, it, vi } from "vitest";
+import type { SshHost } from "../../api";
 import { Terminal as FakeXTerm } from "../../test/fakeXterm";
-import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
+import { environmentFixture, FakeWebSocket, jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AppShell } from "./AppShell";
 
 vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
@@ -102,6 +103,60 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
+  it.each([false, true])("adds an SSH host from an open terminal with an existing host: %s", async (withHost) => {
+    const user = userEvent.setup();
+    selectMain();
+    FakeWebSocket.reset();
+    let hosts: SshHost[] = withHost ? [{
+      id: "lab", name: "lab", host: "lab.example", port: 22, user: null, identity_file: null,
+      remote_shell: "posix", role: "dev",
+    }] : [];
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/terminals": [terminalFixture()],
+      "GET /api/studio/environments": () => [
+        environmentFixture(),
+        ...hosts.map((host) => environmentFixture({
+          id: `ssh:${host.id}`, kind: "ssh", location: "remote", label: host.name, detail: host.host,
+        })),
+      ],
+      "GET /api/studio/ssh-hosts": () => hosts,
+      "POST /api/studio/ssh-hosts": ({ body }: { body: unknown }) => {
+        const host = { ...(body as Omit<SshHost, "id">), id: "rig" };
+        hosts = [...hosts, host];
+        return host;
+      },
+    } });
+
+    const terminal = await screen.findByRole("tab", { name: /PowerShell/, selected: true });
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"));
+    if (!events) throw new Error("events socket missing");
+    act(() => events.open());
+
+    const trigger = screen.getByRole("button", { name: "새 터미널" });
+    await user.click(trigger);
+    const remote = within(screen.getByRole("group", { name: "원격 SSH" }));
+    await user.click(remote.getByRole("menuitem", { name: "SSH 호스트 추가…" }));
+
+    const settings = within(screen.getByRole("dialog", { name: "설정" }));
+    const form = within(settings.getByRole("form", { name: "새 SSH 호스트" }));
+    const name = form.getByLabelText("이름");
+    expect(name).toHaveFocus();
+    await user.type(name, "rig");
+    await user.type(form.getByLabelText("호스트"), "rig.example");
+    await user.click(form.getByRole("button", { name: "추가" }));
+    expect(await settings.findByText("rig")).toBeInTheDocument();
+    expect(settings.getByRole("button", { name: "호스트 추가" })).toHaveFocus();
+    act(() => events.receive({ type: "environments_changed" }));
+    await user.click(settings.getByRole("button", { name: "닫기" }));
+
+    expect(trigger).toHaveFocus();
+    expect(screen.getByRole("tab", { name: /PowerShell/, selected: true })).toBe(terminal);
+    await user.click(trigger);
+    const updated = within(screen.getByRole("group", { name: "원격 SSH" }));
+    expect(await updated.findByRole("menuitem", { name: /rig/ })).toBeEnabled();
+  });
+
   it("refreshes the externally checked out branch without switching workspaces", async () => {
     const user = userEvent.setup();
     selectMain();

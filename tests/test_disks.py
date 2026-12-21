@@ -269,13 +269,21 @@ async def test_aclose_cancels_running_queries(bench: Bench) -> None:
                 stderr="Warning: x\nroot@10.0.0.5: Permission denied (publickey,password).\n",
                 duration_ms=40,
             ),
-            "SSH로 접속하지 못했다(디스크 목록은 키 인증으로 접속되는 호스트에서만 조회한다): "
+            "SSH 키 인증에 실패했습니다. SSH 호스트에 설정한 사용자와 키 파일"
+            "(또는 ssh-agent에 등록한 키)을 확인한 뒤 다시 조회하세요. "
             "root@10.0.0.5: Permission denied (publickey,password).",
         ),
         (
             "ssh:lab",
             ExecResult(exit_code=255, stdout="", stderr="\n", duration_ms=40),
-            "SSH로 접속하지 못했다(디스크 목록은 키 인증으로 접속되는 호스트에서만 조회한다)",
+            "SSH로 접속하지 못했습니다",
+        ),
+        (
+            "ssh:lab",
+            ExecResult(
+                exit_code=255, stdout="", stderr="Host key verification failed.\n", duration_ms=40
+            ),
+            "SSH로 접속하지 못했습니다: Host key verification failed.",
         ),
         (
             "bash",

@@ -19,7 +19,7 @@ import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
 import { BrowserPreview } from "../preview/BrowserPreview";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { WorktreeReview } from "../review/WorktreeReview";
-import { SettingsDialog, type SettingsSection } from "../settings/SettingsDialog";
+import { SettingsDialog, type SettingsTarget } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { Button } from "../ui/Button";
 import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
@@ -73,7 +73,7 @@ export function AppShell() {
     left: false,
     right: false,
   });
-  const [settings, setSettings] = useState<SettingsSection | null>(null);
+  const [settings, setSettings] = useState<SettingsTarget | null>(null);
   const [centrePane, setCentrePane] = useState<HTMLDivElement | null>(null);
   const agentToggle = useRef<HTMLButtonElement>(null);
   const reviewToggle = useRef<HTMLButtonElement>(null);
@@ -108,7 +108,7 @@ export function AppShell() {
   }, [projects, workspaces]);
 
   const shell = useMemo<ShellActions>(
-    () => ({ openSettings: (section = "general") => setSettings(section) }),
+    () => ({ openSettings: (target = "general") => setSettings(target) }),
     [],
   );
 
@@ -284,7 +284,7 @@ export function AppShell() {
             </Group>
           </div>
         </div>
-        {settings && <SettingsDialog initialSection={settings} onClose={() => setSettings(null)} updates={updates} />}
+        {settings && <SettingsDialog initialTarget={settings} onClose={() => setSettings(null)} updates={updates} />}
       </ShellContext.Provider>
     </ReviewTargetProvider>
   );

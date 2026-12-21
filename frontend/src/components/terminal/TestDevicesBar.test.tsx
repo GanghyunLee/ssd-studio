@@ -414,7 +414,7 @@ describe("test SSD disk list", () => {
     expect(
       await within(panel).findByText(`디스크 목록을 가져오지 못했습니다: ${reason}. 장치 경로를 직접 입력하세요.`),
     ).toBeInTheDocument();
-    expect(bar).not.toHaveTextContent("시스템 디스크");
+    expect(bar).toHaveTextContent("디스크 목록을 확인할 수 없어 시스템 디스크 여부는 판별할 수 없습니다.");
     await user.type(within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" }), "/dev/sdb");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
     await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1 }]));

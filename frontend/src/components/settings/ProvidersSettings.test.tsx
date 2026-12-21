@@ -41,7 +41,7 @@ function failure(status: number, code: string, message: string): Response {
 describe("ProvidersSettings", () => {
   it("shows Codex setup help for an edited catalog and reports runtime support in About", async () => {
     const user = userEvent.setup();
-    renderStudio(<SettingsDialog initialSection="providers" onClose={() => {}} />, {
+    renderStudio(<SettingsDialog initialTarget="providers" onClose={() => {}} />, {
       bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, codex: true } },
       routes: { "GET /api/studio/agent/providers": catalogOf([claude]) },
     });
