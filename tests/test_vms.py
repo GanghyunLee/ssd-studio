@@ -52,6 +52,7 @@ RUNNING = {
     "machines": [],
     "isos": [],
     "machine_id": None,
+    "physical_disk": None,
     "iso": None,
     "qemu_version": "QEMU emulator version 9.2.0",
     "qemu_img": True,
@@ -341,6 +342,169 @@ def _target(vm_api) -> dict[str, str]:
 
 def _host_action(spec: LaunchSpec) -> list[object]:
     return json.loads(base64.b64decode(shlex.split(spec.argv[-1])[-1]))
+
+
+PHYSICAL = {
+    "id": "a" * 64,
+    "path": "/dev/sdb",
+    "model": "Test SSD",
+    "serial": "SSD-2",
+    "size": 2**32,
+    "blocked_reason": None,
+}
+
+
+def test_physical_disk_ssh_selection_and_start(vm_api) -> None:
+    studio, _, run = vm_api
+    client = studio.client
+    target = _target(vm_api)
+    url = f"{API}/physical-disks"
+    token = client.post("/api/studio/cli-token").json()["token"]
+    assert (
+        client.get(url, params=target, headers={"Authorization": f"Bearer {token}"}).status_code
+        == 403
+    )
+    assert client.get(url, params={**target, "target_version": "stale"}).status_code == 409
+    run.assert_not_called()
+    run.return_value = reply({"disks": [PHYSICAL]})
+    assert client.get(url, params=target).json() == {"disks": [PHYSICAL]}
+    assert _host_action(run.await_args.args[0]) == ["physical_disks", "", False]
+    payload = {"machine_id": MACHINE_ID, "physical_disk_id": PHYSICAL["id"], "confirmed": True}
+    run.return_value = reply(
+        {**RUNNING, "image": None, "machine_id": MACHINE_ID, "physical_disk": PHYSICAL}
+    )
+    response = client.post(f"{API}/machines/start", json={**target, **payload})
+    assert response.json()["physical_disk"] == PHYSICAL
+    assert _host_action(run.await_args.args[0]) == ["machine_start", payload, False]
+    run.return_value = reply({"error": "inventory unavailable"})
+    assert client.get(url, params=target).status_code == 503
+
+
+@pytest.mark.parametrize(
+    "extra",
+    [
+        {"physical_disk_id": PHYSICAL["id"]},
+        {"physical_disk_id": PHYSICAL["id"], "confirmed": 1},
+        {"physical_disk_id": "/dev/sda", "confirmed": True},
+        {"physical_disk_id": "a" * 65, "confirmed": True},
+        {"path": "/dev/sda", "confirmed": True},
+        {"confirmed": True},
+    ],
+)
+def test_invalid_physical_disk_requests_never_connect(vm_api, extra) -> None:
+    studio, _, run = vm_api
+    body = {**_target(vm_api), "machine_id": MACHINE_ID, **extra}
+    assert studio.client.post(f"{API}/machines/start", json=body).status_code == 422
+    run.assert_not_called()
+
+
+def test_physical_disk_selection_is_resolved_again_on_host(monkeypatch) -> None:
+    inventory = Mock(
+        side_effect=[
+            [PHYSICAL],
+            [{**PHYSICAL, "blocked_reason": "system"}],
+            [{**PHYSICAL, "id": "b" * 64}],
+            [PHYSICAL, PHYSICAL],
+        ]
+    )
+    monkeypatch.setattr(vm_host, "physical_disks", inventory, raising=False)
+    assert vm_host.resolve_physical_disk(PHYSICAL["id"]) == PHYSICAL
+    for _ in range(3):
+        with pytest.raises(vm_host.Conflict):
+            vm_host.resolve_physical_disk(PHYSICAL["id"])
+    with pytest.raises(vm_host.Conflict):
+        vm_host.control("machine_start", {"physical_disk_id": PHYSICAL["id"]})
+
+
+def test_wsl_does_not_offer_host_disks_or_accept_a_selection(vm_api, monkeypatch) -> None:
+    studio, _, run = vm_api
+    env = Environment(id="wsl:Ubuntu", label="Ubuntu", kind="wsl", location="wsl")
+    monkeypatch.setattr(
+        studio.services.environments,
+        "_detected",
+        _Detected(shells={env.id: _LocalShell(env, "wsl.exe")}, ssh="ssh"),
+    )
+    dest = {"environment_id": env.id}
+    assert studio.client.get(f"{API}/physical-disks", params=dest).status_code == 422
+    request = {
+        **dest,
+        "machine_id": MACHINE_ID,
+        "physical_disk_id": PHYSICAL["id"],
+        "confirmed": True,
+    }
+    assert studio.client.post(f"{API}/machines/start", json=request).status_code == 422
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "guest, bus", [("linux", "virtio-blk-pci"), (vm_host.SERVER, "ide-hd,bus=ide.1")]
+)
+def test_physical_disk_uses_separate_paused_raw_device(guest, bus) -> None:
+    filename = "/dev/fdset/4"
+    args = vm_host.physical_options({"guest": guest}, filename)
+    assert args[:2] == ["-S", "-blockdev"]
+    assert json.loads(args[2]) == {
+        "driver": "raw",
+        "node-name": "ssphysical",
+        "read-only": False,
+        "file": {"driver": "host_device", "filename": filename},
+    }
+    assert args[3:] == ["-device", f"{bus},drive=ssphysical,id=physical,serial=SSD-STUDIO-DATA"]
+
+
+def test_physical_disk_qmp_checks_distinguish_unnamed_drives(monkeypatch) -> None:
+    root = {
+        "node-name": "ssdisk",
+        "file": "root",
+        "drv": "qcow2",
+        "ro": False,
+        "backing_file_depth": 0,
+    }
+    physical = {
+        **root,
+        "node-name": "ssphysical",
+        "file": "host",
+        "drv": "raw",
+        "image": {"virtual-size": PHYSICAL["size"]},
+    }
+    cd = {"drv": "raw", "file": "media", "ro": True}
+    blocks = [{"device": "", "inserted": node} for node in (root, physical)]
+    blocks.append({"device": "ssiso", "inserted": cd})
+    monkeypatch.setattr(vm_host, "command", Mock(return_value=blocks))
+    record = {"iso": "boot.iso", "physical_disk": PHYSICAL, "physical_filename": "host"}
+    assert vm_host.check_blocks(None, record, "root", "media") == "boot.iso"
+    with pytest.raises(ValueError):
+        vm_host.check_blocks(None, {}, "root", "media")
+    for changed in (
+        {"ro": True},
+        {"file": "wrong"},
+        {"drv": "qcow2"},
+        {"image": {}},
+        {"node-name": "ssdisk"},
+    ):
+        blocks[1]["inserted"] = {**physical, **changed}
+        with pytest.raises(ValueError):
+            vm_host.check_blocks(None, record, "root", "media")
+
+
+def test_windows_rechecks_after_qemu_open_and_quits_on_change(monkeypatch) -> None:
+    monkeypatch.setattr(vm_host.sys, "platform", "win32")
+    command = Mock(return_value={"status": "prelaunch"})
+    monkeypatch.setattr(vm_host, "command", command)
+    monkeypatch.setattr(vm_host, "mounted_iso", lambda *_: None, raising=False)
+    monkeypatch.setattr(
+        vm_host, "physical_disks", Mock(side_effect=[[PHYSICAL], []]), raising=False
+    )
+    record = {"physical_disk": PHYSICAL, "iso": None}
+    vm_host.resume_physical(None, record)
+    with pytest.raises(vm_host.Conflict):
+        vm_host.resume_physical(None, record)
+    assert [call.args[1] for call in command.call_args_list] == [
+        "query-status",
+        "cont",
+        "query-status",
+        "quit",
+    ]
 
 
 @pytest.mark.parametrize(

@@ -1,0 +1,348 @@
+"""Linux VM disk checks against mocked device nodes and kernel metadata."""
+
+from __future__ import annotations
+
+import errno
+import json
+import os
+import runpy
+import stat
+import subprocess
+import sys
+from contextlib import nullcontext
+from pathlib import Path
+from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock, call
+
+import pytest
+
+
+class Conflict(Exception):
+    pass
+
+
+@pytest.fixture
+def host(tmp_path, monkeypatch):
+    source = Path(__file__).parents[1] / "src/ssd_studio/services/vm_linux.py"
+    fcntl = SimpleNamespace(ioctl=Mock(return_value=(2).to_bytes(8, sys.byteorder)))
+    with monkeypatch.context() as patch:
+        patch.setattr(sys, "platform", "linux")
+        patch.setitem(sys.modules, "fcntl", fcntl)
+        adapter = runpy.run_path(str(source), init_globals={"Conflict": Conflict})
+    vm = adapter["physical_disks"].__globals__
+    devices = tmp_path / "dev"
+    sys_devices = tmp_path / "sys" / "devices"
+    sys_devices.mkdir(parents=True)
+    proc = tmp_path / "proc"
+    proc.mkdir()
+    partition_rows = {}
+
+    class BlockNumbers:
+        def __truediv__(self, number):
+            return SimpleNamespace(exists=lambda: number in nodes_by_number)
+
+    os_mock = SimpleNamespace(
+        major=lambda number: number >> 8,
+        minor=lambda number: number & 255,
+        access=lambda *_: True,
+        getpid=lambda: 100,
+        O_PATH=0x200000,
+        O_NOFOLLOW=0x20000,
+        O_RDWR=os.O_RDWR,
+        O_EXCL=os.O_EXCL,
+        R_OK=os.R_OK,
+        W_OK=os.W_OK,
+        open=Mock(side_effect=[10, 11]),
+        fstat=Mock(),
+        close=Mock(),
+    )
+    vm.update(
+        _BOOT_ID=tmp_path / "boot-id",
+        _MOUNTS=tmp_path / "mountinfo",
+        _SWAPS=tmp_path / "swaps",
+        _FSTAB=tmp_path / "fstab",
+        _PROC=proc,
+        _BLOCK_CLASS=sys_devices,
+        _BLOCK_NUMBERS=BlockNumbers(),
+        _SYS_DEVICES=sys_devices,
+        _UDEV=tmp_path / "missing-udev",
+        _DEVICES=devices,
+        os=os_mock,
+        subprocess=SimpleNamespace(
+            SubprocessError=subprocess.SubprocessError,
+            check_output=Mock(
+                side_effect=lambda *_, **__: json.dumps(
+                    {"blockdevices": list(partition_rows.values())}
+                ).encode()
+            ),
+        ),
+    )
+    vm["_BOOT_ID"].write_text("16a3ead2-4053-4eb8-95c4-576b8afc0200\n")
+    vm["_MOUNTS"].write_text("6 1 8:1 / / rw - ext4 none rw\n")
+    vm["_SWAPS"].write_text("Filename\tType\tSize\tUsed\tPriority\n")
+    nodes = {}
+    nodes_by_number = set()
+    original_stat = Path.stat
+
+    def device_stat(path, *, follow_symlinks=True):
+        if path in nodes:
+            return nodes[path]
+        if path.parent == devices:
+            raise FileNotFoundError(path)
+        return original_stat(path, follow_symlinks=follow_symlinks)
+
+    monkeypatch.setattr(Path, "stat", device_stat)
+
+    def add_disk(name, minor, *, partition=False, sector=512):
+        location = sys_devices / name
+        (location / "holders").mkdir(parents=True)
+        (location / "queue").mkdir()
+        kind = "partition" if partition else "disk"
+        (location / "uevent").write_text(f"DEVTYPE={kind}\nDEVNAME={location.name}\n")
+        number = f"8:{minor}"
+        nodes_by_number.add(number)
+        partition_rows[number] = {
+            "maj:min": number,
+            "type": "part" if partition else "disk",
+            "parttype": "0x83" if partition else None,
+            "partflags": None,
+        }
+        (location / "dev").write_text(number)
+        (location / "size").write_text("100")
+        (location / "diskseq").write_text("2")
+        (location / "queue" / "logical_block_size").write_text(str(sector))
+        (location / "ro").write_text("0")
+        if partition:
+            (location / "partition").write_text("1")
+        node = SimpleNamespace(
+            st_mode=stat.S_IFBLK, st_rdev=8 * 256 + minor, st_dev=1, st_ino=minor
+        )
+        nodes[devices / location.name] = node
+        return location, node
+
+    def mock_open_device(pid, node):
+        folder = proc / str(pid) / "fd"
+        folder.mkdir(parents=True)
+        descriptor = folder / "3"
+        descriptor.touch()
+        nodes[descriptor] = node
+
+    vm["mock_open_device"] = mock_open_device
+    vm["partition_rows"] = partition_rows
+    add_disk("sda", 0)
+    add_disk("sda/sda1", 1, partition=True)
+    return vm, add_disk
+
+
+def test_inventory_blocks_system_mounts_swaps_holders_and_bad_geometry(host):
+    vm, add = host
+    add("sdb", 16)
+    add("sdc", 32)
+    active, _ = add("sdd", 48)
+    add("sde", 64, sector=4096)
+    add("sdf", 80)
+    add("sdf/sdf1", 81, partition=True)
+    (active / "holders" / "dm-0").touch()
+    vm["_MOUNTS"].write_text("6 1 8:1 / / rw - ext4 none rw\n7 1 8:16 / /data rw - ext4 none rw\n")
+    vm["_SWAPS"].write_text(
+        f"Filename Type Size Used Priority\n{vm['_DEVICES'] / 'sdc'} partition 1 0 -2\n"
+    )
+    vm["_UDEV"] = MagicMock()
+    vm["_UDEV"].__truediv__.return_value.read_text.return_value = "E:ID_SERIAL_SHORT=SERIAL-TEST\n"
+
+    found = {Path(disk["path"]).name: disk for disk in vm["physical_disks"]()}
+    assert "시스템" in found["sda"]["blocked_reason"]
+    assert "마운트" in found["sdb"]["blocked_reason"]
+    assert "스왑" in found["sdc"]["blocked_reason"]
+    assert "하위" in found["sdd"]["blocked_reason"]
+    assert "512" in found["sde"]["blocked_reason"]
+    assert "blocked_reason" not in found["sdf"]
+    assert found["sdf"]["serial"] == "SERIAL-TEST"
+    assert found["sdf"]["size"] == 51_200
+    assert len(found["sdf"]["id"]) == 64
+
+
+def test_inventory_uses_block_source_for_btrfs_and_rejects_unknown_boot_disk(host):
+    vm, add = host
+    add("sdb", 16)
+    vm["_UDEV"] = vm["_BOOT_ID"].parent / "missing-udev"
+    root = vm["_DEVICES"] / "sda1"
+    vm["_MOUNTS"].write_text(f"6 1 0:99 / / rw - btrfs {root} rw\n")
+    listed = vm["physical_disks"]()
+    assert "시스템" in listed[0]["blocked_reason"]
+    assert "blocked_reason" not in listed[1]
+
+    with vm["_MOUNTS"].open("a") as mounts:
+        mounts.write("7 1 0:7 / /boot/efi rw - overlay none rw\n")
+    assert all("확인" in disk["blocked_reason"] for disk in vm["physical_disks"]())
+
+
+def test_only_multipath_whole_nvme_qualifies_under_virtual_sysfs(host):
+    vm, add = host
+    namespace, _ = add("virtual/nvme-subsystem/nvme-subsys0/nvme0n1", 16)
+    loop, _ = add("virtual/block/loop0", 32)
+    assert vm["_disk_snapshot"](loop, {}, {}, "boot-id", None) is None
+    disk, _ = vm["_disk_snapshot"](namespace, {}, {}, "boot-id", None)
+    assert Path(disk["path"]).name == "nvme0n1"
+    assert "blocked_reason" not in disk
+
+
+@pytest.mark.parametrize(
+    ("partition_type", "flags", "blocked"),
+    [
+        ("C12A7328-F81F-11D2-BA4B-00A0C93EC93B", None, True),
+        ("21686148-6449-6e6f-744e-656564454649", None, True),
+        ("bc13c2ff-59e6-4262-a352-b275fd6f7172", None, True),
+        ("0xea", None, True),
+        ("0xef", None, True),
+        ("0x83", "0x80", True),
+        ("0x83", None, False),
+        (None, None, True),
+    ],
+)
+def test_unmounted_boot_partitions_block_whole_disk(host, partition_type, flags, blocked):
+    vm, add = host
+    add("sdb", 16)
+    add("sdb/sdb1", 17, partition=True)
+    vm["partition_rows"]["8:17"].update(parttype=partition_type, partflags=flags)
+    disk = vm["physical_disks"]()[1]
+    assert ("blocked_reason" in disk) is blocked
+    if blocked:
+        assert "부팅 파티션" in disk["blocked_reason"]
+
+
+def test_unmounted_fstab_boot_entry_blocks_its_disk_and_fails_closed_if_unresolved(host):
+    vm, add = host
+    add("sdb", 16)
+    add("sdb/sdb1", 17, partition=True)
+    add("sdc", 32)
+    vm["partition_rows"]["8:17"]["partlabel"] = "Test boot"
+    vm["_FSTAB"].write_text(r'PARTLABEL="Test\040boot" /boot/ ext4 noauto 0 2' + "\n")
+    _, boot, data = vm["physical_disks"]()
+    assert "fstab" in boot["blocked_reason"]
+    assert "blocked_reason" not in data
+
+    vm["partition_rows"]["8:17"]["partlabel"] = "Different"
+    assert all("확인" in disk["blocked_reason"] for disk in vm["physical_disks"]())
+
+
+def test_hardware_auxiliary_disks_cannot_be_selected(host):
+    vm, add = host
+    add("mmcblk0boot0", 16)
+    add("nvme0c1n1", 32)
+    hidden, _ = add("sdb", 48)
+    (hidden / "hidden").write_text("1")
+    found = {Path(disk["path"]).name: disk for disk in vm["physical_disks"]()}
+    assert all(
+        "보조" in found[name]["blocked_reason"] for name in ("mmcblk0boot0", "nvme0c1n1", "sdb")
+    )
+
+
+def test_other_process_block_device_fds_are_excluded(host):
+    vm, add = host
+    add("sdb", 16)
+    _, busy_partition = add("sdb/sdb1", 17, partition=True)
+    _, own_disk = add("sdc", 32)
+    vm["mock_open_device"](200, busy_partition)
+    vm["mock_open_device"](100, own_disk)
+    _, busy, available = vm["physical_disks"]()
+    assert "프로세스" in busy["blocked_reason"]
+    assert "blocked_reason" not in available
+
+
+@pytest.mark.parametrize("failure", [None, "busy", "changed_diskseq"])
+def test_claim_pins_only_exclusive_matching_kernel_disk(host, failure):
+    vm, add = host
+    vm["_UDEV"] = vm["_BOOT_ID"].parent / "missing-udev"
+    _, node = add("sdb", 16)
+    disk = vm["physical_disks"]()[1]
+    system_calls = vm["os"]
+    system_calls.fstat.return_value = node
+    if failure == "busy":
+        system_calls.open.side_effect = [10, OSError(errno.EBUSY, "busy")]
+    if failure == "changed_diskseq":
+        vm["fcntl"].ioctl.return_value = (3).to_bytes(8, sys.byteorder)
+
+    if failure:
+        with pytest.raises(Conflict, match="배타적으로"), vm["_claim_physical"](disk):
+            pytest.fail("unverified disk was passed to QEMU")
+    else:
+        with vm["_claim_physical"](disk) as fd:
+            assert fd == 11
+            system_calls.close.assert_not_called()
+    assert system_calls.open.call_args_list == [
+        call(Path(disk["path"]), system_calls.O_PATH | system_calls.O_NOFOLLOW),
+        call("/proc/self/fd/10", system_calls.O_RDWR | system_calls.O_EXCL),
+    ]
+    assert system_calls.close.call_args_list == (
+        [call(10)] if failure == "busy" else [call(11), call(10)]
+    )
+
+
+def test_running_disk_requires_matching_fdset_and_record(host):
+    vm, _ = host
+    disk_id = "a" * 64
+    vm["command"] = Mock(
+        return_value=[
+            {"fdset-id": 1, "fds": [{"opaque": "system-vm"}]},
+            {"fdset-id": 4, "fds": [{"opaque": disk_id}]},
+        ]
+    )
+    vm["check_blocks"] = Mock(return_value=None)
+    record = {
+        "machine_id": "system-vm",
+        "physical_disk": {"id": disk_id},
+        "physical_filename": "/dev/fdset/4",
+    }
+    assert vm["mounted_iso"](None, record) is None
+    with pytest.raises(ValueError, match="실제 디스크"):
+        vm["mounted_iso"](None, {**record, "physical_disk": {"id": "b" * 64}})
+    with pytest.raises(ValueError, match="실제 디스크"):
+        vm["mounted_iso"](None, {"machine_id": "system-vm"})
+
+
+@pytest.mark.parametrize("verified", [True, False])
+def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(host, verified):
+    vm, _ = host
+    disk_id = "a" * 64
+    selected = {"id": disk_id, "path": "/dev/sdb"}
+    guard = Mock(fileno=lambda: 51)
+    proc = Mock(poll=lambda: None)
+    popen = Mock(return_value=proc)
+    resume = Mock(side_effect=None if verified else Conflict("QMP mismatch"))
+    vm["fcntl"].flock = Mock()
+    vm["fcntl"].LOCK_EX = 2
+    vm["fcntl"].LOCK_NB = 4
+    vm.update(
+        BASE=[],
+        RECORD=Path("instance.json"),
+        runtime_file=lambda _: nullcontext(guard),
+        write_json=Mock(),
+        guest_options=Mock(return_value=[]),
+        new_record=Mock(return_value={"vm_id": "vm"}),
+        drives=Mock(return_value=([50], [])),
+        resolve_physical_disk=Mock(return_value=selected),
+        _claim_physical=Mock(return_value=nullcontext(52)),
+        physical_options=Mock(return_value=["-S"]),
+        monitor=Mock(return_value=nullcontext("qmp")),
+        command=Mock(),
+        resume_physical=resume,
+        subprocess=SimpleNamespace(Popen=popen, DEVNULL=-3),
+    )
+
+    args = (None, {"memory_mb": 1024, "cpus": 1}, {"accelerator": "tcg", "graphics": False})
+    if verified:
+        assert vm["launch"](*args, disk_id)["physical_disk"] == selected
+        proc.kill.assert_not_called()
+    else:
+        with pytest.raises(Conflict, match="QMP mismatch"):
+            vm["launch"](*args, disk_id)
+        proc.kill.assert_called_once()
+        proc.wait.assert_called_once_with(timeout=2)
+
+    assert f"fd=52,set=4,opaque={disk_id}" in popen.call_args.args[0]
+    assert "-S" in popen.call_args.args[0]
+    assert popen.call_args.kwargs["pass_fds"] == (50, 52, 51)
+    resume.assert_called_once_with(
+        "qmp", {"vm_id": "vm", "physical_disk": selected, "physical_filename": "/dev/fdset/4"}
+    )

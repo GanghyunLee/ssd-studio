@@ -4,6 +4,7 @@ import fcntl
 import hashlib
 import json
 import os
+import re
 import select
 import shutil
 import socket
@@ -34,13 +35,338 @@ if TYPE_CHECKING:
         media,
         monitor,
         new_record,
+        physical_options,
         read_json,
+        resolve_physical_disk,
+        resume_physical,
         runtime_file,
     )
 
 assert sys.platform != "win32"
 QEMU = "qemu-system-x86_64"
 QEMU_IMG = "qemu-img"
+_BLOCK_CLASS = Path("/sys/class/block")
+_BLOCK_NUMBERS = Path("/sys/dev/block")
+_SYS_DEVICES = Path("/sys/devices")
+_DEVICES = Path("/dev")
+_UDEV = Path("/run/udev/data")
+_PROC = Path("/proc")
+_BOOT_ID = Path("/proc/sys/kernel/random/boot_id")
+_MOUNTS = Path("/proc/self/mountinfo")
+_SWAPS = Path("/proc/swaps")
+_FSTAB = Path("/etc/fstab")
+_BOOT_MOUNTS = {"/boot", "/boot/efi", "/efi"}
+_SYSTEM_MOUNTS = _BOOT_MOUNTS | {"/"}
+_BOOT_PARTITION_TYPES = {
+    "c12a7328-f81f-11d2-ba4b-00a0c93ec93b",  # EFI system
+    "21686148-6449-6e6f-744e-656564454649",  # BIOS boot
+    "9e1a2d38-c612-4316-aa26-8b49521e5a8b",  # PReP boot
+    "bc13c2ff-59e6-4262-a352-b275fd6f7172",  # Extended Boot Loader Partition
+}
+_PHYSICAL_FILE = "/dev/fdset/4"
+# Linux UAPI (linux/fs.h), for x86-64: _IOR(0x12, 128, __u64).
+_BLKGETDISKSEQ = 0x80081280
+_UNKNOWN_USE = "호스트 시스템 디스크 또는 사용 상태를 확인할 수 없습니다."
+
+
+def _device_number(info):
+    return f"{os.major(info.st_rdev)}:{os.minor(info.st_rdev)}"
+
+
+def _unescape(text):
+    return re.sub(r"\\([0-7]{3})", lambda m: chr(int(m[1], 8)), text)
+
+
+def _device_source(text):
+    path = Path(_unescape(text))
+    if _DEVICES not in path.parents:
+        return None
+    try:
+        info = path.stat()
+    except FileNotFoundError:
+        return None
+    return _device_number(info) if stat.S_ISBLK(info.st_mode) else None
+
+
+def _lsblk_partition_info():
+    output = subprocess.check_output(
+        [
+            "lsblk",
+            "-J",
+            "-l",
+            "-o",
+            "MAJ:MIN,TYPE,PARTTYPE,PARTFLAGS,UUID,LABEL,PARTUUID,PARTLABEL",
+        ],
+        timeout=4,
+    )
+    rows = json.loads(output)["blockdevices"]
+    return {row["maj:min"]: row for row in rows}
+
+
+def _partition_boot_use(row):
+    parttype = row.get("parttype")
+    if row.get("type") != "part" or not isinstance(parttype, str):
+        return "부팅 파티션 유형을 확인할 수 없습니다."
+    # util-linux omits PARTFLAGS when its value is zero.
+    flags = int(row["partflags"] or "0", 16)
+    if parttype.lower().startswith("0x"):
+        boot = int(parttype, 16) in (0x41, 0xEA, 0xEF) or bool(flags & 0x80)
+    else:
+        parttype = str(uuid.UUID(parttype))
+        boot = parttype in _BOOT_PARTITION_TYPES or bool(flags & 0x5)
+    return "EFI 또는 BIOS 부팅 파티션이 있는 디스크입니다." if boot else None
+
+
+def _fstab_boot_use(rows):
+    try:
+        entries = _FSTAB.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    except FileNotFoundError:
+        return set()
+    used = set()
+    for line in entries:
+        fields = line.split()
+        if (
+            len(fields) < 2
+            or fields[0].startswith("#")
+            or _unescape(fields[1]).rstrip("/") not in _BOOT_MOUNTS
+        ):
+            continue
+        source = fields[0]
+        key, _, value = source.partition("=")
+        if key in ("UUID", "LABEL", "PARTUUID", "PARTLABEL"):
+            value = _unescape(value.strip("\"'"))
+            matches = {
+                number for number, row in rows.items() if value and row.get(key.lower()) == value
+            }
+        else:
+            number = _device_source(source)
+            matches = {number} if number else set()
+        if not matches:
+            raise ValueError
+        used.update(matches)
+    return used
+
+
+def _open_block_devices():
+    own_pid = str(os.getpid())
+    used = set()
+    for process in _PROC.iterdir():
+        if not process.name.isdecimal() or process.name == own_pid:
+            continue
+        try:
+            descriptors = list((process / "fd").iterdir())
+        except OSError:
+            continue
+        for descriptor in descriptors:
+            try:
+                info = descriptor.stat()
+            except OSError:
+                continue
+            if stat.S_ISBLK(info.st_mode):
+                used.add(_device_number(info))
+    return used
+
+
+def _physical_use():
+    used: dict[str, str] = {}
+    root_known = False
+    for line in _MOUNTS.read_text(encoding="utf-8", errors="surrogateescape").splitlines():
+        fields = line.split()
+        if len(fields) < 10:
+            raise ValueError
+        separator = fields.index("-", 6)
+        # btrfs and FUSE can publish an anonymous major:minor; resolve the block source too.
+        numbers = {fields[2]}
+        if source := _device_source(fields[separator + 2]):
+            numbers.add(source)
+        mount = fields[4]
+        if mount in _SYSTEM_MOUNTS:
+            if not any((_BLOCK_NUMBERS / n).exists() for n in numbers):
+                raise ValueError
+            root_known |= mount == "/"
+        for number in numbers:
+            if mount in _SYSTEM_MOUNTS:
+                used[number] = "호스트 시스템 디스크입니다."
+            else:
+                used.setdefault(number, "호스트에 마운트된 디스크입니다.")
+    header, *rows = _SWAPS.read_text(encoding="utf-8", errors="surrogateescape").splitlines()
+    if not root_known or header.split()[:2] != ["Filename", "Type"]:
+        raise ValueError
+    for row in rows:
+        source, kind, *_ = row.split()
+        if kind == "partition":
+            number = _device_source(source)
+            if not number:
+                raise ValueError
+            used[number] = "호스트 스왑 디스크입니다."
+    partitions = _lsblk_partition_info()
+    for number in _fstab_boot_use(partitions):
+        used[number] = "호스트의 fstab에 등록된 부팅 디스크입니다."
+    for number in _open_block_devices():
+        used.setdefault(number, "다른 호스트 프로세스가 열어 둔 디스크입니다.")
+    return used, partitions
+
+
+def _scan_physical_use():
+    try:
+        used, partitions = _physical_use()
+        return used, partitions, str(uuid.UUID(_BOOT_ID.read_text().strip())), None
+    except (OSError, ValueError, IndexError, KeyError, TypeError, subprocess.SubprocessError):
+        return {}, {}, "", _UNKNOWN_USE
+
+
+def _disk_label(device, label):
+    try:
+        return (device / "device" / label).read_text(errors="replace").strip()[:256]
+    except OSError:
+        return ""
+
+
+def _udev_disk_labels(number):
+    try:
+        lines = (_UDEV / f"b{number}").read_text(errors="replace").splitlines()
+    except OSError:
+        return {}
+    labels = {}
+    for line in lines:
+        key, _, value = line.partition("=")
+        if key in ("E:ID_MODEL", "E:ID_SERIAL_SHORT"):
+            labels[key] = value.strip()[:256]
+    return labels
+
+
+def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
+    device = entry.resolve(strict=True)
+    virtual = _SYS_DEVICES / "virtual"
+    # Native NVMe multipath publishes its whole namespace under this virtual directory.
+    multipath = virtual / "nvme-subsystem" in device.parents and re.fullmatch(
+        r"nvme\d+n\d+", entry.name
+    )
+    if _SYS_DEVICES not in device.parents or (virtual in device.parents and not multipath):
+        return None
+    settings = (device / "uevent").read_text().splitlines()
+    path = _DEVICES / entry.name
+    if (
+        "DEVTYPE=disk" not in settings
+        or f"DEVNAME={entry.name}" not in settings
+        or _disk_label(device, "type") in ("4", "5")
+    ):
+        return None
+    number, sequence, size, inode, filesystem = "", 0, 0, 0, 0
+    reason = scan_error
+    try:
+        if re.fullmatch(r"nvme\d+c\d+n\d+|mmcblk\d+(?:boot\d+|rpmb|gp\d+)", entry.name) or (
+            (device / "hidden").is_file() and (device / "hidden").read_text().strip() != "0"
+        ):
+            reason = "호스트의 보조 또는 숨겨진 블록 장치입니다."
+        number = (device / "dev").read_text().strip()
+        size = max(0, int((device / "size").read_text()) * 512)
+        sequence = int((device / "diskseq").read_text())
+        info = path.lstat()
+        inode, filesystem = info.st_ino, info.st_dev
+        if not stat.S_ISBLK(info.st_mode) or _device_number(info) != number or sequence <= 0:
+            raise ValueError
+        members = [device, *(p for p in device.iterdir() if (p / "partition").is_file())]
+        for member in members:
+            member_number = (member / "dev").read_text().strip()
+            if member_number in used:
+                reason = used[member_number]
+                break
+            if any((member / "holders").iterdir()):
+                reason = "호스트가 사용 중인 하위 블록 장치가 있습니다."
+                break
+            if reason is None and member != device:
+                reason = _partition_boot_use(partitions.get(member_number, {}))
+        if reason is None and (
+            size < 512 or (device / "queue" / "logical_block_size").read_text().strip() != "512"
+        ):
+            reason = "논리 섹터가 512바이트인 디스크만 연결할 수 있습니다."
+        if reason is None and (
+            (device / "ro").read_text().strip() != "0" or not os.access(path, os.R_OK | os.W_OK)
+        ):
+            reason = "호스트 실행 계정에 장치 읽기·쓰기 권한이 없습니다."
+    except (OSError, ValueError, KeyError, TypeError):
+        reason = reason or _UNKNOWN_USE
+
+    labels = _udev_disk_labels(number) if number else {}
+    model = _disk_label(device, "model") or labels.get("E:ID_MODEL", "")
+    serial = _disk_label(device, "serial") or labels.get("E:ID_SERIAL_SHORT", "")
+    identity = json.dumps(
+        [boot_id, str(path), number, sequence, inode, filesystem, size, model, serial]
+    )
+    disk = {
+        "id": hashlib.sha256(identity.encode()).hexdigest(),
+        "path": str(path),
+        "size": size,
+        "model": model,
+        "serial": serial,
+    }
+    if not reason:
+        try:
+            if int((device / "diskseq").read_text()) != sequence:
+                reason = _UNKNOWN_USE
+        except (OSError, ValueError):
+            reason = _UNKNOWN_USE
+    if reason:
+        disk["blocked_reason"] = reason
+    return disk, sequence
+
+
+def physical_disks():
+    used, partitions, boot_id, scan_error = _scan_physical_use()
+    result = []
+    for entry in sorted(_BLOCK_CLASS.iterdir()):
+        try:
+            snapshot = _disk_snapshot(entry, used, partitions, boot_id, scan_error)
+        except FileNotFoundError:
+            # A device can disappear during enumeration. Start always checks again.
+            continue
+        if snapshot is not None:
+            result.append(snapshot[0])
+    return result
+
+
+@contextmanager
+def _claim_physical(disk):
+    path = Path(disk["path"])
+    with ExitStack() as stack:
+        try:
+            pin = os.open(path, os.O_PATH | os.O_NOFOLLOW)
+            stack.callback(os.close, pin)
+            before = os.fstat(pin)
+            if not stat.S_ISBLK(before.st_mode):
+                raise ValueError
+            # A whole-disk O_EXCL claim also rejects kernel users of its partitions.
+            # QEMU inherits this open file description and holds the claim until exit.
+            fd = os.open(f"/proc/self/fd/{pin}", os.O_RDWR | os.O_EXCL)
+            stack.callback(os.close, fd)
+            after = os.fstat(fd)
+            if (after.st_dev, after.st_ino, after.st_rdev) != (
+                before.st_dev,
+                before.st_ino,
+                before.st_rdev,
+            ) or not stat.S_ISBLK(after.st_mode):
+                raise ValueError
+            sequence = int.from_bytes(fcntl.ioctl(fd, _BLKGETDISKSEQ, bytes(8)), sys.byteorder)
+            snapshot = _disk_snapshot(_BLOCK_CLASS / path.name, *_scan_physical_use())
+            if snapshot is None:
+                raise ValueError
+            current, current_sequence = snapshot
+            node = path.lstat()
+            if (
+                current.get("blocked_reason")
+                or current["id"] != disk["id"]
+                or sequence != current_sequence
+                or (node.st_dev, node.st_ino, node.st_rdev)
+                != (after.st_dev, after.st_ino, after.st_rdev)
+                or not stat.S_ISBLK(node.st_mode)
+            ):
+                raise ValueError
+        except (OSError, ValueError) as exc:
+            raise Conflict(
+                "실제 디스크가 변경되었거나 호스트에서 배타적으로 열 수 없습니다."
+            ) from exc
+        yield fd
 
 
 def new_disk(path):
@@ -243,7 +569,7 @@ def drives(stack, image, config):
     return fds, args
 
 
-def launch(image, config, caps):
+def launch(image, config, caps, physical_disk_id=None):
     record = new_record(image, config, caps)
     vm_id = record["vm_id"]
     with ExitStack() as stack:
@@ -252,6 +578,18 @@ def launch(image, config, caps):
         log = stack.enter_context(runtime_file("launch.log"))
         log.truncate(0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
+        if physical_disk_id is not None:
+            disk = resolve_physical_disk(physical_disk_id)
+            fd = stack.enter_context(_claim_physical(disk))
+            record.update(physical_disk=disk, physical_filename=_PHYSICAL_FILE)
+            fds.append(fd)
+            args.extend(
+                [
+                    "-add-fd",
+                    f"fd={fd},set=4,opaque={disk['id']}",
+                    *physical_options(config, _PHYSICAL_FILE),
+                ]
+            )
         write_json(RECORD, record)
         if caps["graphics"]:
             args.extend(["-vga", "std", "-vnc", "unix:vnc.sock"])
@@ -283,27 +621,43 @@ def launch(image, config, caps):
             stdout=subprocess.DEVNULL,
             stderr=log,
         )
-    for _ in range(100):
-        if proc.poll() is not None:
-            with checked_file(Path("launch.log")) as output:
-                detail = output.read(512).decode(errors="replace")
-            raise Conflict(f"QEMU가 종료되었습니다. {detail}")
-        try:
-            with monitor(vm_id) as stream:
-                command(stream, "query-status")
-                return record
-        except (FileNotFoundError, ConnectionRefusedError):
-            time.sleep(0.05)
-    raise TimeoutError("QMP 시작 대기 시간 초과")
+    started = False
+    try:
+        for _ in range(100):
+            if proc.poll() is not None:
+                with checked_file(Path("launch.log")) as output:
+                    detail = output.read(512).decode(errors="replace")
+                raise Conflict(f"QEMU가 종료되었습니다. {detail}")
+            try:
+                with monitor(vm_id) as stream:
+                    if physical_disk_id is not None:
+                        resume_physical(stream, record)
+                    else:
+                        command(stream, "query-status")
+                    started = True
+                    return record
+            except (FileNotFoundError, ConnectionRefusedError):
+                time.sleep(0.05)
+        raise TimeoutError("QMP 시작 대기 시간 초과")
+    finally:
+        if physical_disk_id is not None and not started and proc.poll() is None:
+            proc.kill()
+            proc.wait(timeout=2)
 
 
 def mounted_iso(stream, record):
     # UUID는 실행을 식별한다. fdset 태그로 영구 VM과 미디어도 실행 기록에 대조한다.
-    tags = {
-        item["fdset-id"]: fd.get("opaque")
-        for item in command(stream, "query-fdsets")
-        for fd in item["fds"]
-    }
+    fdsets = command(stream, "query-fdsets")
+    tags = {item["fdset-id"]: fd.get("opaque") for item in fdsets for fd in item["fds"]}
+    physical_tags = [
+        fd.get("opaque") for item in fdsets if item["fdset-id"] == 4 for fd in item["fds"]
+    ]
+    disk = record.get("physical_disk")
+    if disk is not None:
+        if record.get("physical_filename") != _PHYSICAL_FILE or physical_tags != [disk["id"]]:
+            raise ValueError("실행 중인 실제 디스크 식별자가 다릅니다.")
+    elif physical_tags:
+        raise ValueError("실행 기록에 없는 실제 디스크를 발견했습니다.")
     if tags.get(1) != record.get("machine_id"):
         raise ValueError("실행 중인 디스크의 가상 머신 ID가 다릅니다.")
     if not record.get("machine_id"):

@@ -54,11 +54,13 @@ from ssd_studio.services.vms import (
     DiskGb,
     IsoName,
     MachineId,
+    PhysicalDiskId,
     VmGuest,
     VmIsoUpload,
     VmMachineParameters,
     VmMachineSettings,
     VmPayload,
+    VmPhysicalDisks,
     VmService,
     VmStatus,
     VmTarget,
@@ -127,6 +129,14 @@ class VmMachineUpdate(VmMachineSettings, VmMutation):
 
 class VmMachineStart(VmMutation):
     machine_id: MachineId
+    physical_disk_id: PhysicalDiskId | None = None
+    confirmed: bool = Field(default=False, strict=True)
+
+    @model_validator(mode="after")
+    def _validate_disk_confirmation(self) -> Self:
+        if (self.physical_disk_id is not None) != self.confirmed:
+            raise ValueError("실제 디스크를 선택하고 원본에 쓰는 작업을 확인하세요.")
+        return self
 
 
 def _confirmed(value: object) -> Literal[True]:
@@ -138,7 +148,8 @@ def _confirmed(value: object) -> Literal[True]:
 VmConfirmed = Annotated[Literal[True], BeforeValidator(_confirmed)]
 
 
-class VmMachineDelete(VmMachineStart):
+class VmMachineDelete(VmMutation):
+    machine_id: MachineId
     confirmed: VmConfirmed
 
 
@@ -284,6 +295,12 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     @router.get("/vms/status")
     async def vm_status(environment_id: str) -> VmStatus:
         return await services.vms.status(environment_id)
+
+    @router.get("/vms/physical-disks")
+    async def vm_physical_disks(
+        target: Annotated[VmDestination, Query()],
+    ) -> VmPhysicalDisks:
+        return await services.vms.physical_disks(target.environment_id, target.target_version)
 
     @router.post("/vms/start")
     async def start_vm(body: VmStart) -> VmStatus:

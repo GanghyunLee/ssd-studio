@@ -1,6 +1,7 @@
 """Windows VM adapter. Executed after vm_host and vm_win_storage in an isolated interpreter."""
 
 import ctypes
+import hashlib
 import io
 import json
 import os
@@ -10,6 +11,7 @@ import sys
 import threading
 import time
 import uuid
+from collections import Counter
 from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -35,7 +37,10 @@ if TYPE_CHECKING:
         media,
         monitor,
         new_record,
+        physical_options,
         read_json,
+        resolve_physical_disk,
+        resume_physical,
         runtime_file,
     )
     from ssd_studio.services.vm_win_storage import (
@@ -53,6 +58,108 @@ import msvcrt
 
 _WINSOCK = ctypes.WinDLL("ws2_32")
 _NO_WINDOW = subprocess.CREATE_NO_WINDOW
+_DISK_QUERY_TIMEOUT = 7
+_QMP_START_TIMEOUT = 7
+
+
+def _powershell_path():
+    return Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
+
+
+# Use the Storage provider's disk metadata. QEMU's Windows host_device opens
+# with FILE_SHARE_READ, so the second check must never ask for write access.
+# https://learn.microsoft.com/windows-hardware/drivers/storage/msft-disk
+# https://github.com/qemu/qemu/blob/master/block/file-win32.c
+_DISK_QUERY = """
+$ErrorActionPreference = 'Stop'
+$ProgressPreference = 'SilentlyContinue'
+[Console]::OutputEncoding = [Text.UTF8Encoding]::new($false)
+$disks = @(Get-Disk | ForEach-Object {
+    [pscustomobject]@{
+        Number=$_.Number; Path=$_.Path; UniqueId=$_.UniqueId; Serial=$_.SerialNumber
+        Model=$_.Model; FriendlyName=$_.FriendlyName; Size=$_.Size; Bus=[string]$_.BusType
+        Sector=$_.LogicalSectorSize; Offline=$_.IsOffline; ReadOnly=$_.IsReadOnly
+        Boot=$_.IsBoot; System=$_.IsSystem; FirmwareBoot=$_.BootFromDisk; Clustered=$_.IsClustered
+    }
+})
+ConvertTo-Json -InputObject $disks -Compress
+"""
+_PHYSICAL_BUSES = {"ata", "mmc", "nvme", "sas", "sata", "scsi", "sd", "usb"}
+
+
+def _disk_text(value):
+    return value.strip() if isinstance(value, str) else ""
+
+
+def _physical_block_reason(row, unique, device_path, unique_id):
+    if any(row.get(field) is True for field in ("Boot", "System", "FirmwareBoot")):
+        return "호스트 부팅 또는 시스템 디스크입니다."
+    if row.get("Clustered") is True:
+        return "Windows 클러스터에서 사용하는 디스크입니다."
+    if any(
+        row.get(field) is not False for field in ("Boot", "System", "FirmwareBoot", "Clustered")
+    ):
+        return "호스트 시스템 디스크인지 확인할 수 없습니다."
+    if not unique or not device_path or not unique_id:
+        return "디스크를 고유하게 식별할 수 없습니다."
+    if _disk_text(row.get("Bus")).casefold() not in _PHYSICAL_BUSES:
+        return "실제 디스크로 확인할 수 없는 버스입니다."
+    if row.get("Offline") is not True:
+        return "Windows에서 오프라인 상태인 디스크만 연결할 수 있습니다."
+    if row.get("ReadOnly") is not False:
+        return "디스크 쓰기 가능 상태를 확인할 수 없습니다."
+    sector = row.get("Sector")
+    if type(sector) is not int or sector != 512:
+        return "512바이트 논리 섹터 디스크만 연결할 수 있습니다."
+    size = row.get("Size")
+    if type(size) is not int or size <= 0 or size % 512:
+        return "디스크 크기를 확인할 수 없습니다."
+    return None
+
+
+def physical_disks():
+    result = subprocess.run(
+        [str(_powershell_path()), "-NoProfile", "-NonInteractive", "-Command", _DISK_QUERY],
+        stdin=subprocess.DEVNULL,
+        capture_output=True,
+        timeout=_DISK_QUERY_TIMEOUT,
+        creationflags=_NO_WINDOW,
+    )
+    if result.returncode:
+        raise ValueError(
+            "Windows 실제 디스크 목록을 읽지 못했습니다. 실행 계정의 저장소 조회 권한을 확인하세요."
+        )
+    rows = json.loads(result.stdout)
+    if not isinstance(rows, list) or any(not isinstance(row, dict) for row in rows):
+        raise ValueError("Windows 저장소에서 올바른 디스크 목록을 받지 못했습니다.")
+    numbers = Counter(row["Number"] for row in rows if type(row.get("Number")) is int)
+    paths = Counter(_disk_text(row.get("Path")).casefold() for row in rows)
+    ids = Counter(_disk_text(row.get("UniqueId")).casefold() for row in rows)
+    boot_known = any(row.get("Boot") is True for row in rows)
+    system_known = any(row.get("System") is True for row in rows)
+    disks = {}
+    for row in rows:
+        number = row.get("Number")
+        if type(number) is not int or not 0 <= number < 2**32 - 1 or number in disks:
+            continue
+        device_path = _disk_text(row.get("Path")).casefold()
+        unique_id = _disk_text(row.get("UniqueId")).casefold()
+        serial = _disk_text(row.get("Serial"))
+        size = row.get("Size")
+        identity = json.dumps([number, device_path, unique_id, serial, size])
+        unique = numbers[number] == paths[device_path] == ids[unique_id] == 1
+        reason = _physical_block_reason(row, unique, device_path, unique_id)
+        if reason is None and not (boot_known and system_known):
+            reason = "Windows 부팅 및 시스템 디스크를 확인할 수 없습니다."
+        disks[number] = {
+            "id": hashlib.sha256(identity.encode()).hexdigest(),
+            "path": rf"\\.\PhysicalDrive{number}",
+            "model": _disk_text(row.get("Model")) or _disk_text(row.get("FriendlyName")),
+            "serial": serial,
+            "size": size if type(size) is int and size >= 0 else 0,
+            "blocked_reason": reason,
+        }
+    return [disks[number] for number in sorted(disks)]
 
 
 def _find_tool(name):
@@ -226,6 +333,11 @@ def _disk_path(machine_id):
 
 
 def mounted_iso(stream, record):
+    if (
+        record.get("physical_disk")
+        and record["physical_disk"]["path"] != record["physical_filename"]
+    ):
+        raise ValueError("실행 중인 Windows 실제 디스크 경로가 다릅니다.")
     disk = _disk_path(record["machine_id"])
     with checked_file(disk) as handle:
         if file_id(handle) != record["disk_id"]:
@@ -258,6 +370,25 @@ def _attach_job():
     # The guardian process owns this non-inheritable handle for its lifetime.
 
 
+def _qemu_error(log):
+    log.seek(0)
+    return Conflict(log.read(512).decode(errors="replace") or "Windows QEMU가 종료되었습니다.")
+
+
+def _resume_guarded(proc, record, log):
+    deadline = time.monotonic() + _QMP_START_TIMEOUT
+    while time.monotonic() < deadline:
+        if proc.poll() is not None:
+            raise _qemu_error(log)
+        try:
+            with monitor(record["vm_id"]) as stream:
+                resume_physical(stream, record)
+            return
+        except (ConnectionRefusedError, ConnectionResetError):
+            time.sleep(0.05)
+    raise TimeoutError("Windows VM 실제 디스크의 QMP 준비 대기 시간이 초과되었습니다.")
+
+
 def _run_guarded(record):
     _attach_job()
     config = machine(record["machine_id"])
@@ -288,8 +419,16 @@ def _run_guarded(record):
             record["iso_id"] = file_id(cd)
             filename = str(ISOS / config["iso"]).replace(",", ",,")
             args.extend(cd_options(config, filename))
-        write_json(RECORD, record)
-        original = RECORD.stat().st_ino
+        selection = record.pop("physical_disk_id", None)
+        original = 0
+        if selection:
+            physical = resolve_physical_disk(selection)
+            record["physical_disk"] = physical
+            record["physical_filename"] = physical["path"]
+            args.extend(physical_options(config, physical["path"]))
+        else:
+            write_json(RECORD, record)
+            original = RECORD.stat().st_ino
         log = stack.enter_context(runtime_file("launch.log"))
         log.truncate(0)
         with subprocess.Popen(
@@ -314,6 +453,15 @@ def _run_guarded(record):
                 if k in os.environ
             },
         ) as proc:
+            try:
+                if selection:
+                    _resume_guarded(proc, record, log)
+                    write_json(RECORD, record)
+                    original = RECORD.stat().st_ino
+            except BaseException:
+                with suppress(OSError):
+                    proc.kill()
+                raise
             # The controller replaces the instance record after a QMP-confirmed
             # eject. Keep the ISO pinned only while it is actually attached.
             while config["iso"] and proc.poll() is None:
@@ -330,8 +478,7 @@ def _run_guarded(record):
                                 tray.close()
                                 break
             if proc.wait():
-                log.seek(0)
-                raise Conflict(log.read(512).decode(errors="replace"))
+                raise _qemu_error(log)
 
 
 def _guardian(vm_id):
@@ -372,12 +519,14 @@ exit $result.ReturnValue
 """
 
 
-def launch(image, config, caps):
+def launch(image, config, caps, physical_disk_id=None):
     if image or not config:
         raise Conflict("Windows에서는 영구 가상 머신만 실행할 수 있습니다.")
     record = new_record(None, config, caps)
     vm_id = record["vm_id"]
     record["disk_id"] = config["inode"]
+    if physical_disk_id:
+        record["physical_disk_id"] = physical_disk_id
     script = Path(f"manager-{vm_id}.py")
     failure = Path("failure.json")
     failure.unlink(missing_ok=True)
@@ -397,9 +546,8 @@ def launch(image, config, caps):
             "command": subprocess.list2cmdline([sys.executable, "-I", str(script.absolute())]),
             "cwd": os.getcwd(),
         }
-        shell = Path(os.environ["SYSTEMROOT"]) / "System32/WindowsPowerShell/v1.0/powershell.exe"
         result = subprocess.run(
-            [str(shell), "-NoProfile", "-NonInteractive", "-Command", _START],
+            [str(_powershell_path()), "-NoProfile", "-NonInteractive", "-Command", _START],
             input=json.dumps(info).encode("ascii"),
             capture_output=True,
             timeout=8,
@@ -407,16 +555,23 @@ def launch(image, config, caps):
         )
         if result.returncode:
             raise Conflict("Windows WMI에서 VM 관리자를 시작하지 못했습니다.")
-        for _ in range(140):
+        wait = _QMP_START_TIMEOUT + (2 * _DISK_QUERY_TIMEOUT + 2 if physical_disk_id else 0)
+        deadline = time.monotonic() + wait
+        while time.monotonic() < deadline:
             if failure.exists():
                 error = read_json(failure)
                 if error["vm_id"] == vm_id:
                     raise Conflict(f"Windows VM 시작 실패: {error['error']}")
             try:
+                # The guardian owns QMP until it verifies and resumes the guest.
+                # The instance record is published only after it releases QMP.
+                if physical_disk_id and read_json(RECORD).get("vm_id") != vm_id:
+                    time.sleep(0.05)
+                    continue
                 with monitor(vm_id) as stream:
                     command(stream, "query-status")
                     return read_json(RECORD)
-            except (ConnectionRefusedError, ConnectionResetError):
+            except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
                 time.sleep(0.05)
         raise TimeoutError("Windows VM 관리자와 QMP 시작 대기 시간 초과")
     finally:

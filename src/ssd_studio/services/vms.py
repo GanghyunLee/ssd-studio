@@ -35,6 +35,7 @@ _MAX_UPLOAD_REPLY = 16_384
 _MAX_WINDOWS_PREFIX = 256 * 1024
 _WINDOWS_REQUEST_BYTES = 4096
 _VERSIONED_ACTIONS = {
+    "physical_disks",
     "start",
     "create",
     "update",
@@ -84,6 +85,7 @@ def _machine_id(value: str) -> str:
 
 IsoName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_iso_filename)]
 MachineId = Annotated[str, Field(min_length=36, max_length=36), AfterValidator(_machine_id)]
+PhysicalDiskId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DiskGb = Annotated[int, Field(strict=True, ge=1, le=2048)]
 VmGuest = Literal["linux", "windows-server-2025"]
 VmPlatform = Literal["linux", "windows"]
@@ -125,6 +127,19 @@ class VmTarget(BaseModel):
     platform: VmPlatform
 
 
+class VmPhysicalDisk(BaseModel):
+    id: PhysicalDiskId
+    path: str = Field(min_length=1)
+    model: str
+    serial: str
+    size: int = Field(ge=0, strict=True)
+    blocked_reason: str | None = None
+
+
+class VmPhysicalDisks(BaseModel):
+    disks: list[VmPhysicalDisk]
+
+
 class VmStatus(BaseModel):
     environment_id: str
     state: Literal["running", "stopped", "unknown"]
@@ -137,6 +152,7 @@ class VmStatus(BaseModel):
     machines: list[VmMachine] = Field(default_factory=list)
     isos: list[IsoName] = Field(default_factory=list)
     machine_id: MachineId | None = None
+    physical_disk: VmPhysicalDisk | None = None
     iso: IsoName | None = None
     qemu_version: str | None = None
     qemu_img: bool = False
@@ -279,6 +295,11 @@ class VmService:
         if action in _VERSIONED_ACTIONS and target_version != target.target_version:
             raise _environment_changed()
         env = self._environments.get(environment_id)
+        if env.kind == "wsl" and (
+            action == "physical_disks"
+            or (action == "machine_start" and "physical_disk_id" in value)
+        ):
+            raise InvalidRequestError("WSL에서는 실제 디스크를 연결할 수 없습니다.")
         data = json.dumps([action, value, env.kind == "wsl"]).encode()
         request = base64.b64encode(data).decode("ascii")
         if target.platform == "windows":
@@ -294,6 +315,39 @@ class VmService:
         # 배포와 동일한 비대화형 전송 정책(고정된 배포판 또는 호스트 키 검증, PTY 없음).
         return self._environments.deployment_launch(environment_id, "exec " + shlex.join(argv))
 
+    async def _exchange(
+        self,
+        environment_id: str,
+        action: str,
+        value: str | VmPayload,
+        target_version: str | None,
+    ) -> dict[str, object]:
+        _, spec = self._launch(environment_id, action, value, target_version)
+        version = self._version(environment_id)
+        # Windows의 관리자는 장치를 열기 전후에 별도로 저장소 상태를 조회한다.
+        attaching = action == "machine_start" and "physical_disk_id" in value
+        result = await self._exec.run_spec(spec, timeout=40 if attaching else 25)
+        if version != self._version(environment_id):
+            raise UnavailableError("SSH 접속 설정이 바뀌었습니다. 대상을 다시 선택하세요.")
+        if result.timed_out:
+            raise UnavailableError("요청 시간이 초과되었습니다. 다시 조회하세요.")
+        if result.exit_code != 0 or result.truncated:
+            if environment_id.startswith("ssh:") and result.exit_code == 255:
+                raise UnavailableError("SSH 연결과 호스트 키, 공개 키 인증을 확인하세요.")
+            if spec.stdin_prefix:
+                raise UnavailableError("Windows 대상에 Python 3.12 이상이 필요합니다.")
+            raise UnavailableError("대상의 Linux 환경과 Python 3 설치를 확인하세요.")
+        return _host_reply(result.stdout)
+
+    async def physical_disks(
+        self, environment_id: str, target_version: str | None
+    ) -> VmPhysicalDisks:
+        try:
+            data = await self._exchange(environment_id, "physical_disks", "", target_version)
+            return VmPhysicalDisks.model_validate(data)
+        except ValueError as exc:
+            raise UnavailableError("실행 대상의 실제 디스크 목록을 확인할 수 없습니다.") from exc
+
     async def _request(
         self,
         environment_id: str,
@@ -302,25 +356,7 @@ class VmService:
         target_version: str | None = None,
     ) -> VmStatus:
         try:
-            _, spec = self._launch(environment_id, action, value, target_version)
-            version = self._version(environment_id)
-            result = await self._exec.run_spec(spec, timeout=25)
-            if version != self._version(environment_id):
-                return _unknown(
-                    environment_id, "SSH 접속 설정이 바뀌었습니다. 대상을 다시 선택하세요."
-                )
-            if result.timed_out:
-                return _unknown(environment_id, "요청 시간이 초과되었습니다. 다시 조회하세요.")
-            if result.exit_code != 0 or result.truncated:
-                if environment_id.startswith("ssh:") and result.exit_code == 255:
-                    return _unknown(
-                        environment_id,
-                        "SSH 연결과 호스트 키, 공개 키 인증을 확인한 후 다시 조회하세요.",
-                    )
-                if spec.stdin_prefix:
-                    return _unknown(environment_id, "Windows 대상에 Python 3.12 이상이 필요합니다.")
-                return _unknown(environment_id, "대상의 Linux 환경과 Python 3 설치를 확인하세요.")
-            data = _host_reply(result.stdout)
+            data = await self._exchange(environment_id, action, value, target_version)
             status = VmStatus.model_validate({**data, "environment_id": environment_id})
             if status.state == "running" and (
                 not status.vm_id or bool(status.image) == bool(status.machine_id)

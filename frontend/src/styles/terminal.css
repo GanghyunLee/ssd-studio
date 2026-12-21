@@ -628,6 +628,20 @@
   flex-basis: 8rem;
 }
 
+.ss-vm-disk-summary {
+  overflow-wrap: anywhere;
+  padding: 8px;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+}
+
+.ss-vm-disk-confirm {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  font-weight: 600;
+}
+
 .ss-vm-upload progress {
   width: 100%;
   accent-color: var(--ss-accent);

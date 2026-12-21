@@ -15,8 +15,149 @@ const stopped: VmStatus = {
   kvm: true, whpx: false, tcg: true, graphics: false, free_bytes: 64 * 2 ** 30, accelerator: "kvm", message: "",
 };
 const running: VmStatus = { ...stopped, state: "running", vm_id: "vm1", image: "guest.raw" };
+const diskMachine: VmMachine = {
+  machine_id: "disk-machine", name: "테스트 VM", iso: null, boot: "disk", memory_mb: 4096,
+  cpus: 2, disk_gb: 32, guest: "linux", force_tcg: false,
+};
+const physicalDisk = { id: "a".repeat(64), path: "/dev/sdb", model: "테스트 SSD", serial: "LAB-123", size: 512_000_000_000 };
+const blockedDisk = { ...physicalDisk, id: "b".repeat(64), path: "/dev/sda", serial: "SYSTEM-456", blocked_reason: "시스템 디스크" };
 
 afterEach(() => vi.unstubAllGlobals());
+
+it.each([
+  {
+    target: { id: "ssh:lab", label: "실험실 Linux", platform: "linux", target_version: "original" },
+    disk: physicalDisk, guest: "linux", query: "?environment_id=ssh%3Alab&target_version=original",
+  },
+  {
+    target: { id: "powershell", label: "로컬 Windows", platform: "windows", target_version: null },
+    disk: { ...physicalDisk, path: "\\\\.\\PhysicalDrive2" }, guest: "windows-server-2025", query: "?environment_id=powershell",
+  },
+] as const)("confirms a physical disk start on $target.label and shows the attached disk", async ({ target, disk, guest, query }) => {
+  const user = userEvent.setup();
+  const machine = { ...diskMachine, guest };
+  let status: VmStatus = { ...stopped, environment_id: target.id, machines: [machine], graphics: true };
+  const onOpenConsole = vi.fn();
+  const { calls } = renderStudio(<VmDock active onOpenConsole={onOpenConsole} />, {
+    routes: {
+      "GET /api/studio/vms/targets": [target],
+      "GET /api/studio/vms/status": () => status,
+      "GET /api/studio/vms/physical-disks": { disks: [disk, blockedDisk] },
+      "POST /api/studio/vms/machines/start": () => (status = {
+        ...status, state: "running", vm_id: "with-disk", machine_id: machine.machine_id, physical_disk: disk,
+      }),
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), target.id);
+  await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
+  const dialog = screen.getByRole("dialog", { name: "실제 디스크 연결 후 시작" });
+  expect(dialog).toHaveTextContent(`${machine.name} · ${target.label}`);
+  const select = await within(dialog).findByLabelText("실제 디스크", { selector: "select" });
+  expect(within(select).getByRole("option", { name: /시스템 디스크/ })).toBeDisabled();
+  expect(within(select).getByRole("option", { name: /테스트 SSD · S\/N LAB-123 · 512.0 GB/ })).toHaveTextContent(disk.path);
+  const confirm = within(dialog).getByRole("button", { name: "연결하고 시작" });
+  const checkbox = within(dialog).getByRole("checkbox", { name: "선택한 실제 디스크에 쓰기를 허용합니다" });
+  expect(confirm).toBeDisabled();
+  expect(checkbox).toBeDisabled();
+  await user.selectOptions(select, disk.id);
+  expect(dialog).toHaveTextContent("게스트가 부팅 중에도 디스크에 쓸 수 있습니다");
+  expect(dialog).toHaveTextContent("원본 디스크에 즉시 반영됩니다");
+  expect(confirm).toBeDisabled();
+  await user.click(checkbox);
+  await user.click(confirm);
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  expect(calls.find(({ path }) => path.endsWith("/physical-disks"))?.search).toBe(query);
+  expect(calls.filter(({ path }) => path.endsWith("/machines/start")).map(({ body }) => body)).toEqual([{
+    environment_id: target.id, target_version: target.target_version, machine_id: machine.machine_id,
+    physical_disk_id: disk.id, confirmed: true,
+  }]);
+  expect(screen.getByText(/연결된 실제 디스크/)).toHaveTextContent(disk.path);
+  expect(onOpenConsole).not.toHaveBeenCalled();
+  const console = screen.getByRole("button", { name: "시리얼 콘솔 열기" });
+  await waitFor(() => expect(console).toBeEnabled());
+  await user.click(console);
+  expect(onOpenConsole).toHaveBeenCalledWith(target.id, "with-disk");
+});
+
+it("requires a new physical disk selection on refresh and allows a regular start after a disk query fails", async () => {
+  const user = userEvent.setup();
+  let failQuery = false;
+  let status: VmStatus = { ...stopped, machines: [diskMachine] };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": () => status,
+      "GET /api/studio/vms/physical-disks": () => failQuery
+        ? jsonResponse({ error: { code: "connection_failed", message: "디스크 조회에 실패했습니다" } }, 503)
+        : { disks: [physicalDisk] },
+      "POST /api/studio/vms/machines/start": () => (status = {
+        ...status, state: "running", vm_id: "without-disk", machine_id: diskMachine.machine_id,
+      }),
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
+  const dialog = screen.getByRole("dialog");
+  await user.selectOptions(await within(dialog).findByLabelText("실제 디스크", { selector: "select" }), physicalDisk.id);
+  await user.click(within(dialog).getByRole("checkbox"));
+  const confirm = within(dialog).getByRole("button", { name: "연결하고 시작" });
+  expect(confirm).toBeEnabled();
+  failQuery = true;
+  await user.click(within(dialog).getByRole("button", { name: "디스크 목록 새로고침" }));
+  expect(await within(dialog).findByRole("alert")).toHaveTextContent("디스크 조회에 실패했습니다");
+  expect(confirm).toBeDisabled();
+  failQuery = false;
+  await user.click(within(dialog).getByRole("button", { name: "다시 시도" }));
+  expect(await within(dialog).findByLabelText("실제 디스크", { selector: "select" })).toHaveValue("");
+  expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+  expect(confirm).toBeDisabled();
+  await user.click(within(dialog).getByRole("button", { name: "취소" }));
+  await user.click(screen.getByRole("button", { name: "테스트 VM 시작" }));
+  expect(calls.filter(({ path }) => path.endsWith("/machines/start")).map(({ body }) => body)).toEqual([{
+    environment_id: "ssh:lab", target_version: "original", machine_id: diskMachine.machine_id,
+  }]);
+});
+
+it("clears physical disk confirmation when the SSH target changes and does not offer the action on WSL", async () => {
+  const user = userEvent.setup();
+  let version = "original";
+  FakeWebSocket.reset();
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": () => targets.map((target) => target.id === "ssh:lab" ? { ...target, target_version: version } : target),
+      "GET /api/studio/vms/status": ({ url }: { url: URL }) => ({
+        ...stopped, environment_id: url.searchParams.get("environment_id"), machines: [diskMachine],
+      }),
+      "GET /api/studio/vms/physical-disks": { disks: [physicalDisk] },
+    },
+  });
+  const target = await screen.findByLabelText("VM 실행 대상");
+  const events = FakeWebSocket.last();
+  act(() => events.open());
+  await user.selectOptions(target, "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
+  const dialog = screen.getByRole("dialog");
+  await user.selectOptions(await within(dialog).findByLabelText("실제 디스크", { selector: "select" }), physicalDisk.id);
+  await user.click(within(dialog).getByRole("checkbox"));
+  version = "changed";
+  act(() => events.receive({ type: "environments_changed" }));
+  await waitFor(() => expect(dialog).not.toBeInTheDocument());
+  expect(target).toHaveValue("");
+
+  await user.selectOptions(target, "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
+  expect(await screen.findByLabelText("실제 디스크", { selector: "select" })).toHaveValue("");
+  expect(screen.getByRole("button", { name: "연결하고 시작" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "취소" }));
+
+  await user.selectOptions(target, "wsl:Ubuntu 24.04");
+  expect(await screen.findByRole("button", { name: "테스트 VM 시작" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" })).not.toBeInTheDocument();
+  expect(calls.filter(({ path }) => path.endsWith("/physical-disks")).map(({ search }) => search)).toEqual([
+    "?environment_id=ssh%3Alab&target_version=original", "?environment_id=ssh%3Alab&target_version=changed",
+  ]);
+  expect(calls.some(({ path }) => path.endsWith("/machines/start"))).toBe(false);
+});
 
 it("starts a listed image and confirms an immediate power-off of the verified VM", async () => {
   const user = userEvent.setup();

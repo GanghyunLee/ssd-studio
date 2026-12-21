@@ -11,6 +11,8 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from ssd_studio.services import vms as vm_module
+
 if TYPE_CHECKING:
     from asyncssh import SSHServerProcess
     from conftest import RemoteSession, SshStudio
@@ -95,10 +97,33 @@ async def test_windows_vm_recovers_after_loopback_ssh_restart(
         )
         machine_id = status.machines[0].machine_id
         version = version_for(environment_id)
+        # Only the test's new file can be opened. Windows host_device accepts a file
+        # as a backing store, exercising the same QEMU, guardian and SSH control path.
+        data = root / "run" / "test-data.raw"
+        data.write_bytes(bytes(2**20))
+        disk = {
+            "path": data.name,
+            "id": "a" * 64,
+            "size": data.stat().st_size,
+            "model": "Temporary test data",
+            "serial": "test",
+        }
+        mock_inventory = f"\ndef physical_disks(): return [{disk!r}]\n".encode()
+        source = vm_module._windows_sources() + f"WINDOWS += {mock_inventory!r}; "
+        monkeypatch.setattr(vm_module, "_windows_sources", lambda: source)
+        allow("physical_disks", "")
+        selection = (await vms.physical_disks(environment_id, version)).disks[0]
+        assert selection.path == data.name
         allow("status", "")
-        allow("machine_start", {"machine_id": machine_id})
-        status = await vms.start_machine(environment_id, {"machine_id": machine_id}, version)
+        request: VmPayload = {
+            "machine_id": machine_id,
+            "physical_disk_id": selection.id,
+            "confirmed": True,
+        }
+        allow("machine_start", request)
+        status = await vms.start_machine(environment_id, request, version)
         assert status.state == "running" and status.vm_id, status.message
+        assert status.physical_disk == selection
         vm_id = status.vm_id
         allow("graphics", vm_id)
 
@@ -115,6 +140,7 @@ async def test_windows_vm_recovers_after_loopback_ssh_restart(
         recovered = await vms.status(environment_id)
         assert recovered.state == "running" and recovered.vm_id == vm_id, recovered.message
         assert recovered.machine_id == machine_id and recovered.iso == name
+        assert recovered.physical_disk == selection
         assert recovered.accelerator == status.accelerator
         async with vms.open_graphics(environment_id, vm_id, version) as pipe:
             assert await asyncio.wait_for(pipe.stdout.readexactly(12), 8) == b"RFB 003.008\n"
@@ -126,6 +152,7 @@ async def test_windows_vm_recovers_after_loopback_ssh_restart(
                     local, {"vm_id": status.vm_id, "action": "force", "confirmed": True}
                 )
             assert status.state == "stopped", status.message
+            assert status.physical_disk is None
             status = await vms.delete_machine(local, {"machine_id": machine_id, "confirmed": True})
             assert all(machine.machine_id != machine_id for machine in status.machines)
         if name:

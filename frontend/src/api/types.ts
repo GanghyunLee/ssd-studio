@@ -240,6 +240,15 @@ export interface VmIsoUpload {
   sha256: string;
 }
 
+export interface VmPhysicalDisk {
+  id: string;
+  path: string;
+  model: string;
+  serial: string;
+  size: number;
+  blocked_reason?: string | null;
+}
+
 export interface VmStatus {
   environment_id: string;
   state: "running" | "stopped" | "unknown";
@@ -247,6 +256,7 @@ export interface VmStatus {
   machine_id: string | null;
   image: string | null;
   iso: string | null;
+  physical_disk?: VmPhysicalDisk | null;
   images: string[];
   machines: VmMachine[];
   isos: string[];

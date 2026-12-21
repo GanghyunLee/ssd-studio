@@ -33,6 +33,7 @@ import type {
   VmIsoUpload,
   VmMachineInput,
   VmMachineSettings,
+  VmPhysicalDisk,
   VmPowerAction,
   VmStatus,
   VmTarget,
@@ -151,6 +152,8 @@ export function createStudioApi(http: HttpClient) {
     listVmTargets: (signal?: AbortSignal) => http.get<VmTarget[]>("/vms/targets", { signal }),
     getVmStatus: (environmentId: string, signal?: AbortSignal) =>
       http.get<VmStatus>("/vms/status", { query: { environment_id: environmentId }, signal }),
+    listVmPhysicalDisks: (target: VmTarget, signal?: AbortSignal) =>
+      http.get<{ disks: VmPhysicalDisk[] }>("/vms/physical-disks", { query: vmTargetInput(target), signal }),
     startVm: (target: VmTarget, image: string) =>
       http.post<VmStatus>("/vms/start", {
         environment_id: target.id, image, target_version: target.target_version,
@@ -165,8 +168,8 @@ export function createStudioApi(http: HttpClient) {
       http.post<VmStatus>("/vms/machines/update", { ...vmTargetInput(target), machine_id: machineId, ...input }),
     deleteVmMachine: (target: VmTarget, machineId: string) =>
       http.post<VmStatus>("/vms/machines/delete", { ...vmTargetInput(target), machine_id: machineId, confirmed: true }),
-    startVmMachine: (target: VmTarget, machineId: string) =>
-      http.post<VmStatus>("/vms/machines/start", { ...vmTargetInput(target), machine_id: machineId }),
+    startVmMachine: (target: VmTarget, machineId: string, physicalDisk?: { physical_disk_id: string; confirmed: true }) =>
+      http.post<VmStatus>("/vms/machines/start", { ...vmTargetInput(target), machine_id: machineId, ...physicalDisk }),
     powerVm: (target: VmTarget, vmId: string, action: VmPowerAction) =>
       http.post<VmStatus>("/vms/power", { ...vmTargetInput(target), vm_id: vmId, ...action }),
     deleteVmIso: (target: VmTarget, name: string) =>

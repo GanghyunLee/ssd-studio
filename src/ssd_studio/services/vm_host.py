@@ -34,6 +34,7 @@ if TYPE_CHECKING and sys.platform == "win32":
         current,
         launch,
         mounted_iso,
+        physical_disks,
         probe,
         publish_iso,
         relay,
@@ -52,6 +53,7 @@ elif TYPE_CHECKING:
         mounted_iso,
         new_disk,
         owned,
+        physical_disks,
         probe,
         publish_iso,
         relay,
@@ -395,6 +397,51 @@ def disk_options(config, filename):
     ]
 
 
+def resolve_physical_disk(disk_id):
+    # Only host-generated records can supply a device path, never the request.
+    matches = [disk for disk in physical_disks() if disk["id"] == disk_id]
+    if len(matches) != 1 or matches[0].get("blocked_reason") is not None:
+        raise Conflict("실제 디스크가 변경되었거나 사용할 수 없습니다. 다시 선택하세요.")
+    return matches[0]
+
+
+def physical_options(config, filename):
+    # Explicit raw over host_device, as for libvirt's <disk type='block'>.
+    # The Windows system disk and installer already use SATA ports 0 and 2.
+    block = {
+        "driver": "raw",
+        "node-name": "ssphysical",
+        "read-only": False,
+        "file": {"driver": "host_device", "filename": filename},
+    }
+    bus = "ide-hd,bus=ide.1" if config["guest"] == SERVER else "virtio-blk-pci"
+    return [
+        "-S",
+        "-blockdev",
+        json.dumps(block),
+        "-device",
+        f"{bus},drive=ssphysical,id=physical,serial=SSD-STUDIO-DATA",
+    ]
+
+
+def resume_physical(stream, record):
+    # The guest must not run until the *opened* devices have been checked.
+    try:
+        if command(stream, "query-status")["status"] != "prelaunch":
+            raise Conflict("실제 디스크 확인 전 게스트 정지 상태를 확인할 수 없습니다.")
+        if mounted_iso(stream, record) != record["iso"]:
+            raise Conflict("시작 전 설치 ISO가 바뀌었습니다.")
+        if sys.platform == "win32":
+            selected = record["physical_disk"]
+            if resolve_physical_disk(selected["id"]) != selected:
+                raise Conflict("시작 전 Windows 실제 디스크가 바뀌었습니다.")
+        command(stream, "cont")
+    except Exception:
+        with suppress(OSError, ValueError):
+            command(stream, "quit")
+        raise
+
+
 def cd_options(config, filename):
     port = ",index=2" if config["guest"] == SERVER else ""
     return [
@@ -416,8 +463,14 @@ def new_record(image, config, caps):
 
 def check_blocks(stream, record, disk_name, iso_name):
     blocks = command(stream, "query-block")
-    devices = {b["device"]: b.get("inserted", {}) for b in blocks}
-    root = devices.get("", {})
+    # Multiple -blockdev frontends can share the empty QMP device name.
+    nodes = [b["inserted"] for b in blocks if b.get("inserted") and b["device"] != "ssiso"]
+    disks = {node.get("node-name"): node for node in nodes}
+    physical = record.get("physical_disk")
+    expected = {"ssdisk", "ssphysical"} if physical else {"ssdisk"}
+    if len(nodes) != len(expected) or disks.keys() != expected:
+        raise ValueError("실행 중인 디스크 구성이 다릅니다.")
+    root = disks["ssdisk"]
     if (
         root.get("node-name") != "ssdisk"
         or root.get("drv") != "qcow2"
@@ -426,7 +479,17 @@ def check_blocks(stream, record, disk_name, iso_name):
         or root.get("backing_file_depth") != 0
     ):
         raise ValueError("실행 중인 가상 디스크를 확인할 수 없습니다.")
-    cd = devices.get("ssiso")
+    if physical:
+        data = disks["ssphysical"]
+        if (
+            data.get("drv") != "raw"
+            or data.get("file") != record["physical_filename"]
+            or data.get("ro") is not False
+            or data.get("backing_file_depth") != 0
+            or data.get("image", {}).get("virtual-size") != physical["size"]
+        ):
+            raise ValueError("실행 중인 실제 디스크를 확인할 수 없습니다.")
+    cd = next((b.get("inserted") for b in blocks if b["device"] == "ssiso"), None)
     if not cd:
         return None
     if (
@@ -506,6 +569,16 @@ def manage(action, value, record):
 def control(action, value):
     if action == "upload":
         return upload(value)
+    disk_id = value.get("physical_disk_id") if action == "machine_start" else None
+    if action == "physical_disks" or disk_id is not None:
+        if sys.platform == "linux" and any(
+            name in os.uname().release.lower() for name in ("microsoft", "wsl")
+        ):
+            raise Conflict("WSL에서는 실제 디스크를 연결할 수 없습니다.")
+        if action == "physical_disks":
+            return {"disks": physical_disks()}
+        if value.get("confirmed") is not True:
+            raise Conflict("실제 디스크에 쓰는 작업을 확인하세요.")
     with runtime_file("control.lock") as control_lock:
         control_lock_file(control_lock)
         record = current()
@@ -522,7 +595,7 @@ def control(action, value):
                 caps["accelerator"] = "tcg"
             if config and config["guest"] == SERVER and not caps["graphics"]:
                 raise Conflict("Windows Server 설치에는 그래픽 콘솔이 필요합니다.")
-            record = launch(None if config else value, config, caps)
+            record = launch(None if config else value, config, caps, disk_id)
         elif action in ("stop", "power", "console", "graphics"):
             expected = value["vm_id"] if action == "power" else value
             if not record or record["vm_id"] != expected:

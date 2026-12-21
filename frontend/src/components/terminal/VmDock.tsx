@@ -8,9 +8,11 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
+import { describeDisk, formatSize } from "./disks";
 import { VmGraphicsDialog } from "./VmGraphicsDialog";
 import { VmIsoDialog } from "./VmIsoDialog";
 import { VM_GUEST_LABELS, VmMachineDialog } from "./VmMachineDialog";
+import { VmPhysicalDiskDialog } from "./VmPhysicalDiskDialog";
 
 const VM_POLL_INTERVAL_MS = 5_000;
 const GIB = 2 ** 30;
@@ -40,7 +42,7 @@ const POWER_CONFIRMATIONS = {
 type PowerConfirmation = keyof typeof POWER_CONFIRMATIONS;
 type VmDialog =
   | { type: "create" }
-  | { type: "edit" | "delete"; machine: VmMachine }
+  | { type: "edit" | "delete" | "physical-disk"; machine: VmMachine }
   | { type: "isos" }
   | { type: "graphics"; vmId: string; name: string; guest: VmGuest }
   | { type: "power"; vmId: string; name: string; action: PowerConfirmation };
@@ -246,15 +248,24 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const image = images.includes(selectedImage) ? selectedImage : "";
   const activeMachineId = vmId ? status?.machine_id : null;
   const activeMachine = machines.find(({ machine_id }) => machine_id === activeMachineId);
+  const startMachine = dialog?.type === "physical-disk"
+    ? machines.find(({ machine_id }) => machine_id === dialog.machine.machine_id)
+    : undefined;
   const activeName = activeMachine?.name ?? status?.image ?? target.label;
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
   const canStart = available && state === "stopped" && !!status?.qemu && !!status.accelerator;
+  const supportsPhysicalDisks = !targetId.startsWith("wsl:");
   const diskLimit = Math.min(2048, Math.floor((status?.free_bytes ?? 0) / GIB));
   const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
 
   function canEdit(machineId: string) {
     return known && activeMachineId !== machineId && machines.some((machine) => machine.machine_id === machineId);
+  }
+
+  function canStartMachine(machine: VmMachine | undefined) {
+    return canStart && !!machine && (!machine.force_tcg || !!status?.tcg)
+      && (machine.guest !== "windows-server-2025" || !!status?.graphics);
   }
 
   function closeDialog() { setDialog(null); }
@@ -328,6 +339,11 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         </div>
       )}
       {vmId && status?.iso && <p>연결된 ISO · {status.iso}</p>}
+      {vmId && status?.physical_disk && (
+        <p className="ss-vm-disk-summary">
+          <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · <code>{status.physical_disk.path}</code> · {[describeDisk(status.physical_disk), formatSize(status.physical_disk.size)].filter(Boolean).join(" · ")}
+        </p>
+      )}
       {vmId && shutdownRequested === vmId && <p role="status">종료 신호를 보냈습니다. 게스트가 종료하면 상태가 갱신됩니다.</p>}
       <div className="ss-vm-dock__row ss-vm-dock__toolbar">
         {!windowsHost && (
@@ -354,6 +370,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
               {machines.map((machine) => {
                 const id = machine.machine_id;
                 const edit = canEdit(id);
+                const start = canStartMachine(machine);
                 const label = nameCounts.get(machine.name) === 1 ? machine.name : `${machine.name} ${id.slice(0, 8)}`;
                 return (
                   <li key={id} className="ss-vm-list__item">
@@ -373,9 +390,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                       )}
                     </div>
                     <div className="ss-vm-dock__row">
-                      <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!canStart || (machine.force_tcg && !status?.tcg) || (machine.guest === "windows-server-2025" && !status?.graphics)} onClick={() => {
+                      <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!start} onClick={() => {
                         void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
                       }}>시작</Button>
+                      {supportsPhysicalDisks && (
+                        <Button size="sm" aria-label={`${label} 실제 디스크 연결 후 시작`} disabled={!start} onClick={() => setDialog({ type: "physical-disk", machine })}>
+                          실제 디스크 연결 후 시작
+                        </Button>
+                      )}
                       <Button size="sm" aria-label={`${label} 설정`} disabled={!edit} onClick={() => setDialog({ type: "edit", machine })}>설정</Button>
                       <Button size="sm" variant="ghost" aria-label={`${label} 삭제`} disabled={!edit} onClick={() => setDialog({ type: "delete", machine })}>삭제</Button>
                     </div>
@@ -422,6 +444,22 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
             if (dialog.type === "create") return perform("create", null, () => api.createVmMachine(target, input));
             const { disk_gb: _diskGb, guest: _guest, ...settings } = input;
             return perform("edit", null, () => api.updateVmMachine(target, dialog.machine.machine_id, settings));
+          }}
+        />
+      )}
+      {dialog?.type === "physical-disk" && (
+        <VmPhysicalDiskDialog
+          target={target}
+          machine={dialog.machine}
+          available={canStartMachine(startMachine)}
+          onTargetChanged={reloadTargets}
+          onClose={closeDialog}
+          onStart={(diskId) => {
+            const id = dialog.machine.machine_id;
+            if (!supportsPhysicalDisks || !canStartMachine(startMachine)) {
+              throw new Error("가상 머신 상태를 다시 확인한 뒤 시도하세요.");
+            }
+            return perform(`start:${id}`, null, () => api.startVmMachine(target, id, { physical_disk_id: diskId, confirmed: true }));
           }}
         />
       )}

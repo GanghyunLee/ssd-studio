@@ -35,7 +35,8 @@ Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 Q
 - Windows SSH 명령은 Python을 격리 모드로 시작하고 길이가 제한된 표준 입력을 읽는다. 사용자 요청은 고정 폭의 인코딩된 데이터로 전달한다. ISO 바이트 또는 콘솔 데이터가 뒤따른다. 비대화형 SSH는 호스트 키 검증, 포워딩 금지, 보호 환경 변수 제거와 설정 버전 검사를 적용한다.
 - Windows는 `%LOCALAPPDATA%\ssd-studio\vm` 아래 iso, machines, run 폴더에 소유자 SID만 허용한다. 경로 구성 요소의 재분석 지점과 장치·UNC·ADS·하드 링크를 거부한다. 삭제 공유를 거부한 파일·디렉터리 핸들로 경로를 고정하고 볼륨 및 파일 ID를 확인한다. Windows QEMU에는 고정된 run 기준 상대 경로만 전달한다. qcow2는 외부 참조를 거부하고 ISO는 raw 읽기 전용으로 연다.
 - 요청 잠금과 별도로 [WMI 프로세스 생성](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/create-method-in-class-win32-process)을 통해 실행 관리자를 시작한다. WMI는 요청의 Job과 독립적이다. 관리자는 계정 SID별 전역 뮤텍스와 파일 핸들을 유지한다. 관리자가 죽으면 전용 Job의 QEMU도 종료되므로 비정상 종료 시 파일시스템 손상 가능성이 있다. 호스트 재부팅 후에는 사용자가 VM을 다시 시작한다.
-- QMP·시리얼·VNC는 전용 run 폴더의 AF_UNIX만 사용한다. QMP UUID 협상, 시리얼 연결과 RFB 인사말까지 확인한다. 재접속하면 실행 잠금, QMP UUID, 디스크와 ISO의 실제 경로·식별자·형식·쓰기 권한을 대조한다. 확인할 수 없으면 변경을 차단한다. 네트워크 리스너, 물리 디스크, 호스트 공유 및 장치 전달이 없다. VM 제어는 인증한 Studio 사용자에게만 제공한다. 호스트 계정과 운영체제 관리자 및 QEMU 자체는 신뢰 경계 안에 있다.
+- QMP·시리얼·VNC는 전용 run 폴더의 AF_UNIX만 사용한다. QMP UUID 협상, 시리얼 연결과 RFB 인사말까지 확인한다. 재접속하면 실행 잠금, QMP UUID, 디스크와 ISO의 실제 경로·식별자·형식·쓰기 권한을 대조한다. 확인할 수 없으면 변경을 차단한다. 네트워크 리스너와 호스트 폴더 공유가 없다. VM 제어는 인증한 Studio 사용자에게만 제공한다. 호스트 계정과 운영체제 관리자 및 QEMU 자체는 신뢰 경계 안에 있다.
+- [실제 데이터 디스크 연결](../README.md#실제-데이터-디스크-연결)을 선택한 경우에만 전용 파일과 별개로 오프라인 상태의 전체 디스크를 추가한다. [Windows 원시 디스크 접근](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew#physical-disks-and-volumes)에 필요한 권한이 로컬 또는 원격 실행 계정에 있어야 한다. QEMU는 게스트가 정지된 상태에서 장치를 열고, 실행 관리자가 QMP와 Windows 저장소 정보를 검증한 뒤 게스트를 실행한다. Windows Server에서는 디스크 관리에서 크기와 장치 정보를 확인한다. 초기화 요청이 떠도 기존 데이터가 있는 디스크를 초기화하지 않는다.
 
 ## 검증 방법
 
