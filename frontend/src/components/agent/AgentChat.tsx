@@ -61,6 +61,7 @@ export interface AgentChatProps {
   active: boolean;
   panelKey?: string;
   onDraftChange?: (key: string, hasDraft: boolean) => void;
+  onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
   onNewConversation?: () => void;
@@ -289,6 +290,7 @@ export function AgentChat({
   active,
   panelKey,
   onDraftChange,
+  onSteeringOutstandingChange,
   sessionId,
   onSessionChange,
   onNewConversation,
@@ -454,6 +456,9 @@ export function AgentChat({
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
   const draft = useReviewDraft(workspace, provider, sessionId, active && !child && !preview, panelKey, onDraftChange);
+  const handleSteeringOutstandingChange = useCallback((outstanding: boolean) => {
+    if (panelKey) onSteeringOutstandingChange?.(panelKey, outstanding);
+  }, [panelKey, onSteeringOutstandingChange]);
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
   const runSessionId = useRef<string | null>(null);
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -517,6 +522,9 @@ export function AgentChat({
     <>
       <ChatPanel
         client={client}
+        showTodos={false}
+        steering={runtime.steering}
+        onSteeringOutstandingChange={handleSteeringOutstandingChange}
         composerDraft={draft.composerDraft}
         onComposerReadyChange={draft.setReady}
         sessionId={sessionId}
@@ -564,7 +572,6 @@ export function AgentChat({
             onOpenTranscript={(id, label) => setChild({ id, label, parentId: sessionId ?? null })}
           />
         )}
-        showTodos
       />
       {cards}
       {pin.dialog}
@@ -576,7 +583,7 @@ export function AgentChat({
           className="ss-agent-delegation"
           onClose={() => setChild(null)}
         >
-          <ChatPanel client={client} sessionId={child.id} theme={resolvedTheme} readOnly />
+          <ChatPanel client={client} sessionId={child.id} theme={resolvedTheme} showTodos={false} readOnly />
         </Dialog>
       )}
       {planHost && preview && createPortal(

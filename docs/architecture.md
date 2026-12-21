@@ -293,6 +293,7 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. Claude에서 로컬 모델로 위임해도 부모 Claude 마운트 아래에 기록한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
+- 실행 중 추가 프롬프트는 `POST /api/sessions/{id}/runs/{run_id}/steer`로 전송한다(6.7).
 - 없는 Workspace·Provider는 404(`not_found`, `provider_not_found`), 쓸 수 없는 Provider는 503(`provider_unavailable`, `message`가 이유)이다. 형식은 4.2와 같다.
 - 인증은 4.1과 같다. 세션이 없는 요청은 Runtime을 만들기 전에 거부한다.
 - UI는 메시지를 보낼 때 `client_context.active_terminal_id`에 사용자가 보고 있는 터미널 id를 넣는다. 서버는 이 값을 신뢰하지 않고, 그 Workspace에 실제로 있는 터미널일 때만 Context에 표시한다.
@@ -484,7 +485,7 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
 - `onPlanRequestChange`로 전송 중·실패와 처리 결과를 중앙에 반영한다. 중앙에 **계속 계획 요청됨** 상태의 요청 카드가 열려 있고 같은 실행에서 다른 대기 계획이 오면 새 계획으로 전환한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 **크게 보기**로 초점이 돌아간다. 해당 버튼을 쓸 수 없으면 에이전트 제목으로, 패널이 접혀 있으면 패널 열기 버튼으로 돌아간다. 대화 변경 시 초점이 중앙 화면에 있으면 같은 대체 위치로 돌려준다.
 - 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
-- 할 일 목록은 chat-ui 기본 위치(입력창 위)에 보인다.
+- Studio는 기본 대화와 자식 실행 기록의 하단에서 할 일 목록을 숨긴다(`showTodos={false}`). `TodoWrite` 상태는 에이전트 실행과 대화 기록에서 사용한다.
 - 패널 활동: 질문·계획 카드 대기도 승인 대기와 같이 "응답 대기"로 프로젝트 트리와 에이전트 헤더에 표시한다(숨은 패널 포함).
 - 카드에는 별도 제한 시간이 없다. Run 시작부터 2시간이 지나면 `RUN_TIMEOUT`으로 끝나고 카드는 닫힌다.
 
@@ -551,6 +552,16 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - Local LLM 주 채팅의 `MarkdownMemory`는 Studio 데이터 디렉터리 아래 `memory/<workspace_id>/LOCAL_MEMORY.md`를 사용한다. 같은 Workspace의 이후 대화와 다른 Local LLM Provider에서 이어지고, 다른 Workspace 및 위임 자식에는 전달되지 않는다. 메모리를 읽을 때 Claude의 파일을 참조하지 않는다.
 - Run마다 필요한 기록을 참고 컨텍스트로 읽는다. 모델은 `memory_read`로 기존 항목을 확인하고 `memory_update`로 장기간 유효한 사실과 명시된 선호를 추가·정정·삭제할 수 있다. 변경은 Studio 권한 모드를 따른다. 현재 사용자 요청과 Studio 정책이 기억된 내용보다 우선한다. 기록 정책은 대화 원문, 자격 증명, 임시 작업 상태를 제외한다. 저장한 메모리는 다음 Local LLM 요청에 포함될 수 있다.
 - 파일 형식, 중복 정리, 쓰기·읽기 한도 및 오류 처리는 agent-loom의 [Markdown 메모리 계약](../../agent-loom/docs/markdown-memory.md)을 따른다.
+
+### 6.7 실행 중 끼어들기
+
+- 지원하는 Provider에서 실행 중인 대화의 입력창에 추가 프롬프트를 쓰고 `Enter` 또는 `끼어들기` 버튼으로 보낸다. `Shift+Enter`는 줄바꿈이며 `중지` 버튼도 계속 사용할 수 있다. 런타임 API가 지원 여부를 알리고, 요청에 현재 Run ID를 넣는다.
+- 추가 프롬프트는 같은 Workspace·Provider·대화·Run에 전달한다. Codex는 네이티브 `turn/steer`로 전달하고, Local LLM과 OpenAI 호환 Loop는 진행 중인 모델 응답이나 도구 실행의 경계에서 적용한다. 승인과 질문 응답은 기존 카드로 처리한다. 해당 기능을 제공하지 않는 런타임에서는 끼어들기 버튼이 나타나지 않는다.
+- 보낸 입력은 전달될 때까지 `전송 중`으로 표시한다. 실패하면 이유와 입력을 보존하고 초안으로 되돌릴 수 있다. 전달된 프롬프트는 같은 Run의 대화 내역에 남으며 SSE 재연결과 저장된 대화에서 다시 볼 수 있다. 이전 Run이 끝나면 미전달 요청은 실패로 처리한다.
+- Orca는 전송 대기, 전달, 실패를 표시하고 연속 끼어들기를 순서대로 처리한다. Studio도 전송 상태를 입력별로 표시하고 실패한 입력을 명시적으로 다시 처리할 수 있게 한다. [Orca 채팅 문서](https://api.onorca.dev/docs/agents/native-chat), [연속 끼어들기 구현](https://github.com/stablyai/orca/pull/43293)
+- OpenCode는 입력 수락과 실행 반영을 구분하고 다음 모델 호출 전에 추가 프롬프트를 반영한다. Studio는 요청을 실행 ID에 묶고 전달 이벤트가 도착하면 해당 프롬프트를 대화에 반영한다. [OpenCode 세션 계약](https://github.com/anomalyco/opencode/blob/dev/specs/v2/session.md#prompt-admission-precedes-execution)
+- pi에서는 `steer`가 도구 실행 경계의 다음 모델 호출에 반영되고 `follow_up`은 작업이 끝난 뒤 실행된다. Studio Loop는 `steer`처럼 도구 결과를 먼저 기록한 뒤 추가 프롬프트를 넣는다. [pi RPC 문서](https://docs.pi.dev/latest/rpc-commands), [루프 구현](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
+- 공통 HTTP·이벤트·컴포저 계약은 [agent-loom 아키텍처](../../agent-loom/docs/architecture.md#19-실행-중-끼어들기)를 따른다.
 
 ## 7. 안전 정책
 

@@ -226,6 +226,16 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
       return next;
     });
   }, []);
+  const [steeringKeys, setSteeringKeys] = useState(() => new Set<string>());
+  const reportSteering = useCallback((key: string, outstanding: boolean) => {
+    setSteeringKeys((previous) => {
+      if (previous.has(key) === outstanding) return previous;
+      const next = new Set(previous);
+      if (outstanding) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
 
   // Every visited conversation keeps its chat mounted, hidden while another is shown:
   // unmounting a chat cancels its run and drops its pending approval requests. First-visit order
@@ -295,11 +305,11 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
       prunePanels(previous, {
         activeKey,
         isGone: (panel) => gone(panel.key, panel.projectId, panel.workspace.id, panel.provider.id),
-        isBusy: busy,
+        isBusy: (key) => busy(key) || steeringKeys.has(key),
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces, catalog, reportActivity]);
+  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, steeringKeys]);
 
   const changeSession = (key: string, sessionId: string | null) => {
     if (sessionId) {
@@ -499,6 +509,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                 active={shown}
                 panelKey={panel.key}
                 onDraftChange={reportDraft}
+                onSteeringOutstandingChange={reportSteering}
                 sessionId={sessions[panel.key] || undefined}
                 onSessionChange={(id) => changeSession(panel.key, id)}
                 onNewConversation={() => openConversation(workspace, currentProvider(panel))}

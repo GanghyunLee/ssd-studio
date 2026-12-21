@@ -63,6 +63,72 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
+  it("sends steering to the advertised runtime and restores the delivered message in history", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const stream = eventStream();
+    const created_at = "2026-12-21T00:00:00Z";
+    const delivered = { role: "user", id: "u2", content: "테스트도 추가해 줘", steered: true };
+    function ChatSwitcher() {
+      const [sessionId, setSessionId] = useState("live");
+      return (
+        <>
+          <button onClick={() => setSessionId("saved")}>저장된 대화</button>
+          <AgentChat
+            workspace={workspaceFixture()}
+            provider={localProvider}
+            active
+            sessionId={sessionId}
+            onSessionChange={() => {}}
+            activeTerminal={null}
+          />
+        </>
+      );
+    }
+    const { calls } = renderStudio(<ChatSwitcher />, {
+      routes: {
+        [`GET ${base}/runtime`]: { catalog: null, steering: true },
+        [`GET ${base}/sessions/live`]: { id: "live", created_at, messages: [] },
+        [`POST ${base}/sessions/live/messages`]: () => stream.response(),
+        [`POST ${base}/sessions/live/runs/r1/steer`]: () => new Response(null, { status: 204 }),
+        [`GET ${base}/sessions/saved`]: {
+          id: "saved", created_at,
+          messages: [{ role: "user", id: "u1", content: "작업해 줘" }, delivered],
+        },
+      },
+    });
+
+    const composer = screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    await user.type(composer, "작업해 줘{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({
+        type: "tool_approval_requested", run_id: "r1", request_id: "a1", tool_name: "exec_command",
+        details: "{}", expires_at: "2026-12-21T00:00:30Z",
+      });
+    });
+    const steer = await screen.findByRole("button", { name: "끼어들기" });
+    await user.type(composer, `${delivered.content}{Enter}`);
+    expect(steer).toBeDisabled();
+    expect(composer).toHaveValue(delivered.content);
+    expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
+    act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "allow" }));
+    await waitFor(() => expect(steer).toBeEnabled());
+    await user.click(steer);
+    const call = calls.find(({ path }) => path.endsWith("/steer"));
+    expect(call?.body).toEqual({ content: delivered.content, client_request_id: expect.any(String) });
+    expect(calls.filter(({ path }) => path.endsWith("/messages"))).toHaveLength(1);
+    const { client_request_id } = call?.body as { client_request_id: string };
+    act(() => {
+      stream.send({ type: "run_steered", run_id: "r1", session_id: "live", message: delivered, client_request_id });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    expect(await screen.findByRole("article", { name: "끼어들기" })).toHaveTextContent(delivered.content);
+    await user.click(screen.getByRole("button", { name: "저장된 대화" }));
+    expect(await screen.findByRole("article", { name: "끼어들기" })).toHaveTextContent(delivered.content);
+  });
+
   it("shows live subagent updates and restores the saved list with a local transcript link", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/claude/api";
@@ -108,6 +174,8 @@ describe("AgentChat", () => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: native });
     });
     await user.click(await screen.findByText(/서브에이전트 1/));
+    expect(composer).toBeDisabled();
+    expect(screen.queryByRole("button", { name: "끼어들기" })).not.toBeInTheDocument();
     expect(screen.getByText("실행 중")).toBeVisible();
     act(() => {
       stream.send({
@@ -395,7 +463,7 @@ describe("AgentChat", () => {
     ]);
   });
 
-  it("answers question cards, shows todos and keeps the mode a run switched to", async () => {
+  it("answers question cards, hides the todo list, and keeps the mode a run switched to", async () => {
     const user = userEvent.setup();
     const local: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };
     const base = "/agent/w1/local/api";
@@ -483,9 +551,8 @@ describe("AgentChat", () => {
       });
     });
 
-    // The todo list sits above the composer; a question counts as waiting for the user.
-    expect(await screen.findByRole("region", { name: "할 일" })).toHaveTextContent("할 일 0/2");
     const card = await screen.findByRole("region", { name: /질문이 있어요/ });
+    expect(screen.queryByRole("region", { name: "할 일" })).not.toBeInTheDocument();
     await waitFor(() => expect(activities.at(-1)).toBe("awaiting_user"));
 
     await user.click(within(card).getByRole("radio", { name: /build/ }));

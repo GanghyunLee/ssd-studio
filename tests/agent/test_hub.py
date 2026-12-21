@@ -7,7 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterable
+from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from typing import Any, cast
 
@@ -15,7 +15,10 @@ import agent_claude
 import httpx
 import pytest
 from agent_claude import AccountStatus, CliAccountProbe, CliStatus
-from agent_core.testing import text_response, tool_call_response
+from agent_core.llm import LLMRequest, LLMStreamEvent
+from agent_core.steering import RunSteering
+from agent_core.testing import MockLLMProvider, text_response, tool_call_response
+from agent_openai import OpenAICompatibleProvider
 from agent_server.composition import ComposedService
 
 from ssd_studio.agent import hub as hub_module
@@ -1005,7 +1008,9 @@ async def test_openai_provider_is_built_by_agent_loom_with_permission_modes(stud
     async with studio.client() as client:
         response = await client.get(f"{studio.base}/api/runtime")
         assert response.status_code == 200, response.text
-        catalog = response.json()["catalog"]
+        runtime = response.json()
+        assert runtime["steering"] is True
+        catalog = runtime["catalog"]
         assert catalog["label"] == "Mock"
         assert [model["id"] for model in catalog["models"]] == ["mock-model"]
         assert [mode["id"] for mode in catalog["permission_modes"]] == [
@@ -1017,6 +1022,73 @@ async def test_openai_provider_is_built_by_agent_loom_with_permission_modes(stud
         session_id = await new_session(client, studio.base)
         listed = await client.get(f"{studio.base}/api/sessions/{session_id}")
         assert listed.json()["messages"] == []
+        rejected = await client.post(
+            f"{studio.base}/api/sessions/{session_id}/runs/expired/steer",
+            json={"content": "Change direction", "client_request_id": "follow-up"},
+        )
+        assert rejected.status_code == 409, rejected.text
+        assert rejected.json()["error"]["code"] == "steering_unavailable"
+
+
+async def test_mounted_loop_steering_reaches_model_and_session_history(
+    studio: Studio, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    llm = MockLLMProvider([text_response("Initial answer"), text_response("Revised answer")])
+    first_request = asyncio.Event()
+    resume_model = asyncio.Event()
+    steering_submitted = asyncio.Event()
+    submit = RunSteering.submit
+
+    async def stream_model(
+        self: OpenAICompatibleProvider, request: LLMRequest
+    ) -> AsyncIterator[LLMStreamEvent]:
+        if not first_request.is_set():
+            first_request.set()
+            await resume_model.wait()
+        async for event in llm.stream(request):
+            yield event
+
+    async def observe_submit(
+        self: RunSteering, text: str, request_id: str, *, available: bool
+    ) -> None:
+        asyncio.get_running_loop().call_soon(steering_submitted.set)
+        await submit(self, text, request_id, available=available)
+
+    monkeypatch.setattr(OpenAICompatibleProvider, "stream", stream_model)
+    monkeypatch.setattr(RunSteering, "submit", observe_submit)
+
+    async with studio.client() as client, asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        session_id = await new_session(client, studio.base)
+        session = f"{studio.base}/api/sessions/{session_id}"
+        call = studio.stream(f"{session}/messages", {"content": "Start the work"})
+
+        async def run_chat() -> None:
+            await call.start()
+
+        running = tasks.create_task(run_chat())
+        await first_request.wait()
+        await call.wait_for("run_started")
+        run_id = next(event["run_id"] for event in call.events if event["type"] == "run_started")
+        additional = "Change the output to a short summary"
+        delivery = tasks.create_task(
+            client.post(
+                f"{session}/runs/{run_id}/steer",
+                json={"content": additional, "client_request_id": "change-1"},
+            )
+        )
+        await steering_submitted.wait()
+        assert not delivery.done()
+        resume_model.set()
+        response = await delivery
+        assert response.status_code == 204, response.text
+        await running
+
+        delivered = [event for event in call.events if event["type"] == "run_steered"]
+        assert len(delivered) == 1 and delivered[0]["run_id"] == run_id
+        assert call.events[-1]["type"] == "run_completed"
+        assert len(llm.requests) == 2 and llm.requests[-1].messages[-1].content == additional
+        stored = (await client.get(session)).json()["messages"]
+        assert delivered[0]["message"] in stored
 
 
 async def test_codex_provider_opens_a_session_through_agent_loom(world: World) -> None:
