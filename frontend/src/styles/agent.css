@@ -200,7 +200,8 @@
  * `--ss-*` keeps the chat native in both themes.
  */
 .ss-agent__body,
-.ss-plan-view {
+.ss-plan-view,
+.ss-file-editor__preview {
   --alc-font-family: var(--ss-font-ui);
   --alc-font-mono: var(--ss-font-mono);
   --alc-font-size: 13px;

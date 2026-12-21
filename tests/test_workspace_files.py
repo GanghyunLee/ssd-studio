@@ -74,10 +74,51 @@ def test_linked_worktree_has_its_own_file_and_workspace_scope(make_studio, repo:
         client.get(f"{project}/workspaces/{workspace['id']}/file", params=path).json()["text"]
         == "worktree"
     )
+    assert client.get(f"{base}/files/status").json() == []
+    assert client.get(f"{project}/workspaces/{workspace['id']}/files/status").json() == [
+        {"path": "README.md", "status": "modified"}
+    ]
     outside = repo.parent / "unrelated"
     outside.mkdir()
     other_project = _endpoint(client, outside).split("/workspaces")[0]
     _error(client.get(f"{other_project}/workspaces/{workspace['id']}/files"), 404, "not_found")
+
+
+def test_git_status_tracks_index_and_worktree_within_project_scope(
+    make_studio, repo: Path, run_git
+) -> None:
+    client = make_studio().client
+    root = f"{_endpoint(client, repo)}/files/status"
+    nested = f"{_endpoint(client, repo / 'sub')}/files/status"
+    (repo / "README.md").write_text("changed\n", encoding="utf-8")
+    (repo / "sub" / "dir" / "새 파일 #.txt").touch()
+    (repo / "sub" / "dir" / "staged.txt").touch()
+    (repo / "sub" / "ignored.txt").touch()
+    (repo / ".git" / "info" / "exclude").write_text("ignored.txt\n", encoding="utf-8")
+    run_git(repo, "add", "sub/dir/staged.txt")
+    run_git(repo, "mv", "sub/dir/file.txt", "sub/dir/renamed.txt")
+    expected = {
+        "dir/새 파일 #.txt": "untracked",
+        "dir/staged.txt": "added",
+        "dir/renamed.txt": "renamed",
+    }
+
+    def statuses(url: str) -> dict[str, str]:
+        response = client.get(url)
+        assert response.status_code == 200, response.text
+        return {item["path"]: item["status"] for item in response.json()}
+
+    assert statuses(nested) == expected
+    assert statuses(root) == {
+        "README.md": "modified",
+        **{f"sub/{path}": status for path, status in expected.items()},
+    }
+
+    (repo / "README.md").unlink()
+    assert statuses(root)["README.md"] == "deleted"
+    run_git(repo, "add", "--all")
+    run_git(repo, "-c", "commit.gpgsign=false", "commit", "-qm", "status fixture")
+    assert statuses(root) == {}
 
 
 def test_workspace_path_checks_and_truncation(

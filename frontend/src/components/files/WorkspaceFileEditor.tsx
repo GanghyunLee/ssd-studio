@@ -1,6 +1,8 @@
-import { FileText, RotateCw, Save, SquareTerminal, X } from "lucide-react";
+import { Markdown } from "@agent-loom/chat-ui";
+import { Eye, FileText, RotateCw, Save, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, type WorkspaceTextFile } from "../../api";
+import { usePreferences } from "../../state/preferences";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { basename } from "../paths";
@@ -8,6 +10,7 @@ import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
+import { WorkspaceCodeInput } from "./WorkspaceCodeInput";
 
 export interface WorkspaceFileTabs {
   projectId: string;
@@ -21,12 +24,13 @@ interface FileStatus {
   saving: boolean;
 }
 
-export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn }: {
+export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn, onSaved }: {
   tabs: WorkspaceFileTabs;
   visible: boolean;
   onSelect: (path: string) => void;
   onClose: (path: string) => void;
   onReturn: () => void;
+  onSaved?: () => void;
 }) {
   const { activePath, paths, projectId, workspaceId } = tabs;
   const id = useId();
@@ -128,7 +132,7 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
       {paths.map((path) => (
         <FileDocument key={path} path={path} projectId={projectId} workspaceId={workspaceId}
           selected={path === activePath} visible={visible && path === activePath}
-          labelledBy={tabId(path)} id={panelId(path)} onStatus={reportStatus} />
+          labelledBy={tabId(path)} id={panelId(path)} onStatus={reportStatus} onSaved={onSaved} />
       ))}
       {visible && closing !== null && (
         <ConfirmDialog title="저장하지 않은 변경 사항" message={<p><strong>{closing}</strong>의 편집 내용을 버릴까요?</p>}
@@ -138,7 +142,7 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
   );
 }
 
-function FileDocument({ path, projectId, workspaceId, selected, visible, id, labelledBy, onStatus }: {
+function FileDocument({ path, projectId, workspaceId, selected, visible, id, labelledBy, onStatus, onSaved }: {
   path: string;
   projectId: string;
   workspaceId: string;
@@ -147,8 +151,10 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
   id: string;
   labelledBy: string;
   onStatus: (path: string, dirty: boolean, saving: boolean) => void;
+  onSaved?: () => void;
 }) {
   const api = useApi();
+  const { resolvedTheme } = usePreferences();
   const [revision, setRevision] = useState(0);
   const load = useResource(String(revision), (signal) => api.readWorkspaceFile(projectId, workspaceId, path, signal));
   const [loaded, setLoaded] = useState<WorkspaceTextFile | null>(null);
@@ -159,6 +165,9 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
   const [saveError, setSaveError] = useState<unknown>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [confirmReload, setConfirmReload] = useState(false);
+  const [showPreview, setShowPreview] = useState(false);
+  const isMarkdown = /\.(?:md|markdown|mdown|mkd)$/i.test(path);
+  const previewId = `${id}-preview`;
 
   if (load.data && loaded !== load.data) {
     setLoaded(load.data);
@@ -193,6 +202,7 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
       setSaved(result);
       setDraft((current) => current === draft ? result.text : current);
       setJustSaved(true);
+      onSaved?.();
     } catch (error) {
       setSaveError(error);
     } finally {
@@ -222,6 +232,12 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
         <span className="ss-file-editor__status" role="status">
           {saving ? "저장 중…" : dirty ? "편집됨" : justSaved ? "저장됨" : saved ? "UTF-8" : ""}
         </span>
+        {saved && isMarkdown && (
+          <Button size="sm" variant={showPreview ? "primary" : "secondary"} icon={<Eye size={14} aria-hidden />}
+            aria-pressed={showPreview} aria-controls={previewId} onClick={() => setShowPreview((show) => !show)}>
+            미리보기
+          </Button>
+        )}
         <IconButton label="디스크에서 다시 읽기" size="sm" icon={<RotateCw size={14} aria-hidden />}
           disabled={saving || loading} onClick={requestReload} />
         <Button size="sm" icon={<Save size={14} aria-hidden />} busy={saving} disabled={!canSave}
@@ -231,8 +247,16 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
       {saveError != null && <InlineError title={conflict ? "디스크의 파일이 변경되었습니다" : "파일을 저장하지 못했습니다"}
         error={saveError} />}
       {saved ? (
-        <textarea aria-label="파일 내용" className="ss-file-editor__input" value={draft} onChange={(event) => setDraft(event.target.value)}
-          spellCheck={false} autoCapitalize="off" autoComplete="off" wrap="off" readOnly={loading} aria-busy={loading || undefined} />
+        <>
+          <WorkspaceCodeInput path={path} value={draft} onChange={setDraft} readOnly={loading}
+            visible={visible && !showPreview} hidden={showPreview} />
+          {isMarkdown && (
+            <section id={previewId} className="ss-file-editor__preview alc-theme" data-theme={resolvedTheme}
+              aria-label="Markdown 미리보기" hidden={!showPreview} tabIndex={0}>
+              {showPreview && <Markdown source={draft} />}
+            </section>
+          )}
+        </>
       ) : loading && <LoadingBlock>파일을 읽는 중…</LoadingBlock>}
       {visible && confirmReload && (
         <ConfirmDialog title="디스크에서 다시 읽기" message={<p><strong>{path}</strong>의 편집 내용을 버릴까요?</p>}

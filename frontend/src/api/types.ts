@@ -58,6 +58,13 @@ export interface WorkspaceFileList {
   truncated: boolean;
 }
 
+export type WorkspaceFileGitStatus = "untracked" | "added" | "modified" | "renamed" | "deleted" | "conflict";
+
+export interface WorkspaceFileChange {
+  path: string;
+  status: WorkspaceFileGitStatus;
+}
+
 export interface WorkspaceTextFile {
   path: string;
   text: string;

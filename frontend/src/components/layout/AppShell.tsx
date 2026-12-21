@@ -59,6 +59,7 @@ export function AppShell() {
   const [opened, setOpened] = useState<{ scope: string; view: "review" | "browser" | "file" } | null>(null);
   const [rightTab, setRightTab] = useState<RightSidebarTab>("agent");
   const [files, setFiles] = useState<ReadonlyMap<string, WorkspaceFileTabs>>(() => new Map());
+  const [fileSaveVersions, setFileSaveVersions] = useState<ReadonlyMap<string, number>>(() => new Map());
   const currentFiles = scope ? files.get(scope) : undefined;
   const reviewOpen = opened?.view === "review" && opened.scope === reviewScope;
   const browserOpen = opened?.view === "browser" && opened.scope === scope;
@@ -242,7 +243,9 @@ export function AppShell() {
                   <TerminalWorkspace covered={covered} />
                   {[...files].map(([editorScope, tabs]) => (
                     <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={fileOpen && editorScope === scope}
-                      onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal} />
+                      onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal}
+                      onSaved={() => setFileSaveVersions((previous) =>
+                        new Map(previous).set(editorScope, (previous.get(editorScope) ?? 0) + 1))} />
                   ))}
                   {browserOpen && activeProject && activeWorkspace && (
                     <BrowserPreview
@@ -278,6 +281,7 @@ export function AppShell() {
                 <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
                   agent={<AgentSidebar hidden={collapsed.right || rightTab !== "agent"} planHost={planHost} />}
                   files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
+                    isGit={reviewScope !== null} savedVersion={(scope && fileSaveVersions.get(scope)) || 0}
                     visible={!collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
                     onOpen={openFile} />} />
               </Panel>

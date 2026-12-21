@@ -23,7 +23,13 @@ from ssd_studio.errors import (
     StudioError,
     UnavailableError,
 )
-from ssd_studio.models import WorkspaceDirectory, WorkspaceFileEntry, WorkspaceTextFile
+from ssd_studio.models import (
+    WorkspaceDirectory,
+    WorkspaceFileChange,
+    WorkspaceFileEntry,
+    WorkspaceFileGitStatus,
+    WorkspaceTextFile,
+)
 from ssd_studio.services.projects import ProjectService
 
 MAX_FILE_BYTES = 1024 * 1024
@@ -51,6 +57,25 @@ class WorkspaceFilesService:
         parts = _relative_parts(path, allow_root=True)
         root = await self._workspace_path(project_id, workspace_id)
         return await asyncio.to_thread(_list_directory, root, parts)
+
+    async def git_status(self, project_id: str, workspace_id: str) -> list[WorkspaceFileChange]:
+        workspace, root, _ = await self._projects.review_workspace(project_id, workspace_id)
+        scope = Path(workspace.path).relative_to(root)
+        with _file_errors():
+            resolved_root = await asyncio.to_thread(_workspace_root, root)
+            await asyncio.to_thread(_target, resolved_root, scope.parts, directory=True)
+        output = await self._projects.run_review_git(
+            root,
+            "status",
+            "--porcelain=v1",
+            "-z",
+            "--untracked-files=all",
+            "--renames",
+            "--ignore-submodules=none",
+            "--",
+            scope.as_posix(),
+        )
+        return _git_changes(output, scope)
 
     async def read_file(self, project_id: str, workspace_id: str, path: str) -> WorkspaceTextFile:
         parts = _relative_parts(path)
@@ -124,6 +149,39 @@ def _children(directory: Iterator[os.DirEntry[str]], prefix: str) -> Iterator[Wo
             elif stat.S_ISREG(metadata.st_mode):
                 kind = "file"
         yield WorkspaceFileEntry(name=child.name, path=path, kind=kind)
+
+
+def _git_changes(output: bytes, scope: Path) -> list[WorkspaceFileChange]:
+    prefix = f"{scope.as_posix()}/".encode() if scope.parts else b""
+    records = iter(output.split(b"\0")[:-1])
+    changes: dict[str, WorkspaceFileChange] = {}
+    for record in records:
+        code, path = record[:2], record[3:]
+        if b"R" in code or b"C" in code:
+            next(records, None)  # The NUL-delimited porcelain format puts the old path second.
+        if not path.startswith(prefix):
+            continue
+        try:
+            relative = path[len(prefix) :].removesuffix(b"/").decode("utf-8")
+            _relative_parts(relative)
+        except (UnicodeDecodeError, InvalidRequestError):
+            continue
+        changes[relative] = WorkspaceFileChange(path=relative, status=_git_file_status(code))
+    return list(changes.values())
+
+
+def _git_file_status(code: bytes) -> WorkspaceFileGitStatus:
+    if code == b"??":
+        return "untracked"
+    if b"U" in code or code in (b"AA", b"DD"):
+        return "conflict"
+    if b"D" in code:
+        return "deleted"
+    if b"R" in code:
+        return "renamed"
+    if b"A" in code or b"C" in code:
+        return "added"
+    return "modified"
 
 
 def _read_file(root: Path, parts: tuple[str, ...]) -> WorkspaceTextFile:

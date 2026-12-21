@@ -124,6 +124,37 @@
   color: var(--ss-accent-strong);
 }
 
+.ss-file-tree__row[data-git-status] {
+  --ss-file-git-color: var(--ss-warning);
+}
+
+.ss-file-tree__row:is([data-git-status="added"], [data-git-status="untracked"]) {
+  --ss-file-git-color: var(--ss-success);
+}
+
+.ss-file-tree__row[data-git-status="renamed"] {
+  --ss-file-git-color: var(--ss-accent-strong);
+}
+
+.ss-file-tree__row:is([data-git-status="deleted"], [data-git-status="conflict"]) {
+  --ss-file-git-color: var(--ss-danger);
+}
+
+.ss-file-tree__row[data-git-status] > .ss-truncate,
+.ss-file-tree__git-badge {
+  color: var(--ss-file-git-color);
+}
+
+.ss-file-tree__git-badge {
+  flex: none;
+  min-width: 1.1em;
+  margin-inline-start: auto;
+  font-family: var(--ss-font-mono);
+  font-size: var(--ss-text-xs);
+  font-weight: 700;
+  text-align: center;
+}
+
 .ss-file-tree__notice {
   padding: var(--ss-space-2) var(--ss-space-3);
   color: var(--ss-text-muted);
@@ -223,19 +254,30 @@
   font-size: var(--ss-text-xs);
 }
 
-.ss-file-editor__input {
+.ss-file-editor__preview {
   flex: 1;
   min-height: 0;
-  width: 100%;
-  padding: var(--ss-space-3) var(--ss-space-4);
-  resize: none;
-  border: 0;
-  border-radius: 0;
-  background: var(--ss-terminal-bg);
-  font-family: var(--ss-font-mono);
-  font-size: var(--ss-text-md);
+  overflow: auto;
+  padding: var(--ss-space-6) clamp(16px, 5%, 56px);
+  font-size: var(--ss-text-lg);
   line-height: 1.65;
-  tab-size: 4;
+}
+
+.ss-file-editor__preview > .alc-md {
+  max-width: 80ch;
+  margin-inline: auto;
+}
+
+.ss-file-editor__preview .alc-md-h1 {
+  font-size: 1.7em;
+}
+
+.ss-file-editor__preview .alc-md-h2 {
+  font-size: 1.4em;
+}
+
+.ss-file-editor__preview .alc-md-h3 {
+  font-size: 1.15em;
 }
 
 @media (max-width: 940px) {

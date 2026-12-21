@@ -32,6 +32,7 @@ from ssd_studio.models import (
     Workspace,
     WorkspaceChanges,
     WorkspaceDirectory,
+    WorkspaceFileChange,
     WorkspaceTextFile,
 )
 from ssd_studio.services import StudioServices, dialogs
@@ -201,6 +202,12 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         project_id: str, workspace_id: str, path: DirectoryPath = ""
     ) -> WorkspaceDirectory:
         return await services.workspace_files.list_directory(project_id, workspace_id, path)
+
+    @router.get("/projects/{project_id}/workspaces/{workspace_id}/files/status")
+    async def workspace_file_status(
+        project_id: str, workspace_id: str
+    ) -> list[WorkspaceFileChange]:
+        return await services.workspace_files.git_status(project_id, workspace_id)
 
     @router.get("/projects/{project_id}/workspaces/{workspace_id}/file")
     async def read_workspace_file(

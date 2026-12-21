@@ -53,6 +53,14 @@ class WorkspaceDirectory(_Model):
     truncated: bool
 
 
+WorkspaceFileGitStatus = Literal["untracked", "added", "modified", "renamed", "deleted", "conflict"]
+
+
+class WorkspaceFileChange(_Model):
+    path: str
+    status: WorkspaceFileGitStatus
+
+
 class WorkspaceTextFile(_Model):
     path: str
     text: str

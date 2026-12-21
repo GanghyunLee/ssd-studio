@@ -28,6 +28,7 @@ import type {
   UpdateStatus,
   Workspace,
   WorkspaceChanges,
+  WorkspaceFileChange,
   WorkspaceFileList,
   WorkspaceTextFile,
   WorktreeRemoval,
@@ -83,6 +84,8 @@ export function createStudioApi(http: HttpClient) {
     // Workspace files
     listWorkspaceFiles: (projectId: string, workspaceId: string, path: string, signal?: AbortSignal) =>
       http.get<WorkspaceFileList>(`${workspacePath(projectId, workspaceId)}/files`, { query: { path }, signal }),
+    getWorkspaceFileStatus: (projectId: string, workspaceId: string, signal?: AbortSignal) =>
+      http.get<WorkspaceFileChange[]>(`${workspacePath(projectId, workspaceId)}/files/status`, { signal }),
     readWorkspaceFile: (projectId: string, workspaceId: string, path: string, signal?: AbortSignal) =>
       http.get<WorkspaceTextFile>(`${workspacePath(projectId, workspaceId)}/file`, { query: { path }, signal }),
     saveWorkspaceFile: (projectId: string, workspaceId: string, path: string, text: string, version: string) =>

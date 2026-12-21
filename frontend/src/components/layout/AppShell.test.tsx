@@ -31,6 +31,8 @@ const routes = {
   },
   [`GET ${mainAgent}/runtime`]: { catalog: null },
   [`GET ${featureAgent}/runtime`]: { catalog: null },
+  [`GET ${mainWorkspace}/files/status`]: [],
+  [`GET ${featureWorkspace}/files/status`]: [],
 };
 
 function selectMain() {
@@ -242,6 +244,47 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
     await user.click(screen.getByRole("button", { name: "파일 편집기" }));
     expect(screen.getByRole("tab", { name: "readme.txt" })).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("marks nested Git changes and updates the active workspace status after saving", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    const path = "docs/note.txt";
+    let changes = [{ path: "docs/new.txt", status: "untracked" }];
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${mainWorkspace}/files`]: ({ url }: { url: URL }) => ({
+        entries: url.searchParams.get("path") === "" ? [{ name: "docs", path: "docs", kind: "directory" }] :
+          [{ name: "new.txt", path: "docs/new.txt", kind: "file" }, { name: "note.txt", path, kind: "file" }],
+        truncated: false,
+      }),
+      [`GET ${mainWorkspace}/files/status`]: () => changes,
+      [`GET ${mainWorkspace}/file`]: { path, text: "원본", version: "v1" },
+      [`PUT ${mainWorkspace}/file`]: () => {
+        changes = [...changes, { path, status: "modified" }];
+        return { path, text: "수정본", version: "v2" };
+      },
+    } });
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    const folder = await screen.findByRole("button", { name: "docs" });
+    await waitFor(() => expect(folder).toHaveAttribute("aria-description", "Git 변경 파일이 있는 폴더"));
+    await user.click(folder);
+    const untracked = await screen.findByRole("button", { name: "new.txt" });
+    expect(untracked).toHaveAttribute("aria-description", "Git 미추적 파일");
+    expect(within(untracked).getByText("U")).toBeVisible();
+    const file = screen.getByRole("button", { name: "note.txt" });
+    expect(file).not.toHaveAttribute("data-git-status");
+
+    await user.click(file);
+    fireEvent.change(await screen.findByRole("textbox", { name: "파일 내용" }), { target: { value: "수정본" } });
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(file).toHaveAttribute("aria-description", "Git 수정됨"));
+    expect(within(file).getByText("M")).toBeVisible();
+
+    changes = [];
+    await user.click(screen.getByRole("button", { name: "파일 트리 새로 고침" }));
+    await waitFor(() => expect(file).not.toHaveAttribute("data-git-status"));
+    expect(folder).not.toHaveAttribute("data-git-status");
   });
 
   it("keeps dirty file tabs and saves scoped to their workspace while a save is in progress", async () => {
