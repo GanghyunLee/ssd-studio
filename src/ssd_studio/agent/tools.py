@@ -7,18 +7,16 @@
 - `destructive`: 장치를 바꾸는 호출(`DeviceOp`)이 하나 이상 있다. 경고와 사유를 싣는다. 셸이
   실행할 글을 알 수 없거나 분류에 실패한 것도 대상 모름(`?`) op로 더해 같은 길로 묻는다(경고 문구만
   다르다).
-  `force`(모두 허용 모드에서도 묻기)는 실행 환경 역할과 테스트 SSD 지정으로 정한다
-  (`command_policy.decide`). dev 환경은 언제나 `force`다. test 환경은 기존 공유 터미널에서, 사용자가
-  마지막으로 조작하지 않은 깨끗한 줄이고, 모든 op의 대상을 알며 그 대상이 모두 그 터미널에 사용자가
-  지정한 테스트 SSD에 포함될 때만 `force`를 내린다. 지정은 사용자만 REST로 하며 Tool에는 지정 API가
-  없다. 캐시된 디스크 목록(docs 5.4)이 있으면 같은 장치 판정을 보강하고, 시스템 디스크가 대상이면
-  역할·지정과 상관없이 `force`다. Tool은 목록을 조회하지 않는다.
+  `force`(모두 허용 모드에서도 묻기)는 터미널의 허용 디스크와 목록 확인 설정으로 정한다
+  (`command_policy.decide`). 프롬프트가 확인된 공유 셸에서 모든 대상이 사용자가 지정한 허용 디스크에
+  포함될 때 `force`를 내릴 수 있다. 목록 확인이 켜져 있으면 최신 성공 목록에서도 대상을 확인한다.
+  시스템 디스크가 대상이면 `force`다. Tool은 목록을 조회하거나 허용 디스크를 바꾸지 않는다.
 - 다른 호스트로 넘어가는 명령(`ssh` 등, `Hop.kind == "remote"`)은 묻지 않고 실행하지 않는다.
   대화형 컨테이너·VM 셸로 들어가는 명령은 실행하되, 입력하기 전에 그 터미널의 지정을 지운다.
 
 실행을 시작할 때(`run()`, 터미널 제어를 얻거나 프로세스를 띄우기 전) 판정을 다시 한다. 승인한 뒤
 명령 줄이나 실행 대상(실행 환경, 작업 디렉터리, 터미널, 터미널에 남은 입력)이 바뀌었거나 승인 때
-없던 op가 생겼거나, 파괴적 판정이 기댄 역할·테스트 SSD 지정 버전이 바뀌었으면 실행하지 않고 다시
+없던 op가 생겼거나, 파괴적 판정이 기댄 허용 디스크 설정 버전이 바뀌었으면 실행하지 않고 다시
 호출하게 한다. 승인 카드와 다른 명령이 실행되지 않게 하기
 위해서다.
 
@@ -71,7 +69,6 @@ from ssd_studio.errors import StudioError
 from ssd_studio.models import (
     Artifact,
     Environment,
-    EnvironmentRole,
     ExecResult,
     ShellFamily,
     Terminal,
@@ -124,8 +121,8 @@ _CONFLICT_HINTS = {
     ),
     "terminal_exited": "This terminal session has exited. Open a new one with terminal_open.",
     "approval_stale": (
-        "Nothing was typed: while waiting to type, the terminal's test SSDs changed, the user "
-        "used the terminal, or it is no longer known to be at a shell prompt. Check the terminal "
+        "Nothing was typed: the terminal's disk settings or input state changed before typing. "
+        "Check the terminal "
         "(terminal_read, terminal_list) and call the tool again to get a fresh approval."
     ),
 }
@@ -195,7 +192,7 @@ _UNDECIDABLE_WARNING = "이 명령이 저장 장치에 쓰는지 확인할 수 �
 
 @dataclass(frozen=True)
 class _TestDevices:
-    """명령이 실행될 터미널(역할 test)의 테스트 SSD 지정."""
+    """명령이 실행될 터미널의 허용 디스크."""
 
     terminal_id: str
     devices: tuple[str, ...]
@@ -206,6 +203,7 @@ class _TestDevices:
     blocked: str | None = None
     """지정을 이 호출에 적용하지 않는 까닭(사용자가 마지막으로 조작함, 줄이 깨끗하지 않음,
     프롬프트로 돌아왔는지 모름)."""
+    require_inventory: bool = True
 
 
 @dataclass(frozen=True)
@@ -225,8 +223,6 @@ class _CommandCall:
     where: tuple[object, ...] = ()
     """실행 대상(실행 환경, 작업 디렉터리, 터미널, 터미널에 남은 입력). 승인 뒤 바뀌면 실행하지
     않는다."""
-    role: EnvironmentRole | None = None
-    """실행 환경의 역할. None: 확인할 수 없음(dev로 본다)."""
     terminal_id: str | None = None
     """명령을 입력할 기존 터미널(대화형 컨테이너 진입 뒤 지정을 지울 곳)."""
     test_devices: _TestDevices | None = None
@@ -242,22 +238,22 @@ class _CommandCall:
     def designated(self) -> tuple[str, ...] | None:
         """이 호출에 적용할 지정. 적용할 수 없으면 None."""
         devices = self.test_devices
-        if devices is None or devices.blocked is not None:
+        if devices is None or devices.blocked is not None or not devices.devices:
             return None
         return devices.devices
 
     def guard(self, risk: CommandRisk) -> tuple[object, ...] | None:
-        """파괴적 판정이 기대는 상태(역할, 지정 버전). 승인 뒤 바뀌면 실행하지 않는다."""
+        """파괴적 판정이 기대는 허용 목록 및 설정 버전."""
         if not risk.destructive:
             return None
         devices = self.test_devices
-        return (self.role, devices.version if devices else None)
+        return (devices.version if devices else None,)
 
 
 def _tagged(target: str, decision: CommandDecision) -> str:
     tags: list[str] = []
     if decision.designation_applies:
-        tags.append("테스트 SSD" if target in decision.covered else "지정 안 됨")
+        tags.append("허용 디스크" if target in decision.covered else "지정 안 됨")
     if target in decision.system:
         tags.append("시스템 디스크")
     return " ".join([target, *(f"[{tag}]" for tag in tags)])
@@ -266,7 +262,7 @@ def _tagged(target: str, decision: CommandDecision) -> str:
 def _describe(op: DeviceOp, decision: CommandDecision | None = None) -> str:
     """카드에 보일 사유: 사유와 대상(모르는 대상이 있으면 그 표시).
 
-    test 환경에서 지정을 적용할 수 있으면 대상마다 지정에 포함됐는지, 시스템 디스크면 그 표시를
+    허용 목록을 적용할 수 있으면 대상마다 지정에 포함됐는지, 시스템 디스크면 그 표시를
     붙인다.
     """
     if not op.targets:
@@ -279,12 +275,10 @@ def _describe(op: DeviceOp, decision: CommandDecision | None = None) -> str:
 
 
 def _designation_note(call: _CommandCall, decision: CommandDecision) -> str | None:
-    """승인 카드의 "테스트 SSD" 항목. test 환경에서만 보인다."""
-    if call.role != "test":
-        return None
+    """승인 카드의 허용 디스크 항목."""
     devices = call.test_devices
     if devices is None:
-        return "적용 안 함: 테스트 SSD 지정은 기존 공유 터미널에서 실행할 때만 적용된다"
+        return None
     if devices.blocked is not None:
         return f"적용 안 함: {devices.blocked}"
     if not devices.devices:
@@ -313,7 +307,7 @@ def _request(
             if decision.clear_reason == "remote_hop"
             else "컨테이너·VM 셸로 들어가므로"
         )
-        details["테스트 SSD"] = f"이 명령은 {where} 실행하면 이 터미널의 테스트 SSD 지정을 지운다"
+        details["허용 디스크"] = f"이 명령은 {where} 실행하면 이 터미널의 허용 디스크 지정을 지운다"
     if not risk.destructive:
         return ToolApprovalRequest(details=details)
     found = [_describe(op, decision) for op in risk.ops if op.tool != "?"]
@@ -325,7 +319,7 @@ def _request(
         details["시스템 디스크"] = list(decision.system_reasons)
     note = _designation_note(call, decision)
     if note is not None:
-        details.setdefault("테스트 SSD", note)
+        details.setdefault("허용 디스크", note)
     return ToolApprovalRequest(details=details, force=decision.force)
 
 
@@ -590,14 +584,14 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
         return self._scope.workspace_path
 
     def _test_devices(self, terminal: Terminal | None, line: TerminalLine) -> _TestDevices | None:
-        """test 환경 터미널의 지정 상태. 그 밖에는 None.
+        """공유 터미널의 허용 디스크 상태.
 
         지정은 사용자가 마지막으로 조작하지 않았고(`controller != "user"`), 셸 프롬프트로
         돌아왔다고 서비스가 확인했고(`AgentState.prompt_unknown`이 거짓), 에이전트가 보낸 글이
         남지 않은 깨끗한 줄일 때만 적용한다. 사용자가 손댄 셸이나 시한을 넘겨 아직 도는 프로그램
         (그 안의 다른 호스트·컨테이너일 수 있음)에서는 장치 이름이 이 기계의 것이라고 볼 수 없다.
         """
-        if terminal is None or terminal.environment.role != "test":
+        if terminal is None or terminal.artifact_id is not None:
             return None
         try:
             state = self._scope.services.terminals.agent_state(terminal.id)
@@ -612,7 +606,20 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
             blocked = "셸 프롬프트로 돌아왔는지 확인되지 않음(시한을 넘긴 명령이나 입력 뒤)"
         elif not line.clean:
             blocked = "터미널 줄이 깨끗한 프롬프트라고 확인되지 않음"
-        return _TestDevices(terminal.id, state.devices, state.version, state.user_activity, blocked)
+        devices = state.devices
+        if state.require_disk_inventory and devices and blocked is None:
+            confirmed = self._scope.services.disks.confirmed_devices(terminal.id, state.version)
+            devices = tuple(device for device in devices if device in confirmed)
+            if not devices:
+                blocked = "목록에서 식별 확인한 허용 디스크가 없음"
+        return _TestDevices(
+            terminal.id,
+            devices,
+            state.version,
+            state.user_activity,
+            blocked,
+            state.require_disk_inventory,
+        )
 
     def _disks(self, environment_id: str | None) -> DiskIndex | None:
         """그 실행 환경 machine의 캐시된 디스크 목록 색인. 조회하지 않는다."""
@@ -624,7 +631,9 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
         """지정에 별칭 대응을 쓸 수 있는가(지정할 때나 그 뒤의 목록이 캐시에 있다)."""
         if devices is None or devices.blocked is not None:
             return None
-        return self._scope.services.disks.aliases_allowed(devices.terminal_id, devices.version)
+        return self._scope.services.disks.aliases_allowed(
+            devices.terminal_id, devices.version, require_inventory=devices.require_inventory
+        )
 
     def _terminal_line(self, terminal: Terminal | None) -> TerminalLine:
         """그 터미널이 마지막으로 깨끗한 프롬프트였다고 아는 때 뒤로 에이전트가 보낸 글."""
@@ -696,7 +705,7 @@ class _Approved:
     force: bool = False
     """승인 때 "모두 허용" 모드에서도 묻는 판정이었는가."""
     guard: tuple[object, ...] | None = None
-    """파괴적 판정이 기댄 역할과 테스트 SSD 지정 버전(`_CommandCall.guard`)."""
+    """파괴적 판정이 기댄 허용 디스크 설정 버전(`_CommandCall.guard`)."""
 
 
 _REMOTE_HOP_BLOCKED = "다른 호스트로 접속하는 명령이라 장치 이름이 이 기계의 것이라고 볼 수 없음"
@@ -709,7 +718,7 @@ _STALE_APPROVAL = (
     "input already typed into that terminal) changed after this call was approved, or the call "
     "now needs a confirmation or warning it was not approved with (for example the user or "
     "another call typed into the terminal, the artifact was edited, or the user changed the "
-    "environment role or the terminal's test SSDs). Call the tool again to get a fresh approval."
+    "terminal's allowed disks or inventory check). Call the tool again to get a fresh approval."
 )
 
 
@@ -740,7 +749,7 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         """분류하고 판정한다. 돌려주는 호출은 카드·실행에 쓸 것이다(지정 적용 여부가 바뀔 수 있다).
 
         `allows_remote_hops`면 remote hop을 거부하지 않는다. 대신 그 명령의 장치 이름은 다른
-        호스트의 것일 수 있으므로 테스트 SSD 지정을 적용하지 않는다(파괴적이면 묻는다).
+        호스트의 것일 수 있으므로 허용 디스크 지정을 적용하지 않는다(파괴적이면 묻는다).
         """
         risk = self._evaluate(call)
         remote = any(hop.kind == "remote" for hop in risk.hops)
@@ -748,8 +757,24 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         if remote and self.allows_remote_hops and devices is not None and not devices.blocked:
             blocked = replace(devices, blocked=_REMOTE_HOP_BLOCKED)
             call = replace(call, test_devices=blocked)
+        elif (
+            devices is not None
+            and devices.devices
+            and devices.require_inventory
+            and call.aliases is None
+        ):
+            blocked = replace(
+                devices, blocked=devices.blocked or "현재 디스크 목록을 확인할 수 없음"
+            )
+            call = replace(call, test_devices=blocked)
         aliases = call.aliases is not None
-        decision = decide(risk, call.role, call.designated, call.disks, aliases=aliases)
+        decision = decide(
+            risk,
+            call.designated,
+            call.disks,
+            aliases=aliases,
+            require_inventory=devices.require_inventory if devices else False,
+        )
         if remote and self.allows_remote_hops:
             # 공유 터미널에서는 원격 셸이 남을 수 있다(대화형 접속, 시한 초과). 그 뒤 원격에서 끝난
             # 명령이 프롬프트 확인을 풀어도 이 기계의 지정이 원격 장치에 쓰이지 않게, 대화형
@@ -810,7 +835,11 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
                 and state.user_activity == activity
                 and not state.prompt_unknown
                 and (
-                    listed is None or disks.aliases_allowed(devices.terminal_id, version) == listed
+                    listed is None
+                    or disks.aliases_allowed(
+                        devices.terminal_id, version, require_inventory=devices.require_inventory
+                    )
+                    == listed
                 )
             )
 
@@ -892,17 +921,17 @@ class TerminalListTool(_StudioTool[NoInput]):
                 line += f" | running: {one_line(terminal.agent_command, 80)}"
             note = self._scope.artifact_note(terminal)
             if note is not None:
-                # 셸이 아니어서 테스트 SSD 지정이 없다(docs 9.3).
+                # 셸이 아니어서 허용 디스크 지정이 없다(docs 9.3).
                 line += f" | {note}"
-                if terminal.environment.role == "test":
-                    line += " | SSD test PC"
-            elif terminal.environment.role == "test":
-                # 지정은 사용자만 바꾼다. 에이전트는 어느 장치에 묻지 않고 쓸 수 있는지만 안다.
+            elif terminal.artifact_id is None and terminal.test_devices:
+                # 허용 목록은 사용자만 바꾼다.
                 index = self._disks(terminal.environment.id)  # 캐시만 읽는다
                 devices = (
                     ", ".join(_device_label(d, index) for d in terminal.test_devices) or "none"
                 )
-                line += f" | SSD test PC, test SSDs set by the user: {one_line(devices, 600)}"
+                check = "required" if terminal.require_disk_inventory else "optional"
+                line += f" | allowed disks set by the user: {one_line(devices, 600)}"
+                line += f" (inventory check: {check})"
             lines.append(line)
         return "\n".join(lines)
 
@@ -938,7 +967,7 @@ class TerminalReadTool(_StudioTool[TerminalReadInput]):
     input_model = TerminalReadInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_READ})
     # 계획 모드에서도 실행한다(docs 6.1). 화면 버퍼의 끝을 읽기만 한다. 터미널에 입력하지 않고
-    # 제어권·줄 추적(`TerminalInputs`)·테스트 SSD 지정을 바꾸지 않는다.
+    # 제어권·줄 추적(`TerminalInputs`)·허용 디스크 지정을 바꾸지 않는다.
     read_only = True
 
     async def run(self, args: TerminalReadInput, ctx: ToolContext) -> str:
@@ -1059,7 +1088,6 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
             self._terminal_family(terminal),
             unknown_line=left_over[0] if left_over else None,
             where=(args.terminal_id, environment.id if environment else None, line),
-            role=environment.role if environment else None,
             terminal_id=args.terminal_id,
             test_devices=devices,
             disks=self._disks(environment.id if environment else None),
@@ -1132,7 +1160,6 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
             unknown_line=composed.unknown,
             line_after=composed.after,
             where=(args.terminal_id, environment.id if environment else None, line),
-            role=environment.role if environment else None,
             terminal_id=args.terminal_id,
             test_devices=devices,
             disks=self._disks(environment.id if environment else None),
@@ -1225,7 +1252,6 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
             args.command,
             family,
             where=(args.environment_id, cwd),
-            role=environment.role if environment else None,
             disks=self._disks(args.environment_id),
         )
 
@@ -1420,7 +1446,6 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
         details["대상"] = _target_ko(environment, artifact.environment_id)
         left_over: tuple[str, str] | None = None
         line: TerminalLine | None = None
-        role = environment.role if environment else None
         terminal_id: str | None = None
         test_devices: _TestDevices | None = None
         if args.mode == "capture":
@@ -1437,7 +1462,6 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
                 line = self._terminal_line(terminal)
                 left_over = _left_over(line)
                 terminal_id = terminal.id
-                role = terminal.environment.role
                 test_devices = self._test_devices(terminal, line)
                 if left_over is not None:
                     details["줄에 남은 입력"] = left_over[1]
@@ -1449,7 +1473,6 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
             family,
             unknown_line=left_over[0] if left_over else None,
             where=(artifact.environment_id, cwd, args.mode, args.terminal_id, line),
-            role=role,
             terminal_id=terminal_id,
             test_devices=test_devices,
             disks=self._disks(artifact.environment_id),

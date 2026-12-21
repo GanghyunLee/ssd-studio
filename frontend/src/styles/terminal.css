@@ -475,27 +475,79 @@
   font-weight: 700;
 }
 
-/* ---- Test PC: role in the tab and the test-SSD row --------------------------------------- */
+/* ---- Terminal dock ---------------------------------------------------------------------- */
 
-.ss-tab__role {
-  height: 15px;
-  padding: 0 4px;
+.ss-terminal-dock {
+  display: flex;
+  flex: 0 0 30%;
+  flex-direction: column;
+  min-height: 0;
+  border-top: 1px solid var(--ss-border-strong);
+  background: var(--ss-bg-raised);
 }
 
-.ss-tab[data-role="dev"] .ss-tab__role {
-  opacity: 0.7;
-}
-
-/* Like the agent slot, a real row above the xterm (which is refitted to what is left). */
-.ss-test-devices {
-  position: relative;
+.ss-terminal-dock__tools {
   display: flex;
   flex: none;
-  flex-direction: column;
   gap: 4px;
-  padding: 6px 10px 6px 12px;
-  border-bottom: 1px solid color-mix(in srgb, var(--ss-warning) 35%, transparent);
-  background: color-mix(in srgb, var(--ss-bg-raised) 94%, var(--ss-warning));
+  padding: 0 8px;
+  overflow-x: auto;
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.ss-terminal-dock__tools button {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  padding: 7px 9px;
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ss-text-subtle);
+  font: inherit;
+  font-size: var(--ss-text-sm);
+  cursor: pointer;
+}
+
+.ss-terminal-dock__tools button:hover {
+  background: var(--ss-surface-hover);
+}
+
+.ss-terminal-dock__tools button[aria-pressed="true"] {
+  border-bottom-color: var(--ss-accent);
+  color: var(--ss-text);
+}
+
+.ss-terminal-dock__body {
+  flex: 1;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ss-terminal-dock__message {
+  margin: 12px;
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-dock__switch {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  cursor: pointer;
+}
+
+.ss-dock__switch input {
+  accent-color: var(--ss-accent);
+}
+
+.ss-test-devices {
+  display: flex;
+  flex-direction: column;
+  gap: 8px;
+  padding: 8px 12px;
   font-size: var(--ss-text-sm);
 }
 
@@ -577,44 +629,26 @@
 
 .ss-test-devices__form {
   display: flex;
-  flex: 1 1 240px;
   align-items: center;
   gap: 6px;
   min-width: 0;
   max-width: 420px;
-  margin-left: auto;
 }
 
 .ss-test-devices__input {
   height: var(--ss-control-h-sm);
 }
 
-/* At the end of its row: the list toggle (before the input) and the disk panel's buttons. */
 .ss-test-devices__end {
   margin-left: auto;
 }
 
-.ss-test-devices__end ~ .ss-test-devices__form {
-  margin-left: 0;
-}
-
-/* Floats over the terminal (below the bar), so opening it does not refit the xterm. */
 .ss-test-devices__panel {
-  position: absolute;
-  top: 100%;
-  right: 8px;
-  left: 8px;
-  z-index: 4;
   display: flex;
   flex-direction: column;
   gap: 6px;
-  max-height: min(420px, 55vh);
-  padding: 8px 10px;
-  overflow: auto;
-  border: 1px solid var(--ss-border-strong);
-  border-radius: var(--ss-radius-lg);
-  background: var(--ss-bg-raised);
-  box-shadow: var(--ss-shadow-pop);
+  padding-top: 4px;
+  border-top: 1px solid var(--ss-border);
 }
 
 .ss-test-devices__disks {

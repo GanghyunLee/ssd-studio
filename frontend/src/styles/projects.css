@@ -287,57 +287,6 @@
   color: var(--ss-danger);
 }
 
-/* ---- Roadmap placeholders --------------------------------------------------------------- */
-
-.ss-roadmap {
-  margin: var(--ss-space-4) var(--ss-space-1) 0;
-  padding-top: var(--ss-space-2);
-  border-top: 1px solid var(--ss-border);
-}
-
-.ss-roadmap__title {
-  display: block;
-  padding: 2px var(--ss-space-2) 4px;
-}
-
-.ss-roadmap__button {
-  display: flex;
-  width: 100%;
-  align-items: center;
-  gap: 8px;
-  height: var(--ss-row-h);
-  padding: 0 8px;
-  border: 0;
-  border-radius: var(--ss-radius);
-  background: transparent;
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-md);
-  text-align: left;
-}
-
-.ss-roadmap__button:hover {
-  background: var(--ss-surface);
-  color: var(--ss-text-muted);
-}
-
-.ss-roadmap__badge {
-  flex: none;
-  margin-left: auto;
-  padding: 0 6px;
-  border: 1px dashed var(--ss-border-strong);
-  border-radius: 8px;
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-2xs);
-  line-height: 16px;
-}
-
-.ss-roadmap__note {
-  margin: 0 8px 6px 30px;
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-xs);
-  line-height: 1.45;
-}
-
 /* ---- User footer ------------------------------------------------------------------------ */
 
 .ss-user {

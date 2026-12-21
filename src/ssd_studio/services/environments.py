@@ -26,7 +26,6 @@ from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableErr
 from ssd_studio.models import (
     Environment,
     EnvironmentKind,
-    EnvironmentRole,
     LaunchSpec,
     ShellFamily,
     SshHost,
@@ -82,7 +81,6 @@ class SshHostSpec(BaseModel):
     user: str | None = Field(default=None, max_length=100)
     identity_file: str | None = Field(default=None, max_length=1024)
     remote_shell: ShellFamily = "posix"
-    role: EnvironmentRole = "dev"
 
     @field_validator("name")
     @classmethod
@@ -163,27 +161,12 @@ class EnvironmentService:
         self._detect_lock = threading.Lock()
         self._detected: _Detected | None = None
         self._protected = protected_env or ProtectedEnv()
-        self._role_listeners: list[Callable[[str, EnvironmentRole], None]] = []
         self._host_listeners: list[Callable[[str], None]] = []
-
-    def add_role_listener(self, listener: Callable[[str, EnvironmentRole], None]) -> None:
-        """환경 역할이 바뀌거나 SSH 호스트가 지워지면(역할 dev로 봄) `listener(env_id, role)`.
-
-        열린 터미널에 역할을 반영하고 test가 아니게 된 터미널의 테스트 SSD 지정을 지우는 데 쓴다.
-        """
-        self._role_listeners.append(listener)
 
     def add_host_listener(self, listener: Callable[[str], None]) -> None:
         """SSH 호스트의 접속 설정(host·port·user·identity_file·remote_shell)을 고치거나 호스트를
         지우면 `listener("ssh:<id>")`(같은 id가 다른 기계일 수 있다)."""
         self._host_listeners.append(listener)
-
-    def _role_changed(self, environment_id: str, role: EnvironmentRole) -> None:
-        for listener in self._role_listeners:
-            try:
-                listener(environment_id, role)
-            except Exception:
-                _LOG.exception("환경 역할 변경 알림 실패: %s", environment_id)
 
     def _host_changed(self, environment_id: str) -> None:
         for listener in self._host_listeners:
@@ -228,49 +211,13 @@ class EnvironmentService:
     def list(self) -> list[Environment]:
         detected = self._local()
         state = self._state.snapshot()
-        local = [
-            _with_role(shell.environment, state.environment_roles)
-            for shell in detected.shells.values()
-        ]
+        local = [shell.environment for shell in detected.shells.values()]
         return local + [_ssh_environment(host, detected.ssh) for host in state.ssh_hosts]
 
     def get(self, environment_id: str) -> Environment:
         if environment_id.startswith("ssh:"):
             return _ssh_environment(self._ssh_host_for(environment_id), self._local().ssh)
         return self._local_environment(environment_id)
-
-    # --- 역할 ---
-
-    def set_role(self, environment_id: str, role: EnvironmentRole) -> Environment:
-        """환경의 역할을 바꾼다. SSH는 호스트 항목에, 로컬·WSL은 `environment_roles`에 저장한다.
-
-        로컬·WSL은 지금 탐지된 환경만 받는다(없는 id를 저장하지 않는다). dev는 기본값이라 항목을
-        지운다.
-        """
-        if environment_id.startswith("ssh:"):
-            host_id = environment_id.removeprefix("ssh:")
-
-            def set_host(state: StudioState) -> None:
-                for index, existing in enumerate(state.ssh_hosts):
-                    if existing.id == host_id:
-                        state.ssh_hosts[index] = existing.model_copy(update={"role": role})
-                        return
-                raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
-
-            self._state.update(set_host)
-        else:
-            self._local_shell(environment_id)  # 없으면 NotFoundError
-
-            def set_local(state: StudioState) -> None:
-                if role == "dev":
-                    state.environment_roles.pop(environment_id, None)
-                else:
-                    state.environment_roles[environment_id] = role
-
-            self._state.update(set_local)
-        self._role_changed(environment_id, role)
-        self._events.publish({"type": "environments_changed"})
-        return self.get(environment_id)
 
     def shell_family(self, environment_id: str) -> ShellFamily:
         if environment_id.startswith("ssh:"):
@@ -473,10 +420,9 @@ class EnvironmentService:
             raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
         existing, updated = self._state.update(replace)
-        same = {"id", "name", "role"}  # 이름·역할만 바꾸면 접속 대상은 그대로다
+        same = {"id", "name"}  # 이름만 바꾸면 접속 대상은 그대로다
         if existing.model_dump(exclude=same) != updated.model_dump(exclude=same):
             self._host_changed(f"ssh:{host_id}")
-        self._role_changed(f"ssh:{host_id}", updated.role)
         self._events.publish({"type": "environments_changed"})
         return updated
 
@@ -489,7 +435,6 @@ class EnvironmentService:
 
         self._state.update(remove)
         self._host_changed(f"ssh:{host_id}")
-        self._role_changed(f"ssh:{host_id}", "dev")
         self._events.publish({"type": "environments_changed"})
 
     def discovered(self) -> list[DiscoveredSshHost]:
@@ -512,8 +457,7 @@ class EnvironmentService:
         return shell
 
     def _local_environment(self, environment_id: str) -> Environment:
-        environment = self._local_shell(environment_id).environment
-        return _with_role(environment, self._state.snapshot().environment_roles)
+        return self._local_shell(environment_id).environment
 
     def _ssh_host_for(self, environment_id: str) -> SshHost:
         return self.get_ssh_host(environment_id.removeprefix("ssh:"))
@@ -544,13 +488,6 @@ _FAMILY: dict[str, ShellFamily] = {
 }
 
 
-def _with_role(environment: Environment, roles: dict[str, EnvironmentRole]) -> Environment:
-    role = roles.get(environment.id, "dev")
-    if role == environment.role:
-        return environment
-    return environment.model_copy(update={"role": role})
-
-
 def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
     target = f"{host.user}@{host.host}" if host.user else host.host
     detail = target if host.port == 22 else f"{target}:{host.port}"
@@ -561,7 +498,6 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         location="remote",
         detail=detail if ssh else f"{detail} (ssh 클라이언트 없음)",
         available=ssh is not None,
-        role=host.role,
     )
 
 

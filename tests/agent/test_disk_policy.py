@@ -39,7 +39,7 @@ def no_echo_delay(monkeypatch: pytest.MonkeyPatch) -> None:
 @pytest.fixture
 async def bench(world: World) -> World:
     """WSL test·dev 터미널과 그 machine의 캐시된 목록(SATA 표본, 버전 1)."""
-    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id, role="test")
+    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id)
     world.terminals.add(DEV, "wsl:Ubuntu", workspace_id=world.workspace_id)
     world.exec.result = ok(SATA)
     assert (await world.services.disks.inventory("wsl:Ubuntu")).version == 1
@@ -55,9 +55,9 @@ async def test_system_disk_target_asks_even_when_designated(bench: World) -> Non
     _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sda1 /dev/sdb1", "bypass")
     details = channel.requests[0][1]
     (reason,) = details["사유"]
-    assert "/dev/sda1 [테스트 SSD] [시스템 디스크], /dev/sdb1 [테스트 SSD])" in reason
+    assert "/dev/sda1 [허용 디스크] [시스템 디스크], /dev/sdb1 [허용 디스크])" in reason
     assert details["시스템 디스크"] == [SDA_REASON]
-    assert details["테스트 SSD"] == (
+    assert details["허용 디스크"] == (
         "지정: /dev/sda, /dev/sdb — 지정에 포함되지만 시스템 디스크라 묻는다(/dev/sda1)"
     )
     assert ran(bench) == ["wipefs -a /dev/sdb1", "wipefs -a /dev/sda1 /dev/sdb1"]
@@ -86,7 +86,7 @@ async def test_aliases_apply_only_to_a_designation_bound_to_a_list(bench: World)
     _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdb1", "bypass")
     assert channel.requests == [], json.dumps(channel.requests, ensure_ascii=False)
     _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdb1", "ask")
-    assert "/dev/sdb1 [테스트 SSD]" in channel.requests[0][1]["사유"][0]
+    assert "/dev/sdb1 [허용 디스크]" in channel.requests[0][1]["사유"][0]
 
     # 새 이름을 직접 입력: 다음 조회 목록부터 쓴다.
     version = bench.terminals.test_devices(BENCH)[1]
@@ -142,11 +142,53 @@ async def test_failed_refresh_keeps_the_last_good_list(bench: World) -> None:
     assert channel.requests[0][1]["시스템 디스크"] == [SDA_REASON]
     # 별칭 대응은 쓰지 않는다(문자열 규칙만).
     _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdb1", "bypass")
-    assert "/dev/sdb1 [지정 안 됨]" in channel.requests[0][1]["사유"][0]
+    assert channel.requests[0][1]["허용 디스크"] == "적용 안 함: 현재 디스크 목록을 확인할 수 없음"
+
+
+async def test_exact_path_needs_a_current_verified_list_unless_check_is_off(bench: World) -> None:
+    disks = bench.services.disks
+    terminal = bench.terminals.get(BENCH)
+    assert terminal.require_disk_inventory
+    command = "wipefs -a /dev/sdb"
+
+    manual = disks.set_test_devices(BENCH, ["/dev/sdb"], version=0)
+    _, channel = await run_in(bench, BENCH, command, "bypass")
+    assert channel.requests
+
+    empty = disks.set_test_devices(BENCH, [], version=manual.test_devices_version)
+    picked = disks.set_test_devices(
+        BENCH, ["/dev/sdb"], version=empty.test_devices_version, disks_version=1
+    )
+    _, channel = await run_in(bench, BENCH, command, "bypass")
+    assert not channel.requests
+    _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdb99", "bypass")
+    assert channel.requests  # A matching disk prefix alone does not confirm the target.
+
+    bench.exec.result = ExecResult(exit_code=1, stdout="", stderr="connection lost", duration_ms=1)
+    assert (await disks.inventory(terminal.environment.id, refresh=True)).error
+    _, channel = await run_in(bench, BENCH, command, "bypass")
+    assert channel.requests
+
+    unchecked = disks.set_test_devices(
+        BENCH,
+        picked.test_devices,
+        version=picked.test_devices_version,
+        require_disk_inventory=False,
+    )
+    _, channel = await run_in(bench, BENCH, command, "bypass")
+    assert not channel.requests
+    disks.set_test_devices(
+        BENCH,
+        unchecked.test_devices,
+        version=unchecked.test_devices_version,
+        require_disk_inventory=True,
+    )
+    _, channel = await run_in(bench, BENCH, command, "bypass")
+    assert channel.requests
 
 
 async def test_failure_without_an_earlier_success_is_like_no_list(world: World) -> None:
-    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id, role="test")
+    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id)
     world.exec.result = ExecResult(exit_code=1, stdout="", stderr="x", duration_ms=1)
     failed = await world.services.disks.inventory("wsl:Ubuntu")
     assert failed.error is not None and failed.last_good is None
@@ -170,18 +212,21 @@ async def test_terminal_list_shows_model_serial_and_system_disk(bench: World) ->
     output = await execute(bench, "terminal_list", {}, RecordingChannel(True), "bypass")
     line = next((line for line in output.content.splitlines() if BENCH in line), output.content)
     assert line.endswith(
-        "SSD test PC, test SSDs set by the user: /dev/sdb (CT1000MX500SSD1, S/N 2219E5F1A2B3), "
+        "allowed disks set by the user: /dev/sdb (CT1000MX500SSD1, S/N 2219E5F1A2B3), "
         "/dev/sda1 (Samsung SSD 860 EVO 500GB, S/N S3Z1NB0K123456A) "
-        "[system disk: destructive ops always ask], /dev/sdz"
+        "[system disk: destructive ops always ask], /dev/sdz (inventory check: optional)"
     )
     assert bench.exec.calls == []
 
 
 async def test_terminal_list_without_a_list(world: World) -> None:
-    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id, role="test")
+    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id)
     designate(world, "/dev/sdb")
     output = await execute(world, "terminal_list", {}, RecordingChannel(True), "bypass")
-    assert "test SSDs set by the user: /dev/sdb\n" in output.content + "\n"
+    assert any(
+        line.endswith("allowed disks set by the user: /dev/sdb (inventory check: optional)")
+        for line in output.content.splitlines()
+    )
     assert world.exec.calls == []
 
 
@@ -241,11 +286,10 @@ async def test_claude_ask_reason_names_the_system_disk(
     assert after is not None and (after.reason or "").endswith(f" — 시스템 디스크: {BOOT_REASON}")
 
 
-def test_ask_reason_puts_the_system_disk_before_the_test_note() -> None:
+def test_ask_reason_includes_system_disk_reasons() -> None:
     risk = CommandRisk((DeviceOp("Clear-Disk", "디스크 지우기", ("disk:0",)),))
-    reason = ask_reason(risk, "test", [BOOT_REASON, "x"])
+    reason = ask_reason(risk, [BOOT_REASON, "x"])
     assert reason == (
         f"위험한 장치 작업: 디스크 지우기 (대상: disk:0) — 시스템 디스크: {BOOT_REASON}; x"
-        " — 테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음"
     )
-    assert ask_reason(risk, "dev") == "위험한 장치 작업: 디스크 지우기 (대상: disk:0)"
+    assert ask_reason(risk) == "위험한 장치 작업: 디스크 지우기 (대상: disk:0)"

@@ -24,12 +24,13 @@ interface TerminalsContextValue extends TerminalsState {
   rename: (terminalId: string, title: string) => Promise<void>;
   close: (terminalId: string) => Promise<void>;
   takeover: (terminalId: string, interrupt: boolean) => Promise<void>;
-  /** Replaces the terminal's designated test SSDs (test-PC terminals only). */
   /**
    * Replaces the list edited from `version`. On 409 `test_devices_changed` it refetches the
    * terminals (so the stale list is not shown) and rethrows.
    */
-  setTestDevices: (terminalId: string, devices: string[], version: number, disksVersion?: number) => Promise<void>;
+  setTestDevices: (
+    terminalId: string, devices: string[], version: number, disksVersion?: number, requireDiskInventory?: boolean,
+  ) => Promise<void>;
 }
 
 const TerminalsContext = createContext<TerminalsContextValue | null>(null);
@@ -89,9 +90,9 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         const terminal = await api.takeoverTerminal(terminalId, { interrupt });
         dispatch({ type: "upserted", terminal });
       },
-      setTestDevices: async (terminalId, devices, version, disksVersion) => {
+      setTestDevices: async (terminalId, devices, version, disksVersion, requireDiskInventory) => {
         try {
-          const terminal = await api.setTerminalTestDevices(terminalId, devices, version, disksVersion);
+          const terminal = await api.setTerminalTestDevices(terminalId, devices, version, disksVersion, requireDiskInventory);
           dispatch({ type: "upserted", terminal });
         } catch (error) {
           if (isTestDevicesChanged(error)) reload();

@@ -10,10 +10,12 @@ import { describeDisk, formatSize, formatTime, type DiskIndex } from "./disks";
 export const SYSTEM_DISK_WARNING = "시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다";
 
 /** Why there is no list to pick from (its own `error` or a failed request), as shown; else null. */
-export function diskListFailure(list: DiskList | undefined, sshLogin = false): string | null {
+function diskListFailure(list: DiskList | undefined, sshLogin: boolean, requireInventory: boolean): string | null {
   const reason = list?.inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
   if (!reason) return null;
-  const hint = sshLogin ? "SSH로 로그인해 다시 조회할 수 있습니다." : "장치 경로를 직접 입력하세요.";
+  const hint = sshLogin
+    ? "SSH로 로그인해 다시 조회할 수 있습니다."
+    : requireInventory ? "목록을 새로고침하세요." : "장치 경로를 직접 입력할 수 있습니다.";
   return `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. ${hint}`;
 }
 
@@ -29,29 +31,29 @@ export function DiskWarning({ id, children }: { id?: string; children: ReactNode
 }
 
 export interface DiskListPanelProps {
-  id: string;
   list: DiskList | undefined;
   index: DiskIndex;
   devices: string[];
   /** A designation change is in flight. */
   locked: boolean;
+  requireInventory: boolean;
   onPick: (path: string) => void;
   onRefresh: () => void;
   onSshLogin?: () => void;
-  onClose: () => void;
 }
 
 /** Disks to pick from (a disk or NVMe controller `path`); a system disk takes a confirming click. */
-export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefresh, onSshLogin, onClose }: DiskListPanelProps) {
+export function DiskListPanel({ list, index, devices, locked, requireInventory, onPick, onRefresh, onSshLogin }: DiskListPanelProps) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const inventory = list?.inventory ?? null;
-  const failure = diskListFailure(list, Boolean(onSshLogin));
+  const failure = diskListFailure(list, Boolean(onSshLogin), requireInventory);
   const designated = new Set(devices.map(index.key));
 
-  function pickButton(path: string) {
+  function pickButton(path: string, identified: boolean) {
     const done = designated.has(index.key(path));
+    const unknown = requireInventory && !identified;
     const asking = confirming === path && !done;
-    const label = done ? "지정됨" : asking ? "그래도 지정" : "지정";
+    const label = done ? "지정됨" : unknown ? "식별 정보 없음" : asking ? "그래도 지정" : "지정";
     const pick = () => {
       const system = index.system(path).length > 0;
       setConfirming(system && !asking ? path : null);
@@ -63,7 +65,7 @@ export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefr
         variant={asking ? "danger" : "secondary"}
         className="ss-test-devices__end"
         aria-label={`${path} ${label}`}
-        disabled={locked || done}
+        disabled={locked || done || unknown}
         onClick={pick}
       >
         {label}
@@ -92,7 +94,7 @@ export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefr
               .filter(Boolean)
               .join(" · ")}
           </span>
-          {pickButton(disk.path)}
+          {pickButton(disk.path, Boolean(disk.serial || disk.wwn))}
         </div>
         {disk.system && disk.system_reasons.length > 0 && (
           <p className="ss-test-devices__meta">근거: {disk.system_reasons.join(", ")}</p>
@@ -110,7 +112,7 @@ export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefr
             <span className="ss-test-devices__meta">
               {["NVMe 컨트롤러", controller.transport, describeDisk(controller)].filter(Boolean).join(" · ")}
             </span>
-            {pickButton(controller.path)}
+            {pickButton(controller.path, Boolean(controller.serial))}
           </div>
         ))}
         {[disk.path, ...controllers.map((controller) => controller.path)].includes(confirming ?? "") && (
@@ -122,11 +124,9 @@ export function DiskListPanel({ id, list, index, devices, locked, onPick, onRefr
 
   return (
     <div
-      id={id}
       className="ss-test-devices__panel"
       role="region"
       aria-label="디스크 목록"
-      onKeyDown={(event) => event.key === "Escape" && onClose()}
     >
       <div className="ss-test-devices__row">
         <strong>디스크 목록</strong>

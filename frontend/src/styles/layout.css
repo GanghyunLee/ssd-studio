@@ -445,29 +445,6 @@
   margin-top: var(--ss-space-2);
 }
 
-/* ---- Environment role badge (개발 / 테스트) ----------------------------------------------- */
-
-.ss-role-badge {
-  display: inline-flex;
-  flex: none;
-  align-items: center;
-  height: 16px;
-  padding: 0 5px;
-  border: 1px solid var(--ss-border-strong);
-  border-radius: var(--ss-radius-sm);
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-2xs);
-  font-weight: 600;
-  line-height: 1;
-  white-space: nowrap;
-}
-
-/* A test PC holds real test SSDs: make it stand out wherever it appears. */
-.ss-role-badge[data-role="test"] {
-  border-color: color-mix(in srgb, var(--ss-warning) 55%, transparent);
-  background: var(--ss-warning-soft);
-  color: var(--ss-warning);
-}
 .ss-preview-toggle {
   flex: none;
 }

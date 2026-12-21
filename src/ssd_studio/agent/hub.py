@@ -81,7 +81,7 @@ CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
         "다른 호스트로 넘어가는 명령은 막아요.",
     ),
 }
-# "모두 허용"에서 Studio Tool은 force(파괴적, 테스트 SSD 지정으로 풀리지 않음)일 때만 묻는다.
+# "모두 허용"에서 Studio Tool은 force(파괴적, 허용 디스크 지정으로 풀리지 않음)일 때만 묻는다.
 CLAUDE_HOST_TOOL_APPROVAL_MODES: dict[str, ToolApprovalMode] = {"acceptEdits": "bypass"}
 # 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
 _NO_API_KEY = "not-needed"

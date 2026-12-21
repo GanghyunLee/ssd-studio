@@ -38,7 +38,6 @@ from ssd_studio.models import (
     CommandResult,
     Controller,
     Environment,
-    EnvironmentRole,
     ShellFamily,
     Terminal,
 )
@@ -100,13 +99,14 @@ class AgentState:
     """에이전트 Tool이 보는 세션 상태(`TerminalSession.agent_state`)."""
 
     devices: tuple[str, ...]
-    """사용자가 지정한 테스트 SSD."""
+    """사용자가 지정한 허용 디스크."""
     version: int
-    """지정 버전. 지정·해제·역할 변경·종료 때 오른다."""
+    """허용 목록과 목록 확인 설정의 버전. 종료 때도 오른다."""
     prompt_unknown: bool
     """셸이 프롬프트로 돌아왔는지 확인되지 않음(시한 초과·중단·에이전트 입력·사용자 입력 뒤)."""
     user_activity: int
     """사용자 입력·제어권 회수 횟수. 승인 뒤 바뀌었는지 비교한다."""
+    require_disk_inventory: bool = True
 
 
 WriteGuard = Callable[[AgentState], bool]
@@ -343,7 +343,7 @@ class TerminalSession:
         artifact_id: str | None = None,
         command: str | None = None,
     ) -> None:
-        """`on_test_devices_cleared(reason)`: 셸이 끝나 테스트 SSD 지정을 지웠을 때(`exited`).
+        """`on_test_devices_cleared(reason)`: 셸이 끝나 허용 디스크 지정을 지웠을 때(`exited`).
 
         `artifact_id`가 있으면 산출물 터미널이다(docs 9.3). 셸이 아니라 `command`를 실행하는
         프로세스이므로 `run_command`를 받지 않고, 셸 프롬프트를 확인할 수 없다.
@@ -361,9 +361,10 @@ class TerminalSession:
         self._on_change = on_change
         self._on_test_devices_cleared = on_test_devices_cleared
         self._loop = asyncio.get_running_loop()
-        # 사용자가 지정한 테스트 SSD와 그 버전(바꿀 때마다 오른다. 실행 직전 재판정이 비교한다).
+        # 사용자가 지정한 허용 디스크와 그 버전(바꿀 때마다 오른다. 실행 직전 재판정이 비교한다).
         self._test_devices: tuple[str, ...] = ()
         self._test_devices_version = 0
+        self._require_disk_inventory = True
         # SSH 호스트의 접속 설정을 바꾸기 전에 연 터미널(다시 지정할 수 없다).
         self.host_changed = False
 
@@ -385,7 +386,7 @@ class TerminalSession:
         self._lingering: _AgentCommand | None = None  # 시한을 넘겨 제어권만 놓은 명령
         # 셸이 프롬프트로 돌아왔는지 확인되지 않음. 에이전트 명령이 끝 표식과 함께 정상 종료해야
         # 풀린다. 시한 초과·중단·에이전트 입력·사용자 입력 뒤에는 터미널이 다른 프로그램(원격 셸
-        # 포함) 안에 있을 수 있다. 테스트 SSD 지정은 이 값이 거짓일 때만 적용한다.
+        # 포함) 안에 있을 수 있다. 허용 디스크 지정은 이 값이 거짓일 때만 적용한다.
         self._prompt_unknown = artifact_id is not None
         self._user_activity_count = 0  # 사용자 입력·제어권 회수 횟수
         # 지정·역할(버전)과 사용자 조작 횟수를 바꾸는 쪽(루프 스레드)과 에이전트 입력 조각을 쓰는
@@ -426,22 +427,24 @@ class TerminalSession:
             agent_command=self._agent_command,
             test_devices=list(self._test_devices),
             test_devices_version=self._test_devices_version,
+            require_disk_inventory=self._require_disk_inventory,
             artifact_id=self.artifact_id,
             command=self._command_line,
         )
 
     @property
     def test_devices(self) -> tuple[tuple[str, ...], int]:
-        """(지정한 테스트 SSD, 버전)."""
+        """(지정한 허용 디스크, 버전)."""
         return self._test_devices, self._test_devices_version
 
     def agent_state(self) -> AgentState:
-        """에이전트 Tool이 테스트 SSD 지정을 적용할지 정하고 쓰기 직전에 다시 확인하는 상태."""
+        """에이전트 Tool이 허용 디스크 지정을 적용할지 정하고 쓰기 직전에 다시 확인하는 상태."""
         return AgentState(
             devices=self._test_devices,
             version=self._test_devices_version,
             prompt_unknown=self._prompt_unknown or self._lingering is not None,
             user_activity=self._user_activity_count,
+            require_disk_inventory=self._require_disk_inventory,
         )
 
     def read_output(self, lines: int) -> str:
@@ -485,11 +488,15 @@ class TerminalSession:
                 tracked.rebase(top)
         self._scan_commands()
 
-    def set_test_devices(self, devices: tuple[str, ...]) -> None:
-        """테스트 SSD 지정을 바꾼다. 끝난 터미널이면 `terminal_exited`."""
+    def set_test_devices(
+        self, devices: tuple[str, ...], *, require_disk_inventory: bool | None = None
+    ) -> None:
+        """허용 디스크와 목록 확인 설정을 함께 바꾼다."""
         self._require_running()
         with self._state_lock:
             self._test_devices = devices
+            if require_disk_inventory is not None:
+                self._require_disk_inventory = require_disk_inventory
             self._test_devices_version += 1
         self._emit_state()
 
@@ -502,17 +509,6 @@ class TerminalSession:
             self._test_devices_version += 1
         self._emit_state()
         return True
-
-    def set_role(self, role: EnvironmentRole) -> None:
-        """실행 환경의 역할이 바뀌었다. test가 아니면 지정을 지운다."""
-        with self._state_lock:
-            if role != "test" and self._test_devices:
-                self._test_devices = ()
-                self._test_devices_version += 1
-            if role != self._environment.role:
-                self._environment = self._environment.model_copy(update={"role": role})
-                self._test_devices_version += 1
-        self._emit_state()
 
     def _emit_state(self) -> None:
         event = StateEvent(self.snapshot())
@@ -615,7 +611,7 @@ class TerminalSession:
             try:
                 self._on_test_devices_cleared("exited")
             except Exception:
-                logger.exception("테스트 SSD 지정 해제 알림 실패")
+                logger.exception("허용 디스크 지정 해제 알림 실패")
 
     async def dispose(self) -> None:
         """세션을 닫는다. 프로세스 트리를 종료하고 구독을 모두 끝낸다."""
@@ -667,7 +663,7 @@ class TerminalSession:
         여러 줄 명령의 앞부분만 실행될 수 있어 그렇게 하지 않는다. 막힌 쓰기는 터미널을 닫으면
         풀린다.
 
-        `guard`는 승인 판정이 기댄 상태(테스트 SSD 지정 버전, 사용자 조작, 프롬프트 확인)가
+        `guard`는 승인 판정이 기댄 상태(허용 디스크 지정 버전, 사용자 조작, 프롬프트 확인)가
         그대로인지 본다. 락 안에서 `agent_turn`과 함께 한 번 보고, 작업 스레드가 PTY가 쓰기
         가능해진 뒤 조각마다 `_state_lock` 안에서 다시 보고 그 조각을 쓴다(`WriteGate`). 지정·역할
         변경도 같은 lock 안에서 버전을 올리므로, 지정 해제는 아직 써지지 않은 조각에 반드시
@@ -683,7 +679,7 @@ class TerminalSession:
                 return False
             if guard is not None and not guard(self.agent_state()):
                 raise ConflictError(
-                    "승인 뒤 테스트 SSD 지정이나 터미널 상태가 바뀌어 입력하지 않았다",
+                    "승인 뒤 허용 디스크 지정이나 터미널 상태가 바뀌어 입력하지 않았다",
                     code="approval_stale",
                 )
             if command is not None:
@@ -704,7 +700,7 @@ class TerminalSession:
                 if written > 0:
                     await self._discard_partial_line()
                 raise ConflictError(
-                    "입력하는 동안 테스트 SSD 지정이나 터미널 상태가 바뀌어 입력을 멈췄다"
+                    "입력하는 동안 허용 디스크 지정이나 터미널 상태가 바뀌어 입력을 멈췄다"
                     + (" (이미 쓴 부분은 Ctrl-C로 버렸다)" if written else ""),
                     code="approval_stale",
                 )

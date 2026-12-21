@@ -75,6 +75,7 @@ class TestDevicesUpdate(_Request):
     """화면이 본 `Terminal.test_devices_version`. 다르면 409 `test_devices_changed`."""
     disks_version: int | None = None
     """화면이 보던 디스크 목록의 `version`(목록에서 골랐을 때). 다르면 409 `disks_changed`."""
+    require_disk_inventory: bool | None = None
 
 
 class TerminalOutput(_Request):
@@ -134,7 +135,11 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
         # 사용자만 지정한다: 이 경로는 세션 쿠키와 Host·Origin 검사(라우터 의존성)를 거친다.
         # 에이전트 Tool에는 지정 API가 없다.
         return disks.set_test_devices(
-            terminal_id, body.devices, version=body.version, disks_version=body.disks_version
+            terminal_id,
+            body.devices,
+            version=body.version,
+            disks_version=body.disks_version,
+            require_disk_inventory=body.require_disk_inventory,
         )
 
     @router.get("/terminals/{terminal_id}/output")

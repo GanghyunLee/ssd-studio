@@ -51,7 +51,6 @@ from ssd_studio.errors import ConflictError, NotFoundError
 from ssd_studio.models import (
     CommandResult,
     Environment,
-    EnvironmentRole,
     ExecResult,
     Project,
     ShellFamily,
@@ -88,11 +87,6 @@ class FakeEnvironments:
     def __init__(self) -> None:
         self.detected = 0
         self.protected: tuple[str, ...] = ()
-        self.roles: dict[str, EnvironmentRole] = {}
-        """역할을 바꾼 환경(`set_role`). 없으면 `ENVIRONMENTS`의 값(dev)."""
-
-    def set_role(self, environment_id: str, role: EnvironmentRole) -> None:
-        self.roles[environment_id] = role
 
     def set_protected_env(self, names: Iterable[str]) -> None:
         self.protected = tuple(names)
@@ -106,9 +100,7 @@ class FakeEnvironments:
     def get(self, environment_id: str) -> Environment:
         if environment_id not in ENVIRONMENTS:
             raise NotFoundError(f"실행 환경을 찾을 수 없다: {environment_id}")
-        environment = ENVIRONMENTS[environment_id][0]
-        role = self.roles.get(environment_id)
-        return environment if role is None else environment.model_copy(update={"role": role})
+        return ENVIRONMENTS[environment_id][0]
 
     def shell_family(self, environment_id: str) -> ShellFamily:
         self.get(environment_id)
@@ -152,6 +144,7 @@ class FakeTerminals:
             version,
             terminal_id in self._prompt_unknown,
             self._activity.get(terminal_id, 0),
+            self.get(terminal_id).require_disk_inventory,
         )
 
     def _before_write(self, terminal_id: str, guard: WriteGuard | None) -> None:
@@ -165,7 +158,7 @@ class FakeTerminals:
         self._activity[terminal_id] = self._activity.get(terminal_id, 0) + 1
         self._prompt_unknown.add(terminal_id)
 
-    # --- 테스트 SSD 지정 (실제 서비스와 같은 규칙: test 환경, 실행 중인 터미널만) ---
+    # --- 허용 디스크 (실행 중인 셸만) ---
 
     def set_test_devices(
         self,
@@ -174,12 +167,11 @@ class FakeTerminals:
         *,
         expected_version: int | None = None,
         check: Callable[[Terminal], None] | None = None,
+        require_disk_inventory: bool | None = None,
     ) -> Terminal:
         terminal = self.get(terminal_id)
         if terminal.artifact_id is not None:
             raise ConflictError("산출물 터미널이다", code="not_shell_terminal")
-        if terminal.environment.role != "test":
-            raise ConflictError("test 환경이 아니다", code="environment_not_test")
         _, version = self._devices.get(terminal_id, ((), 0))
         if expected_version is not None and expected_version != version:
             raise ConflictError("지정이 바뀌었다", code="test_devices_changed")
@@ -188,6 +180,10 @@ class FakeTerminals:
         if terminal.status != "running":
             raise ConflictError("종료된 터미널이다", code="terminal_exited")
         self._devices[terminal_id] = (tuple(dict.fromkeys(devices)), version + 1)
+        if require_disk_inventory is not None:
+            self._terminals[terminal_id] = terminal.model_copy(
+                update={"require_disk_inventory": require_disk_inventory}
+            )
         return self._sync(terminal_id)
 
     def test_devices(self, terminal_id: str) -> tuple[tuple[str, ...], int]:
@@ -202,17 +198,6 @@ class FakeTerminals:
         self._sync(terminal_id)
         self.cleared.append((terminal_id, reason))
         return True
-
-    def set_environment_role(self, environment_id: str, role: EnvironmentRole) -> None:
-        """실행 환경 역할이 바뀌었다(실제 서비스처럼 열린 터미널에 반영하고 dev면 지정을 지운다)."""
-        for terminal_id, terminal in list(self._terminals.items()):
-            if terminal.environment.id != environment_id:
-                continue
-            environment = terminal.environment.model_copy(update={"role": role})
-            self._terminals[terminal_id] = terminal.model_copy(update={"environment": environment})
-            devices, version = self._devices.get(terminal_id, ((), 0))
-            self._devices[terminal_id] = (devices if role == "test" else (), version + 1)
-            self._sync(terminal_id)
 
     def _sync(self, terminal_id: str) -> Terminal:
         devices, version = self._devices.get(terminal_id, ((), 0))
@@ -249,12 +234,9 @@ class FakeTerminals:
         *,
         workspace_id: str | None,
         title: str | None = None,
-        role: EnvironmentRole | None = None,
         **changes: Any,
     ) -> Terminal:
         environment = ENVIRONMENTS[environment_id][0]
-        if role is not None:
-            environment = environment.model_copy(update={"role": role})
         terminal = Terminal(
             id=terminal_id,
             title=title or terminal_id,

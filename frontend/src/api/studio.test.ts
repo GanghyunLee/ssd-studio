@@ -103,11 +103,6 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
     { method: "GET", path: "/api/studio/environments", body: undefined, search: "?refresh=true" },
   ],
   [
-    "setEnvironmentRole",
-    (api) => api.setEnvironmentRole("wsl:Ubuntu", "test"),
-    { method: "PUT", path: "/api/studio/environments/wsl%3AUbuntu/role", body: { role: "test" } },
-  ],
-  [
     "getEnvironmentDisks",
     (api) => api.getEnvironmentDisks("wsl:Ubuntu"),
     { method: "GET", path: "/api/studio/environments/wsl%3AUbuntu/disks", body: undefined, search: "" },

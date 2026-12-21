@@ -105,7 +105,6 @@ def test_ssh_host_crud_and_environment(environments: EnvironmentService, events:
     ("change", "notified"),
     [
         ({"name": "renamed"}, False),
-        ({"role": "test"}, False),
         ({"host": "10.0.0.6"}, True),
         ({"port": 2200}, True),
         ({"user": "root"}, True),

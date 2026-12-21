@@ -17,7 +17,7 @@ WriteGate = Callable[[], AbstractContextManager[bool]]
 """쓰기 조각마다 부르는 확인. 돌려준 context 안에서 확인 결과(bool)를 보고 그 조각을 쓴다.
 
 거짓이면 그 조각과 남은 조각을 쓰지 않고 돌아온다(`write`가 그때까지 쓴 바이트 수를 돌려준다).
-context는 조각을 다 쓸 때까지 열려 있다(세션이 테스트 SSD 지정 변경과 같은 lock을 잡는다). 조각
+context는 조각을 다 쓸 때까지 열려 있다(세션이 허용 디스크 지정 변경과 같은 lock을 잡는다). 조각
 쓰기는 PTY가 쓰기 가능할 때만 하므로 막히지 않는다.
 """
 

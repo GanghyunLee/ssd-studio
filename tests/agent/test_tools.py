@@ -931,7 +931,6 @@ def artifact_terminal(world: Any, ws: str) -> str:
         "run1",
         workspace_id=ws,
         title="smoke",
-        role="test",
         artifact_id=registered.id,
         command="make test",
     )
@@ -1074,10 +1073,10 @@ async def test_terminal_list_marks_artifact_terminals(
     text = await TerminalListTool(world.scope).run(NoInput(), tool_ctx)
     assert (
         f'- id={artifact_terminal} | "smoke" | PowerShell [local] | running | controller=none '
-        "| runs artifact 'smoke' (not a shell) | SSD test PC" in text.splitlines()
+        "| runs artifact 'smoke' (not a shell)" in text.splitlines()
     )
     assert "runs artifact 'old' (not a shell)" in text
-    assert "test SSDs set by the user" not in text
+    assert "allowed disks set by the user" not in text.split("runs artifact", 1)[1].splitlines()[0]
 
 
 async def test_artifact_list_shows_command_lines(world: Any, tool_ctx: ToolContext) -> None:

@@ -108,7 +108,6 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
             {"type": "test_devices_cleared", "terminal_id": terminal_id, "reason": reason}
         ),
     )
-    environments.add_role_listener(terminals.set_environment_role)
     artifacts = ArtifactService(state, events, projects, environments, terminals)
     disks = DiskService(environments, exec_service, terminals, events)
     # 지정을 먼저 지우고(그 터미널은 다시 지정할 수 없다) 그 machine의 목록을 버린다.

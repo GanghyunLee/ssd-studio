@@ -20,7 +20,7 @@ export function isDisksChanged(error: unknown): boolean {
 }
 
 /**
- * Disk lists (§5.4) of the given environments, loaded once from the server's cache and reloaded
+ * Disk lists (§5.4) of the current environments, loaded from the server's cache and reloaded
  * (from the cache) on `disks_changed` for their machine or a socket reopen. Only `refresh` makes
  * the server query again. The latest request per environment wins.
  */
@@ -59,7 +59,7 @@ export function useDiskLists(environmentIds: readonly string[]) {
   const key = [...new Set(environmentIds)].sort().join("\n");
   useEffect(() => {
     for (const environmentId of key.split("\n")) {
-      if (environmentId && !latest.current.has(environmentId)) void load(environmentId);
+      if (environmentId) void load(environmentId);
     }
   }, [key, load]);
 

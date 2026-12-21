@@ -72,7 +72,6 @@ class FakeEnvironments:
         location = {"wsl": "wsl", "ssh": "remote"}.get(kind, "local")
         return Environment.model_validate(
             {"id": environment_id, "kind": kind, "label": environment_id, "location": location}
-            | {"role": "test"}
         )
 
     def shell_family(self, environment_id: str) -> str:
@@ -124,6 +123,7 @@ class FakeTerminals:
         *,
         expected_version: int | None = None,
         check: Callable[[Terminal], None] | None = None,
+        require_disk_inventory: bool | None = None,
     ) -> Terminal:
         terminal = self.terminals[terminal_id]
         if expected_version is not None and expected_version != terminal.test_devices_version:
@@ -132,6 +132,10 @@ class FakeTerminals:
             check(terminal)
         if terminal.status != "running":
             raise ConflictError("끝난 터미널", code="terminal_exited")
+        if require_disk_inventory is not None:
+            self.terminals[terminal_id] = terminal.model_copy(
+                update={"require_disk_inventory": require_disk_inventory}
+            )
         return self._update(terminal_id, devices)
 
     def _update(self, terminal_id: str, devices: list[str]) -> Terminal:
@@ -492,7 +496,10 @@ async def test_stale_disks_version_is_refused(bench: Bench) -> None:
     assert raised.value.code == "test_devices_changed"
     # 목록을 조회한 적이 없는 machine의 버전은 0이다.
     bench.terminals.add("w1", "wsl:Ubuntu")
-    assert bench.service.set_test_devices("w1", ["/dev/sdb"], version=0, disks_version=0)
+    with pytest.raises(ConflictError) as unqueried:
+        bench.service.set_test_devices("w1", ["/dev/sdb"], version=0, disks_version=0)
+    assert unqueried.value.code == "disks_changed"
+    assert bench.service.set_test_devices("w1", ["/dev/sdb"], version=0)
     with pytest.raises(ConflictError):
         bench.service.set_test_devices("w1", ["/dev/sdc"], version=1, disks_version=1)
 
@@ -724,10 +731,6 @@ def published(studio: Studio) -> Iterator[list[dict[str, Any]]]:
 def test_terminal(studio: Studio, query: FakeExec, backend: FakeBackend) -> str:
     """test 환경의 터미널(가짜 PTY). 그 machine의 목록은 한 번 조회해 버전 1이다."""
     env = _local(studio)
-    put = studio.client.put(
-        f"{API}/environments/{env}/role", json={"role": "test"}, headers={"origin": ORIGIN}
-    )
-    assert put.status_code == 200, put.text
     opened = studio.client.post(
         f"{API}/terminals", json={"environment_id": env}, headers={"origin": ORIGIN}
     )

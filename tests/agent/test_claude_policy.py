@@ -122,19 +122,6 @@ async def test_subagent_calls_get_the_same_verdict(policy: ClaudeCommandPolicy) 
         assert main == sub
 
 
-async def test_test_pc_still_asks_because_claude_has_no_designation(
-    world: World, policy: ClaudeCommandPolicy
-) -> None:
-    world.environments.set_role("powershell", "test")
-    verdict = await policy(request("Clear-Disk -Number 2 -RemoveData", "acceptEdits", "PowerShell"))
-    assert verdict is not None and verdict.decision == "ask"
-    assert "테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음" in verdict.reason
-    assert policy.role("PowerShell") == "test"
-    # 확인할 수 없는 로컬 환경(가짜 서비스에 gitbash·bash가 없다)은 dev로 본다
-    assert policy.role("Bash") is None
-    assert (await policy(request(FORMAT, "acceptEdits"))).decision == "ask"  # type: ignore[union-attr]
-
-
 async def test_classifier_failure_asks(
     policy: ClaudeCommandPolicy, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -204,7 +191,7 @@ def test_classify_merges_ops_and_hops_across_shells() -> None:
 
 def test_ask_reason_is_one_printable_line_within_the_limit() -> None:
     many = CommandRisk(tuple(DeviceOp("dd", "dd of=", (f"/dev/sd{i}\t\n",)) for i in range(300)))
-    reason = ask_reason(many, "dev")
+    reason = ask_reason(many)
     assert reason.isprintable()
     assert len(reason) <= 1000
     assert reason.endswith("…")
@@ -212,8 +199,7 @@ def test_ask_reason_is_one_printable_line_within_the_limit() -> None:
 
     unknown_only = CommandRisk((DeviceOp("?", "판정 불가: 입력이 너무 큼", (), True),))
     assert (
-        ask_reason(unknown_only, None)
-        == "저장 장치에 쓰는지 확인할 수 없음: 판정 불가: 입력이 너무 큼"
+        ask_reason(unknown_only) == "저장 장치에 쓰는지 확인할 수 없음: 판정 불가: 입력이 너무 큼"
     )
     hop_only = CommandRisk((), (Hop("container", "wsl", True),))
     assert not hop_only.destructive

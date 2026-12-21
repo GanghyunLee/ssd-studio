@@ -12,7 +12,6 @@ import type {
   DiscoveredSshHost,
   DiskInventory,
   Environment,
-  EnvironmentRole,
   ExecInput,
   ExecResult,
   FolderDialogInput,
@@ -106,12 +105,6 @@ export function createStudioApi(http: HttpClient) {
         query: options.refresh ? { refresh: true } : undefined,
         signal: options.signal,
       }),
-    /**
-     * Role of a local or WSL environment (SSH hosts take theirs from the host form). The server
-     * announces `environments_changed`; switching to `dev` clears its terminals' test devices.
-     */
-    setEnvironmentRole: (environmentId: string, role: EnvironmentRole) =>
-      http.put<Environment>(`/environments/${seg(environmentId)}/role`, { role }),
     /** Answers from the server's cache unless `refresh`. A failed query is a 200 with `error`. */
     getEnvironmentDisks: (environmentId: string, options: { refresh?: boolean; signal?: AbortSignal } = {}) =>
       http.get<DiskInventory>(`/environments/${seg(environmentId)}/disks`, {
@@ -138,18 +131,12 @@ export function createStudioApi(http: HttpClient) {
     closeTerminal: (terminalId: string) => http.delete(terminalPath(terminalId)),
     takeoverTerminal: (terminalId: string, input: TakeoverInput) =>
       http.post<Terminal>(`${terminalPath(terminalId)}/takeover`, input),
-    /**
-     * Replaces the terminal's whole test-device list (add and remove both go through this).
-     * `version` is the `test_devices_version` the list was edited from. 409
-     * `test_devices_changed` when the server's list moved on since (e.g. it cleared it), and
-     * `environment_not_test` / `terminal_exited`; the server trims and de-duplicates entries.
-     * `disksVersion`: of the disk list on screen; 409 `disks_changed` if queried again since.
-     */
-    setTerminalTestDevices: (terminalId: string, devices: string[], version: number, disksVersion?: number) =>
-      http.put<Terminal>(
-        `${terminalPath(terminalId)}/test-devices`,
-        disksVersion === undefined ? { devices, version } : { devices, version, disks_version: disksVersion },
-      ),
+    /** Replaces the allowed paths and optionally sets the inventory requirement. */
+    setTerminalTestDevices: (
+      terminalId: string, devices: string[], version: number, disksVersion?: number, requireDiskInventory?: boolean,
+    ) => http.put<Terminal>(`${terminalPath(terminalId)}/test-devices`, {
+      devices, version, disks_version: disksVersion, require_disk_inventory: requireDiskInventory,
+    }),
     readTerminalOutput: (terminalId: string, options: { lines?: number } = {}) =>
       http.get<{ text: string }>(`${terminalPath(terminalId)}/output`, {
         query: { lines: options.lines },

@@ -1,4 +1,4 @@
-"""실행 환경 역할, 테스트 SSD 지정, 대상 포함 여부, 승인 모드의 조합 (docs/architecture.md 7.4·7.5).
+"""허용 디스크 설정, 대상 포함 여부, 승인 모드의 조합 (docs/architecture.md 7.4·7.5).
 
 실제 분류기로 판정한다. 터미널과 명령 실행은 가짜라 어떤 명령도 실행되지 않는다(장치 명령은
 문자열로만 다룬다).
@@ -54,13 +54,13 @@ def no_echo_delay(monkeypatch: pytest.MonkeyPatch) -> None:
 
 @pytest.fixture
 def bench(world: World) -> World:
-    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id, role="test")
+    world.terminals.add(BENCH, "wsl:Ubuntu", workspace_id=world.workspace_id)
     world.terminals.add(DEV, "wsl:Ubuntu", workspace_id=world.workspace_id)
     return world
 
 
 def designate(world: World, *devices: str, terminal_id: str = BENCH) -> None:
-    world.terminals.set_test_devices(terminal_id, list(devices))
+    world.terminals.set_test_devices(terminal_id, list(devices), require_disk_inventory=False)
 
 
 async def execute(
@@ -94,37 +94,30 @@ def _op(*targets: str, unknown: bool = False) -> DeviceOp:
 
 
 @pytest.mark.parametrize(
-    ("risk", "role", "designated", "force"),
+    ("risk", "designated", "force"),
     [
         # 파괴적이 아니면 역할·지정과 무관하게 force가 없다
-        (CommandRisk(), "dev", None, False),
-        (CommandRisk(), "test", None, False),
-        (CommandRisk(), "test", (SSD,), False),
-        (CommandRisk(), None, None, False),
-        # dev와 모르는 환경은 지정이 있어도 언제나 force
-        (CommandRisk((_op(SSD),)), "dev", (SSD,), True),
-        (CommandRisk((_op(SSD),)), None, (SSD,), True),
+        (CommandRisk(), None, False),
+        (CommandRisk(), (SSD,), False),
         # test: 지정을 적용할 수 없음 / 지정 없음
-        (CommandRisk((_op(SSD),)), "test", None, True),
-        (CommandRisk((_op(SSD),)), "test", (), True),
+        (CommandRisk((_op(SSD),)), None, True),
+        (CommandRisk((_op(SSD),)), (), True),
         # test: 모두 포함되면 force가 없다(하위 장치 포함)
-        (CommandRisk((_op(SSD),)), "test", (SSD,), False),
-        (CommandRisk((_op(f"{SSD}p2"),)), "test", (SSD,), False),
-        (CommandRisk((_op("/dev/nvme1n1", "/dev/ng1n1"),)), "test", ("/dev/nvme1",), False),
-        (CommandRisk((_op(SSD), _op("disk:2"))), "test", (SSD, r"\\.\PhysicalDrive2"), False),
+        (CommandRisk((_op(SSD),)), (SSD,), False),
+        (CommandRisk((_op(f"{SSD}p2"),)), (SSD,), False),
+        (CommandRisk((_op("/dev/nvme1n1", "/dev/ng1n1"),)), ("/dev/nvme1",), False),
+        (CommandRisk((_op(SSD), _op("disk:2"))), (SSD, r"\\.\PhysicalDrive2"), False),
         # test: 하나라도 어긋나면 force
-        (CommandRisk((_op(SSD), _op("/dev/nvme0n1"))), "test", (SSD,), True),
-        (CommandRisk((_op(SSD, "/dev/nvme0n1"),)), "test", (SSD,), True),
-        (CommandRisk((_op("/dev/nvme1"),)), "test", (SSD,), True),  # 반대 방향
-        (CommandRisk((_op(SSD, unknown=True),)), "test", (SSD,), True),
-        (CommandRisk((_op(),)), "test", (SSD,), True),  # 대상이 없는 op
-        (CommandRisk((DeviceOp("?", "판정 불가", (), True),)), "test", (SSD,), True),
+        (CommandRisk((_op(SSD), _op("/dev/nvme0n1"))), (SSD,), True),
+        (CommandRisk((_op(SSD, "/dev/nvme0n1"),)), (SSD,), True),
+        (CommandRisk((_op("/dev/nvme1"),)), (SSD,), True),  # 반대 방향
+        (CommandRisk((_op(SSD, unknown=True),)), (SSD,), True),
+        (CommandRisk((_op(),)), (SSD,), True),  # 대상이 없는 op
+        (CommandRisk((DeviceOp("?", "판정 불가", (), True),)), (SSD,), True),
     ],
 )
-def test_decide_force(
-    risk: CommandRisk, role: Any, designated: tuple[str, ...] | None, force: bool
-) -> None:
-    decision = decide(risk, role, designated)
+def test_decide_force(risk: CommandRisk, designated: tuple[str, ...] | None, force: bool) -> None:
+    decision = decide(risk, designated)
     assert decision.force is force
     assert decision.refuse == ()
     assert not decision.clear_designation
@@ -132,28 +125,25 @@ def test_decide_force(
 
 def test_decide_reports_covered_targets_only_when_the_designation_applies() -> None:
     risk = CommandRisk((_op(SSD, "/dev/nvme0n1"),))
-    decision = decide(risk, "test", (SSD,))
+    decision = decide(risk, (SSD,))
     assert decision.designation_applies
     assert decision.covered == frozenset({SSD})
-    for role, designated in [("dev", (SSD,)), ("test", None), (None, (SSD,))]:
-        other = decide(risk, role, designated)  # type: ignore[arg-type]
-        assert other.covered == frozenset()
-        assert not other.designation_applies
+    other = decide(risk, None)
+    assert other.covered == frozenset()
+    assert not other.designation_applies
 
 
 def test_decide_hops() -> None:
     remote = Hop("remote", "ssh", True)
     shell = Hop("container", "docker exec", True)
     inner = Hop("container", "docker exec", False)
-    for role in ("dev", "test", None):
-        assert decide(CommandRisk((), (remote,)), role, (SSD,)).refuse == ("ssh",)  # type: ignore[arg-type]
-        # hop은 위험 판정과 무관하다
-        assert not decide(CommandRisk((), (remote,)), role, None).force  # type: ignore[arg-type]
-    both = decide(CommandRisk((), (remote, Hop("remote", "ssh", False), shell)), "test", (SSD,))
+    assert decide(CommandRisk((), (remote,)), (SSD,)).refuse == ("ssh",)
+    assert not decide(CommandRisk((), (remote,)), None).force
+    both = decide(CommandRisk((), (remote, Hop("remote", "ssh", False), shell)), (SSD,))
     assert both.refuse == ("ssh",)
     assert both.clear_designation
-    assert decide(CommandRisk((), (shell,)), "dev", None).clear_designation
-    assert not decide(CommandRisk((), (inner,)), "test", (SSD,)).clear_designation
+    assert decide(CommandRisk((), (shell,)), None).clear_designation
+    assert not decide(CommandRisk((), (inner,)), (SSD,)).clear_designation
 
 
 # --- 역할, 지정, 대상, 모드 (실제 분류기, terminal_run) ---
@@ -204,27 +194,26 @@ async def test_card_shows_whether_each_target_is_designated(bench: World) -> Non
     _, channel = await run_in(bench, BENCH, f"{FORMAT_SSD}; {FORMAT_OTHER}", "bypass")
     details = channel.requests[0][1]
     assert details["사유"] == [
-        f"nvme format: 미디어 포맷(데이터 삭제) (대상: {SSD} [테스트 SSD])",
+        f"nvme format: 미디어 포맷(데이터 삭제) (대상: {SSD} [허용 디스크])",
         "nvme format: 미디어 포맷(데이터 삭제) (대상: /dev/nvme0n1 [지정 안 됨])",
     ]
-    assert details["테스트 SSD"] == f"지정: {SSD}"
+    assert details["허용 디스크"] == f"지정: {SSD}"
 
     # 일반 모드에서 묻는 포함된 호출: 모두 허용이면 묻지 않는다는 것을 보인다.
     _, channel = await run_in(bench, BENCH, FORMAT_SSD, "ask")
     details = channel.requests[0][1]
-    assert details["사유"] == [f"nvme format: 미디어 포맷(데이터 삭제) (대상: {SSD} [테스트 SSD])"]
-    assert "모두 허용 모드에서는 묻지 않음" in details["테스트 SSD"]
+    assert details["사유"] == [f"nvme format: 미디어 포맷(데이터 삭제) (대상: {SSD} [허용 디스크])"]
+    assert "모두 허용 모드에서는 묻지 않음" in details["허용 디스크"]
 
 
 async def test_card_notes_why_the_designation_does_not_apply(bench: World) -> None:
     _, channel = await run_in(bench, BENCH, FORMAT_SSD, "bypass")
-    assert channel.requests[0][1]["테스트 SSD"] == "지정 없음"
-    assert "[지정 안 됨]" in channel.requests[0][1]["사유"][0]
+    assert channel.requests[0][1]["허용 디스크"] == "지정 없음"
 
-    # dev 환경 카드에는 지정 표시가 없다
+    # Shells in the same environment have independent lists.
     _, channel = await run_in(bench, DEV, FORMAT_SSD, "bypass")
     details = channel.requests[0][1]
-    assert "테스트 SSD" not in details
+    assert details["허용 디스크"] == "지정 없음"
     assert details["사유"] == [f"nvme format: 미디어 포맷(데이터 삭제) (대상: {SSD})"]
 
 
@@ -234,7 +223,7 @@ async def test_user_controlled_terminal_does_not_use_the_designation(bench: Worl
     output, channel = await run_in(bench, BENCH, FORMAT_SSD, "bypass")
     assert not output.is_error
     details = channel.requests[0][1]
-    assert details["테스트 SSD"].startswith("적용 안 함: 사용자가 마지막으로")
+    assert details["허용 디스크"].startswith("적용 안 함: 사용자가 마지막으로")
     assert "[" not in details["사유"][0]
     # 에이전트 명령이 끝나면 다시 적용된다(controller가 none)
     _, channel = await run_in(bench, BENCH, FORMAT_SSD, "bypass")
@@ -248,7 +237,7 @@ async def test_unclean_line_does_not_use_the_designation(bench: World) -> None:
     arguments = {"terminal_id": BENCH, "text": FORMAT_SSD}
     output = await execute(bench, "terminal_send_input", arguments, channel, "bypass")
     assert not output.is_error
-    assert channel.requests[0][1]["테스트 SSD"].startswith("적용 안 함: 터미널 줄이")
+    assert channel.requests[0][1]["허용 디스크"].startswith("적용 안 함: 터미널 줄이")
 
     _, channel = await run_in(bench, BENCH, FORMAT_SSD, "bypass")
     assert channel.requests  # 남은 입력 때문에 판정 불가 op도 있다
@@ -286,14 +275,14 @@ async def test_send_input_after_a_timed_out_run_does_not_use_the_designation(
     output = await execute(bench, "terminal_send_input", arguments, channel, "bypass")
     assert not output.is_error
     details = channel.requests[0][1]
-    assert details["테스트 SSD"].startswith("적용 안 함: 셸 프롬프트로 돌아왔는지")
+    assert details["허용 디스크"].startswith("적용 안 함: 셸 프롬프트로 돌아왔는지")
 
     # Ctrl-C로 줄은 비웠지만 프로그램이 멈췄는지(프롬프트인지)는 모른다.
     channel = RecordingChannel(True)
     arguments = {"terminal_id": BENCH, "text": "\u0003", "press_enter": False}
     assert not (await execute(bench, "terminal_send_input", arguments, channel, "bypass")).is_error
     _, channel = await run_in(bench, BENCH, FORMAT_SSD, "bypass")
-    assert channel.requests[0][1]["테스트 SSD"].startswith("적용 안 함: 셸 프롬프트로")
+    assert channel.requests[0][1]["허용 디스크"].startswith("적용 안 함: 셸 프롬프트로")
 
     # 에이전트 명령이 끝 표식과 함께 정상 종료하면 프롬프트로 돌아온 것이 확인된다.
     bench.terminals.on_run = lambda terminal_id, command, timeout: CommandResult(
@@ -354,12 +343,11 @@ async def test_calls_that_did_not_rely_on_the_designation_have_no_write_guard(
 
 async def test_exec_and_capture_runs_do_not_use_terminal_designations(bench: World) -> None:
     designate(bench, SSD)
-    bench.environments.set_role("wsl:Ubuntu", "test")
     channel = RecordingChannel(True)
     arguments = {"environment_id": "wsl:Ubuntu", "command": FORMAT_SSD}
     assert not (await execute(bench, "exec_command", arguments, channel, "bypass")).is_error
     details = channel.requests[0][1]
-    assert details["테스트 SSD"].startswith("적용 안 함: 테스트 SSD 지정은 기존 공유 터미널")
+    assert "허용 디스크" not in details
 
 
 async def test_artifact_in_a_designated_terminal(bench: World) -> None:
@@ -383,8 +371,10 @@ async def test_terminal_list_shows_test_terminals_and_their_devices(bench: World
     output = (await execute(bench, "terminal_list", {}, channel, "ask")).content
     bench_line = next(line for line in output.splitlines() if f"id={BENCH}" in line)
     dev_line = next(line for line in output.splitlines() if f"id={DEV}" in line)
-    assert bench_line.endswith(f"SSD test PC, test SSDs set by the user: {SSD}, disk:2")
-    assert "test SSDs" not in dev_line
+    assert bench_line.endswith(
+        f"allowed disks set by the user: {SSD}, disk:2 (inventory check: optional)"
+    )
+    assert "allowed disks" not in dev_line
 
 
 # --- 다른 호스트로 넘어가기 ---
@@ -446,10 +436,10 @@ async def test_artifacts_may_log_in_to_another_host(bench: World, mode: str) -> 
     assert not output.is_error, output.content
     assert len(channel.requests) == 1
     details = channel.requests[0][1]
-    assert "[테스트 SSD]" not in str(details["사유"])
+    assert "[허용 디스크]" not in str(details["사유"])
     if mode == "terminal":
-        assert details["테스트 SSD"] == (
-            "이 명령은 다른 호스트로 접속하므로 실행하면 이 터미널의 테스트 SSD 지정을 지운다"
+        assert details["허용 디스크"] == (
+            "이 명령은 다른 호스트로 접속하므로 실행하면 이 터미널의 허용 디스크 지정을 지운다"
         )
 
     ran_commands = ran(bench) + [call["command"] for call in bench.exec.calls]
@@ -497,7 +487,7 @@ async def test_container_hop_card_warns_and_denial_keeps_the_designation(bench: 
     designate(bench, SSD)
     output, channel = await run_in(bench, BENCH, "wsl.exe", "ask", answer=False)
     assert output.is_error
-    assert "지정을 지운다" in channel.requests[0][1]["테스트 SSD"]
+    assert "지정을 지운다" in channel.requests[0][1]["허용 디스크"]
     assert bench.terminals.test_devices(BENCH)[0] == (SSD,)
 
     output, _ = await run_in(bench, BENCH, "docker exec -it builder bash", "ask")
@@ -550,14 +540,14 @@ async def test_designation_removed_after_approval_stops_the_run(
     assert bench.terminals.inputs == []
 
 
-async def test_role_change_after_approval_stops_the_run(
+async def test_inventory_switch_after_approval_stops_the_run(
     bench: World, tool_ctx: ToolContext
 ) -> None:
     designate(bench, SSD)
     tool = TerminalRunTool(bench.scope)
     args = TerminalRunInput(terminal_id=BENCH, command=FORMAT_SSD)
     approval_of(tool, args, tool_ctx)
-    bench.terminals.set_environment_role("wsl:Ubuntu", "dev")
+    bench.terminals.set_test_devices(BENCH, [SSD], require_disk_inventory=True)
     with pytest.raises(ToolError, match="Nothing was run"):
         await tool.run(args, tool_ctx)
 

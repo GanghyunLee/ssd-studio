@@ -16,6 +16,7 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
+import { TerminalDock } from "./TerminalDock";
 import { AgentBannerSlot } from "./AgentControlBanner";
 import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
@@ -23,11 +24,11 @@ import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
 import {
   DISKS_CHANGED_MESSAGE,
   ENVIRONMENT_CHANGED_MESSAGE,
-  hasTestDeviceBar,
+  canManageDisks,
   TEST_DEVICES_CHANGED_MESSAGE,
-  TestDevicesBar,
+  AllowedDisks,
   testDevicesClearedMessage,
-} from "./TestDevicesBar";
+} from "./AllowedDisks";
 import { TerminalView } from "./TerminalView";
 
 /**
@@ -59,8 +60,8 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
-  // Disk lists of the environments that have a test-SSD bar, shared by their bars.
-  const disks = useDiskLists(terminals.terminals.filter(hasTestDeviceBar).map((terminal) => terminal.environment.id));
+  const diskTerminal = activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
+  const disks = useDiskLists(diskTerminal ? [diskTerminal.environment.id] : []);
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
   // The latest list, for steps that run after an await.
@@ -81,7 +82,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     });
   }, [activeId]);
 
-  // The server cleared a test-SSD designation on its own (container hop, exit, role change): say
+  // The server cleared an allowed disk designation: say
   // why, since the list just empties. The list itself refetches through `terminals_changed`.
   useStudioEvents(["test_devices_cleared"], (event) => {
     if (!event) return;
@@ -205,9 +206,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     }
   }
 
-  async function setTestDevices(terminal: Terminal, devices: string[], disksVersion: number | undefined) {
+  async function setTestDevices(terminal: Terminal, devices: string[], disksVersion?: number, requireInventory?: boolean) {
     try {
-      await terminals.setTestDevices(terminal.id, devices, terminal.test_devices_version, disksVersion);
+      await terminals.setTestDevices(terminal.id, devices, terminal.test_devices_version, disksVersion, requireInventory);
     } catch (error) {
       if (isTestDevicesChanged(error)) {
         // The list on screen was stale (the server cleared or changed it); it has been refetched.
@@ -219,7 +220,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
       } else if (isEnvironmentChanged(error)) {
         notify.info(`'${terminal.title}' 터미널: ${ENVIRONMENT_CHANGED_MESSAGE}`);
       } else {
-        notify.error("테스트 SSD 지정을 바꾸지 못했습니다", error);
+        notify.error("허용 디스크 설정을 바꾸지 못했습니다", error);
       }
       throw error;
     }
@@ -270,16 +271,6 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             >
               {/* Banner and exit bar take their own rows, so no terminal line is hidden under them. */}
               <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
-              {/* Rendered for hidden test terminals too, so switching tabs does not resize them. */}
-              {hasTestDeviceBar(terminal) && (
-                <TestDevicesBar
-                  terminal={terminal}
-                  disks={disks.lists[terminal.environment.id]}
-                  onRefreshDisks={() => disks.refresh(terminal.environment.id)}
-                  onReloadDisks={() => disks.reload(terminal.environment.id)}
-                  onChange={(devices, disksVersion) => setTestDevices(terminal, devices, disksVersion)}
-                />
-              )}
               <div className="ss-terminal-layer__view">
                 <TerminalView
                   terminal={terminal}
@@ -319,6 +310,16 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           </div>
         )}
       </div>
+      <TerminalDock disks={diskTerminal && (
+        <AllowedDisks
+          key={diskTerminal.id}
+          terminal={diskTerminal}
+          disks={disks.lists[diskTerminal.environment.id]}
+          onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
+          onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
+          onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
+        />
+      )} />
       {closing && (
         <ConfirmDialog
           title="터미널 닫기"

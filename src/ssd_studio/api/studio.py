@@ -22,7 +22,6 @@ from ssd_studio.models import (
     Artifact,
     DiskInventory,
     Environment,
-    EnvironmentRole,
     ExecResult,
     Project,
     ReviewComment,
@@ -81,10 +80,6 @@ class WorktreeCreate(_Request):
 class WorkspaceFileUpdate(_Request):
     text: str = Field(max_length=MAX_FILE_BYTES)
     version: str = Field(min_length=1, max_length=128)
-
-
-class EnvironmentRoleUpdate(_Request):
-    role: EnvironmentRole
 
 
 class ExecRequest(_Request):
@@ -271,10 +266,6 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         if refresh:
             return await environments.refresh()
         return environments.list()
-
-    @router.put("/environments/{environment_id}/role")
-    async def set_environment_role(environment_id: str, body: EnvironmentRoleUpdate) -> Environment:
-        return environments.set_role(environment_id, body.role)
 
     @router.get("/environments/{environment_id}/disks")
     async def environment_disks(environment_id: str, refresh: bool = False) -> DiskInventory:

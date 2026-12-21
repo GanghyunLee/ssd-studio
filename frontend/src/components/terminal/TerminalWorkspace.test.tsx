@@ -260,7 +260,7 @@ describe("TerminalWorkspace", () => {
 });
 
 describe("TerminalWorkspace artifact terminals", () => {
-  const rig = environmentFixture({ id: "wsl:Rig", kind: "wsl", location: "wsl", label: "Rig", role: "test" });
+  const rig = environmentFixture({ id: "wsl:Rig", kind: "wsl", location: "wsl", label: "Rig" });
   const smartArtifact = {
     id: "a1",
     project_id: "p1",
@@ -323,13 +323,17 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(screen.getByRole("tab", { name: /PowerShell/ }).title).not.toContain("실행 파일:");
   });
 
-  it("keeps the role badge but has no test-SSD row on a test PC", async () => {
+  it("offers planned tools but no disk permissions for a running artifact", async () => {
     const user = userEvent.setup();
     renderStudio(<TerminalWorkspace />, { routes: artifactRoutes() });
     const tab = await screen.findByRole("tab", { name: /long/ });
-    expect(within(tab).getByText("테스트")).toBeInTheDocument();
     await user.click(tab);
-    expect(screen.queryByRole("region", { name: "테스트 SSD" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
+    const dock = within(screen.getByRole("region", { name: "터미널 도크" }));
+    await user.click(dock.getByRole("button", { name: /SSD 프로파일.*예정/ }));
+    expect(dock.getByText(/프로파일 관리는 로드맵 4단계/)).toBeVisible();
+    await user.click(dock.getByRole("button", { name: /가상 머신.*예정/ }));
+    expect(dock.getByText(/Guest 터미널은 로드맵 5단계/)).toBeVisible();
   });
 
   it("re-runs the artifact in the same workspace in a new tab that replaces the finished one", async () => {

@@ -145,7 +145,6 @@ export function environmentFixture(overrides: Partial<Environment> = {}): Enviro
     location: "local",
     detail: "",
     available: true,
-    role: "dev",
     ...overrides,
   };
 }
@@ -183,6 +182,7 @@ export function terminalFixture(overrides: Partial<Terminal> = {}): Terminal {
     agent_command: null,
     test_devices: [],
     test_devices_version: 0,
+    require_disk_inventory: true,
     artifact_id: null,
     command: null,
     ...overrides,

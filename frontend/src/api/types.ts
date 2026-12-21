@@ -26,7 +26,6 @@ export type Controller = "none" | "user" | "agent";
  * What the user said the machine is for: `dev` (development PC) or `test` (a PC with real test
  * SSDs). Studio never guesses it; only `test` terminals can have designated test devices.
  */
-export type EnvironmentRole = "dev" | "test";
 
 export interface Project {
   id: string;
@@ -116,7 +115,6 @@ export interface Environment {
   location: Location;
   detail: string;
   available: boolean;
-  role: EnvironmentRole;
 }
 
 export interface SshHost {
@@ -127,7 +125,6 @@ export interface SshHost {
   user: string | null;
   identity_file: string | null;
   remote_shell: ShellFamily;
-  role: EnvironmentRole;
 }
 
 export interface Terminal {
@@ -142,17 +139,14 @@ export interface Terminal {
   created_at: string;
   controller: Controller;
   agent_command: string | null;
-  /**
-   * Test SSDs (device path strings) the user designated for this terminal. Only `test`
-   * environments have them; the server clears the list on reconnect, exit, container hop and
-   * role change. Dangerous agent commands on these devices run without asking in "allow all" mode.
-   */
+  /** Device paths the user allowed for this shell. */
   test_devices: string[];
   /**
-   * Version of `test_devices`; rises on every change, clear and role change. The designation PUT
+   * Version of the allowed paths and inventory check. The designation PUT
    * sends the version it saw and gets 409 `test_devices_changed` if the server moved on.
    */
   test_devices_version: number;
+  require_disk_inventory: boolean;
   /**
    * Set on an artifact terminal (architecture.md §9.3): a process running one command line
    * (`command`), not a shell. It ends with the command; shell terminals have both null. It has no
@@ -451,7 +445,6 @@ export type TestDevicesClearedReason =
   | "container_hop"
   | "remote_hop"
   | "exited"
-  | "role_changed"
   | "device_changed"
   | "host_changed";
 

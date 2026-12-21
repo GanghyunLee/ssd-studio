@@ -23,7 +23,6 @@ const sshHost = (id: string, remote_shell: SshHost["remote_shell"]): SshHost => 
   user: "qa",
   identity_file: null,
   remote_shell,
-  role: "dev",
 });
 
 const program: Artifact = {

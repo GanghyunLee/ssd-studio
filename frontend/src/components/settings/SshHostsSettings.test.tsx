@@ -13,11 +13,10 @@ const lab: SshHost = {
   user: "qa",
   identity_file: null,
   remote_shell: "posix",
-  role: "test",
 };
 
 describe("SshHostsSettings", () => {
-  it("shows each host's role and saves the role chosen in the form", async () => {
+  it("registers an SSH host without a device role", async () => {
     const user = userEvent.setup();
     const created: unknown[] = [];
     let hosts: SshHost[] = [lab];
@@ -34,25 +33,23 @@ describe("SshHostsSettings", () => {
     });
 
     const list = await screen.findByRole("list", { name: "SSH 호스트 목록" });
-    expect(within(list).getByText("테스트")).toBeInTheDocument();
+    expect(within(list).getByText("lab")).toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "호스트 추가" }));
     const form = screen.getByRole("form", { name: "새 SSH 호스트" });
-    // New hosts default to a development PC; the user picks the test role explicitly.
-    expect(within(form).getByLabelText("역할")).toHaveValue("dev");
+    expect(within(form).queryByLabelText("역할")).not.toBeInTheDocument();
     await user.type(within(form).getByLabelText("이름"), "rig");
     await user.type(within(form).getByLabelText("호스트"), "10.0.0.9");
-    await user.selectOptions(within(form).getByLabelText("역할"), "테스트 PC");
     await user.click(within(form).getByRole("button", { name: "추가" }));
 
     await waitFor(() =>
       expect(created).toEqual([
-        { name: "rig", host: "10.0.0.9", port: 22, user: null, identity_file: null, remote_shell: "posix", role: "test" },
+        { name: "rig", host: "10.0.0.9", port: 22, user: null, identity_file: null, remote_shell: "posix" },
       ]),
     );
   });
 
-  it("keeps or changes the role when editing a host", async () => {
+  it("updates the remote shell when editing a host", async () => {
     const user = userEvent.setup();
     const updates: unknown[] = [];
     renderStudio(<SshHostsSettings />, {
@@ -67,10 +64,10 @@ describe("SshHostsSettings", () => {
 
     await user.click(await screen.findByRole("button", { name: "lab 편집" }));
     const form = screen.getByRole("form", { name: "lab 편집" });
-    expect(within(form).getByLabelText("역할")).toHaveValue("test");
-    await user.selectOptions(within(form).getByLabelText("역할"), "개발 PC");
+    expect(within(form).getByLabelText("원격 셸")).toHaveValue("posix");
+    await user.selectOptions(within(form).getByLabelText("원격 셸"), "powershell");
     await user.click(within(form).getByRole("button", { name: "저장" }));
 
-    await waitFor(() => expect(updates).toEqual([expect.objectContaining({ name: "lab", role: "dev" })]));
+    await waitFor(() => expect(updates).toEqual([expect.objectContaining({ name: "lab", remote_shell: "powershell" })]));
   });
 });

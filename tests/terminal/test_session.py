@@ -986,7 +986,6 @@ async def test_errors_are_studio_errors(fx: Fixture) -> None:
 
 async def _designated(fx: Fixture) -> tuple[Terminal, FakeProcess, int]:
     terminal, process = await fx.open()
-    fx.service.set_environment_role(ENVIRONMENT.id, "test")
     fx.service.set_test_devices(terminal.id, ["/dev/sdb"])
     return terminal, process, fx.service.agent_state(terminal.id).version
 

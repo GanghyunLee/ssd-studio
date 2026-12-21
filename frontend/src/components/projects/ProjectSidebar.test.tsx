@@ -259,15 +259,6 @@ describe("ProjectSidebar", () => {
     expect(removals).toEqual(["", "?close_terminals=true"]);
   });
 
-  it("shows the planned features as inert placeholders", async () => {
-    const user = userEvent.setup();
-    renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });
-    const freezeDry = screen.getByRole("button", { name: /SSD 프로파일 \(동결건조\)/ });
-    expect(screen.getAllByText("예정")).toHaveLength(2);
-    await user.click(freezeDry);
-    expect(freezeDry).toHaveAttribute("aria-expanded", "true");
-    expect(screen.getByText(/아직 구현되지 않았습니다/)).toBeInTheDocument();
-  });
 });
 
 describe("initials", () => {

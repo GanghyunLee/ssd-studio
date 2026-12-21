@@ -1,5 +1,5 @@
-import { Cpu, Plus, RotateCw, Settings, Snowflake, type LucideIcon } from "lucide-react";
-import { useCallback, useId, useState } from "react";
+import { Plus, RotateCw, Settings } from "lucide-react";
+import { useCallback, useState } from "react";
 import { useBootstrap } from "../../state/catalog";
 import { useProjects } from "../../state/projects";
 import { useShell } from "../layout/shellContext";
@@ -45,72 +45,9 @@ export function ProjectSidebar({ hidden }: { hidden: boolean }) {
           pendingProjectId={pendingProjectId}
           onPendingHandled={clearPending}
         />
-        <RoadmapSection />
       </div>
       <UserFooter />
     </aside>
-  );
-}
-
-/**
- * Homes for the planned features. They are placeholders on purpose: no fake content, only a
- * note that the feature does not exist yet. A real section replaces each once `/bootstrap`
- * reports the feature (none does today).
- */
-function RoadmapSection() {
-  const { features } = useBootstrap();
-  const entries: { id: string; label: string; Icon: LucideIcon; note: string; enabled: boolean }[] = [
-    {
-      id: "freeze-dry",
-      label: "SSD 프로파일 (동결건조)",
-      Icon: Snowflake,
-      note: "아직 구현되지 않았습니다. 실제 SSD 응답 수집과 프로파일 관리는 로드맵 4단계입니다.",
-      enabled: features.freeze_dry,
-    },
-    {
-      id: "vm",
-      label: "가상 머신 (QEMU)",
-      Icon: Cpu,
-      note: "아직 구현되지 않았습니다. QEMU VM 관리와 Guest 터미널은 로드맵 5단계입니다.",
-      enabled: features.vm,
-    },
-  ];
-  const planned = entries.filter((entry) => !entry.enabled);
-  if (planned.length === 0) return null;
-  return (
-    <section className="ss-roadmap" aria-label="예정 기능">
-      <h2 className="ss-section-header__title ss-roadmap__title">예정 기능</h2>
-      <ul>
-        {planned.map((entry) => (
-          <RoadmapEntry key={entry.id} label={entry.label} Icon={entry.Icon} note={entry.note} />
-        ))}
-      </ul>
-    </section>
-  );
-}
-
-function RoadmapEntry({ label, Icon, note }: { label: string; Icon: LucideIcon; note: string }) {
-  const [open, setOpen] = useState(false);
-  const noteId = useId();
-  return (
-    <li className="ss-roadmap__entry">
-      <button
-        type="button"
-        className="ss-roadmap__button"
-        aria-expanded={open}
-        aria-controls={noteId}
-        onClick={() => setOpen((value) => !value)}
-      >
-        <Icon size={14} aria-hidden />
-        <span className="ss-truncate">{label}</span>{" "}
-        <span className="ss-roadmap__badge">예정</span>
-      </button>
-      {open && (
-        <p id={noteId} className="ss-roadmap__note">
-          {note}
-        </p>
-      )}
-    </li>
   );
 }
 

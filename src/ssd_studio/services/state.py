@@ -16,11 +16,11 @@ import time
 from collections.abc import Callable
 from datetime import datetime
 from pathlib import Path
-from typing import Any, TypeVar, cast
+from typing import Any, TypeVar
 
-from pydantic import BaseModel, ConfigDict, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, ValidationError
 
-from ssd_studio.models import Artifact, EnvironmentRole, ReviewCommentCreate, SshHost
+from ssd_studio.models import Artifact, ReviewCommentCreate, SshHost
 
 _LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -51,12 +51,6 @@ class StudioState(BaseModel):
     ssh_hosts: list[SshHost] = []
     artifacts: list[Artifact] = []
     review_comments: list[StoredReviewComment] = []
-    # 로컬·WSL 환경(탐지 값이라 저장 자리가 없다)의 역할. 키는 환경 id, 없으면 dev다. SSH 호스트의
-    # 역할은 `ssh_hosts[*].role`에 있다.
-    environment_roles: dict[str, EnvironmentRole] = {}
-
-
-_ROLE = TypeAdapter[EnvironmentRole](EnvironmentRole)
 
 
 _ITEM_MODELS: dict[str, type[BaseModel]] = {
@@ -148,24 +142,14 @@ def _parse_items(raw: dict[str, Any]) -> tuple[StudioState, int]:
             items = []
         valid: list[Any] = []
         for item in items:
+            if key == "ssh_hosts" and isinstance(item, dict) and "role" in item:
+                item = {name: value for name, value in item.items() if name != "role"}
             try:
                 valid.append(model.model_validate(item))
             except ValidationError:
                 dropped += 1
         fields[key] = valid
-    roles_raw = raw.get("environment_roles", {})
-    roles: dict[str, EnvironmentRole] = {}
-    if not isinstance(roles_raw, dict):
-        dropped += 1
-    else:
-        for env_id, role in cast(dict[object, object], roles_raw).items():
-            try:
-                if not isinstance(env_id, str) or env_id.startswith("ssh:"):
-                    raise ValueError(env_id)
-                roles[env_id] = _ROLE.validate_python(role)
-            except (ValueError, ValidationError):
-                dropped += 1
-    return StudioState.model_validate({**fields, "environment_roles": roles}), dropped
+    return StudioState.model_validate(fields), dropped
 
 
 def _replace(source: Path, target: Path) -> None:

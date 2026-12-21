@@ -24,7 +24,6 @@ from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError,
 from ssd_studio.models import (
     CommandResult,
     Environment,
-    EnvironmentRole,
     LaunchSpec,
     ShellFamily,
     Terminal,
@@ -41,12 +40,10 @@ MAX_READ_LINES = 5000
 MAX_TEST_DEVICES = 32
 MAX_TEST_DEVICE_CHARS = 256
 
-# 테스트 SSD 지정이 사용자 아닌 이유로 지워진 까닭(`test_devices_cleared`의 `reason`, docs 7.4):
+# 허용 디스크 지정이 사용자 아닌 이유로 지워진 까닭(`test_devices_cleared`의 `reason`, docs 7.4):
 # 셸이 끝남, 에이전트가 컨테이너·VM 셸로 들어감, 원격 접속 산출물을 공유 터미널에서 실행함,
-# 환경이 test가 아니게 됨, 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀜.
-ClearedReason = Literal[
-    "exited", "container_hop", "remote_hop", "role_changed", "device_changed", "host_changed"
-]
+# 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀜.
+ClearedReason = Literal["exited", "container_hop", "remote_hop", "device_changed", "host_changed"]
 # (터미널 id, 사유)
 TestDevicesCleared = Callable[[str, str], None]
 
@@ -116,7 +113,7 @@ class TerminalService:
         artifact_id: str | None = None,
     ) -> Terminal:
         """새 터미널. `command`가 있으면 셸 대신 그 명령 한 줄을 실행하고 끝나는 산출물 터미널이다
-        (`artifact_id`와 함께 준다, docs 9.3). 산출물 터미널은 `run_command`와 테스트 SSD 지정을
+        (`artifact_id`와 함께 준다, docs 9.3). 산출물 터미널은 `run_command`와 허용 디스크 지정을
         받지 않는다(`not_shell_terminal`)."""
         if self._closed:
             raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
@@ -191,12 +188,12 @@ class TerminalService:
         finally:
             self._notify()
 
-    # ---- 테스트 SSD 지정 (docs 7) ----
+    # ---- 허용 디스크 지정 (docs 7) ----
     # 메모리에만 둔다. 키는 터미널 id(세션)다. 셸이 끝나거나 터미널을 닫거나 서버가 다시 시작하면
     # 지워지고, 바꿀 때마다 버전이 오른다. 지정은 사용자만 REST로 한다(Tool에는 지정 API가 없다).
 
     def test_devices(self, terminal_id: str) -> tuple[tuple[str, ...], int]:
-        """(지정한 테스트 SSD, 버전). 에이전트 Tool의 판정과 실행 직전 재판정이 쓴다."""
+        """(지정한 허용 디스크, 버전). 에이전트 Tool의 판정과 실행 직전 재판정이 쓴다."""
         return self._session(terminal_id).test_devices
 
     def set_test_devices(
@@ -206,25 +203,21 @@ class TerminalService:
         *,
         expected_version: int | None = None,
         check: Callable[[Terminal], None] | None = None,
+        require_disk_inventory: bool | None = None,
     ) -> Terminal:
-        """테스트 SSD 목록 전체를 바꾼다. 환경 역할이 test인 실행 중 터미널에서만 된다.
+        """실행 중인 셸의 허용 디스크 목록과 목록 확인 설정을 바꾼다.
 
         앞뒤 공백을 자르고 중복을 없앤다. 빈 값, 제어 문자, 너무 긴 값, 너무 많은 목록은
         `InvalidRequestError`다. `expected_version`이 지금 버전(`Terminal.test_devices_version`)과
         다르면 `ConflictError(code="test_devices_changed")`다. 화면의 오래된 목록으로 서버가 지운
-        지정(컨테이너 진입, 역할 변경)을 되살리지 않게 한다. `check(터미널)`은 그 뒤, 끝난 터미널
-        검사 앞에서 부르는 추가 검사다(디스크 목록 버전, docs 7.4). 예외를 내면 바꾸지 않는다.
+        지정을 되살리지 않게 한다. `check(터미널)`은 그 뒤 디스크 목록 버전을 확인한다(7.4).
+        예외를 내면 바꾸지 않는다.
         """
         session = self._session(terminal_id)
         if session.artifact_id is not None:
             raise ConflictError(
-                "산출물 터미널은 셸이 아니어서 테스트 SSD를 지정할 수 없다",
+                "산출물 터미널은 셸이 아니어서 허용 디스크를 지정할 수 없다",
                 code="not_shell_terminal",
-            )
-        if session.snapshot().environment.role != "test":
-            raise ConflictError(
-                "테스트 PC로 지정한 실행 환경의 터미널에서만 테스트 SSD를 지정할 수 있다",
-                code="environment_not_test",
             )
         if session.host_changed:
             raise ConflictError(
@@ -234,12 +227,12 @@ class TerminalService:
         cleaned = _clean_devices(devices)
         if expected_version is not None and expected_version != session.test_devices[1]:
             raise ConflictError(
-                "그사이 테스트 SSD 지정이 바뀌었다. 목록을 다시 읽고 다시 지정하라",
+                "그사이 허용 디스크 지정이 바뀌었다. 목록을 다시 읽고 다시 지정하라",
                 code="test_devices_changed",
             )
         if check is not None:
             check(session.snapshot())
-        session.set_test_devices(cleaned)
+        session.set_test_devices(cleaned, require_disk_inventory=require_disk_inventory)
         return session.snapshot()
 
     def clear_test_devices(self, terminal_id: str, reason: ClearedReason) -> bool:
@@ -264,24 +257,13 @@ class TerminalService:
             if session.clear_test_devices():
                 self._devices_cleared(session.id, "host_changed")
 
-    def set_environment_role(self, environment_id: str, role: EnvironmentRole) -> None:
-        """실행 환경의 역할이 바뀌었다. 그 환경의 터미널에 반영하고, test가 아니면 지정을 지운다."""
-        for session in list(self._sessions.values()):
-            terminal = session.snapshot()
-            if terminal.environment.id != environment_id:
-                continue
-            had = bool(terminal.test_devices)
-            session.set_role(role)
-            if had and role != "test":
-                self._devices_cleared(session.id, "role_changed")
-
     def _devices_cleared(self, terminal_id: str, reason: str) -> None:
         if self._on_test_devices_cleared is None:
             return
         try:
             self._on_test_devices_cleared(terminal_id, reason)
         except Exception:
-            logger.exception("테스트 SSD 지정 해제 알림 실패")
+            logger.exception("허용 디스크 지정 해제 알림 실패")
 
     def resize(self, terminal_id: str, cols: int, rows: int) -> None:
         _check_size(cols, rows)
@@ -339,7 +321,7 @@ class TerminalService:
         await self._session(terminal_id).send_agent_input(text, guard=guard)
 
     def agent_state(self, terminal_id: str) -> AgentState:
-        """테스트 SSD 지정과 버전, 프롬프트 확인 여부, 사용자 조작 횟수(에이전트 Tool용)."""
+        """허용 디스크 설정과 버전, 프롬프트 확인 여부, 사용자 조작 횟수(에이전트 Tool용)."""
         return self._session(terminal_id).agent_state()
 
     def subscribe(self, terminal_id: str) -> Subscription:
@@ -381,16 +363,16 @@ def _clean_devices(devices: list[str]) -> tuple[str, ...]:
     for device in devices:
         value = device.strip()
         if not value:
-            raise InvalidRequestError("테스트 SSD 값이 비어 있다", code="invalid_test_device")
+            raise InvalidRequestError("허용 디스크 값이 비어 있다", code="invalid_test_device")
         if len(value) > MAX_TEST_DEVICE_CHARS or _DEVICE_CONTROL.search(value):
             raise InvalidRequestError(
-                f"테스트 SSD 값은 {MAX_TEST_DEVICE_CHARS}자 이하이고 제어 문자가 없어야 한다",
+                f"허용 디스크 값은 {MAX_TEST_DEVICE_CHARS}자 이하이고 제어 문자가 없어야 한다",
                 code="invalid_test_device",
             )
         cleaned.append(value)
     unique = tuple(dict.fromkeys(cleaned))
     if len(unique) > MAX_TEST_DEVICES:
         raise InvalidRequestError(
-            f"테스트 SSD는 {MAX_TEST_DEVICES}개까지 지정할 수 있다", code="too_many_test_devices"
+            f"허용 디스크는 {MAX_TEST_DEVICES}개까지 지정할 수 있다", code="too_many_test_devices"
         )
     return unique

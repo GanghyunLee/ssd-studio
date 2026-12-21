@@ -1,4 +1,4 @@
-"""실행 환경의 디스크 목록과 테스트 SSD 지정의 장치 식별 기록 (docs/architecture.md 5.4, 7.4).
+"""실행 환경의 디스크 목록과 허용 디스크 지정의 장치 식별 기록 (docs/architecture.md 5.4, 7.4).
 
 읽기 전용 명령으로만 조회해 machine별로 캐시한다. 메서드는 서버의 asyncio 루프 스레드에서 부른다.
 예외로 `aliases_allowed`는 PTY 쓰기 스레드(Tool의 입력 직전 확인)에서도 부른다(읽기만 한다).
@@ -511,13 +511,14 @@ def parse_windows(text: str) -> Parsed:
 
 @dataclass
 class _Binding:
-    """테스트 SSD 지정 하나(터미널, 지정 버전)의 장치 식별 기록(docs 7.4)."""
+    """허용 디스크 지정 하나(터미널, 지정 버전)의 장치 식별 기록(docs 7.4)."""
 
     version: int
     machine: str
     gitbash: bool
     min_version: int  # 별칭 대응에 쓸 수 있는 최소 목록 버전
     identities: dict[str, Identity | None]  # None: 아직 모름(다음 성공한 조회에서 기록)
+    confirmed: frozenset[str]  # 선택할 때 성공 목록에서 식별한 장치 이름
 
 
 def _failure(result: ExecResult, *, ssh: bool) -> str | None:
@@ -702,17 +703,22 @@ class DiskService:
     async def _query(self, environment_id: str, machine: str) -> DiskInventory:
         started = self._versions.get(machine, 0)
         try:
-            inventory = await self._fetch(environment_id, machine)
-        except Exception as exc:  # 예상 밖 오류(해석 중 예외 등)도 오류인 목록으로 캐시한다
-            logger.exception("디스크 목록 조회 오류(%s)", machine)
-            error = f"디스크 목록을 조회하지 못했다({type(exc).__name__})"
-            inventory = DiskInventory(environment_id=environment_id, machine=machine, error=error)
+            try:
+                inventory = await self._fetch(environment_id, machine)
+            except Exception as exc:  # 예상 밖 오류도 목록에 남긴다.
+                logger.exception("디스크 목록 조회 오류(%s)", machine)
+                error = f"디스크 목록을 조회하지 못했다({type(exc).__name__})"
+                inventory = DiskInventory(
+                    environment_id=environment_id, machine=machine, error=error
+                )
+            if self._versions.get(machine, 0) != started:  # 조회하는 동안 `forget`했다
+                error = "조회하는 동안 SSH 호스트 설정이 바뀌었다. 다시 조회하라"
+                inventory = DiskInventory(
+                    environment_id=environment_id, machine=machine, error=error
+                )
+            return self._store_inventory(machine, inventory)
         finally:
             self._running.pop(machine, None)
-        if self._versions.get(machine, 0) != started:  # 조회하는 동안 `forget`했다
-            error = "조회하는 동안 SSH 호스트 설정이 바뀌었다. 다시 조회하라"
-            inventory = DiskInventory(environment_id=environment_id, machine=machine, error=error)
-        return self._store_inventory(machine, inventory)
 
     def _store_inventory(self, machine: str, inventory: DiskInventory) -> DiskInventory:
         previous = self._cache.get(machine)
@@ -744,7 +750,7 @@ class DiskService:
             task.cancel()
         await asyncio.gather(*tasks, return_exceptions=True)
 
-    # --- 테스트 SSD 지정의 장치 식별 (docs 7.4) ---
+    # --- 허용 디스크 지정의 장치 식별 (docs 7.4) ---
 
     def set_test_devices(
         self,
@@ -753,17 +759,24 @@ class DiskService:
         *,
         version: int,
         disks_version: int | None = None,
+        require_disk_inventory: bool | None = None,
     ) -> Terminal:
         """지정을 바꾸고 장치 식별값을 기록한다. 목록 버전이 다르면 `disks_changed`(docs 7.4)."""
 
         def check(terminal: Terminal) -> None:
-            current = self._versions.get(machine_of(terminal.environment.id), 0)
-            if disks_version is not None and disks_version != current:
+            current = self._cache.get(machine_of(terminal.environment.id))
+            if disks_version is not None and (
+                current is None or current.error is not None or disks_version != current.version
+            ):
                 message = "그사이 디스크 목록이 바뀌었다. 목록을 다시 읽고 다시 고르라"
                 raise ConflictError(message, code="disks_changed")
 
         terminal = self._terminals.set_test_devices(
-            terminal_id, devices, expected_version=version, check=check
+            terminal_id,
+            devices,
+            expected_version=version,
+            check=check,
+            require_disk_inventory=require_disk_inventory,
         )
         self._bind(terminal, disks_version)
         return terminal
@@ -780,7 +793,15 @@ class DiskService:
         # 식별값은 두고 새 이름은 다음 조회에서 기록한다. 줄이기만 했으면 최소 버전도 그대로 둔다.
         old = previous.identities if previous else {}
         index = self._index(machine, gitbash) if disks_version is not None else None
-        identities = {n: index.identity(n) if index else old.get(n) for n in terminal.test_devices}
+        identities = {
+            n: old[n] if n in old else index.identity(n) if index else None
+            for n in terminal.test_devices
+        }
+        confirmed = previous.confirmed.intersection(identities) if previous else frozenset()
+        if index is not None:
+            confirmed |= frozenset(
+                n for n, identity in identities.items() if n not in old and identity is not None
+            )
         if disks_version is not None:
             minimum = disks_version
         elif previous is not None and identities.keys() <= old.keys():
@@ -788,10 +809,18 @@ class DiskService:
         else:
             minimum = self._versions.get(machine, 0) + 1
         self._bindings[terminal.id] = _Binding(
-            terminal.test_devices_version, machine, gitbash, minimum, identities
+            terminal.test_devices_version, machine, gitbash, minimum, identities, confirmed
         )
 
-    def aliases_allowed(self, terminal_id: str, designation_version: int) -> int | None:
+    def confirmed_devices(self, terminal_id: str, designation_version: int) -> frozenset[str]:
+        binding = self._bindings.get(terminal_id)
+        if binding is not None and binding.version == designation_version:
+            return binding.confirmed
+        return frozenset()
+
+    def aliases_allowed(
+        self, terminal_id: str, designation_version: int, *, require_inventory: bool = False
+    ) -> int | None:
         """그 지정에 별칭 대응을 쓸 수 있으면(지금 목록이 오류가 아니고 최소 목록 버전 이상) 그
         목록 버전, 아니면 None. 입력 직전 확인이 판정 때 값과 비교한다(docs 7.4).
 
@@ -799,6 +828,10 @@ class DiskService:
         GIL 아래에서 루프 스레드의 갱신과 함께 불러도 된다(쓰기 직전 값의 비교일 뿐이다)."""
         binding = self._bindings.get(terminal_id)
         if binding is None or binding.version != designation_version:
+            return None
+        if require_inventory and (
+            binding.machine in self._running or binding.machine in self._interactive
+        ):
             return None
         found = self._cache.get(binding.machine)
         if found is None or found.error is not None or found.version < binding.min_version:

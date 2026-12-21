@@ -26,7 +26,7 @@ vi.mock("./TerminalView", () => ({
   },
 }));
 
-const rig = environmentFixture({ id: "wsl:Ubuntu", kind: "wsl", location: "wsl", label: "Ubuntu", role: "test" });
+const rig = environmentFixture({ id: "wsl:Ubuntu", kind: "wsl", location: "wsl", label: "Ubuntu" });
 const devShell = terminalFixture({ id: "t1", title: "PowerShell" });
 const testShell = terminalFixture({
   id: "t2",
@@ -34,6 +34,7 @@ const testShell = terminalFixture({
   environment: rig,
   test_devices: ["/dev/nvme1n1"],
   test_devices_version: 1,
+  require_disk_inventory: false,
 });
 
 function routes(overrides: Record<string, unknown> = {}) {
@@ -59,23 +60,27 @@ describe("test SSD designation", () => {
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
   });
 
-  it("marks each tab with its environment role", async () => {
-    renderStudio(<TerminalWorkspace />, { routes: routes() });
+  it("keeps the inventory switch and direct entry tied to the active shell", async () => {
+    const user = userEvent.setup();
+    const puts: unknown[] = [];
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [devShell, { ...testShell, require_disk_inventory: true }],
+      "PUT /api/studio/terminals/t1/test-devices": ({ body }: { body: unknown }) => {
+        puts.push(body);
+        return { ...devShell, require_disk_inventory: false, test_devices_version: 1 };
+      },
+    }) });
+    const dock = within(await screen.findByRole("region", { name: "터미널 도크" }));
+    const toggle = await dock.findByRole("switch", { name: "디스크 목록 확인" });
+    expect(toggle).toBeChecked();
+    expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(await dock.findByRole("textbox", { name: "허용 디스크 경로" })).toBeInTheDocument();
+    expect(puts).toEqual([{ devices: [], version: 0, require_disk_inventory: false }]);
 
-    const devTab = await screen.findByRole("tab", { name: /PowerShell/ });
-    const testTab = screen.getByRole("tab", { name: /rig/ });
-    expect(devTab).toHaveTextContent("개발");
-    expect(testTab).toHaveTextContent("테스트");
-    expect(testTab).toHaveAccessibleName("rig, WSL, 테스트 PC");
-    expect(testTab.title).toContain("테스트 SSD: /dev/nvme1n1");
-  });
-
-  it("shows no test-SSD list in a development terminal", async () => {
-    renderStudio(<TerminalWorkspace />, { routes: routes() });
-    await screen.findByRole("tab", { name: /PowerShell/, selected: true });
-    expect(screen.queryByRole("region", { name: "테스트 SSD" })).not.toBeInTheDocument();
-    const devLayer = screen.getByTestId("xterm-t1").closest(".ss-terminal-layer")!;
-    expect(devLayer.querySelector(".ss-test-devices")).toBeNull();
+    await user.click(screen.getByRole("tab", { name: /rig/ }));
+    expect(dock.getByRole("switch", { name: "디스크 목록 확인" })).toBeChecked();
+    expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
   });
 
   it("adds and removes test SSDs by replacing the whole list, with the safety notice", async () => {
@@ -95,13 +100,11 @@ describe("test SSD designation", () => {
     });
 
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
-    expect(bar).toHaveTextContent("에이전트가 지정한 장치에 대한 위험 작업");
-    expect(bar).toHaveTextContent("묻지 않고 실행할 수 있습니다");
-    expect(bar).toHaveTextContent("재접속하거나 새 터미널을 열면 지정이 지워집니다");
-    expect(within(bar).getByRole("list", { name: "지정한 테스트 SSD" })).toHaveTextContent("/dev/nvme1n1");
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
+    expect(bar).toHaveTextContent("직접 입력한 경로도 허용합니다");
+    expect(within(bar).getByRole("list", { name: "사용자가 허용한 디스크" })).toHaveTextContent("/dev/nvme1n1");
 
-    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    const input = within(bar).getByRole("textbox", { name: "허용 디스크 경로" });
     await user.type(input, "  \\\\.\\PhysicalDrive2 ");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
     await waitFor(() =>
@@ -121,16 +124,16 @@ describe("test SSD designation", () => {
     renderStudio(<TerminalWorkspace />, {
       routes: routes({
         "PUT /api/studio/terminals/t2/test-devices": () =>
-          jsonResponse({ error: { code: "environment_not_test", message: "테스트 PC 환경이 아닙니다" } }, 409),
+          jsonResponse({ error: { code: "conflict", message: "지정을 저장할 수 없습니다" } }, 409),
       }),
     });
 
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
-    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
+    const input = within(bar).getByRole("textbox", { name: "허용 디스크 경로" });
     await user.type(input, "disk:2");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
-    expect(await screen.findByRole("alert")).toHaveTextContent("테스트 SSD 지정을 바꾸지 못했습니다: 테스트 PC 환경이 아닙니다");
+    expect(await screen.findByRole("alert")).toHaveTextContent("허용 디스크 설정을 바꾸지 못했습니다: 지정을 저장할 수 없습니다");
     expect(input).toHaveValue("disk:2");
   });
 
@@ -151,11 +154,11 @@ describe("test SSD designation", () => {
     });
 
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
-    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
+    const input = within(bar).getByRole("textbox", { name: "허용 디스크 경로" });
     await user.type(input, "/dev/sdb");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
-    expect(await screen.findByText(/그사이 테스트 SSD 지정이 바뀌어 반영하지 않았습니다/)).toHaveTextContent("'rig' 터미널");
+    expect(await screen.findByText(/그사이 허용 디스크 설정이 바뀌었습니다/)).toHaveTextContent("'rig' 터미널");
     expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1 }]);
     // The stale device is gone from the screen (refetched), what was typed stays for a retry.
     await waitFor(() => expect(within(bar).queryByText("/dev/nvme1n1")).not.toBeInTheDocument());
@@ -168,17 +171,14 @@ describe("test SSD designation", () => {
     renderStudio(<TerminalWorkspace />, { routes: routes({ "GET /api/studio/terminals": [devShell, exited] }) });
     const user = userEvent.setup();
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
-    expect(within(bar).queryByRole("textbox")).not.toBeInTheDocument();
-    expect(within(bar).getByText("종료된 터미널은 지정을 바꿀 수 없습니다")).toBeInTheDocument();
-    expect(within(bar).getByRole("button", { name: "/dev/nvme1n1 지정 해제" })).toBeDisabled();
+    expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
   });
 
   it("empties the list when a terminal state frame clears it", async () => {
     const user = userEvent.setup();
     renderStudio(<TerminalWorkspace />, { routes: routes() });
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
     expect(within(bar).getByText("/dev/nvme1n1")).toBeInTheDocument();
 
     act(() => onStateByTerminal.get("t2")!({ ...testShell, test_devices: [] }));
@@ -186,29 +186,18 @@ describe("test SSD designation", () => {
     expect(within(bar).getByText("지정한 장치 없음")).toBeInTheDocument();
   });
 
-  it("hides the list once the environment becomes a development PC", async () => {
-    const user = userEvent.setup();
-    renderStudio(<TerminalWorkspace />, { routes: routes() });
-    await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    expect(screen.getByRole("region", { name: "테스트 SSD" })).toBeInTheDocument();
-
-    act(() => onStateByTerminal.get("t2")!({ ...testShell, environment: { ...rig, role: "dev" }, test_devices: [] }));
-    expect(screen.queryByRole("region", { name: "테스트 SSD" })).not.toBeInTheDocument();
-    expect(screen.getByRole("tab", { name: /rig/ })).toHaveTextContent("개발");
-  });
-
   it("says why the server cleared the designation and refetches the list", async () => {
     const user = userEvent.setup();
     let list: Terminal[] = [devShell, testShell];
     renderStudio(<TerminalWorkspace />, { routes: routes({ "GET /api/studio/terminals": () => list }) });
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
     act(() => eventsSocket().open());
 
     list = [devShell, { ...testShell, test_devices: [] }];
     act(() => eventsSocket().receive({ type: "test_devices_cleared", terminal_id: "t2", reason: "container_hop" }));
     expect(
-      await screen.findByText("'rig' 터미널: 에이전트가 컨테이너·VM 셸로 들어가 테스트 SSD 지정을 지웠습니다"),
+      await screen.findByText("'rig' 터미널: 에이전트가 컨테이너·VM 셸로 들어가 허용 디스크 지정을 해제했습니다"),
     ).toBeInTheDocument();
     await waitFor(() => expect(within(bar).getByText("지정한 장치 없음")).toBeInTheDocument());
   });
@@ -321,8 +310,7 @@ describe("test SSD disk list", () => {
       }),
     });
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
-    await user.click(within(bar).getByRole("button", { name: "목록" }));
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
     const panel = within(bar).getByRole("region", { name: "디스크 목록" });
     return { user, bar, panel, puts, calls: rendered.calls };
   }
@@ -330,7 +318,7 @@ describe("test SSD disk list", () => {
   const diskGets = (calls: FetchCall[]) => calls.filter((call) => call.method === "GET" && call.path === DISKS_PATH);
 
   it("opens a private SSH login and reloads the disk list after it finishes", async () => {
-    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", role: "test" });
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote" });
     const shell = { ...testShell, environment };
     const sshDisksPath = "/api/studio/environments/ssh%3Arig/disks";
     let list = inventoryFixture({
@@ -372,7 +360,7 @@ describe("test SSD disk list", () => {
     expect(within(panel).getByText("시스템 디스크").closest("li")).toHaveTextContent("근거: `/` ← /dev/sda");
     expect(panel).toHaveTextContent("WSL VM의 가상 디스크 목록이다");
     expect(panel).toHaveTextContent(/조회: \d{2}:\d{2}:\d{2}/);
-    expect(bar).toHaveTextContent("디스크 목록에서 시스템 디스크로 확인된 장치는 지정해도 묻습니다");
+    expect(within(panel).getByText("시스템 디스크")).toBeInTheDocument();
     expect(within(bar).getByText("/dev/nvme1n1", { selector: ".ss-test-devices__chip code" })).toHaveAttribute(
       "title",
       "/dev/nvme1n1\nSamsung SSD 990 PRO · S/N S7KX123",
@@ -393,10 +381,7 @@ describe("test SSD disk list", () => {
     await waitFor(() => expect(puts).toHaveLength(3));
     expect(puts[2]).toEqual({ devices: ["/dev/sdb", "/dev/nvme1"], version: 3 });
 
-    act(() => within(panel).getByRole("button", { name: "새로고침" }).focus());
-    await user.keyboard("{Escape}");
-    expect(within(bar).queryByRole("region", { name: "디스크 목록" })).not.toBeInTheDocument();
-    expect(within(bar).getByRole("button", { name: "목록" })).toHaveFocus();
+    expect(within(bar).getByRole("region", { name: "디스크 목록" })).toBeVisible();
   });
 
   it("asks for a second click before designating a system disk and marks its chip", async () => {
@@ -415,7 +400,7 @@ describe("test SSD disk list", () => {
 
   it("warns under the input when a typed name is a system disk, and still adds it", async () => {
     const { user, bar, puts } = await openList();
-    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    const input = within(bar).getByRole("textbox", { name: "허용 디스크 경로" });
     await screen.findByText("/dev/sdb");
 
     await user.type(input, "/dev/sdb");
@@ -424,7 +409,7 @@ describe("test SSD disk list", () => {
     await user.type(input, "/dev/sda");
     expect(input).toHaveAccessibleDescription("시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
-    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sda"], version: 1, disks_version: 3 }]));
+    await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sda"], version: 1 }]));
   });
 
   it.each([
@@ -442,10 +427,10 @@ describe("test SSD disk list", () => {
     const { user, bar, panel, puts } = await openList({ [`GET ${DISKS_PATH}`]: () => answer });
 
     expect(
-      await within(panel).findByText(`디스크 목록을 가져오지 못했습니다: ${reason}. 장치 경로를 직접 입력하세요.`),
+      await within(panel).findByText(`디스크 목록을 가져오지 못했습니다: ${reason}. 장치 경로를 직접 입력할 수 있습니다.`),
     ).toBeInTheDocument();
-    expect(bar).toHaveTextContent("디스크 목록을 확인할 수 없어 시스템 디스크 여부는 판별할 수 없습니다.");
-    await user.type(within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" }), "/dev/sdb");
+    expect(bar).toHaveTextContent("시스템 디스크 여부는 조회 결과로 판단합니다.");
+    await user.type(within(bar).getByRole("textbox", { name: "허용 디스크 경로" }), "/dev/sdb");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
     await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1 }]));
   });
@@ -481,7 +466,7 @@ describe("test SSD disk list", () => {
     await user.click(await within(panel).findByRole("button", { name: "/dev/sdb 지정" }));
     expect(
       await screen.findByText(
-        "'rig' 터미널: SSH 호스트 접속 설정을 바꾸기 전에 연 터미널이라 테스트 SSD를 지정할 수 없습니다. 새 터미널을 열어 지정하세요",
+        "'rig' 터미널: SSH 호스트 접속 설정이 바뀌었습니다. 새 터미널을 열어 허용 디스크를 지정하세요",
       ),
     ).toBeInTheDocument();
   });
@@ -517,7 +502,7 @@ describe("test SSD disk list", () => {
     act(() => eventsSocket().receive({ type: "test_devices_cleared", terminal_id: "t2", reason: "device_changed" }));
     expect(
       await screen.findByText(
-        "'rig' 터미널: 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀌어 테스트 SSD 지정을 지웠습니다",
+        "'rig' 터미널: 조회한 장치가 바뀌거나 없어져 허용 디스크 지정을 해제했습니다",
       ),
     ).toBeInTheDocument();
   });
@@ -527,7 +512,7 @@ describe("test SSD disk list", () => {
     act(() => eventsSocket().receive({ type: "test_devices_cleared", terminal_id: "t2", reason: "host_changed" }));
     expect(
       await screen.findByText(
-        "'rig' 터미널: SSH 호스트 접속 설정이 바뀌어 테스트 SSD 지정을 지웠습니다. 새 터미널을 열어 지정하세요",
+        "'rig' 터미널: SSH 접속 설정이 바뀌어 허용 디스크 지정을 해제했습니다. 새 터미널을 열어 지정하세요",
       ),
     ).toBeInTheDocument();
   });
@@ -538,7 +523,7 @@ describe("test SSD disk list", () => {
   ])("matches Git Bash names of a Windows list only in a Git Bash terminal (%s)", async (environmentId, gitbash) => {
     const user = userEvent.setup();
     const kind = environmentId as EnvironmentKind;
-    const local = environmentFixture({ id: environmentId, kind, label: environmentId, role: "test" });
+    const local = environmentFixture({ id: environmentId, kind, label: environmentId });
     const windows = inventoryFixture({
       environment_id: environmentId,
       machine: "local",
@@ -568,15 +553,15 @@ describe("test SSD disk list", () => {
     });
     renderStudio(<TerminalWorkspace />, {
       routes: routes({
-        "GET /api/studio/terminals": [terminalFixture({ id: "t3", title: "local", environment: local })],
+        "GET /api/studio/terminals": [terminalFixture({ id: "t3", title: "local", environment: local, require_disk_inventory: false })],
         "GET /api/studio/environments": [local],
         [`GET /api/studio/environments/${environmentId}/disks`]: windows,
       }),
     });
     await user.click(await screen.findByRole("tab", { name: /local/ }));
-    const bar = screen.getByRole("region", { name: "테스트 SSD" });
-    await within(bar).findByText(/시스템 디스크로 확인된 장치는 지정해도 묻습니다/);
-    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
+    await within(bar).findByText("시스템 디스크", { selector: "span" });
+    const input = within(bar).getByRole("textbox", { name: "허용 디스크 경로" });
 
     await user.type(input, "/dev/sda3");
     if (gitbash) expect(input).toHaveAccessibleDescription(/^시스템 디스크입니다/);
@@ -596,11 +581,11 @@ describe("test SSD disk list", () => {
       "GET /api/studio/terminals": [devShell, { ...testShell, test_devices: ["/dev/sda"] }],
       [`GET ${DISKS_PATH}`]: failed,
     });
-    expect(await within(panel).findByText("디스크 목록을 가져오지 못했습니다: lsblk 실패. 장치 경로를 직접 입력하세요.")).toBeInTheDocument();
+    expect(await within(panel).findByText("디스크 목록을 가져오지 못했습니다: lsblk 실패. 장치 경로를 직접 입력할 수 있습니다.")).toBeInTheDocument();
     // Never pickable from the last successful list.
     expect(within(panel).queryByRole("list", { name: "디스크" })).not.toBeInTheDocument();
     const chip = within(bar).getByText("/dev/sda", { selector: ".ss-test-devices__chip code" }).closest("li")!;
-    const input = within(bar).getByRole("textbox", { name: "테스트 SSD 장치 경로" });
+    const input = within(bar).getByRole("textbox", { name: "허용 디스크 경로" });
     await user.type(input, "/dev/sdb");
     await user.clear(input);
     await user.type(input, "/dev/sda1");
@@ -609,7 +594,7 @@ describe("test SSD disk list", () => {
       expect(panel).toHaveTextContent(/시스템 디스크 판별은 마지막으로 성공한 목록\(조회: \d{2}:\d{2}:\d{2}\)을 계속 씁니다\./);
       expect(within(chip).getByRole("img", { name: "시스템 디스크" })).toBeInTheDocument();
       expect(input).toHaveAccessibleDescription(/^시스템 디스크입니다/);
-      expect(bar).toHaveTextContent("시스템 디스크로 확인된 장치는 지정해도 묻습니다");
+      expect(panel).toHaveTextContent("시스템 디스크 판별은 마지막으로 성공한 목록");
     } else {
       expect(panel).not.toHaveTextContent("마지막으로 성공한 목록");
       expect(within(chip).queryByRole("img", { name: "시스템 디스크" })).not.toBeInTheDocument();

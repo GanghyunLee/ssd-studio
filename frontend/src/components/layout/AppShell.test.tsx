@@ -109,7 +109,7 @@ describe("AppShell", () => {
     FakeWebSocket.reset();
     let hosts: SshHost[] = withHost ? [{
       id: "lab", name: "lab", host: "lab.example", port: 22, user: null, identity_file: null,
-      remote_shell: "posix", role: "dev",
+      remote_shell: "posix",
     }] : [];
     renderStudio(<AppShell />, { routes: {
       ...routes,

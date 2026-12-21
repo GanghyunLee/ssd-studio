@@ -24,19 +24,14 @@ from ssd_studio.api.studio import Features
 ProviderKind = Literal["codex", "claude", "local", "openai"]
 
 # 구현 여부. UI가 쓰는 `/bootstrap`의 features와 같은 값을 읽어 프롬프트와 화면이 어긋나지 않게
-# 한다. 장치 식별 기반 보호는 그 목록에 없는 한계(docs 7)라 여기서 더한다.
+# 한다. OS 수준 장치 접근 차단은 그 목록에 없는 한계(docs 7)라 여기서 더한다.
 FEATURES: Mapping[str, bool] = {**Features().model_dump(), "device_protection": False}
 
 _UNAVAILABLE: Mapping[str, str] = {
     "freeze_dry": "SSD freeze-dry profiles for capturing and replaying device responses.",
     "vm": "QEMU VM creation and control, including virtual SSDs.",
     "sds_cli": "The `sds` command-line tool. Do not run or suggest `sds` commands.",
-    "device_protection": (
-        "Device-identity based protection or per-device locks. Cached disk data can flag "
-        "system disks but cannot guarantee target identity. Only users can designate test "
-        "SSDs in a test-PC terminal. Auto-approval may skip the card if all targets are "
-        "covered by those designations. Detected system disks still require approval."
-    ),
+    "device_protection": "Device-identity based OS enforcement and per-device locks.",
 }
 
 _UNAVAILABLE_HEADER = (

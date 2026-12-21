@@ -7,8 +7,8 @@ agent-loom Claude Runtime의 `command_policy`(PreToolUse 훅)로 건다. 모든 
 2. 위험한 장치 작업(분류기 op가 있음): `ask`. 카드에 대상과 사유를 보인다.
 3. 그 밖: "모두 허용"(SDK `acceptEdits`)이면 `allow`, 그 밖의 모드면 None(SDK 기본 흐름).
 
-Claude의 셸은 Studio 서버가 도는 기계의 로컬 환경에서 돈다. 역할은 그 로컬 환경의 역할이고, 터미널
-지정이 없으므로 test 환경이어도 위험한 작업은 묻는다(`decide(risk, role, None, disks)`).
+Claude의 자체 셸은 Studio 서버의 로컬 환경에서 돈다. 공유 터미널의 허용 디스크를 상속하지
+않으므로 위험한 작업은 묻는다(`decide(risk, None, disks)`).
 `disks`는 `local` machine의 캐시된 디스크 목록이며(Windows `Bash`는 Git Bash 이름 포함)
 조회하지 않는다. 대상 중 시스템 디스크가 있으면 사유에 근거를 붙인다.
 """
@@ -21,8 +21,7 @@ from collections.abc import Sequence
 from agent_claude import CommandPolicy, CommandRequest, CommandVerdict
 
 from ssd_studio.agent.command_policy import classify, decide, remote_hop_message
-from ssd_studio.errors import StudioError
-from ssd_studio.models import EnvironmentRole, ShellFamily
+from ssd_studio.models import ShellFamily
 from ssd_studio.safety import CommandRisk, DeviceOp
 from ssd_studio.services import StudioServices
 from ssd_studio.services.environments import claude_shell_environment_id
@@ -63,9 +62,7 @@ def _describe(op: DeviceOp) -> str:
     return f"{op.reason} (대상: {', '.join(op.targets)}{unknown})"
 
 
-def ask_reason(
-    risk: CommandRisk, role: EnvironmentRole | None, system_reasons: Sequence[str] = ()
-) -> str:
+def ask_reason(risk: CommandRisk, system_reasons: Sequence[str] = ()) -> str:
     """승인 카드에 붙일 사유: 한 줄, 1,000자 이하."""
     found = [_describe(op) for op in risk.ops if op.tool != "?"]
     unknown = [op.reason for op in risk.ops if op.tool == "?"]
@@ -73,8 +70,6 @@ def ask_reason(
     reason = f"{head}: " + "; ".join(dict.fromkeys([*found, *unknown]))
     if system_reasons:
         reason += " — 시스템 디스크: " + "; ".join(system_reasons)
-    if role == "test":
-        reason += " — 테스트 PC지만 Claude 셸에는 터미널의 테스트 SSD 지정이 적용되지 않음"
     reason = _one_line(reason)
     if len(reason) > _MAX_REASON_CHARS:
         reason = reason[: _MAX_REASON_CHARS - 1] + "…"
@@ -82,17 +77,10 @@ def ask_reason(
 
 
 class ClaudeCommandPolicy:
-    """`CommandPolicy` 구현. Studio 서비스에서 로컬 환경의 역할을 읽는다."""
+    """Claude 자체 셸의 명령 정책."""
 
     def __init__(self, services: StudioServices) -> None:
         self._services = services
-
-    def role(self, tool_name: str) -> EnvironmentRole | None:
-        """로컬 환경의 역할. 환경을 확인할 수 없으면 None(dev로 본다)."""
-        try:
-            return self._services.environments.get(local_environment_id(tool_name)).role
-        except StudioError:
-            return None
 
     async def __call__(self, request: CommandRequest) -> CommandVerdict | None:
         family = shell_family(request.tool_name)
@@ -101,13 +89,12 @@ class ClaudeCommandPolicy:
             risk = classify(command, family)
         else:
             risk = await asyncio.to_thread(classify, command, family)
-        role = self.role(request.tool_name)
         disks = self._services.disks.index_for(local_environment_id(request.tool_name))
-        decision = decide(risk, role, None, disks)
+        decision = decide(risk, None, disks)
         if decision.refuse:
             return CommandVerdict.deny(remote_hop_message(decision.refuse))
         if decision.force:
-            return CommandVerdict.ask(ask_reason(risk, role, decision.system_reasons))
+            return CommandVerdict.ask(ask_reason(risk, decision.system_reasons))
         if request.permission_mode == ALLOW_ALL_MODE:
             return CommandVerdict.allow()
         return None

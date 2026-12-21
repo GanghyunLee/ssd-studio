@@ -289,33 +289,32 @@ def _risk(*targets: str, hops: tuple[Hop, ...] = ()) -> CommandRisk:
 
 def test_system_disk_target_always_asks() -> None:
     sata = linux_index("linux_sata.txt")
-    decision = decide(_risk("/dev/sda"), "test", ("/dev/sda",), sata)
+    decision = decide(_risk("/dev/sda"), ("/dev/sda",), sata)
     assert decision.force
     assert not decision.designation_used
     assert decision.covered == frozenset({"/dev/sda"})
     assert decision.system == frozenset({"/dev/sda"})
     assert decision.system_reasons == (SDA_REASON,)
     # 시스템 디스크가 아닌 지정 대상은 그대로 묻지 않는다.
-    assert not decide(_risk("/dev/sdb1"), "test", ("/dev/sdb",), sata).force
-    for role in ("dev", None):
-        assert decide(_risk("/dev/sda1"), role, None, sata).system_reasons == (SDA_REASON,)  # type: ignore[arg-type]
+    assert not decide(_risk("/dev/sdb1"), ("/dev/sdb",), sata).force
+    assert decide(_risk("/dev/sda1"), None, sata).system_reasons == (SDA_REASON,)
     # 파괴적이 아니면 force가 없다(시스템 디스크여도).
-    assert not decide(CommandRisk(), "test", ("/dev/sda",), sata).force
+    assert not decide(CommandRisk(), ("/dev/sda",), sata).force
     # 목록이 없으면 지금처럼 문자열 규칙만 본다.
-    assert not decide(_risk("/dev/sda"), "test", ("/dev/sda",)).force
+    assert not decide(_risk("/dev/sda"), ("/dev/sda",)).force
 
 
 def test_aliases_flag_and_hops() -> None:
     sata = linux_index("linux_sata.txt")
     risk = _risk("/dev/sdb1")
-    assert decide(risk, "test", (CT_BY_ID,), sata).force
-    allowed = decide(risk, "test", (CT_BY_ID,), sata, aliases=True)
+    assert decide(risk, (CT_BY_ID,), sata).force
+    allowed = decide(risk, (CT_BY_ID,), sata, aliases=True)
     assert not allowed.force and allowed.covered == frozenset({"/dev/sdb1"})
     # hop이 있으면 안쪽 이름은 이 목록의 이름이 아닐 수 있어 별칭 대응을 쓰지 않는다.
     inner = Hop("container", "docker exec", False)
-    assert decide(_risk("/dev/sdb1", hops=(inner,)), "test", (CT_BY_ID,), sata, aliases=True).force
+    assert decide(_risk("/dev/sdb1", hops=(inner,)), (CT_BY_ID,), sata, aliases=True).force
     # 시스템 디스크 판정은 hop이 있어도 한다.
-    assert decide(_risk("/dev/sda", hops=(inner,)), "test", None, sata).system_reasons
+    assert decide(_risk("/dev/sda", hops=(inner,)), None, sata).system_reasons
 
 
 # --- 리뷰 후속: 문자 장치, 지정한 시스템 장치, multipath에서 모르는 이름, 쌓인 disk ---
@@ -327,7 +326,7 @@ def test_nvme_char_device_is_its_namespace() -> None:
     assert reason is not None
     assert system_disk("/dev/ng0n1", nvme) == reason
     assert system_disk("/dev/ng1n1", nvme) is None
-    decision = decide(_risk("/dev/ng0n1"), "test", ("/dev/nvme0",), nvme)
+    decision = decide(_risk("/dev/ng0n1"), ("/dev/nvme0",), nvme)
     assert decision.force and decision.system_reasons == (reason,)
 
 
@@ -346,7 +345,7 @@ def test_char_device_with_native_multipath_checks_every_candidate() -> None:
         for target in ("/dev/ng0n1", "/dev/ng1n1", "/dev/ng2n1"):
             assert not covers(designated, target, multipath, aliases=True), (designated, target)
     assert covers("/dev/ng2n1", "/dev/ng2n1", multipath)
-    decision = decide(_risk("/dev/ng0n1"), "test", ("/dev/ng0n1",), multipath)
+    decision = decide(_risk("/dev/ng0n1"), ("/dev/ng0n1",), multipath)
     assert decision.covered == frozenset({"/dev/ng0n1"})
     assert decision.force and decision.system_reasons == (boot,)
 
@@ -375,13 +374,13 @@ def test_designated_system_device_forces_a_prompt() -> None:
     # 목록 뒤에 생긴 네임스페이스는 그 자체로는 시스템 디스크인지 모르지만, 그것을 포함하는
     # 지정 장치(컨트롤러 nvme0)가 시스템 디스크로 간다.
     assert system_disk("/dev/nvme0n2", nvme) is None
-    decision = decide(_risk("/dev/nvme0n2"), "test", ("/dev/nvme0",), nvme)
+    decision = decide(_risk("/dev/nvme0n2"), ("/dev/nvme0",), nvme)
     assert decision.covered == frozenset({"/dev/nvme0n2"})
     assert decision.force
     assert decision.system == frozenset({"/dev/nvme0n2"})
     assert decision.system_reasons == (system_disk("/dev/nvme0", nvme),)
     # 대상을 포함하지 않는 지정 장치는 보지 않는다.
-    assert not decide(_risk("/dev/nvme1n1"), "test", ("/dev/nvme0", "/dev/nvme1"), nvme).force
+    assert not decide(_risk("/dev/nvme1n1"), ("/dev/nvme0", "/dev/nvme1"), nvme).force
 
 
 def test_unlisted_controller_reaching_a_system_namespace() -> None:
