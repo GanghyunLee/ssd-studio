@@ -4,16 +4,22 @@ PowerShell에서 `$env:SSD_STUDIO_VM_LIVE = "1"`을 설정하고
 `uv run pytest tests/integration/test_vm_live.py`를 실행한다. Ubuntu WSL2,
 QEMU x86_64, Python 3 및 GNU binutils가 있어야 한다. SSH 테스트는 OpenSSH
 패키지를 임시 디렉터리에 내려받고 bubblewrap으로 실행한다.
+
+영구 VM 테스트는 SSD_STUDIO_VM_ALPINE_ISO에 Alpine Extended 3.25.1 x86_64
+공식 ISO의 로컬 경로를 지정하면 실행된다.
 """
 
 from __future__ import annotations
 
 import asyncio
+import json
 import os
+import re
 import shlex
 import socket
 import subprocess
 import sys
+import uuid
 from collections.abc import AsyncIterator, Iterator
 from contextlib import suppress
 from dataclasses import replace
@@ -26,6 +32,7 @@ from ssd_studio.errors import ConflictError
 from ssd_studio.models import Environment, LaunchSpec
 from ssd_studio.services import StudioServices, create_services
 from ssd_studio.services.environments import EnvironmentService, SshHostSpec, find_ssh, find_wsl
+from ssd_studio.services.vms import VmPayload, VmStatus
 from ssd_studio.terminal import StateEvent
 from ssd_studio.terminal.pty_pipe import PipeProcess
 
@@ -39,6 +46,9 @@ pytestmark = pytest.mark.skipif(
 
 IMAGE = "serial-echo.raw"
 WSL_ID = "wsl:Ubuntu"
+ALPINE_ISO = "alpine-extended-3.25.1-x86_64.iso"
+ALPINE_SHA256 = "13aafcc944ad8d6a57c1ebc1b1c732f898cf7a32a093109e06c58b665d110a08"
+GUEST_PASSWORD = "studio-live-test"
 
 # A BIOS boot sector that emits "VM:<byte>" for every byte it reads from COM1.
 BOOT_SECTOR = r"""
@@ -232,8 +242,14 @@ async def _cleanup_vm(services: StudioServices) -> None:
         await services.terminals.close(terminal.id)
     state = await services.vms.status(WSL_ID)
     if state.state == "running":
-        assert state.image == IMAGE and state.vm_id is not None
-        state = await services.vms.stop(WSL_ID, state.vm_id)
+        assert state.vm_id is not None
+        if state.machine_id:
+            state = await services.vms.power(
+                WSL_ID, {"vm_id": state.vm_id, "action": "force", "confirmed": True}
+            )
+        else:
+            assert state.image == IMAGE
+            state = await services.vms.stop(WSL_ID, state.vm_id)
     assert state.state == "stopped", state.message
 
 
@@ -253,6 +269,11 @@ async def test_wsl_qemu_serial_lifecycle(
         metadata = run / "instance.json"
         previous = wsl_host.run("cat", str(metadata))
         try:
+            # 이전 Studio에서 시작한 raw VM에는 새 가속기·그래픽 정보가 없다.
+            legacy = {key: json.loads(previous)[key] for key in ("image", "vm_id", "accelerator")}
+            wsl_host.write(metadata, json.dumps(legacy))
+            recovered = await vm_studio.vms.status(WSL_ID)
+            assert recovered.vm_id == vm_id and recovered.qemu and not recovered.graphics
             wsl_host.write(metadata, "{}")
             assert (await vm_studio.vms.status(WSL_ID)).state == "unknown"
             assert (await vm_studio.vms.start(WSL_ID, IMAGE)).state == "unknown"
@@ -423,7 +444,17 @@ async def test_ssh_qemu_recovers_same_vm_after_disconnect(
     )
     environment_id = f"ssh:{host.id}"
     version = next(t.target_version for t in vm_studio.vms.targets() if t.id == environment_id)
+
+    async def binary_chunks() -> AsyncIterator[bytes]:
+        for _ in range(4):
+            yield bytes(range(256)) * 1024
+
     try:
+        uploaded = await vm_studio.vms.upload_iso(
+            environment_id, "ssh.iso", 1024**2, binary_chunks(), version
+        )
+        iso = wsl_host.home / ".local/share/ssd-studio/vm/iso/ssh.iso"
+        assert uploaded.sha256 == wsl_host.run("sha256sum", str(iso)).split()[0]
         vm_id = await _start_vm(vm_studio, environment_id)
         console = await _open_console(vm_studio, environment_id, vm_id, "x")
         # 콘솔을 정상 종료하지 않고 이 테스트가 연 SSH 클라이언트만 강제 단절한다.
@@ -451,5 +482,311 @@ async def test_ssh_qemu_recovers_same_vm_after_disconnect(
             await vm_studio.vms.start(environment_id, IMAGE, version)
         assert await _open_console(vm_studio, environment_id, vm_id, "y") != console
         assert (await vm_studio.vms.stop(environment_id, vm_id)).state == "stopped"
+    finally:
+        await _cleanup_vm(vm_studio)
+
+
+@pytest.fixture
+def alpine_iso() -> Path:
+    path = os.environ.get("SSD_STUDIO_VM_ALPINE_ISO")
+    if path is None:
+        pytest.skip("Set SSD_STUDIO_VM_ALPINE_ISO to the official Alpine Extended x86_64 ISO")
+    iso = Path(path)
+    assert iso.is_file(), iso
+    return iso
+
+
+async def _iso_chunks(iso: Path) -> AsyncIterator[bytes]:
+    with iso.open("rb") as media:
+        while chunk := await asyncio.to_thread(media.read, 1024 * 1024):
+            yield chunk
+
+
+class AlpineConsole:
+    def __init__(self, services: StudioServices, terminal_id: str) -> None:
+        self.services = services
+        self.terminal_id = terminal_id
+
+    async def send(self, data: str) -> None:
+        await self.services.terminals.write_user_input(self.terminal_id, data + "\r")
+
+    async def wait_for(self, pattern: str, *, seconds: float = 240) -> re.Match[str]:
+        output = ""
+        try:
+            async with asyncio.timeout(seconds):
+                while True:
+                    output = self.services.terminals.read_output(self.terminal_id)
+                    match = re.search(pattern, output, flags=re.MULTILINE)
+                    if match is not None:
+                        return match
+                    assert self.services.terminals.get(self.terminal_id).status == "running", output
+                    await asyncio.sleep(0.2)
+        except TimeoutError:
+            pytest.fail(f"Guest output did not match {pattern!r}:\n{output}")
+
+    async def login(self, *, installed: bool = False) -> None:
+        await self.wait_for(r"localhost login:")
+        await self.send("root")
+        if installed:
+            await self.wait_for(r"Password:", seconds=45)
+            await self.send(GUEST_PASSWORD)
+        await self.wait_for(r"localhost:~#", seconds=45)
+
+    async def run(self, command: str, *, seconds: float = 60) -> None:
+        token = uuid.uuid4().hex[:10]
+        await self.send(f"{command}; printf '\\n%s%s:%s\\n' SSD {token} \"$?\"")
+        match = await self.wait_for(rf"^SSD{token}:(\d+)", seconds=seconds)
+        assert match[1] == "0", self.services.terminals.read_output(self.terminal_id)
+
+
+async def _assert_vnc(
+    services: StudioServices, environment_id: str, vm_id: str, version: str | None = None
+) -> None:
+    async with services.vms.open_graphics(environment_id, vm_id, version) as pipe:
+        async with asyncio.timeout(25):
+            assert await pipe.stdout.readexactly(12) == b"RFB 003.008\n"
+            await pipe.write(b"RFB 003.008\n")
+            assert await pipe.stdout.readexactly(2) == b"\x01\x01"
+            await pipe.write(b"\x01")
+            assert await pipe.stdout.readexactly(4) == b"\0" * 4
+            await pipe.write(b"\x01")
+            header = await pipe.stdout.readexactly(24)
+            assert int.from_bytes(header[:2], "big") > 0
+            assert int.from_bytes(header[2:4], "big") > 0
+
+
+async def _wait_for_shutdown(services: StudioServices, environment_id: str) -> VmStatus:
+    state = None
+    try:
+        async with asyncio.timeout(120):
+            while True:
+                state = await services.vms.status(environment_id)
+                if state.state == "stopped":
+                    return state
+                # QMP can disconnect while QEMU is still releasing its process lock.
+                await asyncio.sleep(0.5)
+    except TimeoutError:
+        pytest.fail(f"Guest did not shut down: {state}")
+
+
+async def _install_alpine(services: StudioServices, vm_id: str) -> None:
+    terminal = await services.vms.console(WSL_ID, vm_id)
+    guest = AlpineConsole(services, terminal.id)
+    await guest.login()
+    await _assert_vnc(services, WSL_ID, vm_id)
+    await guest.run('test "$(ls /sys/class/net)" = lo && test -b /dev/vda && test -b /dev/sr0')
+    await guest.run(
+        f"printf 'root:%s\\n' {GUEST_PASSWORD} | chpasswd && rc-update add acpid default"
+    )
+    await guest.run("ERASE_DISKS=/dev/vda setup-disk -q -m sys -s 0 /dev/vda", seconds=420)
+    # The live guest uses the CD for both APKs and its loop-mounted kernel modules.
+    await guest.run("rc-service modloop stop && umount /media/cdrom && rc-service acpid start")
+
+
+async def test_persistent_alpine_wsl_install_and_ssh_recovery(
+    alpine_iso: Path,
+    wsl_host: WslHost,
+    wsl_sshd: tuple[WslSshd, str, Path],
+    ssh_keys: SshKeys,
+    tmp_path: Path,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    server, user, config = wsl_sshd
+    _isolate_launch(monkeypatch, wsl_host, ssh_config=config)
+    data_dir = tmp_path / "studio-data"
+    vm_root = wsl_host.home / ".local/share/ssd-studio/vm"
+    studio = create_services(data_dir)
+    try:
+        info = await asyncio.to_thread(alpine_iso.stat)
+        upload = await studio.vms.upload_iso(
+            WSL_ID, ALPINE_ISO, info.st_size, _iso_chunks(alpine_iso)
+        )
+        assert upload.name == ALPINE_ISO and upload.sha256 == ALPINE_SHA256
+        iso = vm_root / "iso" / ALPINE_ISO
+        assert wsl_host.run("sha256sum", str(iso)).split()[0] == ALPINE_SHA256
+        ssh = studio.environments.create_ssh_host(
+            SshHostSpec(
+                name="VM live integration",
+                host="127.0.0.1",
+                port=server.port,
+                user=user,
+                identity_file=str(ssh_keys.client_path),
+                remote_shell="posix",
+            )
+        )
+        ssh_id = f"ssh:{ssh.id}"
+        created = await studio.vms.create_machine(
+            WSL_ID,
+            {
+                "name": "Alpine offline install",
+                "iso": ALPINE_ISO,
+                "boot": "iso",
+                "memory_mb": 1024,
+                "cpus": 1,
+                "disk_gb": 2,
+            },
+        )
+        assert created.state == "stopped" and len(created.machines) == 1, created.message
+        assert created.isos == [ALPINE_ISO] and created.qemu_img and created.graphics
+        machine_id = created.machines[0].machine_id
+        machine: VmPayload = {"machine_id": machine_id}
+        running = await studio.vms.start_machine(WSL_ID, machine)
+        vm_id = running.vm_id
+        assert running.state == "running" and vm_id and running.machine_id == machine_id, running
+        assert running.iso == ALPINE_ISO and running.image is None
+        await _assert_vnc(studio, WSL_ID, vm_id)
+        with pytest.raises(ConflictError):
+            await studio.vms.delete_machine(WSL_ID, {**machine, "confirmed": True})
+        await _install_alpine(studio, vm_id)
+        ejected = await studio.vms.power(WSL_ID, {"vm_id": vm_id, "action": "eject"})
+        assert ejected.state == "running" and ejected.iso is None, ejected.message
+        assert ejected.machines[0].boot == "disk" and ejected.machines[0].iso is None
+        await studio.vms.power(WSL_ID, {"vm_id": vm_id, "action": "shutdown"})
+        await _wait_for_shutdown(studio, WSL_ID)
+
+        running = await studio.vms.start_machine(WSL_ID, machine)
+        disk_vm_id = running.vm_id
+        assert running.state == "running" and disk_vm_id and disk_vm_id != vm_id, running
+        terminal = await studio.vms.console(WSL_ID, disk_vm_id)
+        guest = AlpineConsole(studio, terminal.id)
+        await guest.login(installed=True)
+        await guest.run("grep -Eq '^/dev/vda[0-9]+ / ext4 ' /proc/mounts")
+        await guest.run(
+            'test "$(ls /sys/class/net)" = lo && ! grep -Eq " (9p|virtiofs) " /proc/mounts'
+        )
+        await guest.run("echo ssd-studio-persistent > /root/ssd-live.txt && sync")
+
+        await studio.aclose()
+        studio = create_services(data_dir)
+        version = next(t.target_version for t in studio.vms.targets() if t.id == ssh_id)
+        recovered = await studio.vms.status(ssh_id)
+        assert recovered.state == "running" and recovered.vm_id == disk_vm_id, recovered.message
+        assert recovered.machine_id == machine_id and recovered.iso is None
+        with pytest.raises(ConflictError):
+            await studio.vms.start_machine(ssh_id, machine, version)
+        await _assert_vnc(studio, ssh_id, disk_vm_id, version)
+        await server.stop()
+        assert (await studio.vms.status(ssh_id)).state == "unknown"
+        assert (await studio.vms.start_machine(ssh_id, machine, version)).state == "unknown"
+        await server.start()
+        assert (await studio.vms.status(ssh_id)).vm_id == disk_vm_id
+
+        reconnected = await studio.vms.console(ssh_id, disk_vm_id)
+        assert reconnected.id != terminal.id
+        guest = AlpineConsole(studio, reconnected.id)
+        await guest.run("grep -qx ssd-studio-persistent /root/ssd-live.txt")
+        await studio.vms.power(ssh_id, {"vm_id": disk_vm_id, "action": "shutdown"}, version)
+        await _wait_for_shutdown(studio, ssh_id)
+
+        restarted = await studio.vms.start_machine(ssh_id, machine, version)
+        restart_id = restarted.vm_id
+        assert restarted.state == "running" and restart_id and restart_id != disk_vm_id, restarted
+        terminal = await studio.vms.console(ssh_id, restart_id)
+        guest = AlpineConsole(studio, terminal.id)
+        await guest.login(installed=True)
+        await guest.run("grep -qx ssd-studio-persistent /root/ssd-live.txt")
+        await studio.vms.power(ssh_id, {"vm_id": restart_id, "action": "shutdown"}, version)
+        await _wait_for_shutdown(studio, ssh_id)
+        deleted = await studio.vms.delete_machine(ssh_id, {**machine, "confirmed": True}, version)
+        assert deleted.machines == [] and deleted.isos == [ALPINE_ISO]
+        wsl_host.run("test", "!", "-e", str(vm_root / "machines" / machine_id))
+        removed = await studio.vms.delete_iso(
+            ssh_id, {"name": ALPINE_ISO, "confirmed": True}, version
+        )
+        assert removed.isos == []
+    finally:
+        try:
+            await _cleanup_vm(studio)
+        finally:
+            await studio.aclose()
+
+
+async def test_wsl_vm_storage_guards(
+    wsl_host: WslHost, vm_studio: StudioServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_launch(monkeypatch, wsl_host)
+    vms = vm_studio.vms
+    root = wsl_host.home / ".local/share/ssd-studio/vm"
+    iso = root / "iso"
+    name = "installer,한글.ISO"
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield b"X" * 512
+        yield b"\x00" * 512
+
+    # 헬퍼에 짧은 본문과 잘못된 검증값을 전달한다. 어느 경우에도 공개 파일이 없다.
+    _, launch = vms._launch(WSL_ID, "upload", {"name": name, "size": 1024})
+    for body in (b"short", bytes(1024 + 32)):
+        proc = await asyncio.create_subprocess_exec(
+            *launch.argv, stdin=subprocess.PIPE, stdout=subprocess.PIPE
+        )
+        output, _ = await asyncio.wait_for(proc.communicate(body), 15)
+        assert b'"conflict"' in output
+        assert not wsl_host.run("ls", "-A", str(iso))
+
+    assert (await vms.upload_iso(WSL_ID, name, 1024, chunks())).name == name
+    with pytest.raises(ConflictError):
+        await vms.upload_iso(WSL_ID, name, 1024, chunks())
+    wsl_host.run("ln", "-s", str(iso / name), str(iso / "link.iso"))
+    wsl_host.run("mkfifo", str(iso / "pipe.iso"))
+    wsl_host.run("ln", str(iso / name), str(iso / "hard.iso"))
+    assert (await vms.status(WSL_ID)).isos == []
+    wsl_host.run("unlink", str(iso / "hard.iso"))
+
+    config: VmPayload = {
+        "name": "first",
+        "iso": name,
+        "boot": "iso",
+        "cpus": 1,
+        "disk_gb": 1,
+        "memory_mb": 512,
+    }
+    first = await vms.create_machine(WSL_ID, config)
+    assert first.isos == [name] and len(first.machines) == 1, first.message
+    machine_id = first.machines[0].machine_id
+    folder = root / "machines" / machine_id
+    disk = folder / "disk.qcow2"
+    assert int(wsl_host.run("stat", "-c", "%b", str(disk))) * 512 < 1024**3
+    second = await vms.create_machine(WSL_ID, {**config, "name": "second"})
+    assert len(second.machines) == 2 and second.machines[1].machine_id != machine_id
+    with pytest.raises(ConflictError):
+        await vms.delete_iso(WSL_ID, {"name": name, "confirmed": True})
+    delete: VmPayload = {"machine_id": machine_id, "confirmed": True}
+    wsl_host.run("touch", str(folder / "other"))
+    with pytest.raises(ConflictError):
+        await vms.delete_machine(WSL_ID, delete)
+    wsl_host.run("unlink", str(folder / "other"))
+    wsl_host.run("ln", str(disk), str(folder / "copy"))
+    with pytest.raises(ConflictError):
+        await vms.delete_machine(WSL_ID, delete)
+    wsl_host.run("unlink", str(folder / "copy"))
+
+    # backing_file_offset와 incompatible_features.external_data_file을 각각 변조한다.
+    def change(offset: int, value: int) -> None:
+        wsl_host.run(
+            "dd", f"of={disk}", "bs=1", f"seek={offset}", "conv=notrunc", data=bytes([value])
+        )
+
+    try:
+        for offset, value in [(14, 1), (79, 4)]:
+            change(offset, value)
+            with pytest.raises(ConflictError, match="qcow2"):
+                await vms.start_machine(WSL_ID, {"machine_id": machine_id})
+            change(offset, 0)
+        state = await vms.start_machine(WSL_ID, {"machine_id": machine_id})
+        assert state.vm_id and state.iso == name, state.message
+        with pytest.raises(ConflictError):
+            await vms.stop(WSL_ID, state.vm_id)
+        with pytest.raises(ConflictError):
+            await vms.update_machine(WSL_ID, {**config, "machine_id": machine_id})
+        metadata = root / "run" / "instance.json"
+        previous = wsl_host.run("cat", str(metadata))
+        try:
+            wsl_host.write(metadata, previous.replace(machine_id, second.machines[1].machine_id))
+            assert (await vms.status(WSL_ID)).state == "unknown"
+            assert (await vms.delete_machine(WSL_ID, delete)).state == "unknown"
+        finally:
+            wsl_host.write(metadata, previous)
+        assert (await vms.status(WSL_ID)).machine_id == machine_id
     finally:
         await _cleanup_vm(vm_studio)

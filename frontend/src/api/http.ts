@@ -1,4 +1,4 @@
-/** JSON-over-HTTP transport for `/api/studio` with the backend's `{error: {code, message}}` shape. */
+/** HTTP transport for `/api/studio` with the backend's `{error: {code, message}}` shape. */
 
 import type { SessionEndReason } from "./session";
 
@@ -42,12 +42,17 @@ export interface RequestOptions {
   signal?: AbortSignal;
 }
 
+export interface UploadOptions extends RequestOptions {
+  onProgress?: (loadedBytes: number) => void;
+}
+
 export interface HttpClient {
   get<T>(path: string, options?: RequestOptions): Promise<T>;
   post<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T>;
   put<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T>;
   patch<T>(path: string, body?: unknown, options?: RequestOptions): Promise<T>;
   delete<T = void>(path: string, options?: RequestOptions): Promise<T>;
+  upload<T>(path: string, body: Blob, options?: UploadOptions): Promise<T>;
 }
 
 export interface HttpClientOptions {
@@ -87,14 +92,12 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
       });
     } catch (error) {
       if (signal?.aborted) throw error;
-      throw new ApiError(
-        API_ERROR_CODES.network,
-        "SSD Studio 서버에 연결할 수 없습니다.",
-        0,
-        { cause: error },
-      );
+      throw networkError(error);
     }
+    return readResponse<T>(response);
+  }
 
+  async function readResponse<T>(response: Response): Promise<T> {
     if (response.status === 401) {
       options.onUnauthorized?.("expired");
       throw new ApiError(
@@ -124,16 +127,43 @@ export function createHttpClient(options: HttpClientOptions): HttpClient {
     }
   }
 
+  async function upload<T>(path: string, body: Blob, { query, signal, onProgress }: UploadOptions = {}) {
+    signal?.throwIfAborted();
+    const xhr = new XMLHttpRequest();
+    const abort = () => xhr.abort();
+    const response = await new Promise<Response>((resolve, reject) => {
+      xhr.upload.onprogress = (event) => onProgress?.(event.loaded);
+      xhr.upload.onload = () => onProgress?.(body.size);
+      xhr.onload = () => {
+        const text = [204, 205, 304].includes(xhr.status) ? null : xhr.responseText;
+        resolve(new Response(text, { status: xhr.status }));
+      };
+      xhr.onerror = () => reject(networkError());
+      xhr.onabort = () => reject(signal?.reason ?? new DOMException("Upload aborted", "AbortError"));
+      xhr.open("POST", `${baseUrl}${path}${queryString(query)}`);
+      xhr.setRequestHeader("Accept", "application/json");
+      xhr.setRequestHeader("Content-Type", "application/octet-stream");
+      signal?.addEventListener("abort", abort, { once: true });
+      xhr.send(body);
+    }).finally(() => signal?.removeEventListener("abort", abort));
+    return readResponse<T>(response);
+  }
+
   return {
     get: (path, options) => send("GET", path, undefined, options),
     post: (path, body, options) => send("POST", path, body, options),
     put: (path, body, options) => send("PUT", path, body, options),
     patch: (path, body, options) => send("PATCH", path, body, options),
     delete: (path, options) => send("DELETE", path, undefined, options),
+    upload,
   };
 }
 
-function queryString(query: Query | undefined): string {
+function networkError(cause?: unknown): ApiError {
+  return new ApiError(API_ERROR_CODES.network, "SSD Studio 서버에 연결할 수 없습니다.", 0, { cause });
+}
+
+export function queryString(query: Query | undefined): string {
   if (!query) return "";
   const params = new URLSearchParams();
   for (const [key, value] of Object.entries(query)) {

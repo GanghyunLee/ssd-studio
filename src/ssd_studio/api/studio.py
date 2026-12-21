@@ -9,15 +9,17 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import AsyncIterator
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated
+from typing import Annotated, Literal
 
 from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from starlette.requests import ClientDisconnect
 
 from ssd_studio import __version__
-from ssd_studio.errors import ConflictError
+from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import (
     Artifact,
     DiskInventory,
@@ -44,11 +46,22 @@ from ssd_studio.services.environments import (
     claude_shell_environment_id,
 )
 from ssd_studio.services.events import EventBus, Subscription
-from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
+from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT, ExecPipe
 from ssd_studio.services.projects import WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
-from ssd_studio.services.vms import VmStatus, VmTarget
+from ssd_studio.services.vms import (
+    DiskGb,
+    IsoName,
+    MachineId,
+    VmIsoUpload,
+    VmMachineParameters,
+    VmMachineSettings,
+    VmPayload,
+    VmService,
+    VmStatus,
+    VmTarget,
+)
 from ssd_studio.services.workspace_files import MAX_FILE_BYTES, MAX_PATH_LENGTH
 
 _LOG = logging.getLogger(__name__)
@@ -58,6 +71,7 @@ FilePath = Annotated[str, Query(min_length=1, max_length=MAX_PATH_LENGTH)]
 FOLDER_DIALOG_TITLE = "폴더 선택 - SSD Studio"
 FOLDER_DIALOG_POLL_SECONDS = 0.5  # 브라우저가 요청을 버렸는지 보는 간격
 FOLDER_DIALOG_CLOSE_SECONDS = 5.0  # 요청이 끝날 때 열린 창이 닫히기를 기다리는 한도
+GRAPHICS_IO_TIMEOUT = 30.0
 
 
 class _Request(BaseModel):
@@ -82,6 +96,62 @@ class VmInstance(_Request):
 
 class VmConsole(VmInstance):
     workspace_id: str | None = None
+
+
+class VmDestination(_Request):
+    environment_id: str = Field(min_length=1, max_length=300)
+    target_version: str | None = Field(default=None, min_length=1, max_length=64)
+
+
+class VmMutation(VmDestination):
+    def payload(self) -> VmPayload:
+        return self.model_dump(exclude={"environment_id", "target_version"}, exclude_unset=True)
+
+
+class VmMachineCreate(VmMachineParameters, VmMutation):
+    iso: IsoName
+    disk_gb: DiskGb
+
+
+class VmMachineUpdate(VmMachineSettings, VmMutation):
+    machine_id: MachineId
+
+
+class VmMachineStart(VmMutation):
+    machine_id: MachineId
+
+
+def _confirmed(value: object) -> Literal[True]:
+    if value is not True:
+        raise ValueError("삭제를 확인해야 합니다.")
+    return value
+
+
+VmConfirmed = Annotated[Literal[True], BeforeValidator(_confirmed)]
+
+
+class VmMachineDelete(VmMachineStart):
+    confirmed: VmConfirmed
+
+
+class VmPower(VmMutation):
+    vm_id: str = Field(min_length=1, max_length=64)
+    action: Literal["shutdown", "reset", "force", "eject"]
+    confirmed: bool = Field(default=False, strict=True)
+
+
+class VmIsoDelete(VmMutation):
+    name: IsoName
+    confirmed: VmConfirmed
+
+
+class VmIsoUploadQuery(VmDestination):
+    name: IsoName
+    size: str = Field(pattern=r"^[0-9]{1,11}$")
+
+
+class VmGraphicsQuery(VmDestination):
+    vm_id: str = Field(min_length=1, max_length=64)
 
 
 class ProjectRename(_Request):
@@ -220,6 +290,62 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         if body.workspace_id is not None:
             await projects.resolve_workspace(body.workspace_id)
         return await services.vms.console(body.environment_id, body.vm_id, body.workspace_id)
+
+    @router.post("/vms/machines/create")
+    async def vm_machine_create(body: VmMachineCreate) -> VmStatus:
+        return await services.vms.create_machine(
+            body.environment_id, body.payload(), body.target_version
+        )
+
+    @router.post("/vms/machines/update")
+    async def vm_machine_update(body: VmMachineUpdate) -> VmStatus:
+        return await services.vms.update_machine(
+            body.environment_id, body.payload(), body.target_version
+        )
+
+    @router.post("/vms/machines/delete")
+    async def vm_machine_delete(body: VmMachineDelete) -> VmStatus:
+        return await services.vms.delete_machine(
+            body.environment_id, body.payload(), body.target_version
+        )
+
+    @router.post("/vms/machines/start")
+    async def vm_machine_start(body: VmMachineStart) -> VmStatus:
+        return await services.vms.start_machine(
+            body.environment_id, body.payload(), body.target_version
+        )
+
+    @router.post("/vms/power")
+    async def vm_power(body: VmPower) -> VmStatus:
+        if body.action in {"reset", "force"} and not body.confirmed:
+            raise InvalidRequestError("강제 종료 또는 재시작에는 확인이 필요합니다.")
+        return await services.vms.power(body.environment_id, body.payload(), body.target_version)
+
+    @router.post("/vms/isos/delete")
+    async def vm_iso_delete(body: VmIsoDelete) -> VmStatus:
+        return await services.vms.delete_iso(
+            body.environment_id, body.payload(), body.target_version
+        )
+
+    @router.post("/vms/isos/upload")
+    async def vm_iso_upload(
+        request: Request, query: Annotated[VmIsoUploadQuery, Query()]
+    ) -> VmIsoUpload:
+        media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
+        if media_type != "application/octet-stream":
+            raise InvalidRequestError("ISO 요청은 application/octet-stream 본문을 사용합니다.")
+        return await _upload_iso(services.vms, request, query)
+
+    @router.websocket("/vms/graphics")
+    async def vm_graphics(websocket: WebSocket, query: Annotated[VmGraphicsQuery, Query()]) -> None:
+        if "binary" not in websocket.scope.get("subprotocols", ()):
+            await websocket.close(code=1002)
+            return
+        async with services.vms.open_graphics(
+            query.environment_id, query.vm_id, query.target_version
+        ) as pipe:
+            await websocket.accept(subprotocol="binary")
+            await _relay_graphics(websocket, pipe)
 
     # --- 프로젝트 / Workspace ---
 
@@ -454,6 +580,79 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         await _stream_events(websocket, services.events)
 
     return router
+
+
+async def _upload_iso(service: VmService, request: Request, query: VmIsoUploadQuery) -> VmIsoUpload:
+    body_finished = asyncio.Event()
+
+    async def chunks() -> AsyncIterator[bytes]:
+        async for chunk in request.stream():
+            yield chunk
+        body_finished.set()
+
+    async def disconnected() -> None:
+        # 본문을 다 읽은 이후에는 응답을 기다리던 브라우저의 취소도 감지한다.
+        await body_finished.wait()
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    transfer = asyncio.create_task(
+        service.upload_iso(
+            query.environment_id, query.name, int(query.size), chunks(), query.target_version
+        )
+    )
+    monitor = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait({transfer, monitor}, return_when=asyncio.FIRST_COMPLETED)
+        if transfer in done:
+            return transfer.result()
+        raise ClientDisconnect
+    except ClientDisconnect as exc:
+        raise InvalidRequestError("ISO 전송이 취소되었습니다.") from exc
+    finally:
+        transfer.cancel()
+        monitor.cancel()
+        await asyncio.gather(transfer, monitor, return_exceptions=True)
+
+
+async def _graphics_from_client(websocket: WebSocket, pipe: ExecPipe) -> int | None:
+    while True:
+        message = await websocket.receive()
+        if message["type"] == "websocket.disconnect":
+            return None
+        data = message.get("bytes")
+        if data is None:
+            return 1003
+        async with asyncio.timeout(GRAPHICS_IO_TIMEOUT):
+            await pipe.write(data)
+
+
+async def _graphics_to_client(websocket: WebSocket, pipe: ExecPipe) -> int:
+    while data := await pipe.read():
+        async with asyncio.timeout(GRAPHICS_IO_TIMEOUT):
+            await websocket.send_bytes(data)
+    async with asyncio.timeout(GRAPHICS_IO_TIMEOUT):
+        return 1000 if await pipe.wait() == 0 else 1011
+
+
+async def _relay_graphics(websocket: WebSocket, pipe: ExecPipe) -> None:
+    incoming = asyncio.create_task(_graphics_from_client(websocket, pipe))
+    outgoing = asyncio.create_task(_graphics_to_client(websocket, pipe))
+    code = None
+    try:
+        done, _ = await asyncio.wait({incoming, outgoing}, return_when=asyncio.FIRST_COMPLETED)
+        code = incoming.result() if incoming in done else outgoing.result()
+    except (RuntimeError, WebSocketDisconnect):
+        return
+    except OSError:
+        code = 1011
+    finally:
+        incoming.cancel()
+        outgoing.cancel()
+        await asyncio.gather(incoming, outgoing, return_exceptions=True)
+    if code is not None:
+        with suppress(RuntimeError, WebSocketDisconnect, OSError):
+            await websocket.close(code=code)
 
 
 async def _stream_events(websocket: WebSocket, events: EventBus) -> None:

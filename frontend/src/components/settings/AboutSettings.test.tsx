@@ -16,7 +16,7 @@ it("shows the first two stages as complete and Agent Integration as partly imple
   expect(roadmap.getAllByText("예정 · 미구현")).toHaveLength(4);
 });
 
-it("marks VM management and the serial console as implemented when the feature is available", () => {
+it("shows persistent VMs, ISO management, and both consoles when available", () => {
   renderStudio(<AboutSettings />, { routes: {}, bootstrap: {
     ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true },
   } });
@@ -24,5 +24,7 @@ it("marks VM management and the serial console as implemented when the feature i
   const stage = screen.getByText("Virtual Machine Integration").closest("li");
   expect(stage).toHaveTextContent("일부 구현");
   expect(stage).toHaveTextContent("사용자 시리얼 콘솔");
+  expect(stage).toHaveTextContent("영구 VM과 임시 이미지, 설치 ISO 관리");
+  expect(stage).toHaveTextContent("그래픽 콘솔");
   expect(stage).toHaveTextContent("남은 작업 · 게스트 에이전트 제어");
 });

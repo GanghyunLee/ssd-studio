@@ -8,7 +8,7 @@
 | 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 구현 완료 |
 | 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화, Windows 내장 창 | 일부 구현 |
 | 4. SSD Freeze-Dry | 실제 SSD 응답 수집, 프로파일 관리, QEMU 정적 응답 재현 | 예정 |
-| 5. Virtual Machine Integration | 격리된 QEMU 가상 머신과 사용자 시리얼 콘솔, 후속 에이전트 제어 | 일부 구현 |
+| 5. Virtual Machine Integration | QEMU ISO 설치·영구 VM, 임시 이미지, 사용자 그래픽·시리얼 콘솔 | 일부 구현 |
 | 6. Advanced Emulation | 상태 머신, 동적 SMART, 오류 주입, Windows/Linux Guest 검증 | 예정 |
 | 7. Automated QA | Build → Deploy → Test → Analyze → Fix → Retest | 예정 |
 
@@ -47,20 +47,24 @@
 
 ## 5. Virtual Machine Integration
 
-하단 도크에서 로컬 Linux·WSL2·등록한 Linux SSH 호스트와 게스트 이미지를 선택하고 QEMU를 시작·조회·중지한다. KVM과 TCG 초기화를 확인한다. 전용 raw 디스크의 임시 스냅샷만 연결하며 장치 passthrough, 폴더 공유, 게스트 네트워크를 사용하지 않는다. 기존 터미널에서 사용자 전용 시리얼 콘솔을 열고 다시 연결할 수 있다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
+하단 도크에서 로컬 Linux·WSL2·등록한 Linux SSH 호스트를 선택한다. 설치 ISO를 전송하거나 대상에 준비한 ISO로 새 VM을 만들고 전용 qcow2 디스크에 OS를 설치할 수 있다. 대상 계정별로 여러 VM을 보관하고 한 대씩 실행한다. 임시 raw 스냅샷도 지원한다. 사용자는 그래픽·시리얼 콘솔을 열고 다시 연결할 수 있다. 게스트 네트워크와 장치 전달, 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
 
 ### 검증 환경
 
+Windows와 WSL2 Ubuntu에서 QEMU 10.2.1을 사용했다. 실행 계정에 KVM 권한이 없어 TCG로 검증했다. Studio에서 실제 AI 모델에 요청하지 않았다.
+
 | 실행 경로 | 실제 확인한 동작 |
 |---|---|
-| WSL2 Ubuntu 내부에서 Studio 서비스의 로컬 Linux 경로 실행 | 게스트 부팅, 시리얼 입출력·재연결, 중복 시작 차단, 중지 |
-| Windows → WSL2 Ubuntu | 이미지 선택, 부팅, 시리얼 입출력·재연결, 중복 시작 차단, 중지. Chrome에서도 도크에서 시작하고 터미널에서 커널 버전을 조회한 뒤 전원을 껐다. |
-| Windows OpenSSH → Studio에 임시 등록한 같은 WSL2 Ubuntu의 OpenSSH 서버 | 부팅과 콘솔, 단절 시 상태 확인 불가, 재접속 후 같은 UUID 조회·콘솔 재연결, 중지 |
+| WSL2 Ubuntu 안에서 Studio 서비스의 로컬 Linux 경로 실행 | Alpine virt ISO 전송, 영구 VM 생성, 그래픽 연결, 시리얼 로그인과 커널 버전 확인, 게스트 종료 |
+| Windows → WSL2 Ubuntu | 설치 ISO 업로드와 SHA-256 검증, 희소 qcow2 생성, Alpine Extended 오프라인 설치, ISO 분리, 디스크 단독 부팅과 파일 저장, 임시 raw 시리얼 회귀 검증 |
+| Chrome → Studio → WSL2 Ubuntu | Alpine virt ISO 업로드, VM 생성·시작, noVNC 입력·화면 확대·재접속, 로그인과 커널 버전 확인, 시리얼 콘솔 열기 |
+| Windows OpenSSH → 같은 WSL2 Ubuntu의 임시 OpenSSH 서버 | Studio 재시작 후 실행 UUID와 디스크 복구, 단절 시 상태 확인 불가와 중복 실행 차단, 콘솔 재연결, ACPI 정상 종료와 재시작 후 파일 보존 |
 
-QEMU 10.2.1에서 실행 계정에 KVM 권한이 없어 TCG를 사용했다. 자동 테스트는 직접 만든 x86 BIOS 시리얼 응답 이미지를 사용한다. 별도로 Ubuntu 커널 7.0.0-38과 BusyBox를 넣은 Linux 이미지에서 셸 응답과 루프백만 있는 네트워크를 확인했다. Studio의 실제 모델 요청은 사용하지 않았다.
+[실제 VM 테스트](../tests/integration/test_vm_live.py)는 격리된 임시 홈과 자체 BIOS 시리얼 응답 이미지를 사용한다. 설치 시나리오는 [Alpine Extended 3.25.1 x86_64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-extended-3.25.1-x86_64.iso.sha256)의 공식 SHA-256을 확인한다. 게스트는 네트워크 인터페이스가 루프백뿐이고 9p·virtiofs 공유가 없음을 검사한다. 기본 테스트의 모의 응답·전송 검증과 구분해 [별도 실행](../README.md#격리된-qemu-가상-머신)한다.
 
 ### 남은 작업
 
+- [로컬 및 원격 Windows 네이티브 QEMU 호스트](vm-windows.md)는 설계 단계다. Windows Server 2025 게스트 설치 호환성도 별도 검증한다.
 - 별도 물리 Linux 호스트, 외부망 SSH, KVM 가속 환경에서 검증한다.
 - 게스트 에이전트 제어, 가상 SSD 연결·해제, 저수준 NVMe 에뮬레이션을 검토한다. 실제 SSD 응답 수집과 재현은 4단계 후속 작업이다.
 

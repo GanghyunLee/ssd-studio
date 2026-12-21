@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { expect, it, vi } from "vitest";
-import type { VmStatus } from "../../api";
+import { afterEach, expect, it, vi } from "vitest";
+import type { VmMachine, VmStatus } from "../../api";
 import { FakeWebSocket, jsonResponse, renderStudio } from "../../test/harness";
 import { VmDock } from "./VmDock";
 
@@ -10,10 +10,13 @@ const targets = [
   { id: "wsl:Ubuntu 24.04", label: "Ubuntu 24.04", target_version: null },
 ];
 const stopped: VmStatus = {
-  environment_id: "ssh:lab", state: "stopped", vm_id: null, image: null,
-  images: ["guest.raw"], qemu: true, accelerator: "kvm", message: "",
+  environment_id: "ssh:lab", state: "stopped", vm_id: null, machine_id: null, image: null, iso: null,
+  images: ["guest.raw"], machines: [], isos: [], qemu: true, qemu_version: "QEMU 10.0", qemu_img: true,
+  kvm: true, tcg: true, graphics: false, free_bytes: 64 * 2 ** 30, accelerator: "kvm", message: "",
 };
 const running: VmStatus = { ...stopped, state: "running", vm_id: "vm1", image: "guest.raw" };
+
+afterEach(() => vi.unstubAllGlobals());
 
 it("starts a listed image and confirms an immediate power-off of the verified VM", async () => {
   const user = userEvent.setup();
@@ -28,6 +31,7 @@ it("starts a listed image and confirms an immediate power-off of the verified VM
   });
   const target = await screen.findByRole("combobox", { name: "VM 실행 대상" });
   await user.selectOptions(target, stopped.environment_id);
+  await user.click(screen.getByRole("button", { name: "임시 이미지" }));
   const image = screen.getByRole("combobox", { name: "게스트 이미지" });
   await within(image).findByRole("option", { name: "guest.raw" });
   expect(screen.getByRole("button", { name: "VM 시작" })).toBeDisabled();
@@ -57,6 +61,7 @@ it("requires a fresh selection after an SSH host is edited in place", async () =
   const events = FakeWebSocket.last();
   act(() => events.open());
   await user.selectOptions(target, "ssh:lab");
+  await user.click(screen.getByRole("button", { name: "임시 이미지" }));
   const image = await screen.findByLabelText("게스트 이미지");
   await user.selectOptions(image, await screen.findByRole("option", { name: "guest.raw" }));
   expect(screen.getByRole("button", { name: "VM 시작" })).toBeEnabled();
@@ -116,6 +121,7 @@ it("ignores stale status from another target and encodes an explicit distro name
   });
   const target = await screen.findByRole("combobox", { name: "VM 실행 대상" });
   await user.selectOptions(target, "ssh:lab");
+  await user.click(screen.getByRole("button", { name: "임시 이미지" }));
   await user.selectOptions(target, "wsl:Ubuntu 24.04");
   await screen.findByRole("option", { name: "ubuntu.img" });
   await act(async () => releaseSlow(running));
@@ -139,6 +145,7 @@ it("blocks actions on an unreachable target and restores them after polling conf
     await act(async () => {
       fireEvent.change(screen.getByRole("combobox", { name: "VM 실행 대상" }), { target: { value: "ssh:lab" } });
     });
+    fireEvent.click(screen.getByRole("button", { name: "임시 이미지" }));
     const openConsole = screen.getByRole("button", { name: "시리얼 콘솔 열기" });
     const stop = screen.getByRole("button", { name: "VM 전원 끄기" });
     expect(openConsole).toBeEnabled();
@@ -164,4 +171,182 @@ it("blocks actions on an unreachable target and restores them after polling conf
   } finally {
     vi.useRealTimers();
   }
+});
+
+it("distinguishes identically named disks and rejects a stale deletion confirmation", async () => {
+  vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+  try {
+    const first: VmMachine = {
+      machine_id: "037cb504-f021-47cc-a936-b62baec0781a", name: "Linux", iso: null,
+      boot: "disk", memory_mb: 1024, cpus: 1, disk_gb: 8,
+    };
+    const second = { ...first, machine_id: "bbaf5182-c24b-4925-a6ee-90e5f59302b1" };
+    let machines = [first, second];
+    const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+      routes: {
+        "GET /api/studio/vms/targets": targets,
+        "GET /api/studio/vms/status": () => ({ ...stopped, machines }),
+      },
+    });
+    await act(async () => {});
+    await act(async () => {
+      fireEvent.change(screen.getByLabelText("VM 실행 대상"), { target: { value: "ssh:lab" } });
+    });
+    expect(screen.getByText("037cb504")).toBeVisible();
+    expect(screen.getByText("bbaf5182")).toBeVisible();
+    fireEvent.click(screen.getByRole("button", { name: "Linux bbaf5182 삭제" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText("bbaf5182")).toHaveAttribute("title", second.machine_id);
+    machines = [first, { ...second, name: "Renamed" }];
+    await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
+    await act(async () => { fireEvent.click(dialog.getByRole("button", { name: "VM 삭제" })); });
+    expect(dialog.getByRole("alert")).toHaveTextContent("VM 정보가 변경되었습니다");
+    expect(calls.some(({ path }) => path.endsWith("/machines/delete"))).toBe(false);
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
+it("creates separate persistent VMs and uses different IDs for machine settings and running power operations", async () => {
+  const user = userEvent.setup();
+  const alpine: VmMachine = {
+    machine_id: "alpine-machine", name: "Alpine", iso: "alpine.iso", boot: "iso", memory_mb: 2048, cpus: 2, disk_gb: 24,
+  };
+  const debian: VmMachine = { ...alpine, machine_id: "debian-machine", name: "Debian", iso: null, boot: "disk" };
+  let status = { ...stopped, isos: ["alpine.iso"], machines: [debian] };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": () => status,
+      "POST /api/studio/vms/machines/create": () => (status = { ...status, machines: [debian, alpine] }),
+      "POST /api/studio/vms/machines/start": () => (status = {
+        ...status, state: "running", vm_id: "execution-id", machine_id: alpine.machine_id, iso: alpine.iso, graphics: true,
+      }),
+      "POST /api/studio/vms/machines/update": () => (status = { ...status, machines: [{ ...debian, name: "Debian 13" }, alpine] }),
+      "POST /api/studio/vms/machines/delete": () => (status = { ...status, machines: [alpine] }),
+      "POST /api/studio/vms/power": ({ body }: { body: { action: string } }) => {
+        if (body.action === "eject") status = { ...status, iso: null };
+        if (body.action === "force") status = { ...status, state: "stopped", vm_id: null, machine_id: null };
+        return status;
+      },
+    },
+  });
+
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  expect(await screen.findByText("여유 공간 64 GiB")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "VM 만들기" }));
+  const create = within(screen.getByRole("dialog", { name: "VM 만들기" }));
+  await user.type(create.getByLabelText("VM 이름"), "Alpine");
+  await user.selectOptions(create.getByLabelText("설치 ISO"), "alpine.iso");
+  await user.click(create.getByRole("button", { name: "만들기" }));
+  await user.click(await screen.findByRole("button", { name: "Alpine 시작" }));
+
+  expect(await screen.findByRole("button", { name: "그래픽 콘솔 열기" })).toBeEnabled();
+  expect(screen.getByRole("button", { name: "Debian 시작" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Alpine 설정" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Alpine 삭제" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "Debian 설정" }));
+  const edit = within(screen.getByRole("dialog", { name: "VM 설정" }));
+  expect(edit.getByLabelText("디스크 용량 (GiB)")).toHaveAttribute("readonly");
+  await user.type(edit.getByLabelText("VM 이름"), " 13");
+  await user.click(edit.getByRole("button", { name: "저장" }));
+  await user.click(await screen.findByRole("button", { name: "Debian 13 삭제" }));
+  const remove = within(screen.getByRole("dialog", { name: "가상 머신 삭제" }));
+  expect(remove.getByText(/디스크의 데이터를 복구할 수 없습니다/)).toBeVisible();
+  await user.click(remove.getByRole("button", { name: "VM 삭제" }));
+
+  await user.click(screen.getByRole("button", { name: "정상 종료" }));
+  await user.click(screen.getByRole("button", { name: "ISO 분리" }));
+  await waitFor(() => expect(screen.queryByRole("button", { name: "ISO 분리" })).toBeNull());
+  await user.click(screen.getByRole("button", { name: "리셋" }));
+  const reset = within(screen.getByRole("dialog", { name: "가상 머신 리셋" }));
+  expect(reset.getByText(/디스크가 손상될 수 있습니다/)).toBeVisible();
+  await user.click(reset.getByRole("button", { name: "리셋" }));
+  await user.click(screen.getByRole("button", { name: "강제 종료" }));
+  await user.click(within(screen.getByRole("dialog", { name: "가상 머신 강제 종료" })).getByRole("button", { name: "강제 종료" }));
+  await waitFor(() => expect(screen.getByText("정지됨")).toBeVisible());
+
+  const scope = { environment_id: "ssh:lab", target_version: "original" };
+  const execution = { ...scope, vm_id: "execution-id" };
+  expect(calls.filter(({ method, path }) => method === "POST" && path.startsWith("/api/studio/vms/")).map(({ path, body }) => [path.replace("/api/studio/vms", ""), body])).toEqual([
+    ["/machines/create", { ...scope, name: "Alpine", iso: "alpine.iso", boot: "iso", memory_mb: 2048, cpus: 2, disk_gb: 24 }],
+    ["/machines/start", { ...scope, machine_id: "alpine-machine" }],
+    ["/machines/update", { ...scope, machine_id: "debian-machine", name: "Debian 13", iso: null, boot: "disk", memory_mb: 2048, cpus: 2 }],
+    ["/machines/delete", { ...scope, machine_id: "debian-machine", confirmed: true }],
+    ["/power", { ...execution, action: "shutdown" }],
+    ["/power", { ...execution, action: "eject" }],
+    ["/power", { ...execution, action: "reset", confirmed: true }],
+    ["/power", { ...execution, action: "force", confirmed: true }],
+  ]);
+});
+
+it("streams an ISO as a binary body, shows progress, allows cancel and retry, and confirms deletion", async () => {
+  const user = userEvent.setup();
+  let upload: MockUpload | undefined;
+  class MockUpload {
+    upload: { onprogress?: (event: { loaded: number }) => void; onload?: () => void } = {};
+    onload?: () => void;
+    onabort?: () => void;
+    status = 0;
+    responseText = "";
+    open = vi.fn();
+    setRequestHeader = vi.fn();
+    send = vi.fn();
+    abort = vi.fn(() => this.onabort?.());
+
+    constructor() { upload = this; }
+
+    respond(status: number, body: unknown) {
+      this.status = status;
+      this.responseText = JSON.stringify(body);
+      this.onload?.();
+    }
+  }
+  vi.stubGlobal("XMLHttpRequest", MockUpload);
+  let status = { ...stopped, environment_id: "wsl:Ubuntu 24.04" };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": () => status,
+      "POST /api/studio/vms/isos/delete": () => (status = { ...status, isos: [] }),
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), status.environment_id);
+  const isoButton = screen.getByRole("button", { name: "ISO 관리" });
+  await waitFor(() => expect(isoButton).toBeEnabled());
+  await user.click(isoButton);
+  const dialog = within(screen.getByRole("dialog", { name: "ISO 관리" }));
+  const file = new File([new Uint8Array(1024)], "guest & tools.iso");
+  await user.upload(dialog.getByLabelText("설치 ISO 파일"), file);
+  const uploadButton = dialog.getByRole("button", { name: "ISO 업로드" });
+  await user.click(uploadButton);
+  expect(upload?.open).toHaveBeenCalledWith("POST", "/api/studio/vms/isos/upload?environment_id=wsl%3AUbuntu+24.04&name=guest+%26+tools.iso&size=1024");
+  expect(upload?.setRequestHeader).toHaveBeenCalledWith("Content-Type", "application/octet-stream");
+  expect(upload?.send).toHaveBeenCalledWith(file);
+  act(() => upload?.upload.onprogress?.({ loaded: 512 }));
+  expect(dialog.getByRole("progressbar", { name: "전송 중 50%" })).toHaveValue(512);
+  await user.click(dialog.getByRole("button", { name: "업로드 취소" }));
+  expect(upload?.abort).toHaveBeenCalledOnce();
+  expect(dialog.getByText("ISO 업로드를 취소했습니다.")).toBeVisible();
+
+  await waitFor(() => expect(uploadButton).toBeEnabled());
+  await user.click(uploadButton);
+  await act(async () => upload?.respond(409, { error: { code: "already_exists", message: "이미 등록된 ISO입니다." } }));
+  expect(dialog.getByText("이미 등록된 ISO입니다.")).toBeVisible();
+
+  await waitFor(() => expect(uploadButton).toBeEnabled());
+  await user.click(uploadButton);
+  act(() => upload?.upload.onload?.());
+  expect(dialog.getByRole("progressbar", { name: "전송 완료 · 대상에서 검증 중…" })).toHaveValue(1024);
+  status = { ...status, isos: [file.name] };
+  await act(async () => upload?.respond(200, { name: file.name, sha256: "verified-digest" }));
+  expect(dialog.getByText(`${file.name} 업로드 완료`)).toBeVisible();
+  expect(dialog.getByText("verified-digest")).toBeVisible();
+  await user.click(await dialog.findByRole("button", { name: `${file.name} 삭제` }));
+  const remove = within(screen.getByRole("dialog", { name: "ISO 삭제" }));
+  await user.click(remove.getByRole("button", { name: "ISO 삭제" }));
+  expect(await screen.findByText("저장된 설치 ISO가 없습니다.")).toBeVisible();
+  expect(calls.find(({ path }) => path.endsWith("/isos/delete"))?.body).toEqual({
+    environment_id: status.environment_id, target_version: null, name: file.name, confirmed: true,
+  });
 });

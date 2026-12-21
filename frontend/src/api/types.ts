@@ -203,13 +203,48 @@ export interface VmTarget {
   target_version: string | null;
 }
 
+export interface VmMachineSettings {
+  name: string;
+  iso: string | null;
+  boot: "iso" | "disk";
+  memory_mb: number;
+  cpus: number;
+}
+
+export interface VmMachineInput extends VmMachineSettings {
+  disk_gb: number;
+}
+
+export interface VmMachine extends VmMachineInput {
+  machine_id: string;
+}
+
+export type VmPowerAction =
+  | { action: "shutdown" | "eject" }
+  | { action: "reset" | "force"; confirmed: true };
+
+export interface VmIsoUpload {
+  name: string;
+  sha256: string;
+}
+
 export interface VmStatus {
   environment_id: string;
   state: "running" | "stopped" | "unknown";
   vm_id: string | null;
+  machine_id: string | null;
   image: string | null;
+  iso: string | null;
   images: string[];
+  machines: VmMachine[];
+  isos: string[];
   qemu: boolean;
+  qemu_version: string | null;
+  qemu_img: boolean;
+  kvm: boolean;
+  tcg: boolean;
+  graphics: boolean;
+  free_bytes: number;
   accelerator: "kvm" | "tcg" | null;
   message: string;
 }

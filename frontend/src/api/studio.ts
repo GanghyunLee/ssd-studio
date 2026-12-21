@@ -1,4 +1,5 @@
-import type { HttpClient } from "./http";
+import { queryString, type HttpClient, type UploadOptions } from "./http";
+import { websocketUrl } from "./socket";
 import type {
   AgentProviderCatalog,
   Artifact,
@@ -28,6 +29,10 @@ import type {
   TakeoverInput,
   Terminal,
   UpdateStatus,
+  VmIsoUpload,
+  VmMachineInput,
+  VmMachineSettings,
+  VmPowerAction,
   VmStatus,
   VmTarget,
   Workspace,
@@ -42,6 +47,15 @@ import type {
 export const STUDIO_API_BASE = "/api/studio";
 
 const seg = encodeURIComponent;
+
+function vmTargetInput(target: VmTarget) {
+  return { environment_id: target.id, target_version: target.target_version };
+}
+
+export function vmGraphicsUrl(target: VmTarget, vmId: string): string {
+  const query = queryString({ ...vmTargetInput(target), vm_id: vmId });
+  return websocketUrl(`${STUDIO_API_BASE}/vms/graphics${query}`);
+}
 
 /** Typed client for every `/api/studio` route. */
 export function createStudioApi(http: HttpClient) {
@@ -141,6 +155,23 @@ export function createStudioApi(http: HttpClient) {
       http.post<VmStatus>("/vms/stop", { environment_id: environmentId, vm_id: vmId }),
     openVmConsole: (environmentId: string, vmId: string, workspaceId?: string) =>
       http.post<Terminal>("/vms/console", { environment_id: environmentId, vm_id: vmId, workspace_id: workspaceId }),
+    createVmMachine: (target: VmTarget, input: VmMachineInput) =>
+      http.post<VmStatus>("/vms/machines/create", { ...vmTargetInput(target), ...input }),
+    updateVmMachine: (target: VmTarget, machineId: string, input: VmMachineSettings) =>
+      http.post<VmStatus>("/vms/machines/update", { ...vmTargetInput(target), machine_id: machineId, ...input }),
+    deleteVmMachine: (target: VmTarget, machineId: string) =>
+      http.post<VmStatus>("/vms/machines/delete", { ...vmTargetInput(target), machine_id: machineId, confirmed: true }),
+    startVmMachine: (target: VmTarget, machineId: string) =>
+      http.post<VmStatus>("/vms/machines/start", { ...vmTargetInput(target), machine_id: machineId }),
+    powerVm: (target: VmTarget, vmId: string, action: VmPowerAction) =>
+      http.post<VmStatus>("/vms/power", { ...vmTargetInput(target), vm_id: vmId, ...action }),
+    deleteVmIso: (target: VmTarget, name: string) =>
+      http.post<VmStatus>("/vms/isos/delete", { ...vmTargetInput(target), name, confirmed: true }),
+    uploadVmIso: (target: VmTarget, file: File, options?: Omit<UploadOptions, "query">) =>
+      http.upload<VmIsoUpload>("/vms/isos/upload", file, {
+        ...options,
+        query: { ...vmTargetInput(target), name: file.name, size: file.size },
+      }),
 
     // Terminals
     listTerminals: (options: { workspaceId?: string; signal?: AbortSignal } = {}) =>

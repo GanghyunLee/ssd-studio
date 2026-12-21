@@ -2,16 +2,40 @@
 
 from __future__ import annotations
 
+import base64
+import hashlib
 import json
+import shlex
+import sys
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
+from dataclasses import replace
 from datetime import UTC, datetime
+from pathlib import Path
 from unittest.mock import AsyncMock
 
 import pytest
+from starlette.requests import Request
+from starlette.types import Message
+from starlette.websockets import WebSocketDisconnect
 
-from ssd_studio.models import Environment, ExecResult, Terminal
+from ssd_studio.api.studio import VmIsoUploadQuery, _upload_iso
+from ssd_studio.errors import InvalidRequestError
+from ssd_studio.models import Environment, ExecResult, LaunchSpec, Terminal
 from ssd_studio.services.environments import SshHostSpec, _Detected
+from ssd_studio.services.exec import ExecPipe
 
 API = "/api/studio/vms"
+ORIGIN = "http://127.0.0.1:8765"
+MACHINE_ID = "4384fd28-6b1f-4656-8a14-bd58bce40d21"
+MACHINE = {
+    "name": "Ubuntu",
+    "iso": "setup.ISO",
+    "boot": "iso",
+    "memory_mb": 1024,
+    "cpus": 2,
+    "disk_gb": 20,
+}
 RUNNING = {
     "state": "running",
     "vm_id": "live-instance",
@@ -20,6 +44,16 @@ RUNNING = {
     "qemu": True,
     "accelerator": "tcg",
     "message": "TCG",
+    "machines": [],
+    "isos": [],
+    "machine_id": None,
+    "iso": None,
+    "qemu_version": "QEMU emulator version 9.2.0",
+    "qemu_img": True,
+    "kvm": False,
+    "tcg": True,
+    "graphics": False,
+    "free_bytes": 123456789,
 }
 
 
@@ -144,3 +178,257 @@ def test_vm_console_requires_current_id_and_browser_session(vm_api, monkeypatch)
     assert client.get("/api/studio/terminals").json()[0]["vm_id"] == session.vm_id
     assert client.get(f"{API}/targets", headers=headers).status_code == 403
     assert client.post(f"{API}/stop", json=body, headers=headers).status_code == 403
+
+
+def _target(vm_api) -> dict[str, str]:
+    studio, target, _ = vm_api
+    return {
+        "environment_id": target,
+        "target_version": studio.client.get(f"{API}/targets").json()[0]["target_version"],
+    }
+
+
+def _host_action(spec: LaunchSpec) -> list[object]:
+    return json.loads(base64.b64decode(shlex.split(spec.argv[-1])[-1]))
+
+
+@pytest.mark.parametrize(
+    ("route", "action", "data"),
+    [
+        ("machines/create", "create", MACHINE),
+        (
+            "machines/update",
+            "update",
+            {**{k: v for k, v in MACHINE.items() if k != "disk_gb"}, "machine_id": MACHINE_ID},
+        ),
+        ("machines/start", "machine_start", {"machine_id": MACHINE_ID}),
+        ("machines/delete", "delete", {"machine_id": MACHINE_ID, "confirmed": True}),
+        ("power", "power", {"vm_id": "live-instance", "action": "eject"}),
+        ("power", "power", {"vm_id": "live-instance", "action": "force", "confirmed": True}),
+        ("isos/delete", "iso_delete", {"name": "setup.ISO", "confirmed": True}),
+    ],
+)
+def test_persistent_vm_routes_use_fixed_host_actions(vm_api, route, action, data) -> None:
+    studio, target, run = vm_api
+    state = {
+        **RUNNING,
+        "image": None,
+        "machine_id": MACHINE_ID,
+        "machines": [{**MACHINE, "machine_id": MACHINE_ID}],
+        "isos": ["setup.ISO"],
+        "iso": "setup.ISO",
+        "graphics": True,
+    }
+    run.return_value = reply(state)
+    body = {**_target(vm_api), **data}
+    response = studio.client.post(f"{API}/{route}", json=body)
+    assert response.status_code == 200
+    assert response.json() == {**state, "environment_id": target}
+    assert _host_action(run.await_args.args[0]) == [action, data, False]
+    run.reset_mock()
+    body["target_version"] = "stale"
+    response = studio.client.post(f"{API}/{route}", json=body)
+    assert response.status_code == 409
+    assert response.json()["error"]["code"] == "environment_changed"
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "bad_settings",
+    [
+        {"name": "\t"},
+        {"name": " "},
+        {"iso": None},
+        {"iso": "../setup.iso"},
+        {"iso": ".hidden.iso"},
+        {"boot": "network"},
+        {"cpus": True},
+        {"cpus": 33},
+        {"memory_mb": "1024"},
+        {"memory_mb": 65537},
+        {"disk_gb": 0},
+        {"args": ["-nic", "user"]},
+    ],
+)
+def test_invalid_machine_settings_never_connect(vm_api, bad_settings) -> None:
+    studio, _, run = vm_api
+    response = studio.client.post(
+        f"{API}/machines/create", json={**_target(vm_api), **MACHINE, **bad_settings}
+    )
+    assert response.status_code == 422
+    run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    ("route", "data"),
+    [
+        ("machines/start", {"machine_id": "../escape"}),
+        (
+            "machines/update",
+            {
+                **{k: v for k, v in MACHINE.items() if k != "disk_gb"},
+                "machine_id": MACHINE_ID,
+                "iso": None,
+            },
+        ),
+        ("machines/delete", {"machine_id": MACHINE_ID, "confirmed": 1}),
+        ("isos/delete", {"name": "setup.ISO", "confirmed": False}),
+        ("power", {"vm_id": "live-instance", "action": "reset"}),
+        ("power", {"vm_id": "live-instance", "action": "force", "confirmed": "true"}),
+    ],
+)
+def test_invalid_vm_control_never_connects(vm_api, route, data) -> None:
+    studio, _, run = vm_api
+    response = studio.client.post(f"{API}/{route}", json={**_target(vm_api), **data})
+    assert response.status_code == 422
+    run.assert_not_called()
+
+
+def _stub_pipe(vm_api, monkeypatch, source: str) -> list[LaunchSpec]:
+    studio, _, _ = vm_api
+    open_pipe = studio.services.exec.open_pipe
+    seen = []
+
+    @asynccontextmanager
+    async def launch(spec: LaunchSpec) -> AsyncIterator[ExecPipe]:
+        seen.append(spec)
+        async with open_pipe(replace(spec, argv=[sys.executable, "-I", "-c", source])) as pipe:
+            yield pipe
+
+    monkeypatch.setattr(studio.services.exec, "open_pipe", launch)
+    return seen
+
+
+@pytest.mark.parametrize("size_adjustment", [0, -1, 1])
+def test_iso_upload_ends_with_binary_digest(vm_api, monkeypatch, size_adjustment) -> None:
+    studio, _, _ = vm_api
+    payload = bytes(range(256)) * 1024
+    size = len(payload) + size_adjustment
+    source = f"""
+import hashlib, json, os, sys
+assert 'PRIVATE_API_KEY' not in os.environ
+payload = sys.stdin.buffer.read({size})
+checksum = hashlib.sha256(payload)
+assert len(payload) == {size}
+assert sys.stdin.buffer.read() == checksum.digest()
+print(json.dumps(dict(name='setup.ISO', sha256=checksum.hexdigest())))
+"""
+    monkeypatch.setenv("PRIVATE_API_KEY", "sensitive")
+    seen = _stub_pipe(vm_api, monkeypatch, source)
+    response = studio.client.post(
+        f"{API}/isos/upload",
+        params={**_target(vm_api), "name": "setup.ISO", "size": size},
+        headers={"content-type": "application/octet-stream"},
+        content=payload,
+    )
+    (spec,) = seen
+    assert _host_action(spec) == ["upload", {"name": "setup.ISO", "size": size}, False]
+    assert {"-T", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes"} <= set(spec.argv)
+    if size_adjustment:
+        assert response.status_code == 422
+    else:
+        assert response.status_code == 200
+        assert response.json() == {
+            "name": "setup.ISO",
+            "sha256": hashlib.sha256(payload).hexdigest(),
+        }
+
+
+def test_iso_upload_can_fail_before_receiving_body(vm_api, monkeypatch) -> None:
+    studio, _, _ = vm_api
+    seen = _stub_pipe(vm_api, monkeypatch, 'print(\'{"conflict":"Already exists"}\')')
+    payload = bytes(2_000_000)
+    response = studio.client.post(
+        f"{API}/isos/upload",
+        params={**_target(vm_api), "name": "setup.iso", "size": len(payload)},
+        headers={"content-type": "application/octet-stream"},
+        content=payload,
+    )
+    assert len(seen) == 1 and response.status_code == 409
+    assert response.json()["error"]["code"] == "vm_conflict"
+
+
+async def test_iso_upload_closes_input_after_browser_disconnect(
+    vm_api, monkeypatch, tmp_path: Path
+) -> None:
+    studio, _, _ = vm_api
+    received = tmp_path / "received.bin"
+    source = f"""
+from pathlib import Path
+import sys
+Path({str(received)!r}).write_bytes(sys.stdin.buffer.read())
+"""
+    seen = _stub_pipe(vm_api, monkeypatch, source)
+    incomplete = bytes(range(256))
+    messages = iter(
+        [
+            {"type": "http.request", "body": incomplete, "more_body": True},
+            {"type": "http.disconnect"},
+        ]
+    )
+
+    async def receive() -> Message:
+        return next(messages)
+
+    request = Request({"type": "http"}, receive)
+    query = VmIsoUploadQuery.model_validate({**_target(vm_api), "name": "setup.ISO", "size": "512"})
+    with pytest.raises(InvalidRequestError, match=r"ISO 전송이 취소되었습니다\."):
+        await _upload_iso(studio.services.vms, request, query)
+    assert len(seen) == 1
+    assert received.read_bytes() == incomplete
+
+
+def test_graphics_is_binary_and_requires_browser_origin(vm_api, monkeypatch) -> None:
+    studio, _, _ = vm_api
+    source = """
+import sys
+sys.stdout.buffer.write(b'RFB 003.008\\n')
+sys.stdout.buffer.flush()
+sys.stdout.buffer.write(sys.stdin.buffer.read(3))
+sys.stdout.buffer.flush()
+sys.stdin.buffer.read()
+"""
+    seen = _stub_pipe(vm_api, monkeypatch, source)
+    url = studio.ws_url(f"{API}/graphics")
+    params = {**_target(vm_api), "vm_id": "live-instance"}
+    headers = {"origin": ORIGIN}
+    cli_token = studio.client.post("/api/studio/cli-token").json()["token"]
+    with (
+        pytest.raises(WebSocketDisconnect),
+        studio.client.websocket_connect(url, params=params, subprotocols=["binary"]),
+    ):
+        pytest.fail("missing origin")
+    with (
+        pytest.raises(WebSocketDisconnect),
+        studio.client.websocket_connect(
+            url,
+            params=params,
+            headers={**headers, "authorization": f"Bearer {cli_token}"},
+            subprotocols=["binary"],
+        ),
+    ):
+        pytest.fail("CLI token")
+    with (
+        pytest.raises(WebSocketDisconnect),
+        studio.client.websocket_connect(
+            url,
+            params={**params, "target_version": "stale"},
+            headers=headers,
+            subprotocols=["binary"],
+        ),
+    ):
+        pytest.fail("stale target")
+    assert not seen
+    with studio.client.websocket_connect(
+        url, params=params, headers=headers, subprotocols=["binary"]
+    ) as websocket:
+        assert websocket.accepted_subprotocol == "binary"
+        assert websocket.receive_bytes() == b"RFB 003.008\n"
+        websocket.send_bytes(b"\xff\x80\x00")
+        assert websocket.receive_bytes() == b"\xff\x80\x00"
+        websocket.send_text("invalid")
+        with pytest.raises(WebSocketDisconnect) as exc:
+            websocket.receive_bytes()
+        assert exc.value.code == 1003
+    (spec,) = seen
+    assert _host_action(spec) == ["graphics", "live-instance", False]

@@ -2,25 +2,104 @@
 
 from __future__ import annotations
 
+import asyncio
 import base64
+import hashlib
 import json
 import secrets
 import shlex
 import sys
 import zlib
+from collections.abc import AsyncIterator, Callable
+from contextlib import asynccontextmanager
 from functools import cache
 from importlib.resources import files
-from typing import TYPE_CHECKING, Literal
+from typing import TYPE_CHECKING, Annotated, Literal, Self
+from uuid import UUID
 
-from pydantic import BaseModel
+from pydantic import AfterValidator, BaseModel, Field, model_validator
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError
 from ssd_studio.models import Environment, LaunchSpec, Terminal
 from ssd_studio.services.environments import EnvironmentService
-from ssd_studio.services.exec import ExecService
+from ssd_studio.services.exec import ExecPipe, ExecService
 
 if TYPE_CHECKING:
     from ssd_studio.terminal.service import TerminalService
+
+MIN_ISO_BYTES = 512
+MAX_ISO_BYTES = 64 * 1024**3
+_UPLOAD_IDLE = 90.0
+_MAX_UPLOAD_REPLY = 16_384
+_VERSIONED_ACTIONS = {
+    "start",
+    "create",
+    "update",
+    "delete",
+    "machine_start",
+    "power",
+    "iso_delete",
+    "upload",
+    "graphics",
+}
+VmPayload = dict[str, str | int | bool | None]
+
+
+def _iso_filename(name: str) -> str:
+    if (
+        not name.lower().endswith(".iso")
+        or not name.isprintable()
+        or name.startswith(".")
+        or len(name.encode()) > 255
+        or "/" in name
+        or "\\" in name
+    ):
+        raise ValueError("전용 폴더의 .iso 파일 이름만 허용합니다.")
+    return name
+
+
+def _machine_name(name: str) -> str:
+    if not name.isprintable() or not name.strip():
+        raise ValueError("가상 머신 이름에는 표시 가능한 문자가 필요합니다.")
+    return name
+
+
+def _machine_id(value: str) -> str:
+    if str(UUID(value)) != value:
+        raise ValueError("가상 머신 ID가 올바르지 않습니다.")
+    return value
+
+
+IsoName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_iso_filename)]
+MachineId = Annotated[str, Field(min_length=36, max_length=36), AfterValidator(_machine_id)]
+DiskGb = Annotated[int, Field(strict=True, ge=1, le=2048)]
+
+
+class VmMachineParameters(BaseModel):
+    name: Annotated[str, Field(min_length=1, max_length=64), AfterValidator(_machine_name)]
+    boot: Literal["iso", "disk"]
+    memory_mb: int = Field(strict=True, ge=256, le=65536)
+    cpus: int = Field(strict=True, ge=1, le=32)
+
+
+class VmMachineSettings(VmMachineParameters):
+    iso: IsoName | None
+
+    @model_validator(mode="after")
+    def _validate_boot(self) -> Self:
+        if self.boot == "iso" and self.iso is None:
+            raise ValueError("ISO로 부팅하려면 설치 미디어가 필요합니다.")
+        return self
+
+
+class VmMachine(VmMachineSettings):
+    machine_id: MachineId
+    disk_gb: DiskGb
+
+
+class VmIsoUpload(BaseModel):
+    name: IsoName
+    sha256: str = Field(pattern=r"^[0-9a-f]{64}$")
 
 
 class VmTarget(BaseModel):
@@ -38,6 +117,16 @@ class VmStatus(BaseModel):
     qemu: bool
     accelerator: Literal["kvm", "tcg"] | None
     message: str
+    machines: list[VmMachine] = Field(default_factory=list)
+    isos: list[IsoName] = Field(default_factory=list)
+    machine_id: MachineId | None = None
+    iso: IsoName | None = None
+    qemu_version: str | None = None
+    qemu_img: bool = False
+    kvm: bool = False
+    tcg: bool = False
+    graphics: bool = False
+    free_bytes: int = Field(default=0, ge=0)
 
 
 @cache
@@ -59,6 +148,23 @@ def _unknown(environment_id: str, reason: str) -> VmStatus:
         accelerator=None,
         message=f"가상 머신 상태를 확인할 수 없습니다. {reason}",
     )
+
+
+def _environment_changed() -> ConflictError:
+    return ConflictError(
+        "SSH 접속 설정이 바뀌었습니다. 대상을 다시 선택하세요.", code="environment_changed"
+    )
+
+
+def _host_reply(output: str | bytes) -> dict[str, object]:
+    data = json.loads(output)
+    if not isinstance(data, dict):
+        raise ValueError
+    if "conflict" in data:
+        raise ConflictError(str(data["conflict"])[:512], code="vm_conflict")
+    if "error" in data:
+        raise UnavailableError(str(data["error"])[:512])
+    return data
 
 
 class VmService:
@@ -101,15 +207,17 @@ class VmService:
         ]
 
     def _launch(
-        self, environment_id: str, action: str, value: str, target_version: str | None = None
+        self,
+        environment_id: str,
+        action: str,
+        value: str | VmPayload,
+        target_version: str | None = None,
     ) -> tuple[Environment, LaunchSpec]:
         target = next((target for target in self.targets() if target.id == environment_id), None)
         if target is None:
             raise InvalidRequestError("로컬 Linux, WSL2 또는 등록한 Linux SSH 호스트를 선택하세요.")
-        if action == "start" and target_version != target.target_version:
-            raise ConflictError(
-                "SSH 접속 설정이 바뀌었습니다. 대상을 다시 선택하세요.", code="environment_changed"
-            )
+        if action in _VERSIONED_ACTIONS and target_version != target.target_version:
+            raise _environment_changed()
         env = self._environments.get(environment_id)
         data = json.dumps([action, value, env.kind == "wsl"]).encode()
         argv = ["python3", "-I", "-c", _helper(), base64.b64encode(data).decode("ascii")]
@@ -119,7 +227,11 @@ class VmService:
         return self._environments.deployment_launch(environment_id, "exec " + shlex.join(argv))
 
     async def _request(
-        self, environment_id: str, action: str, value: str = "", target_version: str | None = None
+        self,
+        environment_id: str,
+        action: str,
+        value: str | VmPayload = "",
+        target_version: str | None = None,
     ) -> VmStatus:
         try:
             _, spec = self._launch(environment_id, action, value, target_version)
@@ -138,15 +250,11 @@ class VmService:
                         "SSH 연결과 호스트 키, 공개 키 인증을 확인한 후 다시 조회하세요.",
                     )
                 return _unknown(environment_id, "대상의 Linux 환경과 Python 3 설치를 확인하세요.")
-            data = json.loads(result.stdout)
-            if not isinstance(data, dict):
-                raise ValueError
-            if "conflict" in data:
-                raise ConflictError(str(data["conflict"]), code="vm_conflict")
-            if "error" in data:
-                return _unknown(environment_id, str(data["error"])[:512])
+            data = _host_reply(result.stdout)
             status = VmStatus.model_validate({**data, "environment_id": environment_id})
-            if status.state == "running" and not (status.vm_id and status.image):
+            if status.state == "running" and (
+                not status.vm_id or bool(status.image) == bool(status.machine_id)
+            ):
                 raise ValueError
             return status
         except UnavailableError as exc:
@@ -173,6 +281,79 @@ class VmService:
     async def stop(self, environment_id: str, vm_id: str) -> VmStatus:
         return await self._request(environment_id, "stop", vm_id)
 
+    async def create_machine(
+        self, environment_id: str, value: VmPayload, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "create", value, target_version)
+
+    async def update_machine(
+        self, environment_id: str, value: VmPayload, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "update", value, target_version)
+
+    async def delete_machine(
+        self, environment_id: str, value: VmPayload, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "delete", value, target_version)
+
+    async def start_machine(
+        self, environment_id: str, value: VmPayload, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "machine_start", value, target_version)
+
+    async def power(
+        self, environment_id: str, value: VmPayload, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "power", value, target_version)
+
+    async def delete_iso(
+        self, environment_id: str, value: VmPayload, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "iso_delete", value, target_version)
+
+    async def upload_iso(
+        self,
+        environment_id: str,
+        name: str,
+        size: int,
+        chunks: AsyncIterator[bytes],
+        target_version: str | None = None,
+    ) -> VmIsoUpload:
+        try:
+            _iso_filename(name)
+        except ValueError as exc:
+            raise InvalidRequestError(str(exc)) from exc
+        if type(size) is not int or not MIN_ISO_BYTES <= size <= MAX_ISO_BYTES:
+            raise InvalidRequestError("ISO 크기는 512바이트 이상 64GiB 이하여야 합니다.")
+        _, spec = self._launch(
+            environment_id, "upload", {"name": name, "size": size}, target_version
+        )
+
+        def check_target() -> None:
+            if target_version != self._version(environment_id):
+                raise _environment_changed()
+
+        try:
+            async with self._exec.open_pipe(spec) as pipe:
+                check_target()
+                result = await _upload(pipe, chunks, size, name, check_target)
+                check_target()
+                return result
+        except TimeoutError as exc:
+            raise UnavailableError("ISO 전송 시간이 초과됐습니다.") from exc
+        except (OSError, ValueError) as exc:
+            raise UnavailableError("대상에서 ISO 전송을 확인하지 못했습니다.") from exc
+
+    @asynccontextmanager
+    async def open_graphics(
+        self, environment_id: str, vm_id: str, target_version: str | None = None
+    ) -> AsyncIterator[ExecPipe]:
+        _, spec = self._launch(environment_id, "graphics", vm_id, target_version)
+        async with self._exec.open_pipe(spec) as pipe:
+            if target_version != self._version(environment_id):
+                raise _environment_changed()
+            yield pipe
+
     async def console(
         self, environment_id: str, vm_id: str, workspace_id: str | None = None
     ) -> Terminal:
@@ -186,3 +367,68 @@ class VmService:
         return await self._terminals.create_console(
             environment=env, vm_id=vm_id, workspace_id=workspace_id, spec=spec
         )
+
+
+async def _upload(
+    pipe: ExecPipe,
+    chunks: AsyncIterator[bytes],
+    size: int,
+    name: str,
+    check_target: Callable[[], None],
+) -> VmIsoUpload:
+    sender = asyncio.create_task(_send_iso(pipe, chunks, size, check_target))
+    receiver = asyncio.create_task(_read_upload_reply(pipe))
+    try:
+        done, _ = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
+        if sender in done:
+            # 잘못된 길이, 대상 변경, 요청 취소는 호스트의 응답을 기다리지 않는다.
+            sender.result()
+        async with asyncio.timeout(_UPLOAD_IDLE):
+            result = await receiver
+        checksum = await sender
+        if result.name != name or result.sha256 != checksum:
+            raise UnavailableError("대상에서 ISO 전송 무결성을 확인하지 못했습니다.")
+        return result
+    finally:
+        sender.cancel()
+        receiver.cancel()
+        await asyncio.gather(sender, receiver, return_exceptions=True)
+
+
+async def _send_iso(
+    pipe: ExecPipe, chunks: AsyncIterator[bytes], size: int, check_target: Callable[[], None]
+) -> str | None:
+    checksum = hashlib.sha256()
+    remaining = size
+    try:
+        while True:
+            async with asyncio.timeout(_UPLOAD_IDLE):
+                chunk = await anext(chunks, None)
+                if chunk is None:
+                    break
+                remaining -= len(chunk)
+                if remaining < 0:
+                    raise InvalidRequestError("ISO 크기가 선언한 크기와 다릅니다.")
+                check_target()
+                checksum.update(chunk)
+                await pipe.write(chunk)
+        if remaining != 0:
+            raise InvalidRequestError("ISO 크기가 선언한 크기와 다릅니다.")
+        check_target()
+        async with asyncio.timeout(_UPLOAD_IDLE):
+            await pipe.write(checksum.digest())
+    except (BrokenPipeError, ConnectionResetError):
+        # 호스트가 전송을 일찍 거절했을 수 있어 stdout의 오류 응답을 확인한다.
+        return None
+    finally:
+        pipe.stdin.close()
+    return checksum.hexdigest()
+
+
+async def _read_upload_reply(pipe: ExecPipe) -> VmIsoUpload:
+    try:
+        await pipe.stdout.readexactly(_MAX_UPLOAD_REPLY + 1)
+    except asyncio.IncompleteReadError as exc:
+        if await pipe.wait() == 0:
+            return VmIsoUpload.model_validate(_host_reply(exc.partial))
+    raise UnavailableError("대상에서 ISO 전송을 확인하지 못했습니다.")

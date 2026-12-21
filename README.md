@@ -191,10 +191,16 @@ SSH 배포는 OpenSSH의 등록된 사용자·포트·키 파일과 설정을 �
 
 ### 격리된 QEMU 가상 머신
 
-1. 하단 도크 **가상 머신**에서 로컬 Linux, WSL2 배포판 또는 등록한 Linux SSH 호스트를 고른다. 실행 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. SSH는 POSIX 셸, 신뢰한 호스트 키, 비대화형 공개 키 인증이 필요하다. KVM 초기화가 실패하면 TCG를 검사한다. 둘 다 사용할 수 없으면 시작할 수 없다.
-2. **실행 대상의 로그인 계정**으로 `~/.local/share/ssd-studio/vm/images/`에 x86-64 BIOS 부팅용 raw 이미지(`.raw`, `.img`)를 복사하고 **상태 새로고침**을 누른다. 첫 조회 때 폴더가 만들어진다. 이미지 소유자는 실행 계정이어야 하고 심볼릭 링크와 하드 링크는 사용할 수 없다. Linux 게스트는 virtio 디스크 지원과 `console=ttyS0,115200` 커널 옵션, ttyS0 로그인 설정이 필요하다.
-3. 게스트 이미지를 선택해 **VM 시작**을 누른 뒤 **시리얼 콘솔 열기**로 터미널을 연다. 연결 이후의 출력만 보이므로 화면이 비어 있으면 Enter를 누른다. 탭을 닫거나 Studio를 종료해도 VM은 자동으로 중지되지 않는다. 연결이 끊기면 도크가 상태를 다시 확인할 때까지 기다린 뒤 같은 VM의 콘솔을 다시 연다.
-4. **VM 전원 끄기**는 즉시 전원을 끈다. **게스트에서 디스크에 쓴 내용은 종료 시 사라진다.** 원본은 읽기 전용이고, 실제 장치 연결·호스트 폴더 공유·게스트 네트워크는 꺼져 있다. QMP와 시리얼은 실행 호스트의 사용자 전용 Unix 소켓을 사용한다. 실행 호스트의 같은 계정에서는 한 대만 실행한다. [격리 범위와 한계](docs/architecture.md#55-격리된-qemu-가상-머신)
+1. 하단 도크 **가상 머신**에서 로컬 Linux, WSL2 배포판 또는 SSH로 등록한 Linux 호스트를 고른다. 대상에 Python 3, `qemu-system-x86_64`, 새 디스크 생성용 `qemu-img`가 필요하다. SSH는 POSIX 셸, 신뢰한 호스트 키와 비대화형 공개 키 인증이 필요하다. KVM을 초기화할 수 없으면 느린 TCG를 사용한다.
+2. **영구 VM → ISO 관리**에서 PC의 설치 ISO를 업로드하거나, 대상 계정의 `~/.local/share/ssd-studio/vm/iso/`에 ISO를 넣고 새로고침한다. 첫 조회 때 폴더가 만들어진다. 파일은 대상 계정이 소유한 일반 파일이어야 한다. 심볼릭 링크·하드 링크는 거부한다. 업로드(최대 64 GiB)는 취소할 수 있고 전송 길이와 SHA-256이 일치해야 완료된다. 배포처의 공식 체크섬은 다운로드 후 따로 확인한다.
+3. **VM 만들기**에서 이름, ISO, 부팅 순서, 가상 디스크 크기, 메모리와 CPU 수를 정한다. 오프라인 설치 가능한 x86-64 BIOS용 ISO와 virtio 블록 드라이버가 필요하다. 가상 디스크 용량 이상의 여유 공간을 확인한다. 실제 공간은 사용량에 따라 늘어나므로 호스트의 남은 공간도 관리한다.
+4. **시작 → 그래픽 콘솔 열기**로 설치 화면을 조작한다. 화면 맞춤, 확대, 다시 연결을 지원한다. 설치 대상은 새 전용 디스크(일반적인 Linux에서는 `/dev/vda`)다. 시리얼을 지원하는 게스트에서는 **시리얼 콘솔 열기**도 쓸 수 있다. Linux는 `console=ttyS0,115200`과 ttyS0 로그인 설정을 확인한다. 연결 이후의 출력만 보이면 Enter를 누른다.
+5. 설치가 끝나면 게스트에서 설치 매체 사용을 해제하고 **ISO 분리**를 누른다. 게스트가 매체를 잠갔으면 정상 종료한 뒤 **설정 → 설치 ISO → 연결 안 함**을 저장한다. ISO 우선은 QEMU를 새로 시작할 때의 첫 부팅에 적용된다. 분리 후에는 설치한 디스크만으로 시작한다.
+6. **정상 종료**는 게스트에 전원 버튼 신호를 보낸다. 게스트가 응답하지 않으면 콘솔에서 직접 종료한다. 리셋과 강제 종료는 저장하지 않은 작업을 잃거나 파일시스템이 손상될 수 있다. **VM 삭제**는 정지된 VM의 설정과 디스크를 함께 지운다. ISO는 모든 VM에서 분리한 후 ISO 관리에서 별도로 삭제한다.
+
+**영구 VM**은 대상의 `~/.local/share/ssd-studio/vm/machines/<UUID>/`에 설정과 qcow2 디스크를 보관한다. **임시 이미지**는 기존처럼 `images/`의 `.raw`·`.img`를 읽기 전용으로 열어 임시 스냅샷에서 실행하며 전원을 끄면 쓰기 내용이 사라진다.
+
+실행 대상의 계정당 한 대만 실행한다. 콘솔 탭이나 Studio를 닫아도 VM은 남는다. SSH가 끊겼다면 같은 대상에서 상태를 다시 조회하고 콘솔을 연다. 실제 장치 연결·호스트 폴더 공유·게스트 네트워크는 꺼져 있고, 에이전트가 VM 콘솔에 접근할 수 없다. Windows 네이티브 호스트와 Windows Server 게스트 설치는 이번 검증 대상에 포함되지 않는다. [격리 범위와 한계](docs/architecture.md#55-격리된-qemu-가상-머신)
 
 ### sds CLI
 
@@ -234,7 +240,7 @@ Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. �
 | PowerShell 5.1, CMD, Git Bash, WSL(Ubuntu) 터미널 | 실제 ConPTY 자동 테스트 + 브라우저에서 수동 확인 |
 | 에이전트 명령의 exit code 수집, 입력 중재, 제어권 회수 | 자동 테스트 |
 | SSH 대화형 터미널, 에이전트 명령, 비대화형 실행 | 테스트가 띄우는 루프백 SSH 서버(asyncssh, 키 인증) 대상 자동 테스트 |
-| QEMU VM | [로드맵 5단계의 검증 환경](docs/roadmap.md#5-virtual-machine-integration). Windows PowerShell에서 `$env:SSD_STUDIO_VM_LIVE = "1"`을 설정한 뒤 `uv run pytest tests/integration/test_vm_live.py`로 실제 부팅 테스트를 실행한다. Ubuntu WSL2, QEMU, GNU binutils, OpenSSH 클라이언트가 필요하다. SSH 검증은 Ubuntu의 apt 패키지를 임시로 풀어 bubblewrap 안에서 루프백 서버를 띄운다. |
+| QEMU VM | [로드맵 5단계의 검증 환경](docs/roadmap.md#5-virtual-machine-integration). Windows PowerShell에서 `$env:SSD_STUDIO_VM_LIVE = "1"`을 설정한 뒤 `uv run pytest tests/integration/test_vm_live.py`로 실제 부팅 테스트를 실행한다. Ubuntu WSL2, QEMU, qemu-img, GNU binutils, OpenSSH 클라이언트가 필요하다. 영구 설치 테스트는 `$env:SSD_STUDIO_VM_ALPINE_ISO`에 [Alpine Extended 3.25.1 x86_64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/) ISO의 로컬 경로도 지정한다. SSH 검증은 Ubuntu의 apt 패키지를 임시로 풀어 bubblewrap 안에서 루프백 서버를 띄운다. |
 | 산출물 배포 | 루프백 OpenSSH 클라이언트·asyncssh 서버와 실제 WSL Ubuntu에서 복사 후 실행, 전송 실패·체크섬 불일치 시 미실행, 실행 실패의 종료 코드 전달을 테스트. SSH 호스트 키 불일치와 실행 중 연결 단절도 확인 |
 | `sds` 조회와 권한 | 루프백 REST API에서 조회 네 가지, 토큰 교체·폐기, 사용자 전용 HTTP·WebSocket 접근 거부를 자동 테스트 |
 | Claude Provider 대화, Tool 승인, 공유 터미널 실행 | 실제 Claude 호출로 브라우저에서 확인 |

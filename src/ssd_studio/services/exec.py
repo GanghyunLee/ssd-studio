@@ -11,6 +11,8 @@ import contextlib
 import subprocess
 import sys
 import time
+from collections.abc import AsyncIterator
+from contextlib import asynccontextmanager
 from typing import Any, BinaryIO
 
 from ssd_studio.errors import InvalidRequestError, UnavailableError
@@ -51,6 +53,25 @@ class _Capture:
         return decode_output(b"".join(self._chunks), partial_tail=self.truncated)
 
 
+class ExecPipe:
+    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+        assert proc.stdin is not None and proc.stdout is not None
+        self._proc = proc
+        self.stdin = proc.stdin
+        self.stdout = proc.stdout
+
+    async def read(self) -> bytes:
+        return await self.stdout.read(_CHUNK)
+
+    async def write(self, data: bytes) -> None:
+        for offset in range(0, len(data), _CHUNK):
+            self.stdin.write(data[offset : offset + _CHUNK])
+            await self.stdin.drain()
+
+    async def wait(self) -> int:
+        return await self._proc.wait()
+
+
 class ExecService:
     def __init__(
         self, environments: EnvironmentService, *, max_output_bytes: int = 1_000_000
@@ -79,29 +100,8 @@ class ExecService:
     ) -> ExecResult:
         if not 0 < timeout <= MAX_TIMEOUT:
             raise InvalidRequestError(f"timeout은 0초 초과 {MAX_TIMEOUT:.0f}초 이하여야 한다.")
-        env = child_env(spec.env, spec.unset_env)
         started = time.monotonic()
-        try:
-            proc = await asyncio.create_subprocess_exec(
-                *spec.argv,
-                stdin=stdin if stdin is not None else subprocess.DEVNULL,
-                stdout=subprocess.PIPE,
-                stderr=subprocess.PIPE,
-                cwd=spec.cwd,
-                env=env,
-                creationflags=TREE_SPAWN_FLAGS,
-                # POSIX: 새 세션(프로세스 그룹)으로 띄워 자손까지 한 번에 종료할 수 있게 한다.
-                start_new_session=sys.platform != "win32",
-            )
-        except OSError as exc:
-            raise UnavailableError(f"실행하지 못했다: {spec.argv[0]} ({exc})") from exc
-        try:
-            tree = ProcessTree(proc.pid)
-        except OSError as exc:
-            proc.kill()
-            await proc.wait()
-            raise UnavailableError(f"프로세스를 시작하지 못했다: {exc}") from exc
-        self._running.add(tree)
+        proc, tree = await self._spawn(spec, stdin if stdin is not None else subprocess.DEVNULL)
         assert proc.stdout is not None and proc.stderr is not None
         out, err = _Capture(self._max_output), _Capture(self._max_output)
         pumps = asyncio.gather(out.pump(proc.stdout), err.pump(proc.stderr))
@@ -138,10 +138,73 @@ class ExecService:
             truncated=out.truncated or err.truncated,
         )
 
+    @asynccontextmanager
+    async def open_pipe(self, spec: LaunchSpec) -> AsyncIterator[ExecPipe]:
+        """제한된 버퍼로 바이너리를 전송한다. stderr는 stdout과 별도로 비운다."""
+        proc, tree = await self._spawn(spec, subprocess.PIPE)
+        assert proc.stderr is not None
+        pipe = ExecPipe(proc)
+        errors = asyncio.create_task(_discard(proc.stderr))
+        try:
+            yield pipe
+        finally:
+            # 먼저 EOF를 보내 호스트가 중단된 전송 파일을 정리하도록 한다.
+            pipe.stdin.close()
+            output = asyncio.create_task(_discard(pipe.stdout))
+            try:
+                with contextlib.suppress(TimeoutError):
+                    await asyncio.wait_for(pipe.wait(), _DRAIN_GRACE)
+            finally:
+                try:
+                    if proc.returncode is None:
+                        with contextlib.suppress(ProcessLookupError):
+                            proc.kill()
+                    tree.close()
+                    with contextlib.suppress(TimeoutError):
+                        await asyncio.wait_for(pipe.wait(), _KILL_GRACE)
+                    with contextlib.suppress(OSError, TimeoutError):
+                        await asyncio.wait_for(pipe.stdin.wait_closed(), _KILL_GRACE)
+                finally:
+                    self._running.discard(tree)
+                    output.cancel()
+                    errors.cancel()
+                    await asyncio.gather(output, errors, return_exceptions=True)
+
+    async def _spawn(
+        self, spec: LaunchSpec, stdin: BinaryIO | int
+    ) -> tuple[asyncio.subprocess.Process, ProcessTree]:
+        try:
+            proc = await asyncio.create_subprocess_exec(
+                *spec.argv,
+                stdin=stdin,
+                stdout=subprocess.PIPE,
+                stderr=subprocess.PIPE,
+                cwd=spec.cwd,
+                env=child_env(spec.env, spec.unset_env),
+                creationflags=TREE_SPAWN_FLAGS,
+                # POSIX: 새 세션(프로세스 그룹)으로 띄워 자손까지 한 번에 종료할 수 있게 한다.
+                start_new_session=sys.platform != "win32",
+            )
+        except OSError as exc:
+            raise UnavailableError(f"실행하지 못했다: {spec.argv[0]} ({exc})") from exc
+        try:
+            tree = ProcessTree(proc.pid)
+        except OSError as exc:
+            proc.kill()
+            await proc.wait()
+            raise UnavailableError(f"프로세스를 시작하지 못했다: {exc}") from exc
+        self._running.add(tree)
+        return proc, tree
+
     async def aclose(self) -> None:
         """실행 중인 모든 프로세스 트리를 종료한다."""
         trees = list(self._running)
         await asyncio.gather(*(asyncio.to_thread(tree.kill) for tree in trees))
+
+
+async def _discard(stream: asyncio.StreamReader) -> None:
+    while await stream.read(_CHUNK):
+        pass
 
 
 async def _wait_for_exit(
