@@ -13,55 +13,64 @@ const FEATURES: { key: keyof Bootstrap["features"]; label: string }[] = [
   { key: "codex", label: "Codex 런타임" },
 ];
 
-/**
- * docs/roadmap.md. Stages 1–2 are this MVP. Stage 3 is partly implemented (environment roles,
- * per-terminal test SSDs, Claude shell command policy; docs/architecture.md section 7); the rest
- * of it and every later stage are not implemented.
- */
-const ROADMAP: { stage: number; title: string; summary: string; inMvp: boolean; partial?: boolean }[] = [
+const ROADMAP_STATUS = {
+  complete: { label: "완료", tone: "success" },
+  partial: { label: "일부 구현", tone: "warning" },
+  planned: { label: "예정 · 미구현", tone: "subtle" },
+} as const;
+
+// Keep the stage summaries in sync with docs/roadmap.md.
+const ROADMAP: {
+  stage: number;
+  title: string;
+  summary: string;
+  remaining?: string;
+  status: keyof typeof ROADMAP_STATUS;
+}[] = [
   {
     stage: 1,
     title: "Foundation",
     summary: "agent-loom 패키지 의존, 저장소 분리, 범용 에이전트 UI 재사용",
-    inMvp: true,
+    status: "complete",
   },
   {
     stage: 2,
     title: "SSD Studio MVP",
     summary: "프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동",
-    inMvp: true,
+    status: "complete",
   },
   {
     stage: 3,
     title: "Agent Integration",
     summary:
-      "실행 환경 역할·테스트 SSD 지정·Claude 셸 명령 정책(구현), sds CLI, 디스크 판별, 공유 터미널 안정화(OSC 133), 산출물 배포, 데스크톱 패키징",
-    inMvp: false,
-    partial: true,
+      "실행 환경 역할, 테스트 SSD 지정·시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 변경 검토, 로컬 미리보기",
+    remaining:
+      "실기 검증, 장치 접근 권한 제어, 공유 터미널 안정화, 산출물 배포, sds CLI, QEMU 환경 역할, 데스크톱 셸 패키징",
+    status: "partial",
   },
   {
     stage: 4,
     title: "SSD Freeze-Dry",
     summary: "실제 SSD 응답 수집, SSD 프로파일 관리, QEMU 정적 응답 재현",
-    inMvp: false,
+    status: "planned",
   },
   {
     stage: 5,
     title: "Virtual Machine Integration",
     summary: "QEMU VM 관리, Guest OS 터미널 통합, 에이전트 제어",
-    inMvp: false,
+    status: "planned",
   },
   {
     stage: 6,
     title: "Advanced Emulation",
     summary: "상태 머신, 동적 SMART, 오류 주입, Windows/Linux Guest 검증",
-    inMvp: false,
+    status: "planned",
   },
   {
     stage: 7,
     title: "Automated QA",
     summary: "Build → Deploy → Test → Analyze → Fix → Retest",
-    inMvp: false,
+    status: "planned",
   },
 ];
 
@@ -125,22 +134,19 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
         </h4>
         <ol className="ss-settings-card ss-settings-list">
           {ROADMAP.map((item) => (
-            <li key={item.stage} className="ss-settings-row" data-unavailable={!item.inMvp || undefined}>
+            <li key={item.stage} className="ss-settings-row" data-unavailable={item.status === "planned" || undefined}>
               <div className="ss-settings-row__main">
                 <div className="ss-settings-row__title">
                   <span className="ss-settings-roadmap__stage">{item.stage}</span>
                   <span className="ss-truncate">{item.title}</span>
                 </div>
                 <div className="ss-settings-row__meta">{item.summary}</div>
+                {item.remaining && (
+                  <div className="ss-settings-row__meta">남은 작업 · {item.remaining}</div>
+                )}
               </div>
               <div className="ss-settings-row__actions">
-                {item.inMvp ? (
-                  <Badge tone="accent">MVP</Badge>
-                ) : item.partial ? (
-                  <Badge tone="warning">일부 구현</Badge>
-                ) : (
-                  <Badge tone="subtle">예정 · 미구현</Badge>
-                )}
+                <Badge tone={ROADMAP_STATUS[item.status].tone}>{ROADMAP_STATUS[item.status].label}</Badge>
               </div>
             </li>
           ))}
@@ -148,8 +154,8 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
       </section>
 
       <SettingsNotice icon={<ShieldExclamationPoint size={14} aria-hidden />}>
-        에이전트 명령 안전 검사는 패턴 기반 휴리스틱입니다. 스크립트나 외부 실행 파일을 통한 장치 접근은 탐지하지
-        못하며, 사용자가 터미널에 직접 입력한 명령은 검사하지 않습니다. 장치 식별 기반 보호는 3단계 예정입니다.
+        안전 검사는 에이전트가 전달한 명령 문자열을 패턴으로 판정합니다. 마지막 디스크 목록으로 시스템 디스크와 장치
+        이름을 판별합니다. 실제 장치 접근은 운영체제 계정의 권한을 따릅니다.
       </SettingsNotice>
     </>
   );
