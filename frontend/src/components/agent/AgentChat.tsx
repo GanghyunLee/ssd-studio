@@ -32,12 +32,9 @@ import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useReviewDraft } from "./reviewTarget";
 
-/**
- * Tools that cannot change the repository (SSD Studio read tools, Claude Code read tools, the
- * question/plan/todo tools).
- */
+/** Tools that cannot change the repository. */
 const READ_ONLY_TOOL =
-  /(^|__)(terminal_list|terminal_read|artifact_list|artifact_propose|Read|Grep|Glob|LS|WebFetch|WebSearch|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
+  /(^|__)(terminal_list|terminal_read|artifact_list|artifact_propose|Read|Grep|Glob|LS|WebFetch|WebSearch|ToolSearch|tool_search|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
 /** Delay before re-reading the project's workspaces after a tool call outside `READ_ONLY_TOOL` completes. */
 export const WORKSPACE_RELOAD_DELAY_MS = 500;
 

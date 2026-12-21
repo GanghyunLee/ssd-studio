@@ -186,7 +186,7 @@ def tool_profile(
 
     Claude Code는 자체 파일 Tool이 있으므로 나머지 Runtime에 Workspace 파일 Tool을 준다.
     """
-    tools = studio_tools(scope)
+    tools = studio_tools(scope, defer_loading=isinstance(config, LocalProvider))
     delegated = None
     named = local_targets or {}
     local_configs: dict[str, LocalLLMConfig] = {}

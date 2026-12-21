@@ -1568,9 +1568,9 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
         )
 
 
-def studio_tools(scope: WorkspaceScope) -> list[Tool[Any]]:
+def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[Tool[Any]]:
     """한 Workspace에 묶인 SSD Studio Tool 전체."""
-    return [
+    tools: list[Tool[Any]] = [
         TerminalListTool(scope),
         TerminalReadTool(scope),
         TerminalOpenTool(scope),
@@ -1581,6 +1581,11 @@ def studio_tools(scope: WorkspaceScope) -> list[Tool[Any]]:
         ArtifactProposeTool(scope),
         ArtifactRunTool(scope),
     ]
+    if defer_loading:
+        for tool in tools:
+            if tool.name.startswith(("terminal_", "artifact_")):
+                tool.defer_loading = True  # pyright: ignore[reportAttributeAccessIssue]
+    return tools
 
 
 def policy_for(tools: Iterable[Tool[Any]]) -> CapabilityToolPolicy:

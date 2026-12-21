@@ -45,6 +45,11 @@ _UNAVAILABLE_HEADER = (
     "If asked, say they are unavailable."
 )
 
+_LOCAL_TOOL_SEARCH = (
+    "If `ToolSearch` is available, use it to find tools missing from the current tool list. "
+    "Use `select:<name>` for an exact match, then call the tool once its schema is available."
+)
+
 
 @cache
 def load_prompt(name: str) -> str:
@@ -103,6 +108,7 @@ def system_prompt(
         capabilities_section(features),
         f"### Delegation\n\n{delegation}" if delegation else "",
         load_prompt(kind if kind in ("codex", "claude") else "loop"),
+        _LOCAL_TOOL_SEARCH if kind == "local" else "",
         MEMORY_INSTRUCTIONS if kind == "local" else "",
         load_prompt("workflow"),
     )

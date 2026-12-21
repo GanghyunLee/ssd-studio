@@ -800,6 +800,50 @@ describe("AgentChat", () => {
     expect(screen.queryByText("대화 요약 중…")).not.toBeInTheDocument();
   });
 
+  it.each([
+    { searchProvider: localProvider, tool: "ToolSearch" },
+    { searchProvider: provider, tool: "tool_search" },
+  ])("skips workspace reload after $tool completes", async ({ searchProvider, tool }) => {
+    const user = userEvent.setup();
+    const base = `/agent/w1/${searchProvider.id}/api`;
+    const stream = eventStream();
+    const activities: AgentActivity[] = [];
+    const { calls } = renderStudio(
+      <AgentChat
+        workspace={workspaceFixture()}
+        provider={searchProvider}
+        active
+        sessionId={undefined}
+        onSessionChange={() => {}}
+        activeTerminal={null}
+        onActivity={(activity) => activities.push(activity)}
+      />,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+          [`GET ${base}/runtime`]: { catalog: null },
+          [`GET ${base}/sessions`]: { sessions: [] },
+          [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
+          [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
+        },
+      },
+    );
+    const workspaceLoads = () => calls.filter((call) => call.path === "/api/studio/projects/p1/workspaces").length;
+    await waitFor(() => expect(workspaceLoads()).toBe(1));
+
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "터미널 도구를 찾아 줘{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      stream.send({ type: "tool_call_started", run_id: "r1", call_id: "c1", tool_name: tool, arguments: '{"query":"terminal"}' });
+      stream.send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: tool, content: '{"tools":["terminal_list"]}', is_error: false });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(activities.at(-1)).toBe("completed"));
+    await pastReloadDelay();
+    expect(workspaceLoads()).toBe(1);
+  });
+
   it("shows reasoning without changing approval waits or workspace reloads", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";

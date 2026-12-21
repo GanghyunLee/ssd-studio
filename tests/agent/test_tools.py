@@ -124,6 +124,8 @@ def test_loop_providers_also_get_workspace_file_tools(world: Any) -> None:
     )
     loop = tool_profile(openai, world.scope)
     claude = tool_profile(ClaudeProvider(id="c", kind="claude"), world.scope)
+    for profile in (loop, claude):
+        assert not any(tool.defer_loading for tool in profile.tools.list())
     loop_names = {tool.name for tool in loop.tools.list()}
     claude_names = {tool.name for tool in claude.tools.list()}
     assert loop_names - claude_names == {
@@ -152,6 +154,7 @@ def test_codex_gets_openai_tools_and_context_without_delegation(world: Any) -> N
         CodexProvider(id="c", kind="codex"), world.scope, local_targets={"lab": ("Lab", local)}
     )
     assert [tool.name for tool in codex.tools.list()] == [tool.name for tool in loop.tools.list()]
+    assert not any(tool.defer_loading for tool in codex.tools.list())
     assert codex.tool_policy == loop.tool_policy
     assert [type(provider) for provider in codex.context_providers] == [StudioContextProvider]
     assert codex.delegated is None and codex.delegated_local_configs == {}

@@ -622,6 +622,15 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - pi에서는 `steer`가 도구 실행 경계의 다음 모델 호출에 반영되고 `follow_up`은 작업이 끝난 뒤 실행된다. Studio Loop는 `steer`처럼 도구 결과를 먼저 기록한 뒤 추가 프롬프트를 넣는다. [pi RPC 문서](https://docs.pi.dev/latest/rpc-commands), [루프 구현](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
 - 공통 HTTP·이벤트·컴포저 계약은 [agent-loom 아키텍처](../../agent-loom/docs/architecture.md#19-실행-중-끼어들기)를 따른다.
 
+### 6.8 Local LLM 도구 검색
+
+- `kind: local` 주 채팅은 agent-loom의 읽기 전용 `ToolSearch`를 쓴다. 파일 도구, `exec_command`, `delegate_task`는 처음부터 제공하고, `terminal_*`, `artifact_*`, 스킬·메모리 도구는 검색 뒤에 스키마를 제공한다. 위임 자식의 제한된 도구 목록은 그대로다. Claude Code와 Codex의 검색은 각 하네스에 맡기며 `kind: openai`의 노출 방식도 유지한다.
+- 입력은 `query`와 선택 사항인 `max_results`(1~5, 기본 5)다. `select:terminal_list,terminal_read`는 정확한 이름을 순서대로 선택한다. 일반 검색은 이름·설명·입력 필드를 비교하며 `+terminal output`처럼 `+`를 붙인 단어는 이름에 있어야 한다.
+- 검색은 현재 정책과 계획 모드에서 허용한 도구만 대상으로 한다. 결과에는 이름만 담고 **다음 모델 요청**부터 예산 안에서 스키마를 싣는다. 같은 응답에서 미리 호출할 수 없다. 로딩 상태는 대화별로 저장하며 권한과 스키마를 다시 확인한다. 실제 실행은 6.1의 승인·명령 정책을 그대로 거친다. 검색 완료만으로 Workspace를 다시 읽지 않는다.
+- 모델의 컨텍스트가 작으면 기본 도구도 빠질 수 있다. 검색 직후에는 방금 고른 도구를 우선 담는다. 선택한 도구가 모두 들어가지 않으면 모델에 전달하는 검색 결과의 `unavailable_tools`에 빠진 이름을 적는다. 필요한 도구 하나만 다시 선택할 수 있다.
+
+참고한 구현은 [pi의 지연 도구 활성화](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/extensions/tool-search/tool.ts), [OpenCode의 기본 도구와 검색 대상 분리](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/codemode/catalog.ts), [Orca의 Workspace·에이전트별 필터](https://github.com/stablyai/orca/blob/main/src/main/mcp-servers/mcp-host-list-launch.ts)다.
+
 ## 7. 안전 정책
 
 이 절은 지금 동작만 적는다. 방어 대상은 실수하는 에이전트(엉뚱한 디스크, 잘못된 옵션)이고 악의적 우회는 대상이 아니다. 분류기와 승인은 실수를 잡는 그물이고 보안 경계가 아니다. **안전을 보장하지 않는다.** 분류기는 범용 파괴적 명령 탐지기가 아니라 알려진 장치 제어 도구의 대상 식별과 대표적인 위험 명령에 집중한다.

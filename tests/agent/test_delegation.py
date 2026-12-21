@@ -107,14 +107,23 @@ def _completion(model: str, delta: dict[str, Any], finish: str = "stop") -> Resp
     )
 
 
-def _call(model: str, name: str, arguments: dict[str, Any]) -> Response:
-    call = {
-        "index": 0,
-        "id": f"{name}-call",
+def _tool_call(
+    name: str, arguments: dict[str, Any], *, index: int = 0, call_id: str | None = None
+) -> dict[str, Any]:
+    return {
+        "index": index,
+        "id": call_id or f"{name}-call",
         "type": "function",
         "function": {"name": name, "arguments": json.dumps(arguments)},
     }
-    return _completion(model, {"tool_calls": [call]}, "tool_calls")
+
+
+def _call(model: str, name: str, arguments: dict[str, Any]) -> Response:
+    return _completion(model, {"tool_calls": [_tool_call(name, arguments)]}, "tool_calls")
+
+
+def _wire_tools(request: dict[str, Any]) -> dict[str, Any]:
+    return {item["function"]["name"]: item["function"] for item in request["tools"]}
 
 
 @asynccontextmanager
@@ -124,6 +133,7 @@ async def _model_server(
     model_id: str = "selected-model",
     default_model: str = "default-model",
     config_name: str = "local.yaml",
+    context_window: int = 16384,
     child_error: bool = False,
     target_override: dict[str, str] | None = None,
     reply: Callable[[str, list[dict[str, Any]]], Response] | None = None,
@@ -174,8 +184,8 @@ providers:
     base_url: http://127.0.0.1:{port}/v1
     max_retries: 0
     models:
-      - {{id: default-model, context_window: 16384}}
-      - {{id: selected-model, context_window: 16384}}
+      - {{id: default-model, context_window: {context_window}}}
+      - {{id: selected-model, context_window: {context_window}}}
 """,
             encoding="utf-8",
         )
@@ -192,6 +202,137 @@ providers:
         finally:
             server.should_exit = True
             await asyncio.wait_for(task, 10)
+
+
+@pytest.mark.parametrize("permission_mode", ["default", "plan"])
+async def test_local_tool_search_limits_visibility_to_the_next_request_and_current_session(
+    world: World, permission_mode: str
+) -> None:
+    world.terminals.add("t1", workspace_id=world.workspace_id)
+    world.terminals.output["t1"] = "TEST_TERMINAL_OUTPUT"
+    terminal_args = {"terminal_id": "t1", "lines": 4}
+    search_args = {
+        "query": "select:terminal_run,artifact_list,terminal_read",
+        "max_results": 3,
+    }
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["role"] == "user" and last["content"] == "Inspect the terminal.":
+            return _completion(
+                model,
+                {
+                    "tool_calls": [
+                        _tool_call("ToolSearch", search_args),
+                        _tool_call(
+                            "terminal_read", terminal_args, index=1, call_id="terminal_read-early"
+                        ),
+                    ]
+                },
+                "tool_calls",
+            )
+        if last.get("tool_call_id") == "terminal_read-early":
+            return _call(model, "terminal_read", terminal_args)
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(world, context_window=65536, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        first_session = await new_session(client, base)
+        next_session = await new_session(client, base)
+        for session, content in (
+            (first_session, "Inspect the terminal."),
+            (first_session, "Follow up."),
+            (next_session, "Start a new conversation."),
+        ):
+            stream = studio.stream(
+                f"{base}/api/sessions/{session}/messages",
+                {
+                    "content": content,
+                    "options": {"model": "selected-model", "permission_mode": permission_mode},
+                    "tool_approvals": True,
+                },
+            )
+            await asyncio.wait_for(stream.start(), 10)
+            assert stream.status == 200 and stream.events[-1]["type"] == "run_completed", (
+                stream.text
+            )
+            assert not any(event["type"] == "tool_approval_requested" for event in stream.events)
+            if content == "Inspect the terminal.":
+                results = {
+                    event["call_id"]: event
+                    for event in stream.events
+                    if event["type"] == "tool_call_completed"
+                }
+                assert results["terminal_read-early"]["is_error"]
+                assert not results["terminal_read-call"]["is_error"], {
+                    call_id: event["content"] for call_id, event in results.items()
+                }
+                assert "TEST_TERMINAL_OUTPUT" in results["terminal_read-call"]["content"]
+
+    initial, after_search, after_read, same_session, new_session_request = requests
+    initial_tools = _wire_tools(initial)
+    assert {"ToolSearch", "fs_read", "fs_list", "fs_glob", "fs_grep"} <= initial_tools.keys()
+    eager_writes = {"exec_command", "fs_write", "fs_edit", "delegate_task"}
+    assert not any(
+        name.startswith(("terminal_", "artifact_", "skill_", "memory_")) for name in initial_tools
+    )
+    matches = ["artifact_list", "terminal_read"]
+    if permission_mode == "plan":
+        assert eager_writes.isdisjoint(initial_tools)
+    else:
+        assert eager_writes <= initial_tools.keys()
+        matches.insert(0, "terminal_run")
+
+    loaded = _wire_tools(after_search)
+    assert loaded.keys() - initial_tools.keys() == set(matches)
+    assert loaded["terminal_read"]["parameters"]["required"] == ["terminal_id"]
+    search_result = next(
+        message["content"]
+        for message in after_search["messages"]
+        if message.get("tool_call_id") == "ToolSearch-call"
+    )
+    assert json.loads(search_result) == {"tools": matches}
+    assert _wire_tools(after_read).keys() == loaded.keys()
+    assert _wire_tools(same_session).keys() == loaded.keys()
+    assert _wire_tools(new_session_request).keys() == initial_tools.keys()
+
+
+async def test_local_search_keeps_requested_command_in_small_context_and_checks_approval(
+    world: World,
+) -> None:
+    world.terminals.add("t1", workspace_id=world.workspace_id)
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["role"] == "user":
+            return _call(model, "ToolSearch", {"query": "select:terminal_run"})
+        if last.get("tool_call_id") == "ToolSearch-call":
+            return _call(model, "terminal_run", {"terminal_id": "t1", "command": "make all"})
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(world, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        session = await new_session(client, base)
+        stream = studio.stream(
+            f"{base}/api/sessions/{session}/messages",
+            {"content": "Build.", "options": {"model": "selected-model"}},
+        )
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+
+    initial, discovered, refused = requests
+    assert "terminal_run" not in _wire_tools(initial)
+    assert {"ToolSearch", "terminal_run"} <= _wire_tools(discovered).keys()
+    assert json.loads(discovered["messages"][-1]["content"]) == {"tools": ["terminal_run"]}
+    assert "requires user approval" in refused["messages"][-1]["content"]
 
 
 async def test_local_chat_applies_instructions_and_loads_selected_skills(
@@ -222,8 +363,8 @@ async def test_local_chat_applies_instructions_and_loads_selected_skills(
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         last = messages[-1]
         if last["role"] == "user":
-            return _call(model, "tool_search", {"query": "skill_load"})
-        if last.get("tool_call_id") != "tool_search-call":
+            return _call(model, "ToolSearch", {"query": "select:skill_load"})
+        if last.get("tool_call_id") != "ToolSearch-call":
             return _completion(model, {"content": "Verified"})
         user = next(
             message["content"] for message in reversed(messages) if message["role"] == "user"
@@ -253,6 +394,9 @@ async def test_local_chat_applies_instructions_and_loads_selected_skills(
             (project / "AGENTS.md").write_text("TEST_PROJECT_AGENTS_RELOADED", encoding="utf-8")
 
     first, personal, explicit = requests[::3]
+    for initial, discovered in zip(requests[::3], requests[1::3], strict=True):
+        assert "skill_load" not in _wire_tools(initial)
+        assert "skill_load" in _wire_tools(discovered)
     implicit, personal_content, reference = requests[2::3]
     first_prompt = first["messages"][0]["content"]
     assert first_prompt.count("TEST_PROJECT_AGENTS") == 1
@@ -280,10 +424,7 @@ async def test_parallel_local_chats_write_only_in_their_own_worktrees(
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         last = messages[-1]
         if last["role"] == "user":
-            return _call(model, "tool_search", {"query": "fs_write"})
-        if last.get("tool_call_id") == "tool_search-call":
-            name = next(msg["content"] for msg in messages if msg["role"] == "user")
-            return _call(model, "fs_write", {"path": "result.txt", "content": name})
+            return _call(model, "fs_write", {"path": "result.txt", "content": last["content"]})
         return _completion(model, {"content": "Done"})
 
     async with (
@@ -339,8 +480,8 @@ async def test_local_chat_remembers_across_sessions_within_one_workspace(
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         last = messages[-1]
         if last["role"] == "user" and last["content"].startswith("Remember"):
-            return _call(model, "tool_search", {"query": "memory_update"})
-        if last.get("tool_call_id") == "tool_search-call":
+            return _call(model, "ToolSearch", {"query": "select:memory_update"})
+        if last.get("tool_call_id") == "ToolSearch-call":
             return _call(
                 model, "memory_update", {"action": "remember", "key": "fixture-tests", "note": note}
             )
@@ -386,6 +527,8 @@ async def test_local_chat_remembers_across_sessions_within_one_workspace(
             await asyncio.wait_for(stream.start(), 10)
             assert stream.events[-1]["type"] == "run_completed", stream.text
 
+    assert "memory_update" not in _wire_tools(requests[0])
+    assert "memory_update" in _wire_tools(requests[1])
     own_prompt, other_prompt = (request["messages"][0]["content"] for request in requests[-2:])
     assert '<context source="workspace_memory"' in own_prompt
     assert note in own_prompt and note not in other_prompt
