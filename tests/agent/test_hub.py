@@ -574,7 +574,7 @@ async def test_claude_api_key_auth_without_its_variable_is_unavailable_not_a_bui
     world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     class VerifiedCli:
-        def __init__(self, cli_path: Path | None = None) -> None:
+        def __init__(self, cli_path: Path | None = None, *, system_cli_only: bool = False) -> None:
             pass
 
         async def check(self) -> CliStatus:
@@ -898,6 +898,7 @@ def test_codex_settings_use_the_workspace_runtime(tmp_path: Path) -> None:
     settings = provider_settings(config, "Codex", str(tmp_path))
     assert settings.runtime == "codex"
     assert settings.codex_cwd == tmp_path
+    assert settings.codex_system_cli_only is True
     assert settings.codex_model == "gpt-6.2-sol"
     assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, RUN_TIMEOUT)
     assert settings.web.enabled is False
@@ -988,6 +989,7 @@ def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
     assert settings.runtime == "claude"
     assert settings.claude_cwd == tmp_path
     assert settings.claude_cli_path is None
+    assert settings.claude_system_cli_only is True
     # bypassPermissions, auto는 노출하지 않는다. "모두 허용"은 acceptEdits + 명령 정책이다.
     assert settings.claude_permission_mode == "default"
     assert settings.claude_permission_modes == ["default", "acceptEdits", "plan"]

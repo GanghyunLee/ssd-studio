@@ -3,12 +3,11 @@
 from __future__ import annotations
 
 import os
-import sys
 from pathlib import Path
-from types import SimpleNamespace
 from typing import ClassVar
 
 import agent_claude
+import agent_codex
 import pytest
 from agent_claude import CliStatus
 
@@ -377,10 +376,10 @@ def test_key_variables_include_those_of_local_llm_configs(tmp_path: Path) -> Non
 
 class FakeCliVerifier:
     status = CliStatus(path="C:/bin/claude.exe")
-    created: ClassVar[list[Path | None]] = []
+    created: ClassVar[list[tuple[Path | None, bool]]] = []
 
-    def __init__(self, cli_path: Path | None = None) -> None:
-        self.created.append(cli_path)
+    def __init__(self, cli_path: Path | None = None, *, system_cli_only: bool = False) -> None:
+        self.created.append((cli_path, system_cli_only))
 
     async def check(self) -> CliStatus:
         return self.status
@@ -403,7 +402,7 @@ async def test_claude_follows_the_cli_check(
     unsupported = await reason(catalog, "c")
     assert unsupported is not None and "오래됐거나" in unsupported
     # 검사기는 성공을 캐시하므로 항목마다 하나를 계속 쓴다.
-    assert FakeCliVerifier.created == [None]
+    assert FakeCliVerifier.created == [(None, True)]
 
 
 @pytest.mark.parametrize("auth", ["", "auth: api_key, "])
@@ -447,24 +446,14 @@ async def test_disabled_and_invalid_entries_are_unavailable(tmp_path: Path) -> N
     assert await reason(catalog, "bad") == catalog.load().entries[1].error
 
 
-async def test_codex_availability_uses_the_bundled_cli(
+async def test_codex_availability_uses_the_system_cli(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     catalog = catalog_with(tmp_path, "providers:\n  - {id: c, kind: codex}\n")
-    bundle = tmp_path / "codex.exe"
-    bundle.touch()
-    monkeypatch.setitem(
-        sys.modules, "codex_cli_bin", SimpleNamespace(bundled_codex_path=lambda: bundle)
-    )
+    monkeypatch.setattr(agent_codex, "find_system_cli", lambda: None)
+    assert await reason(catalog, "c") == agent_codex.CLI_NOT_FOUND
+    monkeypatch.setattr(agent_codex, "find_system_cli", lambda: tmp_path / "codex.exe")
     assert await reason(catalog, "c") is None
-
-    def missing() -> Path:
-        raise FileNotFoundError(bundle)
-
-    monkeypatch.setitem(sys.modules, "codex_cli_bin", SimpleNamespace(bundled_codex_path=missing))
-    assert await reason(catalog, "c") == "Codex SDK에 포함된 CLI를 찾을 수 없다."
-    monkeypatch.setitem(sys.modules, "codex_cli_bin", None)
-    assert await reason(catalog, "c") == "Codex SDK에 포함된 CLI를 찾을 수 없다."
 
 
 async def test_describe_is_the_api_response(

@@ -77,19 +77,19 @@ uv run --group build python packaging/build_exe.py
 | 결과 | 설명 |
 |---|---|
 | `dist\SSDStudio\ssd-studio.exe` | 실행 파일. 같은 폴더의 `_internal\`이 있어야 실행된다(폴더째 옮긴다) |
-| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex SDK·CLI 버전과 Claude CLI 포함 여부 |
+| `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex·Claude Python SDK 버전 |
 | `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 배포용 압축. 풀면 `SSDStudio\` 폴더가 나온다 |
 
 | 빌드 옵션 | 설명 |
 |---|---|
-| `--with-claude-cli` | Claude Agent SDK에 포함된 Claude Code CLI(약 300MB)를 넣는다. 넣으면 실행 PC에 설치된 CLI보다 먼저 쓴다(`cli_path`를 적으면 그것이 우선). 기본은 넣지 않는다 |
 | `--skip-frontend` | `frontend\dist`를 다시 빌드하지 않는다 |
 | `--no-zip` | zip을 만들지 않는다 |
 
 실행 PC에서는 zip을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 콘솔 창에 접속 주소가 나오고 브라우저가 열린다. 콘솔 창을 닫으면 종료된다. 옵션(`--port`, `--no-browser`, `--data-dir`)과 데이터 디렉터리(`%LOCALAPPDATA%\SSDStudio`)는 소스 실행과 같다. `--dev`는 쓰지 않는다.
 
-- Claude: 실행 PC에 설치된 Claude Code CLI를 쓴다. 찾는 순서는 `providers.yaml`의 `claude` 항목 `cli_path` → PATH의 `claude.exe` → `~\.local\bin\claude.exe`(네이티브 설치 위치)다. npm으로 설치해 `claude.cmd`만 있으면 SDK가 실행하지 않는다. 네이티브 설치 프로그램으로 설치한 `claude.exe`가 필요하다. CLI는 그 PC 사용자의 `~\.claude` 로그인과 `settings.json`(Bedrock·Vertex `env` 포함)을 그대로 읽는다. 소스 실행(`uv run ssd-studio`)은 SDK에 포함된 CLI를 먼저 쓴다.
-- Codex SDK와 CLI는 기본 포함된다. 기존 ChatGPT 로그인을 사용한다. 로그인이 필요하면 압축을 푼 `SSDStudio` 폴더에서 PowerShell로 `.\_internal\codex_cli_bin\bin\codex.exe login`을 실행하고 ChatGPT로 로그인한다.
+- Claude와 Codex는 소스 실행과 Windows 배포본 모두 실행 PC에 설치된 CLI를 쓴다. Windows 배포본에는 Python SDK만 들어 있다.
+- Claude는 `providers.yaml`의 `cli_path`, PATH의 `claude.exe`, `~\.local\bin\claude.exe` 순으로 찾는다. Windows에서는 네이티브 `claude.exe`가 필요하다. Studio를 실행한 사용자 환경에서 `claude auth status`로 로그인 상태를 확인할 수 있다.
+- Codex는 PATH의 `codex.exe` 또는 공식 npm 설치의 `codex.cmd`와 함께 설치된 `codex.exe`를 쓴다. 로그인 상태는 `codex login status`로 확인한다. `/compact`를 쓰려면 도구가 격리된 요약 스레드를 지원하는 CLI가 필요하다. Codex CLI 0.179.0은 이 프로토콜을 지원한다.
 - WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
 - 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.
 - 시작하다 실패하면(포트 바인딩 실패 등) 창이 바로 닫히지 않고 오류를 보여 준 뒤 Enter를 기다린다.

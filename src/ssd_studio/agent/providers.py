@@ -109,11 +109,14 @@ providers:
   #   api_key_env: MY_API_KEY         # 키가 필요 없는 서버는 이 줄 대신 `no_api_key: true`
 """
 
-DEFAULT_FILE = _PREVIOUS_DEFAULT_FILE.replace(
+_DEFAULT_FILE_WITHOUT_CODEX = _PREVIOUS_DEFAULT_FILE.replace(
+    "생략하면 Claude Agent SDK에 포함된 CLI", "생략하면 이 PC에 설치된 Claude Code CLI"
+)
+DEFAULT_FILE = _DEFAULT_FILE_WITHOUT_CODEX.replace(
     "providers:\n",
     """\
 providers:
-  # Codex. SDK에 포함된 CLI를 사용한다. ChatGPT 로그인은 터미널에서 `codex login`.
+  # Codex. PATH에 있는 CLI를 사용한다. ChatGPT 로그인은 터미널에서 `codex login`.
   - id: codex
     kind: codex
     label: Codex
@@ -138,7 +141,7 @@ class CodexProvider(_Entry):
 class ClaudeProvider(_Entry):
     kind: Literal["claude"]
     cli_path: Path | None = None
-    """None이면 Claude Agent SDK에 포함된 CLI."""
+    """None이면 이 PC에 설치된 Claude Code CLI를 찾는다."""
     api_key_env: _EnvName | None = None
     """API 키 인증에 쓸 키가 든 환경 변수 이름. None이면 "API 키" 인증을 쓸 수 없다."""
     auth: Literal["auto", "subscription", "api_key", "cloud"] = "auto"
@@ -529,7 +532,7 @@ class ProviderCatalog:
         try:
             self.path.parent.mkdir(parents=True, exist_ok=True)
             with self.path.open("x", encoding="utf-8", newline="\n") as handle:
-                handle.write(_PREVIOUS_DEFAULT_FILE if self._codex_reserved else DEFAULT_FILE)
+                handle.write(_DEFAULT_FILE_WITHOUT_CODEX if self._codex_reserved else DEFAULT_FILE)
         except FileExistsError:
             pass
 
@@ -583,7 +586,10 @@ class ProviderCatalog:
         else:
             # read_text는 CRLF를 LF로 바꾼다. 사용자가 편집한 파일은 그대로 읽는다.
             # 기존 Local LLM의 id와 대화 기록은 자동 추가하는 Codex가 가져가지 않는다.
-            if text == _PREVIOUS_DEFAULT_FILE and not has_managed_codex:
+            if (
+                text in (_PREVIOUS_DEFAULT_FILE, _DEFAULT_FILE_WITHOUT_CODEX)
+                and not has_managed_codex
+            ):
                 text = DEFAULT_FILE
             self._base = parse_providers(text, self.path.parent)
         if self._base.error is None:
@@ -675,7 +681,9 @@ class ProviderCatalog:
         if not config.enabled:
             return "providers.yaml에서 꺼져 있다(enabled: false)."
         if isinstance(config, CodexProvider):
-            return _codex_reason()
+            from agent_codex import CLI_NOT_FOUND, find_system_cli
+
+            return None if await asyncio.to_thread(find_system_cli) is not None else CLI_NOT_FOUND
         if isinstance(config, LocalProvider):
             return await asyncio.to_thread(_local_reason, config.config)
         # 적어 둔 키를 쓸 수 없으면 조용히 다른 인증으로 넘어가지 않고 이유를 보여 준다.
@@ -714,23 +722,15 @@ class ProviderCatalog:
 
         check = self._cli_checks.get(config.cli_path)
         if check is None:
-            check = self._cli_checks[config.cli_path] = CliVerifier(config.cli_path)
+            check = self._cli_checks[config.cli_path] = CliVerifier(
+                config.cli_path, system_cli_only=True
+            )
         status = await check.check()
         if status.verified:
             return None
         if status.path is None:
-            return "Claude Code CLI를 찾을 수 없다."
+            return "설치된 Claude Code CLI를 찾을 수 없다. PATH 또는 cli_path 설정을 확인한다."
         return "Claude Code CLI가 너무 오래됐거나 확인할 수 없다(2.1.248 이상 필요)."
-
-
-def _codex_reason() -> str | None:
-    try:
-        from codex_cli_bin import bundled_codex_path
-
-        bundled_codex_path()
-    except (ImportError, OSError):
-        return "Codex SDK에 포함된 CLI를 찾을 수 없다."
-    return None
 
 
 def _file_stamp(path: Path) -> tuple[int, int] | None:

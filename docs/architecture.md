@@ -379,7 +379,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Run 한도는 30분, 50단계다(agent-loom 기본값은 챗봇 기준이라 빌드·테스트에 짧다). 승인·질문·계획 카드를 기다리는 시간도 30분에 들어간다(6.2).
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
-  - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. SDK에 포함된 CLI와 Codex의 ChatGPT 로그인을 쓴다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
+  - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. PATH의 Codex CLI와 그 CLI의 ChatGPT 로그인을 쓴다. Windows에서는 PATH의 `codex.exe` 또는 PATH의 `codex.cmd`와 함께 설치된 공식 npm 패키지의 `codex.exe`를 실행한다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
+  - Claude는 `cli_path`가 있으면 지정한 CLI를, 생략하면 PATH 또는 Claude Code 기본 설치 위치에서 찾은 CLI를 쓴다. 계정 조회와 모델 조회, Run은 검증한 CLI 경로를 사용한다. Studio는 소스 실행과 Windows 배포 모두 agent-loom의 시스템 CLI 전용 모드를 사용한다. 설치된 CLI를 찾을 수 없으면 Provider에서 그 이유를 표시한다.
   - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
   - 비용 보호를 위해 Studio는 `codex_model="gpt-6.2-sol"`로 고정한다. SDK 모델 목록에서 이 모델과 지원 추론 강도만 제공하고, Sol이 없거나 다른 모델 요청·응답이면 턴을 시작하지 않는다. Astra 또는 CLI 기본 모델로 대체하지 않는다. 실제 검증에도 이 규칙을 적용한다.
   - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex는 모델 설정에서 `계획`을 고를 수 있다. 이 모드에서는 조회 도구만 실행되며 계획은 채팅에 표시된다. 구현하려면 일반 실행 모드를 고르고 다음 메시지를 보낸다. Local LLM 위임은 지원하지 않는다.
@@ -1089,7 +1090,7 @@ Frontend(vitest):
 
 ## 10. 배포: Windows 실행 파일
 
-`packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe` + `_internal/` + `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다. onefile은 실행할 때마다 번들(Claude CLI 포함 수백 MB)을 임시 폴더에 풀므로 쓰지 않는다.
+`packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe` + `_internal/` + `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다.
 
 | 항목 | 계약 |
 |---|---|
@@ -1097,8 +1098,7 @@ Frontend(vitest):
 | 프론트엔드 | spec이 `frontend/dist`를 번들의 `frontend/dist`에 넣는다. `_frontend_dist()`는 `sys.frozen`이면 `sys._MEIPASS/frontend/dist`를 쓴다(`SSD_STUDIO_FRONTEND_DIST`가 우선) |
 | 프롬프트 | `ssd_studio/agent/prompts/*.md`를 데이터 파일로 넣는다(`importlib.resources`로 읽는다) |
 | ConPTY | pywinpty의 DLL과 실행 중에 띄우는 `OpenConsole.exe`·`winpty-agent.exe`를 `winpty/`에 넣는다 |
-| Claude CLI | 기본으로 넣지 않는다. agent-loom `locate_cli` 순서(`cli_path` → SDK 번들 → PATH의 `claude.exe`·`~/.local/bin/claude.exe`)에서 번들이 없으므로 실행 PC에 설치된 CLI를 쓴다(Orca 등 다른 Claude Code 앱과 같은 CLI). `--with-claude-cli`면 `claude_agent_sdk/_bundled/claude.exe`를 넣고, 그러면 번들이 설치된 CLI보다 먼저다 |
-| Codex CLI | 공식 Python SDK가 지정한 `codex_cli_bin`을 포함한다. 인증 파일과 사용자 설정은 배포하지 않는다. |
+| Claude·Codex | Python SDK만 패키징한다. 배포본에 `claude.exe`나 `codex.exe`가 들어가면 빌드가 실패한다. 실행 PC에 설치된 CLI와 로그인은 6장의 규칙을 따른다. |
 | `fs_grep` | 묶인 앱에는 인터프리터가 없다. `run()`이 agent-loom `enable_frozen_search()`로 이 exe를 `SEARCH_PROCESS_ARG` 인수 하나로 다시 띄우게 하고, argv가 정확히 `[SEARCH_PROCESS_ARG]`이면 서버 모듈을 import하지 않고 `run_search_process()`만 실행한 뒤 끝낸다 |
 | 자식 프로세스 격리 | 부트로더가 남기는 상속 상태를 서버 모듈 import 직후, 서버 시작 전에 되돌린다. `SetDllDirectoryW(_internal)`은 `os.add_dll_directory(_internal)`(이 프로세스에만 적용, 핸들 유지)로 바꾼 뒤 `SetDllDirectoryW(None)`으로 지우고, PATH에서 `_internal` 하위 항목(`pywin32_system32`)을 빼고, `PYINSTALLER_RESET_ENVIRONMENT=1`을 둔다. 이 프로세스가 나중에 import하는 확장 모듈은 `_internal`의 DLL(vcruntime140_1.dll, python3.dll 등)을 계속 찾고, 터미널·git·Claude CLI는 번들 DLL을 먼저 읽지 않는다 |
 | 콘솔 | 콘솔에 붙은 프로세스가 자신뿐일 때(탐색기에서 실행)만 창 제목을 바꾸고 빠른 편집(QuickEdit)을 끈다(끝날 때 되돌린다)(선택 중에는 콘솔 쓰기가 막혀 이벤트 루프의 로그 출력이 서버를 멈춘다) |
