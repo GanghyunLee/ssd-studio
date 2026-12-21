@@ -1,5 +1,5 @@
 import { useEffect, useRef, useState } from "react";
-import { ApiError, type VmMachine, type VmStatus, type VmTarget } from "../../api";
+import { ApiError, type VmGuest, type VmMachine, type VmStatus, type VmTarget } from "../../api";
 import { useStudioEvents } from "../../state/events";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -10,7 +10,7 @@ import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { VmGraphicsDialog } from "./VmGraphicsDialog";
 import { VmIsoDialog } from "./VmIsoDialog";
-import { VmMachineDialog } from "./VmMachineDialog";
+import { VM_GUEST_LABELS, VmMachineDialog } from "./VmMachineDialog";
 
 const VM_POLL_INTERVAL_MS = 5_000;
 const GIB = 2 ** 30;
@@ -42,7 +42,7 @@ type VmDialog =
   | { type: "create" }
   | { type: "edit" | "delete"; machine: VmMachine }
   | { type: "isos" }
-  | { type: "graphics"; vmId: string; name: string }
+  | { type: "graphics"; vmId: string; name: string; guest: VmGuest }
   | { type: "power"; vmId: string; name: string; action: PowerConfirmation };
 
 interface StatusResult {
@@ -101,7 +101,7 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
         <InlineError title="실행 대상을 불러오지 못했습니다" error={targets.error} onRetry={targets.reload} />
       )}
       {targets.data?.length === 0 && (
-        <p>사용할 수 있는 실행 대상이 없습니다. 로컬 Linux, WSL2 또는 SSH로 등록한 Linux 호스트가 필요합니다.</p>
+        <p>사용할 수 있는 실행 대상이 없습니다. 로컬 Linux 또는 Windows, WSL2, SSH로 등록한 Linux 또는 Windows 호스트를 사용하세요.</p>
       )}
       {targets.data && targets.data.length > 0 && (
         <Field label="VM 실행 대상">
@@ -115,7 +115,9 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
             }}
           >
             <option value="">실행 대상 선택</option>
-            {targets.data.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+            {targets.data.map(({ id, label, platform }) => (
+              <option key={id} value={id}>{label} · {platform === "windows" ? "Windows" : "Linux"}</option>
+            ))}
           </select>
         </Field>
       )}
@@ -123,7 +125,7 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
         <VmTargetDock
           key={targetKey}
           target={target}
-          mode={mode}
+          mode={target.platform === "windows" ? "machines" : mode}
           busy={busyTarget === targetKey}
           selectedImage={selectedImage}
           onImageChange={setSelectedImage}
@@ -152,6 +154,7 @@ interface VmTargetDockProps {
 function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onModeChange, onOpenConsole, onBusyChange, reloadTargets }: VmTargetDockProps) {
   const api = useApi();
   const targetId = target.id;
+  const windowsHost = target.platform === "windows";
   const [result, setResult] = useState<StatusResult | null>(null);
   const [checking, setChecking] = useState(true);
   const [refresh, setRefresh] = useState(0);
@@ -242,7 +245,8 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const images = status?.images ?? [];
   const image = images.includes(selectedImage) ? selectedImage : "";
   const activeMachineId = vmId ? status?.machine_id : null;
-  const activeName = machines.find(({ machine_id }) => machine_id === activeMachineId)?.name ?? status?.image ?? target.label;
+  const activeMachine = machines.find(({ machine_id }) => machine_id === activeMachineId);
+  const activeName = activeMachine?.name ?? status?.image ?? target.label;
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
   const canStart = available && state === "stopped" && !!status?.qemu && !!status.accelerator;
@@ -273,9 +277,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           {checking && !result && !operationError ? <span>VM 상태 확인 중…</span> : <Badge tone={badge.tone}>{badge.label}</Badge>}
           {vmId && <strong>{activeName}</strong>}
           {status?.qemu_version && <span>{status.qemu_version}</span>}
-          {status?.accelerator === "kvm" && <Badge>KVM</Badge>}
-          {status?.accelerator === "tcg" && <Badge tone="warning">TCG</Badge>}
-          {status?.qemu && !status.graphics && <Badge tone="warning">시리얼 전용</Badge>}
+          {status?.accelerator && state !== "unknown" && (
+            <span className="ss-vm-dock__row">
+              {state === "running" ? "실행 중 가속기" : "호스트 기본 가속기"}
+              <Badge tone={status.accelerator === "tcg" ? "warning" : "subtle"}>{status.accelerator.toUpperCase()}</Badge>
+            </span>
+          )}
+          {!windowsHost && status?.qemu && !status.graphics && <Badge tone="warning">시리얼 전용</Badge>}
           {status && state !== "unknown" && <span>여유 공간 {freeSpace(status.free_bytes)}</span>}
           {status?.message && <span>{status.message}</span>}
           {state === "unknown" && result && <span>상태를 다시 확인하면 VM을 관리할 수 있습니다.</span>}
@@ -284,13 +292,18 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       </div>
       {result?.error != null && <InlineError title="VM 상태를 조회하지 못했습니다" error={result.error} />}
       {operationError && <InlineError {...operationError} />}
+      {windowsHost && (
+        <p>Windows 호스트에서는 Python 3.12 이상과 사용자 전용 AF_UNIX 소켓을 지원하는 QEMU x64가 필요합니다. 검증 버전은 QEMU 11.2입니다. 새 디스크를 만들 때는 qemu-img도 필요합니다. WHPX를 사용할 수 없으면 TCG를 사용합니다.</p>
+      )}
       {(vmId || mode === "raw") && (
         <div className="ss-vm-dock__row">
           <Button size="sm" busy={operation === "console"} disabled={!available || !vmId} onClick={() => {
             if (vmId) void perform("console", "시리얼 콘솔을 열지 못했습니다", () => onOpenConsole(targetId, vmId));
           }}>시리얼 콘솔 열기</Button>
           {vmId && status?.graphics && (
-            <Button size="sm" disabled={!available} onClick={() => setDialog({ type: "graphics", vmId, name: activeName })}>그래픽 콘솔 열기</Button>
+            <Button size="sm" disabled={!available} onClick={() => setDialog({
+              type: "graphics", vmId, name: activeName, guest: activeMachine?.guest ?? "linux",
+            })}>그래픽 콘솔 열기</Button>
           )}
           {vmId && activeMachineId ? (
             <>
@@ -317,10 +330,12 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       {vmId && status?.iso && <p>연결된 ISO · {status.iso}</p>}
       {vmId && shutdownRequested === vmId && <p role="status">종료 신호를 보냈습니다. 게스트가 종료하면 상태가 갱신됩니다.</p>}
       <div className="ss-vm-dock__row ss-vm-dock__toolbar">
-        <div className="ss-vm-dock__modes" role="group" aria-label="가상 머신 유형">
-          <Button size="sm" variant={mode === "machines" ? "secondary" : "ghost"} aria-pressed={mode === "machines"} onClick={() => onModeChange("machines")}>영구 VM</Button>
-          <Button size="sm" variant={mode === "raw" ? "secondary" : "ghost"} aria-pressed={mode === "raw"} onClick={() => onModeChange("raw")}>임시 이미지</Button>
-        </div>
+        {!windowsHost && (
+          <div className="ss-vm-dock__modes" role="group" aria-label="가상 머신 유형">
+            <Button size="sm" variant={mode === "machines" ? "secondary" : "ghost"} aria-pressed={mode === "machines"} onClick={() => onModeChange("machines")}>영구 VM</Button>
+            <Button size="sm" variant={mode === "raw" ? "secondary" : "ghost"} aria-pressed={mode === "raw"} onClick={() => onModeChange("raw")}>임시 이미지</Button>
+          </div>
+        )}
         {mode === "machines" && (
           <div className="ss-vm-dock__row">
             <Button size="sm" disabled={!known} onClick={() => setDialog({ type: "isos" })}>ISO 관리</Button>
@@ -347,14 +362,18 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                         <strong>{machine.name}</strong>
                         {machineTag(machine)}
                         {id === activeMachineId && <Badge tone="success">실행 중</Badge>}
+                        {machine.force_tcg && <Badge tone="warning">TCG 강제 사용</Badge>}
                       </div>
                       <span className="ss-muted">
-                        {machine.cpus} vCPU · {machine.memory_mb} MiB · {machine.disk_gb} GiB · {machine.boot === "iso" ? "ISO 우선" : "디스크 우선"}
+                        {VM_GUEST_LABELS[machine.guest ?? "linux"]} · {machine.cpus} vCPU · {machine.memory_mb} MiB · {machine.disk_gb} GiB · {machine.boot === "iso" ? "ISO 우선" : "디스크 우선"}
                       </span>
                       {machine.iso && <span className="ss-muted">{machine.iso}</span>}
+                      {machine.force_tcg && state === "stopped" && !status?.tcg && (
+                        <span className="ss-muted">이 호스트에서 TCG를 사용할 수 없습니다.</span>
+                      )}
                     </div>
                     <div className="ss-vm-dock__row">
-                      <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!canStart} onClick={() => {
+                      <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!canStart || (machine.force_tcg && !status?.tcg) || (machine.guest === "windows-server-2025" && !status?.graphics)} onClick={() => {
                         void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
                       }}>시작</Button>
                       <Button size="sm" aria-label={`${label} 설정`} disabled={!edit} onClick={() => setDialog({ type: "edit", machine })}>설정</Button>
@@ -395,11 +414,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           machine={dialog.type === "edit" ? dialog.machine : undefined}
           isos={isos}
           diskLimit={diskLimit}
+          graphics={!!status?.graphics}
+          windowsHost={windowsHost}
           available={dialog.type === "edit" ? canEdit(dialog.machine.machine_id) : canCreate}
           onClose={closeDialog}
           onSave={(input) => {
             if (dialog.type === "create") return perform("create", null, () => api.createVmMachine(target, input));
-            const { disk_gb: _diskGb, ...settings } = input;
+            const { disk_gb: _diskGb, guest: _guest, ...settings } = input;
             return perform("edit", null, () => api.updateVmMachine(target, dialog.machine.machine_id, settings));
           }}
         />
@@ -448,7 +469,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         />
       )}
       {dialog?.type === "graphics" && (
-        <VmGraphicsDialog target={target} vmId={dialog.vmId} name={dialog.name} available={vmId === dialog.vmId && !!status?.graphics} onClose={closeDialog} />
+        <VmGraphicsDialog target={target} vmId={dialog.vmId} name={dialog.name} guest={dialog.guest} available={vmId === dialog.vmId && !!status?.graphics} onClose={closeDialog} />
       )}
     </>
   );

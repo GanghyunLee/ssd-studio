@@ -1,4 +1,4 @@
-"""격리된 VM의 호스트 선택과 전송. 실행 상태의 원본은 항상 대상 Linux의 QMP다."""
+"""격리된 VM의 호스트 선택과 전송. 실행 상태는 대상 호스트에서 조회한다."""
 
 from __future__ import annotations
 
@@ -6,6 +6,7 @@ import asyncio
 import base64
 import hashlib
 import json
+import re
 import secrets
 import shlex
 import sys
@@ -31,6 +32,8 @@ MIN_ISO_BYTES = 512
 MAX_ISO_BYTES = 64 * 1024**3
 _UPLOAD_IDLE = 90.0
 _MAX_UPLOAD_REPLY = 16_384
+_MAX_WINDOWS_PREFIX = 256 * 1024
+_WINDOWS_REQUEST_BYTES = 4096
 _VERSIONED_ACTIONS = {
     "start",
     "create",
@@ -64,6 +67,15 @@ def _machine_name(name: str) -> str:
     return name
 
 
+def _windows_iso_name(name: str) -> str:
+    if name.isascii():
+        return name
+    # Windows QEMU 11.2 opens block files through narrow Win32 paths.
+    stem = re.sub(r"[^a-zA-Z0-9_-]+", "-", name[:-4]).strip("-")[:96] or "media"
+    suffix = hashlib.sha256(name.encode()).hexdigest()[:16]
+    return f"{stem}-{suffix}.iso"
+
+
 def _machine_id(value: str) -> str:
     if str(UUID(value)) != value:
         raise ValueError("가상 머신 ID가 올바르지 않습니다.")
@@ -73,6 +85,8 @@ def _machine_id(value: str) -> str:
 IsoName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_iso_filename)]
 MachineId = Annotated[str, Field(min_length=36, max_length=36), AfterValidator(_machine_id)]
 DiskGb = Annotated[int, Field(strict=True, ge=1, le=2048)]
+VmGuest = Literal["linux", "windows-server-2025"]
+VmPlatform = Literal["linux", "windows"]
 
 
 class VmMachineParameters(BaseModel):
@@ -80,6 +94,7 @@ class VmMachineParameters(BaseModel):
     boot: Literal["iso", "disk"]
     memory_mb: int = Field(strict=True, ge=256, le=65536)
     cpus: int = Field(strict=True, ge=1, le=32)
+    force_tcg: bool = Field(default=False, strict=True)
 
 
 class VmMachineSettings(VmMachineParameters):
@@ -95,6 +110,7 @@ class VmMachineSettings(VmMachineParameters):
 class VmMachine(VmMachineSettings):
     machine_id: MachineId
     disk_gb: DiskGb
+    guest: VmGuest = "linux"
 
 
 class VmIsoUpload(BaseModel):
@@ -106,6 +122,7 @@ class VmTarget(BaseModel):
     id: str
     label: str
     target_version: str | None
+    platform: VmPlatform
 
 
 class VmStatus(BaseModel):
@@ -115,7 +132,7 @@ class VmStatus(BaseModel):
     image: str | None
     images: list[str]
     qemu: bool
-    accelerator: Literal["kvm", "tcg"] | None
+    accelerator: Literal["kvm", "tcg", "whpx"] | None
     message: str
     machines: list[VmMachine] = Field(default_factory=list)
     isos: list[IsoName] = Field(default_factory=list)
@@ -124,6 +141,7 @@ class VmStatus(BaseModel):
     qemu_version: str | None = None
     qemu_img: bool = False
     kvm: bool = False
+    whpx: bool = False
     tcg: bool = False
     graphics: bool = False
     free_bytes: int = Field(default=0, ge=0)
@@ -131,10 +149,40 @@ class VmStatus(BaseModel):
 
 @cache
 def _helper() -> str:
-    # Linux에서 직접 읽을 수 있는 소스. Windows 명령줄 길이 제한을 위해 압축한다.
-    source = files("ssd_studio.services").joinpath("vm_host.py").read_bytes()
-    payload = base64.b64encode(zlib.compress(source)).decode("ascii")
+    # Windows에서도 WSL과 Linux SSH를 호출하므로 명령줄 크기를 줄인다.
+    package = files("ssd_studio.services")
+    source = b"\n".join(
+        package.joinpath(name).read_bytes() for name in ("vm_host.py", "vm_linux.py")
+    )
+    payload = base64.b64encode(zlib.compress(source + b"\nmain()\n")).decode("ascii")
     return f'import base64,zlib;exec(zlib.decompress(base64.b64decode("{payload}")))'
+
+
+@cache
+def _windows_sources() -> str:
+    package = files("ssd_studio.services")
+    common = package.joinpath("vm_host.py").read_bytes()
+    windows = b"\n".join(
+        package.joinpath(name).read_bytes() for name in ("vm_win_storage.py", "vm_windows.py")
+    )
+    return f"import sys; COMMON={common!r}; WINDOWS={windows!r}; "
+
+
+def _windows_bootstrap(request: str) -> tuple[str, bytes]:
+    if len(request) > _WINDOWS_REQUEST_BYTES:
+        raise InvalidRequestError("Windows VM 요청 길이가 한도를 넘었습니다.")
+    # 코드와 고정 너비 요청을 먼저 읽고 같은 버퍼에서 ISO 또는 콘솔 바이트를 이어 읽는다.
+    fixed_request = repr(request).ljust(_WINDOWS_REQUEST_BYTES + 2)
+    code = f"sys.argv=['ssd-studio-vm', {fixed_request}]; exec(COMMON); exec(WINDOWS); main()"
+    prefix = (_windows_sources() + code).encode("ascii")
+    if len(prefix) > _MAX_WINDOWS_PREFIX:
+        raise UnavailableError("Windows VM 시작 코드 길이가 한도를 넘었습니다.")
+    size = len(prefix)
+    bootstrap = (
+        f"import sys;code=sys.stdin.buffer.read({size});"
+        f"exec(code) if len(code)=={size} else sys.exit(1)"
+    )
+    return bootstrap, prefix
 
 
 def _unknown(environment_id: str, reason: str) -> VmStatus:
@@ -191,20 +239,30 @@ class VmService:
         return self._versions[environment_id]
 
     def targets(self) -> list[VmTarget]:
-        return [
-            VmTarget(
-                id=env.id,
-                label="로컬 Linux" if env.kind == "bash" else env.label,
-                target_version=self._version(env.id),
+        targets: list[VmTarget] = []
+        for env in self._environments.list():
+            if not env.available:
+                continue
+            platform: VmPlatform
+            if env.kind == "ssh":
+                platform = (
+                    "linux" if self._environments.shell_family(env.id) == "posix" else "windows"
+                )
+            elif env.kind == "powershell" and sys.platform == "win32":
+                platform = "windows"
+            elif env.kind == "wsl" or (env.kind == "bash" and sys.platform == "linux"):
+                platform = "linux"
+            else:
+                continue
+            targets.append(
+                VmTarget(
+                    id=env.id,
+                    label="로컬 Linux" if env.kind == "bash" else env.label,
+                    platform=platform,
+                    target_version=self._version(env.id),
+                )
             )
-            for env in self._environments.list()
-            if env.available
-            and (
-                (env.kind == "bash" and sys.platform == "linux")
-                or env.kind == "wsl"
-                or (env.kind == "ssh" and self._environments.shell_family(env.id) == "posix")
-            )
-        ]
+        return targets
 
     def _launch(
         self,
@@ -215,12 +273,22 @@ class VmService:
     ) -> tuple[Environment, LaunchSpec]:
         target = next((target for target in self.targets() if target.id == environment_id), None)
         if target is None:
-            raise InvalidRequestError("로컬 Linux, WSL2 또는 등록한 Linux SSH 호스트를 선택하세요.")
+            raise InvalidRequestError(
+                "로컬 Linux, Windows, WSL2 또는 등록한 SSH 호스트를 선택하세요."
+            )
         if action in _VERSIONED_ACTIONS and target_version != target.target_version:
             raise _environment_changed()
         env = self._environments.get(environment_id)
         data = json.dumps([action, value, env.kind == "wsl"]).encode()
-        argv = ["python3", "-I", "-c", _helper(), base64.b64encode(data).decode("ascii")]
+        request = base64.b64encode(data).decode("ascii")
+        if target.platform == "windows":
+            if action == "start":
+                raise InvalidRequestError(
+                    "Windows 실행 대상은 영구 가상 머신만 시작할 수 있습니다."
+                )
+            bootstrap, prefix = _windows_bootstrap(request)
+            return self._environments.windows_vm_launch(environment_id, bootstrap, prefix)
+        argv = ["python3", "-I", "-c", _helper(), request]
         if env.kind == "bash":
             return env, LaunchSpec(argv, "posix", unset_env=self._environments.protected_env)
         # 배포와 동일한 비대화형 전송 정책(고정된 배포판 또는 호스트 키 검증, PTY 없음).
@@ -249,6 +317,8 @@ class VmService:
                         environment_id,
                         "SSH 연결과 호스트 키, 공개 키 인증을 확인한 후 다시 조회하세요.",
                     )
+                if spec.stdin_prefix:
+                    return _unknown(environment_id, "Windows 대상에 Python 3.12 이상이 필요합니다.")
                 return _unknown(environment_id, "대상의 Linux 환경과 Python 3 설치를 확인하세요.")
             data = _host_reply(result.stdout)
             status = VmStatus.model_validate({**data, "environment_id": environment_id})
@@ -325,6 +395,10 @@ class VmService:
             raise InvalidRequestError(str(exc)) from exc
         if type(size) is not int or not MIN_ISO_BYTES <= size <= MAX_ISO_BYTES:
             raise InvalidRequestError("ISO 크기는 512바이트 이상 64GiB 이하여야 합니다.")
+        if not name.isascii() and any(
+            t.id == environment_id and t.platform == "windows" for t in self.targets()
+        ):
+            name = _windows_iso_name(name)
         _, spec = self._launch(
             environment_id, "upload", {"name": name, "size": size}, target_version
         )

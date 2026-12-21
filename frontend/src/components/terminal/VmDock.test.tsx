@@ -1,18 +1,18 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
-import type { VmMachine, VmStatus } from "../../api";
+import type { VmMachine, VmStatus, VmTarget } from "../../api";
 import { FakeWebSocket, jsonResponse, renderStudio } from "../../test/harness";
 import { VmDock } from "./VmDock";
 
-const targets = [
-  { id: "ssh:lab", label: "실험실 Linux", target_version: "original" },
-  { id: "wsl:Ubuntu 24.04", label: "Ubuntu 24.04", target_version: null },
+const targets: VmTarget[] = [
+  { id: "ssh:lab", label: "실험실 Linux", platform: "linux", target_version: "original" },
+  { id: "wsl:Ubuntu 24.04", label: "Ubuntu 24.04", platform: "linux", target_version: null },
 ];
 const stopped: VmStatus = {
   environment_id: "ssh:lab", state: "stopped", vm_id: null, machine_id: null, image: null, iso: null,
   images: ["guest.raw"], machines: [], isos: [], qemu: true, qemu_version: "QEMU 10.0", qemu_img: true,
-  kvm: true, tcg: true, graphics: false, free_bytes: 64 * 2 ** 30, accelerator: "kvm", message: "",
+  kvm: true, whpx: false, tcg: true, graphics: false, free_bytes: 64 * 2 ** 30, accelerator: "kvm", message: "",
 };
 const running: VmStatus = { ...stopped, state: "running", vm_id: "vm1", image: "guest.raw" };
 
@@ -178,7 +178,7 @@ it("distinguishes identically named disks and rejects a stale deletion confirmat
   try {
     const first: VmMachine = {
       machine_id: "037cb504-f021-47cc-a936-b62baec0781a", name: "Linux", iso: null,
-      boot: "disk", memory_mb: 1024, cpus: 1, disk_gb: 8,
+      boot: "disk", memory_mb: 1024, cpus: 1, disk_gb: 8, guest: "linux", force_tcg: false,
     };
     const second = { ...first, machine_id: "bbaf5182-c24b-4925-a6ee-90e5f59302b1" };
     let machines = [first, second];
@@ -210,7 +210,7 @@ it("distinguishes identically named disks and rejects a stale deletion confirmat
 it("creates separate persistent VMs and uses different IDs for machine settings and running power operations", async () => {
   const user = userEvent.setup();
   const alpine: VmMachine = {
-    machine_id: "alpine-machine", name: "Alpine", iso: "alpine.iso", boot: "iso", memory_mb: 2048, cpus: 2, disk_gb: 24,
+    machine_id: "alpine-machine", name: "Alpine", iso: "alpine.iso", boot: "iso", memory_mb: 2048, cpus: 2, disk_gb: 24, guest: "linux", force_tcg: false,
   };
   const debian: VmMachine = { ...alpine, machine_id: "debian-machine", name: "Debian", iso: null, boot: "disk" };
   let status = { ...stopped, isos: ["alpine.iso"], machines: [debian] };
@@ -269,15 +269,124 @@ it("creates separate persistent VMs and uses different IDs for machine settings 
   const scope = { environment_id: "ssh:lab", target_version: "original" };
   const execution = { ...scope, vm_id: "execution-id" };
   expect(calls.filter(({ method, path }) => method === "POST" && path.startsWith("/api/studio/vms/")).map(({ path, body }) => [path.replace("/api/studio/vms", ""), body])).toEqual([
-    ["/machines/create", { ...scope, name: "Alpine", iso: "alpine.iso", boot: "iso", memory_mb: 2048, cpus: 2, disk_gb: 24 }],
+    ["/machines/create", { ...scope, name: "Alpine", iso: "alpine.iso", boot: "iso", memory_mb: 2048, cpus: 2, disk_gb: 24, guest: "linux", force_tcg: false }],
     ["/machines/start", { ...scope, machine_id: "alpine-machine" }],
-    ["/machines/update", { ...scope, machine_id: "debian-machine", name: "Debian 13", iso: null, boot: "disk", memory_mb: 2048, cpus: 2 }],
+    ["/machines/update", { ...scope, machine_id: "debian-machine", name: "Debian 13", iso: null, boot: "disk", memory_mb: 2048, cpus: 2, force_tcg: false }],
     ["/machines/delete", { ...scope, machine_id: "debian-machine", confirmed: true }],
     ["/power", { ...execution, action: "shutdown" }],
     ["/power", { ...execution, action: "eject" }],
     ["/power", { ...execution, action: "reset", confirmed: true }],
     ["/power", { ...execution, action: "force", confirmed: true }],
   ]);
+});
+
+it("configures a persistent Windows Server VM and distinguishes its accelerator from the host default", async () => {
+  const user = userEvent.setup();
+  const machine: VmMachine = {
+    machine_id: "windows-machine", name: "Server", iso: "server.iso", boot: "iso",
+    memory_mb: 4096, cpus: 1, disk_gb: 64, guest: "windows-server-2025", force_tcg: false,
+  };
+  let status: VmStatus = {
+    ...stopped, environment_id: "ssh:windows", images: [], isos: ["server.iso"],
+    kvm: false, whpx: true, graphics: true, accelerator: "whpx",
+  };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": [
+        ...targets,
+        { id: "powershell", label: "로컬 PowerShell", platform: "windows", target_version: null },
+        { id: "ssh:windows", label: "실험실", platform: "windows", target_version: "windows-version" },
+      ],
+      "GET /api/studio/vms/status": ({ url }: { url: URL }) => {
+        const id = url.searchParams.get("environment_id");
+        if (id === "powershell") return { ...status, environment_id: id, whpx: false, accelerator: "tcg" };
+        return id === status.environment_id ? status : stopped;
+      },
+      "POST /api/studio/vms/machines/create": () => (status = { ...status, machines: [machine] }),
+      "POST /api/studio/vms/machines/update": () => (status = { ...status, machines: [{ ...machine, force_tcg: true }] }),
+      "POST /api/studio/vms/machines/start": () => (status = {
+        ...status, state: "running", vm_id: "server-execution", machine_id: machine.machine_id, accelerator: "tcg",
+      }),
+    },
+  });
+  const target = await screen.findByLabelText("VM 실행 대상");
+  await user.selectOptions(target, "ssh:lab");
+  await user.click(screen.getByRole("button", { name: "임시 이미지" }));
+  await user.selectOptions(target, "powershell");
+  expect(await screen.findByText("TCG", { exact: true })).toBeVisible();
+  expect(screen.queryByRole("button", { name: "임시 이미지" })).toBeNull();
+  expect(screen.queryByLabelText("게스트 이미지")).toBeNull();
+  await user.selectOptions(target, "ssh:windows");
+  expect(await screen.findByText("WHPX", { exact: true })).toBeVisible();
+  expect(screen.getByText("호스트 기본 가속기")).toHaveTextContent("WHPX");
+  await user.click(screen.getByRole("button", { name: "VM 만들기" }));
+  const create = within(screen.getByRole("dialog", { name: "VM 만들기" }));
+  await user.type(create.getByLabelText("VM 이름"), "Server");
+  await user.selectOptions(create.getByLabelText("설치 ISO"), "server.iso");
+  await user.selectOptions(create.getByLabelText("게스트 프로필"), "windows-server-2025");
+  expect(create.getByLabelText("메모리 (MiB)")).toHaveValue(4096);
+  expect(create.getByLabelText("메모리 (MiB)")).toHaveAttribute("min", "4096");
+  expect(create.getByLabelText("CPU 수")).toHaveValue(1);
+  expect(create.getByLabelText("디스크 용량 (GiB)")).toHaveValue(64);
+  expect(create.getByLabelText("디스크 용량 (GiB)")).toHaveAttribute("min", "32");
+  expect(create.getByRole("checkbox", { name: "TCG 강제 사용" })).not.toBeChecked();
+  expect(create.getByRole("checkbox", { name: "TCG 강제 사용" })).toHaveAccessibleDescription(/WHPX에서 Windows Server 2025 부팅이 멈추거나 불안정하면/);
+  await user.click(create.getByRole("button", { name: "만들기" }));
+  expect(await screen.findByText(/^Windows Server 2025 · 1 vCPU/)).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Server 설정" }));
+  const edit = within(screen.getByRole("dialog", { name: "VM 설정" }));
+  expect(edit.getByLabelText("게스트 프로필")).toHaveValue("Windows Server 2025");
+  expect(edit.getByLabelText("게스트 프로필")).toHaveAttribute("readonly");
+  await user.click(edit.getByRole("checkbox", { name: "TCG 강제 사용" }));
+  await user.click(edit.getByRole("button", { name: "저장" }));
+  const scope = { environment_id: "ssh:windows", target_version: "windows-version" };
+  expect(calls.find(({ path }) => path.endsWith("/machines/create"))?.body).toEqual({
+    ...scope, name: "Server", iso: "server.iso", boot: "iso", memory_mb: 4096, cpus: 1,
+    disk_gb: 64, guest: "windows-server-2025", force_tcg: false,
+  });
+  expect(calls.find(({ path }) => path.endsWith("/machines/update"))?.body).toEqual({
+    ...scope, machine_id: "windows-machine", name: "Server", iso: "server.iso",
+    boot: "iso", memory_mb: 4096, cpus: 1, force_tcg: true,
+  });
+  expect(await screen.findByText("TCG 강제 사용")).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "Server 설정" }));
+  expect(within(screen.getByRole("dialog")).getByRole("checkbox", { name: "TCG 강제 사용" })).toBeChecked();
+  await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "취소" }));
+  await user.click(screen.getByRole("button", { name: "Server 시작" }));
+  expect(await screen.findByText("실행 중 가속기")).toHaveTextContent("TCG");
+  expect(screen.queryByText("호스트 기본 가속기")).toBeNull();
+  await user.click(screen.getByRole("button", { name: "그래픽 콘솔 열기" }));
+  const graphics = within(screen.getByRole("dialog", { name: "그래픽 콘솔 · Server" }));
+  expect(graphics.getByRole("button", { name: "Ctrl+Alt+Del 보내기" })).toBeDisabled();
+});
+
+it("blocks Windows Server guest creation and start without graphics while preserving Linux creation", async () => {
+  const user = userEvent.setup();
+  renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": {
+        ...stopped, isos: ["server.iso"], free_bytes: 31 * 2 ** 30,
+        machines: [{
+          machine_id: "server", name: "Server", iso: "server.iso", boot: "iso",
+          memory_mb: 4096, cpus: 2, disk_gb: 64, guest: "windows-server-2025", force_tcg: false,
+        }],
+      },
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  expect(await screen.findByRole("button", { name: "Server 시작" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "VM 만들기" }));
+  const dialog = within(screen.getByRole("dialog", { name: "VM 만들기" }));
+  const guest = dialog.getByLabelText("게스트 프로필");
+  const submit = dialog.getByRole("button", { name: "만들기" });
+  await user.selectOptions(guest, "windows-server-2025");
+  expect(dialog.getByLabelText("CPU 수")).toHaveValue(2);
+  expect(dialog.getByText("이 실행 대상에서 그래픽 콘솔을 사용할 수 없습니다.")).toBeVisible();
+  expect(dialog.getByText(/32 GiB 이상의 여유 공간이 필요합니다/)).toBeVisible();
+  expect(submit).toBeDisabled();
+  await user.selectOptions(guest, "linux");
+  expect(submit).toBeEnabled();
 });
 
 it("streams an ISO as a binary body, shows progress, allows cancel and retry, and confirms deletion", async () => {

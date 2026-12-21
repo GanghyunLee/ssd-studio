@@ -306,3 +306,4 @@ class LaunchSpec:
     # 상속받은 환경에서 뺄 변수 이름. Provider API 키가 셸과 에이전트 Tool 출력으로 새지 않게 한다.
     # Windows에서는 대소문자를 구분하지 않고 비교한다.
     unset_env: tuple[str, ...] = ()
+    stdin_prefix: bytes = b""

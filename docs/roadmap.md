@@ -47,14 +47,18 @@
 
 ## 5. Virtual Machine Integration
 
-하단 도크에서 로컬 Linux·WSL2·등록한 Linux SSH 호스트를 선택한다. 설치 ISO를 전송하거나 대상에 준비한 ISO로 새 VM을 만들고 전용 qcow2 디스크에 OS를 설치할 수 있다. 대상 계정별로 여러 VM을 보관하고 한 대씩 실행한다. 임시 raw 스냅샷도 지원한다. 사용자는 그래픽·시리얼 콘솔을 열고 다시 연결할 수 있다. 게스트 네트워크와 장치 전달, 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
+하단 도크에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 한 대씩 실행한다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 게스트 네트워크와 장치 전달, 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
 
 ### 검증 환경
 
-Windows와 WSL2 Ubuntu에서 QEMU 10.2.1을 사용했다. 실행 계정에 KVM 권한이 없어 TCG로 검증했다. Studio에서 실제 AI 모델에 요청하지 않았다.
+로컬 Windows 10 x64에서는 Windows용 QEMU 11.2.0의 WHPX·TCG를 사용했다. WSL2 Ubuntu에서는 QEMU 10.2.1과 TCG를 사용했다. 실행 계정에 KVM 권한이 없었다. Studio에서 실제 AI 모델에 요청하지 않았다.
 
 | 실행 경로 | 실제 확인한 동작 |
 |---|---|
+| Windows → 네이티브 Windows QEMU | Microsoft Server 2025 Standard Evaluation x64 영문 ISO 8,152,356,864바이트 전송, WHPX·Westmere·1 vCPU·4096 MiB·64 GiB AHCI 설치, QMP ISO 분리, ACPI 종료, 디스크 단독 재시작과 첫 관리자 암호 설정 화면, RFB 1024×768 수신, 종료 후 qemu-img 검사 |
+| Windows → 임시 Windows 저장소 | 자동 가속과 TCG 강제 사용, 더미 ISO, 경로 교체 차단, Studio 서비스 재생성 후 중복 실행 거절, 시리얼 연결, RFB 인사말, 실행 중 매체 분리·삭제와 디스크 재시작 |
+| WSL2 Ubuntu → Windows Server 2025 | 같은 Microsoft ISO의 SHA-256 대조, TCG·max·2 vCPU·4096 MiB·64 GiB SATA VM에서 Windows Server Setup 언어 선택 화면까지 부팅 |
+| Windows OpenSSH 클라이언트 → Windows의 루프백 AsyncSSH 시험 서버 | CMD·PowerShell에서 [임시 VM 시작](../tests/integration/test_vm_windows_ssh.py)과 상태 조회, 그래픽 단절과 unknown, 시험 서버 재시작 후 같은 실행 UUID·디스크·ISO·가속기 확인과 RFB 재연결 |
 | WSL2 Ubuntu 안에서 Studio 서비스의 로컬 Linux 경로 실행 | Alpine virt ISO 전송, 영구 VM 생성, 그래픽 연결, 시리얼 로그인과 커널 버전 확인, 게스트 종료 |
 | Windows → WSL2 Ubuntu | 설치 ISO 업로드와 SHA-256 검증, 희소 qcow2 생성, Alpine Extended 오프라인 설치, ISO 분리, 디스크 단독 부팅과 파일 저장, 임시 raw 시리얼 회귀 검증 |
 | Chrome → Studio → WSL2 Ubuntu | Alpine virt ISO 업로드, VM 생성·시작, noVNC 입력·화면 확대·재접속, 로그인과 커널 버전 확인, 시리얼 콘솔 열기 |
@@ -62,11 +66,20 @@ Windows와 WSL2 Ubuntu에서 QEMU 10.2.1을 사용했다. 실행 계정에 KVM �
 
 [실제 VM 테스트](../tests/integration/test_vm_live.py)는 격리된 임시 홈과 자체 BIOS 시리얼 응답 이미지를 사용한다. 설치 시나리오는 [Alpine Extended 3.25.1 x86_64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-extended-3.25.1-x86_64.iso.sha256)의 공식 SHA-256을 확인한다. 게스트는 네트워크 인터페이스가 루프백뿐이고 9p·virtiofs 공유가 없음을 검사한다. 기본 테스트의 모의 응답·전송 검증과 구분해 [별도 실행](../README.md#격리된-qemu-가상-머신)한다.
 
+네이티브 Windows 자동 검증은 [실행 방법](vm-windows.md#검증-방법)과 [테스트](../tests/integration/test_vm_windows_live.py)를 참고한다. 이 PC에서 WHPX와 max CPU 조합은 2 vCPU 부팅 정지, 1 vCPU 설치 중 게스트 오류가 발생했다. WHPX는 Westmere로 변경해 1 vCPU로 설치했다. Windows 첫 관리자 암호는 설정하지 않았다. Windows 설치 데이터의 보존은 설치 매체 없는 재부팅으로 확인했고 게스트 로그인 후 사용자 파일 검증은 하지 않았다.
+
 ### 남은 작업
 
-- [로컬 및 원격 Windows 네이티브 QEMU 호스트](vm-windows.md)는 설계 단계다. Windows Server 2025 게스트 설치 호환성도 별도 검증한다.
+- 별도 PC의 Windows OpenSSH 서버에서 원격 시작과 SSH 강제 단절, 사용자 세션 변경, 대용량 ISO 취소를 검증한다. 다른 Windows 계정에서 소켓 접근 거절도 별도로 확인한다.
+- Windows Server 2025의 Linux·WSL2·TCG 전체 설치와 로그인 후 사용자 파일 보존, Windows WHPX 다중 vCPU 호환성을 검증한다.
 - 별도 물리 Linux 호스트, 외부망 SSH, KVM 가속 환경에서 검증한다.
 - 게스트 에이전트 제어, 가상 SSD 연결·해제, 저수준 NVMe 에뮬레이션을 검토한다. 실제 SSD 응답 수집과 재현은 4단계 후속 작업이다.
+
+### 후속 검토 — VM별 물리 디스크 연결
+
+- 기본 디스크는 계속 전용 가상 디스크다. 로컬 및 원격 SSH에서 호스트 → 게스트 조합은 Windows → Linux, Linux → Linux, Linux → Windows를 검토한다. ESXi와 컨트롤러 패스스루는 제외한다.
+- 사용자가 선택한 **실행 호스트의 전체 물리 디스크 목록**에서 모델·일련번호·용량·사용 상태를 확인하고 특정 VM에 연결할 디스크를 고른다. 시스템 디스크, 사용 중이거나 식별이 불확실한 디스크도 목록에 이유를 표시하고 연결을 차단한다.
+- 물리 디스크에 접근하는 매 실행·재연결 전에 호스트·VM·디스크의 현재 식별자와 쓰기 위험을 다시 보여주고 사용자의 명시적 동의를 받는다. 이전 승인이나 에이전트 허용 디스크 설정을 재사용하지 않는다. 원격 설정이나 디스크가 바뀌면 승인을 폐기한다. 호스트의 배타적 사용 해제와 종료 후 복구를 검증하기 전까지는 물리 디스크를 전달하지 않는다.
 
 ## 6. Advanced Emulation
 

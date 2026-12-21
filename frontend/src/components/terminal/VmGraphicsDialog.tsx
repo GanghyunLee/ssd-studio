@@ -1,6 +1,6 @@
 import type RFB from "@novnc/novnc";
 import { useEffect, useRef, useState } from "react";
-import type { VmTarget } from "../../api";
+import type { VmGuest, VmTarget } from "../../api";
 import { sessionEndFromClose } from "../../api/socket";
 import { vmGraphicsUrl } from "../../api/studio";
 import { sessionCheckFor, useStudioDeps } from "../../state/StudioContext";
@@ -19,11 +19,12 @@ interface VmGraphicsDialogProps {
   target: VmTarget;
   vmId: string;
   name: string;
+  guest: VmGuest;
   available: boolean;
   onClose: () => void;
 }
 
-export function VmGraphicsDialog({ target, vmId, name, available, onClose }: VmGraphicsDialogProps) {
+export function VmGraphicsDialog({ target, vmId, name, guest, available, onClose }: VmGraphicsDialogProps) {
   const { api, session } = useStudioDeps();
   const viewport = useRef<HTMLDivElement>(null);
   const fitControl = useRef<HTMLInputElement>(null);
@@ -105,6 +106,14 @@ export function VmGraphicsDialog({ target, vmId, name, available, onClose }: VmG
           화면에 맞춤
         </label>
         <Button size="sm" onClick={() => setExpanded((value) => !value)}>{expanded ? "원래 크기" : "크게 보기"}</Button>
+        {guest === "windows-server-2025" && (
+          <Button size="sm" disabled={!available || state !== "connected"} onClick={() => {
+            const client = clientRef.current;
+            if (!available || state !== "connected" || !client) return;
+            client.sendCtrlAltDel();
+            client.focus({ preventScroll: true });
+          }}>Ctrl+Alt+Del 보내기</Button>
+        )}
         <Button size="sm" disabled={!available} onClick={() => {
           setState("connecting");
           setAttempt((value) => value + 1);

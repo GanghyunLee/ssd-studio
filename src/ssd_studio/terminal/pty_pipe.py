@@ -12,6 +12,7 @@ from ssd_studio.services._proc import TREE_SPAWN_FLAGS, ProcessTree, child_env
 from ssd_studio.terminal.pty import WriteGate
 
 _DISCONNECT_GRACE = 0.5
+_PREFIX_TIMEOUT = 25.0
 
 
 class PipeBackend:
@@ -33,7 +34,38 @@ class PipeBackend:
             proc.kill()
             proc.communicate()
             raise
-        return PipeProcess(proc, tree)
+        process = PipeProcess(proc, tree)
+        if spec.stdin_prefix:
+            try:
+                _send_prefix(process, tree, spec.stdin_prefix)
+            except OSError:
+                process.close()
+                raise
+        return process
+
+
+def _send_prefix(process: PipeProcess, tree: ProcessTree, data: bytes) -> None:
+    # Windows Python 런처의 자식도 stdin을 보유하므로 연결 트리 전체를 종료한다.
+    timed_out = False
+
+    def interrupt() -> None:
+        nonlocal timed_out
+        timed_out = True
+        tree.kill()
+
+    deadline = threading.Timer(_PREFIX_TIMEOUT, interrupt)
+    deadline.start()
+    try:
+        process.write(data)
+    except OSError:
+        if not timed_out:
+            raise
+    finally:
+        # kill()이 Job 핸들을 사용하는 동안 호출자가 close()하지 않도록 기다린다.
+        deadline.cancel()
+        deadline.join()
+    if timed_out:
+        raise TimeoutError("시리얼 콘솔 연결 요청 전송 시간이 초과되었습니다.")
 
 
 class PipeProcess:

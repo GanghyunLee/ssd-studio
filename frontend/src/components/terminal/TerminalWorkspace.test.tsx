@@ -343,11 +343,11 @@ describe("TerminalWorkspace artifact terminals", () => {
     const { calls } = renderStudio(<TerminalWorkspace />, {
       bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
       routes: routes({
-        "GET /api/studio/vms/targets": [{ id: wsl.id, label: wsl.label, target_version: null }],
+        "GET /api/studio/vms/targets": [{ id: wsl.id, label: wsl.label, platform: "linux", target_version: null }],
         "GET /api/studio/vms/status": {
           environment_id: wsl.id, state: "running", vm_id: "vm1", machine_id: null, image: "guest.img", iso: null,
           images: ["guest.img"], machines: [], isos: [], qemu: true, qemu_version: "QEMU 10.0", qemu_img: true,
-          kvm: false, tcg: true, graphics: false, free_bytes: 64 * 2 ** 30,
+          kvm: false, whpx: false, tcg: true, graphics: false, free_bytes: 64 * 2 ** 30,
           accelerator: "tcg", message: "TCG로 실행합니다. 속도가 느릴 수 있습니다.",
         },
         "POST /api/studio/vms/console": console,

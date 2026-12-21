@@ -1,24 +1,49 @@
-# Windows 네이티브 QEMU 호스트 후속 설계
+# Windows 호스트 및 Windows Server 2025 게스트
 
-이 문서는 구현 전 제안이다. 현재 [VM 계약](architecture.md#55-격리된-qemu-가상-머신)은 Linux·WSL2·SSH Linux에서만 실행한다. Windows에서 Studio를 사용하는 경우 WSL2를 선택할 수 있다. Windows Server 설치 ISO를 Linux에서 실행하는 문제와 Windows PC를 QEMU 호스트로 쓰는 문제는 별도로 검증한다.
+[VM 계약 §5.5](architecture.md#55-격리된-qemu-가상-머신) · [사용법](../README.md#격리된-qemu-가상-머신) · [검증 기록](roadmap.md#5-virtual-machine-integration)
 
-## 실행 대상과 수명
+## 실행 호스트 준비
 
-1. 로컬 Windows와 등록된 Windows OpenSSH 호스트에 동일한 사용자 단위 호스트 프로그램을 둔다. [QEMU Windows 배포판](https://www.qemu.org/download/#windows) 중 지원 빌드와 버전을 고정해 검증한다. 실행 파일의 절대 경로·버전, qemu-img, 실제 WHPX 초기화, TCG, VGA/VNC 및 저장 공간을 탐지한다. 지원 여부를 확인할 때까지 시작 버튼을 활성화하지 않는다.
-2. VM 서비스는 기존 대상 버전과 작업 계약을 유지하고 실행 대상에 따라 Linux 또는 Windows 어댑터를 선택한다. Windows 셸의 명령줄에 VM 설정을 삽입하지 않는다. 원격에서는 고정된 프로그램을 비대화형 SSH로 실행하고 길이가 제한된 요청과 바이너리 본문을 표준 입출력으로 보낸다. 호스트 키 검증과 포워딩 금지, 보호 환경 변수 제거를 그대로 적용한다.
-3. SSH 연결을 처리하는 클라이언트와 VM 수명을 관리하는 로컬 프로그램을 분리한다. 계정 SID별로 하나의 관리 프로그램만 잠금을 얻고 QEMU를 시작한다. SSH 세션 종료로 QEMU가 함께 종료되지 않는지 실제 Windows OpenSSH에서 검증한다. 재접속 시 프로세스 ID만 믿지 않고 QMP UUID, 디스크 ID, ISO와 실제 실행 상태를 대조한다. 관리 프로그램 장애 후 확인이 불가능하면 중복 실행을 차단한다.
+| 호스트 | 준비 사항 | 기본 가속기 |
+|---|---|---|
+| Windows x64 | Python 3.12 이상, Windows PowerShell과 로컬 WMI 프로세스 생성 권한, 고정 로컬 NTFS, Unix 소켓을 지원하는 [Windows QEMU](https://www.qemu.org/download/#windows)와 qemu-img | [WHPX](https://www.qemu.org/docs/master/system/whpx.html), 초기화 불가 시 TCG |
+| Linux x86-64·WSL2 | Python 3, qemu-system-x86_64, qemu-img, /proc 및 Unix 소켓 | KVM, 초기화 불가 시 TCG |
 
-## 격리 조건
+Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 QEMU 11.2.0 x64다. 이 빌드의 실행 파일과 DLL, BIOS, VGA BIOS, keymaps를 포함한 share 폴더를 함께 설치한다. 실행 파일 검색 순서는 `%LOCALAPPDATA%\ssd-studio\qemu`, `%ProgramFiles%\qemu`, PATH의 절대 경로다. Studio 소스 실행에서는 현재 Python, 패키지 실행과 SSH에서는 PATH의 `python.exe`를 사용한다. WHPX를 사용하려면 Windows 기능에서 Windows 하이퍼바이저 플랫폼을 활성화한다. Studio가 OS 기능을 변경하지 않는다.
 
-- QMP·시리얼·VNC의 호스트 내부 Unix 소켓 지원과 사용자별 접근 통제를 먼저 검증한다. 하나라도 충족하지 못하면 현재 계약에서는 그 빌드를 사용하지 않는다. 대안 후보는 관리 프로그램이 소유한 상속 파이프와 사용자 SID로 제한하고 원격 연결을 거부하는 로컬 명명 파이프다. 채택 전에 QEMU 빌드의 양방향 통신 지원과 다른 계정의 접근 차단을 입증하고 계약 변경을 별도로 검토한다. 인증 없는 TCP 리스너로 대체하지 않는다.
-- 사용자 전용 ACL을 적용한 로컬 관리 폴더만 허용한다. UNC, 물리 장치 경로, 대체 데이터 스트림, 재분석 지점과 하드 링크를 거부한다. 검사한 핸들의 볼륨·파일 ID를 확인하고 실행 중 교체·삭제를 차단한다. QEMU에 전달할 때 같은 파일임을 보장할 수 없는 빌드는 차단한다. qcow2 형식·외부 참조 검사 및 ISO의 읽기 전용 정책은 동일하다.
-- 그래픽은 인증된 Studio WebSocket을 통해서만 제공한다. 콘솔은 사용자 전용이고 게스트 네트워크, 호스트 공유, 장치 전달을 사용하지 않는다.
+원격 호스트는 SSH 설정에 Windows의 경우 PowerShell 또는 CMD, Linux의 경우 POSIX 셸로 등록한다. 호스트 키와 공개 키 인증을 미리 준비한다. 홈과 실행 환경은 접속 계정 기준이다. 비대화형 로그인에서도 Python과 QEMU를 찾을 수 있어야 한다. 실행 대상에 따라 ISO와 VM 목록이 달라진다.
 
-## 인수 테스트
+## 설치와 재사용
 
-| 구분 | 통과 조건 |
-|---|---|
-| 로컬 Windows | WHPX·TCG 각각에서 오프라인 Linux 설치, ISO 분리, 디스크 재부팅, 파일 영속성 및 그래픽·시리얼 재접속 |
-| Windows OpenSSH | 대용량 ISO 전송 중 취소·실패, SSH 강제 단절, 호스트 설정 변경, Studio 재시작 후 같은 VM 복구와 중복 실행 차단 |
-| 격리 | 다른 Windows 사용자·네트워크에서 제어 채널 접근 실패, 링크·폴더 교체와 실행 중 삭제 거부, 호스트 장치·공유·게스트 네트워크 없음 |
-| Windows Server 2025 게스트 | [공식 하드웨어 요구 사항](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements)을 검토하고 CPU 기능, 펌웨어, 저장 장치 드라이버, 오프라인 설치 및 재부팅을 별도로 검증한다. virtio 드라이버가 필요하면 검증된 읽기 전용 드라이버 매체 또는 내장 드라이버로 인식하는 가상 컨트롤러를 검토한다. |
+1. 하단 가상 머신 도크에서 호스트를 선택하고 QEMU 버전, 가속기, 여유 공간을 확인한다. Windows에는 영구 VM만 표시된다. 새 디스크에 qemu-img가 필요하다.
+2. [Microsoft Windows Server 2025 x64 ISO](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)를 받아 **ISO 관리**에서 업로드한다. Windows QEMU가 비ASCII 파일명을 열지 못하는 경우가 있어 해당 이름은 대상 사본에만 ASCII 이름과 해시를 부여한다. 이름은 업로드 완료 화면에서 확인한다.
+3. **VM 만들기**에서 **Windows Server 2025**와 ISO 우선을 선택한다. Windows 호스트의 검증 설정은 1 vCPU, 4096 MiB RAM, 64 GiB qcow2다. **시작 → 그래픽 콘솔 열기**에서 설치한다. DVD 부팅 메시지가 표시되면 키를 누른다. 설치 프로그램이 재부팅할 때는 디스크가 우선이다.
+4. 설치 완료 후 **ISO 분리**를 선택한다. 게스트가 매체를 잠근 경우 정상 종료 후 설정에서 ISO를 분리한다. 로그인에 보안 키 조합이 필요하면 그래픽 콘솔의 **Ctrl+Alt+Del 보내기**를 사용한다. 같은 VM을 시작하면 같은 디스크를 사용한다.
+5. WHPX로 부팅이 멈추거나 게스트 오류가 발생하면 종료 후 VM 설정에서 **TCG 강제 사용**을 선택한다. 느린 소프트웨어 에뮬레이션이므로 설치와 초기 부팅에 시간이 오래 걸릴 수 있다. 전원 복구가 필요한 경우에는 상태를 먼저 다시 조회한다. 강제 종료와 리셋에는 데이터 손실 위험이 있다.
+
+공식 평가판은 180일 기한이다. [Microsoft 설치 안내](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)에 따르면 자동 종료를 피하려면 첫 10일 안에 인터넷으로 활성화해야 한다. Studio는 게스트 네트워크를 제공하지 않는다. 이 구성에서는 평가판의 무인 장기 운영을 보장할 수 없다.
+
+## 가상 하드웨어
+
+- [Microsoft 요구 사항](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements)의 x64, NX/DEP, CMPXCHG16b, LAHF/SAHF, PrefetchW, SSE4.2, POPCNT와 SLAT를 검토했다. Windows 프로필은 [QEMU CPU 모델](https://www.qemu.org/docs/master/system/qemu-cpu-models.html) 중 KVM에서 host, TCG에서 max, WHPX에서 Westmere를 요청한다. 가속기 초기화 성공만으로 모든 CPU 기능이나 보안 기능의 동작을 보장하지 않는다. 중첩 가상화는 검증 범위에서 제외한다.
+- BIOS와 q35의 ICH9 AHCI에 시스템 디스크와 읽기 전용 CD-ROM을 연결한다. QEMU의 `ide-hd,bus=ide.0`은 q35의 SATA 포트에 연결된다. Windows 기본 드라이버를 사용하므로 별도 VirtIO 드라이버 ISO를 연결할 필요가 없다. Linux 프로필은 기존 virtio-blk 구성을 유지한다. 프로필은 생성 후 고정한다.
+- 시스템 디스크는 최소 32 GiB, 메모리는 Studio에서 4096 MiB 이상을 요구한다. 기본 오프라인 설치는 [레거시 BIOS 부팅](https://learn.microsoft.com/en-us/windows-server/virtualization/hyper-v/plan/should-i-create-a-generation-1-or-2-virtual-machine-in-hyper-v) 경로를 이용한다. UEFI·Secure Boot·TPM을 요구하는 기능과 두 번째 드라이버 ISO는 제공하지 않는다.
+
+## 수명과 접근 제어
+
+- `vm_host.py`는 장치 구성, qcow2 검사, 전송 검증, QMP 협상과 상태 전이를 공유한다. `vm_linux.py`는 fdset과 flock을 사용하고 Windows는 `vm_win_storage.py`와 `vm_windows.py`를 사용한다. 대상에는 표준 라이브러리만 쓰는 독립 코드를 보낸다.
+- Windows SSH 명령은 Python을 격리 모드로 시작하고 길이가 제한된 표준 입력을 읽는다. 사용자 요청은 고정 폭의 인코딩된 데이터로 전달한다. ISO 바이트 또는 콘솔 데이터가 뒤따른다. 비대화형 SSH는 호스트 키 검증, 포워딩 금지, 보호 환경 변수 제거와 설정 버전 검사를 적용한다.
+- Windows는 `%LOCALAPPDATA%\ssd-studio\vm` 아래 iso, machines, run 폴더에 소유자 SID만 허용한다. 경로 구성 요소의 재분석 지점과 장치·UNC·ADS·하드 링크를 거부한다. 삭제 공유를 거부한 파일·디렉터리 핸들로 경로를 고정하고 볼륨 및 파일 ID를 확인한다. Windows QEMU에는 고정된 run 기준 상대 경로만 전달한다. qcow2는 외부 참조를 거부하고 ISO는 raw 읽기 전용으로 연다.
+- 요청 잠금과 별도로 [WMI 프로세스 생성](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/create-method-in-class-win32-process)을 통해 실행 관리자를 시작한다. WMI는 요청의 Job과 독립적이다. 관리자는 계정 SID별 전역 뮤텍스와 파일 핸들을 유지한다. 관리자가 죽으면 전용 Job의 QEMU도 종료되므로 비정상 종료 시 파일시스템 손상 가능성이 있다. 호스트 재부팅 후에는 사용자가 VM을 다시 시작한다.
+- QMP·시리얼·VNC는 전용 run 폴더의 AF_UNIX만 사용한다. QMP UUID 협상, 시리얼 연결과 RFB 인사말까지 확인한다. 재접속하면 실행 잠금, QMP UUID, 디스크와 ISO의 실제 경로·식별자·형식·쓰기 권한을 대조한다. 확인할 수 없으면 변경을 차단한다. 네트워크 리스너, 물리 디스크, 호스트 공유 및 장치 전달이 없다. VM 제어는 인증한 Studio 사용자에게만 제공한다. 호스트 계정과 운영체제 관리자 및 QEMU 자체는 신뢰 경계 안에 있다.
+
+## 검증 방법
+
+같은 계정에서 실행 중인 Studio VM을 먼저 종료하고 PowerShell에서 두 테스트를 순차 실행한다.
+
+```powershell
+$env:SSD_STUDIO_VM_WINDOWS_LIVE = "1"
+uv run pytest tests/integration/test_vm_windows_live.py tests/integration/test_vm_windows_ssh.py
+```
+
+임시 LOCALAPPDATA에서 작은 더미 ISO와 실제 QEMU, WMI를 사용한다. 로컬 테스트는 프로세스 수명, 장치 구성과 전원을 검증한다. SSH 테스트는 Windows OpenSSH 클라이언트와 같은 PC의 임시 AsyncSSH 서버를 사용해 CMD 및 PowerShell로 VM을 시작하고, SSH 단절과 복구 전후의 실행 UUID와 그래픽 연결을 확인한다. 별도 Windows PC에서의 검증은 남아 있다. 실제 OS 설치와 키 입력 검증은 [별도 기록](roadmap.md#5-virtual-machine-integration)을 참고한다.

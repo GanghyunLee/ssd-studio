@@ -25,6 +25,7 @@ MAX_TIMEOUT = 3600.0
 # 주 프로세스가 끝난 뒤 파이프를 물고 있는 손자를 기다리는 시간.
 _DRAIN_GRACE = 2.0
 _KILL_GRACE = 10.0
+_PREFIX_TIMEOUT = 25.0
 _POLL = 0.2
 _CHUNK = 65536
 
@@ -101,10 +102,16 @@ class ExecService:
         if not 0 < timeout <= MAX_TIMEOUT:
             raise InvalidRequestError(f"timeout은 0초 초과 {MAX_TIMEOUT:.0f}초 이하여야 한다.")
         started = time.monotonic()
-        proc, tree = await self._spawn(spec, stdin if stdin is not None else subprocess.DEVNULL)
+        source = stdin if stdin is not None else subprocess.DEVNULL
+        proc, tree = await self._spawn(spec, subprocess.PIPE if spec.stdin_prefix else source)
         assert proc.stdout is not None and proc.stderr is not None
         out, err = _Capture(self._max_output), _Capture(self._max_output)
         pumps = asyncio.gather(out.pump(proc.stdout), err.pump(proc.stderr))
+        sender = (
+            asyncio.create_task(_send_stdin(ExecPipe(proc), spec.stdin_prefix, stdin))
+            if spec.stdin_prefix
+            else None
+        )
         timed_out = False
         try:
             timed_out = not await _wait_for_exit(proc, pumps, started + timeout)
@@ -129,6 +136,9 @@ class ExecService:
             if not pumps.done():
                 pumps.cancel()
             await asyncio.gather(pumps, return_exceptions=True)
+            if sender is not None:
+                sender.cancel()
+                await asyncio.gather(sender, return_exceptions=True)
         return ExecResult(
             exit_code=exit_code,
             stdout=out.text(),
@@ -146,6 +156,14 @@ class ExecService:
         pipe = ExecPipe(proc)
         errors = asyncio.create_task(_discard(proc.stderr))
         try:
+            if spec.stdin_prefix:
+                try:
+                    async with asyncio.timeout(_PREFIX_TIMEOUT):
+                        await pipe.write(spec.stdin_prefix)
+                except (OSError, TimeoutError) as exc:
+                    raise UnavailableError(
+                        "가상 머신 시작 요청을 대상에 보낼 수 없습니다."
+                    ) from exc
             yield pipe
         finally:
             # 먼저 EOF를 보내 호스트가 중단된 전송 파일을 정리하도록 한다.
@@ -205,6 +223,19 @@ class ExecService:
 async def _discard(stream: asyncio.StreamReader) -> None:
     while await stream.read(_CHUNK):
         pass
+
+
+async def _send_stdin(pipe: ExecPipe, prefix: bytes, source: BinaryIO | None) -> None:
+    try:
+        await pipe.write(prefix)
+        if source is not None:
+            while chunk := await asyncio.to_thread(source.read, _CHUNK):
+                await pipe.write(chunk)
+    except (BrokenPipeError, ConnectionResetError):
+        # The child may reject the request before reading the rest of stdin.
+        pass
+    finally:
+        pipe.stdin.close()
 
 
 async def _wait_for_exit(

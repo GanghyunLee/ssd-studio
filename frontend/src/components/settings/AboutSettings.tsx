@@ -56,7 +56,7 @@ const ROADMAP: {
   {
     stage: 5,
     title: "Virtual Machine Integration",
-    summary: "격리된 QEMU 영구 VM과 임시 이미지, 설치 ISO 관리, 사용자 시리얼 콘솔과 그래픽 콘솔",
+    summary: "Linux·Windows 호스트의 격리된 QEMU 영구 VM, Linux·Windows Server 2025 게스트 프로필, Linux 호스트의 임시 이미지, 설치 ISO 관리, 사용자 시리얼 콘솔과 그래픽 콘솔",
     remaining: "게스트 에이전트 제어, SSD 응답 재현",
     status: "partial",
   },

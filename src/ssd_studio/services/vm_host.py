@@ -1,27 +1,65 @@
-"""Linux 호스트에서 python3 -I -c로 실행할 독립 모듈. 표준 라이브러리만 사용한다."""
+"""대상에서 OS별 어댑터와 함께 독립 실행하는 공통 VM 제어. 표준 라이브러리만 사용한다."""
 
 from __future__ import annotations
 
 import base64
-import fcntl
 import hashlib
 import json
 import os
-import select
 import shutil
-import socket
-import stat
 import subprocess
 import sys
-import tempfile
 import time
 import uuid
-from contextlib import ExitStack, contextmanager, suppress
+from contextlib import contextmanager, suppress
 from pathlib import Path
+from typing import TYPE_CHECKING
 
-assert sys.platform != "win32"  # 이 모듈의 소스는 Linux에서만 실행한다.
+# Each isolated host receives exactly one OS adapter, executed in this namespace.
+if TYPE_CHECKING and sys.platform == "win32":
+    from ssd_studio.services.vm_win_storage import (
+        check_directory,
+        checked_file,
+        enter_run_dir,
+        file_id,
+        new_disk,
+        owned,
+        staging_file,
+        write_json,
+    )
+    from ssd_studio.services.vm_windows import (
+        QEMU_IMG,
+        connect,
+        control_lock_file,
+        current,
+        launch,
+        mounted_iso,
+        probe,
+        publish_iso,
+        relay,
+    )
+elif TYPE_CHECKING:
+    from ssd_studio.services.vm_linux import (
+        QEMU_IMG,
+        check_directory,
+        checked_file,
+        connect,
+        control_lock_file,
+        current,
+        enter_run_dir,
+        file_id,
+        launch,
+        mounted_iso,
+        new_disk,
+        owned,
+        probe,
+        publish_iso,
+        relay,
+        staging_file,
+        write_json,
+    )
 
-QEMU = "qemu-system-x86_64"
+SERVER = "windows-server-2025"
 BASE = ["-no-user-config", "-nodefaults", "-display", "none", "-monitor", "none", "-nic", "none"]
 IMAGES = Path("../images")
 MACHINES = Path("../machines")
@@ -32,45 +70,6 @@ RECORD = Path("instance.json")
 
 class Conflict(Exception):
     pass
-
-
-def check_directory(path, private=False):
-    info = path.lstat()
-    forbidden = 0o077 if private else 0o022
-    if not stat.S_ISDIR(info.st_mode) or info.st_uid != os.getuid() or info.st_mode & forbidden:
-        raise ValueError(f"소유자와 권한을 확인하세요 (권장 0700): {path}")
-
-
-def enter_run_dir():
-    os.umask(0o077)
-    root = Path.home()
-    for part in (".local", "share", "ssd-studio", "vm"):
-        root /= part
-        root.mkdir(mode=0o700, exist_ok=True)
-        check_directory(root)
-    for part in ("images", "iso", "machines", "run"):
-        path = root / part
-        path.mkdir(mode=0o700, exist_ok=True)
-        check_directory(path, private=part == "run")
-    os.chdir(root / "run")
-
-
-def owned(info):
-    return stat.S_ISREG(info.st_mode) and info.st_uid == os.getuid() and info.st_nlink == 1
-
-
-@contextmanager
-def checked_file(path, writable=False, minimum=0):
-    # O_PATH로 장치·FIFO를 작동시키지 않고 검증한 뒤 같은 inode만 연다.
-    fd = os.open(path, os.O_PATH | os.O_NOFOLLOW)
-    try:
-        info = os.fstat(fd)
-        if not owned(info) or info.st_size < minimum or (writable and info.st_mode & 0o022):
-            raise Conflict(f"파일 종류·소유권·링크·권한을 확인하세요: {path.name}")
-        with open(f"/proc/self/fd/{fd}", "r+b" if writable else "rb") as handle:
-            yield handle
-    finally:
-        os.close(fd)
 
 
 @contextmanager
@@ -90,17 +89,6 @@ def read_json(path):
         return data
 
 
-def write_json(path, data):
-    with tempfile.NamedTemporaryFile(dir=path.parent, delete=False) as tmp:
-        try:
-            tmp.write(json.dumps(data).encode())
-            tmp.flush()
-            os.fsync(tmp.fileno())
-            os.replace(tmp.name, path)
-        finally:
-            Path(tmp.name).unlink(missing_ok=True)
-
-
 def valid_filename(name):
     return (
         isinstance(name, str)
@@ -112,10 +100,17 @@ def valid_filename(name):
 
 
 def iso_name(name):
-    return valid_filename(name) and not name.startswith(".") and name.lower().endswith(".iso")
+    return (
+        valid_filename(name)
+        and not name.startswith(".")
+        and name.lower().endswith(".iso")
+        and (sys.platform != "win32" or name.isascii())
+    )
 
 
 def images(folder=IMAGES):
+    if sys.platform == "win32" and folder == IMAGES:
+        return []
     result = []
     for path in folder.iterdir():
         if folder == ISOS:
@@ -123,9 +118,15 @@ def images(folder=IMAGES):
                 continue
         elif not valid_filename(path.name) or path.suffix not in (".raw", ".img"):
             continue
-        info = path.lstat()
-        if owned(info) and info.st_size >= 512:
-            result.append(path.name)
+        try:
+            info = path.lstat()
+            if owned(info) and info.st_size >= 512:
+                if sys.platform == "win32":
+                    with checked_file(path, minimum=512):
+                        pass
+                result.append(path.name)
+        except (Conflict, OSError):
+            continue
     return sorted(result)
 
 
@@ -137,43 +138,6 @@ def media(name, folder):
 
 def free_bytes():
     return shutil.disk_usage(MACHINES).free
-
-
-def reclaim_staging(folder):
-    for path in folder.glob("*.part"):
-        if len(path.stem) != 32 or not all(c in "0123456789abcdef" for c in path.stem):
-            continue
-        try:
-            with checked_file(path) as old:
-                fcntl.flock(old, fcntl.LOCK_EX | fcntl.LOCK_NB)
-                path.unlink()
-        except (FileNotFoundError, BlockingIOError, Conflict):
-            continue
-
-
-@contextmanager
-def staging_file():
-    # O_TMPFILE에서는 전송 중 SSH나 헬퍼가 강제 종료되어도 파일이 남지 않는다.
-    try:
-        fd = os.open(ISOS, os.O_TMPFILE | os.O_WRONLY, 0o600)
-    except OSError:
-        # 익명 파일을 지원하지 않는 볼륨에서는 전송마다 잠금을 유지한다.
-        # 생성 직후 잠그기 전까지 다른 전송이 파일을 정리하지 못하게 한다.
-        with ExitStack() as stack:
-            with runtime_file("staging.lock") as lock:
-                fcntl.flock(lock, fcntl.LOCK_EX)
-                folder = ISOS / ".uploads"
-                folder.mkdir(mode=0o700, exist_ok=True)
-                check_directory(folder, private=True)
-                reclaim_staging(folder)
-                path = folder / f"{uuid.uuid4().hex}.part"
-                tmp = stack.enter_context(path.open("xb"))
-                stack.callback(path.unlink, missing_ok=True)
-                fcntl.flock(tmp, fcntl.LOCK_EX)
-            yield tmp
-    else:
-        with os.fdopen(fd, "wb") as tmp:
-            yield tmp
 
 
 def upload(value):
@@ -200,17 +164,7 @@ def upload(value):
             raise Conflict("ISO SHA-256 검증에 실패했습니다.")
         tmp.flush()
         os.fsync(tmp.fileno())
-        # linkat(AT_SYMLINK_FOLLOW)로 열린 inode만 공개하며, 기존 경로를 교체하지 않는다.
-        folder = os.open(ISOS, os.O_DIRECTORY)
-        try:
-            os.link(f"/proc/self/fd/{tmp.fileno()}", name, dst_dir_fd=folder, follow_symlinks=True)
-            if isinstance(tmp.name, str):
-                os.unlink(tmp.name)
-            os.fsync(folder)
-        except FileExistsError:
-            raise Conflict("같은 이름의 파일이 있습니다.") from None
-        finally:
-            os.close(folder)
+        publish_iso(tmp, target)
     return {"name": name, "sha256": digest.hexdigest()}
 
 
@@ -223,6 +177,8 @@ def machine_dir(machine_id):
 def settings(value):
     name, iso, boot = value["name"], value["iso"], value["boot"]
     memory, cpus = value["memory_mb"], value["cpus"]
+    guest = value.get("guest", "linux")
+    force_tcg = value.get("force_tcg", False)
     if (
         not isinstance(name, str)
         or not name.strip()
@@ -235,25 +191,37 @@ def settings(value):
         or not 256 <= memory <= 65536
         or type(cpus) is not int
         or not 1 <= cpus <= 32
+        or guest not in ("linux", SERVER)
+        or type(force_tcg) is not bool
     ):
         raise Conflict("가상 머신 설정을 확인하세요.")
-    return {"name": name.strip(), "iso": iso, "boot": boot, "memory_mb": memory, "cpus": cpus}
+    if guest == SERVER and (memory < 4096 or value.get("disk_gb", 32) < 32):
+        raise Conflict("Windows Server 2025에는 메모리 4096 MiB와 디스크 32 GiB 이상이 필요합니다.")
+    return dict(
+        name=name.strip(),
+        iso=iso,
+        boot=boot,
+        memory_mb=memory,
+        cpus=cpus,
+        guest=guest,
+        force_tcg=force_tcg,
+    )
 
 
 def machine(machine_id):
     folder = machine_dir(machine_id)
     check_directory(folder, private=True)
     info = read_json(folder / "machine.json")
-    disk = (folder / "disk.qcow2").lstat()
+    with checked_file(folder / "disk.qcow2") as handle:
+        identity = file_id(handle)
     if (
         info["machine_id"] != machine_id
         or type(info["disk_gb"]) is not int
         or not 1 <= info["disk_gb"] <= 2048
-        or not owned(disk)
-        or disk.st_ino != info["inode"]
+        or identity != info["inode"]
     ):
         raise Conflict("가상 머신 설정 또는 전용 디스크가 변경되었습니다.")
-    return dict(settings(info), machine_id=machine_id, disk_gb=info["disk_gb"], inode=disk.st_ino)
+    return dict(settings(info), machine_id=machine_id, disk_gb=info["disk_gb"], inode=identity)
 
 
 def inventory():
@@ -271,46 +239,54 @@ def inventory():
 
 
 def save_machine(value, create=False):
+    saved = None if create else machine(value["machine_id"])
+    if saved is not None:
+        value = {**saved, **value, "guest": saved["guest"]}
     info = settings(value)
     if info["iso"] and info["iso"] not in images(ISOS):
         raise Conflict("설치 ISO를 다시 선택하세요.")
-    if not create:
+    if saved is not None:
         folder = machine_dir(value["machine_id"])
-        write_json(folder / "machine.json", {**machine(value["machine_id"]), **info})
+        write_json(folder / "machine.json", {**saved, **info})
         return
     size = value["disk_gb"]
     if not info["iso"] or type(size) is not int or not 1 <= size <= 2048:
         raise Conflict("설치 ISO와 디스크 용량을 확인하세요.")
-    if not shutil.which("qemu-img"):
+    if not QEMU_IMG or not shutil.which(QEMU_IMG):
         raise Conflict("실행 대상에 qemu-img를 설치하세요.")
     if size * GIB > free_bytes():
         raise Conflict("디스크 용량보다 호스트의 여유 공간이 작습니다.")
     machine_id = str(uuid.uuid4())
     folder = machine_dir(machine_id)
-    folder.mkdir(mode=0o700)
+    # On Windows inherit the parent SID-only ACL. Python's special 0700 also grants administrators.
+    if sys.platform == "win32":
+        folder.mkdir()
+    else:
+        folder.mkdir(mode=0o700)
     # 새 전용 폴더의 배타적으로 생성한 파일만 qemu-img에 전달한다.
     disk = folder / "disk.qcow2"
     try:
-        with disk.open("xb+") as handle:
+        with new_disk(disk) as handle:
             fd = handle.fileno()
             result = subprocess.run(
                 [
-                    "qemu-img",
+                    QEMU_IMG,
                     "create",
                     "-f",
                     "qcow2",
                     "-o",
                     "compat=1.1",
-                    f"/proc/self/fd/{fd}",
+                    str(disk) if sys.platform == "win32" else f"/proc/self/fd/{fd}",
                     f"{size}G",
                 ],
-                pass_fds=(fd,),
+                pass_fds=() if sys.platform == "win32" else (fd,),
+                creationflags=subprocess.CREATE_NO_WINDOW if sys.platform == "win32" else 0,
                 capture_output=True,
                 timeout=10,
             )
             if result.returncode:
                 raise Conflict("qcow2 디스크를 만들지 못했습니다.")
-            info.update(machine_id=machine_id, disk_gb=size, inode=os.fstat(fd).st_ino)
+            info.update(machine_id=machine_id, disk_gb=size, inode=file_id(handle))
             check_qcow(handle, info)
             write_json(folder / "machine.json", info)
     except Exception:
@@ -322,9 +298,11 @@ def save_machine(value, create=False):
 def check_qcow(handle, info):
     # qemu-img info 등 경로를 따라갈 수 있는 판독기를 먼저 호출하지 않는다.
     # Studio가 생성한 v3 전용. backing offset/size, 외부 데이터 파일(bit 2) 등 금지.
-    header = os.pread(handle.fileno(), 104, 0)
+    handle.seek(0)
+    header = handle.read(104)
+    handle.seek(0)
     if (
-        os.fstat(handle.fileno()).st_ino != info["inode"]
+        file_id(handle) != info["inode"]
         or len(header) != 104
         or header[:8] != b"QFI\xfb\x00\x00\x00\x03"
         or any(header[8:20])
@@ -358,55 +336,15 @@ def delete_iso(value, record):
     (ISOS / name).unlink()
 
 
-def available(*args):
-    # -accel help에는 장치 접근 권한이 없는 KVM도 나온다. 실제 초기화를 확인한다.
-    try:
-        result = subprocess.run(
-            [QEMU, *BASE, *args, "-S", "-qmp", "stdio"],
-            input=b'{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n',
-            capture_output=True,
-            timeout=4,
-        )
-        return result.returncode == 0 and b'"return"' in result.stdout
-    except subprocess.TimeoutExpired:
-        return False
-
-
-def probe():
-    installed = bool(shutil.which(QEMU))
-    kvm = installed and available("-machine", "none", "-accel", "kvm")
-    tcg = installed and available("-machine", "none", "-accel", "tcg")
-    accel = "kvm" if kvm else "tcg" if tcg else None
-    version = None
-    graphics = False
-    if installed:
-        result = subprocess.run([QEMU, "--version"], capture_output=True, timeout=3)
-        version = result.stdout.decode(errors="replace").partition("\n")[0][:160]
-    if accel:
-        with tempfile.TemporaryDirectory(dir=".") as tmp:
-            # Unix 소켓 길이 제한을 피하도록 실제 실행과 마찬가지로 상대 경로를 사용한다.
-            graphics = available(
-                "-accel", accel, "-vga", "std", "-vnc", f"unix:{Path(tmp).name}/probe"
-            )
-    return {
-        "qemu": installed,
-        "qemu_version": version,
-        "qemu_img": bool(shutil.which("qemu-img")),
-        "accelerator": accel,
-        "kvm": kvm,
-        "tcg": tcg,
-        "graphics": graphics,
-    }
-
-
 def acceleration_note(caps):
     if not caps["qemu"]:
-        return f"{QEMU}를 실행 대상에 설치하세요."
+        return "실행 대상에 qemu-system-x86_64를 설치하세요."
+    native = "WHPX" if sys.platform == "win32" else "KVM"
     if caps["accelerator"] == "tcg":
-        return "KVM을 사용할 수 없어 TCG로 실행합니다. 속도가 느릴 수 있습니다."
+        return f"{native} 대신 TCG로 실행합니다. 속도가 느릴 수 있습니다."
     if not caps["accelerator"]:
-        return "KVM과 TCG를 초기화할 수 없습니다. QEMU 설치와 권한을 확인하세요."
-    return "KVM 가속을 사용합니다."
+        return f"{native}·TCG 및 콘솔 초기화에 실패했습니다. QEMU 설치와 권한을 확인하세요."
+    return f"{native} 가속을 사용합니다."
 
 
 def command(stream, name, **arguments):
@@ -422,163 +360,68 @@ def command(stream, name, **arguments):
 
 @contextmanager
 def monitor(vm_id):
-    with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(2)
-        conn.connect("qmp.sock")
-        with conn.makefile("rwb") as stream:
-            if "QMP" not in json.loads(stream.readline(65536)):
-                raise ValueError("QMP 인사말 오류")
-            command(stream, "qmp_capabilities")
-            if command(stream, "query-uuid")["UUID"].lower() != vm_id:
-                raise ValueError("QMP의 가상 머신 ID가 다릅니다.")
-            yield stream
+    with connect("qmp.sock") as conn, conn.makefile("rwb") as stream:
+        if "QMP" not in json.loads(stream.readline(65536)):
+            raise ValueError("QMP 인사말 오류")
+        command(stream, "qmp_capabilities")
+        if command(stream, "query-uuid")["UUID"].lower() != vm_id:
+            raise ValueError("QMP의 가상 머신 ID가 다릅니다.")
+        yield stream
 
 
-def current():
-    # VM 프로세스가 상속한 잠금은 SSH와 요청 수명에 무관하며 비정상 종료 시에도 풀린다.
-    with runtime_file("live.lock") as lock:
-        try:
-            fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        except BlockingIOError:
-            record = read_json(RECORD)
-            if (
-                not record.get("vm_id")
-                or bool(record.get("image")) == bool(record.get("machine_id"))
-                or record.get("accelerator") not in ("kvm", "tcg")
-            ):
-                raise ValueError("실행 중인 가상 머신의 식별 정보를 읽을 수 없습니다.") from None
-            return record
-    # 잠금 파일이 사라져도 살아 있는 QMP를 덮어쓰지 않는다.
-    with socket.socket(socket.AF_UNIX) as conn:
-        conn.settimeout(1)
-        try:
-            conn.connect("qmp.sock")
-        except (ConnectionRefusedError, FileNotFoundError):
-            return None
-        raise ValueError("잠금이 없는 QMP 연결을 발견했습니다.")
+def guest_options(config, accelerator):
+    if config and config["guest"] == SERVER:
+        cpu = {"kvm": "host", "whpx": "Westmere", "tcg": "max"}[accelerator]
+        return ["-machine", "q35", "-cpu", cpu]
+    return []
 
 
-def drives(stack, image, config):
-    if not config:
-        raw = stack.enter_context(media(image, IMAGES))
-        return [raw.fileno()], [
-            "-add-fd",
-            f"fd={raw.fileno()},set=1",
-            "-drive",
-            "file=/dev/fdset/1,if=virtio,format=raw,snapshot=on",
-        ]
-    folder = machine_dir(config["machine_id"])
-    handle = stack.enter_context(checked_file(folder / "disk.qcow2", writable=True))
-    check_qcow(handle, config)
-    fd = handle.fileno()
+def disk_options(config, filename):
     block = {
         "driver": "qcow2",
         "node-name": "ssdisk",
         "backing": None,
-        "file": {"driver": "file", "filename": "/dev/fdset/1"},
+        "file": {"driver": "file", "filename": filename},
     }
-    args = [
-        "-add-fd",
-        f"fd={fd},set=1,opaque={config['machine_id']}",
+    # q35의 ide.0은 ICH9 AHCI의 첫 SATA 포트다.
+    controller = "ide-hd,bus=ide.0" if config["guest"] == SERVER else "virtio-blk-pci"
+    return [
         "-blockdev",
         json.dumps(block),
         "-device",
-        "virtio-blk-pci,drive=ssdisk,id=system",
+        f"{controller},drive=ssdisk,id=system",
         "-boot",
         "order=c,once=d" if config["boot"] == "iso" else "order=cd",
     ]
-    fds = [fd]
-    if config["iso"]:
-        cd = stack.enter_context(media(config["iso"], ISOS))
-        fds.append(cd.fileno())
-        args.extend(
-            [
-                "-add-fd",
-                f"fd={cd.fileno()},set=3,opaque={hashlib.sha256(config['iso'].encode()).hexdigest()}",
-                "-drive",
-                "file=/dev/fdset/3,if=ide,id=ssiso,media=cdrom,format=raw,readonly=on",
-            ]
-        )
-    return fds, args
 
 
-def launch(image, config, caps):
+def cd_options(config, filename):
+    port = ",index=2" if config["guest"] == SERVER else ""
+    return [
+        "-drive",
+        f"file={filename},if=ide{port},id=ssiso,media=cdrom,format=raw,readonly=on",
+    ]
+
+
+def new_record(image, config, caps):
     vm_id = str(uuid.uuid4())
-    record = dict(
+    return dict(
         caps,
         vm_id=vm_id,
         image=image,
         machine_id=config and config["machine_id"],
         iso=config and config["iso"],
     )
-    with ExitStack() as stack:
-        fds, args = drives(stack, image, config)
-        lock = stack.enter_context(runtime_file("live.lock"))
-        log = stack.enter_context(runtime_file("launch.log"))
-        log.truncate(0)
-        fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        write_json(RECORD, record)
-        if caps["graphics"]:
-            args.extend(["-vga", "std", "-vnc", "unix:vnc.sock"])
-        # 새 세션과 상속된 잠금은 SSH 단절과 ExecService의 프로세스 그룹 정리를 견딘다.
-        proc = subprocess.Popen(
-            [
-                QEMU,
-                *BASE,
-                "-accel",
-                caps["accelerator"],
-                "-m",
-                str(config["memory_mb"] if config else 1024),
-                "-smp",
-                str(config["cpus"] if config else 1),
-                "-uuid",
-                vm_id,
-                "-add-fd",
-                f"fd={lock.fileno()},set=2",
-                *args,
-                "-qmp",
-                "unix:qmp.sock,server=on,wait=off",
-                "-serial",
-                "unix:serial.sock,server=on,wait=off",
-            ],
-            pass_fds=(*fds, lock.fileno()),
-            start_new_session=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
-            stderr=log,
-        )
-    for _ in range(100):
-        if proc.poll() is not None:
-            with checked_file(Path("launch.log")) as output:
-                detail = output.read(512).decode(errors="replace")
-            raise Conflict(f"QEMU가 종료되었습니다. {detail}")
-        try:
-            with monitor(vm_id) as stream:
-                command(stream, "query-status")
-                return record
-        except (FileNotFoundError, ConnectionRefusedError):
-            time.sleep(0.05)
-    raise TimeoutError("QMP 시작 대기 시간 초과")
 
 
-def mounted_iso(stream, record):
-    # UUID는 실행을 식별한다. fdset 태그로 영구 VM과 미디어도 실행 기록에 대조한다.
-    tags = {
-        item["fdset-id"]: fd.get("opaque")
-        for item in command(stream, "query-fdsets")
-        for fd in item["fds"]
-    }
-    if tags.get(1) != record.get("machine_id"):
-        raise ValueError("실행 중인 디스크의 가상 머신 ID가 다릅니다.")
-    if not record.get("machine_id"):
-        return None
+def check_blocks(stream, record, disk_name, iso_name):
     blocks = command(stream, "query-block")
     devices = {b["device"]: b.get("inserted", {}) for b in blocks}
     root = devices.get("", {})
     if (
         root.get("node-name") != "ssdisk"
         or root.get("drv") != "qcow2"
-        or root.get("file") != "/dev/fdset/1"
+        or root.get("file") != disk_name
         or root.get("ro") is not False
         or root.get("backing_file_depth") != 0
     ):
@@ -587,31 +430,13 @@ def mounted_iso(stream, record):
     if not cd:
         return None
     if (
-        cd.get("file") != "/dev/fdset/3"
+        cd.get("file") != iso_name
         or cd.get("drv") != "raw"
         or cd.get("ro") is not True
         or not record.get("iso")
-        or tags.get(3) != hashlib.sha256(record["iso"].encode()).hexdigest()
     ):
         raise ValueError("실행 중인 광학 드라이브를 확인할 수 없습니다.")
     return record["iso"]
-
-
-def relay(serial):
-    serial.settimeout(10)  # 입력을 읽지 않는 게스트에 재연결이 영구히 막히지 않게 한다.
-    while True:
-        readable, _, _ = select.select([0, serial], [], [])
-        if 0 in readable:
-            data = os.read(0, 16384)
-            if not data:
-                return
-            serial.sendall(data)
-        if serial in readable:
-            data = serial.recv(16384)
-            if not data:
-                return
-            sys.stdout.buffer.write(data)
-            sys.stdout.buffer.flush()
 
 
 def power(stream, record, value):
@@ -643,6 +468,7 @@ def power(stream, record, value):
 def status(record, state=None):
     if record:
         # 이전 버전이 시작한 raw VM에는 실행 UUID와 이미지, 가속기만 기록되어 있다.
+        assert state is not None
         data = dict(record)
         if "qemu" not in data:
             data = {**probe(), **data, "qemu": True, "graphics": False}
@@ -681,7 +507,7 @@ def control(action, value):
     if action == "upload":
         return upload(value)
     with runtime_file("control.lock") as control_lock:
-        fcntl.flock(control_lock, fcntl.LOCK_EX)
+        control_lock_file(control_lock)
         record = current()
         if action in ("start", "machine_start"):
             if record:
@@ -690,6 +516,12 @@ def control(action, value):
             if not caps["accelerator"]:
                 raise Conflict(acceleration_note(caps))
             config = machine(value["machine_id"]) if action == "machine_start" else None
+            if config and config["force_tcg"]:
+                if not caps["tcg"]:
+                    raise Conflict("이 VM에서 선택한 TCG를 초기화할 수 없습니다.")
+                caps["accelerator"] = "tcg"
+            if config and config["guest"] == SERVER and not caps["graphics"]:
+                raise Conflict("Windows Server 설치에는 그래픽 콘솔이 필요합니다.")
             record = launch(None if config else value, config, caps)
         elif action in ("stop", "power", "console", "graphics"):
             expected = value["vm_id"] if action == "power" else value
@@ -717,9 +549,8 @@ def control(action, value):
                 manage(action, value, record)
                 return status(dict(record, iso=iso), state)
         if action in ("console", "graphics"):
-            with socket.socket(socket.AF_UNIX) as conn:
-                conn.connect("vnc.sock" if action == "graphics" else "serial.sock")
-                fcntl.flock(control_lock, fcntl.LOCK_UN)
+            with connect("vnc.sock" if action == "graphics" else "serial.sock") as conn:
+                control_lock_file(control_lock, release=True)
                 return relay(conn)
         for _ in range(100):
             if current() is None:
@@ -731,7 +562,10 @@ def control(action, value):
 def main():
     action, value, wsl = json.loads(base64.b64decode(sys.argv[1]))
     try:
-        if sys.platform != "linux" or (wsl and "wsl2" not in os.uname().release.lower()):
+        if sys.platform == "win32":
+            if wsl or sys.version_info < (3, 12):
+                raise ValueError("Windows Python 3.12 이상이 필요합니다.")
+        elif sys.platform != "linux" or (wsl and "wsl2" not in os.uname().release.lower()):
             raise ValueError("Linux 또는 WSL2에서만 실행할 수 있습니다.")
         enter_run_dir()
         result = control(action, value)
@@ -745,7 +579,3 @@ def main():
             sys.exit(1)
     else:
         print(json.dumps(result))
-
-
-if __name__ == "__main__":
-    main()

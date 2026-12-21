@@ -135,7 +135,7 @@ Agent Tool ───────────┘            (StudioServices)
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 허용 디스크 지정 |
-| `VmService` | Linux 실행 대상, 임시 이미지·영구 VM·ISO 관리, QEMU 전원 제어 및 시리얼·그래픽 연결(5.5) |
+| `VmService` | Linux·Windows 실행 대상, 임시 이미지·영구 VM·ISO 관리, QEMU 전원 제어 및 시리얼·그래픽 연결(5.5) |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
 | `DiskService` | 실행 환경별 디스크 목록 조회(읽기 전용)·캐시, 허용 디스크 지정의 장치 식별 기록과 장치 바뀜 확인(5.4, 7.4) |
 | `ArtifactService` | 프로젝트별 CLI 산출물 등록, 명령 줄 생성, 사용자 실행(새 산출물 터미널, 9.3) |
@@ -396,23 +396,31 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 ### 5.5 격리된 QEMU 가상 머신
 
-- 하단 도크 **가상 머신**에서 사용자가 실행 대상과 해당 대상의 게스트 이미지를 선택한다. 대상은 Studio가 Linux에서 실행될 때의 로컬 Linux(`bash`), 탐지한 WSL 배포판(`wsl:<배포판>`, WSL2만), POSIX 셸로 등록한 SSH 호스트(`ssh:<id>`, Linux만)다. 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. WSL은 배포판을 명시하고 SSH는 기존 등록 설정과 OpenSSH의 비대화형 키 인증·호스트 키 검증을 사용한다. 보호 환경 변수를 제거한다. 대상에서 KVM 초기화가 가능한지 확인하고 실패 시 TCG 사용 가능 여부와 느려질 수 있음을 안내한다.
-- 실행 호스트의 계정별 전용 폴더 `~/.local/share/ssd-studio/vm/` 아래에 원본 `images/*.raw`·`*.img`(읽기 전용, 임시 스냅샷), 설치 미디어 `iso/*.iso`(읽기 전용 raw CD-ROM), 영구 VM `machines/<machine_id>/{machine.json,disk.qcow2}`와 잠금·소켓 `run/`을 둔다. x86-64 BIOS 게스트를 지원한다. qemu-img로 전용 희소 qcow2만 새로 만들고 덮어쓰지 않는다. 형식을 고정하고 [libvirt의 이미지 체인 보안 지침](https://libvirt.org/kbase/backing_chains.html)에 따라 backing·외부 데이터 파일을 거부한다. 경로 탈출·링크·장치·FIFO를 거부하고 소유권과 열린 inode를 검증한다. 관리 디스크는 VM과 함께만 삭제하고 ISO는 별도로 삭제한다.
+- 하단 도크 **가상 머신**에서 사용자가 실행 대상과 해당 대상의 게스트 이미지를 선택한다. 로컬 Linux(`bash`)·Windows(`powershell`), 탐지한 WSL2 배포판(`wsl:<배포판>`), 등록한 SSH 호스트(`ssh:<id>`)를 지원한다. SSH의 POSIX 셸은 Linux, PowerShell·CMD는 Windows 어댑터를 선택한다. 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. WSL은 배포판을 명시하고 SSH는 기존 등록 설정과 OpenSSH의 비대화형 키 인증·호스트 키 검증을 사용한다. 보호 환경 변수를 제거한다. Linux에서 KVM 초기화가 불가능하면 TCG 사용 가능 여부와 느려질 수 있음을 안내한다. Linux 저장소와 fd 규칙은 아래에, Windows 차이는 §5.5.2에 기술한다.
+- Linux 호스트의 계정별 전용 폴더 `~/.local/share/ssd-studio/vm/` 아래에 원본 `images/*.raw`·`*.img`(읽기 전용, 임시 스냅샷), 설치 미디어 `iso/*.iso`(읽기 전용 raw CD-ROM), 영구 VM `machines/<machine_id>/{machine.json,disk.qcow2}`와 잠금·소켓 `run/`을 둔다. x86-64 BIOS 게스트를 지원한다. qemu-img로 전용 희소 qcow2만 새로 만들고 덮어쓰지 않는다. 형식을 고정하고 [libvirt의 이미지 체인 보안 지침](https://libvirt.org/kbase/backing_chains.html)에 따라 backing·외부 데이터 파일을 거부한다. 경로 탈출·링크·장치·FIFO를 거부하고 소유권과 열린 inode를 검증한다. 관리 디스크는 VM과 함께만 삭제하고 ISO는 별도로 삭제한다.
 - QEMU 인수는 서버가 고정한다. 기본 장치·사용자 설정·모니터 셸·게스트 네트워크를 끈다. 실제 디스크·장치 passthrough, 폴더 공유, 포트 전달 및 임의 추가 옵션이 없다. QMP·시리얼과 선택적 VGA/VNC는 사용자 전용 Unix 소켓으로만 연결한다. [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html) 협상 후 실행 UUID, 상태, 영구 디스크와 CD-ROM 장착 상태를 확인한다. 호스트 계정 자체와 QEMU는 신뢰 경계 안에 있다.
 - 계정당 한 대만 실행한다. 호스트 파일 잠금과 실행별 UUID(`vm_id`, 영구 식별자 `machine_id`와 별개)를 사용한다. Studio·콘솔 연결과 VM 수명을 분리하고 SSH 단절·조회 실패 시 unknown으로 표시해 변경을 차단한다. 같은 대상의 QMP로 복구한다. 실행 중인 VM의 설정 변경·삭제를 거부하고 ISO 분리는 QMP로도 지원한다. ISO 우선은 QEMU를 시작할 때마다 첫 부팅에만 적용한다. 같은 프로세스의 재부팅은 디스크 우선이다. 분리하면 저장 설정도 디스크 부팅으로 바꾼다. 종료는 system_powerdown 요청 후 상태를 재조회하며 system_reset과 quit은 데이터 손상 경고와 명시적 확인을 거친다.
 - 사용자 인증 전용 `/api/studio/vms` 아래 기존 GET /targets, GET /status?environment_id=…, POST /start(임시 raw), /stop(임시 강제 종료), /console(시리얼 Terminal)을 유지한다. CLI 토큰은 허용하지 않는다. 상태 응답은 기존 environment_id,state,vm_id,image,images,qemu,accelerator,message에 `machines`(아래 설정 객체 배열), `isos:string[]`, `machine_id,iso,qemu_version`(문자열 또는 null), `qemu_img,kvm,tcg,graphics`(boolean), `free_bytes`(정수)를 추가한다. 영구 VM의 image는 null이다.
-- POST /machines/{create,update,delete,start}는 environment_id,target_version과 함께 create는 {name,iso,boot,memory_mb,cpus,disk_gb}, update는 disk_gb 대신 machine_id, delete는 machine_id와 confirmed:true, start는 machine_id를 받는다. machines 항목은 create 필드와 machine_id다. name 1–64자, iso는 파일명 또는 null(생성 시 필수), boot는 iso 또는 disk, 메모리 256–65536 MiB, CPU 1–32, 디스크 1–2048 GiB다. POST /power는 environment_id,target_version,vm_id,action(shutdown,reset,force,eject), reset·force는 confirmed:true를 받는다. POST /isos/delete는 environment_id,target_version,name,confirmed:true를 받는다. 모두 상태를 반환한다.
+- POST /machines/{create,update,delete,start}는 environment_id,target_version과 함께 create는 {name,iso,boot,memory_mb,cpus,disk_gb,guest?,force_tcg?}, update는 {machine_id,name,iso,boot,memory_mb,cpus,force_tcg?}, delete는 machine_id와 confirmed:true, start는 machine_id를 받는다. machines 항목은 create 필드와 machine_id다. name 1–64자, iso는 파일명 또는 null(생성 시 필수), boot는 iso 또는 disk, 메모리 256–65536 MiB, CPU 1–32, 디스크 1–2048 GiB다. POST /power는 environment_id,target_version,vm_id,action(shutdown,reset,force,eject), reset·force는 confirmed:true를 받는다. POST /isos/delete는 environment_id,target_version,name,confirmed:true를 받는다. 모두 상태를 반환한다.
 - POST /isos/upload?environment_id=…&target_version=…&name=…&size=… 는 브라우저의 `application/octet-stream` 본문(512 B–64 GiB, 대소문자 무관 .iso)을 대상에 스트리밍한다. 전송 진행률과 취소를 제공하며 길이 및 Studio와 대상 간 SHA-256 일치 확인 후에만 새 파일을 공개하고 {name,sha256}을 반환한다. WS /graphics?environment_id=…&target_version=…&vm_id=… 는 인증된 브라우저 noVNC와 잠금 안에서 실행 ID를 재검증한 호스트의 VNC 소켓 사이에서 RFB 바이너리만 중계한다(WebSocket 하위 프로토콜 `binary`). 그래픽과 시리얼은 에이전트에 노출하지 않는다.
 - SSH 호스트는 같은 ID로 접속 설정을 바꿀 수 있다. 도크는 설정 버전(`target_version`)이 달라지면 대상과 이미지를 다시 선택하게 한다. SSH 시작·영구 VM 변경·ISO 관리·전원·그래픽 요청에 버전이 없거나 현재 설정과 다르면 서버가 접속 전에 409 `environment_changed`로 거절한다. 표시 이름만 바뀌면 버전을 유지한다. 로컬·WSL은 버전이 `null`이다.
 - 시리얼은 `Terminal.vm_id`로 구분하는 사용자 전용 터미널이다. 셸 통합, 허용 디스크, 산출물 실행과 에이전트 도구·컨텍스트에서 제외한다. 탭을 닫으면 연결만 종료한다. SSD 응답 재현·게스트 에이전트 제어는 후속 범위다.
 
 #### 5.5.1 호스트 저장 및 콘솔 경계
 
-- 새 디스크는 전용 UUID 폴더 안에서 배타적으로 생성한다. [qcow2 v3 헤더](https://www.qemu.org/docs/master/interop/qcow2.html)의 가상 크기, backing offset/size, incompatible feature 비트(외부 데이터 파일 등)를 검사한다. 형식을 해석하는 도구에 전달하기 전에 검증한다. QEMU에는 확인한 파일 디스크립터만 넘긴다. 영구 디스크는 `-blockdev`의 file → qcow2, `backing: null`로 고정한다. 파일명은 QEMU 인수에 넣지 않는다.
+- 새 디스크는 전용 UUID 폴더 안에서 배타적으로 생성한다. [qcow2 v3 헤더](https://www.qemu.org/docs/master/interop/qcow2.html)의 가상 크기, backing offset/size, incompatible feature 비트(외부 데이터 파일 등)를 검사한다. 형식을 해석하는 도구에 전달하기 전에 검증한다. 영구 디스크는 `-blockdev`의 file → qcow2, `backing: null`로 고정한다. Linux에서는 파일명 대신 검증한 파일 디스크립터만 전달한다.
 - 전송은 SSH 산출물 배포와 같은 호스트 키 검증, 포워딩 금지, 비대화형 파이프 및 보호 환경 변수 제거를 적용한다. 배포와 달리 기존 ISO를 교체하지 않는다. 호스트 헬퍼에는 길이가 정해진 바이트와 32바이트 SHA-256을 보낸다. 전송 중에는 VM 제어 잠금을 점유하지 않는다. 익명 임시 파일(지원하지 않으면 .part)을 동기화한 후 단일 링크로 공개한다.
-- QMP `query-uuid`와 `query-fdsets`의 식별자, `query-block`의 장치·형식·쓰기 권한을 실행 기록과 대조한다. [QEMU 부팅 순서](https://www.qemu.org/docs/master/system/invocation.html)의 once 옵션과 [QMP](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html) eject를 사용한다. 게스트가 매체를 잠갔으면 강제로 분리하지 않는다.
+- QMP `query-uuid`의 실행 ID, Linux의 `query-fdsets` 식별자, `query-block`의 장치·형식·쓰기 권한을 실행 기록과 대조한다. [QEMU 부팅 순서](https://www.qemu.org/docs/master/system/invocation.html)의 once 옵션과 [QMP](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html) eject를 사용한다. 게스트가 매체를 잠갔으면 강제로 분리하지 않는다.
 - [noVNC RFB](https://github.com/novnc/noVNC/blob/master/docs/API.md)의 화면 맞춤과 재연결을 이용한다. [websockify](https://github.com/novnc/websockify)의 바이너리 중계처럼 양방향으로 전달하되 별도 공개 리스너는 없다. [virt-manager](https://github.com/virt-manager/virt-manager/blob/main/virtManager/details/console.py)와 [Cockpit Machines](https://github.com/cockpit-project/cockpit-machines)의 콘솔 선택과 전원 관리 흐름을 참고한다.
-- Windows 네이티브 실행은 [후속 설계](vm-windows.md)만 있다. 현재 Windows PC의 실행 경로는 WSL2 및 원격 Linux다.
+
+#### 5.5.2 Windows 호스트와 게스트
+
+- targets 항목에 `platform: "linux" | "windows"`, 상태에 `whpx: boolean`과 accelerator 값 `whpx`를 추가한다. Windows는 Python 3.12 이상과 QEMU x64가 필요하다. 가속기와 전용 Unix 소켓 초기화가 모두 성공한 경우에만 시작을 허용한다. WHPX를 우선하고 초기화 실패 시 TCG를 사용한다. 모든 호스트에서 qemu-img 탐지 결과는 새 디스크 생성에 적용한다. 기존 디스크는 호스트 어댑터가 직접 헤더를 확인한다.
+- Windows는 환경별 실행 명세 LaunchSpec의 선택적 `stdin_prefix: bytes`로 크기를 제한한 독립 Python 코드와 JSON 요청을 바이너리 스트림 앞에 전달한다. 로컬과 Windows OpenSSH에서 같은 프로그램을 사용한다. 원격 명령에 사용자 데이터가 없고 Linux 배포의 SSH 보안 옵션과 버전 검사를 그대로 적용한다. Windows 실행 관리자는 WMI로 요청의 Job과 독립 실행하며 계정별 잠금과 VM 파일 핸들을 유지한다. Studio 재시작·SSH 재접속 후에는 실행 기록, 잠금, QMP UUID와 실제 블록 장치·경로를 대조한다. 불일치하거나 잠금만 남았으면 변경을 차단한다.
+- Windows 저장소는 `%LOCALAPPDATA%\ssd-studio\vm`의 사용자 전용 ACL 아래 Linux와 같은 하위 구조를 쓴다. Windows에서는 영구 VM만 제공한다. 고정 로컬 NTFS 볼륨만 허용한다. UNC, 장치, ADS, 재분석 지점, 하드 링크를 거부하고 볼륨·파일 ID와 삭제 공유를 거부한 핸들로 검증한 파일만 고정된 run 기준 상대 경로와 고정 형식으로 전달한다. Windows QEMU의 코드 페이지 문제를 피하기 위해 Windows로 전송할 ISO 이름에 비ASCII 문자가 있으면 ASCII 부분과 원래 이름의 SHA-256 접미사로 사본을 저장한다. 업로드 응답의 name이 실제 저장 이름이다. QMP·VNC·시리얼은 이 계정만 접근하는 run 디렉터리의 AF_UNIX로만 연결한다. TCP 대체 경로는 없다. 자세한 수명과 검증 범위는 [Windows VM 문서](vm-windows.md)를 따른다.
+- 영구 VM 생성 및 목록에 `guest: "linux" | "windows-server-2025"`를 추가한다. 생략한 요청과 기존 파일은 linux다. 생성 후 프로필은 고정하며 수정·ISO 분리 때 보존한다. Windows Server 2025는 RAM 4096 MiB 이상, 디스크 32 GiB 이상, 그래픽 필수, BIOS와 q35 내장 SATA AHCI, 읽기 전용 SATA CD-ROM을 사용한다. Linux 게스트의 virtio 구성은 유지한다. KVM은 host, TCG는 max, WHPX는 Westmere CPU 모델을 사용한다. UEFI·TPM 및 드라이버 ISO는 제공하지 않는다.
+- 영구 VM 생성·수정과 목록의 `force_tcg: boolean`은 하드웨어 가속에서 부팅·설치가 불안정한 게스트를 위한 선택 설정이다. 기본은 false이며 수정 시 생략하면 저장된 값을 유지한다. true일 때는 TCG 초기화에 실패하면 시작을 거절한다. 상태의 accelerator는 정지 중에는 호스트 기본값, 실행 중에는 실제 사용 중인 가속기다.
+- Windows Server 게스트 로그인에는 연결된 그래픽 콘솔의 noVNC Ctrl+Alt+Del 전송 버튼을 사용한다. 일반 키 입력과 동일한 사용자 전용 RFB 세션을 거친다.
 
 ## 6. Agent 연동
 

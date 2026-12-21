@@ -12,10 +12,10 @@ import threading
 from collections.abc import AsyncIterator
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Literal
+from typing import Annotated, Literal, Self
 
 from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field
+from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
 from starlette.requests import ClientDisconnect
 
 from ssd_studio import __version__
@@ -54,6 +54,7 @@ from ssd_studio.services.vms import (
     DiskGb,
     IsoName,
     MachineId,
+    VmGuest,
     VmIsoUpload,
     VmMachineParameters,
     VmMachineSettings,
@@ -111,6 +112,13 @@ class VmMutation(VmDestination):
 class VmMachineCreate(VmMachineParameters, VmMutation):
     iso: IsoName
     disk_gb: DiskGb
+    guest: VmGuest = "linux"
+
+    @model_validator(mode="after")
+    def _validate_guest(self) -> Self:
+        if self.guest == "windows-server-2025" and (self.memory_mb < 4096 or self.disk_gb < 32):
+            raise ValueError("Windows Server 2025에는 4096 MiB RAM과 32 GiB 디스크가 필요합니다.")
+        return self
 
 
 class VmMachineUpdate(VmMachineSettings, VmMutation):

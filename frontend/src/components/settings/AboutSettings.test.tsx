@@ -24,7 +24,9 @@ it("shows persistent VMs, ISO management, and both consoles when available", () 
   const stage = screen.getByText("Virtual Machine Integration").closest("li");
   expect(stage).toHaveTextContent("일부 구현");
   expect(stage).toHaveTextContent("사용자 시리얼 콘솔");
-  expect(stage).toHaveTextContent("영구 VM과 임시 이미지, 설치 ISO 관리");
+  expect(stage).toHaveTextContent("Linux·Windows 호스트의 격리된 QEMU 영구 VM");
+  expect(stage).toHaveTextContent("Linux·Windows Server 2025 게스트 프로필");
+  expect(stage).toHaveTextContent("Linux 호스트의 임시 이미지, 설치 ISO 관리");
   expect(stage).toHaveTextContent("그래픽 콘솔");
   expect(stage).toHaveTextContent("남은 작업 · 게스트 에이전트 제어");
 });

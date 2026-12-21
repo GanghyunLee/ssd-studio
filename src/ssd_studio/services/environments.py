@@ -295,27 +295,7 @@ class EnvironmentService:
             host = self._ssh_host_for(environment_id)
             if host.remote_shell != "posix":
                 raise InvalidRequestError("SSH 배포에는 POSIX 원격 셸이 필요하다.")
-            ssh = self._require_ssh()
-            argv = [ssh, "-tt" if terminal else "-T", "-e", "none"]
-            for option in (
-                "BatchMode=yes",
-                "PreferredAuthentications=publickey",
-                "ConnectTimeout=15",
-                "ServerAliveInterval=10",
-                "ServerAliveCountMax=3",
-                "StrictHostKeyChecking=yes",
-                "ControlPath=none",
-                "ClearAllForwardings=yes",
-                "ForwardAgent=no",
-                "ForwardX11=no",
-                "PermitLocalCommand=no",
-                "RemoteCommand=none",
-            ):
-                argv.extend(("-o", option))
-            argv.extend((*_ssh_options(host), "--", host.host, command))
-            return _ssh_environment(host, ssh), LaunchSpec(
-                argv, "posix", unset_env=self._protected.names
-            )
+            return self._ssh_transfer_launch(host, command, terminal=terminal)
         shell = self._local_shell(environment_id)
         if shell.environment.kind != "wsl":
             raise InvalidRequestError("배포 대상은 SSH 또는 WSL 실행 환경이어야 한다.")
@@ -323,6 +303,52 @@ class EnvironmentService:
         argv = [shell.executable, "-d", shell.distro, "--cd", "~", "--exec", "sh", "-c", command]
         return shell.environment, LaunchSpec(
             argv, "posix", env={"WSL_UTF8": "1"}, unset_env=self._protected.names
+        )
+
+    def windows_vm_launch(
+        self, environment_id: str, bootstrap: str, prefix: bytes
+    ) -> tuple[Environment, LaunchSpec]:
+        if environment_id.startswith("ssh:"):
+            host = self._ssh_host_for(environment_id)
+            if host.remote_shell not in {"powershell", "cmd"}:
+                raise InvalidRequestError("Windows VM에는 PowerShell 또는 CMD 원격 셸이 필요하다.")
+            command = f'python.exe -I -c "{bootstrap}"'
+            env, spec = self._ssh_transfer_launch(host, command)
+            return env, replace(spec, stdin_prefix=prefix)
+        env = self.get(environment_id)
+        if env.kind != "powershell" or sys.platform != "win32":
+            raise InvalidRequestError("로컬 Windows 실행 환경을 선택하세요.")
+        python = "python.exe" if getattr(sys, "frozen", False) else sys.executable
+        return env, LaunchSpec(
+            [python, "-I", "-c", bootstrap],
+            "powershell",
+            unset_env=self._protected.names,
+            stdin_prefix=prefix,
+        )
+
+    def _ssh_transfer_launch(
+        self, host: SshHost, command: str, *, terminal: bool = False
+    ) -> tuple[Environment, LaunchSpec]:
+        ssh = self._require_ssh()
+        argv = [ssh, "-tt" if terminal else "-T", "-e", "none"]
+        for option in (
+            "BatchMode=yes",
+            "PreferredAuthentications=publickey",
+            "ConnectTimeout=15",
+            "ServerAliveInterval=10",
+            "ServerAliveCountMax=3",
+            "StrictHostKeyChecking=yes",
+            "ControlPath=none",
+            "ClearAllForwardings=yes",
+            "ForwardAgent=no",
+            "ForwardX11=no",
+            "PermitLocalCommand=no",
+            "RemoteCommand=none",
+        ):
+            argv.extend(("-o", option))
+        argv.extend((*_ssh_options(host), "--", host.host, command))
+        return _ssh_environment(host, ssh), LaunchSpec(
+            argv, host.remote_shell, unset_env=self._protected.names
         )
 
     def ssh_disk_query_launch(

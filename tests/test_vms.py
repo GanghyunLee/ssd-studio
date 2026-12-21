@@ -7,12 +7,14 @@ import hashlib
 import json
 import shlex
 import sys
+import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
-from unittest.mock import AsyncMock
+from typing import Literal
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from starlette.requests import Request
@@ -22,8 +24,11 @@ from starlette.websockets import WebSocketDisconnect
 from ssd_studio.api.studio import VmIsoUploadQuery, _upload_iso
 from ssd_studio.errors import InvalidRequestError
 from ssd_studio.models import Environment, ExecResult, LaunchSpec, Terminal
-from ssd_studio.services.environments import SshHostSpec, _Detected
-from ssd_studio.services.exec import ExecPipe
+from ssd_studio.services import vm_host
+from ssd_studio.services.environments import SshHostSpec, _Detected, _LocalShell
+from ssd_studio.services.exec import ExecPipe, ExecService
+from ssd_studio.services.vms import _windows_bootstrap
+from ssd_studio.terminal.pty_pipe import PipeBackend
 
 API = "/api/studio/vms"
 ORIGIN = "http://127.0.0.1:8765"
@@ -51,6 +56,7 @@ RUNNING = {
     "qemu_version": "QEMU emulator version 9.2.0",
     "qemu_img": True,
     "kvm": False,
+    "whpx": False,
     "tcg": True,
     "graphics": False,
     "free_bytes": 123456789,
@@ -79,8 +85,10 @@ def vm_api(make_studio, monkeypatch: pytest.MonkeyPatch):
 def test_targets_and_ssh_launch(vm_api) -> None:
     studio, target, run = vm_api
     client = studio.client
-    (item,) = client.get(f"{API}/targets").json()
+    item, windows = client.get(f"{API}/targets").json()
     assert item["id"] == target and item["label"] == "test" and item["target_version"]
+    assert item["platform"] == "linux"
+    assert windows["label"] == "win" and windows["platform"] == "windows"
     body = {"environment_id": target, "image": "boot.raw", "target_version": item["target_version"]}
     response = client.post(f"{API}/start", json=body)
     assert response.json() == {**RUNNING, "environment_id": target}
@@ -92,6 +100,149 @@ def test_targets_and_ssh_launch(vm_api) -> None:
     assert spec.argv[-2] == "linux.invalid"
     assert "boot.raw" not in spec.argv[-1] and "python3 -I" in spec.argv[-1]
     assert "2202" in spec.argv and "guest" in spec.argv
+
+
+@pytest.mark.parametrize("shell", ["cmd", "powershell"])
+def test_windows_ssh_requests_stay_on_stdin(vm_api, shell: Literal["cmd", "powershell"]) -> None:
+    studio, _, run = vm_api
+    host = studio.services.environments.create_ssh_host(
+        SshHostSpec(name=shell, host="new-windows.invalid", remote_shell=shell)
+    )
+    environment_id = f"ssh:{host.id}"
+    target = next(
+        item for item in studio.client.get(f"{API}/targets").json() if item["id"] == environment_id
+    )
+    destination = {"environment_id": environment_id, "target_version": target["target_version"]}
+    version = target["target_version"]
+    machine = {**MACHINE, "guest": "windows-server-2025", "memory_mb": 4096, "disk_gb": 32}
+    run.return_value = reply(
+        {
+            **RUNNING,
+            "image": None,
+            "images": [],
+            "machine_id": MACHINE_ID,
+            "whpx": True,
+            "accelerator": "whpx",
+            "machines": [{**machine, "machine_id": MACHINE_ID}],
+        }
+    )
+    response = studio.client.post(f"{API}/machines/create", json={**destination, **machine})
+    assert response.status_code == 200
+    assert response.json()["machines"][0]["guest"] == "windows-server-2025"
+    assert response.json()["accelerator"] == "whpx" and response.json()["whpx"]
+    spec = run.await_args.args[0]
+    assert spec.argv[-2] == "new-windows.invalid"
+    assert spec.argv[-1].startswith('python.exe -I -c "')
+    assert {"-T", "BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes"} <= set(
+        spec.argv
+    )
+    assert "PRIVATE_API_KEY" in spec.unset_env
+    request = spec.stdin_prefix.rsplit(b"sys.argv=['ssd-studio-vm', '", 1)[1].split(b"'", 1)[0]
+    assert request not in spec.argv[-1].encode()
+    assert json.loads(base64.b64decode(request)) == ["create", machine, False]
+
+    response = studio.client.get(f"{API}/status", params={"environment_id": environment_id})
+    assert response.status_code == 200
+    status_spec = run.await_args.args[0]
+    assert status_spec.argv == spec.argv
+    assert status_spec.stdin_prefix != spec.stdin_prefix
+    run.reset_mock()
+    assert (
+        studio.client.post(f"{API}/start", json={**destination, "image": "boot.raw"}).status_code
+        == 422
+    )
+    assert (
+        studio.client.post(
+            f"{API}/machines/create",
+            json={**destination, **machine, "target_version": version + "x"},
+        ).status_code
+        == 409
+    )
+    run.assert_not_awaited()
+
+
+@pytest.mark.asyncio
+async def test_windows_prefix_precedes_binary_input(vm_api, monkeypatch) -> None:
+    studio, _, _ = vm_api
+    executor = ExecService(studio.services.environments)
+    monkeypatch.setattr(
+        "ssd_studio.services.vms._windows_sources",
+        lambda: "import sys; COMMON=b''; WINDOWS=b'def main(): pass'; ",
+    )
+    bootstrap, prefix = _windows_bootstrap("c3RhdHVz")
+    spec = LaunchSpec(
+        [sys.executable, "-I", "-c", bootstrap + ";print(sys.argv[1])"],
+        "powershell",
+        stdin_prefix=prefix,
+    )
+    result = await executor.run_spec(spec)
+    assert result.exit_code == 0 and result.stdout.strip() == "c3RhdHVz"
+
+    stream_spec = replace(
+        spec,
+        argv=[
+            sys.executable,
+            "-I",
+            "-c",
+            bootstrap + ";sys.stdout.buffer.write(sys.stdin.buffer.read(4))",
+        ],
+    )
+    body = b"\x00\xff\x04\n"
+    async with executor.open_pipe(stream_spec) as pipe:
+        await pipe.write(body)
+        assert await pipe.stdout.readexactly(len(body)) == body
+    process = PipeBackend().spawn(stream_spec, 120, 30)
+    try:
+        assert process.write(body) == len(body)
+        assert process.read() == body
+    finally:
+        process.close()
+
+
+def test_serial_prefix_timeout_stops_descendant_holding_stdin(monkeypatch) -> None:
+    monkeypatch.setattr("ssd_studio.terminal.pty_pipe._PREFIX_TIMEOUT", 1.0)
+    # 입력을 읽지 않는 자손이 파이프를 상속한다. 부모만 종료하면 쓰기가 계속 막힌다.
+    script = (
+        "import subprocess, sys; "
+        "subprocess.run([sys.executable, '-I', '-c', 'import time; time.sleep(10)'], "
+        "stdin=sys.stdin)"
+    )
+    spec = LaunchSpec([sys.executable, "-I", "-c", script], "powershell", stdin_prefix=bytes(2**21))
+    started = time.monotonic()
+    with pytest.raises(TimeoutError, match="시리얼 콘솔"):
+        PipeBackend().spawn(spec, 120, 30)
+    assert time.monotonic() - started < 8
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 로컬 실행 대상")
+@pytest.mark.parametrize("frozen", [False, True])
+def test_windows_local_launch_uses_isolated_python(vm_api, monkeypatch, frozen: bool) -> None:
+    studio, _, run = vm_api
+    environment = Environment(
+        id="powershell", label="PowerShell", kind="powershell", location="local"
+    )
+    monkeypatch.setattr(
+        studio.services.environments,
+        "_detected",
+        _Detected(shells={"powershell": _LocalShell(environment, "powershell.exe")}, ssh="ssh"),
+    )
+    monkeypatch.setattr(sys, "frozen", frozen, raising=False)
+    run.return_value = reply(
+        {**RUNNING, "state": "stopped", "vm_id": None, "image": None, "images": []}
+    )
+    local = studio.client.get(f"{API}/targets").json()[0]
+    assert local == {
+        "id": "powershell",
+        "label": "PowerShell",
+        "platform": "windows",
+        "target_version": None,
+    }
+    status = studio.client.get(f"{API}/status", params={"environment_id": "powershell"})
+    assert status.status_code == 200
+    spec = run.await_args.args[0]
+    assert spec.argv[:3] == ["python.exe" if frozen else sys.executable, "-I", "-c"]
+    assert spec.unset_env == ("PRIVATE_API_KEY",)
+    assert spec.stdin_prefix
 
 
 def test_vm_start_rejects_retargeted_ssh_host_before_connecting(vm_api) -> None:
@@ -223,7 +374,11 @@ def test_persistent_vm_routes_use_fixed_host_actions(vm_api, route, action, data
     body = {**_target(vm_api), **data}
     response = studio.client.post(f"{API}/{route}", json=body)
     assert response.status_code == 200
-    assert response.json() == {**state, "environment_id": target}
+    assert response.json() == {
+        **state,
+        "machines": [{**MACHINE, "machine_id": MACHINE_ID, "guest": "linux", "force_tcg": False}],
+        "environment_id": target,
+    }
     assert _host_action(run.await_args.args[0]) == [action, data, False]
     run.reset_mock()
     body["target_version"] = "stale"
@@ -243,10 +398,14 @@ def test_persistent_vm_routes_use_fixed_host_actions(vm_api, route, action, data
         {"iso": ".hidden.iso"},
         {"boot": "network"},
         {"cpus": True},
+        {"force_tcg": "false"},
         {"cpus": 33},
         {"memory_mb": "1024"},
         {"memory_mb": 65537},
         {"disk_gb": 0},
+        {"guest": "unknown"},
+        {"guest": "windows-server-2025", "memory_mb": 4095, "disk_gb": 32},
+        {"guest": "windows-server-2025", "memory_mb": 4096, "disk_gb": 31},
         {"args": ["-nic", "user"]},
     ],
 )
@@ -268,6 +427,14 @@ def test_invalid_machine_settings_never_connect(vm_api, bad_settings) -> None:
             {
                 **{k: v for k, v in MACHINE.items() if k != "disk_gb"},
                 "machine_id": MACHINE_ID,
+                "guest": "windows-server-2025",
+            },
+        ),
+        (
+            "machines/update",
+            {
+                **{k: v for k, v in MACHINE.items() if k != "disk_gb"},
+                "machine_id": MACHINE_ID,
                 "iso": None,
             },
         ),
@@ -282,6 +449,78 @@ def test_invalid_vm_control_never_connects(vm_api, route, data) -> None:
     response = studio.client.post(f"{API}/{route}", json={**_target(vm_api), **data})
     assert response.status_code == 422
     run.assert_not_called()
+
+
+@pytest.mark.parametrize(
+    "accelerator, cpu", [("kvm", "host"), ("tcg", "max"), ("whpx", "Westmere")]
+)
+def test_windows_guest_devices(accelerator: str, cpu: str) -> None:
+    guest = {**MACHINE, "guest": vm_host.SERVER, "memory_mb": 4096, "disk_gb": 32}
+    settings = vm_host.settings(guest)
+    assert vm_host.guest_options(settings, accelerator) == ["-machine", "q35", "-cpu", cpu]
+    disk = vm_host.disk_options(settings, "/dev/fdset/1")
+    assert disk[0] == "-blockdev"
+    assert json.loads(disk[1]) == {
+        "driver": "qcow2",
+        "node-name": "ssdisk",
+        "backing": None,
+        "file": {"driver": "file", "filename": "/dev/fdset/1"},
+    }
+    assert disk[2:] == [
+        "-device",
+        "ide-hd,bus=ide.0,drive=ssdisk,id=system",
+        "-boot",
+        "order=c,once=d",
+    ]
+    assert vm_host.cd_options(settings, "/dev/fdset/3") == [
+        "-drive",
+        "file=/dev/fdset/3,if=ide,index=2,id=ssiso,media=cdrom,format=raw,readonly=on",
+    ]
+
+
+@pytest.mark.parametrize("limits", [{"memory_mb": 4095}, {"disk_gb": 31}])
+def test_host_enforces_windows_guest_minimum(limits: dict[str, int]) -> None:
+    with pytest.raises(vm_host.Conflict):
+        vm_host.settings(
+            {**MACHINE, "guest": vm_host.SERVER, "memory_mb": 4096, "disk_gb": 32, **limits}
+        )
+
+
+def test_legacy_linux_guest_keeps_devices() -> None:
+    settings = vm_host.settings(MACHINE)
+    assert settings["guest"] == "linux"
+    assert vm_host.guest_options(settings, "kvm") == []
+    assert vm_host.disk_options(settings, "/dev/fdset/1")[3] == (
+        "virtio-blk-pci,drive=ssdisk,id=system"
+    )
+    assert vm_host.cd_options(settings, "/dev/fdset/3") == [
+        "-drive",
+        "file=/dev/fdset/3,if=ide,id=ssiso,media=cdrom,format=raw,readonly=on",
+    ]
+
+
+def test_host_preserves_guest_on_update_and_eject(monkeypatch) -> None:
+    saved = {
+        **MACHINE,
+        "machine_id": MACHINE_ID,
+        "guest": vm_host.SERVER,
+        "memory_mb": 4096,
+        "disk_gb": 32,
+        "inode": 123,
+    }
+    write = Mock()
+    monkeypatch.setattr(vm_host, "machine", lambda _: saved)
+    monkeypatch.setattr(vm_host, "images", lambda _: [MACHINE["iso"]])
+    monkeypatch.setattr(vm_host, "write_json", write, raising=False)
+    monkeypatch.setattr(vm_host, "mounted_iso", lambda *_: False, raising=False)
+    vm_host.save_machine({**saved, "name": "Renamed", "guest": "linux"})
+    assert write.call_args.args[1]["name"] == "Renamed"
+    assert write.call_args.args[1]["guest"] == vm_host.SERVER
+    write.reset_mock()
+    vm_host.power(None, {"machine_id": MACHINE_ID, "iso": saved["iso"]}, {"action": "eject"})
+    settings = write.call_args_list[0].args[1]
+    assert settings["guest"] == vm_host.SERVER
+    assert settings["boot"] == "disk" and settings["iso"] is None
 
 
 def _stub_pipe(vm_api, monkeypatch, source: str) -> list[LaunchSpec]:

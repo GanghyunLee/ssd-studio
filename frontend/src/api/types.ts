@@ -201,7 +201,10 @@ export interface VmTarget {
   id: string;
   label: string;
   target_version: string | null;
+  platform: "linux" | "windows";
 }
+
+export type VmGuest = "linux" | "windows-server-2025";
 
 export interface VmMachineSettings {
   name: string;
@@ -209,14 +212,17 @@ export interface VmMachineSettings {
   boot: "iso" | "disk";
   memory_mb: number;
   cpus: number;
+  force_tcg?: boolean;
 }
 
 export interface VmMachineInput extends VmMachineSettings {
   disk_gb: number;
+  guest: VmGuest;
 }
 
 export interface VmMachine extends VmMachineInput {
   machine_id: string;
+  force_tcg: boolean;
 }
 
 export type VmPowerAction =
@@ -242,10 +248,11 @@ export interface VmStatus {
   qemu_version: string | null;
   qemu_img: boolean;
   kvm: boolean;
+  whpx: boolean;
   tcg: boolean;
   graphics: boolean;
   free_bytes: number;
-  accelerator: "kvm" | "tcg" | null;
+  accelerator: "kvm" | "whpx" | "tcg" | null;
   message: string;
 }
 

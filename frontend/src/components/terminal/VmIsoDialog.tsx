@@ -116,6 +116,9 @@ export function VmIsoDialog({ target, status, available, onRefresh, onTargetChan
             }}
           />
         </Field>
+        {target.platform === "windows" && file && /[^\x20-\x7e]/.test(file.name) && (
+          <p className="ss-muted">Windows QEMU 호환성을 위해 대상에 저장할 사본에는 영문·숫자와 파일명 해시를 사용합니다. 원본 이름은 유지됩니다.</p>
+        )}
         <div className="ss-vm-dock__row">
           <Button type="submit" variant="primary" size="sm" disabled={!file || uploading || !available}>ISO 업로드</Button>
           {uploading && <Button size="sm" onClick={() => uploadRef.current?.abort()}>업로드 취소</Button>}
