@@ -89,6 +89,7 @@ describe("NewTerminalMenu artifacts", () => {
       "build",
       "legacy",
       "gone",
+      "복사 후 실행…",
       "실행 파일 추가…",
       "실행 파일 관리…",
     ]);
@@ -144,6 +145,54 @@ describe("NewTerminalMenu artifacts", () => {
     const menu = await openMenu(user);
     await user.click(await within(menu).findByRole("menuitem", { name: /smart-log/ }));
     expect(await screen.findByRole("alert")).toHaveTextContent("실행 파일을 실행하지 못했습니다: Ubuntu를 사용할 수 없습니다");
+  });
+
+  it("confirms the source and WSL target, then shows an uncertain deployment without rerun", async () => {
+    const user = userEvent.setup();
+    const local = artifact({ id: "local", environment_id: "powershell", name: "배포 도구" });
+    const bodies: unknown[] = [];
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/ssh-hosts": [],
+        "GET /api/studio/projects/p1/artifacts": [local, build, smart],
+        "POST /api/studio/projects/p1/artifacts/local/deploy": ({ body }: { body: unknown }) => {
+          bodies.push(body);
+          const deployment = {
+            source_workspace_id: "w2",
+            source_path: `${worktree.path}\\out\\smart-log`,
+            target_environment: wsl,
+            target_path: "/tmp/한글 & file",
+            sha256: "a".repeat(64),
+            transfer: "verified",
+            execution: "unknown",
+            exit_code: null,
+            error: "대상에서 상태를 확인하세요.",
+          };
+          const terminal = terminalFixture({
+            id: "deployed", title: local.name, workspace_id: "w2", environment: wsl,
+            artifact_id: local.id, status: "exited", exit_code: null,
+          });
+          return { deployment, terminal: { ...terminal, deployment } };
+        },
+      }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    await user.click(await within(await openMenu(user)).findByRole("menuitem", { name: "복사 후 실행…" }));
+    const dialog = screen.getByRole("dialog", { name: "복사 후 실행" });
+    expect(within(dialog).getByLabelText("소스 Workspace")).toHaveValue(worktree.path);
+    const programs = within(dialog).getByLabelText("등록된 실행 파일");
+    expect(within(programs).getAllByRole("option")).toHaveLength(2);
+    expect(within(programs).queryByRole("option", { name: "build" })).not.toBeInTheDocument();
+    expect(bodies).toHaveLength(0);
+    await user.selectOptions(within(dialog).getByLabelText("대상 실행 환경"), wsl.id);
+    await user.type(within(dialog).getByLabelText("대상 파일 경로"), "/tmp/한글 & file");
+    await user.click(within(dialog).getByRole("button", { name: "복사 후 실행" }));
+    expect(await screen.findByRole("tab", { name: /배포 도구/, selected: true })).toBeInTheDocument();
+    expect(bodies).toEqual([{ workspace_id: "w2", environment_id: wsl.id, path: "/tmp/한글 & file" }]);
+    await user.click(screen.getByText(/전송 및 체크섬 확인 완료 · 실행 결과를 알 수 없음/));
+    expect(screen.getByText("a".repeat(64))).toBeVisible();
+    expect(screen.queryByRole("button", { name: "다시 실행" })).not.toBeInTheDocument();
+    expect(calls.some((call) => call.path.endsWith("/run"))).toBe(false);
   });
 
   it("shows only a disabled row without an active project", async () => {

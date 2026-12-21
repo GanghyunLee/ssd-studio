@@ -37,6 +37,7 @@ from ssd_studio.models import (
 )
 from ssd_studio.services import StudioServices, dialogs
 from ssd_studio.services.artifacts import ArtifactSpec
+from ssd_studio.services.deployments import DeploymentResult
 from ssd_studio.services.environments import (
     DiscoveredSshHost,
     SshHostSpec,
@@ -99,6 +100,14 @@ class ArtifactRunRequest(_Request):
     rows: int = 30
 
 
+class ArtifactDeployRequest(_Request):
+    workspace_id: str = Field(min_length=1, max_length=300)
+    environment_id: str = Field(min_length=1, max_length=300)
+    path: str = Field(min_length=1, max_length=4096)
+    cols: int = Field(default=120, ge=2, le=1000)
+    rows: int = Field(default=30, ge=1, le=500)
+
+
 class FolderDialogRequest(_Request):
     """`initial`: 처음 열 폴더. 있는 디렉터리의 절대 경로가 아니면 무시한다."""
 
@@ -125,7 +134,7 @@ class Features(BaseModel):
 
     freeze_dry: bool = False
     vm: bool = False
-    sds_cli: bool = False
+    sds_cli: bool = True
     codex: bool = True
 
 
@@ -328,6 +337,20 @@ def create_studio_router(services: StudioServices) -> APIRouter:
             project_id,
             artifact_id,
             workspace_id=body.workspace_id,
+            cols=body.cols,
+            rows=body.rows,
+        )
+
+    @router.post("/projects/{project_id}/artifacts/{artifact_id}/deploy")
+    async def deploy_artifact(
+        project_id: str, artifact_id: str, body: ArtifactDeployRequest
+    ) -> DeploymentResult:
+        return await services.deployments.deploy(
+            project_id,
+            artifact_id,
+            workspace_id=body.workspace_id,
+            environment_id=body.environment_id,
+            path=body.path,
             cols=body.cols,
             rows=body.rows,
         )

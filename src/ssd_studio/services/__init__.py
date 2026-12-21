@@ -13,6 +13,7 @@ from typing import TYPE_CHECKING
 from ssd_studio.errors import ConflictError, NotFoundError
 from ssd_studio.services._proc import ProtectedEnv
 from ssd_studio.services.artifacts import ArtifactService
+from ssd_studio.services.deployments import DeploymentService
 from ssd_studio.services.disks import DiskService
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.events import EventBus
@@ -38,9 +39,13 @@ class StudioServices:
     terminals: TerminalService
     disks: DiskService
     workspace_files: WorkspaceFilesService = field(init=False)
+    deployments: DeploymentService = field(init=False)
 
     def __post_init__(self) -> None:
         self.workspace_files = WorkspaceFilesService(self.projects)
+        self.deployments = DeploymentService(
+            self.artifacts, self.environments, self.exec, self.terminals
+        )
 
     async def remove_worktree(
         self,

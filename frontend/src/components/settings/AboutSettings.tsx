@@ -43,9 +43,9 @@ const ROADMAP: {
     stage: 3,
     title: "Agent Integration",
     summary:
-      "허용 디스크 도크·목록 확인, 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 변경 검토, 로컬 미리보기",
+      "허용 디스크와 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 검토와 미리보기, SSH·WSL 배포, sds 조회",
     remaining:
-      "실기 검증, 장치 접근 권한 제어, 공유 터미널 안정화, 산출물 배포, sds CLI, QEMU 격리 환경, 데스크톱 셸 패키징",
+      "실기 검증, 장치 접근 권한 제어, 공유 터미널 안정화, QEMU 격리 환경, 데스크톱 셸 패키징",
     status: "partial",
   },
   {

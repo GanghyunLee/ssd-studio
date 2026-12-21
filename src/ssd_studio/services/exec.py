@@ -11,7 +11,7 @@ import contextlib
 import subprocess
 import sys
 import time
-from typing import Any
+from typing import Any, BinaryIO
 
 from ssd_studio.errors import InvalidRequestError, UnavailableError
 from ssd_studio.models import ExecResult, LaunchSpec
@@ -75,6 +75,7 @@ class ExecService:
         spec: LaunchSpec,
         *,
         timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - 하위 프로세스 수명 한도
+        stdin: BinaryIO | None = None,
     ) -> ExecResult:
         if not 0 < timeout <= MAX_TIMEOUT:
             raise InvalidRequestError(f"timeout은 0초 초과 {MAX_TIMEOUT:.0f}초 이하여야 한다.")
@@ -83,7 +84,7 @@ class ExecService:
         try:
             proc = await asyncio.create_subprocess_exec(
                 *spec.argv,
-                stdin=subprocess.DEVNULL,
+                stdin=stdin if stdin is not None else subprocess.DEVNULL,
                 stdout=subprocess.PIPE,
                 stderr=subprocess.PIPE,
                 cwd=spec.cwd,

@@ -73,6 +73,7 @@ def create_app(
 
     guard = [Depends(auth.require_session)]
     app.include_router(auth.router())
+    app.include_router(auth.cli_router(), prefix=API_PREFIX)
     app.include_router(create_studio_router(services), prefix=API_PREFIX, dependencies=guard)
     app.include_router(
         create_update_router(services.data_dir, update_token), prefix=API_PREFIX, dependencies=guard

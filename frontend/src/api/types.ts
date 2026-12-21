@@ -134,6 +134,29 @@ export interface SshHost {
   remote_shell: ShellFamily;
 }
 
+export interface ArtifactDeployment {
+  source_workspace_id: string;
+  source_path: string;
+  target_environment: Environment;
+  target_path: string;
+  sha256: string | null;
+  transfer: "failed" | "verified";
+  execution: "not_started" | "starting" | "running" | "finished" | "unknown";
+  exit_code: number | null;
+  error: string | null;
+}
+
+export interface ArtifactDeployInput extends ArtifactRunInput {
+  workspace_id: string;
+  environment_id: string;
+  path: string;
+}
+
+export interface ArtifactDeployResult {
+  deployment: ArtifactDeployment;
+  terminal: Terminal | null;
+}
+
 export interface Terminal {
   id: string;
   title: string;
@@ -162,6 +185,7 @@ export interface Terminal {
   artifact_id: string | null;
   /** The command line an artifact terminal runs. */
   command: string | null;
+  deployment?: ArtifactDeployment | null;
 }
 
 /**

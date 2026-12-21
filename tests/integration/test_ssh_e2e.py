@@ -14,6 +14,7 @@
 from __future__ import annotations
 
 import asyncio
+import hashlib
 import os
 import sys
 import time
@@ -24,9 +25,11 @@ import pytest
 
 from ssd_studio.errors import ConflictError
 from ssd_studio.models import Terminal
+from ssd_studio.services import deployments
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.disks import LINUX_COMMAND, WINDOWS_SCRIPT, encoded_powershell
 from ssd_studio.services.environments import find_git_bash, find_posix_bash, find_ssh
+from ssd_studio.services.projects import workspace_id_for
 from ssd_studio.terminal import OutputEvent, StateEvent
 
 if TYPE_CHECKING:
@@ -140,6 +143,87 @@ async def test_remote_exit_status_ends_the_terminal(studio: SshStudio) -> None:
 
 
 # ---- 산출물 터미널 (docs 9.3) ----
+
+
+@pytest.mark.parametrize(
+    "case", ["success", "exit_255", "missing_parent", "integrity", "host_key", "disconnect"]
+)
+async def test_ssh_deploy_artifact(
+    studio: SshStudio, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    services = studio.services
+    project_dir = tmp_path / "project"
+    project_dir.mkdir()
+    source = project_dir / "실행 파일 'a&b.sh"
+    code = 255 if case == "exit_255" else 0
+    script = '#!/bin/sh\nprintf "%s\\n" "$1" > ran.txt\n'
+    if case == "disconnect":
+        script += "echo program_entered; sleep 60\n"
+    data = (script + f"exit {code}\n").encode()
+    source.write_bytes(data)
+    project = services.projects.register(str(project_dir))
+    artifact = services.artifacts.create(
+        project.id,
+        ArtifactSpec(
+            name="deploy",
+            path=source.name,
+            environment_id="gitbash" if sys.platform == "win32" else "bash",
+            args=["한글 'arg; $HOME &"],
+        ),
+    )
+    home = studio.server.home
+    name = "배포 파일 'a&$b.sh"
+    old = home / name
+    old.write_bytes(b"previous file")
+    if case == "integrity":
+        monkeypatch.setattr(deployments, "_hash_source", lambda _: "0" * 64)
+    if case == "host_key":
+        studio.trust_other_host_key()
+    result = await services.deployments.deploy(
+        project.id,
+        artifact.id,
+        workspace_id=workspace_id_for(project.path),
+        environment_id=studio.environment_id,
+        path=f"~/missing-parent/{name}" if case == "missing_parent" else f"~/{name}",
+        cols=120,
+        rows=30,
+    )
+    report = result.deployment
+    assert report.source_path == str(source)
+    assert report.target_environment.id == studio.environment_id
+    if case in ("success", "exit_255", "disconnect"):
+        assert result.terminal is not None, report
+        if case == "disconnect":
+            await studio.wait_screen(result.terminal.id, "program_entered")
+            for connection in list(studio.server.connections):
+                connection.abort()
+        finished = await studio.wait_state(result.terminal.id, lambda t: t.status == "exited")
+        assert finished.deployment is not None
+        if case == "disconnect":
+            assert finished.deployment.execution == "unknown"
+            assert finished.exit_code is None and finished.deployment.exit_code is None
+        else:
+            assert finished.deployment.execution == "finished", services.terminals.read_output(
+                finished.id
+            )
+            assert finished.exit_code == finished.deployment.exit_code == code
+        assert report.transfer == "verified" and report.sha256 == hashlib.sha256(data).hexdigest()
+        assert old.read_bytes() == data
+        assert (home / "ran.txt").read_text(encoding="utf-8").strip() == "한글 'arg; $HOME &"
+        assert len(studio.server.sessions) == 2
+    else:
+        assert result.terminal is None and report.execution == "not_started", report
+        assert report.transfer == "failed" and report.error
+        if case == "integrity":
+            assert "SHA-256" in report.error
+        if case == "host_key":
+            assert "호스트 키" in report.error
+        assert not services.terminals.list()
+        assert old.read_bytes() == b"previous file"
+        assert not (home / "ran.txt").exists()
+        assert len(studio.server.sessions) == (0 if case == "host_key" else 1)
+    if case != "disconnect":
+        assert not list(home.glob(".ssd-studio-*"))
 
 
 async def _run_artifact(

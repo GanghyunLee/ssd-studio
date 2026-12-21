@@ -1,11 +1,12 @@
-import { KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus } from "lucide-react";
+import { KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
-import type { Artifact, Environment } from "../../api";
+import type { Artifact, ArtifactDeployInput, ArtifactDeployResult, Environment, Workspace } from "../../api";
 import { useEnvironments, useRefreshEnvironments } from "../../state/catalog";
 import { useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import type { Resource } from "../../state/useResource";
 import { ArtifactEditor } from "../artifacts/ArtifactEditor";
+import { DeployArtifactDialog } from "../artifacts/DeployArtifactDialog";
 import { artifactCommandSummary } from "../artifacts/artifactText";
 import { useShell } from "../layout/shellContext";
 import { MenuButton, type MenuItem, type MenuSection } from "../ui/Menu";
@@ -74,22 +75,29 @@ export interface NewTerminalMenuProps {
   artifacts: Resource<Artifact[]>;
   /** Runs an artifact in a new artifact terminal. */
   onRunArtifact: (artifact: Artifact) => void;
+  onDeployArtifact: (artifact: Artifact, input: ArtifactDeployInput) => Promise<ArtifactDeployResult>;
 }
 
 /**
  * "+" of the tab strip: detected environments grouped by execution target, then the active
  * project's artifacts (architecture.md §9.2), then management.
  */
-export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact }: NewTerminalMenuProps) {
+export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const notify = useNotify();
   const { openSettings } = useShell();
-  const { activeProject, activeTerminal } = useSelection();
+  const { activeProject, activeTerminal, activeWorkspace } = useSelection();
   const { projects } = useProjects();
   // The project the add dialog registers in, fixed when it opened.
   const [addingTo, setAddingTo] = useState<string | null>(null);
+  const [deployingFrom, setDeployingFrom] = useState<Workspace | null>(null);
   const addingProject = addingTo === null ? null : (projects.data?.find((project) => project.id === addingTo) ?? null);
+  const deployable = (artifacts.data ?? []).filter((artifact) =>
+    artifact.kind === "program" && environments.data?.some(
+      (environment) => environment.id === artifact.environment_id && environment.location !== "remote",
+    ),
+  );
 
   // The project was unregistered (here or elsewhere) while the dialog was open: close it.
   useEffect(() => {
@@ -183,6 +191,14 @@ export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact }: NewTermina
     } else {
       items.push(disabledRow("artifacts-loading", "실행 파일 목록을 불러오는 중…"));
     }
+    if (deployable.length > 0 && activeWorkspace) {
+      items.push({
+        id: "deploy-artifact",
+        label: "복사 후 실행…",
+        icon: <Upload size={14} aria-hidden />,
+        onSelect: () => setDeployingFrom(activeWorkspace),
+      });
+    }
     items.push(
       {
         id: "add-artifact",
@@ -213,6 +229,15 @@ export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact }: NewTermina
           defaultEnvironmentId={activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
           onSaved={artifacts.reload}
           onClose={() => setAddingTo(null)}
+        />
+      )}
+      {deployingFrom && (
+        <DeployArtifactDialog
+          artifacts={deployable.filter((artifact) => artifact.project_id === deployingFrom.project_id)}
+          workspace={deployingFrom}
+          environments={environments.data ?? []}
+          onDeploy={onDeployArtifact}
+          onClose={() => setDeployingFrom(null)}
         />
       )}
     </>

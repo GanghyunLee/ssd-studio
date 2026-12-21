@@ -19,11 +19,12 @@
 
 from __future__ import annotations
 
+import re
 import secrets
 from collections import OrderedDict
 from typing import Literal
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Depends
 from starlette.exceptions import WebSocketException
 from starlette.requests import HTTPConnection
 from starlette.responses import HTMLResponse, PlainTextResponse, RedirectResponse, Response
@@ -38,6 +39,10 @@ WS_CLOSE_UNAUTHENTICATED = 4401
 WS_CLOSE_FORBIDDEN = 4403
 BOOTSTRAP_PREFIX = "/_studio/bootstrap/"
 _MAX_SESSIONS = 64
+_CLI_LIST_PATHS = frozenset(
+    f"/api/studio/{name}" for name in ("projects", "terminals", "environments")
+)
+_CLI_DISK_PATH = re.compile(r"/api/studio/environments/[^/]+/disks")
 
 Failure = Literal["forbidden", "unauthenticated"]
 
@@ -73,6 +78,7 @@ class StudioAuth:
         self.allowed_origins = frozenset(f"http://{host}" for host in self.allowed_hosts)
         # 오래된 세션부터 버린다. 값은 쓰지 않는다.
         self._sessions: OrderedDict[str, None] = OrderedDict()
+        self._cli_token: str | None = None
 
     @property
     def token(self) -> str:
@@ -90,6 +96,8 @@ class StudioAuth:
 
     def verify(self, conn: HTTPConnection) -> Failure | None:
         if not self._trusted_origin(conn):
+            return "forbidden"
+        if "authorization" in conn.headers:
             return "forbidden"
         session = conn.cookies.get(self.cookie_name)
         if not session or session not in self._sessions:
@@ -114,6 +122,9 @@ class StudioAuth:
 
     async def require_session(self, conn: HTTPConnection) -> None:
         """FastAPI 의존성. HTTP 라우트와 WebSocket 라우트 모두에 건다."""
+        if conn.scope["type"] == "http" and "authorization" in conn.headers:
+            self._require_cli_read(conn)
+            return
         failure = self.verify(conn)
         if failure is None:
             return
@@ -125,6 +136,41 @@ class StudioAuth:
         if failure == "forbidden":
             raise ForbiddenError(_FORBIDDEN_TEXT)
         raise UnauthenticatedError(_UNAUTHENTICATED_TEXT)
+
+    def _require_cli_read(self, conn: HTTPConnection) -> None:
+        path = conn.scope["path"]
+        if not self._trusted_origin(conn):
+            raise ForbiddenError(_FORBIDDEN_TEXT)
+        if conn.scope["method"] != "GET" or (
+            path not in _CLI_LIST_PATHS and not _CLI_DISK_PATH.fullmatch(path)
+        ):
+            raise ForbiddenError("이 경로에는 브라우저 사용자 세션이 필요하다.")
+        headers = conn.headers.getlist("authorization")
+        if (
+            self._cli_token is None
+            or len(headers) != 1
+            or not secrets.compare_digest(headers[0].encode(), f"Bearer {self._cli_token}".encode())
+        ):
+            raise UnauthenticatedError("유효한 sds 조회 토큰이 필요하다.")
+
+    def cli_router(self) -> APIRouter:
+        router = APIRouter(dependencies=[Depends(self.require_session)])
+
+        @router.get("/cli-token")
+        async def status() -> dict[str, bool | int]:
+            return {"active": self._cli_token is not None, "port": self.port}
+
+        @router.post("/cli-token")
+        async def issue() -> dict[str, str | int]:
+            self._cli_token = secrets.token_urlsafe(32)
+            return {"token": self._cli_token, "port": self.port}
+
+        @router.delete("/cli-token", status_code=204)
+        async def revoke() -> Response:
+            self._cli_token = None
+            return Response(status_code=204)
+
+        return router
 
     def protect(self, app: ASGIApp) -> ASGIApp:
         """마운트할 ASGI 앱(정적 파일, 에이전트 허브)에 같은 검사를 씌운다."""
@@ -158,7 +204,11 @@ class StudioAuth:
         @router.get(BOOTSTRAP_PREFIX + "{token}", include_in_schema=False)
         async def bootstrap(token: str, conn: HTTPConnection) -> Response:
             hosts = conn.headers.getlist("host")
-            if len(hosts) != 1 or hosts[0].lower() not in self.allowed_hosts:
+            if (
+                len(hosts) != 1
+                or hosts[0].lower() not in self.allowed_hosts
+                or "authorization" in conn.headers
+            ):
                 return PlainTextResponse(_FORBIDDEN_TEXT, status_code=403)
             if not secrets.compare_digest(token.encode(), self._token.encode()):
                 return PlainTextResponse(

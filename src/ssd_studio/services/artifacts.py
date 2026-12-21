@@ -281,6 +281,16 @@ class ArtifactService:
             artifact_id=artifact.id,
         )
 
+    async def deployment_source(
+        self, project_id: str, artifact_id: str, workspace_id: str
+    ) -> tuple[Artifact, str]:
+        artifact = self.get(project_id, artifact_id)
+        if artifact.kind != "program" or artifact.path is None:
+            raise InvalidRequestError("등록된 파일형 산출물만 복사할 수 있다.")
+        if self._environments.get(artifact.environment_id).location == "remote":
+            raise InvalidRequestError("Studio 호스트에서 읽을 수 있는 로컬·WSL 파일이 필요하다.")
+        return artifact, await self._workspace_path(project_id, workspace_id)
+
     # --- 내부 ---
 
     async def _workspace_path(self, project_id: str, workspace_id: str) -> str:

@@ -30,7 +30,7 @@ import subprocess
 import sys
 import time
 import warnings
-from collections.abc import AsyncIterator, Callable, Iterator
+from collections.abc import AsyncIterator, Callable, Coroutine, Iterator
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import Any
@@ -205,7 +205,7 @@ class SshServer:
             authorized_client_keys=(
                 asyncssh.import_authorized_keys(client_public) if self.password is None else None
             ),
-            process_factory=self._serve,
+            process_factory=self._start_session,
             encoding="utf-8",
             errors="replace",
             # PTY를 요청한 세션에서 tty 정규 모드를 흉내 낸다. 줄 길이 한도는 readline처럼 넉넉히.
@@ -232,6 +232,14 @@ class SshServer:
             asyncio.gather(*(session.finished.wait() for session in self.sessions)), 30
         )
 
+    def _start_session(self, process: asyncssh.SSHServerProcess[Any]) -> Coroutine[Any, Any, None]:
+        if process.term_type is None:
+            # Switch both the SSH channel and stream reader before they receive stdin.
+            # AsyncSSH keeps a separate copy of the encoding for joining buffered reads.
+            process.channel.set_encoding(None)
+            process._encoding = None
+        return self._serve(process)
+
     async def _serve(self, process: asyncssh.SSHServerProcess[Any]) -> None:
         term_type = process.term_type
         width, height = process.term_size[:2]
@@ -256,9 +264,6 @@ class SshServer:
         if session.command is not None:
             env[REMOTE_COMMAND_VAR] = session.command
         pty = session.term_type is not None
-        if not pty:
-            # PTY가 없는 세션은 바이트를 그대로 잇는다(원격 셸의 OEM 코드 페이지 출력도 그대로).
-            process.channel.set_encoding(None)
         options: dict[str, Any] = {
             "stdin": asyncio.subprocess.PIPE,
             "stdout": asyncio.subprocess.PIPE,
@@ -789,6 +794,7 @@ async def studio(
 
     original_command = EnvironmentService.command_terminal_launch
     original_query = EnvironmentService.ssh_disk_query_launch
+    original_deploy = EnvironmentService.deployment_launch
 
     def command_terminal_launch(
         self: EnvironmentService, environment_id: str, command: str, cwd: str | None
@@ -804,11 +810,18 @@ async def studio(
         environment, spec = original_query(self, environment_id, command)
         return environment, _isolated(spec, config, launches)
 
+    def deployment_launch(
+        self: EnvironmentService, environment_id: str, command: str, *, terminal: bool = False
+    ) -> tuple[Environment, LaunchSpec]:
+        environment, spec = original_deploy(self, environment_id, command, terminal=terminal)
+        return environment, _isolated(spec, config, launches)
+
     # create_services 전에 바꿔야 TerminalService가 바뀐 메서드를 받는다.
     monkeypatch.setattr(EnvironmentService, "terminal_launch", terminal_launch)
     monkeypatch.setattr(EnvironmentService, "exec_launch", exec_launch)
     monkeypatch.setattr(EnvironmentService, "command_terminal_launch", command_terminal_launch)
     monkeypatch.setattr(EnvironmentService, "ssh_disk_query_launch", ssh_disk_query_launch)
+    monkeypatch.setattr(EnvironmentService, "deployment_launch", deployment_launch)
     services = create_services(tmp_path / "data")
     host = services.environments.create_ssh_host(
         SshHostSpec(

@@ -116,13 +116,13 @@ ssd-studio/
 
 ```
 GUI(React) ──REST/WS──┐
-(향후) sds CLI ──REST──┼─> api/ ──> services/ ──> terminal/, git, subprocess
+sds CLI ────────REST──┼─> api/ ──> services/ ──> terminal/, git, subprocess
 Agent Tool ───────────┘            (StudioServices)
 ```
 
 - **Service API(`services/`)가 유일한 기능 구현부다.** REST 라우터와 Agent Tool은 얇은 어댑터다.
 - `services/`, `terminal/`, `safety/`는 `agent_*` 패키지와 FastAPI를 import하지 않는다. 터미널·장치·VM 기능이 특정 LLM/Agent SDK에 묶이지 않게 하기 위함이다. 테스트로 강제한다.
-- 향후 `sds` CLI는 실행 중인 서버의 REST API를 호출한다(터미널 세션이 서버 프로세스에 있으므로).
+- `sds` CLI는 현재 서버의 터미널 세션과 프로젝트·환경·디스크 목록을 조회한다(4.1).
 
 ### 3.2 Service API
 
@@ -229,6 +229,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
   - POSIX: ps나 `/proc/<pid>/cmdline`으로 다른 사용자가 볼 수 없게 URL을 인수로 넘기지 않는다. 0700 임시 디렉터리에 0600 HTML 파일을 만들어 그 `file://` 경로만 넘기고, 그 파일이 부트스트랩 주소로 이동시킨다. 파일은 120초 뒤나 종료 시 지운다.
 - `/api/**`, `/agent/**`와 모든 WebSocket은 쿠키, `Host`, `Origin`을 검증한다. 다른 웹사이트가 로컬 터미널에 접속하는 것을 막기 위함이다.
 - 개발 모드(`--dev`)에서는 Vite(5173) origin을 추가로 허용한다.
+- `sds`는 실행 중인 서버의 `127.0.0.1:<port>` REST API에 별도 `Authorization: Bearer <token>`을 보낸다. 브라우저 사용자가 설정에서 발급하거나 폐기한다. 서버 메모리에 조회 토큰 하나를 두고 재발급·폐기·재시작 시 이전 토큰을 무효화한다. 발급 응답에서만 토큰과 실제 API 포트를 돌려준다. CLI에는 `SDS_TOKEN` 환경 변수 또는 숨김 입력으로 전달한다. Studio가 만드는 터미널·실행 프로세스의 환경에서 `SDS_TOKEN`을 제거한다.
+- 조회 토큰은 `GET /api/studio/projects`, `GET /api/studio/terminals`, `GET /api/studio/environments`, `GET /api/studio/environments/{id}/disks`에만 허용한다. 기존 Host·Origin·Fetch Metadata 검사를 같이 적용한다. Authorization 헤더가 있으면 브라우저 쿠키로 권한을 올리지 않는다. 산출물 관리·실행·배포, 허용 디스크 변경, 승인 응답, 토큰 관리, 터미널 출력과 WebSocket은 기존 사용자 세션이 필요하다. 에이전트 `artifact_run`의 승인·원격 접속 판정은 7.5를 따른다.
 - 한계:
   - 토큰은 서버가 도는 동안 여러 번 쓸 수 있다. 다른 브라우저나 세션이 밀려난 뒤에 다시 들어올 다른 경로가 없어서다. 따라서 토큰을 본 사람은 서버가 도는 동안 세션을 만들 수 있다.
   - 토큰은 실행한 콘솔에 출력되고 브라우저 방문 기록에도 남는다.
@@ -262,6 +264,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | POST | `/projects/{id}/artifacts` | `{name, kind?, path?, command?, environment_id, args?, cwd?, description?}` → `Artifact`. 검증은 9.1 |
 | PUT/DELETE | `/projects/{id}/artifacts/{artifact_id}` | 수정(본문은 등록과 같다) / 삭제 |
 | POST | `/projects/{id}/artifacts/{artifact_id}/run` | `{workspace_id?, cols?, rows?}` → `Terminal`. 산출물을 새 산출물 터미널에서 실행한다(9.3). `workspace_id`(이 프로젝트 소속, 아니면 422)가 있으면 새 터미널을 그 Workspace에 두고 cwd 기본값과 상대 경로 산출물의 기준을 그 경로로 한다(`artifact.cwd`가 우선). 없으면 루트 Workspace. 그 밖의 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422다. 출력 캡처와 기존 터미널 실행은 에이전트 `artifact_run`에만 있다 |
+| POST | `/projects/{id}/artifacts/{artifact_id}/deploy` | `{workspace_id, environment_id, path, cols?, rows?}` → `{deployment, terminal}`. 전송 실패 시 `terminal`은 null이다. 사용자 세션 전용(9.10) |
+| GET/POST/DELETE | `/cli-token` | 설정의 조회 자격 증명. GET은 `{active, port}`, POST는 발급/교체 후 `{token, port}`, DELETE는 폐기(204). 사용자 세션 전용 |
 | POST | `/exec` | `{environment_id, command, cwd?, timeout?}` → `ExecResult` |
 | POST | `/dialogs/folder` | `{initial?}` → `{path: string \| null}`. 서버 기계에 폴더 선택 창(3.2 `pick_folder`, 제목 "폴더 선택 - SSD Studio")을 띄우고, 사용자가 고르거나 취소할 때까지 응답하지 않는다. 취소하면 `path: null`. `initial`(32,767자 이하)은 앞뒤 공백을 지우고, 있는 디렉터리의 절대 경로일 때만 처음 폴더로 쓴다. 한 번에 하나만 연다: 열려 있는 동안 온 요청은 409 `dialog_open`. Windows가 아닌 서버는 501 `unsupported`. 브라우저가 요청을 버리면(폼이 사라짐, 새로 고침. 0.5초마다 연결 끊김을 확인한다) 열린 창을 취소로 닫고, 창이 닫힐 때까지 잠금을 쥔다. 요청 작업이 취소되거나(서버 종료) 기다리다 예외가 나도 창을 닫고, 닫힐 때까지 최대 5초 잠금을 쥔다. 요청이 버린 창의 오류는 응답으로 갈 곳이 없어 로그에 남긴다. 서버를 정상 종료(Ctrl+C)하면 uvicorn은 다른 진행 중 요청처럼 이 요청이 끝날 때까지 기다리므로 열린 창을 닫아야 종료가 끝난다. 화면은 프로젝트 추가 폼의 "찾아보기…" 단추다. `/bootstrap`의 `host.os`가 `windows`일 때만 보인다. 누르면 응답이 올 때까지 단추가 진행 중(비활성)이고, 그동안 경로 칸은 읽기 전용이고 등록은 막힌다. 취소 단추와 Escape는 폼을 닫지 않고 요청을 중단해(`AbortSignal`) 서버가 열린 창을 닫게 한다. 폼이 사라져도(사이드바 "+") 요청을 중단한다. 중단 직후(서버가 끊김을 알아채고 창을 닫기 전, 1초 이내)에 다시 누르면 409일 수 있다. 고르면 경로 칸을 채우고 등록은 사용자가 누른다. 취소하면 그대로이고, 실패하면 폼의 다른 오류처럼 경로 칸 아래에 보인다. 처음 폴더는 경로 칸의 값(따옴표 제거)이다. 에이전트 Tool은 없다 |
 | GET | `/agent/providers` | `{providers: [{id, label, kind, available, reason?, managed, local_llm_id?}], config_path, error?}`. `config_path`는 사용자가 편집할 `providers.yaml`의 절대 경로, `error`는 파일 전체를 읽지 못한 이유. `managed`는 설정 화면에서 관리하는 Local LLM(`<data>/local-llms/`의 파일, 6)이면 true. `local_llm_id`는 그 파일을 가리키는 아래 `/agent/local-llms/{id}`의 id다(파일 이름이 id 규칙에 맞을 때만. 정상 항목에서는 `id`와 같다) |
@@ -404,7 +408,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md` 또는 `loop.md`)를 넣는다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks의 커밋 전 읽기 전용 리뷰 규칙은 모든 프로젝트와 Provider에 적용한다. 위임할 수 없으면 주 에이전트가 직접 리뷰한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
-- 구현되지 않은 기능(동결건조, VM, `sds`, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`와 같은 값에서 "이 빌드에 없는 기능" 절을 만든다.
+- 구현되지 않은 기능(동결건조, VM, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`와 같은 값에서 "이 빌드에 없는 기능" 절을 만든다.
 - 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
 
 #### 병렬 작업과 전환
@@ -1069,6 +1073,13 @@ Frontend(vitest):
 - 파일 트리는 Git 상태를 배지로 표시하고, 변경 경로를 포함한 폴더에 표시를 붙인다. 디스크에서 사라진 파일은 변경분 보기에서 확인할 수 있다. 상태는 파일 탭을 열거나 창에 다시 포커스가 올 때, 새로 고칠 때, 편집기의 저장이 성공할 때 다시 읽는다. 상태 조회가 실패해도 파일 탐색은 계속할 수 있다.
 - 트리에서 파일을 선택하면 중앙의 파일 탭에서 열고 기존 터미널과 대화를 유지한다. 파일 탭마다 저장되지 않은 내용을 메모리에 유지하며, 변경분·미리보기·계획 보기로 전환해도 다시 열 수 있다. 프로젝트나 Workspace를 오갈 때 열린 파일과 초안은 각 범위에만 연결한다. 저장 버튼과 `Ctrl+S`/`Cmd+S`로 저장하고, 닫기나 다시 읽기로 편집 내용을 버리기 전에 확인한다. 저장 충돌은 편집 내용을 유지한 채 표시한다.
 - Markdown 파일은 편집 화면에서 렌더링된 미리보기로 전환할 수 있다. 미리보기는 저장 전 초안을 반영하며 파일마다 전환 상태를 유지한다. Python, C, C++, Rust, CMake 소스는 파일 이름이나 확장자로 언어를 정하고 편집 중에도 현재 테마에 맞춰 문법을 강조한다.
+
+### 9.10 복사 후 실행
+
+- 터미널 + 메뉴의 **복사 후 실행…** 대화 상자에서 등록된 파일형 산출물, 소스 Workspace, 대상 환경과 파일 경로를 확인한다. Studio 호스트에서 읽을 수 있는 로컬·WSL 파일을 소스로 사용한다. 상대 경로는 소스 Workspace 기준이고 WSL의 Linux 절대 경로와 `~/`는 소스 배포판의 `wslpath`로 호스트 경로를 구한다. 기본 인수는 옮긴 파일에 그대로 전달한다. 실행 작업 폴더는 대상 파일의 부모다. 기존 메뉴의 바로 실행은 등록된 환경과 경로를 쓴다.
+- 대상은 WSL 배포판 또는 POSIX 셸로 등록된 SSH 호스트다. 대상 부모 폴더는 미리 만들어 둔다. Linux 절대 경로와 `~/` 경로를 받으며, WSL에서 Windows 드라이브 절대 경로를 주면 선택한 배포판의 `wslpath`로 변환한다. POSIX 도구(`sh`, `sha256sum`, `mv -T` 등)가 필요하다. SSH는 등록된 설정과 OpenSSH 설정을 사용하고, `BatchMode=yes`, `StrictHostKeyChecking=yes`로 접속한다. 신뢰된 호스트 키와 비대화형 공개 키 인증(키 파일 또는 SSH 에이전트)이 필요하다. GUI에서 호스트 키 확인 및 키 설정 조치를 안내한다.
+- `ArtifactService`에서 등록과 Workspace 소속을 확인한다. 배포는 소스 파일의 SHA-256을 구하고 `ExecService`로 대상 부모의 고유 임시 디렉터리에 바이트를 보낸다. 원격 체크섬과 일치한다는 응답을 받은 뒤에만 같은 대상 설정으로 산출물 터미널을 시작한다. 원격 셸은 대상 교체를 잠그고 체크섬을 다시 확인한 다음 임시 파일에 실행 권한을 주고 같은 파일시스템에서 원자적으로 이름을 바꾼 뒤 실행한다. 전송 실패 시 기존 파일을 건드리지 않는다. 임시 파일은 정상 종료와 처리 가능한 실패에서 정리하며, 강제 종료나 연결 단절 시 대상에 임시 디렉터리가 남을 수 있다.
+- 결과에는 소스 Workspace·파일 경로, 대상 환경·파일 경로, SHA-256, 전송 상태, 실행 상태와 확인된 종료 코드를 담는다. 실행 상태는 원격 셸의 완료 표식으로 판단한다. 단절 등으로 결과를 받지 못하면 실행 결과를 알 수 없음으로 표시한다. 배포 터미널에는 기존의 다시 실행 버튼을 제공하지 않는다. 다시 배포하려면 사용자가 새 대화 상자에서 확인한다. 토큰, 개인 키나 암호는 결과에 넣지 않는다.
 
 ## 10. 배포: Windows 실행 파일
 

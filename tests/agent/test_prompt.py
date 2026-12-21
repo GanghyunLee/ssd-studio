@@ -108,15 +108,16 @@ def test_claude_append_leaves_room_for_the_context_block(
 
 def test_nothing_unimplemented_is_enabled() -> None:
     assert {**Features().model_dump(), "device_protection": False} == FEATURES
-    assert {key for key, enabled in FEATURES.items() if enabled} == {"codex"}
+    assert {key for key, enabled in FEATURES.items() if enabled} == {"codex", "sds_cli"}
 
 
 def test_unavailable_features_are_listed_as_not_available() -> None:
     section = capabilities_section()
     header, _, items = section.partition("\n\n- ")
     assert "not implemented yet" in header and "Do not offer them" in header
-    for marker in ("freeze-dry", "QEMU", "`sds`", "Device-identity"):
+    for marker in ("freeze-dry", "QEMU", "Device-identity"):
         assert marker in items
+    assert "`sds`" not in items
     for kind in ("claude", "codex", "local", "openai"):
         assert section in system_prompt(kind)
 

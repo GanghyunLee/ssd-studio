@@ -68,7 +68,7 @@ def child_env(
     source = os.environ if base is None else base
     fold = str.upper if sys.platform == "win32" else str
     overrides = {fold(name) for name in extra}
-    blocked = {fold(name) for name in unset} - overrides
+    blocked = ({fold(name) for name in unset} | {fold("SDS_TOKEN")}) - overrides
     # Windows에서 대소문자만 다른 같은 변수가 둘 남지 않게 덮어쓸 이름도 함께 뺀다.
     dropped = blocked | overrides
     env = {key: value for key, value in source.items() if fold(key) not in dropped}

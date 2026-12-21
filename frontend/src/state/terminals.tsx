@@ -9,7 +9,10 @@ import {
   useState,
   type ReactNode,
 } from "react";
-import { ApiError, type ArtifactRunInput, type CreateTerminalInput, type Terminal } from "../api";
+import {
+  ApiError, type ArtifactDeployInput, type ArtifactDeployResult, type ArtifactRunInput,
+  type CreateTerminalInput, type Terminal,
+} from "../api";
 import { useStudioEvents } from "./events";
 import { useApi } from "./StudioContext";
 import { initialTerminalsState, terminalsReducer, type TerminalsState } from "./terminalsReducer";
@@ -21,6 +24,7 @@ interface TerminalsContextValue extends TerminalsState {
   create: (input: CreateTerminalInput) => Promise<Terminal>;
   /** Runs an artifact in a new artifact terminal and lists it right away. */
   runArtifact: (projectId: string, artifactId: string, input: ArtifactRunInput) => Promise<Terminal>;
+  deployArtifact: (projectId: string, artifactId: string, input: ArtifactDeployInput) => Promise<ArtifactDeployResult>;
   rename: (terminalId: string, title: string) => Promise<void>;
   close: (terminalId: string) => Promise<void>;
   takeover: (terminalId: string, interrupt: boolean) => Promise<void>;
@@ -77,6 +81,11 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         const terminal = await api.runArtifact(projectId, artifactId, input);
         dispatch({ type: "upserted", terminal });
         return terminal;
+      },
+      deployArtifact: async (projectId, artifactId, input) => {
+        const result = await api.deployArtifact(projectId, artifactId, input);
+        if (result.terminal) dispatch({ type: "upserted", terminal: result.terminal });
+        return result;
       },
       rename: async (terminalId, title) => {
         const terminal = await api.renameTerminal(terminalId, title);

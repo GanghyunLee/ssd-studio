@@ -35,6 +35,7 @@ from datetime import UTC, datetime
 
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import (
+    ArtifactDeployment,
     CommandResult,
     Controller,
     Environment,
@@ -342,6 +343,7 @@ class TerminalSession:
         on_test_devices_cleared: Callable[[str], None] | None = None,
         artifact_id: str | None = None,
         command: str | None = None,
+        deployment: tuple[ArtifactDeployment, str] | None = None,
     ) -> None:
         """`on_test_devices_cleared(reason)`: 셸이 끝나 허용 디스크 지정을 지웠을 때(`exited`).
 
@@ -370,6 +372,15 @@ class TerminalSession:
 
         self._status: str = "running"
         self._exit_code: int | None = None
+        self._deployment: ArtifactDeployment | None = None
+        self._deployment_pattern: re.Pattern[str] | None = None
+        self._deployment_tail = ""
+        if deployment is not None:
+            self._deployment, marker = deployment
+            self._deployment_pattern = re.compile(
+                rf"^{re.escape(marker)}:(running|not_started|integrity|exit:[0-9]{{1,3}})\r?$",
+                re.MULTILINE,
+            )
         self._disposed = False
 
         self._decoder = codecs.getincrementaldecoder("utf-8")(errors="replace")
@@ -430,6 +441,7 @@ class TerminalSession:
             require_disk_inventory=self._require_disk_inventory,
             artifact_id=self.artifact_id,
             command=self._command_line,
+            deployment=self._deployment,
         )
 
     @property
@@ -535,8 +547,40 @@ class TerminalSession:
         self._last_output = self._loop.time()
         self._output_activity.set()
         self._render(text)
+        self._track_deployment(text)
         if _CURSOR_QUERY in text:
             self._answer_cursor_query()
+
+    def _track_deployment(self, text: str) -> None:
+        report, pattern = self._deployment, self._deployment_pattern
+        if report is None or pattern is None or report.execution not in ("starting", "running"):
+            return
+        previous = self._deployment_tail
+        combined = previous + text
+        self._deployment_tail = combined[-128:]
+        for match in pattern.finditer(combined):
+            # Wait for the newline, including when a read ends halfway through an exit code.
+            if match.end() < len(previous) or combined[match.end() : match.end() + 1] != "\n":
+                continue
+            value = match[1]
+            if value == "running":
+                report = report.model_copy(update={"execution": "running"})
+            elif value.startswith("exit:") and report.execution == "running":
+                report = report.model_copy(
+                    update={"execution": "finished", "exit_code": int(value.removeprefix("exit:"))}
+                )
+                break
+            elif value in ("not_started", "integrity") and report.execution == "starting":
+                error = (
+                    "실행 직전 체크섬이 일치하지 않습니다."
+                    if value == "integrity"
+                    else "대상 파일을 게시하지 못했습니다. 터미널에서 원인을 확인하세요."
+                )
+                report = report.model_copy(update={"execution": "not_started", "error": error})
+                break
+        if report is not self._deployment:
+            self._deployment = report
+            self._emit_state()
 
     def _answer_cursor_query(self) -> None:
         """커서 위치 조회에 대응한다.
@@ -589,7 +633,17 @@ class TerminalSession:
         if rest:
             self._handle_output(rest)
         self._status = "exited"
-        self._exit_code = code
+        if self._deployment is None:
+            self._exit_code = code
+        else:
+            if self._deployment.execution in ("starting", "running"):
+                self._deployment = self._deployment.model_copy(
+                    update={
+                        "execution": "unknown",
+                        "error": "실행 결과를 확인하지 못했습니다. 대상에서 상태를 확인하세요.",
+                    }
+                )
+            self._exit_code = self._deployment.exit_code
         cleared = bool(self._test_devices)
         with self._state_lock:
             self._test_devices = ()

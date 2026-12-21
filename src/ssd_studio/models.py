@@ -133,6 +133,18 @@ class SshHost(_Model):
     remote_shell: ShellFamily = "posix"
 
 
+class ArtifactDeployment(_Model):
+    source_workspace_id: str
+    source_path: str
+    target_environment: Environment
+    target_path: str
+    sha256: str | None = None
+    transfer: Literal["failed", "verified"] = "failed"
+    execution: Literal["not_started", "starting", "running", "finished", "unknown"] = "not_started"
+    exit_code: int | None = None
+    error: str | None = None
+
+
 class Terminal(_Model):
     id: str
     title: str
@@ -153,6 +165,7 @@ class Terminal(_Model):
     # 셸 터미널은 둘 다 None이다.
     artifact_id: str | None = None
     command: str | None = None
+    deployment: ArtifactDeployment | None = None
 
 
 ArtifactKind = Literal["program", "command"]

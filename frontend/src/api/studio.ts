@@ -2,6 +2,8 @@ import type { HttpClient } from "./http";
 import type {
   AgentProviderCatalog,
   Artifact,
+  ArtifactDeployInput,
+  ArtifactDeployResult,
   ArtifactInput,
   ArtifactRunInput,
   Bootstrap,
@@ -51,6 +53,9 @@ export function createStudioApi(http: HttpClient) {
 
   return {
     bootstrap: (signal?: AbortSignal) => http.get<Bootstrap>("/bootstrap", { signal }),
+    cliTokenStatus: (signal?: AbortSignal) => http.get<{ active: boolean; port: number }>("/cli-token", { signal }),
+    issueCliToken: () => http.post<{ token: string; port: number }>("/cli-token", {}),
+    revokeCliToken: () => http.delete("/cli-token"),
     checkForUpdate: (signal?: AbortSignal) => http.get<UpdateStatus>("/updates", { signal }),
     prepareUpdate: (version: string) => http.post<PreparedUpdate>("/updates/prepare", { version }),
 
@@ -157,6 +162,8 @@ export function createStudioApi(http: HttpClient) {
     /** Opens a new artifact terminal running the artifact (no capture from the UI). */
     runArtifact: (projectId: string, artifactId: string, input: ArtifactRunInput = {}) =>
       http.post<Terminal>(`${artifactPath(projectId, artifactId)}/run`, input),
+    deployArtifact: (projectId: string, artifactId: string, input: ArtifactDeployInput) =>
+      http.post<ArtifactDeployResult>(`${artifactPath(projectId, artifactId)}/deploy`, input),
 
     exec: (input: ExecInput, signal?: AbortSignal) =>
       http.post<ExecResult>("/exec", input, { signal }),

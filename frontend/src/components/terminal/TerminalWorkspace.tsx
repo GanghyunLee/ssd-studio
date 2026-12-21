@@ -1,6 +1,6 @@
 import { CircleStop, RotateCw, SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Artifact, Environment, Terminal } from "../../api";
+import type { Artifact, ArtifactDeployInput, Environment, Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
 import { useArtifacts } from "../../state/artifacts";
 import { useEnvironments } from "../../state/catalog";
@@ -11,6 +11,7 @@ import { useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { isEnvironmentChanged, isTestDevicesChanged, useTerminals } from "../../state/terminals";
 import { useShell } from "../layout/shellContext";
+import { DeploymentDetails, DeploymentSummary } from "../artifacts/DeployArtifactDialog";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -149,6 +150,15 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     void runArtifact(artifact.project_id, artifact.id, workspaceId);
   }
 
+  async function deployFromMenu(artifact: Artifact, input: ArtifactDeployInput) {
+    const result = await terminals.deployArtifact(artifact.project_id, artifact.id, {
+      ...input,
+      ...(lastSize.current ?? {}),
+    });
+    if (result.terminal) select(result.terminal.id, true);
+    return result;
+  }
+
   /**
    * "다시 실행": the same artifact in the same workspace, in a new tab that replaces the finished
    * one. The old tab closes only once the new run started (a failed run keeps its output) and only
@@ -251,6 +261,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             onOpen={(environment) => void openTerminal(environment)}
             artifacts={artifacts}
             onRunArtifact={runFromMenu}
+            onDeployArtifact={deployFromMenu}
           />
         }
       />
@@ -271,6 +282,12 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             >
               {/* Banner and exit bar take their own rows, so no terminal line is hidden under them. */}
               <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
+              {shown && terminal.deployment && (
+                <details className="ss-terminal-deployment">
+                  <summary><DeploymentSummary deployment={terminal.deployment} /></summary>
+                  <DeploymentDetails deployment={terminal.deployment} />
+                </details>
+              )}
               <div className="ss-terminal-layer__view">
                 <TerminalView
                   terminal={terminal}
@@ -328,7 +345,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           message={
             <>
               <p>
-                {closing.artifact_id != null ? (
+                {closing.deployment ? (
+                  <>배포 터미널 연결을 닫습니다. 대상에서 실행 상태를 확인하세요.</>
+                ) : closing.artifact_id != null ? (
                   <>
                     <strong>{closing.title}</strong>에서 실행 중인 프로세스가 종료됩니다.
                   </>
@@ -369,8 +388,8 @@ function ExitedBar({
     <div className="ss-terminal-exited" role="status">
       <CircleStop size={14} aria-hidden data-ok={ok || undefined} className="ss-terminal-exited__icon" />
       <span>
-        프로세스가 종료되었습니다
-        {terminal.exit_code !== null && (
+        {terminal.deployment?.execution === "unknown" ? "터미널 연결이 끝났습니다" : "프로세스가 종료되었습니다"}
+        {!terminal.deployment && terminal.exit_code !== null && (
           <>
             {" "}
             · 종료 코드 <code>{terminal.exit_code}</code>
@@ -381,7 +400,7 @@ function ExitedBar({
       <Button size="sm" variant="ghost" onClick={onClose}>
         탭 닫기
       </Button>
-      {terminal.artifact_id != null ? (
+      {terminal.deployment ? null : terminal.artifact_id != null ? (
         <Button
           size="sm"
           variant="secondary"

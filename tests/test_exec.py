@@ -212,6 +212,9 @@ def test_child_env_drops_protected_names() -> None:
     }
     assert child_env({}, ("SECRET",), base={"WSLENV": "SECRET/p", "A": "1"}) == {"A": "1"}
     assert child_env({}, (), base=base) == base
+    assert child_env({}, (), base={"SDS_TOKEN": "token", "WSLENV": "SDS_TOKEN/u:OTHER"}) == {
+        "WSLENV": "OTHER",
+    }
     if sys.platform == "win32":
         folded = child_env({"path": "n"}, ("secret",), base=base)
         assert folded == {"path": "n", "KEEP": "inherited", "WSLENV": "PATH/l:OTHER"}

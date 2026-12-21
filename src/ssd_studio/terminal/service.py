@@ -22,6 +22,7 @@ from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import (
+    ArtifactDeployment,
     CommandResult,
     Environment,
     LaunchSpec,
@@ -111,6 +112,7 @@ class TerminalService:
         rows: int = 30,
         command: str | None = None,
         artifact_id: str | None = None,
+        deployment: tuple[ArtifactDeployment, str, LaunchSpec] | None = None,
     ) -> Terminal:
         """새 터미널. `command`가 있으면 셸 대신 그 명령 한 줄을 실행하고 끝나는 산출물 터미널이다
         (`artifact_id`와 함께 준다, docs 9.3). 산출물 터미널은 `run_command`와 허용 디스크 지정을
@@ -122,7 +124,14 @@ class TerminalService:
         _check_size(cols, rows)
         title = self._clean_title(title) if title is not None else None
         generation = self._host_generations.get(environment_id, 0)
-        if command is None:
+        terminal_deployment = None
+        if deployment is not None:
+            report, marker, spec = deployment
+            terminal_deployment = (report, marker)
+            environment = report.target_environment
+            if environment.id != environment_id or artifact_id is None:
+                raise InvalidRequestError("배포 터미널의 환경과 산출물이 필요하다.")
+        elif command is None:
             environment, spec = self._resolve_launch(environment_id, cwd)
         elif self._resolve_command_launch is None:
             raise UnavailableError("명령 터미널을 열 수 없다", code="unsupported")
@@ -151,6 +160,7 @@ class TerminalService:
             cwd=cwd,
             artifact_id=artifact_id,
             command=command,
+            deployment=terminal_deployment,
             on_change=self._notify,
             on_test_devices_cleared=lambda reason: self._devices_cleared(terminal_id, reason),
         )

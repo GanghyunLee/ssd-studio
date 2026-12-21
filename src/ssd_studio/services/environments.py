@@ -238,6 +238,45 @@ class EnvironmentService:
         spec = self._exec_spec(environment_id, command, cwd)
         return replace(spec, unset_env=self._protected.names)
 
+    def deployment_launch(
+        self, environment_id: str, command: str, *, terminal: bool = False
+    ) -> tuple[Environment, LaunchSpec]:
+        """File deployment uses a fixed POSIX script and an explicit transport."""
+        _check_command(command, None)
+        if environment_id.startswith("ssh:"):
+            host = self._ssh_host_for(environment_id)
+            if host.remote_shell != "posix":
+                raise InvalidRequestError("SSH 배포에는 POSIX 원격 셸이 필요하다.")
+            ssh = self._require_ssh()
+            argv = [ssh, "-tt" if terminal else "-T", "-e", "none"]
+            for option in (
+                "BatchMode=yes",
+                "PreferredAuthentications=publickey",
+                "ConnectTimeout=15",
+                "ServerAliveInterval=10",
+                "ServerAliveCountMax=3",
+                "StrictHostKeyChecking=yes",
+                "ControlPath=none",
+                "ClearAllForwardings=yes",
+                "ForwardAgent=no",
+                "ForwardX11=no",
+                "PermitLocalCommand=no",
+                "RemoteCommand=none",
+            ):
+                argv.extend(("-o", option))
+            argv.extend((*_ssh_options(host), "--", host.host, command))
+            return _ssh_environment(host, ssh), LaunchSpec(
+                argv, "posix", unset_env=self._protected.names
+            )
+        shell = self._local_shell(environment_id)
+        if shell.environment.kind != "wsl":
+            raise InvalidRequestError("배포 대상은 SSH 또는 WSL 실행 환경이어야 한다.")
+        assert shell.distro is not None
+        argv = [shell.executable, "-d", shell.distro, "--cd", "~", "--exec", "sh", "-c", command]
+        return shell.environment, LaunchSpec(
+            argv, "posix", env={"WSL_UTF8": "1"}, unset_env=self._protected.names
+        )
+
     def ssh_disk_query_launch(
         self, environment_id: str, command: str
     ) -> tuple[Environment, LaunchSpec]:

@@ -689,3 +689,23 @@
   position: relative;
   height: clamp(160px, 40vh, 360px);
 }
+.ss-terminal-deployment {
+  padding: 0.45rem 0.75rem;
+  overflow: auto;
+  max-height: 40%;
+}
+
+.ss-terminal-deployment > summary {
+  cursor: pointer;
+}
+
+.ss-deployment-details {
+  display: grid;
+  grid-template-columns: max-content minmax(0, 1fr);
+  gap: 0.25rem 0.75rem;
+}
+
+.ss-deployment-details > dd {
+  margin: 0;
+  overflow-wrap: anywhere;
+}

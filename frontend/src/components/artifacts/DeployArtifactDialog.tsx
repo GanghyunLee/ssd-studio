@@ -1,0 +1,136 @@
+import { useId, useState } from "react";
+import type { Artifact, ArtifactDeployInput, ArtifactDeployResult, ArtifactDeployment, Environment, Workspace } from "../../api";
+import { useApi } from "../../state/StudioContext";
+import { useResource } from "../../state/useResource";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { Field } from "../ui/Field";
+import { InlineError } from "../ui/Feedback";
+
+const executionLabels: Record<ArtifactDeployment["execution"], string> = {
+  not_started: "미실행",
+  starting: "실행 준비 중",
+  running: "실행 중",
+  finished: "실행 종료",
+  unknown: "실행 결과를 알 수 없음",
+};
+
+export function DeploymentSummary({ deployment }: { deployment: ArtifactDeployment }) {
+  const transfer = deployment.transfer === "verified" ? "전송 및 체크섬 확인 완료" : "전송 실패";
+  return (
+    <>
+      {transfer} · {executionLabels[deployment.execution]}
+      {deployment.exit_code !== null && <> · 종료 코드 <code>{deployment.exit_code}</code></>}
+    </>
+  );
+}
+
+export function DeploymentDetails({ deployment }: { deployment: ArtifactDeployment }) {
+  return (
+    <dl className="ss-deployment-details">
+      <dt>소스</dt>
+      <dd><code>{deployment.source_path}</code></dd>
+      <dt>대상</dt>
+      <dd>{deployment.target_environment.label} · <code>{deployment.target_path}</code></dd>
+      <dt>SHA-256</dt>
+      <dd><code>{deployment.sha256 ?? "—"}</code></dd>
+      {deployment.error && <><dt>상세</dt><dd>{deployment.error}</dd></>}
+    </dl>
+  );
+}
+
+export function DeployArtifactDialog({
+  artifacts,
+  workspace,
+  environments,
+  onDeploy,
+  onClose,
+}: {
+  artifacts: Artifact[];
+  workspace: Workspace;
+  environments: Environment[];
+  onDeploy: (artifact: Artifact, input: ArtifactDeployInput) => Promise<ArtifactDeployResult>;
+  onClose: () => void;
+}) {
+  const api = useApi();
+  const sshHosts = useResource("deployment-ssh-hosts", api.listSshHosts);
+  const [artifactId, setArtifactId] = useState(artifacts[0]?.id ?? "");
+  const [targetId, setTargetId] = useState("");
+  const [path, setPath] = useState("");
+  const [pending, setPending] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [result, setResult] = useState<ArtifactDeployment | null>(null);
+  const formId = useId();
+  const artifact = artifacts.find(({ id }) => id === artifactId);
+  const targets = environments.filter((environment) =>
+    environment.available && (environment.kind === "wsl" || sshHosts.data?.some(
+      (host) => environment.id === `ssh:${host.id}` && host.remote_shell === "posix",
+    )),
+  );
+  const target = targets.find(({ id }) => id === targetId);
+
+  async function deploy() {
+    if (pending || !artifact || !target || !path) return;
+    setPending(true);
+    setError(null);
+    setResult(null);
+    try {
+      const response = await onDeploy(artifact, {
+        workspace_id: workspace.id,
+        environment_id: target.id,
+        path,
+      });
+      if (response.terminal) onClose();
+      else setResult(response.deployment);
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setPending(false);
+    }
+  }
+
+  return (
+    <Dialog
+      title="복사 후 실행"
+      description="전송과 체크섬 확인이 끝나면 대상 경로의 파일을 교체하고 실행합니다."
+      onClose={() => { if (!pending) onClose(); }}
+      footer={
+        <>
+          <Button variant="secondary" disabled={pending} onClick={onClose}>닫기</Button>
+          <Button type="submit" form={formId} busy={pending} disabled={!artifact || !target || !path}>
+            복사 후 실행
+          </Button>
+        </>
+      }
+    >
+      <form id={formId} className="ss-form-grid" onSubmit={(event) => { event.preventDefault(); void deploy(); }}>
+        <Field label="등록된 실행 파일" hint={artifact?.path ?? undefined}>
+          <select className="ss-select" value={artifactId} disabled={pending} onChange={(event) => setArtifactId(event.target.value)}>
+            {artifacts.map((item) => <option key={item.id} value={item.id}>{item.name}</option>)}
+          </select>
+        </Field>
+        <Field label="소스 Workspace">
+          <input className="ss-input" value={workspace.path} readOnly />
+        </Field>
+        <Field label="대상 실행 환경" hint={target?.detail || undefined}>
+          <select className="ss-select" value={targetId} disabled={pending} onChange={(event) => setTargetId(event.target.value)}>
+            <option value="">SSH 호스트 또는 WSL 배포판 선택</option>
+            {targets.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.kind === "ssh" ? "SSH" : "WSL"}</option>)}
+          </select>
+        </Field>
+        {sshHosts.status === "error" && <InlineError title="SSH 호스트 목록을 읽지 못했습니다" error={sshHosts.error} onRetry={sshHosts.reload} />}
+        {targets.length === 0 && sshHosts.status === "ready" && <p>사용 가능한 POSIX SSH 호스트 또는 WSL 배포판이 없습니다.</p>}
+        <Field label="대상 파일 경로" hint="부모 폴더는 미리 만들어 두세요. WSL은 Windows 드라이브 경로도 받습니다.">
+          <input className="ss-input" value={path} maxLength={4096} disabled={pending}
+            placeholder="/opt/test/run.sh 또는 ~/run.sh" onChange={(event) => setPath(event.target.value)} />
+        </Field>
+        {target?.kind === "ssh" && (
+          <p>POSIX SSH 배포에는 등록된 OpenSSH 호스트 키와 키 파일 또는 SSH 에이전트가 필요합니다.
+            일반 SSH 접속에서 호스트 키를 확인하고 <code>ssh -o BatchMode=yes</code>로 접속을 확인하세요.</p>
+        )}
+        {error != null && <InlineError title="배포 응답을 확인하지 못했습니다" error={error} />}
+        {result && <div role="status"><DeploymentSummary deployment={result} /><DeploymentDetails deployment={result} /></div>}
+      </form>
+    </Dialog>
+  );
+}

@@ -1,15 +1,17 @@
-import { Bot, Info, KeyRound, Package, Server, SlidersHorizontal, type LucideIcon } from "lucide-react";
+import { Bot, Info, KeyRound, Package, Server, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
+import { useBootstrap } from "../../state/catalog";
 import type { StudioUpdates } from "../../state/updates";
 import { Dialog } from "../ui/Dialog";
 import { AboutSettings } from "./AboutSettings";
 import { ArtifactsSettings } from "./ArtifactsSettings";
+import { CliSettings } from "./CliSettings";
 import { EnvironmentsSettings } from "./EnvironmentsSettings";
 import { GeneralSettings } from "./GeneralSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { SshHostsSettings } from "./SshHostsSettings";
 
-type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "about";
+type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "cli" | "about";
 export type SettingsTarget = SettingsSection | "ssh-add";
 
 const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
@@ -18,6 +20,7 @@ const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
   { id: "environments", label: "실행 환경", Icon: Server },
   { id: "artifacts", label: "실행 파일", Icon: Package },
   { id: "providers", label: "Provider", Icon: Bot },
+  { id: "cli", label: "sds CLI", Icon: SquareTerminal },
   { id: "about", label: "정보", Icon: Info },
 ];
 
@@ -30,6 +33,8 @@ export interface SettingsDialogProps {
 /** Settings: a vertical tab list (roving tabindex) and the selected section's panel. */
 export function SettingsDialog({ initialTarget = "general", onClose, updates }: SettingsDialogProps) {
   const [target, setTarget] = useState(initialTarget);
+  const { features } = useBootstrap();
+  const sections = SECTIONS.filter(({ id }) => id !== "cli" || features.sds_cli);
   const addingSshHost = target === "ssh-add";
   const active = addingSshHost ? "ssh" : target;
   const baseId = useId();
@@ -46,26 +51,26 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
-    const index = SECTIONS.findIndex((section) => section.id === active);
+    const index = sections.findIndex((section) => section.id === active);
     let next: number | null = null;
     switch (event.key) {
       case "ArrowDown":
-        next = (index + 1) % SECTIONS.length;
+        next = (index + 1) % sections.length;
         break;
       case "ArrowUp":
-        next = (index - 1 + SECTIONS.length) % SECTIONS.length;
+        next = (index - 1 + sections.length) % sections.length;
         break;
       case "Home":
         next = 0;
         break;
       case "End":
-        next = SECTIONS.length - 1;
+        next = sections.length - 1;
         break;
       default:
         return;
     }
     event.preventDefault();
-    const section = SECTIONS[next];
+    const section = sections[next];
     if (section) select(section.id);
   }
 
@@ -84,7 +89,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
         aria-label="설정 항목"
         onKeyDown={handleKeyDown}
       >
-        {SECTIONS.map(({ id, label, Icon }) => (
+        {sections.map(({ id, label, Icon }) => (
           <button
             key={id}
             ref={(element) => {
@@ -117,6 +122,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
         {active === "environments" && <EnvironmentsSettings />}
         {active === "artifacts" && <ArtifactsSettings />}
         {active === "providers" && <ProvidersSettings />}
+        {active === "cli" && features.sds_cli && <CliSettings />}
         {active === "about" && <AboutSettings updates={updates} />}
       </div>
     </Dialog>

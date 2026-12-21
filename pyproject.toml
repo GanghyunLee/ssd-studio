@@ -21,6 +21,7 @@ dependencies = [
 ]
 
 [project.scripts]
+sds = "ssd_studio.cli:main"
 ssd-studio = "ssd_studio.__main__:main"
 
 # agent-loom은 같은 상위 디렉터리의 별도 저장소다. editable path source로 참조해 두 저장소를 함께 수정한다.
