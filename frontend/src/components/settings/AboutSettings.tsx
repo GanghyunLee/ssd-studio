@@ -14,7 +14,7 @@ const FEATURES: { key: keyof Bootstrap["features"]; label: string }[] = [
 ];
 
 const ROADMAP_STATUS = {
-  complete: { label: "완료", tone: "success" },
+  complete: { label: "구현 완료", tone: "success" },
   partial: { label: "일부 구현", tone: "warning" },
   planned: { label: "예정 · 미구현", tone: "subtle" },
 } as const;
@@ -43,9 +43,9 @@ const ROADMAP: {
     stage: 3,
     title: "Agent Integration",
     summary:
-      "허용 디스크와 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 검토와 미리보기, SSH·WSL 배포, sds 조회",
+      "허용 디스크와 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 검토와 미리보기, SSH·WSL 배포, sds 조회, 공유 터미널 안정화",
     remaining:
-      "실기 검증, 장치 접근 권한 제어, 공유 터미널 안정화, QEMU 격리 환경, 데스크톱 셸 패키징",
+      "실제 SSH·SSD 검증, OS 장치 접근 제어, QEMU 격리 환경, 데스크톱 셸 패키징",
     status: "partial",
   },
   {

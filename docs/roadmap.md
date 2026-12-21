@@ -1,11 +1,11 @@
 # SSD Studio Roadmap
 
-1~2단계의 MVP 구현을 완료했다. 3단계의 구현 현황과 남은 작업은 아래에 정리한다.
+1~2단계의 구현을 완료했다. 3단계의 구현 현황과 남은 작업은 아래에 정리한다.
 
 | 단계 | 내용 | 상태 |
 |---|---|---|
-| 1. Foundation | agent-loom 패키지 의존, 저장소 분리, 범용 Agent UI 재사용 | 완료 |
-| 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 완료 |
+| 1. Foundation | agent-loom 패키지 의존, 저장소 분리, 범용 Agent UI 재사용 | 구현 완료 |
+| 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 구현 완료 |
 | 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화 | 일부 구현 |
 | 4. SSD Freeze-Dry | 실제 SSD 응답 수집, 프로파일 관리, QEMU 정적 응답 재현 | 예정 |
 | 5. Virtual Machine Integration | QEMU VM 관리, Guest OS 터미널 통합, 에이전트 제어 | 예정 |
