@@ -556,9 +556,9 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 ### 6.7 실행 중 끼어들기
 
 - 지원하는 Provider에서 실행 중인 대화의 입력창에 추가 프롬프트를 쓰고 `Enter` 또는 `끼어들기` 버튼으로 보낸다. `Shift+Enter`는 줄바꿈이며 `중지` 버튼도 계속 사용할 수 있다. 런타임 API가 지원 여부를 알리고, 요청에 현재 Run ID를 넣는다.
-- 추가 프롬프트는 같은 Workspace·Provider·대화·Run에 전달한다. Codex는 네이티브 `turn/steer`로 전달하고, Local LLM과 OpenAI 호환 Loop는 진행 중인 모델 응답이나 도구 실행의 경계에서 적용한다. 승인과 질문 응답은 기존 카드로 처리한다. 해당 기능을 제공하지 않는 런타임에서는 끼어들기 버튼이 나타나지 않는다.
+- 추가 프롬프트는 같은 Workspace·Provider·대화·Run에 전달한다. Codex는 네이티브 `turn/steer`를 사용한다. Claude는 열린 스트림에 `priority: now`를 보내 진행 중인 단계를 전환하고, 필요한 경우 그 입력을 처리하는 Claude 응답까지 같은 Studio Run에서 읽는다. Local LLM과 OpenAI 호환 Loop는 진행 중인 모델 응답이나 도구 실행의 경계에서 적용한다. 승인과 질문 응답은 기존 카드로 처리한다. 해당 기능을 제공하지 않는 런타임에서는 끼어들기 버튼이 나타나지 않는다.
 - 보낸 입력은 전달될 때까지 `전송 중`으로 표시한다. 실패하면 이유와 입력을 보존하고 초안으로 되돌릴 수 있다. 전달된 프롬프트는 같은 Run의 대화 내역에 남으며 SSE 재연결과 저장된 대화에서 다시 볼 수 있다. 이전 Run이 끝나면 미전달 요청은 실패로 처리한다.
-- Orca는 전송 대기, 전달, 실패를 표시하고 연속 끼어들기를 순서대로 처리한다. Studio도 전송 상태를 입력별로 표시하고 실패한 입력을 명시적으로 다시 처리할 수 있게 한다. [Orca 채팅 문서](https://api.onorca.dev/docs/agents/native-chat), [연속 끼어들기 구현](https://github.com/stablyai/orca/pull/43293)
+- Orca는 Claude의 **지금 보내기**에 입력 우선순위와 메시지 UUID를 붙이고, Claude가 보고한 UUID로 전달을 확인한다. Studio도 전송 상태를 입력별로 표시하고 실패한 입력을 다시 처리할 수 있게 한다. [Orca 채팅 문서](https://api.onorca.dev/docs/agents/native-chat), [Claude 전송 구현](https://github.com/stablyai/orca/blob/main/src/main/claude/structured/dispatch/claude-structured-dispatch.ts)
 - OpenCode는 입력 수락과 실행 반영을 구분하고 다음 모델 호출 전에 추가 프롬프트를 반영한다. Studio는 요청을 실행 ID에 묶고 전달 이벤트가 도착하면 해당 프롬프트를 대화에 반영한다. [OpenCode 세션 계약](https://github.com/anomalyco/opencode/blob/dev/specs/v2/session.md#prompt-admission-precedes-execution)
 - pi에서는 `steer`가 도구 실행 경계의 다음 모델 호출에 반영되고 `follow_up`은 작업이 끝난 뒤 실행된다. Studio Loop는 `steer`처럼 도구 결과를 먼저 기록한 뒤 추가 프롬프트를 넣는다. [pi RPC 문서](https://docs.pi.dev/latest/rpc-commands), [루프 구현](https://github.com/earendil-works/pi/blob/main/packages/agent/src/agent-loop.ts)
 - 공통 HTTP·이벤트·컴포저 계약은 [agent-loom 아키텍처](../../agent-loom/docs/architecture.md#19-실행-중-끼어들기)를 따른다.

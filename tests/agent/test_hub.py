@@ -14,12 +14,16 @@ from typing import Any, cast
 import agent_claude
 import httpx
 import pytest
-from agent_claude import AccountStatus, CliAccountProbe, CliStatus
+from agent_claude import AccountStatus, CliAccountProbe, CliStatus, CliVerifier
+from agent_claude import _client as claude_client
+from agent_claude import runtime as claude_runtime
+from agent_claude._models import DiscoveredModels
 from agent_core.llm import LLMRequest, LLMStreamEvent
 from agent_core.steering import RunSteering
 from agent_core.testing import MockLLMProvider, text_response, tool_call_response
 from agent_openai import OpenAICompatibleProvider
 from agent_server.composition import ComposedService
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, Transport
 
 from ssd_studio.agent import hub as hub_module
 from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
@@ -1132,3 +1136,207 @@ async def test_claude_provider_is_built_by_agent_loom_in_the_workspace(
     assert settings.claude_cwd == Path(world.workspace_path)
     names = {tool.name for tool in profile.tools.list()}
     assert "terminal_run" in names and not any(name.startswith("fs_") for name in names)
+
+
+class ClaudeSteeringTransport(Transport):
+    """Drive the SDK over the CLI wire protocol with no subprocess or model request."""
+
+    def __init__(self) -> None:
+        self.incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
+        self.prompts: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
+        self.controls: list[str] = []
+        self.connected = False
+
+    async def connect(self) -> None:
+        self.connected = True
+
+    async def write(self, data: str) -> None:
+        for line in data.splitlines():
+            message = json.loads(line)
+            if message["type"] == "user":
+                self.prompts.put_nowait(message)
+            elif message["type"] == "control_request":
+                self.controls.append(message["request"]["subtype"])
+                self.incoming.put_nowait(
+                    {
+                        "type": "control_response",
+                        "response": {
+                            "subtype": "success",
+                            "request_id": message["request_id"],
+                            "response": {
+                                "commands": [],
+                                "account": {"subscriptionType": "max", "apiProvider": "firstParty"},
+                                "hook_on_failure_supported": True,
+                                "hooks_applied": True,
+                            },
+                        },
+                    }
+                )
+
+    async def read_messages(self) -> AsyncIterator[dict[str, Any]]:
+        while (message := await self.incoming.get()) is not None:
+            yield message
+
+    async def close(self) -> None:
+        self.connected = False
+        self.incoming.put_nowait(None)
+
+    def is_ready(self) -> bool:
+        return self.connected
+
+    async def end_input(self) -> None:
+        pass
+
+    def result(self, prompt_ids: list[str]) -> None:
+        self.incoming.put_nowait(
+            {
+                "type": "result",
+                "subtype": "success",
+                "duration_ms": 1,
+                "duration_api_ms": 1,
+                "is_error": False,
+                "num_turns": 1,
+                "session_id": "sdk-1",
+                "usage": {"input_tokens": 4, "output_tokens": 2},
+                "user_message_uuid": prompt_ids[-1] if prompt_ids else None,
+                "user_message_uuids": prompt_ids,
+            }
+        )
+
+
+async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    model = "claude-haiku-5-5"
+    transport = ClaudeSteeringTransport()
+    launches: list[ClaudeAgentOptions] = []
+
+    async def verified(_verifier: CliVerifier) -> CliStatus:
+        return CliStatus(path="unused-claude.exe")
+
+    async def signed_in(_probe: CliAccountProbe, _cli: CliStatus) -> AccountStatus:
+        return AccountStatus(logged_in=True, auth_method="claude.ai")
+
+    async def discover(_options: ClaudeAgentOptions) -> DiscoveredModels:
+        return DiscoveredModels(models=(), resolved_models={})
+
+    def mock_client(options: ClaudeAgentOptions) -> ClaudeSDKClient:
+        launches.append(options)
+        return ClaudeSDKClient(options=options, transport=transport)
+
+    monkeypatch.setattr(CliVerifier, "check", verified)
+    monkeypatch.setattr(CliAccountProbe, "status", signed_in)
+    monkeypatch.setattr(claude_runtime, "read_stored_login", lambda: None)
+    monkeypatch.setattr(claude_runtime, "read_user_settings", dict)
+    monkeypatch.setattr(claude_runtime, "discover_models", discover)
+    monkeypatch.setattr(claude_client, "ClaudeSDKClient", mock_client)
+
+    providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/claude"
+        runtime = await client.get(f"{base}/api/runtime")
+        assert runtime.status_code == 200, runtime.text
+        assert runtime.json()["steering"] is True
+        session_id = await new_session(client, base)
+        session = f"{base}/api/sessions/{session_id}"
+
+        initial = "Start the Claude task"
+        steer = "Focus on tests first"
+        call = studio.stream(
+            f"{session}/messages", {"content": initial, "options": {"model": model}}
+        )
+
+        async def run_chat() -> None:
+            await call.start()
+
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            running = tasks.create_task(run_chat())
+            first = await transport.prompts.get()
+            assert initial in json.dumps(first["message"]["content"])
+            transport.incoming.put_nowait(
+                {"type": "system", "subtype": "init", "session_id": "sdk-1", "model": model}
+            )
+            transport.incoming.put_nowait(
+                {
+                    "type": "stream_event",
+                    "uuid": "event-1",
+                    "session_id": "sdk-1",
+                    "event": {
+                        "type": "content_block_delta",
+                        "index": 0,
+                        "delta": {"type": "text_delta", "text": "Starting the work"},
+                    },
+                }
+            )
+            await call.wait_for("Starting the work")
+            run_id = next(
+                event["run_id"] for event in call.events if event["type"] == "run_started"
+            )
+            endpoint = f"{session}/runs/{run_id}/steer"
+            delivery = tasks.create_task(
+                client.post(endpoint, json={"content": steer, "client_request_id": "steer-1"})
+            )
+            second = await transport.prompts.get()
+            assert second["priority"] == "now"
+            assert second["session_id"] == "sdk-1"
+            assert second["origin"] == {"kind": "human"}
+            assert second["client_composed"] is True
+            assert steer in json.dumps(second["message"]["content"])
+            assert second["uuid"] != first.get("uuid")
+            assert not delivery.done()
+            assert all(event["type"] != "run_steered" for event in call.events)
+
+            # A Claude result before the steering prompt's receipt must keep the Studio Run open.
+            transport.result([first["uuid"]] if first.get("uuid") else [])
+            await call.wait_for("event: usage\n")
+            assert not delivery.done()
+            transport.incoming.put_nowait(
+                {
+                    "type": "user",
+                    "uuid": second["uuid"],
+                    "session_id": "sdk-1",
+                    "origin": {"kind": "human"},
+                    "isReplay": True,
+                    "message": second["message"],
+                }
+            )
+            response = await delivery
+            assert response.status_code == 204, response.text
+            assert not running.done()
+            transport.incoming.put_nowait(
+                {
+                    "type": "assistant",
+                    "session_id": "sdk-1",
+                    "message": {
+                        "id": "answer-1",
+                        "model": model,
+                        "content": [{"type": "text", "text": "I will focus on tests first."}],
+                    },
+                    "user_message_uuid": second["uuid"],
+                }
+            )
+            transport.result([second["uuid"]])
+            await running
+
+        assert [options.model for options in launches] == [model]
+        assert "replay-user-messages" in launches[0].extra_args
+        assert transport.controls == ["initialize"]
+        assert transport.prompts.empty()
+        (delivered,) = [event for event in call.events if event["type"] == "run_steered"]
+        assert delivered["session_id"] == session_id and delivered["run_id"] == run_id
+        assert delivered["client_request_id"] == "steer-1"
+        assert delivered["message"]["content"] == steer
+        assert call.events[-1]["type"] == "run_completed"
+        stored = (await client.get(session)).json()["messages"]
+        assert [message["content"] for message in stored] == [
+            initial,
+            steer,
+            "I will focus on tests first.",
+        ]
+        assert stored[1] == delivered["message"]
+
+        stale = await client.post(
+            endpoint, json={"content": "Late", "client_request_id": "steer-2"}
+        )
+        assert stale.status_code == 409, stale.text
+        assert stale.json()["error"]["code"] == "steering_unavailable"
