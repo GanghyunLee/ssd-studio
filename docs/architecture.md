@@ -537,6 +537,8 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - 부모 도구 결과는 모델 요약, Run 종료 상태, 도구가 관측한 검증 기록을 구분한다. 기록에 사례 이름, 기대·실제 값, 재현할 manifest와 모듈·manifest 체크섬을 담는다. WebAssembly 호출에는 프로세스 종료 코드가 없다. 완료된 검증이 없으면 결과는 검증 불가다. 부모에게 돌려주는 JSON은 최대 4,000자로 제한하고 전체 기록은 자식 세션에서 읽는다. 채팅은 기존 Tool 이벤트로 진행과 결과를 표시하고, 완료·실패·취소 후 기록 열기 버튼을 제공한다.
 - 부모 연결을 남기는 방식과 도구 정책은 [OpenCode Task 구현](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts)을 참고했다. 별도 문맥으로 작업을 시작하고 종료와 취소를 결과에 남기는 방식은 [Pi의 subagent 확장 예제](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/subagent/index.ts)를 참고했다.
 
+채팅 하단의 `서브에이전트` 목록은 대화별로 Claude·Codex 네이티브 하위 에이전트와 Studio 로컬 위임의 보고된 상태를 표시한다. 하나 이상의 상태를 받았을 때만 목록이 나타난다. Run 종료 시 마지막 상태를 저장하므로 대화를 다시 열어도 볼 수 있다. 종료 상태가 보고되지 않은 항목은 `상태 미확인`으로 표시한다. 로컬 위임은 실행이 끝나면 목록에서 읽기 전용 기록을 열 수 있다.
+
 ### 6.5 Local LLM 지침과 스킬
 
 - `kind: local` 주 에이전트는 매 Run마다 agent-loom의 `WorkspaceInstructions`로 Workspace 루트의 `AGENTS.md` 및 프로젝트·서버 사용자 `CLAUDE.md`를 적용한다. Codex의 `AGENTS.override.md`와 사용자 지침, Claude의 `.claude/CLAUDE.md`, `CLAUDE.local.md`, 범위 내 `@파일` 가져오기도 지원한다. 읽는 순서와 상한은 agent-loom 아키텍처 11.1을 따른다. Studio 시스템 지시와 장치·도구 승인 정책이 우선한다.

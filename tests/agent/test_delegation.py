@@ -548,6 +548,7 @@ async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mo
         task = stream.start()
         request = await _wait_for_approval(stream)
         assert requests == []
+        assert not any(event["type"] == "subagent_updated" for event in stream.events)
         assert json.loads(request["details"]) == {
             "target": "local",
             "label": "Lab Analyzer",
@@ -563,6 +564,16 @@ async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mo
         result = _delegation_result(stream.events)
         assert result["target"] == "local"
         assert result["status"] == "passed" and result["model_summary"] == "Independent QA summary"
+        subagents = [
+            event["subagent"] for event in stream.events if event["type"] == "subagent_updated"
+        ]
+        assert [(item["id"], item["status"]) for item in subagents] == [
+            (result["child_session_id"], "running"),
+            (result["child_session_id"], "completed"),
+        ]
+        assert (await client.get(parent_path)).json()["subagents"] == [
+            {**subagents[-1], "label": subagents[0]["label"]}
+        ]
         assert [request["model"] for request in requests] == ["default-model", "default-model"]
         assert "PARENT_PRIVATE_CONTEXT" not in json.dumps(requests)
         assert {tool["function"]["name"] for tool in requests[0]["tools"]} == {

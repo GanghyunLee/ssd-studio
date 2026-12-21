@@ -63,6 +63,75 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
+  it("shows live subagent updates and restores the saved list with a local transcript link", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api";
+    const stream = eventStream();
+    const created_at = "2026-12-18T00:00:00Z";
+    const native = { source: "claude", id: "native", label: "문서 검토", status: "running" };
+    const local = { source: "delegation", id: "child", label: "검증 모델", status: "completed" };
+    function ChatSwitcher() {
+      const [sessionId, setSessionId] = useState("live");
+      return (
+        <>
+          <button onClick={() => setSessionId("saved")}>저장된 대화 열기</button>
+          <AgentChat
+            workspace={workspaceFixture()}
+            provider={provider}
+            active
+            sessionId={sessionId}
+            onSessionChange={() => {}}
+            activeTerminal={null}
+          />
+        </>
+      );
+    }
+    renderStudio(<ChatSwitcher />, {
+      routes: {
+        [`GET ${base}/runtime`]: { catalog: null },
+        [`GET ${base}/sessions/live`]: { id: "live", created_at, messages: [] },
+        [`POST ${base}/sessions/live/messages`]: () => stream.response(),
+        [`GET ${base}/sessions/saved`]: { id: "saved", created_at, messages: [], subagents: [local] },
+        [`GET ${base}/sessions/child`]: {
+          id: "child", created_at,
+          messages: [{ role: "assistant", id: "a1", content: "검증 완료", tool_calls: [] }],
+        },
+      },
+    });
+
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    expect(screen.queryByText(/서브에이전트/)).not.toBeInTheDocument();
+    await user.type(composer, "문서를 확인해 줘{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({ type: "subagent_updated", run_id: "r1", subagent: native });
+    });
+    await user.click(await screen.findByText(/서브에이전트 1/));
+    expect(screen.getByText("실행 중")).toBeVisible();
+    act(() => {
+      stream.send({
+        type: "subagent_updated", run_id: "r1", subagent: { ...native, label: null, status: "failed" },
+      });
+      stream.send({
+        type: "subagent_updated", run_id: "r1", subagent: { ...native, id: "unreported", label: "추가 검토" },
+      });
+      stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
+    });
+    expect(await screen.findByText("실패")).toBeVisible();
+    expect(screen.getByText("문서 검토")).toBeVisible();
+    expect(screen.getByText("상태 미확인")).toBeVisible();
+    expect(screen.queryByText(/진행 중/)).not.toBeInTheDocument();
+
+    await user.click(screen.getByRole("button", { name: "저장된 대화 열기" }));
+    await user.click(await screen.findByText(/서브에이전트 1/));
+    expect(screen.queryByText("문서 검토")).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "검증 모델 실행 기록 열기" }));
+    const dialog = screen.getByRole("dialog", { name: "자식 실행 기록 · 검증 모델 · 완료" });
+    expect(await within(dialog).findByText("검증 완료")).toBeInTheDocument();
+    expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
+  });
+
   it.each([
     ["local", "completed"],
     ["local", "cancelled"],

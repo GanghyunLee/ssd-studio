@@ -234,6 +234,65 @@
   min-height: 0;
 }
 
+.ss-subagents {
+  padding: var(--ss-space-2) var(--ss-space-3);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-surface);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-subagents summary {
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ss-subagents summary span {
+  color: var(--ss-accent);
+}
+
+.ss-subagents__list {
+  max-height: min(24vh, 12rem);
+  overflow: auto;
+  margin: var(--ss-space-2) 0 0;
+  padding: 0;
+  list-style: none;
+}
+
+.ss-subagents__row {
+  display: flex;
+  align-items: baseline;
+  gap: var(--ss-space-2);
+  padding-block: var(--ss-space-1);
+  border-top: 1px solid var(--ss-border);
+}
+
+.ss-subagents__name {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
+.ss-subagents__name span,
+.ss-subagents__status {
+  color: var(--ss-text-muted);
+}
+
+.ss-subagents__status[data-status="running"] { color: var(--ss-accent); }
+.ss-subagents__status[data-status="completed"] { color: var(--ss-success); }
+.ss-subagents__status[data-status="failed"] { color: var(--ss-danger); }
+
+.ss-subagents__status,
+.ss-subagents__transcript {
+  flex: none;
+}
+
+.ss-subagents__transcript {
+  color: var(--ss-accent);
+  text-decoration: underline;
+  cursor: pointer;
+}
+
 .ss-plan-view {
   position: absolute;
   inset: 0;

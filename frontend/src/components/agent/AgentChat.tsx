@@ -27,6 +27,7 @@ import { useStudioDeps } from "../../state/StudioContext";
 import { Dialog } from "../ui/Dialog";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { ProviderIcon } from "./ProviderIcon";
+import { SubagentStatus } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useReviewDraft } from "./reviewTarget";
@@ -556,6 +557,13 @@ export function AgentChat({
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}
+        renderSubagents={(subagents) => (
+          <SubagentStatus
+            key={sessionId}
+            subagents={subagents}
+            onOpenTranscript={(id, label) => setChild({ id, label, parentId: sessionId ?? null })}
+          />
+        )}
         showTodos
       />
       {cards}
