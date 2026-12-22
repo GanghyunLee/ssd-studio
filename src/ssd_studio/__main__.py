@@ -10,6 +10,7 @@ import asyncio
 import atexit
 import html
 import logging
+import ntpath
 import os
 import shutil
 import socket
@@ -21,6 +22,7 @@ import webbrowser
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
+from typing import Any
 
 import uvicorn
 from uvicorn.config import LOGGING_CONFIG
@@ -257,10 +259,34 @@ class _ReadyServer(uvicorn.Server):
             self._ready()
 
 
+if sys.platform == "win32":
+
+    class _StudioProactorEventLoop(asyncio.ProactorEventLoop):
+        async def subprocess_exec(
+            self,
+            protocol_factory: Callable[[], asyncio.SubprocessProtocol],
+            program: str | bytes,
+            *args: str | bytes,
+            creationflags: int = 0,
+            **kwargs: Any,
+        ) -> tuple[asyncio.SubprocessTransport, asyncio.SubprocessProtocol]:
+            # Agent Loom probes and the Claude SDK both use this pipe-based launch path.
+            console_flags = subprocess.CREATE_NEW_CONSOLE | subprocess.DETACHED_PROCESS
+            if (
+                ntpath.basename(os.fsdecode(program)).casefold() in {"claude", "claude.exe"}
+                and kwargs.get("stdout") == asyncio.subprocess.PIPE
+                and not creationflags & console_flags
+            ):
+                creationflags |= subprocess.CREATE_NO_WINDOW
+            return await super().subprocess_exec(
+                protocol_factory, program, *args, creationflags=creationflags, **kwargs
+            )
+
+
 def _serve(server: uvicorn.Server, sock: socket.socket) -> None:
     if sys.platform == "win32":
         # 서브프로세스(asyncio)와 ConPTY에는 Proactor 루프가 필요하다.
-        asyncio.run(server.serve(sockets=[sock]), loop_factory=asyncio.ProactorEventLoop)
+        asyncio.run(server.serve(sockets=[sock]), loop_factory=_StudioProactorEventLoop)
     else:
         asyncio.run(server.serve(sockets=[sock]))
 

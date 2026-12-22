@@ -1,15 +1,67 @@
 from __future__ import annotations
 
+import asyncio
+import subprocess
+import sys
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
 
+import pytest
 import uvicorn
 
 from ssd_studio import __main__ as entry
 from ssd_studio import desktop
 
 BOOTSTRAP = "http://127.0.0.1:8765/_studio/bootstrap/desktop-test"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation flags")
+def test_server_hides_piped_claude_processes(monkeypatch) -> None:
+    launches = []
+    pipe = asyncio.subprocess.PIPE
+
+    async def start(loop, protocol_factory, program, *args, **kwargs):
+        launches.append((program, args, kwargs["creationflags"]))
+
+    monkeypatch.setattr(asyncio.BaseEventLoop, "subprocess_exec", start)
+
+    async def serve(*, sockets):
+        loop = asyncio.get_running_loop()
+        claude = r"C:\Program Files\Claude\Claude.exe"
+        await loop.subprocess_exec(asyncio.SubprocessProtocol, claude, "--version", stdout=pipe)
+        await loop.subprocess_exec(
+            asyncio.SubprocessProtocol,
+            claude,
+            "auth",
+            "status",
+            stdout=pipe,
+            creationflags=subprocess.CREATE_NEW_PROCESS_GROUP,
+        )
+        await loop.subprocess_exec(asyncio.SubprocessProtocol, claude)
+        await loop.subprocess_exec(
+            asyncio.SubprocessProtocol,
+            claude,
+            stdout=pipe,
+            creationflags=subprocess.CREATE_NEW_CONSOLE,
+        )
+        await loop.subprocess_exec(asyncio.SubprocessProtocol, "ssh.exe", stdout=pipe)
+        assert launches == [
+            (claude, ("--version",), subprocess.CREATE_NO_WINDOW),
+            (
+                claude,
+                ("auth", "status"),
+                subprocess.CREATE_NEW_PROCESS_GROUP | subprocess.CREATE_NO_WINDOW,
+            ),
+            (claude, (), 0),
+            (claude, (), subprocess.CREATE_NEW_CONSOLE),
+            ("ssh.exe", (), 0),
+        ]
+
+    server = uvicorn.Server(uvicorn.Config("unused"))
+    monkeypatch.setattr(server, "serve", serve)
+    with entry._bind(0) as sock:
+        entry._serve(server, sock)
 
 
 def test_only_studio_stays_in_main_window_and_external_links_need_user_gesture(monkeypatch) -> None:
