@@ -90,7 +90,7 @@ class SshHostSpec(BaseModel):
     @model_validator(mode="after")
     def _shared_user(self) -> SshHostSpec:
         if self.shared_login and not self.user:
-            raise ValueError("공유 로그인에는 SSH 사용자 이름이 필요합니다.")
+            raise ValueError("직접 SSH 연결에는 사용자 이름이 필요합니다.")
         if self.shared_login and self.openssh_only:
             raise ValueError("SSH 로그인 방식을 하나만 선택하세요.")
         return self
@@ -208,7 +208,7 @@ class EnvironmentService:
         target = await asyncio.to_thread(_automatic_ssh_target, ssh, host, self._ssh_config)
         if target is None:
             raise UnavailableError(
-                "이 SSH 설정에서 공유 연결을 열 수 없습니다. 기본 OpenSSH로 다시 열어 "
+                "이 SSH 설정으로 직접 연결할 수 없습니다. 기본 OpenSSH로 다시 열어 "
                 "호스트 키 또는 점프 호스트 설정을 확인하세요.",
                 code="ssh_shared_unsupported",
             )
@@ -325,7 +325,9 @@ class EnvironmentService:
         if shared is None or not same_connection:
             shared = SharedSshHost(target, known_hosts, self.on_ssh_connected)
             self._automatic_ssh[environment_id] = shared
-        environment = _ssh_environment(current, ssh).model_copy(update={"shared_login": True})
+        environment = _ssh_environment(current, ssh).model_copy(
+            update={"shared_login": True, "detail": target.destination}
+        )
         return environment, LaunchSpec([], host.remote_shell, shared_ssh=shared)
 
     def integrated_terminal_launch(
@@ -703,8 +705,7 @@ _FAMILY: dict[str, ShellFamily] = {
 
 
 def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
-    target = f"{host.user}@{host.host}" if host.user else host.host
-    detail = target if host.port == 22 else f"{target}:{host.port}"
+    detail = host.destination
     return Environment(
         id=f"ssh:{host.id}",
         kind="ssh",

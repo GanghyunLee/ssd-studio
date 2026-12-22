@@ -280,7 +280,7 @@ class TerminalService:
         if spec.shared_ssh:
             from ssd_studio.terminal.pty_ssh import SshPtyProcess
 
-            return SshPtyProcess(spec, cols, rows)
+            return SshPtyProcess(spec, cols, rows, self._notify)
         backend = backend if backend is not None else self._backend
         spawn = asyncio.create_task(asyncio.to_thread(backend.spawn, spec, cols, rows))
         try:

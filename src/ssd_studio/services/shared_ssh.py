@@ -45,7 +45,11 @@ class SharedSshHost:
 
     @asynccontextmanager
     async def shell(
-        self, password: Callable[[], Awaitable[str]], size: tuple[int, int]
+        self,
+        password: Callable[[], Awaitable[str]],
+        size: tuple[int, int],
+        *,
+        on_target: Callable[[SshHost], None],
     ) -> AsyncIterator[asyncssh.SSHClientProcess[bytes]]:
         import asyncssh
 
@@ -60,6 +64,7 @@ class SharedSshHost:
                 if self._resolve_target
                 else (self.host, self.known_hosts)
             )
+            on_target(target)
             async with (
                 asyncssh.connect(
                     target.host,
@@ -112,7 +117,7 @@ class SharedSshHost:
 
         if self._closed or not self._sessions or self._sessions[-1].is_closed():
             raise UnavailableError(
-                "이 호스트의 SSH 터미널에서 공유 로그인을 완료한 뒤 새로고침하세요.",
+                "이 호스트의 SSH 터미널에서 로그인을 완료한 뒤 새로고침하세요.",
                 code="ssh_login_required",
             )
         try:

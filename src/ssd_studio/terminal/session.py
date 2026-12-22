@@ -490,10 +490,14 @@ class TerminalSession:
 
     def snapshot(self) -> Terminal:
         active = self._command or self._lingering
+        environment = self._environment
+        ssh = self._proc if isinstance(self._proc, SshPtyProcess) else None
+        if ssh and ssh.destination and ssh.destination != environment.detail:
+            environment = environment.model_copy(update={"detail": ssh.destination})
         return Terminal(
             id=self.id,
             title=self._title,
-            environment=self._environment,
+            environment=environment,
             workspace_id=self.workspace_id,
             cwd=self._cwd,
             status="exited" if self._status == "exited" else "running",
@@ -506,9 +510,7 @@ class TerminalSession:
             test_devices_version=self._test_devices_version,
             require_disk_inventory=self._require_disk_inventory,
             host_changed=self.host_changed,
-            ssh_start_error=self._proc.start_error
-            if isinstance(self._proc, SshPtyProcess)
-            else None,
+            ssh_start_error=ssh.start_error if ssh else None,
             vm_id=self.vm_id,
             artifact_id=self.artifact_id,
             command=self._command_line,

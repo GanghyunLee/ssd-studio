@@ -5,11 +5,12 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
+from collections.abc import Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
 from ssd_studio.errors import UnavailableError
-from ssd_studio.models import LaunchSpec
+from ssd_studio.models import LaunchSpec, SshHost
 from ssd_studio.terminal.pty import WriteGate
 
 if TYPE_CHECKING:
@@ -21,7 +22,9 @@ _LOG = logging.getLogger(__name__)
 class SshPtyProcess:
     pid = None
 
-    def __init__(self, spec: LaunchSpec, cols: int, rows: int) -> None:
+    def __init__(
+        self, spec: LaunchSpec, cols: int, rows: int, on_change: Callable[[], None]
+    ) -> None:
         self._loop = asyncio.get_running_loop()
         self._shell = spec.ssh_command is None
         self._size = (cols, rows)
@@ -30,10 +33,11 @@ class SshPtyProcess:
         self._login = asyncio.Event()
         self._code = 255
         self._process: asyncssh.SSHClientProcess[bytes] | None = None
+        self.destination: str | None = None
         self.start_error: str | None = None
         self._answer: asyncio.Future[str] | None = None
         self._line: list[str] = []
-        self._task = self._loop.create_task(self._run(spec))
+        self._task = self._loop.create_task(self._run(spec, on_change))
         self._task.add_done_callback(self._finish)
 
     def _finish(self, task: asyncio.Task[None]) -> None:
@@ -79,19 +83,24 @@ class SshPtyProcess:
     async def _password(self) -> str:
         self._answer = self._loop.create_future()
         try:
-            await self._output.put("SSH 공유 로그인 · 비밀번호: ".encode())
+            await self._output.put(f"{self.destination} 비밀번호: ".encode())
             return await self._answer
         finally:
             self._line.clear()
             self._answer = None
 
-    async def _run(self, spec: LaunchSpec) -> None:
+    async def _run(self, spec: LaunchSpec, on_change: Callable[[], None]) -> None:
         host = spec.shared_ssh
         assert host
         shell = spec.ssh_command is None
         initial_size = self._size
+
+        def set_target(target: SshHost) -> None:
+            self.destination = "".join(char for char in target.destination if char.isprintable())
+            on_change()
+
         channel = (
-            host.shell(self._password, self._size)
+            host.shell(self._password, self._size, on_target=set_target)
             if spec.ssh_command is None
             else host.channel(spec.ssh_command, discard_errors=True)
         )
@@ -100,7 +109,7 @@ class SshPtyProcess:
                 if shell:
                     if initial_size != self._size:
                         process.change_terminal_size(*self._size)
-                    await self._output.put("\r\n디스크와 VM에서 이 연결을 사용합니다.\r\n".encode())
+                    await self._output.put(f"\r\n{self.destination}에 연결했습니다.\r\n".encode())
                 if spec.stdin_prefix:
                     async with asyncio.timeout(25):
                         process.stdin.write(spec.stdin_prefix)

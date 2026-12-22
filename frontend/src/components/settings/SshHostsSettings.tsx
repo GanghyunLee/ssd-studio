@@ -334,7 +334,7 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
             onChange={(event) => change("loginMode", event.currentTarget.value as SshHostFormValues["loginMode"])}>
             <option value="auto">자동 (권장)</option>
             <option value="openssh">기본 OpenSSH</option>
-            <option value="shared">공유 연결만 사용</option>
+            <option value="shared">직접 연결만 사용</option>
           </select>
         </Field>
         <Field label="키 파일" optional className="ss-settings-ssh-form__wide" hint="비워 두면 ssh 기본 키와 ~/.ssh/config 설정을 사용합니다.">

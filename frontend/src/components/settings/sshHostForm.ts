@@ -44,7 +44,7 @@ export function validateSshHostForm(values: SshHostFormValues): SshHostFormError
     errors.port = "1–65535 사이의 숫자";
   }
   if (/\s/.test(values.user.trim())) errors.user = "공백 없이 입력하세요.";
-  if (values.loginMode === "shared" && !values.user.trim()) errors.user = "공유 로그인에 쓸 사용자를 입력하세요.";
+  if (values.loginMode === "shared" && !values.user.trim()) errors.user = "SSH로 접속할 사용자 이름을 입력하세요.";
   return errors;
 }
 

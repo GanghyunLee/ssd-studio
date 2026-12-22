@@ -134,9 +134,10 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
             pytest.skip("OpenSSH client unavailable")
         monkeypatch.setattr(envs, "_ssh_config", tmp_path / "config")
         monkeypatch.setattr(environments_module, "run_quiet", effective_config)
+        saved_user = "tester" if shared else None
         host = envs.create_ssh_host(
             SshHostSpec(
-                name="stored", host=saved_host, port=port, user="tester", shared_login=shared
+                name="stored", host=saved_host, port=port, user=saved_user, shared_login=shared
             )
         )
         target = f"ssh:{host.id}"
@@ -156,9 +157,14 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 tid = terminal["id"]
                 while "비밀번호" not in services.terminals.read_output(tid):
                     await services.terminals.wait_for_output(tid, 1)
+                destination = f"tester@127.0.0.1:{port}"
+                assert f"{destination} 비밀번호:" in services.terminals.read_output(tid)
+                listed = (await client.get("/api/studio/terminals")).raise_for_status().json()
+                current = next(item for item in listed if item["id"] == tid)
+                assert current["environment"]["detail"] == destination
                 route = f"/api/studio/environments/{target}/disks"
                 pending = (await client.get(route)).raise_for_status().json()
-                assert "공유 로그인" in pending["error"]
+                assert "SSH 터미널에서 로그인" in pending["error"]
                 vm_route = "/api/studio/vms/status"
                 vm_params = {"environment_id": target}
                 vm_pending = (
@@ -167,6 +173,9 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 assert vm_pending["error_code"] == "ssh_login_required"
                 await services.terminals.write_user_input(tid, PASSWORD + "\r")
                 assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
+                while "prompt>" not in services.terminals.read_output(tid):
+                    await services.terminals.wait_for_output(tid, 1)
+                assert f"{destination}에 연결했습니다." in services.terminals.read_output(tid)
                 assert (await client.get(route)).raise_for_status().json()["error"] is None
                 assert (
                     await client.get(route, params={"refresh": True})
@@ -203,7 +212,7 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                         name="renamed",
                         host=saved_host,
                         port=port,
-                        user="tester",
+                        user=saved_user,
                         shared_login=shared,
                     ),
                 )
@@ -273,7 +282,7 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
         terminals = services.terminals
         try:
             assert (await services.disks.inventory(target)).error
-            assert "공유 로그인" in (await services.vms.status(target)).message
+            assert (await services.vms.status(target)).error_code == "ssh_login_required"
             events = services.events.subscribe()
             opening = asyncio.create_task(
                 TerminalOpenTool(scope).run(TerminalOpenInput(environment_id=target), Mock())
@@ -324,7 +333,7 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
                 assert await pipe.read() == b"\x00\xffAB"
             assert len(connections) == 1
             await terminals.close(tid)
-            assert "공유 로그인" in (await services.vms.status(target)).message
+            assert (await services.vms.status(target)).error_code == "ssh_login_required"
             assert (await services.disks.inventory(target, refresh=True)).error
             second = await terminals.create(target)
             while "비밀번호" not in terminals.read_output(second.id):
@@ -334,7 +343,7 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             assert (await services.disks.inventory(target)).error is None
             assert len(connections) == 2
             envs.update_ssh_host(host.id, spec.model_copy(update={"user": "other"}))
-            assert "공유 로그인" in (await services.vms.status(target)).message
+            assert (await services.vms.status(target)).error_code == "ssh_login_required"
             assert services.vms.last_check(target) == "failed (ssh_login_required)"
         finally:
             await services.aclose()

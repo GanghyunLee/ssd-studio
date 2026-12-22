@@ -139,6 +139,15 @@ class SshHost(_Model):
     shared_login: bool = False
     openssh_only: bool = False
 
+    @property
+    def destination(self) -> str:
+        host = self.host
+        if self.port != 22:
+            if ":" in host and not host.startswith("["):
+                host = f"[{host}]"
+            host = f"{host}:{self.port}"
+        return f"{self.user}@{host}" if self.user else host
+
 
 class ArtifactDeployment(_Model):
     source_workspace_id: str

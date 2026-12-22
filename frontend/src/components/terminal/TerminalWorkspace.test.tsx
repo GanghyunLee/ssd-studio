@@ -38,7 +38,7 @@ const agentRun = terminalFixture({
 });
 const otherWorkspace = terminalFixture({ id: "t3", title: "다른 곳", workspace_id: "w2" });
 
-function routes(overrides: Record<string, unknown> = {}) {
+function routes(overrides: Record<string, unknown> = {}, sshEnvironment = ssh) {
   return {
     "GET /api/studio/projects": [projectFixture()],
     "GET /api/studio/projects/p1/workspaces": [
@@ -50,7 +50,7 @@ function routes(overrides: Record<string, unknown> = {}) {
       environmentFixture(),
       environmentFixture({ id: "cmd", kind: "cmd", label: "CMD", available: false, detail: "cmd.exe를 찾을 수 없음" }),
       wsl,
-      ssh,
+      sshEnvironment,
     ],
     ...overrides,
   };
@@ -182,16 +182,17 @@ describe("TerminalWorkspace", () => {
     expect(listCalls()).toHaveLength(3);
   });
 
-  it("groups the new-terminal menu by location and explains unavailable environments", async () => {
+  it.each([false, true])("shows the SSH destination in the new-terminal menu (shared_login=%s)", async (shared_login) => {
     const user = userEvent.setup();
     const created: unknown[] = [];
+    const environment = { ...ssh, shared_login };
     renderStudio(<TerminalWorkspace />, {
       routes: routes({
         "POST /api/studio/terminals": ({ body }: { body: unknown }) => {
           created.push(body);
-          return terminalFixture({ id: "t5", title: "lab", environment: ssh });
+          return terminalFixture({ id: "t5", title: "lab", environment });
         },
-      }),
+      }, environment),
     });
     await screen.findAllByRole("tab");
 
@@ -204,7 +205,7 @@ describe("TerminalWorkspace", () => {
     expect(cmd).toHaveTextContent("cmd.exe를 찾을 수 없음");
 
     const sshItem = within(menu).getByRole("menuitem", { name: /lab/ });
-    expect(sshItem).toHaveTextContent("자동 SSH 로그인");
+    expect(within(sshItem).getByText("qa@10.0.0.5")).toBeInTheDocument();
     await user.click(sshItem);
     await waitFor(() => expect(created).toEqual([{ environment_id: "ssh:lab", workspace_id: "w1" }]));
     expect(await screen.findByRole("tab", { name: /lab/, selected: true })).toBeInTheDocument();
@@ -249,12 +250,12 @@ describe("TerminalWorkspace", () => {
       routes: routes({
         "GET /api/studio/terminals": [terminalFixture({
           title: "lab", environment, status: "exited", exit_code: 255,
-          ssh_start_error: "이 SSH 설정에서 공유 연결을 열 수 없습니다.",
+          ssh_start_error: "이 SSH 설정으로 직접 연결할 수 없습니다.",
         })],
         "POST /api/studio/terminals": terminalFixture({ id: "retry", title: "lab", environment: ssh }),
       }),
     });
-    expect(await screen.findByText("이 SSH 설정에서 공유 연결을 열 수 없습니다.")).toBeInTheDocument();
+    expect(await screen.findByText("이 SSH 설정으로 직접 연결할 수 없습니다.")).toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "기본 OpenSSH로 다시 열기" }));
     expect(calls.find((call) => call.method === "POST" && call.path === "/api/studio/terminals")?.body)
       .toMatchObject({ environment_id: ssh.id, openssh: true });
