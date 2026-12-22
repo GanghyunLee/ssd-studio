@@ -71,7 +71,7 @@ export function TopBar({
         </button>
       )}
       <div className="ss-target" aria-label="활성 터미널의 실행 대상">
-        <span className="ss-target__label">실행 대상</span>
+        <span className="ss-target__label">터미널 환경</span>
         {activeTerminal ? (
           <>
             {activeTerminal.vm_id != null ? (

@@ -44,11 +44,11 @@
 - 실제 NVMe SSD의 Identify, SMART, Get Log Page, Security Send/Receive 응답 수집과 프로파일 저장. SATA/SAS는 이후.
 - 프로파일 스키마: 명령 파라미터, Offset, Length, Payload 기준 응답. 수집 응답과 인위 정의 응답을 구분하는 출처 표시.
 - 선언형 응답 규칙, Completion Status 재현, 미정의 명령 Abort(드라이버 필수 명령은 정상 에뮬레이션).
-- UI: 좌측 사이드바의 "SSD 프로파일" 영역.
+- 가상 머신 화면에서 SSD 프로파일을 관리하고 여러 VM에 재사용할 수 있도록 한다. 개별 VM에서는 적용할 프로파일을 선택한다. 현재는 예정 기능으로만 안내한다.
 
 ## 5. Virtual Machine Integration
 
-하단 도크에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 한 대씩 실행한다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 실제 데이터 디스크는 실행별로 선택하며 게스트 네트워크와 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
+터미널 탭 줄 오른쪽의 **가상 머신**에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 한 대씩 실행한다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 실제 데이터 디스크는 실행별로 선택하며 게스트 네트워크와 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
 
 ### 검증 환경
 

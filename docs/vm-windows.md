@@ -15,7 +15,7 @@ Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 Q
 
 ## 설치와 재사용
 
-1. 하단 가상 머신 도크에서 호스트를 선택하고 QEMU 버전, 가속기, 여유 공간을 확인한다. Windows에는 영구 VM만 표시된다. 새 디스크에 qemu-img가 필요하다.
+1. 터미널 탭 줄 오른쪽의 **가상 머신**에서 호스트를 선택하고 QEMU 버전, 가속기, 여유 공간을 확인한다. Windows에는 영구 VM만 표시된다. 새 디스크에 qemu-img가 필요하다.
 2. [Microsoft Windows Server 2025 x64 ISO](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)를 받아 **ISO 관리**에서 업로드한다. Windows QEMU가 비ASCII 파일명을 열지 못하는 경우가 있어 해당 이름은 대상 사본에만 ASCII 이름과 해시를 부여한다. 이름은 업로드 완료 화면에서 확인한다.
 3. **VM 만들기**에서 **Windows Server 2025**와 ISO 우선을 선택한다. Windows 호스트의 검증 설정은 1 vCPU, 4096 MiB RAM, 64 GiB qcow2다. **시작 → 그래픽 콘솔 열기**에서 설치한다. DVD 부팅 메시지가 표시되면 키를 누른다. 설치 프로그램이 재부팅할 때는 디스크가 우선이다.
 4. 설치 완료 후 **ISO 분리**를 선택한다. 게스트가 매체를 잠근 경우 정상 종료 후 설정에서 ISO를 분리한다. 로그인에 보안 키 조합이 필요하면 그래픽 콘솔의 **Ctrl+Alt+Del 보내기**를 사용한다. 같은 VM을 시작하면 같은 디스크를 사용한다.

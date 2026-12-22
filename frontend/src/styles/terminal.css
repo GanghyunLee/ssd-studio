@@ -215,6 +215,33 @@
   color: var(--ss-text);
 }
 
+.ss-tabs__vm {
+  display: inline-flex;
+  flex: none;
+  align-items: center;
+  gap: 6px;
+  margin-left: auto;
+  padding: 0 12px;
+  border: 0;
+  border-left: 1px solid var(--ss-border);
+  background: transparent;
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+  font-weight: 600;
+  cursor: pointer;
+}
+
+.ss-tabs__vm:hover {
+  background: var(--ss-surface-hover);
+  color: var(--ss-text);
+}
+
+.ss-tabs__vm[aria-pressed="true"] {
+  background: var(--ss-bg-raised);
+  box-shadow: inset 0 2px var(--ss-accent);
+  color: var(--ss-accent);
+}
+
 /* ---- Terminal stack --------------------------------------------------------------------- */
 
 .ss-terminal-stack {
@@ -486,37 +513,23 @@
   background: var(--ss-bg-raised);
 }
 
-.ss-terminal-dock__tools {
+.ss-terminal-dock__title {
   display: flex;
-  flex: none;
-  gap: 4px;
-  padding: 0 8px;
-  overflow-x: auto;
-  border-bottom: 1px solid var(--ss-border);
-}
-
-.ss-terminal-dock__tools button {
-  display: inline-flex;
   flex: none;
   align-items: center;
   gap: 6px;
-  padding: 7px 9px;
-  border: 0;
-  border-bottom: 2px solid transparent;
-  background: transparent;
-  color: var(--ss-text-subtle);
-  font: inherit;
+  margin: 0;
+  padding: 7px 12px;
+  border-bottom: 1px solid var(--ss-border);
   font-size: var(--ss-text-sm);
-  cursor: pointer;
+  white-space: nowrap;
 }
 
-.ss-terminal-dock__tools button:hover {
-  background: var(--ss-surface-hover);
-}
-
-.ss-terminal-dock__tools button[aria-pressed="true"] {
-  border-bottom-color: var(--ss-accent);
-  color: var(--ss-text);
+.ss-terminal-dock__title span {
+  padding-left: 8px;
+  border-left: 1px solid var(--ss-border-strong);
+  color: var(--ss-text-muted);
+  font-weight: 400;
 }
 
 .ss-terminal-dock__body {
@@ -525,17 +538,41 @@
   overflow: auto;
 }
 
-.ss-terminal-dock__message {
-  margin: 12px;
-  color: var(--ss-text-muted);
+.ss-vm-dock {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 12px;
+  min-height: 0;
+  padding: 16px;
+  overflow: auto;
+  background: var(--ss-bg-raised);
   font-size: var(--ss-text-sm);
 }
 
-.ss-vm-dock {
-  display: grid;
-  gap: 8px;
-  padding: 8px 12px;
-  font-size: var(--ss-text-sm);
+.ss-vm-dock__header h2 {
+  margin: 0 0 4px;
+  font-size: 16px;
+}
+
+.ss-vm-dock__profiles {
+  margin-top: 8px;
+  padding-top: 12px;
+  border-top: 1px solid var(--ss-border);
+}
+
+.ss-vm-dock__profiles h3 {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0 0 4px;
+  font-size: inherit;
+}
+
+.ss-vm-dock__header p,
+.ss-vm-dock__profiles p {
+  word-break: keep-all;
 }
 
 .ss-vm-dock p {

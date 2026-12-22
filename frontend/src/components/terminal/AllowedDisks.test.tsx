@@ -71,6 +71,7 @@ describe("test SSD designation", () => {
       },
     }) });
     const dock = within(await screen.findByRole("region", { name: "터미널 도크" }));
+    expect(dock.getByRole("heading")).toHaveAccessibleName("허용 디스크 PowerShell");
     const toggle = await dock.findByRole("switch", { name: "디스크 목록 확인" });
     expect(toggle).toBeChecked();
     expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
@@ -79,6 +80,7 @@ describe("test SSD designation", () => {
     expect(puts).toEqual([{ devices: [], version: 0, require_disk_inventory: false }]);
 
     await user.click(screen.getByRole("tab", { name: /rig/ }));
+    expect(dock.getByRole("heading")).toHaveAccessibleName("허용 디스크 rig");
     expect(dock.getByRole("switch", { name: "디스크 목록 확인" })).toBeChecked();
     expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
   });

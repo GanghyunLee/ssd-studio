@@ -1,9 +1,9 @@
-import { CircleStop, RotateCw, SquareTerminal } from "lucide-react";
+import { CircleStop, HardDrive, RotateCw, SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Artifact, ArtifactDeployInput, Environment, Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
 import { useArtifacts } from "../../state/artifacts";
-import { useEnvironments } from "../../state/catalog";
+import { useBootstrap, useEnvironments } from "../../state/catalog";
 import { isDisksChanged, useDiskLists } from "../../state/disks";
 import { useStudioEvents } from "../../state/events";
 import { usePreferences } from "../../state/preferences";
@@ -17,7 +17,7 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
-import { TerminalDock } from "./TerminalDock";
+import { VmDock } from "./VmDock";
 import { AgentBannerSlot } from "./AgentControlBanner";
 import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
@@ -39,6 +39,8 @@ import { TerminalView } from "./TerminalView";
  */
 export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {}) {
   const terminals = useTerminals();
+  const { features } = useBootstrap();
+  const [vmOpen, setVmOpen] = useState(false);
   const { activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal } = useSelection();
   const { workspaces } = useProjects();
   const artifacts = useArtifacts(activeProject?.id ?? null);
@@ -61,9 +63,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
-  const diskTerminal = activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
+  const diskTerminal = !vmOpen && activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
   const disks = useDiskLists(diskTerminal ? [diskTerminal.environment.id] : []);
-  const activeId = activeTerminal?.id ?? null;
+  const activeId = vmOpen ? null : activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
   // The latest list, for steps that run after an await.
   const terminalsRef = useRef(terminals.terminals);
@@ -107,6 +109,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
 
   const select = useCallback(
     (terminalId: string, focusTerminal: boolean) => {
+      setVmOpen(false);
       selectTerminal(terminalId);
       if (focusTerminal) requestFocus(terminalId);
     },
@@ -260,6 +263,8 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
         unread={unread}
         connection={connection}
         onSelect={select}
+        vmOpen={vmOpen}
+        onToggleVm={features.vm ? () => setVmOpen((open) => !open) : undefined}
         onRename={rename}
         onClose={requestClose}
         artifactName={(artifactId) => artifactNames.get(artifactId)}
@@ -272,7 +277,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           />
         }
       />
-      <div className="ss-terminal-stack">
+      <div className="ss-terminal-stack" hidden={vmOpen}>
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;
           const exited = terminal.status === "exited";
@@ -338,21 +343,26 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           </div>
         )}
       </div>
-      <TerminalDock
-        covered={covered}
-        guestSerial={activeTerminal?.vm_id != null}
-        onOpenVmConsole={openVmConsole}
-        disks={diskTerminal && (
-          <AllowedDisks
-            key={diskTerminal.id}
-            terminal={diskTerminal}
-            disks={disks.lists[diskTerminal.environment.id]}
-            onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
-            onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
-            onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
-          />
-        )}
-      />
+      {diskTerminal && (
+        <section className="ss-terminal-dock" aria-label="터미널 도크">
+          <h2 className="ss-terminal-dock__title">
+            <HardDrive size={15} aria-hidden />
+            허용 디스크{" "}
+            <span className="ss-truncate" title={diskTerminal.title}>{diskTerminal.title}</span>
+          </h2>
+          <div className="ss-terminal-dock__body">
+            <AllowedDisks
+              key={diskTerminal.id}
+              terminal={diskTerminal}
+              disks={disks.lists[diskTerminal.environment.id]}
+              onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
+              onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
+              onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
+            />
+          </div>
+        </section>
+      )}
+      {features.vm && <VmDock active={vmOpen && !covered} onOpenConsole={openVmConsole} />}
       {closing && (
         <ConfirmDialog
           title="터미널 닫기"
@@ -411,7 +421,7 @@ function ExitedBar({
     return (
       <div className="ss-terminal-exited" role="status">
         <CircleStop size={14} aria-hidden />
-        <span>시리얼 콘솔 연결이 종료되었습니다 · 가상 머신 도크에서 상태를 확인하세요.</span>
+        <span>시리얼 콘솔 연결이 종료되었습니다 · 탭 줄의 가상 머신에서 상태를 확인하세요.</span>
         <span className="ss-terminal-exited__spacer" />
         <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
       </div>

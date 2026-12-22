@@ -1,3 +1,4 @@
+import { Snowflake } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type VmGuest, type VmMachine, type VmStatus, type VmTarget } from "../../api";
 import { useStudioEvents } from "../../state/events";
@@ -95,10 +96,14 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
   }
 
   if (!active) return null;
-  if (!targets.data && targets.status === "loading") return <LoadingBlock>실행 대상을 불러오는 중…</LoadingBlock>;
 
   return (
     <section className="ss-vm-dock" aria-label="가상 머신 관리">
+      <header className="ss-vm-dock__header">
+        <h2>가상 머신 관리</h2>
+        <p>VM은 호스트별로 관리합니다. 콘솔을 닫아도 VM은 계속 실행됩니다.</p>
+      </header>
+      {!targets.data && targets.status === "loading" && <LoadingBlock>실행 대상을 불러오는 중…</LoadingBlock>}
       {targets.error != null && (
         <InlineError title="실행 대상을 불러오지 못했습니다" error={targets.error} onRetry={targets.reload} />
       )}
@@ -137,6 +142,10 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
           reloadTargets={targets.reload}
         />
       )}
+      <aside className="ss-vm-dock__profiles" aria-label="SSD 프로파일">
+        <h3><Snowflake size={15} aria-hidden />SSD 프로파일 <Badge tone="subtle">예정</Badge></h3>
+        <p>실제 SSD 응답을 프로파일로 저장하고 여러 VM에 적용하는 기능을 준비 중입니다.</p>
+      </aside>
     </section>
   );
 }

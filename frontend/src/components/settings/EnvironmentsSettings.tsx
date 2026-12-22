@@ -52,7 +52,7 @@ export function EnvironmentsSettings() {
       />
 
       <SettingsNotice icon={<HardDrive size={14} aria-hidden />}>
-        허용 디스크는 각 터미널의 하단 도크에서 지정합니다.
+        허용 디스크는 실행 중인 셸 탭 하단에서 지정합니다.
       </SettingsNotice>
 
       {refreshError !== null && (

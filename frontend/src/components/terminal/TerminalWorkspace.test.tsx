@@ -324,17 +324,37 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(screen.getByRole("tab", { name: /PowerShell/ }).title).not.toContain("실행 파일:");
   });
 
-  it("offers planned tools but no disk permissions for a running artifact", async () => {
+  it("omits the shell dock for artifacts and hides unavailable VM tools", async () => {
     const user = userEvent.setup();
     renderStudio(<TerminalWorkspace />, { routes: artifactRoutes() });
     const tab = await screen.findByRole("tab", { name: /long/ });
     await user.click(tab);
     expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
-    const dock = within(screen.getByRole("region", { name: "터미널 도크" }));
-    await user.click(dock.getByRole("button", { name: /SSD 프로파일.*예정/ }));
-    expect(dock.getByText(/프로파일 관리는 로드맵 4단계/)).toBeVisible();
-    await user.click(dock.getByRole("button", { name: /가상 머신.*미구현/ }));
-    expect(dock.getByText(/이 빌드에서는 가상 머신을 사용할 수 없습니다/)).toBeVisible();
+    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("button", { name: "가상 머신" })).not.toBeInTheDocument();
+    expect(screen.queryByText("SSD 프로파일")).not.toBeInTheDocument();
+  });
+
+  it("manages VMs without a terminal and shows profiles only as a planned VM feature", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({
+        "GET /api/studio/terminals": [],
+        "GET /api/studio/vms/targets": [{ id: wsl.id, label: wsl.label, platform: "linux", target_version: null }],
+      }),
+    });
+    await screen.findByText("열린 터미널이 없습니다");
+    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
+    const toggle = screen.getByRole("button", { name: "가상 머신" });
+    await user.click(toggle);
+    const manager = within(screen.getByRole("region", { name: "가상 머신 관리" }));
+    expect(await manager.findByLabelText("VM 실행 대상")).toHaveValue("");
+    expect(manager.getByRole("heading", { name: /SSD 프로파일.*예정/ })).toBeVisible();
+    expect(screen.queryByRole("button", { name: /SSD 프로파일/ })).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(screen.getByText("열린 터미널이 없습니다")).toBeVisible();
+    expect(calls.some(({ path }) => path.endsWith("/disks") || path.endsWith("/vms/status"))).toBe(false);
   });
 
   it("opens a serial console in the selected workspace and closes only the console tab", async () => {
@@ -358,6 +378,9 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(calls.filter(({ path }) => path.includes("/vms/"))).toHaveLength(0);
 
     await user.click(screen.getByRole("button", { name: "가상 머신" }));
+    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
+    expect(screen.getByTestId("xterm-t1")).toBeInTheDocument();
     const target = await screen.findByRole("combobox", { name: "VM 실행 대상" });
     expect(calls.filter(({ path }) => path.endsWith("/vms/status"))).toHaveLength(0);
     await user.selectOptions(target, wsl.id);
@@ -369,13 +392,25 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(calls.find(({ path }) => path.endsWith("/vms/console"))?.body).toEqual({
       environment_id: wsl.id, vm_id: "vm1", workspace_id: "w1",
     });
-    await user.click(screen.getByRole("button", { name: "허용 디스크" }));
+    expect(screen.queryByRole("region", { name: "가상 머신 관리" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Ubuntu 게스트 닫기" }));
     await waitFor(() => expect(tab).not.toBeInTheDocument());
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(calls.some(({ path }) => path === "/api/studio/terminals/serial")).toBe(true);
     expect(calls.some(({ path }) => path.endsWith("/vms/stop"))).toBe(false);
+    await user.click(screen.getByRole("tab", { name: /PowerShell/ }));
+    await user.click(screen.getByRole("button", { name: "가상 머신" }));
+    expect(await screen.findByLabelText("VM 실행 대상")).toHaveValue(wsl.id);
+    const firstTab = screen.getByRole("tab", { name: /PowerShell/ });
+    expect(firstTab).toHaveAttribute("aria-selected", "false");
+    expect(firstTab).toHaveAttribute("tabindex", "0");
+    firstTab.focus();
+    await user.keyboard("{Enter}");
+    expect(firstTab).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("region", { name: "터미널 도크" })).toHaveTextContent("PowerShell");
+    expect(screen.queryByRole("region", { name: "가상 머신 관리" })).not.toBeInTheDocument();
   });
 
   it("offers only closing the tab for an exited VM serial console", async () => {
