@@ -329,6 +329,16 @@
   color: var(--ss-text);
 }
 
+.ss-tabs__opening {
+  display: inline-flex;
+  align-items: center;
+  min-width: 0;
+  gap: 6px;
+  padding: 0 8px;
+  color: var(--ss-accent);
+  font-size: var(--ss-text-sm);
+}
+
 .ss-tabs__vm {
   display: inline-flex;
   flex: none;
@@ -605,7 +615,12 @@
   color: var(--ss-loc);
 }
 
-.ss-quickstart:hover {
+.ss-quickstart:disabled {
+  opacity: 0.6;
+  cursor: progress;
+}
+
+.ss-quickstart:enabled:hover {
   border-color: color-mix(in srgb, var(--ss-loc) 55%, transparent);
   background: var(--ss-loc-soft);
 }

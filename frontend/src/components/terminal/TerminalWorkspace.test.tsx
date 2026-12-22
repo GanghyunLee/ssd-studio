@@ -357,6 +357,92 @@ describe("TerminalWorkspace", () => {
     expect(screen.queryByRole("button", { name: /SSH 호스트 (추가|관리)/ })).not.toBeInTheDocument();
   });
 
+  it("shares a slow WSL start between quick start and the menu and allows a retry after failure", async () => {
+    const user = userEvent.setup();
+    let finish!: (response: Response) => void;
+    const pending = new Promise<Response>((resolve) => { finish = resolve; });
+    const create = vi.fn().mockReturnValueOnce(pending).mockReturnValue(
+      terminalFixture({ id: "ready", title: "Ubuntu", environment: wsl }),
+    );
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "POST /api/studio/terminals": create,
+    }) });
+    const quick = await screen.findByRole("button", { name: /Ubuntu/ });
+    await user.dblClick(quick);
+    expect(quick).toBeDisabled();
+    expect(screen.getByText("WSL 터미널 여는 중… Ubuntu")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "새 터미널" }));
+    const item = screen.getByRole("menuitem", { name: /Ubuntu/ });
+    expect(item).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("menuitem", { name: /PowerShell/ })).not.toHaveAttribute("aria-disabled", "true");
+    await user.click(item);
+    expect(create).toHaveBeenCalledTimes(1);
+    await user.keyboard("{Escape}");
+    finish(jsonResponse({ error: { code: "spawn_failed", message: "failed" } }, 503));
+    expect(await screen.findByRole("alert")).toHaveTextContent("Ubuntu 터미널을 열지 못했습니다");
+    expect(quick).toBeEnabled();
+    expect(screen.queryByText(/WSL 터미널 여는 중/)).toBeNull();
+    await user.click(quick);
+    expect(await screen.findByRole("tab", { name: /Ubuntu/, selected: true })).toBeVisible();
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("tracks a pending WSL start separately for each workspace", async () => {
+    const user = userEvent.setup();
+    let finish!: (terminal: Terminal) => void;
+    const pending = new Promise<Terminal>((resolve) => { finish = resolve; });
+    const create = vi.fn().mockReturnValueOnce(pending).mockReturnValue(
+      terminalFixture({ id: "other", workspace_id: "w2", title: "Ubuntu B", environment: wsl }),
+    );
+    function SwitchWorkspace() {
+      const { activeWorkspace, dispatch } = useSelection();
+      const workspaceId = activeWorkspace?.id === "w1" ? "w2" : "w1";
+      return <button onClick={() => dispatch({ type: "selectWorkspace", projectId: "p1", workspaceId })}>
+        {workspaceId}
+      </button>;
+    }
+    renderStudio(<><SwitchWorkspace /><TerminalWorkspace /></>, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "POST /api/studio/terminals": create,
+    }) });
+    const quick = () => screen.getByRole("button", { name: /Ubuntu/ });
+    await screen.findByRole("button", { name: "w2" });
+    await user.click(await screen.findByRole("button", { name: /Ubuntu/ }));
+    await user.click(screen.getByRole("button", { name: "w2" }));
+    expect(quick()).toBeEnabled();
+    await user.click(quick());
+    await screen.findByRole("tab", { name: /Ubuntu B/ });
+    await user.click(screen.getByRole("button", { name: "w1" }));
+    expect(quick()).toBeDisabled();
+    finish(terminalFixture({ id: "ready", title: "Ubuntu A", environment: wsl }));
+    await screen.findByRole("tab", { name: /Ubuntu A/ });
+    expect(create).toHaveBeenCalledTimes(2);
+  });
+
+  it("guards reopen from the menu and keeps a newly selected tab when WSL finishes", async () => {
+    const user = userEvent.setup();
+    let finish!: (terminal: Terminal) => void;
+    const pending = new Promise<Terminal>((resolve) => { finish = resolve; });
+    const exited = terminalFixture({ id: "old", title: "old", environment: wsl, status: "exited" });
+    const create = vi.fn(() => pending);
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [exited, shell],
+      "POST /api/studio/terminals": create,
+    }) });
+    await user.click(await screen.findByRole("tab", { name: /old/ }));
+    await user.click(screen.getByRole("button", { name: "새 터미널" }));
+    await user.click(screen.getByRole("menuitem", { name: /Ubuntu/ }));
+    expect(screen.getByRole("button", { name: "같은 환경으로 새 터미널" })).toBeDisabled();
+    await user.click(screen.getByRole("tab", { name: /PowerShell/ }));
+    finish(terminalFixture({ id: "ready", title: "Ubuntu", environment: wsl }));
+    expect(await screen.findByRole("tab", { name: /Ubuntu/ })).toHaveAttribute("aria-selected", "false");
+    expect(screen.queryByText(/WSL 터미널 여는 중/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "새 터미널" }));
+    expect(screen.getByRole("menuitem", { name: /Ubuntu/ })).not.toHaveAttribute("aria-disabled", "true");
+    expect(create).toHaveBeenCalledTimes(1);
+  });
+
   it("opens the SSH registration form from the empty workspace when no host is registered", async () => {
     const user = userEvent.setup();
     const openSettings = vi.fn();

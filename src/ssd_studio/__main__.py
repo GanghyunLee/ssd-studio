@@ -217,7 +217,7 @@ def _run_bound(
         server_header=False,
         access_log=log_path is None and updates is None,
         log_config=None if log_path else LOGGING_CONFIG,
-        timeout_graceful_shutdown=5 if log_path or updates else None,
+        timeout_graceful_shutdown=5,
     )
     server = (
         _ReadyServer(config, trial.ready)
@@ -244,7 +244,9 @@ def _run_bound(
         opened = webbrowser.open(open_url) if updates is not None else _open_browser(url)
         if trial is not None and not opened:
             raise ServerStartupError("기본 브라우저에서 새 버전을 열지 못했습니다.")
-    _serve(server, sock)
+    # Windows launchers can pass on the Ctrl+C ignore flag even before the first PTY opens.
+    with console_shutdown(stop_server):
+        _serve(server, sock)
     return 0
 
 

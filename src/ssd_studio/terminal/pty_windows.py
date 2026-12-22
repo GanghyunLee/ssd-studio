@@ -19,6 +19,7 @@ import time
 from contextlib import nullcontext, suppress
 
 from ssd_studio.models import LaunchSpec
+from ssd_studio.services._proc import ProcessTree
 from ssd_studio.terminal.pty import WriteGate
 
 assert sys.platform == "win32"  # 타입 검사기가 다른 OS에서 이 모듈을 건너뛰게 한다
@@ -110,6 +111,7 @@ class WindowsPtyProcess:
     def __init__(self, pty: PTY) -> None:
         self._pty: PTY | None = pty
         self._pid = pty.pid
+        self._tree = ProcessTree(self._pid, suspended=False) if self._pid is not None else None
         self._exit_code: int | None = None
         self._close_lock = threading.Lock()
 
@@ -175,8 +177,14 @@ class WindowsPtyProcess:
             pty = self._pty
             if pty is None:
                 return
-            if self._pid is not None and pty.isalive():
-                _kill_tree(self._pid)
+            # pywinpty는 이미 실행 중인 셸을 돌려준다. Job 할당 전에 생긴 자식도
+            # taskkill로 정리하고, 열거 중 새로 생긴 자식은 Job을 닫아 정리한다.
+            try:
+                if self._pid is not None and pty.isalive():
+                    _kill_tree(self._pid)
+            finally:
+                if self._tree is not None:
+                    self._tree.close()
             if self._exit_code is None:
                 with suppress(WinptyError):
                     self._exit_code = pty.get_exitstatus()

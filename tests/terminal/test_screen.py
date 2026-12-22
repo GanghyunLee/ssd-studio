@@ -20,6 +20,35 @@ def test_plain_lines_and_trailing_blank_lines_are_trimmed() -> None:
     assert render("one\r\ntwo\r\n\r\n") == ["one", "two"]
 
 
+@pytest.mark.parametrize("rows", [1, 10, 200])
+@pytest.mark.parametrize("ending", ["\n", "\r\n", "\r", "tail"])
+def test_bulk_scroll_matches_incremental_rendering(rows: int, ending: str) -> None:
+    bulk = ScreenText(12, rows, max_history=170)
+    incremental = ScreenText(12, rows, max_history=170)
+    for screen in (bulk, incremental):
+        screen.feed("previous\r\nabcdefghij")
+    text = "wrapped\r\n" + "0123456789  \r\n\nshort\n" * 66 + "last\n" + ending
+    bulk.feed(text)
+    for ch in text:
+        incremental.feed(ch)
+    for change in ("", "more\r\n", "\x1b[Hedit"):
+        for screen in (bulk, incremental):
+            screen.feed(change)
+        assert bulk.cursor == incremental.cursor
+        assert bulk.cursor_line == incremental.cursor_line
+        assert bulk.logical_lines() == incremental.logical_lines()
+
+
+def test_burst_preserves_escapes_wrap_and_split_command_marker() -> None:
+    screen = ScreenText(8, 4)
+    markers: list[str] = []
+    lines = "x\r\n" * 500
+    screen.feed(lines + "\x1b]133;", markers.append)
+    screen.feed("C\x07" + lines + "wide 한글\r\nlonger than width\r\nabc\rX", markers.append)
+    assert markers == ["\x1b]133;C\x07"]
+    assert screen.tail(3) == ["wide 한글", "longer than width", "Xbc"]
+
+
 def test_sgr_osc_and_dcs_are_removed() -> None:
     text = (
         "\x1b[1;31mred\x1b[0m \x1b]0;window title\x07plain\x1b]8;;http://x\x1b\\link\x1bPq#0\x1b\\!"

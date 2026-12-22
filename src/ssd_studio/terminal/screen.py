@@ -252,6 +252,8 @@ class ScreenText:
         if self._pending:
             text = self._pending + text
             self._pending = ""
+        elif len(text) >= 1024 and self._feed_plain_lines(text):
+            return
         match = _TOKEN.match
         pos, size = 0, len(text)
         while pos < size:
@@ -281,6 +283,32 @@ class ScreenText:
             elif kind == "osc" and on_osc is not None:
                 on_osc(token.group())
             # OSC(창 제목 등)와 DCS 계열은 화면에 영향이 없다.
+
+    def _feed_plain_lines(self, text: str) -> bool:
+        """화면 전체를 밀어내는 짧은 ASCII 줄은 행마다 토큰화·스크롤하지 않는다."""
+        if self._main is not None or self._r != len(self._screen) - 1 or not text.isascii():
+            return False
+        # CRLF가 청크 경계에서 잘리면 마지막 CR은 커서에만 적용한다.
+        plain = text.removesuffix("\r").replace("\r\n", "\n")
+        if plain.count("\n") < self.rows or not plain.replace("\n", "").isprintable():
+            return False
+        lines = plain.split("\n")
+        if max(map(len, lines)) > self.cols:
+            return False
+
+        # 첫 줄만 기존 커서에서 덮어쓰거나 다음 줄로 넘어갈 수 있다.
+        self._put_ascii(lines[0])
+        for row in self._screen:
+            self._commit(row)
+        history = lines[1 : -self.rows]
+        self._history.extend((line.rstrip(), False) for line in history)
+        self._committed += len(history)
+        self._screen = [_Row() for _ in range(self.rows)]
+        for row, line in zip(self._screen, lines[-self.rows :], strict=True):
+            row.cells = list(line)
+        self._r = self.rows - 1
+        self._c = 0 if text.endswith("\r") else len(lines[-1])
+        return True
 
     # ---- 글자 쓰기 ----
 

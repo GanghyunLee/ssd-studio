@@ -99,6 +99,30 @@ async def test_close_kills_the_child_process_tree(
     assert harness.service.list() == []
 
 
+async def test_windows_close_reaps_child_missed_by_taskkill(
+    harness: Harness, shells: dict[str, ShellCase], procs: ProcessProbe, monkeypatch
+) -> None:
+    if sys.platform != "win32":
+        pytest.skip("Windows Job 전용")
+    from ssd_studio.terminal import pty_windows
+
+    terminal = await harness.ready(shells["powershell"])
+    # Start a child outside the console. Simulate taskkill missing it during enumeration.
+    command = (
+        "$p = Start-Process ping.exe -ArgumentList '-n 30 127.0.0.1' "
+        "-WindowStyle Hidden -PassThru; Write-Output ('JOB_' + 'PID ' + $p.Id)"
+    )
+    await harness.service.write_user_input(terminal.id, command + "\r")
+    text = await harness.wait_screen(terminal.id, "JOB_PID ")
+    found = re.search(r"JOB_PID (\d+)", text)
+    assert found is not None, text
+    child = int(found.group(1))
+    assert await asyncio.to_thread(procs.alive, child)
+    monkeypatch.setattr(pty_windows, "_kill_tree", lambda pid: None)
+    await harness.service.close(terminal.id)
+    assert await asyncio.to_thread(procs.wait_dead, child, timeout=5)
+
+
 async def test_launch_spec_cwd_and_env_are_applied(
     harness: Harness, shell: ShellCase, tmp_path: Path
 ) -> None:

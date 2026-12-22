@@ -170,13 +170,14 @@ class ProcessTree:
     POSIX: `start_new_session=True`로 띄운 프로세스 그룹 전체에 SIGKILL을 보낸다.
     """
 
-    def __init__(self, pid: int) -> None:
-        """Windows에서는 프로세스를 재개한다. 재개하지 못하면 OSError."""
+    def __init__(self, pid: int, *, suspended: bool = True) -> None:
+        """Windows에서 일시 중지로 시작한 프로세스만 재개한다. 재개하지 못하면 OSError."""
         self.pid = pid
         self._job: int | None = None
         if sys.platform == "win32":
             self._job = _win_job_for(pid)
-            _win_resume(pid)
+            if suspended:
+                _win_resume(pid)
 
     def kill(self) -> None:
         if sys.platform == "win32":
@@ -270,7 +271,7 @@ if sys.platform == "win32":
             ok = _kernel32.AssignProcessToJobObject(job, process)
         if process:
             _kernel32.CloseHandle(process)
-        if not ok:
+        if not ok or not process:
             _kernel32.CloseHandle(job)
             return None
         return int(job)

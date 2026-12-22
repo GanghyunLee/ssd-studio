@@ -33,6 +33,12 @@ import {
 } from "./AllowedDisks";
 import { TerminalView } from "./TerminalView";
 
+interface WslOpening {
+  workspaceId: string | undefined;
+  id: string;
+  label: string;
+}
+
 /**
  * Centre column: tab strip + one xterm per session. Every session of the server stays mounted
  * (hidden when not shown), so scrollback, state and background activity survive switching tabs
@@ -67,6 +73,12 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     setFocusRequest((previous) => ({ terminalId, seq: (previous?.seq ?? 0) + 1 }));
   }, []);
   const [closing, setClosing] = useState<Terminal | null>(null);
+  // The menu unmounts on selection. Keep one guard for all ways of opening the same distro.
+  const openingsRef = useRef<WslOpening[]>([]);
+  const [openings, setOpenings] = useState<WslOpening[]>([]);
+  const openingWsl = new Map(openings
+    .filter((item) => item.workspaceId === activeWorkspace?.id)
+    .map(({ id, label }) => [id, label]));
   // Artifact tabs with an in-flight rerun request.
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
@@ -75,10 +87,12 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const disks = useDiskLists(diskTerminal && !diskTerminal.host_changed ? [diskTerminal.environment.id] : []);
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
+  const currentView = useRef({ view, workspaceId: activeWorkspace?.id });
   // The latest list, for steps that run after an await.
   const terminalsRef = useRef(terminals.terminals);
   useEffect(() => {
     activeIdRef.current = activeId;
+    currentView.current = { view, workspaceId: activeWorkspace?.id };
     terminalsRef.current = terminals.terminals;
   });
 
@@ -124,6 +138,13 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   );
 
   async function openTerminal(environment: Pick<Environment, "id" | "label" | "location">, openssh = false) {
+    const workspaceId = activeWorkspace?.id;
+    const opening = environment.location === "wsl" ? { workspaceId, id: environment.id, label: environment.label } : null;
+    if (opening) {
+      if (openingsRef.current.some((item) => item.workspaceId === workspaceId && item.id === opening.id)) return;
+      openingsRef.current = [...openingsRef.current, opening];
+      setOpenings(openingsRef.current);
+    }
     try {
       const terminal = await terminals.create({
         environment_id: environment.id,
@@ -134,9 +155,17 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
         ...(activeWorkspace && environment.location !== "remote" ? { cwd: activeWorkspace.path } : {}),
         ...(lastSize.current ?? {}),
       });
+      // A slow boot should not pull the user away from a different workspace, view or tab.
+      if (opening && (currentView.current.workspaceId !== workspaceId || currentView.current.view !== view ||
+        (activeIdRef.current !== activeId && activeIdRef.current !== terminal.id))) return;
       select(terminal.id, true);
     } catch (error) {
       notify.error(`${environment.label} 터미널을 열지 못했습니다`, error);
+    } finally {
+      if (opening) {
+        openingsRef.current = openingsRef.current.filter((item) => item !== opening);
+        setOpenings(openingsRef.current);
+      }
     }
   }
 
@@ -315,6 +344,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             <PcOpenButton key={selectedPc.host.id} host={selectedPc.host} onOpen={openTerminal} compact />
         ) : (
           <NewTerminalMenu
+            openingWsl={openingWsl}
             onVm={features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
             onOpen={(environment) => void openTerminal(environment)}
             artifacts={artifacts}
@@ -368,6 +398,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
                 {shown && showResult && (
                   <ExitedBar
                     terminal={terminal}
+                    reopening={openingWsl.has(terminal.environment.id)}
                     onReopen={() => void openTerminal(terminal.environment)}
                     onOpenSsh={terminal.environment.shared_login ? () => void openTerminal(terminal.environment, true) : undefined}
                     rerunning={rerunning.has(terminal.id)}
@@ -388,7 +419,8 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             ) : pcView ? (
               <PcEmpty onOpen={openTerminal} />
             ) : (
-              <QuickStart hasWorkspace={activeWorkspace != null} onOpen={(environment) => void openTerminal(environment)} />
+              <QuickStart hasWorkspace={activeWorkspace != null} openingWsl={openingWsl}
+                onOpen={(environment) => void openTerminal(environment)} />
             )}
           </div>
         )}
@@ -464,6 +496,7 @@ const RUN_LABELS = {
 
 function ExitedBar({
   terminal,
+  reopening,
   onReopen,
   onOpenSsh,
   rerunning,
@@ -471,6 +504,7 @@ function ExitedBar({
   onClose,
 }: {
   terminal: Terminal;
+  reopening: boolean;
   onReopen: () => void;
   onOpenSsh?: () => void;
   /** A "다시 실행" request is in flight: the button is busy until it settles. */
@@ -540,7 +574,7 @@ function ExitedBar({
           {sameTab ? "다시 실행" : "새 탭에서 다시 실행"}
         </Button>
       ) : (
-        <Button size="sm" variant="secondary" disabled={!terminal.environment.available} onClick={onReopen}>
+        <Button size="sm" variant="secondary" disabled={!terminal.environment.available} busy={reopening} onClick={onReopen}>
           같은 환경으로 새 터미널
         </Button>
       )}
@@ -550,9 +584,11 @@ function ExitedBar({
 
 function QuickStart({
   hasWorkspace,
+  openingWsl,
   onOpen,
 }: {
   hasWorkspace: boolean;
+  openingWsl: ReadonlyMap<string, string>;
   onOpen: (environment: Environment) => void;
 }) {
   const environments = useEnvironments();
@@ -588,6 +624,8 @@ function QuickStart({
             type="button"
             className="ss-quickstart"
             data-location={environment.location}
+            disabled={openingWsl.has(environment.id)}
+            aria-busy={openingWsl.has(environment.id) || undefined}
             onClick={() => onOpen(environment)}
             title={environment.detail || environment.label}
           >

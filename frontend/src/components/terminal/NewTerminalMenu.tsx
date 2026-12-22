@@ -10,10 +10,11 @@ import { DeployArtifactDialog } from "../artifacts/DeployArtifactDialog";
 import { artifactCommandSummary } from "../artifacts/artifactText";
 import { useShell } from "../layout/shellContext";
 import { MenuButton, type MenuItem, type MenuSection } from "../ui/Menu";
+import { Spinner } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
 import { groupEnvironments, LOCATION_META, unavailableReason } from "./environment";
 
-function environmentItem(environment: Environment, onOpen: (environment: Environment) => void): MenuItem {
+function environmentItem(environment: Environment, onOpen: (environment: Environment) => void, opening = false): MenuItem {
   const { Icon } = LOCATION_META[environment.location];
   const login = environment.kind === "ssh" && environment.openssh_only
     ? "기본 OpenSSH · 디스크 별도 인증"
@@ -21,7 +22,7 @@ function environmentItem(environment: Environment, onOpen: (environment: Environ
   return {
     id: environment.id,
     label: environment.label,
-    description: environment.available
+    description: opening ? "터미널 여는 중…" : environment.available
       ? [environment.detail, login].filter(Boolean).join(" · ") || undefined
       : unavailableReason(environment),
     icon: (
@@ -29,7 +30,7 @@ function environmentItem(environment: Environment, onOpen: (environment: Environ
         <Icon size={14} aria-hidden />
       </span>
     ),
-    disabled: !environment.available,
+    disabled: opening || !environment.available,
     onSelect: () => onOpen(environment),
   };
 }
@@ -74,6 +75,7 @@ function artifactItem(
 }
 
 export interface NewTerminalMenuProps {
+  openingWsl: ReadonlyMap<string, string>;
   onVm?: (create: boolean) => void;
   /** Opens a shell terminal in the environment. */
   onOpen: (environment: Environment) => void;
@@ -88,7 +90,7 @@ export interface NewTerminalMenuProps {
  * "+" of the tab strip: detected environments grouped by execution target, then the active
  * project's artifacts (architecture.md §9.2), then management.
  */
-export function NewTerminalMenu({ onVm, onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
+export function NewTerminalMenu({ openingWsl, onVm, onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const notify = useNotify();
@@ -123,7 +125,7 @@ export function NewTerminalMenu({ onVm, onOpen, artifacts, onRunArtifact, onDepl
   const sections: MenuSection[] = groups.filter((group) => group.location !== "remote").map((group) => ({
     id: group.location,
     label: group.label,
-    items: group.environments.map((environment) => environmentItem(environment, onOpen)),
+    items: group.environments.map((environment) => environmentItem(environment, onOpen, openingWsl.has(environment.id))),
   }));
   if (!environments.data && environments.status === "error") {
     sections.push({
@@ -234,6 +236,12 @@ export function NewTerminalMenu({ onVm, onOpen, artifacts, onRunArtifact, onDepl
       <MenuButton label="새 터미널" className="ss-tabs__new" sections={sections} align="start">
         <Plus size={16} aria-hidden />
       </MenuButton>
+      {openingWsl.size > 0 && (
+        <span className="ss-tabs__opening" role="status">
+          <Spinner size={12} />
+          <span className="ss-truncate">WSL 터미널 여는 중… {[...openingWsl.values()].join(", ")}</span>
+        </span>
+      )}
       {addingProject && (
         <ArtifactEditor
           projectId={addingProject.id}

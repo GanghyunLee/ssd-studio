@@ -6,6 +6,7 @@ import stat
 import sys
 import tempfile
 import time
+from contextlib import contextmanager
 from pathlib import Path
 from urllib.parse import unquote, urlparse
 
@@ -14,6 +15,32 @@ import pytest
 from ssd_studio import __main__ as entry
 
 URL = "http://127.0.0.1:8765/_studio/bootstrap/secret-token_value"
+
+
+def test_console_interrupt_requests_graceful_shutdown_before_any_terminal_opens(
+    monkeypatch, tmp_path: Path
+) -> None:
+    handlers = []
+
+    @contextmanager
+    def console_shutdown(stop):
+        handlers.append(stop)
+        try:
+            yield
+        finally:
+            handlers.pop()
+
+    def serve(server, sock):
+        assert server.config.timeout_graceful_shutdown == 5
+        assert not server.should_exit
+        handlers[0]()
+        assert server.should_exit and not server.force_exit
+
+    monkeypatch.setattr(entry, "console_shutdown", console_shutdown)
+    monkeypatch.setattr(entry, "_serve", serve)
+    monkeypatch.setattr(entry, "install_agent", lambda *args, **kwargs: None)
+    assert entry.main(["--no-browser", "--port", "0", "--data-dir", str(tmp_path)]) == 0
+    assert not handlers
 
 
 def test_redirect_page_is_private_and_points_to_bootstrap(monkeypatch, tmp_path: Path) -> None:

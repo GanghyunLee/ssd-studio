@@ -378,6 +378,28 @@ async def test_slow_subscriber_is_dropped_without_affecting_others(
     assert not fast.closed
 
 
+async def test_single_large_read_yields_to_input_before_exit() -> None:
+    loop = asyncio.get_running_loop()
+    proc = FakeProcess(loop)
+    callbacks: list[bytes] = []
+    exited = asyncio.Event()
+
+    def receive(data: bytes) -> None:
+        if not callbacks:
+            loop.call_soon(callbacks.append, b"input")
+        callbacks.append(data)
+
+    pump = session_module._OutputPump(proc, loop, receive, lambda _: exited.set(), "test-burst")
+    data = b"test\r\n" * 20_000
+    proc.emit(data)
+    proc.finish(0)
+    pump.start()
+    await asyncio.wait_for(exited.wait(), 5)
+    assert callbacks.pop(1) == b"input"
+    assert max(map(len, callbacks)) <= session_module._PUMP_SLICE
+    assert b"".join(callbacks) == data
+
+
 async def test_large_burst_is_delivered_completely_and_in_order(fx: Fixture) -> None:
     terminal, process = await fx.open()
     subscription = fx.service.subscribe(terminal.id)

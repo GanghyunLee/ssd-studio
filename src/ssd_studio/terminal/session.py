@@ -84,7 +84,7 @@ _SUDO_QUIET = 0.15  # Wait for a split newline / END before treating output as a
 
 _OUTPUT_MERGE_CHARS = 65_536
 _PUMP_HIGH_WATER = 1 << 20  # 루프가 처리하지 못한 출력이 이만큼 쌓이면 reader를 멈춘다
-_PUMP_SLICE = 1 << 16  # 루프 콜백 한 번에 처리할 양
+_PUMP_SLICE = 16 * 1024  # 짧은 줄이 쏟아질 때도 입력과 WebSocket 처리가 끼어들 수 있게 한다.
 _HEAD_CAPTURE_LINES = 400
 _SCAN_PIECE_CHARS = 4096  # 한 조각의 줄 수가 화면 히스토리 한도보다 훨씬 작아야 한다
 _OMITTED = "\n… [출력 {count}자 생략] …\n"
@@ -265,6 +265,8 @@ class _OutputPump:
             self._proc.close()
         with self._cond:
             self._exit = (code,)
+            if self._scheduled:
+                return  # 마지막 출력 뒤에 같은 drain이 종료를 알린다.
         self._schedule()
 
     def _push(self, data: bytes) -> bool:
@@ -273,7 +275,8 @@ class _OutputPump:
                 self._cond.wait()
             if self._stopped:
                 return False
-            self._chunks.append(data)
+            for start in range(0, len(data), _PUMP_SLICE):
+                self._chunks.append(data[start : start + _PUMP_SLICE])
             self._pending += len(data)
             if self._scheduled:
                 return True
@@ -295,7 +298,7 @@ class _OutputPump:
         with self._cond:
             taken: list[bytes] = []
             size = 0
-            while self._chunks and size < _PUMP_SLICE:
+            while self._chunks and size + len(self._chunks[0]) <= _PUMP_SLICE:
                 chunk = self._chunks.popleft()
                 taken.append(chunk)
                 size += len(chunk)
