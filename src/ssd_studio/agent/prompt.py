@@ -46,8 +46,8 @@ _UNAVAILABLE_HEADER = (
 )
 
 _LOCAL_TOOL_SEARCH = (
-    "If `ToolSearch` is available, use it to find tools missing from the current tool list. "
-    "Use `select:<name>` for an exact match, then call the tool once its schema is available."
+    "If `ToolSearch` is available, find missing tools. Use `select:<name>` for exact matches. "
+    "Call tools once loaded."
 )
 
 
@@ -81,50 +81,33 @@ def system_prompt(
     delegation = ""
     if kind == "codex" and codex_delegation_available:
         delegation = (
-            "For large log investigations, multi-file research, or independent reviews, use "
-            "`delegate_task` before reading the source yourself. Omit `target` to start a "
-            "Studio-managed read-only Codex session. Send one objective and the relevant "
-            "workspace paths only. Never copy conversation history, logs, or tool output. "
-            "Use the child's conclusion, evidence locations, and open questions. For short "
-            "tasks or when delegation is unavailable, inspect only the files and ranges needed."
-        )
-    if kind == "claude":
-        delegation = (
-            "Use Claude and its native subagents by default. "
-            "Delegate sparingly, normally to fewer than ten subagents. Cross-provider delegation "
-            "requires explicit user permission and a registered Studio tool."
+            "Use `delegate_task` without `target` for a Studio-managed read-only Codex session. "
+            "Pass workspace paths as references. Never copy chat history, logs, or tool output."
         )
     if kind == "local":
         delegation = (
-            "Use `delegate_task` for independent read-only review and fixture QA when useful. "
-            "Delegate sparingly, normally to fewer than ten subagents. "
-            "Omit `target` to use your selected model. Give one task and relevant workspace paths. "
-            "Keep large reads in the child. Require tool evidence before reporting a test pass. "
-            "Never delegate to a frontier model."
+            "If available, use `delegate_task` without `target` for same-model read-only "
+            "investigation, review, or fixture QA. Use fewer than ten subagents by default. "
+            "Require tool evidence for test passes. Never delegate to frontier models."
         )
     if kind in ("claude", "codex", "local") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
         lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
         cross_provider = (
             f"Use `{tool}` with `target` only when the current user explicitly requests or "
-            "permits Local LLM delegation. Mentions or questions do not count. Call once per "
-            "approved name or ID, sequentially. Send only the task and relevant paths. "
-            "Continue as the parent."
+            "permits Local LLM delegation. Call each target once, sequentially, through tool "
+            "approval. Continue as parent."
             f"\nRegistered Local LLMs (ID and name):\n{lines[:1200]}"
         )
         if kind == "codex":
             cross_provider = (
                 "Use a named target only if the current runtime context confirms that the "
                 "user enabled Local LLM delegation for this message. A steering message expires "
-                "that permission. Ask for approval via "
-                "the tool. For large authorized investigations, delegate before reading source "
-                "material. Named delegation is unavailable in plan mode.\n" + cross_provider
+                "that permission. Named delegation is unavailable in plan mode.\n" + cross_provider
             )
+            if not codex_delegation_available:
+                cross_provider = "Delegation requires a named Local LLM target.\n" + cross_provider
         delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
-    if kind == "codex" and not codex_delegation_available:
-        delegation = "\n\n".join(
-            filter(None, (delegation, "When you cannot delegate, read only the necessary ranges."))
-        )
     sections = (
         load_prompt("domain"),
         capabilities_section(features),

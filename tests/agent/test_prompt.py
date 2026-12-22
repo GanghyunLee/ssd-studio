@@ -10,6 +10,7 @@ from typing import Any
 import pytest
 from agent_claude.runtime import MAX_SYSTEM_APPEND_CHARS
 from agent_core import BASE_AGENT_PROMPT, ContextItem, PromptBuilder
+from agent_openai import parse_local_llm_config
 
 from ssd_studio.agent.context import MAX_CONTEXT_CHARS, SOURCE
 from ssd_studio.agent.hub import provider_settings, tool_profile
@@ -20,11 +21,18 @@ from ssd_studio.agent.prompt import (
     load_prompt,
     system_prompt,
 )
-from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, OpenAIProvider, ProviderConfig
+from ssd_studio.agent.providers import (
+    ClaudeProvider,
+    CodexProvider,
+    LocalProvider,
+    OpenAIProvider,
+    ProviderConfig,
+)
 from ssd_studio.api.studio import Features
 
 CLAUDE = ClaudeProvider(id="claude", kind="claude")
 CODEX = CodexProvider(id="codex", kind="codex")
+LOCAL = LocalProvider(id="local", kind="local", config=Path("local-llm.yaml"))
 OPENAI = OpenAIProvider.model_validate(
     {"id": "oai", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
 )
@@ -44,6 +52,13 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     assert prompt.startswith(load_prompt("domain"))
     assert "act on this local PC only" in prompt and "mcp__host__terminal_run" in prompt
     assert "fs_*" not in prompt
+    assert "native Claude subagents" in prompt
+    assert "delegate_task" not in prompt
+
+    named = system_prompt("claude", local_targets={"local": "Lab"})
+    assert "`mcp__host__delegate_task`" in named
+    assert "explicitly requests or permits Local LLM delegation" in named
+    assert "through tool approval" in named
 
 
 def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
@@ -52,14 +67,15 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert prompt.startswith(load_prompt("domain"))
     assert "exact registered names" in prompt and "native shell is disabled" in prompt
     assert "In plan mode, use only read-only inspection tools" in prompt
-    assert (
-        "before reading the source yourself" in prompt
-        and "Studio-managed read-only Codex" in prompt
-    )
+    assert "Use `delegate_task` without `target` for a Studio-managed read-only Codex" in prompt
     assert "mcp__host__" not in prompt and "Lab" in prompt
     assert "user enabled Local LLM delegation for this message" in prompt
     assert "Registered Local LLMs" not in system_prompt("codex")
     assert "delegate_task" not in system_prompt("codex")
+
+    named_only = system_prompt("codex", local_targets={"local": "Lab"})
+    assert "Delegation requires a named Local LLM target" in named_only
+    assert "Studio-managed read-only Codex" not in named_only
 
 
 @pytest.mark.parametrize("kind", ["local", "openai"])
@@ -88,7 +104,15 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     assert ("ToolSearch" in system) == (kind == "local")
     if kind == "local":
         assert "If `ToolSearch` is available" in system
+        assert "If available, use `delegate_task` without `target` for same-model" in system
+        assert "investigation, review, or fixture QA" in system
     doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
+    assert doing_tasks.count("### Context management") == 1
+    assert (
+        "delegate large log analysis, broad repository searches, or independent reviews"
+        in doing_tasks
+    )
+    assert "search first and read relevant excerpts only" in doing_tasks
     assert "### Code review" in doing_tasks and "`code-reviewer`" in doing_tasks
     assert studio.endswith(load_prompt("workflow"))
 
@@ -150,15 +174,49 @@ def test_unknown_feature_flags_are_ignored() -> None:
     assert capabilities_section({**FEATURES, "unknown": False}) == capabilities_section()
 
 
-@pytest.mark.parametrize("config", [CLAUDE, CODEX, OPENAI])
+@pytest.mark.parametrize(
+    ("config", "named_local", "isolated_codex"),
+    [
+        (CLAUDE, False, False),
+        (CLAUDE, True, False),
+        (CODEX, False, False),
+        (CODEX, True, False),
+        (CODEX, False, True),
+        (CODEX, True, True),
+        (LOCAL, False, False),
+        (OPENAI, False, False),
+    ],
+)
 def test_prompts_only_name_tools_that_exist(
-    config: ProviderConfig, world: Any, tmp_path: Path
+    config: ProviderConfig, named_local: bool, isolated_codex: bool, world: Any
 ) -> None:
-    names = {tool.name for tool in tool_profile(config, world.scope).tools.list()}
-    prompt = system_prompt(config.kind)
+    targets = {}
+    if named_local:
+        local = parse_local_llm_config(
+            "default_model: m\nproviders:\n  lab:\n"
+            "    base_url: http://x/v1\n    models: [{id: m}]\n"
+        )
+        targets["lab"] = ("Lab", local)
+    profile = tool_profile(
+        config, world.scope, local_targets=targets, codex_delegation_available=isolated_codex
+    )
+    names = {tool.name for tool in profile.tools.list()}
+    settings = provider_settings(
+        config,
+        config.id,
+        str(world.scope.workspace_path),
+        local_targets={id_: label for id_, (label, _) in targets.items()},
+        codex_child_cli=Path("mock-isolated-codex.exe") if isolated_codex else None,
+    )
+    prompt = settings.system_prompt
+    assert prompt is not None and "### Context management" in prompt
     mentioned = set(
-        re.findall(r"`(?:mcp__host__)?((?:terminal|exec|artifact|fs)_[a-z_]+)`", prompt)
+        re.findall(
+            r"`(?:mcp__host__)?((?:terminal|exec|artifact|fs)_[a-z_]+|delegate_task)`",
+            prompt,
+        )
     )
     assert mentioned and mentioned <= names
+    assert ("delegate_task" in mentioned) == ("delegate_task" in names)
     for prefix in set(re.findall(r"`((?:terminal|artifact|fs)_)\*`", prompt)):
         assert any(name.startswith(prefix) for name in names)
