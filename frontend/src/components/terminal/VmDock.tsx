@@ -60,6 +60,7 @@ interface VmViewProps {
   createRequested?: boolean;
   onCreatedDialog?: () => void;
   onOpenVm?: (tab: VmTab) => void;
+  onOpenSsh?: (target: VmTarget) => void;
   onOpenConsole: (targetId: string, vmId: string, version?: string | null) => Promise<void>;
 }
 
@@ -191,7 +192,7 @@ interface VmTargetDockProps extends VmViewProps {
   reloadTargets: () => void;
 }
 
-function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onModeChange, onOpenConsole, tab, onOpenVm, createRequested, onCreatedDialog, onBusyChange, reloadTargets }: VmTargetDockProps) {
+function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onModeChange, onOpenConsole, onOpenSsh, tab, onOpenVm, createRequested, onCreatedDialog, onBusyChange, reloadTargets }: VmTargetDockProps) {
   const api = useApi();
   const targetId = target.id;
   const windowsHost = target.platform === "windows";
@@ -414,6 +415,9 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           {status?.message && (!tab || state === "unknown") && <span>{status.message}</span>}
           {state === "unknown" && result && <span>상태를 다시 확인하면 VM을 관리할 수 있습니다.</span>}
         </div>
+        {onOpenSsh && (status?.error_code === "ssh_login_required" || status?.error_code === "ssh_public_key") && (
+          <Button size="sm" variant="secondary" onClick={() => onOpenSsh(target)}>SSH 터미널 열기</Button>
+        )}
         <Button size="sm" variant="ghost" disabled={!available} onClick={refreshStatus}>상태 새로고침</Button>
       </div>
       {result?.error != null && <InlineError title="VM 상태를 조회하지 못했습니다" error={result.error} />}

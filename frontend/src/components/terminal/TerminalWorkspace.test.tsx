@@ -232,6 +232,24 @@ describe("TerminalWorkspace", () => {
     expect(calls.some((call) => call.method === "DELETE" && call.path === "/api/studio/terminals/t1")).toBe(true);
   });
 
+  it("shows a shared SSH start error and can reopen using OpenSSH", async () => {
+    const user = userEvent.setup();
+    const environment = { ...ssh, shared_login: true };
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/terminals": [terminalFixture({
+          title: "lab", environment, status: "exited", exit_code: 255,
+          ssh_start_error: "이 SSH 설정에서 공유 연결을 열 수 없습니다.",
+        })],
+        "POST /api/studio/terminals": terminalFixture({ id: "retry", title: "lab", environment: ssh }),
+      }),
+    });
+    expect(await screen.findByText("이 SSH 설정에서 공유 연결을 열 수 없습니다.")).toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "기본 OpenSSH로 다시 열기" }));
+    expect(calls.find((call) => call.method === "POST" && call.path === "/api/studio/terminals")?.body)
+      .toMatchObject({ environment_id: ssh.id, openssh: true });
+  });
+
   it("offers quick-start buttons when the workspace has no session", async () => {
     renderStudio(<TerminalWorkspace />, { routes: routes({ "GET /api/studio/terminals": [] }) });
     expect(await screen.findByText("열린 터미널이 없습니다")).toBeInTheDocument();

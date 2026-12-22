@@ -330,7 +330,25 @@ describe("test SSD disk list", () => {
     });
     await within(panel).findByText(/공유 로그인 대기 중/);
     expect(within(panel).queryByRole("button", { name: "SSH로 로그인해 조회" })).toBeNull();
-    expect(within(panel).queryByRole("button", { name: "공유 로그인 설정" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "SSH 호스트 설정" })).toBeNull();
+  });
+
+  it("opens a new SSH shell instead of querying disks from a tab with outdated connection settings", async () => {
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote" });
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/terminals": [devShell, { ...testShell, environment, host_changed: true }],
+        "GET /api/studio/environments": [environmentFixture(), environment],
+        "POST /api/studio/terminals": { ...testShell, id: "new-rig", environment },
+        "GET /api/studio/environments/ssh%3Arig/disks": inventoryFixture({ machine: environment.id }),
+      }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /rig/ }));
+    expect(calls.some((call) => call.path.endsWith("ssh%3Arig/disks"))).toBe(false);
+    await user.click(screen.getByRole("button", { name: "새 SSH 터미널 열기" }));
+    expect(calls.find((call) => call.method === "POST" && call.path === "/api/studio/terminals")?.body)
+      .toMatchObject({ environment_id: environment.id });
   });
 
   it("reloads the disk list when SSH connects while the first request is still pending", async () => {
@@ -364,7 +382,7 @@ describe("test SSD disk list", () => {
       [`GET ${sshDisksPath}`]: () => list,
     });
     await within(panel).findByText(/SSH 키 인증 실패/);
-    await user.click(within(panel).getByRole("button", { name: "공유 로그인 설정" }));
+    await user.click(within(panel).getByRole("button", { name: "SSH 호스트 설정" }));
     expect(openSettings).toHaveBeenCalledWith({ sshHostId: "rig" });
     await user.click(within(panel).getByRole("button", { name: "SSH로 로그인해 조회" }));
     const dialog = within(screen.getByRole("dialog", { name: "SSH로 디스크 조회" }));

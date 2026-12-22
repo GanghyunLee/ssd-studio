@@ -59,6 +59,7 @@ class CreateTerminalRequest(_Request):
     title: Title | None = None
     cols: Cols = 120
     rows: Rows = 30
+    openssh: bool = False
 
 
 class RenameTerminalRequest(_Request):
@@ -118,6 +119,7 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
             cols=body.cols,
             rows=body.rows,
             user_launch=True,
+            openssh=body.openssh,
         )
 
     @router.patch("/terminals/{terminal_id}")

@@ -14,7 +14,7 @@ function diskListFailure(list: DiskList | undefined, sshLogin: boolean, requireI
   const reason = list?.inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
   if (!reason) return null;
   const hint = sshLogin
-    ? "기본 OpenSSH에서는 디스크 조회에 별도 인증이 필요합니다. 터미널 인증을 사용하려면 공유 로그인을 설정하고 새 터미널을 여세요."
+    ? "이 탭은 기본 OpenSSH로 열렸습니다. 디스크 목록만 조회하려면 SSH로 로그인해 조회를 선택하세요."
     : requireInventory ? "목록을 새로고침하세요." : "장치 경로를 직접 입력할 수 있습니다.";
   return `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. ${hint}`;
 }
@@ -153,7 +153,7 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
         )}
         {failure && onSshSettings && (
           <Button size="sm" variant="secondary" onClick={onSshSettings}>
-            공유 로그인 설정
+            SSH 호스트 설정
           </Button>
         )}
       </div>

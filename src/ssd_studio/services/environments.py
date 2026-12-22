@@ -194,13 +194,27 @@ class EnvironmentService:
             raise InvalidRequestError("공유 로그인 환경이 아닙니다.")
         if environment_id not in self._shared:
             self._shared[environment_id] = SharedSshHost(
-                host, [self._ssh_config.with_name("known_hosts")], self.on_ssh_connected
+                host,
+                [],
+                self.on_ssh_connected,
+                resolve_target=lambda: self._resolve_shared_target(host),
             )
         return LaunchSpec(
             [], host.remote_shell, shared_ssh=self._shared[environment_id], ssh_command=command
         )
 
-    def ssh_disk_launch(self, environment_id: str, command: str) -> LaunchSpec | None:
+    async def _resolve_shared_target(self, host: SshHost) -> tuple[SshHost, list[Path]]:
+        ssh = self._require_ssh()
+        target = await asyncio.to_thread(_automatic_ssh_target, ssh, host, self._ssh_config)
+        if target is None:
+            raise UnavailableError(
+                "이 SSH 설정에서 공유 연결을 열 수 없습니다. 기본 OpenSSH로 다시 열어 "
+                "호스트 키 또는 점프 호스트 설정을 확인하세요.",
+                code="ssh_shared_unsupported",
+            )
+        return target
+
+    def ssh_shared_launch(self, environment_id: str, command: str) -> LaunchSpec | None:
         if self._ssh_host_for(environment_id).shared_login:
             return self.shared_launch(environment_id, command)
         shared = self._automatic_ssh.get(environment_id)
@@ -279,13 +293,16 @@ class EnvironmentService:
         return environment, replace(spec, unset_env=self._protected.names)
 
     async def user_terminal_launch(
-        self, environment_id: str, cwd: str | None
+        self, environment_id: str, cwd: str | None, openssh: bool = False
     ) -> tuple[Environment, LaunchSpec]:
         if not environment_id.startswith("ssh:"):
             return self.terminal_launch(environment_id, cwd)
         host = self._ssh_host_for(environment_id)
+        if openssh:
+            environment, spec = self._openssh_terminal(host)
+            return environment, replace(spec, unset_env=self._protected.names)
         ssh = self._local().ssh
-        if host.shared_login or host.openssh_only or host.identity_file or ssh is None:
+        if host.shared_login or host.openssh_only or ssh is None:
             return self.terminal_launch(environment_id, cwd)
 
         automatic = await asyncio.to_thread(_automatic_ssh_target, ssh, host, self._ssh_config)
@@ -306,7 +323,7 @@ class EnvironmentService:
             return self.terminal_launch(environment_id, cwd)
         target, known_hosts = automatic
         if shared is None or not same_connection:
-            shared = SharedSshHost(target, known_hosts, self.on_ssh_connected, password_only=False)
+            shared = SharedSshHost(target, known_hosts, self.on_ssh_connected)
             self._automatic_ssh[environment_id] = shared
         environment = _ssh_environment(current, ssh).model_copy(update={"shared_login": True})
         return environment, LaunchSpec([], host.remote_shell, shared_ssh=shared)
@@ -389,8 +406,8 @@ class EnvironmentService:
             if host.remote_shell not in {"powershell", "cmd"}:
                 raise InvalidRequestError("Windows VM에는 PowerShell 또는 CMD 원격 셸이 필요하다.")
             command = f'python.exe -I -c "{bootstrap}"'
-            if host.shared_login:
-                spec = self.shared_launch(environment_id, command)
+            spec = self.ssh_shared_launch(environment_id, command)
+            if spec is not None:
                 return self.get(environment_id), replace(spec, stdin_prefix=prefix)
             env, spec = self._ssh_transfer_launch(host, command)
             return env, replace(spec, stdin_prefix=prefix)
@@ -436,8 +453,6 @@ class EnvironmentService:
         """Run a fixed query with a local authentication prompt and no remote PTY."""
         _check_command(command, None)
         host = self._ssh_host_for(environment_id)
-        if host.shared_login:
-            raise InvalidRequestError("공유 로그인 터미널에서 로그인한 뒤 새로고침하세요.")
         argv = [self._require_ssh(), "-T", "-e", "none"]
         for option in (
             "BatchMode=no",
@@ -514,9 +529,7 @@ class EnvironmentService:
             host = self._ssh_host_for(environment_id)
             if host.shared_login:
                 return self.get(environment_id), self.shared_launch(environment_id)
-            ssh = self._require_ssh()
-            argv = [ssh, "-tt", *_ssh_options(host), "--", host.host]
-            return _ssh_environment(host, ssh), LaunchSpec(argv, shell_family=host.remote_shell)
+            return self._openssh_terminal(host)
         shell = self._local_shell(environment_id)
         environment = self._local_environment(environment_id)
         exe = shell.executable
@@ -538,6 +551,12 @@ class EnvironmentService:
             argv = [exe, "--login", "-i"]
         family = _FAMILY[environment.kind]
         return environment, LaunchSpec(argv, family, cwd=local_cwd, env=dict(shell.env))
+
+    def _openssh_terminal(self, host: SshHost) -> tuple[Environment, LaunchSpec]:
+        ssh = self._require_ssh()
+        argv = [ssh, "-tt", *_ssh_options(host), "--", host.host]
+        environment = _ssh_environment(host, ssh).model_copy(update={"shared_login": False})
+        return environment, LaunchSpec(argv, shell_family=host.remote_shell)
 
     def _exec_spec(self, environment_id: str, command: str, cwd: str | None) -> LaunchSpec:
         _check_command(command, cwd)
@@ -694,7 +713,7 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         detail=detail if ssh else f"{detail} (ssh 클라이언트 없음)",
         available=ssh is not None,
         shared_login=host.shared_login,
-        openssh_only=host.openssh_only or bool(host.identity_file),
+        openssh_only=host.openssh_only,
     )
 
 
@@ -710,11 +729,24 @@ def _automatic_ssh_target(
 
     options = [*_ssh_options(host), "--", host.host]
     try:
+        identity = Path(host.identity_file).expanduser() if host.identity_file else None
+        if identity and not identity.is_file():
+            return None
         effective = run_quiet([ssh, "-G", *options], timeout=3)
         defaults = run_quiet([ssh, "-G", "-F", "none", *options], timeout=3)
         if effective.returncode or defaults.returncode:
             return None
-        endpoint = (b"hostname ", b"user ", b"port ")
+        endpoint = (
+            b"hostname ",
+            b"user ",
+            b"port ",
+            # Local logging and keepalives don't change the destination or authentication.
+            b"loglevel ",
+            b"serveraliveinterval ",
+            b"serveralivecountmax ",
+            # The shared connection always verifies the key against known_hosts.
+            b"stricthostkeychecking ",
+        )
         effective_lines = effective.stdout.splitlines()
         if [line for line in effective_lines if not line.startswith(endpoint)] != [
             line for line in defaults.stdout.splitlines() if not line.startswith(endpoint)
@@ -745,7 +777,12 @@ def _automatic_ssh_target(
             ).match(name, "", None)
             if keys or authorities:
                 return host.model_copy(
-                    update={"host": hostname, "user": user, "port": port}
+                    update={
+                        "host": hostname,
+                        "user": user,
+                        "port": port,
+                        "identity_file": str(identity) if identity else None,
+                    }
                 ), known_hosts
     except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, asyncssh.Error):
         pass
@@ -754,7 +791,7 @@ def _automatic_ssh_target(
 
 def _ssh_options(host: SshHost) -> list[str]:
     # 기본값은 넘기지 않는다. `-p 22`를 붙이면 ~/.ssh/config의 Port 설정을 덮어쓴다.
-    options: list[str] = ["-F", "none"] if host.shared_login else []
+    options: list[str] = []
     if host.port != 22:
         options += ["-p", str(host.port)]
     if host.identity_file:

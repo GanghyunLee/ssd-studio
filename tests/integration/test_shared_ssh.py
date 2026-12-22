@@ -3,6 +3,9 @@
 from __future__ import annotations
 
 import asyncio
+import base64
+import json
+import shlex
 import subprocess
 from typing import Any
 from unittest.mock import Mock
@@ -47,14 +50,30 @@ def test_automatic_mode_preserves_openssh_proxy_settings(tmp_path, monkeypatch) 
     assert environments_module._automatic_ssh_target("ssh", host, tmp_path / "config") is None
 
 
-@pytest.mark.parametrize("saved_host", ["127.0.0.1", "rig-alias"])
+@pytest.mark.parametrize(
+    ("saved_host", "shared", "keyboard_interactive"),
+    [("127.0.0.1", False, False), ("rig-alias", False, False), ("rig-alias", True, True)],
+)
 async def test_user_opens_saved_host_and_queries_disks_with_one_login(
-    tmp_path, monkeypatch, saved_host
+    tmp_path, monkeypatch, saved_host, shared, keyboard_interactive
 ) -> None:
     connections = set()
     authentications = []
+    vm_actions = []
 
     class PasswordServer(Server):
+        def password_auth_supported(self) -> bool:
+            return not keyboard_interactive
+
+        def kbdint_auth_supported(self) -> bool:
+            return keyboard_interactive
+
+        def get_kbdint_challenge(self, username, lang, submethods):
+            return "", "", "", [("Password: ", False)]
+
+        def validate_kbdint_response(self, username, responses):
+            return len(responses) == 1 and self.validate_password(username, responses[0])
+
         def validate_password(self, username: str, password: str) -> bool:
             authentications.append(username)
             return super().validate_password(username, password)
@@ -66,6 +85,13 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
             await process.stdin.read()
         elif process.command == LINUX_COMMAND:
             process.stdout.write(b'@@lsblk\n{"blockdevices":[]}\n@@end\n')
+        elif process.command.startswith("exec python3 -I"):
+            request = shlex.split(process.command)[-1]
+            vm_actions.append(json.loads(base64.b64decode(request))[0])
+            process.stdout.write(
+                b'{"state":"stopped","vm_id":null,"image":null,"images":[],'
+                b'"qemu":true,"accelerator":null,"message":"OK"}'
+            )
         else:
             pytest.fail("unexpected SSH channel")
         process.exit(0)
@@ -102,7 +128,9 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
         monkeypatch.setattr(envs, "_ssh_config", tmp_path / "config")
         monkeypatch.setattr(environments_module, "run_quiet", effective_config)
         host = envs.create_ssh_host(
-            SshHostSpec(name="stored", host=saved_host, port=port, user="tester")
+            SshHostSpec(
+                name="stored", host=saved_host, port=port, user="tester", shared_login=shared
+            )
         )
         target = f"ssh:{host.id}"
         auth = StudioAuth(port=8765)
@@ -117,23 +145,55 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                     "/api/studio/terminals", json={"environment_id": target}
                 )
                 terminal = response.raise_for_status().json()
-                assert terminal["environment"]["shared_login"] and not host.shared_login
+                assert terminal["environment"]["shared_login"]
                 tid = terminal["id"]
                 while "비밀번호" not in services.terminals.read_output(tid):
                     await services.terminals.wait_for_output(tid, 1)
                 route = f"/api/studio/environments/{target}/disks"
                 pending = (await client.get(route)).raise_for_status().json()
                 assert "공유 로그인" in pending["error"]
+                vm_route = "/api/studio/vms/status"
+                vm_params = {"environment_id": target}
+                vm_pending = (
+                    (await client.get(vm_route, params=vm_params)).raise_for_status().json()
+                )
+                assert vm_pending["error_code"] == "ssh_login_required"
                 await services.terminals.write_user_input(tid, PASSWORD + "\r")
                 assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
                 assert (await client.get(route)).raise_for_status().json()["error"] is None
                 assert (
                     await client.get(route, params={"refresh": True})
                 ).raise_for_status().json()["error"] is None
-                original = envs.ssh_disk_launch(target, LINUX_COMMAND)
+                vm_status = (await client.get(vm_route, params=vm_params)).raise_for_status().json()
+                assert vm_status["state"] == "stopped" and vm_status["error_code"] is None
+                targets = (await client.get("/api/studio/vms/targets")).raise_for_status().json()
+                vm_target = next(item for item in targets if item["id"] == target)
+                created = await client.post(
+                    "/api/studio/vms/machines/create",
+                    json={
+                        **vm_params,
+                        "target_version": vm_target["target_version"],
+                        "name": "fixture",
+                        "iso": "guest.iso",
+                        "boot": "iso",
+                        "memory_mb": 1024,
+                        "cpus": 2,
+                        "disk_gb": 20,
+                    },
+                )
+                assert created.raise_for_status().json()["state"] == "stopped"
+                assert vm_actions == ["status", "create"]
+                original = envs.ssh_shared_launch(target, LINUX_COMMAND)
                 assert original is not None
                 envs.update_ssh_host(
-                    host.id, SshHostSpec(name="renamed", host=saved_host, port=port, user="tester")
+                    host.id,
+                    SshHostSpec(
+                        name="renamed",
+                        host=saved_host,
+                        port=port,
+                        user="tester",
+                        shared_login=shared,
+                    ),
                 )
                 environment, reopened = await envs.user_terminal_launch(target, None)
                 assert environment.label == "renamed"

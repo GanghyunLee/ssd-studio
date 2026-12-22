@@ -69,7 +69,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
   const diskTerminal = activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
-  const disks = useDiskLists(diskTerminal ? [diskTerminal.environment.id] : []);
+  const disks = useDiskLists(diskTerminal && !diskTerminal.host_changed ? [diskTerminal.environment.id] : []);
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
   // The latest list, for steps that run after an await.
@@ -120,10 +120,11 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     [selectTerminal, requestFocus],
   );
 
-  async function openTerminal(environment: Environment) {
+  async function openTerminal(environment: Pick<Environment, "id" | "label" | "location">, openssh = false) {
     try {
       const terminal = await terminals.create({
         environment_id: environment.id,
+        ...(openssh && { openssh: true }),
         ...(activeWorkspace ? { workspace_id: activeWorkspace.id } : {}),
         // The server does not derive the start directory from workspace_id. It converts this
         // Windows path for WSL / Git Bash; SSH shells start in the remote home instead.
@@ -134,6 +135,13 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     } catch (error) {
       notify.error(`${environment.label} 터미널을 열지 못했습니다`, error);
     }
+  }
+
+  function openSshForVm(target: VmTab["target"]) {
+    const terminal = visibleTerminals.find((item) => item.environment.id === target.id
+      && item.environment.shared_login && canManageDisks(item) && !item.host_changed);
+    if (terminal) select(terminal.id, true);
+    else void openTerminal({ id: target.id, label: target.label, location: "remote" });
   }
 
   function openVm(tab: VmTab) {
@@ -351,6 +359,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
                   <ExitedBar
                     terminal={terminal}
                     onReopen={() => void openTerminal(terminal.environment)}
+                    onOpenSsh={terminal.environment.shared_login ? () => void openTerminal(terminal.environment, true) : undefined}
                     rerunning={rerunning.has(terminal.id)}
                     onRerun={() => void rerun(terminal)}
                     onClose={() => void close(terminal)}
@@ -380,20 +389,27 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             <span className="ss-truncate" title={diskTerminal.title}>{diskTerminal.title}</span>
           </h2>
           <div className="ss-terminal-dock__body">
-            <AllowedDisks
+            {diskTerminal.host_changed ? (
+              <div className="ss-test-devices" role="status">
+                <p>{ENVIRONMENT_CHANGED_MESSAGE}</p>
+                <Button size="sm" variant="secondary" onClick={() => void openTerminal(diskTerminal.environment)}>
+                  새 SSH 터미널 열기
+                </Button>
+              </div>
+            ) : <AllowedDisks
               key={diskTerminal.id}
               terminal={diskTerminal}
               disks={disks.lists[diskTerminal.environment.id]}
               onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
               onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
               onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
-            />
+            />}
           </div>
         </section>
       )}
       {features.vm && <VmDock active={vmOpen && !covered} tab={vmTab}
         createRequested={view === "create"} onCreatedDialog={() => setView("manager")}
-        onOpenVm={openVm} onOpenConsole={openVmConsole} />}
+        onOpenVm={openVm} onOpenConsole={openVmConsole} onOpenSsh={openSshForVm} />}
       {closing && (
         <ConfirmDialog
           title="터미널 닫기"
@@ -437,12 +453,14 @@ const RUN_LABELS = {
 function ExitedBar({
   terminal,
   onReopen,
+  onOpenSsh,
   rerunning,
   onRerun,
   onClose,
 }: {
   terminal: Terminal;
   onReopen: () => void;
+  onOpenSsh?: () => void;
   /** A "다시 실행" request is in flight: the button is busy until it settles. */
   rerunning: boolean;
   onRerun: () => void;
@@ -465,7 +483,9 @@ function ExitedBar({
   const shellCode = run && terminal.status === "exited" ? terminal.exit_code : null;
   const ok = code === 0;
   let label = "프로세스가 종료되었습니다";
-  if (disconnected && !terminal.deployment) {
+  if (terminal.ssh_start_error) {
+    label = terminal.ssh_start_error;
+  } else if (disconnected && !terminal.deployment) {
     label = "SSH 터미널이 종료되었습니다 · 원격 실행 결과 확인 불가";
   } else if (terminal.deployment?.execution === "unknown") {
     label = "터미널 연결이 끝났습니다";
@@ -492,6 +512,9 @@ function ExitedBar({
       <span className="ss-terminal-exited__spacer" />
       {terminal.status === "exited" && (
         <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
+      )}
+      {terminal.ssh_start_error && onOpenSsh && (
+        <Button size="sm" variant="secondary" onClick={onOpenSsh}>기본 OpenSSH로 다시 열기</Button>
       )}
       {terminal.deployment ? null : terminal.artifact_id != null ? (
         <Button

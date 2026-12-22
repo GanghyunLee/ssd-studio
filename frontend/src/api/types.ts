@@ -193,6 +193,8 @@ export interface Terminal {
    */
   test_devices_version: number;
   require_disk_inventory: boolean;
+  host_changed?: boolean;
+  ssh_start_error?: string | null;
   /** Artifact terminals have a fixed initial command and cannot designate test devices. */
   artifact_id: string | null;
   /** Guest serial terminals have no shell or agent integration. */
@@ -292,6 +294,7 @@ export interface VmStatus {
   free_bytes: number;
   accelerator: "kvm" | "whpx" | "tcg" | null;
   message: string;
+  error_code?: string | null;
 }
 
 /**
@@ -507,6 +510,7 @@ export interface CreateTerminalInput {
   title?: string;
   cols?: number;
   rows?: number;
+  openssh?: boolean;
 }
 
 export interface TakeoverInput {

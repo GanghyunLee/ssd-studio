@@ -77,7 +77,7 @@ class FakeEnvironments:
     def shell_family(self, environment_id: str) -> str:
         return FAMILIES[environment_id]
 
-    def ssh_disk_launch(self, environment_id: str, command: str) -> None:
+    def ssh_shared_launch(self, environment_id: str, command: str) -> None:
         return None
 
 

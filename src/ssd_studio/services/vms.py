@@ -177,6 +177,7 @@ class VmStatus(BaseModel):
     qemu: bool
     accelerator: Literal["kvm", "tcg", "whpx"] | None
     message: str
+    error_code: str | None = None
     machines: list[VmMachine] = Field(default_factory=list)
     isos: list[IsoName] = Field(default_factory=list)
     machine_id: MachineId | None = None
@@ -229,7 +230,7 @@ def _windows_bootstrap(request: str) -> tuple[str, bytes]:
     return bootstrap, prefix
 
 
-def _unknown(environment_id: str, reason: str) -> VmStatus:
+def _unknown(environment_id: str, reason: str, error_code: str | None = None) -> VmStatus:
     return VmStatus(
         environment_id=environment_id,
         state="unknown",
@@ -239,6 +240,7 @@ def _unknown(environment_id: str, reason: str) -> VmStatus:
         qemu=False,
         accelerator=None,
         message=f"가상 머신 상태를 확인할 수 없습니다. {reason}",
+        error_code=error_code,
     )
 
 
@@ -347,10 +349,13 @@ class VmService:
         argv = ["python3", "-I", "-c", _helper(), request]
         if env.kind == "bash":
             return env, LaunchSpec(argv, "posix", unset_env=self._environments.protected_env)
-        if env.shared_login:
-            return env, self._environments.shared_launch(environment_id, "exec " + shlex.join(argv))
+        command = "exec " + shlex.join(argv)
+        if env.kind == "ssh":
+            shared = self._environments.ssh_shared_launch(environment_id, command)
+            if shared is not None:
+                return env, shared
         # 배포와 동일한 비대화형 전송 정책(고정된 배포판 또는 호스트 키 검증, PTY 없음).
-        return self._environments.deployment_launch(environment_id, "exec " + shlex.join(argv))
+        return self._environments.deployment_launch(environment_id, command)
 
     async def _exchange(
         self,
@@ -381,9 +386,8 @@ class VmService:
                     )
                 if not spec.shared_ssh and "permission denied" in error:
                     raise UnavailableError(
-                        "VM 조회용 SSH 공개 키 인증에 실패했습니다. 터미널 로그인과 별개입니다. "
-                        "키를 설정하거나 SSH 호스트 설정에서 공유 로그인을 켜고 "
-                        "새 터미널에 로그인하세요.",
+                        "VM용 SSH 인증에 실패했습니다. SSH 터미널을 열어 로그인하세요. "
+                        "기본 OpenSSH 연결로 VM을 실행하려면 공개 키 인증이 필요합니다.",
                         code="ssh_public_key",
                     )
                 raise UnavailableError(
@@ -427,7 +431,9 @@ class VmService:
                     data["instances"] = [VmRun.model_validate({**data, "serial": True})]
                     if action in ("machine_start", "start"):
                         data["started_vm_id"] = data.get("vm_id")
-            status = VmStatus.model_validate({**data, "environment_id": environment_id})
+            status = VmStatus.model_validate(
+                {**data, "environment_id": environment_id, "error_code": None}
+            )
             ids = [r.vm_id for r in status.instances if r.state == "running"]
             if (
                 len(ids) != len(set(ids))
@@ -444,7 +450,7 @@ class VmService:
         except UnavailableError as exc:
             # Only pass local diagnostic categories to the agent, never the host response.
             outcome = f"failed ({exc.code})"
-            return _unknown(environment_id, exc.message)
+            return _unknown(environment_id, exc.message, exc.code)
         except ValueError:
             return _unknown(environment_id, "실행 대상에서 올바른 응답을 받지 못했습니다.")
         finally:

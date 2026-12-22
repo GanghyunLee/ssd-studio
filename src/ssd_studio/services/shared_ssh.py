@@ -22,12 +22,12 @@ class SharedSshHost:
         known_hosts: list[Path],
         connected: Callable[[str], None] | None,
         *,
-        password_only: bool = True,
+        resolve_target: Callable[[], Awaitable[tuple[SshHost, list[Path]]]] | None = None,
     ) -> None:
         self.host = host
         self.known_hosts = known_hosts
         self._connected = connected
-        self._password_only = password_only
+        self._resolve_target = resolve_target
         self._sessions: list[asyncssh.SSHClientConnection] = []
         self._owners: set[asyncio.Task[object]] = set()
         self._closed = False
@@ -55,20 +55,22 @@ class SharedSshHost:
             raise UnavailableError("SSH 접속 설정이 바뀌었습니다. 터미널을 다시 여세요.")
         self._owners.add(owner)
         try:
+            target, known_hosts = (
+                await self._resolve_target()
+                if self._resolve_target
+                else (self.host, self.known_hosts)
+            )
             async with (
                 asyncssh.connect(
-                    self.host.host,
-                    self.host.port,
-                    username=self.host.user,
+                    target.host,
+                    target.port,
+                    username=target.user,
                     config=None,
-                    known_hosts=[str(path) for path in self.known_hosts],
-                    client_keys=None if self._password_only else (),
-                    agent_path=None if self._password_only else (),
+                    known_hosts=[str(path) for path in known_hosts],
+                    client_keys=[target.identity_file] if target.identity_file else (),
                     agent_forwarding=False,
                     password=password,
-                    preferred_auth="password"
-                    if self._password_only
-                    else "publickey,keyboard-interactive,password",
+                    preferred_auth="publickey,keyboard-interactive,password",
                     login_timeout=120,
                     keepalive_interval=15,
                     encoding=None,
@@ -94,12 +96,9 @@ class SharedSshHost:
                 "~/.ssh/known_hosts를 확인하세요."
             ) from exc
         except asyncssh.PermissionDenied as exc:
-            message = (
-                "SSH 비밀번호 인증에 실패했습니다. 사용자와 인증 방식을 확인하세요."
-                if self._password_only
-                else "SSH 인증에 실패했습니다. 호스트 설정에서 기본 OpenSSH를 선택할 수 있습니다."
-            )
-            raise UnavailableError(message) from exc
+            raise UnavailableError(
+                "SSH 인증에 실패했습니다. 사용자와 인증 방식을 확인하세요."
+            ) from exc
         except (OSError, asyncssh.Error, ValueError) as exc:
             raise UnavailableError("SSH 연결에 실패했거나 연결이 종료되었습니다.") from exc
         finally:

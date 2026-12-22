@@ -619,7 +619,7 @@ class DiskService:
         try:
             target, command, inventory.platform = self._route(environment_id, machine)
             spec = (
-                self._environments.ssh_disk_launch(target, command)
+                self._environments.ssh_shared_launch(target, command)
                 if machine.startswith("ssh:")
                 else None
             )

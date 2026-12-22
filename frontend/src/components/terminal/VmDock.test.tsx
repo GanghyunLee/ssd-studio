@@ -24,6 +24,20 @@ const blockedDisk = { ...physicalDisk, id: "b".repeat(64), path: "/dev/sda", ser
 
 afterEach(() => vi.unstubAllGlobals());
 
+it("offers a terminal for the selected SSH host when VM access needs login", async () => {
+  const user = userEvent.setup();
+  const onOpenSsh = vi.fn();
+  renderStudio(<VmDock active onOpenConsole={vi.fn()} onOpenSsh={onOpenSsh} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": { ...stopped, state: "unknown", error_code: "ssh_login_required" },
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: "SSH 터미널 열기" }));
+  expect(onOpenSsh).toHaveBeenCalledWith(targets[0]);
+});
+
 it.each([
   {
     target: { id: "ssh:lab", label: "실험실 Linux", platform: "linux", target_version: "original" },

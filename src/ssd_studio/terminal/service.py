@@ -47,7 +47,7 @@ ClearedReason = Literal["exited", "container_hop", "remote_hop", "device_changed
 TestDevicesCleared = Callable[[str, str], None]
 
 ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
-ResolveUserLaunch = Callable[[str, str | None], Awaitable[tuple[Environment, LaunchSpec]]]
+ResolveUserLaunch = Callable[[str, str | None, bool], Awaitable[tuple[Environment, LaunchSpec]]]
 # (environment_id, command, cwd) → 명령 한 줄을 실행하고 끝나는 프로세스(산출물 터미널, docs 9.3)
 ResolveCommandLaunch = Callable[[str, str, str | None], tuple[Environment, LaunchSpec]]
 ResolveIntegration = Callable[[Environment, LaunchSpec, str | None, str, bool], LaunchSpec | None]
@@ -119,6 +119,7 @@ class TerminalService:
         artifact_id: str | None = None,
         deployment: tuple[ArtifactDeployment, str, LaunchSpec] | None = None,
         user_launch: bool = False,
+        openssh: bool = False,
     ) -> Terminal:
         """새 셸이나 `command` 실행 전용 산출물 터미널을 연다(docs 9.3)."""
         if self._closed:
@@ -137,7 +138,7 @@ class TerminalService:
                 raise InvalidRequestError("배포 터미널의 환경과 산출물이 필요하다.")
         elif command is None:
             if user_launch and self._resolve_user_launch:
-                environment, spec = await self._resolve_user_launch(environment_id, cwd)
+                environment, spec = await self._resolve_user_launch(environment_id, cwd, openssh)
             else:
                 environment, spec = self._resolve_launch(environment_id, cwd)
         elif self._resolve_command_launch is None:
@@ -416,8 +417,7 @@ class TerminalService:
             terminal = session.snapshot()
             if terminal.environment.id != environment_id or terminal.status != "running":
                 continue
-            session.host_changed = True
-            if session.clear_test_devices():
+            if session.mark_host_changed():
                 self._devices_cleared(session.id, "host_changed")
 
     def _devices_cleared(self, terminal_id: str, reason: str) -> None:

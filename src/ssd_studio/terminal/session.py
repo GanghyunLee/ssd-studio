@@ -484,6 +484,10 @@ class TerminalSession:
             test_devices=list(self._test_devices),
             test_devices_version=self._test_devices_version,
             require_disk_inventory=self._require_disk_inventory,
+            host_changed=self.host_changed,
+            ssh_start_error=self._proc.start_error
+            if isinstance(self._proc, SshPtyProcess)
+            else None,
             vm_id=self.vm_id,
             artifact_id=self.artifact_id,
             command=self._command_line,
@@ -494,6 +498,13 @@ class TerminalSession:
             artifact_ready=self._artifact_ready(),
             state_version=self._state_version,
         )
+
+    def mark_host_changed(self) -> bool:
+        self.host_changed = True
+        cleared = self.clear_test_devices()
+        if not cleared:
+            self._emit_state()
+        return cleared
 
     @property
     def test_devices(self) -> tuple[tuple[str, ...], int]:

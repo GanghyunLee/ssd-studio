@@ -79,6 +79,7 @@ def expected_status(state, target):
     return {
         **state,
         "environment_id": target,
+        "error_code": None,
         "started_vm_id": None,
         "host_accelerator": state["accelerator"],
         "host_graphics": state["graphics"],
@@ -309,7 +310,7 @@ def test_vm_rejects_paths_and_options_before_launch(vm_api, image: str) -> None:
 @pytest.mark.parametrize(
     ("stderr", "hint", "category"),
     [
-        ("Permission denied (publickey,password).", "공유 로그인", "ssh_public_key"),
+        ("Permission denied (publickey,password).", "SSH 터미널을 열어 로그인", "ssh_public_key"),
         ("Host key verification failed.", "서버 지문", "ssh_host_key"),
         ("Connection refused", "네트워크", "ssh_connection"),
     ],
@@ -319,6 +320,7 @@ def test_ssh_vm_diagnostics(vm_api, stderr: str, hint: str, category: str) -> No
     run.return_value = ExecResult(exit_code=255, stdout="", stderr=stderr, duration_ms=1)
     result = studio.client.get(f"{API}/status", params={"environment_id": target}).json()
     assert result["state"] == "unknown" and hint in result["message"]
+    assert result["error_code"] == category
     assert stderr not in result["message"]
     assert studio.services.vms.last_check(target) == f"failed ({category})"
 

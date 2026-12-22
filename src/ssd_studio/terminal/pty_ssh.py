@@ -3,6 +3,7 @@
 from __future__ import annotations
 
 import asyncio
+import logging
 import threading
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
@@ -13,6 +14,8 @@ from ssd_studio.terminal.pty import WriteGate
 
 if TYPE_CHECKING:
     import asyncssh
+
+_LOG = logging.getLogger(__name__)
 
 
 class SshPtyProcess:
@@ -27,6 +30,7 @@ class SshPtyProcess:
         self._login = asyncio.Event()
         self._code = 255
         self._process: asyncssh.SSHClientProcess[bytes] | None = None
+        self.start_error: str | None = None
         self._answer: asyncio.Future[str] | None = None
         self._line: list[str] = []
         self._task = self._loop.create_task(self._run(spec))
@@ -109,7 +113,15 @@ class SshPtyProcess:
                 if process.returncode is not None:
                     self._code = process.returncode
         except UnavailableError as exc:
+            if shell and not self._login.is_set():
+                self.start_error = exc.message
             await self._output.put(f"\r\n{exc.message}\r\n".encode())
+        except Exception:
+            _LOG.exception("SSH 터미널 연결 처리 실패")
+            message = "SSH 터미널을 열 수 없습니다. 기본 OpenSSH로 다시 연결해 보세요."
+            if shell and not self._login.is_set():
+                self.start_error = message
+            await self._output.put(f"\r\n{message}\r\n".encode())
         finally:
             self._process = None
 
