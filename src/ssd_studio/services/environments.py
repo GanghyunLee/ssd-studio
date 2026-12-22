@@ -289,10 +289,17 @@ class EnvironmentService:
             return self.terminal_launch(environment_id, cwd)
 
         automatic = await asyncio.to_thread(_automatic_ssh_target, ssh, host, self._ssh_config)
-        if self._ssh_host_for(environment_id) != host:
+        current = self._ssh_host_for(environment_id)
+        if _ssh_connection_settings(current) != _ssh_connection_settings(host):
             return self.terminal_launch(environment_id, cwd)
         shared = self._automatic_ssh.get(environment_id)
-        same_connection = shared is not None and automatic == (shared.host, shared.known_hosts)
+        same_connection = False
+        if shared and automatic:
+            target, known_hosts = automatic
+            same_connection = (
+                _ssh_connection_settings(shared.host) == _ssh_connection_settings(target)
+                and shared.known_hosts == known_hosts
+            )
         if shared and shared.has_shell and not same_connection:
             raise ConflictError("SSH 설정이 바뀌었습니다. 공유 터미널을 닫고 다시 접속하세요.")
         if automatic is None:
@@ -301,7 +308,7 @@ class EnvironmentService:
         if shared is None or not same_connection:
             shared = SharedSshHost(target, known_hosts, self.on_ssh_connected, password_only=False)
             self._automatic_ssh[environment_id] = shared
-        environment = _ssh_environment(host, ssh).model_copy(update={"shared_login": True})
+        environment = _ssh_environment(current, ssh).model_copy(update={"shared_login": True})
         return environment, LaunchSpec([], host.remote_shell, shared_ssh=shared)
 
     def integrated_terminal_launch(
@@ -609,8 +616,7 @@ class EnvironmentService:
             raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
         existing, updated = self._state.update(replace)
-        same = {"id", "name"}  # 이름만 바꾸면 접속 대상은 그대로다
-        if existing.model_dump(exclude=same) != updated.model_dump(exclude=same):
+        if _ssh_connection_settings(existing) != _ssh_connection_settings(updated):
             self._host_changed(f"ssh:{host_id}")
         self._events.publish({"type": "environments_changed"})
         return updated
@@ -690,6 +696,10 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         shared_login=host.shared_login,
         openssh_only=host.openssh_only or bool(host.identity_file),
     )
+
+
+def _ssh_connection_settings(host: SshHost) -> dict[str, object]:
+    return host.model_dump(exclude={"id", "name"})
 
 
 def _automatic_ssh_target(

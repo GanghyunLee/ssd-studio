@@ -130,6 +130,14 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 assert (
                     await client.get(route, params={"refresh": True})
                 ).raise_for_status().json()["error"] is None
+                original = envs.ssh_disk_launch(target, LINUX_COMMAND)
+                assert original is not None
+                envs.update_ssh_host(
+                    host.id, SshHostSpec(name="renamed", host=saved_host, port=port, user="tester")
+                )
+                environment, reopened = await envs.user_terminal_launch(target, None)
+                assert environment.label == "renamed"
+                assert reopened.shared_ssh is original.shared_ssh
                 assert len(connections) == 1 and authentications == ["tester"]
                 assert PASSWORD not in services.terminals.read_output(tid)
         finally:
