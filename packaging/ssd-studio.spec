@@ -35,7 +35,8 @@ a = Analysis(
     binaries=binaries,
     datas=datas,
     # uvicorn이 문자열로 고르는 프로토콜 구현은 pyinstaller-hooks-contrib의 hook이 모두 넣는다.
-    hiddenimports=[],
+    # AsyncSSH가 Windows SSPI를 초기화할 때 pywin32가 동적으로 불러온다.
+    hiddenimports=["win32timezone"],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -43,6 +44,9 @@ a = Analysis(
     noarchive=False,
     optimize=0,
 )
+if not any(name == "win32timezone" for name, *_ in a.pure):
+    raise SystemExit("Windows SSH 인증에 필요한 win32timezone 모듈이 번들에 없습니다.")
+
 pyz = PYZ(a.pure)
 
 executables = [
