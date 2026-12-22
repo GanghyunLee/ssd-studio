@@ -47,13 +47,19 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
 
 
 def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
-    prompt = system_prompt("codex", local_targets={"local": "Lab"})
+    prompt = system_prompt("codex", local_targets={"local": "Lab"}, codex_delegation_available=True)
     assert BASE_AGENT_PROMPT not in prompt
     assert prompt.startswith(load_prompt("domain"))
     assert "exact registered names" in prompt and "native shell is disabled" in prompt
     assert "In plan mode, use only read-only inspection tools" in prompt
-    assert "Local LLM delegation is unavailable" in prompt
-    assert "mcp__host__" not in prompt and "Lab" not in prompt
+    assert (
+        "before reading the source yourself" in prompt
+        and "Studio-managed read-only Codex" in prompt
+    )
+    assert "mcp__host__" not in prompt and "Lab" in prompt
+    assert "user enabled Local LLM delegation for this message" in prompt
+    assert "Registered Local LLMs" not in system_prompt("codex")
+    assert "delegate_task" not in system_prompt("codex")
 
 
 @pytest.mark.parametrize("kind", ["local", "openai"])
@@ -78,7 +84,7 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     system = studio.split("## System\n", 1)[1].split("## Doing tasks\n", 1)[0]
     assert capabilities_section() in system
     assert load_prompt(kind if kind in ("claude", "codex") else "loop") in system
-    assert ("delegate_task" in system) == (kind in ("claude", "local"))
+    assert ("delegate_task" in system) == (kind in ("claude", "codex", "local"))
     assert ("ToolSearch" in system) == (kind == "local")
     if kind == "local":
         assert "If `ToolSearch` is available" in system

@@ -80,8 +80,8 @@ class StudioAuthenticator:
 class AgentDispatcher:
     """`/{workspace_id}/{provider_id}/...` 요청을 Hub의 앱으로 넘긴다.
 
-    `receive`/`send`를 그대로 넘기므로 SSE가 버퍼링되지 않고, 클라이언트가 끊으면 하위 앱이 바로
-    알아 Run을 취소한다. 하위 앱이 `/api/...`로 보도록 `root_path`만 늘린다.
+    `receive`/`send`를 그대로 넘겨 하위 앱이 SSE 연결 종료와 Run 재연결 유예를 처리하게 한다.
+    하위 앱이 `/api/...`로 보도록 `root_path`만 늘린다.
     """
 
     def __init__(self, hub: AgentHub) -> None:

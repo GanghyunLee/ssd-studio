@@ -200,6 +200,77 @@ describe("AgentChat", () => {
     expect(within(dialog).queryByRole("textbox")).not.toBeInTheDocument();
   });
 
+  it("opens a running Studio Codex transcript and sends Local LLM permission for one message", async () => {
+    const user = userEvent.setup();
+    const codex: AgentProvider = { id: "codex", label: "Codex", kind: "codex", available: true };
+    const base = "/agent/w1/codex/api/sessions";
+    const path = `${base}/parent`;
+    const first = eventStream();
+    const second = eventStream();
+    const created_at = "2026-12-18T00:00:00Z";
+    let finished = false;
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={codex} active sessionId="parent"
+        onSessionChange={() => {}} activeTerminal={null} localDelegationAvailable />,
+      {
+        routes: {
+          "GET /agent/w1/codex/api/runtime": { catalog: null },
+          [`GET ${path}/run`]: { run: null },
+          [`GET ${path}`]: { id: "parent", created_at, messages: [] },
+          [`POST ${path}/messages`]: () => (finished ? second : first).response(),
+          [`GET ${base}/child`]: () => ({
+            id: "child",
+            created_at,
+            messages: [
+              { role: "user", id: "u1", content: "로그 경계 검토" },
+              ...(finished ? [{ role: "assistant", id: "a1", content: "로그 경계 검토 완료", tool_calls: [] }] : []),
+            ],
+          }),
+        },
+      },
+    );
+    const permission = screen.getByRole("checkbox", { name: "이 메시지의 Local LLM 위임 허용" });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(permission).toBeEnabled());
+    await user.click(permission);
+    await user.type(composer, "독립 검토를 시작해 줘{Enter}");
+    await waitFor(() => expect(calls.find((call) => call.path === `${path}/messages`)?.body).toMatchObject({
+      options: { model: "gpt-6.2-sol" },
+      client_context: { allow_local_delegation: true },
+      reconnect: true,
+    }));
+    expect(permission).not.toBeChecked();
+
+    const child = { source: "codex_delegation", id: "child", label: "경계 검토", status: "running" };
+    act(() => {
+      first.send({ type: "run_started", run_id: "r1", session_id: "parent" });
+      first.send({ type: "subagent_updated", run_id: "r1", subagent: child });
+    });
+    await user.click(await screen.findByText(/서브에이전트 1/));
+    expect(screen.getByText("Studio Codex")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "경계 검토 실행 기록 열기" }));
+    const dialog = within(screen.getByRole("dialog", { name: "자식 실행 기록 · 경계 검토" }));
+    expect(await dialog.findByRole("article", { name: "나" })).toHaveTextContent("로그 경계 검토");
+    expect(dialog.queryByRole("textbox")).not.toBeInTheDocument();
+    act(() => {
+      finished = true;
+      first.send({ type: "subagent_updated", run_id: "r1", subagent: { ...child, status: "completed" } });
+      first.send({ type: "run_completed", run_id: "r1" });
+    });
+    expect(await dialog.findByText("로그 경계 검토 완료")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+
+    await user.type(composer, "계속 검토해 줘{Enter}");
+    await waitFor(() => expect(calls.filter(({ path: url }) => url === `${path}/messages`)).toHaveLength(2));
+    expect(calls.filter(({ path: url }) => url === `${path}/messages`).at(1)?.body).not.toMatchObject({
+      client_context: { allow_local_delegation: true },
+    });
+    act(() => {
+      second.send({ type: "run_started", run_id: "r2", session_id: "parent" });
+      second.send({ type: "run_completed", run_id: "r2" });
+    });
+  });
+
   it.each([
     ["local", "completed"],
     ["local", "cancelled"],

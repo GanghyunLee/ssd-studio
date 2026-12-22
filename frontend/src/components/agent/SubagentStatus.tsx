@@ -12,8 +12,9 @@ const statusLabels: Record<Subagent["status"], string> = {
 
 const sourceLabels: Record<Subagent["source"], string> = {
   claude: "Claude",
-  codex: "Codex",
+  codex: "Codex 네이티브",
   delegation: "로컬 위임",
+  codex_delegation: "Studio Codex",
 };
 
 export function SubagentStatus({
@@ -21,7 +22,7 @@ export function SubagentStatus({
   onOpenTranscript,
 }: {
   subagents: readonly Subagent[];
-  onOpenTranscript: (id: string, label: string) => void;
+  onOpenTranscript: (id: string, label: string, running: boolean) => void;
 }) {
   const activeCount = subagents.filter(isSubagentActive).length;
   return (
@@ -33,7 +34,8 @@ export function SubagentStatus({
         {subagents.slice().reverse().map((agent) => {
           const name = agent.label ?? agent.id.slice(0, 8);
           const status = statusLabels[agent.status];
-          const canOpen = agent.source === "delegation" && !isSubagentActive(agent) && agent.status !== "unknown";
+          const running = isSubagentActive(agent);
+          const canOpen = agent.source === "delegation" || agent.source === "codex_delegation";
           return (
             <li key={`${agent.source}:${agent.id}`} className="ss-subagents__row">
               <div className="ss-subagents__name" title={agent.id}>
@@ -45,7 +47,7 @@ export function SubagentStatus({
                   type="button"
                   className="ss-subagents__transcript"
                   aria-label={`${name} 실행 기록 열기`}
-                  onClick={() => onOpenTranscript(agent.id, `${name} · ${status}`)}
+                  onClick={() => onOpenTranscript(agent.id, running ? name : `${name} · ${status}`, running)}
                 >
                   기록 열기
                 </button>

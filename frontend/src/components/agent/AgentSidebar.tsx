@@ -524,6 +524,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                   providerId: panel.provider.id,
                 })}
                 activeTerminal={shown ? activeTerminal : null}
+                localDelegationAvailable={catalog?.providers.some((entry) => entry.kind === "local" && entry.available)}
                 planHost={planHost}
                 agentTitleRef={titleRef}
                 providerSwitch={providerSwitch(panel, workspace)}

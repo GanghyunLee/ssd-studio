@@ -71,6 +71,7 @@ def system_prompt(
     features: Mapping[str, bool] = FEATURES,
     *,
     local_targets: Mapping[str, str] | None = None,
+    codex_delegation_available: bool = False,
 ) -> str:
     """Runtime에 넘길 시스템 프롬프트.
 
@@ -78,6 +79,15 @@ def system_prompt(
     Claude는 Context 블록까지 합쳐 `agent_claude.runtime.MAX_SYSTEM_APPEND_CHARS`를 넘으면 잘린다.
     """
     delegation = ""
+    if kind == "codex" and codex_delegation_available:
+        delegation = (
+            "For large log investigations, multi-file research, or independent reviews, use "
+            "`delegate_task` before reading the source yourself. Omit `target` to start a "
+            "Studio-managed read-only Codex session. Send one objective and the relevant "
+            "workspace paths only. Never copy conversation history, logs, or tool output. "
+            "Use the child's conclusion, evidence locations, and open questions. For short "
+            "tasks or when delegation is unavailable, inspect only the files and ranges needed."
+        )
     if kind == "claude":
         delegation = (
             "Use Claude and its native subagents by default. "
@@ -92,7 +102,7 @@ def system_prompt(
             "Keep large reads in the child. Require tool evidence before reporting a test pass. "
             "Never delegate to a frontier model."
         )
-    if kind in ("claude", "local") and local_targets:
+    if kind in ("claude", "codex", "local") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
         lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
         cross_provider = (
@@ -102,7 +112,19 @@ def system_prompt(
             "Continue as the parent."
             f"\nRegistered Local LLMs (ID and name):\n{lines[:1200]}"
         )
+        if kind == "codex":
+            cross_provider = (
+                "Use a named target only if the current runtime context confirms that the "
+                "user enabled Local LLM delegation for this message. A steering message expires "
+                "that permission. Ask for approval via "
+                "the tool. For large authorized investigations, delegate before reading source "
+                "material. Named delegation is unavailable in plan mode.\n" + cross_provider
+            )
         delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
+    if kind == "codex" and not codex_delegation_available:
+        delegation = "\n\n".join(
+            filter(None, (delegation, "When you cannot delegate, read only the necessary ranges."))
+        )
     sections = (
         load_prompt("domain"),
         capabilities_section(features),

@@ -2,6 +2,7 @@ import {
   ChatChip,
   ChatPanel,
   createHttpAgentClient,
+  isSubagentActive,
   RuntimePicker,
   useRuntimeOptions,
   type AgentClient,
@@ -66,6 +67,7 @@ export interface AgentChatProps {
   onConversationDeleted?: (sessionId: string) => void;
   onSessionList?: (sessions: readonly SessionSummary[]) => void;
   activeTerminal: Terminal | null;
+  localDelegationAvailable?: boolean;
   planHost?: PlanViewHost | null;
   agentTitleRef?: RefObject<HTMLHeadingElement | null>;
   /** Latest stream state, including the outcome when it ends. */
@@ -154,7 +156,7 @@ async function* trackStream(
 const asText = (value: unknown) => (typeof value === "string" ? value : undefined);
 const asFlag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
 
-function readDelegation(result: string | null) {
+function readDelegation(result: string | null, codexParent: boolean) {
   if (result === null) return null;
   try {
     const value = JSON.parse(result) as {
@@ -165,13 +167,15 @@ function readDelegation(result: string | null) {
     } | null;
     const id = value?.child_session_id;
     if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
+    const target = asText(value?.target);
+    const codexChild = codexParent && !target;
     const status = value?.run_status === "cancelled" ? "취소됨"
       : value?.run_status === "failed" ? "실행 실패"
       : value?.status === "failed" ? "실패"
       : value?.status === "passed" ? "통과"
-      : "완료 · 검증 근거 없음";
-    const target = asText(value?.target);
-    const label = target ? `${target} · ${status}` : status;
+      : codexChild ? "완료" : "완료 · 검증 근거 없음";
+    const source = codexChild ? "Studio Codex" : target;
+    const label = source ? `${source} · ${status}` : status;
     return { id, label };
   } catch {
     return null;
@@ -295,6 +299,7 @@ export function AgentChat({
   onConversationDeleted,
   onSessionList,
   activeTerminal: selectedTerminal,
+  localDelegationAvailable = false,
   planHost: workspacePlanHost,
   agentTitleRef,
   onActivity,
@@ -309,7 +314,14 @@ export function AgentChat({
   const isCodex = provider.kind === "codex";
   const planHost = isCodex ? null : workspacePlanHost;
   const [preview, setPreview] = useState<PlanViewState | null>(null);
-  const [child, setChild] = useState<{ id: string; label: string; parentId: string | null } | null>(null);
+  const [child, setChild] = useState<{
+    id: string;
+    label: string;
+    parentId: string | null;
+    running: boolean;
+  } | null>(null);
+  const [allowLocalDelegation, setAllowLocalDelegation] = useState(false);
+  const [composerReady, setComposerReady] = useState(false);
   const planViewRef = useRef<HTMLElement>(null);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
@@ -405,6 +417,11 @@ export function AgentChat({
     if (compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     }
+    const resumeRun = base.resumeRun;
+    if (resumeRun) {
+      client.resumeRun = (id, runId, input, signal) =>
+        trackStream(resumeRun(id, runId, input, signal), signal, publish);
+    }
     const listSessions = base.listSessions;
     if (listSessions) {
       client.listSessions = async (signal) => {
@@ -446,7 +463,16 @@ export function AgentChat({
       active_terminal_id: activeTerminal?.id ?? null,
     };
   });
-  const getClientContext = useMemo(() => () => context.current, []);
+  const showLocalDelegation = isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
+  const getClientContext = useCallback(() => {
+    setAllowLocalDelegation(false);
+    return showLocalDelegation && allowLocalDelegation
+      ? { ...context.current, allow_local_delegation: true }
+      : context.current;
+  }, [showLocalDelegation, allowLocalDelegation]);
+  useEffect(() => {
+    setAllowLocalDelegation(false);
+  }, [showLocalDelegation, sessionId]);
 
   // Terminal and artifact lists already follow the events socket (`terminals_changed`, ...).
   // Git state has no event, and a shell command or `terminal_run` may have switched the branch or
@@ -454,6 +480,11 @@ export function AgentChat({
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
   const draft = useReviewDraft(workspace, provider, sessionId, active && !child && !preview, panelKey, onDraftChange);
+  const { setReady: setDraftReady } = draft;
+  const handleComposerReady = useCallback((ready: boolean) => {
+    setDraftReady(ready);
+    setComposerReady(ready);
+  }, [setDraftReady]);
   const handleSteeringOutstandingChange = useCallback((outstanding: boolean) => {
     if (panelKey) onSteeringOutstandingChange?.(panelKey, outstanding);
   }, [panelKey, onSteeringOutstandingChange]);
@@ -476,6 +507,14 @@ export function AgentChat({
         case "run_failed":
         case "run_cancelled":
           runSessionId.current = null;
+          setChild((current) => current?.running ? { ...current, running: false } : current);
+          return;
+        case "subagent_updated":
+          if (!isSubagentActive(event.subagent)) {
+            setChild((current) => current?.running && current.id === event.subagent.id
+              ? { ...current, running: false }
+              : current);
+          }
           return;
         case "tool_call_completed":
           onToolCompleted(event, runSessionId.current);
@@ -493,12 +532,12 @@ export function AgentChat({
   // "고정" buttons on agent command calls (architecture.md §9.4).
   const pin = usePinCommand(projectId);
   const getToolCallActions = useCallback((call: ToolCallActionTarget) => {
-    if (!isCodex && call.toolName === "delegate_task") {
-      const result = readDelegation(call.result);
+    if (call.toolName === "delegate_task") {
+      const result = readDelegation(call.result, isCodex);
       if (result) return [{
         id: "open-delegation",
         label: `자식 실행 기록 · ${result.label}`,
-        onSelect: () => setChild({ ...result, parentId: call.sessionId }),
+        onSelect: () => setChild({ ...result, parentId: call.sessionId, running: false }),
       }];
     }
     return actionFor(call) ?? pin.getToolCallActions(call);
@@ -520,11 +559,12 @@ export function AgentChat({
     <>
       <ChatPanel
         client={client}
+        reconnect={isCodex}
         showTodos={false}
         steering={runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         composerDraft={draft.composerDraft}
-        onComposerReadyChange={draft.setReady}
+        onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
         onSessionChange={onSessionChange}
         onNewConversation={onNewConversation}
@@ -543,14 +583,27 @@ export function AgentChat({
           : runtime.requestOptions}
         getClientContext={getClientContext}
         composerToolbar={
-          activeTerminal ? (
-            <ChatChip
-              icon={<SquareTerminal size={14} aria-hidden />}
-              title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}
-            >
-              {activeTerminal.title}
-            </ChatChip>
-          ) : undefined
+          <>
+            {activeTerminal && (
+              <ChatChip
+                icon={<SquareTerminal size={14} aria-hidden />}
+                title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}
+              >
+                {activeTerminal.title}
+              </ChatChip>
+            )}
+            {showLocalDelegation && (
+              <label className="ss-agent-local-delegation" title="사용할 Local LLM의 ID 또는 이름을 메시지에 적으세요. 실행 전 승인 카드가 표시됩니다.">
+                <input
+                  type="checkbox"
+                  checked={allowLocalDelegation}
+                  disabled={!composerReady}
+                  onChange={(event) => setAllowLocalDelegation(event.currentTarget.checked)}
+                />
+                이 메시지의 Local LLM 위임 허용
+              </label>
+            )}
+          </>
         }
         composerActions={runtimeActions(
           runtime,
@@ -567,7 +620,7 @@ export function AgentChat({
           <SubagentStatus
             key={sessionId}
             subagents={subagents}
-            onOpenTranscript={(id, label) => setChild({ id, label, parentId: sessionId ?? null })}
+            onOpenTranscript={(id, label, running) => setChild({ id, label, running, parentId: sessionId ?? null })}
           />
         )}
       />
@@ -581,7 +634,14 @@ export function AgentChat({
           className="ss-agent-delegation"
           onClose={() => setChild(null)}
         >
-          <ChatPanel client={client} sessionId={child.id} theme={resolvedTheme} showTodos={false} readOnly />
+          <ChatPanel
+            key={`${child.id}:${child.running}`}
+            client={client}
+            sessionId={child.id}
+            theme={resolvedTheme}
+            showTodos={false}
+            readOnly
+          />
         </Dialog>
       )}
       {planHost && preview && createPortal(

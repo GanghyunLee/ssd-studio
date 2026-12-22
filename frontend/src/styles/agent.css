@@ -235,6 +235,13 @@
   min-height: 0;
 }
 
+.ss-agent-local-delegation {
+  display: inline-flex;
+  align-items: center;
+  gap: var(--ss-space-1);
+  font-size: var(--ss-text-xs);
+}
+
 .ss-subagents {
   padding: var(--ss-space-2) var(--ss-space-3);
   border: 1px solid var(--ss-border);

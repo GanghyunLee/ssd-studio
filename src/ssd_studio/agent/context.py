@@ -13,6 +13,7 @@ from collections.abc import Callable, Sequence
 
 from agent_core import ContextItem, ContextRequest
 
+from ssd_studio.agent.delegation import ALLOW_LOCAL_DELEGATION
 from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line
 from ssd_studio.errors import NotFoundError, StudioError
 
@@ -34,6 +35,11 @@ class StudioContextProvider:
         lines = [
             f"Host: {platform.system()} {platform.release()}, hostname {platform.node()}. "
             'SSD Studio and "local" environments run on this PC.',
+            *(
+                ["The user enabled Local LLM delegation for this message."]
+                if request.client_context.get(ALLOW_LOCAL_DELEGATION) is True
+                else []
+            ),
             *await self._workspace_lines(),
             *_section("Environments (id | label | location)", self._environment_lines),
             *_section(

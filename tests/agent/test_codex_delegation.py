@@ -1,0 +1,487 @@
+"""Drive both Codex delegation routes through Studio with a fake Codex App Server."""
+
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import Iterator
+from contextlib import AsyncExitStack
+from pathlib import Path
+from threading import Event
+from types import SimpleNamespace
+from typing import Any, Literal
+from unittest.mock import Mock
+
+import agent_codex
+import pytest
+from agent_codex import _sdk, runtime
+from agent_core import ToolContext
+from agent_workspace.tools import FsReadTool
+from openai_codex.generated.v2_all import (
+    ItemCompletedNotification,
+    ItemStartedNotification,
+    TurnCompletedNotification,
+)
+from openai_codex.models import Notification
+from pydantic import BaseModel
+
+from ssd_studio.agent import hub, qa
+from ssd_studio.services.projects import workspace_id_for
+
+from .conftest import World, running_studio
+from .test_delegation import (
+    OTHER_PROVIDERS,
+    PROVIDERS,
+    _answer_approval,
+    _delegation_events,
+    _delegation_result,
+    _fixtures,
+    _model_server,
+    _wait_for_approval,
+)
+from .test_hub import new_session
+
+SOL = "gpt-6.2-sol"
+CODEX = "providers:\n  - {id: codex, kind: codex}\n"
+CODEX_WITH_LOCAL = CODEX + PROVIDERS.split("\n", 1)[1] + OTHER_PROVIDERS
+OBJECTIVE = "Review the SMART temperature boundary."
+REPORT = "Conclusion: a boundary exists. Evidence: review.log:1. Unverified: physical drive."
+RAW_LOG = "CHILD_PRIVATE_LOG_PAYLOAD"
+PARENT_CONTEXT = "PARENT_PRIVATE_CONTEXT"
+READ_TOOLS = {"fs_read", "fs_list", "fs_glob", "fs_grep"}
+
+
+class FakeCodex:
+    def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
+        self.clients: list[Mock] = []
+        self.threads: list[tuple[str, dict[str, Any]]] = []
+        self.turns: list[tuple[str, str, dict[str, Any]]] = []
+        self.replies: dict[tuple[str, str], dict[str, Any]] = {}
+        self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
+        self.child_calls: list[tuple[str, dict[str, Any]]] = []
+        self.child_model = SOL
+        self.isolated = True
+        monkeypatch.setattr(_sdk, "CodexClient", self.connect)
+        monkeypatch.setattr(runtime, "find_system_cli", lambda: Path("mock-codex.exe"))
+        monkeypatch.setattr(agent_codex, "find_system_cli", lambda: Path("mock-codex.exe"))
+        monkeypatch.setattr(
+            hub, "find_isolated_system_cli", lambda: Path("mock-isolated-codex.exe")
+        )
+
+    def connect(self, config: Any, *, approval_handler: Any) -> Mock:
+        assert "features.multi_agent=false" in config.config_overrides
+        assert "features.multi_agent_v2=false" in config.config_overrides
+        assert "features.shell_tool=false" in config.config_overrides
+        client = Mock()
+        self.clients.append(client)
+        client.account_read.return_value.account.root.type = "chatgpt"
+        client.model_list.return_value = SimpleNamespace(
+            data=[
+                SimpleNamespace(
+                    model=SOL,
+                    hidden=False,
+                    is_default=True,
+                    display_name=SOL,
+                    description="Mock Sol",
+                    supported_reasoning_efforts=[
+                        SimpleNamespace(
+                            reasoning_effort=SimpleNamespace(value="medium"), description=""
+                        )
+                    ],
+                    default_reasoning_effort=SimpleNamespace(value="medium"),
+                )
+            ],
+            next_cursor=None,
+        )
+        thread = ""
+        notifications: Iterator[Notification] = iter(())
+
+        def open_thread(params: dict[str, Any], existing: str | None = None) -> SimpleNamespace:
+            nonlocal thread
+            child = params.get("isolatedDynamicTools", False)
+            assert config.codex_bin == ("mock-isolated-codex.exe" if child else "mock-codex.exe")
+            thread = existing or f"{'child' if child else 'parent'}-{len(self.threads)}"
+            self.threads.append((thread, params))
+            return SimpleNamespace(
+                thread=SimpleNamespace(id=thread),
+                sandbox=SimpleNamespace(root=SimpleNamespace(type="readOnly")),
+                model=self.child_model if child else SOL,
+                isolated_dynamic_tools=child and self.isolated,
+            )
+
+        def request(method: str, params: dict[str, Any], **_kwargs: Any) -> SimpleNamespace:
+            if method == "config/read":
+                return SimpleNamespace(
+                    config=SimpleNamespace(model_extra={"mcp_servers": {"external": {}}})
+                )
+            assert method == "thread/start"
+            return open_thread(params)
+
+        def events(turn: str) -> Iterator[Notification]:
+            child = thread.startswith("child-")
+            calls = self.child_calls if child else [("delegate_task", self.args)]
+            for index, (tool, args) in enumerate(calls):
+                call_id = f"{turn}-{index}"
+                yield Notification(
+                    "item/started",
+                    ItemStartedNotification.model_validate(
+                        {
+                            "threadId": thread,
+                            "turnId": turn,
+                            "startedAtMs": 1,
+                            "item": {
+                                "id": call_id,
+                                "type": "dynamicToolCall",
+                                "status": "inProgress",
+                                "tool": tool,
+                                "arguments": args,
+                            },
+                        }
+                    ),
+                )
+                self.replies[thread, tool] = approval_handler(
+                    "item/tool/call",
+                    {
+                        "threadId": thread,
+                        "turnId": turn,
+                        "callId": call_id,
+                        "tool": tool,
+                        "arguments": args,
+                    },
+                )
+            yield Notification(
+                "item/completed",
+                ItemCompletedNotification.model_validate(
+                    {
+                        "threadId": thread,
+                        "turnId": turn,
+                        "completedAtMs": 1,
+                        "item": {
+                            "id": f"{turn}-reply",
+                            "type": "agentMessage",
+                            "text": REPORT if child else "Parent resumed.",
+                        },
+                    }
+                ),
+            )
+            yield Notification(
+                "turn/completed",
+                TurnCompletedNotification.model_validate(
+                    {"threadId": thread, "turn": {"id": turn, "items": [], "status": "completed"}}
+                ),
+            )
+
+        def start_turn(thread_id: str, text: str, params: dict[str, Any]) -> SimpleNamespace:
+            nonlocal notifications
+            assert thread == thread_id
+            assert params["model"] == params["collaborationMode"]["settings"]["model"] == SOL
+            self.turns.append((thread, text, params))
+            turn = f"turn-{len(self.turns)}"
+            notifications = events(turn)
+            return SimpleNamespace(turn=SimpleNamespace(id=turn))
+
+        client.request.side_effect = request
+        client.thread_start.side_effect = open_thread
+        client.thread_resume.side_effect = lambda id_, params: open_thread(params, existing=id_)
+        client.turn_start.side_effect = start_turn
+        client.next_turn_notification.side_effect = lambda _turn: next(notifications)
+        return client
+
+
+@pytest.fixture
+def codex(monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
+    return FakeCodex(monkeypatch)
+
+
+def _message(mode: str = "default", **fields: Any) -> dict[str, Any]:
+    return {
+        "content": PARENT_CONTEXT,
+        "options": {"model": SOL, "permission_mode": mode},
+        "tool_approvals": True,
+        **fields,
+    }
+
+
+@pytest.mark.parametrize("mode", ["default", "plan"])
+async def test_studio_codex_child_is_isolated_and_persisted(
+    world: World, codex: FakeCodex, mode: str
+) -> None:
+    byte_offset = 12 * 1024 * 1024
+    with (Path(world.workspace_path) / "review.log").open("wb") as log:
+        log.seek(byte_offset)
+        log.write(RAW_LOG.encode())
+    blocked = [
+        "host_exec_command",
+        "fs_write",
+        "terminal_run",
+        "disk_inventory",
+        "qa_run_fixture",
+        "delegate_task",
+    ]
+    codex.child_calls = [
+        *((name, {}) for name in blocked),
+        ("fs_read", {"path": "review.log", "byte_offset": byte_offset}),
+    ]
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/codex"
+        runtime_info = (await client.get(base + "/api/runtime")).json()
+        assert runtime_info["catalog"]["models"][0]["id"] == SOL, runtime_info
+        parent = await new_session(client, base)
+        parent_path = f"{base}/api/sessions/{parent}"
+        stream = studio.stream(parent_path + "/messages", _message(mode))
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.status == 200 and stream.events[-1]["type"] == "run_completed", stream.text
+        result = _delegation_result(stream.events)
+        assert result["run_status"] == "completed" and result["model_summary"] == REPORT
+        assert RAW_LOG not in stream.text
+        child_id = result["child_session_id"]
+        updates = [e["subagent"] for e in stream.events if e["type"] == "subagent_updated"]
+        assert [(u["source"], u["id"], u["status"]) for u in updates] == [
+            ("codex_delegation", child_id, "running"),
+            ("codex_delegation", child_id, "completed"),
+        ]
+        (parent_thread, _, _), (child_thread, prompt, _) = codex.turns
+        assert parent_thread != child_thread
+        assert prompt == OBJECTIVE + '\n\nReferences: ["review.log"]'
+        params = dict(codex.threads)[child_thread]
+        assert params["ephemeral"] and params["isolatedDynamicTools"]
+        assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
+        assert params["environments"] == [] and params["model"] == SOL
+        assert params["config"] == {"mcp_servers.external.enabled": False}
+        assert {tool["name"] for tool in params["dynamicTools"]} == READ_TOOLS
+        assert all(not codex.replies[child_thread, t]["success"] for t in blocked)
+        assert RAW_LOG in json.dumps(codex.replies[child_thread, "fs_read"])
+
+    # Recreate the app and its runtimes to ensure the transcript is stored on disk.
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        saved = (await client.get(parent_path)).json()
+        assert saved["subagents"][0]["id"] == child_id
+        assert saved["subagents"][0]["status"] == "completed"
+        path = f"{base}/api/sessions/{child_id}"
+        child = (await client.get(path)).json()
+        assert child["delegation"] == {
+            "parent_session_id": parent,
+            "parent_run_id": stream.events[0]["run_id"],
+            "parent_call_id": _delegation_events(stream.events)[0]["call_id"],
+            "child_run_id": result["child_run_id"],
+            "target": None,
+        }
+        assert RAW_LOG in json.dumps(child["messages"])
+        assert (await client.post(path + "/messages", json=_message())).status_code == 501
+        assert (
+            await client.post(path + "/compact", json={"options": {"model": SOL}})
+        ).status_code == 501
+        assert (await client.delete(path)).status_code == 204
+
+
+@pytest.mark.parametrize(
+    ("target", "allowed", "decision", "error"),
+    [
+        ("Lab Analyzer", True, "allow", None),
+        ("local", True, "deny", "did not approve"),
+        ("local", False, None, "explicit permission"),
+        ("codex", True, None, "registered Local LLM"),
+        ("disabled", True, None, "registered Local LLM"),
+        ("invalid", True, None, "registered Local LLM"),
+    ],
+)
+async def test_codex_to_local_requires_current_permission_and_approval(
+    world: World,
+    codex: FakeCodex,
+    target: str,
+    allowed: bool,
+    decision: Literal["allow", "deny"] | None,
+    error: str | None,
+) -> None:
+    _fixtures(world)
+    codex.args.update(target=target, references=["smart_fixtures.json"])
+    async with (
+        _model_server(world, model_id="default-model") as requests,
+        running_studio(world, CODEX_WITH_LOCAL) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        path = f"{base}/api/sessions/{parent}"
+        stream = studio.stream(
+            path + "/messages",
+            _message(
+                "bypassPermissions",
+                content=(
+                    f"Delegate the fixture review to {target}. {PARENT_CONTEXT}"
+                    if allowed
+                    else f"Can {target} review this? {PARENT_CONTEXT}"
+                ),
+                client_context={"allow_local_delegation": allowed},
+            ),
+        )
+        task = stream.start()
+        if decision is not None:
+            approval = await _wait_for_approval(stream)
+            assert json.loads(approval["details"])["target"] == "local"
+            assert requests == []
+            await _answer_approval(client, path, approval, decision=decision)
+        await asyncio.wait_for(task, 10)
+        assert stream.status == 200 and stream.events[-1]["type"] == "run_completed", stream.text
+        if error:
+            (result,) = _delegation_events(stream.events)
+            assert result["is_error"] and error in result["content"]
+            assert requests == []
+            assert not any(e["type"] == "subagent_updated" for e in stream.events)
+            return
+
+        result = _delegation_result(stream.events)
+        assert result["status"] == "passed" and result["target"] == "local"
+        assert [request["model"] for request in requests] == ["default-model", "default-model"]
+        assert {entry["function"]["name"] for entry in requests[0]["tools"]} == (
+            READ_TOOLS | {"qa_run_fixture"}
+        )
+        assert PARENT_CONTEXT not in json.dumps(requests)
+        child_path = f"/api/sessions/{result['child_session_id']}"
+        child = (await client.get(base + child_path)).json()
+        assert child["delegation"]["parent_session_id"] == parent
+        assert (
+            await client.get(f"/agent/{world.workspace_id}/local{child_path}")
+        ).status_code == 404
+        other = Path(world.workspace_path).parent / "other"
+        other.mkdir()
+        project = world.services.projects.register(str(other))
+        other_base = f"/agent/{workspace_id_for(project.path)}/codex"
+        assert (await client.get(other_base + child_path)).status_code == 404
+        # The previously approved permission does not carry forward on this thread.
+        follow_up = studio.stream(path + "/messages", _message("bypassPermissions"))
+        await asyncio.wait_for(follow_up.start(), 10)
+        assert "explicit permission" in _delegation_events(follow_up.events)[0]["content"]
+        assert len(requests) == 2
+
+
+@pytest.mark.parametrize(
+    "mismatch", ["missing-request", "wrong-request", "isolation", "child-model", "unsupported-cli"]
+)
+async def test_codex_delegation_fails_closed(
+    world: World, codex: FakeCodex, mismatch: str, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    codex.isolated = mismatch != "isolation"
+    if mismatch == "child-model":
+        codex.child_model = "wrong-model"
+    elif mismatch == "unsupported-cli":
+        monkeypatch.setattr(hub, "find_isolated_system_cli", lambda: None)
+    body = _message()
+    if mismatch == "missing-request":
+        del body["options"]
+    elif mismatch == "wrong-request":
+        body["options"]["model"] = "wrong-model"
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", body)
+        await asyncio.wait_for(stream.start(), 10)
+        if mismatch.endswith("request"):
+            assert stream.status == 422 and codex.turns == []
+        elif mismatch == "unsupported-cli":
+            assert "unknown tool" in _delegation_events(stream.events)[0]["content"]
+            ((thread, params),) = codex.threads
+            assert thread == "parent-0"
+            assert all(tool["name"] != "delegate_task" for tool in params["dynamicTools"])
+            assert "delegate_task" not in params["developerInstructions"]
+        else:
+            assert _delegation_result(stream.events)["run_status"] == "failed"
+            assert [thread for thread, _, _ in codex.turns] == ["parent-0"]
+
+
+@pytest.mark.parametrize("child_kind", ["codex", "local"])
+async def test_reconnect_and_cancel_joins_the_child_and_tool(
+    world: World,
+    codex: FakeCodex,
+    monkeypatch: pytest.MonkeyPatch,
+    child_kind: str,
+) -> None:
+    started, finished = asyncio.Event(), asyncio.Event()
+
+    async def read(_tool: FsReadTool, _args: BaseModel, ctx: ToolContext) -> str:
+        assert ctx.read_only
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            finished.set()
+        raise AssertionError("The tool must be cancelled.")
+
+    loop = asyncio.get_running_loop()
+    original_fixture = qa._run_fixture
+
+    def fixture(root: qa.WorkspaceRoot, manifest: str, stop: Event) -> qa.VerificationEvidence:
+        loop.call_soon_threadsafe(started.set)
+        try:
+            assert stop.wait(10)
+            return original_fixture(root, manifest, stop)
+        finally:
+            loop.call_soon_threadsafe(finished.set)
+
+    local = child_kind == "local"
+    async with AsyncExitStack() as stack:
+        if local:
+            _fixtures(world)
+            monkeypatch.setattr(qa, "_run_fixture", fixture)
+            codex.args.update(target="local", references=["smart_fixtures.json"])
+            await stack.enter_async_context(_model_server(world, model_id="default-model"))
+        else:
+            monkeypatch.setattr(FsReadTool, "run", read)
+            codex.child_calls = [("fs_read", {"path": "review.log"})]
+        studio = await stack.enter_async_context(
+            running_studio(world, CODEX_WITH_LOCAL if local else CODEX)
+        )
+        client = await stack.enter_async_context(studio.client())
+        base = f"/agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        path = f"{base}/api/sessions/{parent}"
+        stream = studio.stream(
+            path + "/messages",
+            _message(reconnect=True, client_context={"allow_local_delegation": local}),
+        )
+        task = stream.start()
+        if local:
+            await _answer_approval(client, path, await _wait_for_approval(stream))
+        await asyncio.wait_for(started.wait(), 10)
+        await stream.wait_for("subagent_updated")
+        child_id = next(
+            e["subagent"]["id"] for e in stream.events if e["type"] == "subagent_updated"
+        )
+        child_path = f"{base}/api/sessions/{child_id}"
+        parent_run = stream.events[0]["run_id"]
+        stream.disconnect()
+        await asyncio.wait_for(task, 10)
+
+        async with studio.client() as reconnected:
+            response = await reconnected.get(path + "/run")
+            assert response.json()["run"]["run_id"] == parent_run
+            child = (await reconnected.get(child_path)).json()
+            assert child["delegation"]["parent_run_id"] == parent_run and child["messages"]
+            assert (await reconnected.post(child_path + "/cancel")).json() == {"cancelled": False}
+            assert (await reconnected.delete(child_path)).status_code == 501
+            assert not finished.is_set()
+            resumed = studio.stream(f"{path}/runs/{parent_run}/events", {})
+            resumed.scope["method"] = "GET"
+            resumed_task = resumed.start()
+            await resumed.wait_for("subagent_updated")
+            response = await reconnected.post(path + "/cancel")
+            assert response.json() == {"cancelled": True} and finished.is_set()
+            await asyncio.wait_for(resumed_task, 10)
+            assert resumed.events[-1]["type"] == "run_cancelled"
+
+        parent_record = (await client.get(path)).json()
+        assert parent_record["subagents"][0]["status"] == "stopped"
+        child_result = next(
+            json.loads(msg["content"])
+            for msg in parent_record["messages"]
+            if msg["role"] == "tool"
+            and msg["tool_call_id"] == child["delegation"]["parent_call_id"]
+        )
+        assert (
+            child_result["run_status"] == "cancelled"
+            and child_result["child_session_id"] == child_id
+        )
+        assert (await client.get(child_path)).json()["delegation"] == child["delegation"]
+        # Catalog clients may stay idle, but both model streams had their SDK clients closed.
+        used = [client for client in codex.clients if client.turn_start.called]
+        assert len(used) == (1 if local else 2) and all(client.close.called for client in used)

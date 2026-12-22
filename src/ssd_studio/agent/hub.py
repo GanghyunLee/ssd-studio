@@ -16,6 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_claude import PermissionModeLabel
+from agent_codex import find_isolated_system_cli
 from agent_core import ContextProvider, SQLiteSessionStore, ToolRegistry
 from agent_core.tools import ToolApprovalMode
 from agent_core.tools.delegation import DelegateTaskTool
@@ -34,6 +35,7 @@ from starlette.types import ASGIApp
 
 from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
+from ssd_studio.agent.delegation import CODEX_REVIEW_PROMPT, CodexDelegateTaskTool
 from ssd_studio.agent.prompt import system_prompt
 from ssd_studio.agent.providers import (
     FILE_NAME,
@@ -114,10 +116,15 @@ def provider_settings(
     config_path: Path | None = None,
     *,
     local_targets: Mapping[str, str] | None = None,
+    codex_child_cli: Path | None = None,
 ) -> ServerSettings:
     """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
     values: dict[str, Any] = {
-        "system_prompt": system_prompt(config.kind, local_targets=local_targets),
+        "system_prompt": system_prompt(
+            config.kind,
+            local_targets=local_targets,
+            codex_delegation_available=codex_child_cli is not None,
+        ),
         "run_timeout": RUN_TIMEOUT,
         "max_steps": MAX_STEPS,
         # 웹 Tool은 SSD Studio가 제공하는 기능이 아니다. 켜 두면 프롬프트에 안내만 붙는다.
@@ -128,7 +135,10 @@ def provider_settings(
             "runtime": "codex",
             "codex_cwd": Path(workspace_path),
             "codex_system_cli_only": True,
+            "codex_child_cli_path": codex_child_cli,
             "codex_model": "gpt-6.2-sol",
+            "codex_require_explicit_model": True,
+            "reconnect_grace": 30.0,
         }
     elif isinstance(config, ClaudeProvider):
         values |= {
@@ -181,6 +191,7 @@ def tool_profile(
     scope: WorkspaceScope,
     *,
     local_targets: LocalTargets | None = None,
+    codex_delegation_available: bool = False,
 ) -> WebToolProfile:
     """Provider 종류에 맞는 Tool, 정책, Context.
 
@@ -188,11 +199,13 @@ def tool_profile(
     """
     tools = studio_tools(scope, defer_loading=isinstance(config, LocalProvider))
     delegated = None
+    delegated_codex = None
     named = local_targets or {}
     local_configs: dict[str, LocalLLMConfig] = {}
     claude = isinstance(config, ClaudeProvider)
+    codex = isinstance(config, CodexProvider)
     root = WorkspaceRoot(scope.workspace_path) if not claude or named else None
-    if root is not None and (isinstance(config, LocalProvider) or claude):
+    if root is not None and (isinstance(config, LocalProvider) or named):
         qa_tools = [*workspace_tools(root, read_only=True), RunFixtureTool(root)]
         delegated = WebToolProfile(
             tools=ToolRegistry(qa_tools),
@@ -200,8 +213,22 @@ def tool_profile(
             context_providers=(),
             system_prompt=QA_PROMPT,
         )
-        tools.append(DelegateTaskTool({id_: label for id_, (label, _) in named.items()}))
         local_configs = {id_: local for id_, (_, local) in named.items()}
+    labels = {id_: label for id_, (label, _) in named.items()}
+    if codex and codex_delegation_available:
+        assert root is not None
+        read_tools = workspace_tools(root, read_only=True)
+        delegated_codex = WebToolProfile(
+            tools=ToolRegistry(read_tools),
+            tool_policy=policy_for(read_tools),
+            context_providers=(),
+            system_prompt=CODEX_REVIEW_PROMPT,
+        )
+    if codex and (delegated_codex is not None or named):
+        assert root is not None
+        tools.append(CodexDelegateTaskTool(root, labels, allow_codex=delegated_codex is not None))
+    elif delegated is not None:
+        tools.append(DelegateTaskTool(labels))
     if not claude:
         assert root is not None
         tools += workspace_tools(root)
@@ -224,6 +251,7 @@ def tool_profile(
             context_providers=tuple(context_providers),
             delegated=delegated,
             delegated_local_configs=local_configs,
+            delegated_codex=delegated_codex,
         )
     return WebToolProfile(
         tools=ToolRegistry(tools),
@@ -239,7 +267,7 @@ def tool_profile(
 
 @dataclass(eq=False)
 class AgentApp:
-    """캐시된 앱 하나. `active`는 처리 중인 HTTP 요청 수다(SSE 응답이 열려 있는 동안 Run이 돈다)."""
+    """캐시된 앱 하나. `active`는 처리 중인 HTTP 요청 수다."""
 
     key: tuple[str, str]
     fingerprint: object
@@ -249,6 +277,10 @@ class AgentApp:
     active: int = 0
     retry_when_idle: bool = False
     has_active_runs: Callable[[], bool] | None = None
+
+    @property
+    def busy(self) -> bool:
+        return self.active > 0 or (self.has_active_runs is not None and self.has_active_runs())
 
     @property
     def asgi(self) -> ASGIApp:
@@ -293,7 +325,7 @@ class AgentHub:
         slot = self._apps.get(key)
         # 요청을 처리 중인 앱은 설정을 보지 않고 그대로 쓴다. 그 사이 Provider가 바뀌거나 지워지거나
         # 쓸 수 없게 돼도, 진행 중인 Run의 승인·취소 요청은 그 Run을 가진 앱으로 가야 한다.
-        if slot is None or slot.active == 0:
+        if slot is None or not slot.busy:
             try:
                 entry = self._entry(provider_id)
             except NotFoundError:
@@ -337,10 +369,7 @@ class AgentHub:
 
     @property
     def has_active_work(self) -> bool:
-        return any(
-            slot.active or (slot.has_active_runs is not None and slot.has_active_runs())
-            for slot in self._live
-        )
+        return any(slot.busy for slot in self._live)
 
     async def aclose(self) -> None:
         """모든 앱을 닫는다(Runtime 정리 포함). 이후의 `acquire`는 실패한다."""
@@ -376,7 +405,7 @@ class AgentHub:
         return entry
 
     def _delegation_targets(self, parent: ProviderConfig | None) -> tuple[ProviderEntry, ...]:
-        if not isinstance(parent, (ClaudeProvider, LocalProvider)):
+        if not isinstance(parent, (ClaudeProvider, CodexProvider, LocalProvider)):
             return ()
         return tuple(
             entry
@@ -410,7 +439,7 @@ class AgentHub:
         excess = len(self._apps) - self._max_apps
         if excess <= 0:
             return
-        idle = [slot for slot in self._apps.values() if slot.active == 0 and slot.ready.done()]
+        idle = [slot for slot in self._apps.values() if not slot.busy and slot.ready.done()]
         for slot in idle[:excess]:
             self._close(slot)
 
@@ -482,14 +511,25 @@ class AgentHub:
             self.providers.protect_local_keys(config.config)
         if local_targets:
             self.providers.protect_local_config_keys(config for _, config in local_targets.values())
+        codex_child_cli = (
+            await asyncio.to_thread(find_isolated_system_cli)
+            if isinstance(config, CodexProvider)
+            else None
+        )
         settings = provider_settings(
             config,
             label,
             workspace.path,
             self.providers.path,
             local_targets={id_: label for id_, (label, _) in local_targets.items()},
+            codex_child_cli=codex_child_cli,
         )
-        profile = tool_profile(config, scope, local_targets=local_targets)
+        profile = tool_profile(
+            config,
+            scope,
+            local_targets=local_targets,
+            codex_delegation_available=codex_child_cli is not None,
+        )
         suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
         sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}{suffix}")
         composed = build_agent_service(settings, profile=profile, sessions=sessions)

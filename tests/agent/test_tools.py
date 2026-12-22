@@ -142,7 +142,7 @@ def test_loop_providers_also_get_workspace_file_tools(world: Any) -> None:
     assert "web.read" not in loop.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
 
 
-def test_codex_gets_openai_tools_and_context_without_delegation(world: Any) -> None:
+def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) -> None:
     openai = OpenAIProvider.model_validate(
         {"id": "o", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
     )
@@ -151,13 +151,21 @@ def test_codex_gets_openai_tools_and_context_without_delegation(world: Any) -> N
     )
     loop = tool_profile(openai, world.scope)
     codex = tool_profile(
-        CodexProvider(id="c", kind="codex"), world.scope, local_targets={"lab": ("Lab", local)}
+        CodexProvider(id="c", kind="codex"),
+        world.scope,
+        local_targets={"lab": ("Lab", local)},
+        codex_delegation_available=True,
     )
-    assert [tool.name for tool in codex.tools.list()] == [tool.name for tool in loop.tools.list()]
+    assert {tool.name for tool in codex.tools.list()} == (
+        {tool.name for tool in loop.tools.list()} | {"delegate_task"}
+    )
     assert not any(tool.defer_loading for tool in codex.tools.list())
-    assert codex.tool_policy == loop.tool_policy
     assert [type(provider) for provider in codex.context_providers] == [StudioContextProvider]
-    assert codex.delegated is None and codex.delegated_local_configs == {}
+    assert codex.delegated_local_configs == {"lab": local}
+    assert codex.delegated is not None and codex.delegated_codex is not None
+    file_tools = {"fs_read", "fs_list", "fs_glob", "fs_grep"}
+    assert {tool.name for tool in codex.delegated.tools.list()} == file_tools | {"qa_run_fixture"}
+    assert {tool.name for tool in codex.delegated_codex.tools.list()} == file_tools
 
 
 def test_only_read_tools_run_without_approval(world: Any, ws: str, tool_ctx: ToolContext) -> None:

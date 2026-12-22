@@ -296,7 +296,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱은 첫 요청 시 지연 생성한다.
 
-- `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. Claude에서 로컬 모델로 위임해도 부모 Claude 마운트 아래에 기록한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
+- `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
 - 실행 중 추가 프롬프트는 `POST /api/sessions/{id}/runs/{run_id}/steer`로 전송한다(6.7).
@@ -436,7 +436,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
-  - 앱은 최대 8개를 유지하고, 넘으면 요청을 처리 중이지 않은 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. 서버 재시작은 필요 없다. 요청을 처리 중인 앱은 그동안 그대로 쓰므로, Provider가 바뀌거나 지워지거나 쓸 수 없게 돼도 진행 중인 Run의 승인·취소 요청은 그 Run에 닿는다.
+  - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
   - Run 한도는 2시간, 50단계다. 승인·질문·계획 카드를 기다리는 시간도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
@@ -444,7 +444,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Claude는 `cli_path`가 있으면 지정한 CLI를, 생략하면 PATH 또는 Claude Code 기본 설치 위치에서 찾은 CLI를 쓴다. 계정 조회와 모델 조회, Run은 검증한 CLI 경로를 사용한다. Studio는 소스 실행과 Windows 배포 모두 agent-loom의 시스템 CLI 전용 모드를 사용한다. 설치된 CLI를 찾을 수 없으면 Provider에서 그 이유를 표시한다.
   - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
   - 비용 보호를 위해 Studio는 `codex_model="gpt-6.2-sol"`로 고정한다. SDK 모델 목록에서 이 모델과 지원 추론 강도만 제공하고, Sol이 없거나 다른 모델 요청·응답이면 턴을 시작하지 않는다. Astra 또는 CLI 기본 모델로 대체하지 않는다. 실제 검증에도 이 규칙을 적용한다.
-  - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex는 모델 설정에서 `계획`을 고를 수 있다. 이 모드에서는 조회 도구만 실행되며 계획은 채팅에 표시된다. 구현하려면 일반 실행 모드를 고르고 다음 메시지를 보낸다. Local LLM 위임은 지원하지 않는다.
+  - Codex 기본 지시에 Studio 지시를 더한다. 턴마다 현재 Workspace Context를 전달한다. 자체 셸은 끄고 읽기 전용 샌드박스에서 Studio·Workspace 도구를 SDK 동적 도구로 등록한다. 명령과 파일 변경은 공통 승인 게이트를 거치며 일반·모두 허용 모두에서 강제 승인을 유지한다. Codex는 모델 설정에서 `계획`을 고를 수 있다. 이 모드에서는 읽기 전용 조회와 Codex 자식 조사를 실행하며 계획은 채팅에 표시된다. 구현하려면 일반 실행 모드를 고르고 다음 메시지를 보낸다. Codex 자식과 Local LLM 대상의 위임 조건은 6.4를 따른다.
   - 실제 모델을 쓰는 Studio 검증은 Codex에서는 GPT Sol, Claude에서는 가장 낮은 등급의 Haiku만 사용한다. 전송 전 모델 ID를 확인할 수 없으면 중단한다(AGENTS.md).
   - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - Claude API 키 모드는 `api_key_env`가 가리키는 키를 `ANTHROPIC_API_KEY`로 CLI에 전달한다. Anthropic 호환 게이트웨이는 Studio 프로세스 환경의 `ANTHROPIC_BASE_URL`로 지정한다. agent-loom은 구독 모드에서 이 URL을 비우고, API 키 모드에서는 `ANTHROPIC_AUTH_TOKEN`을 비운다.
@@ -587,18 +587,19 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
   - 템플릿이 `<think>`를 미리 넣고 서버가 추론을 나누지 않는 모델(QwQ, R1-Distill 등)은 `reasoning: {starts_open: true}`를 쓴다.
 - 확인 범위: 실제 로컬 LLM 서버와 실제 Claude API로는 확인하지 못했다(agent-loom 13.3). Studio 자동 테스트는 가짜 이벤트로 블록 표시, 활동 추적, 목록 새로 고침, 토글 상태 복원을 확인한다.
 
-### 6.4 로컬 작업 위임과 fixture 검증
+### 6.4 작업 위임과 fixture 검증
 
 - `delegate_task`는 새 세션에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)만 전달한다. 부모 Run에서 한 번에 한 자식이 실행되며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 자식 Run과 도구를 종료하고 정리를 기다린다.
 - 다른 Provider로 작업을 넘기려면 사용자의 현재 요청에 명시적인 지시나 허용이 있어야 한다. Claude는 기본적으로 자체 도구와 Claude Code 네이티브 하위 에이전트를 쓴다. Local은 독립 조사나 fixture QA를 같은 선택 모델의 자식 세션으로 위임할 수 있다.
-- 이름이 있는 위임은 `target`으로 활성 `kind: local` Provider의 ID 또는 고유한 표시 이름을 받는다. Claude는 `target`이 필요하고, Local은 생략 시 자신의 선택 모델을 쓴다. 이름으로 지정한 경우 사용자 승인 카드에 대상과 전달 내용을 제시하고, 승인을 받은 뒤에만 자식을 시작한다. 사용자가 여러 모델 사용을 허용하면 모델마다 별도 호출과 기록이 생긴다. 지정 대상은 해당 Local LLM YAML의 기본 모델을 쓰고, 기본값이 없으면 등록된 사용 가능 모델 중 첫 번째를 쓴다. 대상 설정 변경은 부모 앱이 유휴 상태일 때 반영한다.
+- Codex에서 `target`을 생략하면 Studio 관리 Codex 자식이 읽기 전용 조사나 리뷰를 수행한다. 네이티브 협업 이벤트의 요청 모델만으로는 자식의 실제 모델과 도구를 첫 추론 전에 확인할 수 없어 네이티브 협업은 끈다. 자식에 사용할 CLI는 PATH에서 도구 격리 프로토콜을 지원하는 첫 실행 파일을 사용한다. 호환 CLI가 없으면 Codex 자식 기능을 부모 도구와 프롬프트에 제공하지 않는다. 부모와 자식에 `gpt-6.2-sol`을 지정하고, 메시지·압축 요청의 `options.model`과 App Server가 반환하는 스레드 모델을 확인한다. 자식 스레드는 격리된 동적 도구를 확인한 뒤 시작한다. Workspace 파일 읽기만 허용하며 계획 모드에서도 같은 제약을 적용한다. 큰 독립 조사와 리뷰는 원문을 읽기 전에 위임한다. 큰 UTF-8 로그는 `fs_read`의 `byte_offset`으로 필요한 구간을 읽는다.
+- 이름이 있는 위임은 `target`으로 활성 `kind: local` Provider의 ID 또는 고유한 표시 이름을 받는다. Claude는 `target`이 필요하고, Local은 생략 시 자신의 선택 모델을 쓴다. Codex는 현재 메시지의 작성창에서 사용자가 Local LLM 위임을 켠 경우에만 이름으로 위임할 수 있다(`client_context.allow_local_delegation: true`). 이 허용은 한 메시지에만 적용되고 도구 인자, 과거 허용, 모델 자동 판단으로 설정되지 않는다. 이름으로 지정한 경우 승인 카드에 대상과 전달 내용을 제시하고, 모두 허용 모드에서도 승인을 받은 뒤에만 자식을 시작한다. 계획 모드는 승인이 필요한 이름 지정 호출을 거부한다. 지정 대상은 해당 Local LLM YAML의 기본 모델을 쓰고, 기본값이 없으면 등록된 사용 가능 모델 중 첫 번째를 쓴다. 대상 설정 변경은 부모 앱이 유휴 상태일 때 반영한다.
 - Studio의 위임 도구는 등록된 로컬 대상만 선택할 수 있다. 임의 모델·URL 인자, Claude·Codex·OpenAI 호환 Provider 대상과 자식의 재위임은 서버에서 거부한다.
-- Studio는 자식에게 Workspace 파일 읽기 도구와 `qa_run_fixture`만 준다. 이 MVP는 실제 장치를 사용하지 않는다. 부모의 장치·명령 도구는 기존 대상 지정 및 승인 정책을 따른다.
+- Local 자식은 Workspace 파일 읽기 도구와 `qa_run_fixture`를 쓴다. 이 MVP는 실제 장치를 사용하지 않는다. 부모의 장치·명령 도구는 기존 대상 지정 및 승인 정책을 따른다.
 - `qa_run_fixture`는 Workspace 상대 경로 `manifest`에 있는 JSON을 읽는다. 형식은 `{"module":"build/parser.wasm","cases":[{"name":"zero","input_hex":"0000","expected":-273}]}`다. `module`은 Workspace 상대 경로이고, WebAssembly 모듈은 import 없이 `memory`, `alloc(i32) -> i32`, `parse(i32, i32) -> i32`를 export한다. 도구가 각 사례마다 새 인스턴스에 가짜 응답 바이트를 복사하고 `parse(주소, 길이)`를 호출한다. 기존 파서를 검증하려면 그 파서를 이 ABI로 감싼 모듈을 빌드한다. 모듈은 호스트 파일·환경·네트워크·장치를 열 수 없고 연산량과 메모리 한도를 적용받는다.
 - 부모 도구 결과는 모델 요약, Run 종료 상태, 도구가 관측한 검증 기록을 구분한다. 기록에 사례 이름, 기대·실제 값, 재현할 manifest와 모듈·manifest 체크섬을 담는다. WebAssembly 호출에는 프로세스 종료 코드가 없다. 완료된 검증이 없으면 결과는 검증 불가다. 부모에게 돌려주는 JSON은 최대 4,000자로 제한하고 전체 기록은 자식 세션에서 읽는다. 채팅은 기존 Tool 이벤트로 진행과 결과를 표시하고, 완료·실패·취소 후 기록 열기 버튼을 제공한다.
 - 부모 연결을 남기는 방식과 도구 정책은 [OpenCode Task 구현](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts)을 참고했다. 별도 문맥으로 작업을 시작하고 종료와 취소를 결과에 남기는 방식은 [Pi의 subagent 확장 예제](https://github.com/badlogic/pi-mono/blob/main/packages/coding-agent/examples/extensions/subagent/index.ts)를 참고했다.
 
-채팅 하단의 `서브에이전트` 목록은 대화별로 Claude·Codex 네이티브 하위 에이전트와 Studio 로컬 위임의 보고된 상태를 표시한다. 하나 이상의 상태를 받았을 때만 목록이 나타난다. Run 종료 시 마지막 상태를 저장하므로 대화를 다시 열어도 볼 수 있다. 종료 상태가 보고되지 않은 항목은 `상태 미확인`으로 표시한다. 로컬 위임은 실행이 끝나면 목록에서 읽기 전용 기록을 열 수 있다.
+채팅 하단의 `서브에이전트` 목록은 네이티브 상태와 Studio 관리 Codex·로컬 위임을 구분한다. Studio 자식의 기록은 실행 중에도 열 수 있으며, 종료하면 마지막 기록을 다시 읽는다. Run 종료 시 상태를 저장하므로 대화를 다시 열어도 기록을 열 수 있다. Codex 부모의 스트림이 끊기면 최대 30초 안에 같은 Run으로 재연결한다. 유예가 끝나거나 부모를 취소하면 실행 중인 자식도 정리한다. 종료 상태가 보고되지 않은 네이티브 항목은 `상태 미확인`으로 표시한다.
 
 ### 6.5 Local LLM 지침과 스킬
 

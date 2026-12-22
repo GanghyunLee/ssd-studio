@@ -431,13 +431,14 @@ async def test_client_disconnect_cancels_the_run(studio: Studio, builds: FakeBui
     assert slot.active == 0
 
 
-async def test_reconnecting_run_counts_as_active_work(
+async def test_detached_run_survives_provider_changes_and_cache_pressure(
     studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     def reconnectable_build(settings: Any, **kwargs: Any) -> ComposedService:
         return builds(settings.model_copy(update={"reconnect_grace": 30}), **kwargs)
 
     monkeypatch.setattr(hub_module, "build_agent_service", reconnectable_build)
+    monkeypatch.setattr(studio.hub, "_max_apps", 1)
     builds.script = lambda: [
         tool_call_response("exec_command", {"environment_id": "powershell", "command": "dir"}),
     ]
@@ -452,6 +453,17 @@ async def test_reconnecting_run_counts_as_active_work(
         await call.wait_for("tool_approval_requested")
         call.disconnect()
         await asyncio.wait_for(task, 10)
+
+        settings = studio.hub.providers.path
+        config = settings.read_text(encoding="utf-8").replace("label: Mock", "label: Renamed Mock")
+        settings.write_text(
+            config + "  - {id: second, kind: openai, base_url: 'http://127.0.0.1:9/v1', "
+            "model: mock-model, no_api_key: true}\n",
+            encoding="utf-8",
+        )
+        assert (
+            await client.get(f"/agent/{studio.world.workspace_id}/second/api/health")
+        ).is_success
 
         slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
         studio.hub.release(slot)
