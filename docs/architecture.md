@@ -318,6 +318,8 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 세션마다 `controller`(`none|user|agent`)가 있다.
 
 - 에이전트 명령 실행 중(`agent`)에는 사용자 키 입력을 거부하고 `input_rejected`를 보낸다. UI는 "에이전트 실행 중"과 [제어권 가져오기]를 표시한다.
+- 공유 POSIX 셸에서 에이전트 명령에 sudo가 있고 실행 시작 표식 이후 현재 커서 줄이 sudo 인증 요청으로 보이면 명령을 중단하지 않고 즉시 controller=user로 바꾼다. Terminal.sudo_prompt가 true인 동안 탭과 배너에 사용자 확인 필요를 표시한다. 화면 문자열은 인증 주체나 입력 숨김을 보증하지 않는다. 사용자가 호스트·명령·실제 프롬프트를 확인한 뒤 해당 터미널에만 직접 입력하거나 Ctrl+C로 중단한다. 별도의 비밀번호 폼·저장·채팅 전달은 없다. PTY에서 되울린 내용은 일반 출력처럼 보일 수 있다.
+- 인증 대기 중 terminal_run과 terminal_send_input 모두 거부한다. 사용자 Enter 뒤 배너를 내리고 원래 명령의 종료 표식까지 에이전트 쓰기를 차단한다. 재인증 요청은 다시 표시하며, 사용자 입력은 기존 허용 디스크 판정을 무효화한다. 사용자 중단·셸 종료·프롬프트 복귀는 기존 중재 규칙을 따른다. 사용자 정의 인증 문구 등 미탐지 시 일반 제어권 가져오기를 유지한다. 에이전트는 채팅에 비밀번호를 요구하거나 도구로 대신 입력하지 않는다.
 - 사용자가 제어권을 가져오면 에이전트의 실행은 `user_takeover`로 끝난다.
 - 사용자가 입력 중(마지막 입력이 Enter가 아니고 최근 N초 이내)이면 에이전트는 대기하고, 시한 내에 비지 않으면 실패를 반환한다.
 - 한 세션에서 에이전트 명령은 동시에 하나만 실행한다.
@@ -325,7 +327,7 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 
 ### 5.2 공유 명령 실행
 
-`TerminalService.run_command(terminal_id, command, timeout)`은 `{output, exit_code, timed_out, interrupted, truncated, shell_exited}`를 반환한다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. `shell_exited`는 셸이 실행 결과를 내기 전에 끝났음을 나타낸다. 쓰기 전에 제어권을 회수하거나 셸이 끝나면 각각 `user_takeover`와 `terminal_exited` 오류를 낸다. PTY는 stdout과 stderr를 합친다. 산출물 탭은 `run_command`를 거부한다(`not_shell_terminal`).
+`TerminalService.run_command(terminal_id, command, timeout)`은 `{output, exit_code, timed_out, interrupted, truncated, shell_exited, needs_user_input}`를 반환한다. `needs_user_input`은 sudo 인증 대기로 도구가 먼저 반환한 경우다. 이때 종료 코드는 없으며 타임아웃이나 취소로 처리하지 않는다. 원래 명령은 계속 추적하고 같은 명령을 재실행하지 않는다. terminal_read는 sudo 인증 대기 상태에서 추가 출력을 기다리지 않으며, 사용자가 제어 중인 에이전트 명령의 최근 상태와 확인된 종료 코드를 함께 보여 준다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. `shell_exited`는 셸이 실행 결과를 내기 전에 끝났음을 나타낸다. 쓰기 전에 제어권을 회수하거나 셸이 끝나면 각각 `user_takeover`와 `terminal_exited` 오류를 낸다. PTY는 stdout과 stderr를 합친다. 산출물 탭은 `run_command`를 거부한다(`not_shell_terminal`).
 
 Studio가 시작한 셸의 OSC 133 통합은 `A`(프롬프트), `C`(명령 시작), `D`(종료와 가능한 경우 종료 코드)를 읽는다. `sds` 속성으로 셸과 실행을 연결한다. 프롬프트 훅의 순번과 Studio가 입력한 명령의 실행 ID를 구별한다. 범위가 맞지 않는 표식, 이미 지난 프롬프트와 실행, 시작이 확인되지 않은 종료는 실행 결과로 쓰지 않는다. 화면 파서는 BEL과 ST 종결 및 PTY 청크 분할을 처리한다. `Terminal.shell_command`는 확인한 사용자 또는 Studio 명령의 출처, 상태, 종료 코드를 WebSocket `state`와 REST에서 제공한다. 시한 초과·제어권 회수 이후의 표식은 이미 보고한 결과를 바꾸지 않는다.
 

@@ -74,6 +74,14 @@ INTEGRATION_WAIT = 12.0
 PROMPT_RETURN_WAIT = 2.0
 ARTIFACT_TIMEOUT = 300.0
 
+# Only a hint for input arbitration. Screen text cannot authenticate a program.
+_SUDO_COMMAND = re.compile(r"(?:^|[\s;|&(/])sudo(?=$|[\s;|&)])")
+_SUDO_PROMPT = re.compile(
+    r"(?:\[sudo\]\s*[^\r\n]{1,256}|password(?: for [^:]{1,128})?|암호|비밀번호)\s*[:\uff1a]",
+    re.IGNORECASE,
+)
+_SUDO_QUIET = 0.15  # Wait for a split newline / END before treating output as a prompt.
+
 _OUTPUT_MERGE_CHARS = 65_536
 _PUMP_HIGH_WATER = 1 << 20  # 루프가 처리하지 못한 출력이 이만큼 쌓이면 reader를 멈춘다
 _PUMP_SLICE = 1 << 16  # 루프 콜백 한 번에 처리할 양
@@ -331,6 +339,9 @@ class _AgentCommand:
         self.interrupted = False
         self.head: str | None = None  # 출력이 히스토리 한도를 넘을 때를 대비한 앞부분
         self.done = done
+        self.handoff: asyncio.Future[None] | None = None
+        self.sudo_prompt = False
+        self.prompt_timer: asyncio.TimerHandle | None = None
         self.prompt_seen = asyncio.Event()
         self.nonce = nonce
         self.prompt_id = prompt_id
@@ -342,7 +353,15 @@ class _AgentCommand:
         self.returned = False
         self.sentinel_completed = False
 
+    @property
+    def handed_off(self) -> bool:
+        return self.handoff is not None and self.handoff.done()
+
     def finish(self) -> None:
+        if self.prompt_timer is not None:
+            self.prompt_timer.cancel()
+            self.prompt_timer = None
+        self.sudo_prompt = False
         if not self.done.done():
             self.done.set_result(None)
 
@@ -470,6 +489,7 @@ class TerminalSession:
     # ---- 조회 ----
 
     def snapshot(self) -> Terminal:
+        active = self._command or self._lingering
         return Terminal(
             id=self.id,
             title=self._title,
@@ -481,6 +501,7 @@ class TerminalSession:
             created_at=self._created_at,
             controller=self._controller,
             agent_command=self._agent_command,
+            sudo_prompt=bool(active and active.sudo_prompt and self._status == "running"),
             test_devices=list(self._test_devices),
             test_devices_version=self._test_devices_version,
             require_disk_inventory=self._require_disk_inventory,
@@ -656,9 +677,67 @@ class TerminalSession:
         self._last_output = self._loop.time()
         self._output_activity.set()
         self._render(text)
+        tracked = self._command or self._lingering
+        if tracked is not None and tracked.handoff is not None:
+            self._check_sudo_prompt(tracked)
         self._track_deployment(text)
         if _CURSOR_QUERY in text:
             self._answer_cursor_query()
+
+    def _check_sudo_prompt(self, tracked: _AgentCommand) -> None:
+        if tracked.prompt_timer is not None:
+            tracked.prompt_timer.cancel()
+            tracked.prompt_timer = None
+        if tracked.done.done() or tracked.out_start is None:
+            return
+        cursor = self._screen.cursor_line
+        lines = self._screen.logical_lines(cursor, limit=1)
+        if (
+            lines
+            and lines[0][0] >= tracked.out_start
+            and _SUDO_PROMPT.fullmatch(lines[0][2].strip())
+        ):
+            if not tracked.sudo_prompt:
+                tracked.prompt_timer = self._loop.call_later(_SUDO_QUIET, self._yield_sudo, tracked)
+        elif tracked.sudo_prompt:
+            tracked.sudo_prompt = False
+            self._emit_state()
+
+    def _yield_sudo(self, tracked: _AgentCommand) -> None:
+        tracked.prompt_timer = None
+        if (
+            self._status != "running"
+            or tracked is not (self._command or self._lingering)
+            or tracked.done.done()
+            or tracked.handoff is None
+        ):
+            return
+        tracked.sudo_prompt = True
+        if not tracked.handed_off:
+            tracked.handoff.set_result(None)
+        # Revoke even an agent write queued after a late prompt on a timed-out command.
+        with self._state_lock:
+            self._takeovers += 1
+            self._user_activity_count += 1
+            self._prompt_unknown = self._environment_unknown = True
+        self._user_activity.set()
+        self._output_activity.set()
+        self._controller = "user"
+        self._agent_command = None
+        self._emit_state()
+
+    def _finish_lingering(self) -> None:
+        tracked = self._lingering
+        self._lingering = None
+        if tracked is not None and tracked.handed_off:
+            tracked.finish()
+            if self._shell_command and self._shell_command.status == "running":
+                self._shell_command = ShellCommand(
+                    source="agent",
+                    status="completed" if tracked.exit_code is not None else "unknown",
+                    exit_code=tracked.exit_code,
+                )
+            self._emit_state()
 
     def _track_deployment(self, text: str) -> None:
         report, pattern = self._deployment, self._deployment_pattern
@@ -802,7 +881,7 @@ class TerminalSession:
             tracked.finish()
             tracked.prompt_seen.set()
             if self._lingering is tracked:
-                self._lingering = None
+                self._finish_lingering()
         self._emit_state()
 
     def _scan_commands(self) -> None:
@@ -823,7 +902,7 @@ class TerminalSession:
             # 시한을 넘긴 명령이 끝 표식을 냈다. 다음 에이전트 명령을 받을 수 있다. 그동안 보낸
             # 입력이 셸에 남아(먼저 친 글) 끝 표식 뒤에 실행될 수 있으므로 프롬프트로 돌아왔다고
             # 보지는 않는다(`_prompt_unknown`은 다음 정상 종료한 명령이 푼다).
-            self._lingering = None
+            self._finish_lingering()
 
     def _on_exit(self, code: int | None) -> None:
         if self._disposed:
@@ -832,6 +911,10 @@ class TerminalSession:
         if rest:
             self._handle_output(rest)
         self._status = "exited"
+        if self._lingering and self._lingering.handed_off:
+            self._lingering.finish()
+            if self._shell_command and self._shell_command.status == "running":
+                self._shell_command = ShellCommand(source="agent", status="shell_exited")
         if self._user_command_id is not None:
             self._shell_command = ShellCommand(source="user", status="shell_exited")
         if self._deployment is None:
@@ -987,6 +1070,10 @@ class TerminalSession:
                 ):
                     return False
                 if answering is not None and answering.done.done():
+                    if answering.handed_off:
+                        raise ConflictError(
+                            "sudo 명령이 끝나 입력하지 않았습니다.", code="sudo_finished"
+                        )
                     raise self._artifact_idle()
                 if written > 0:
                     await self._discard_partial_line()
@@ -1078,11 +1165,30 @@ class TerminalSession:
             self._environment_unknown = True
             self._ready = False
         self._user_activity.set()
-        # 사용자가 손을 댔으면 남아 있던 에이전트 명령의 상태는 더 믿을 수 없다.
-        if self._prompt_id is None:
+        # Keep the sudo command reserved across user keystrokes, retries and installation.
+        active = self._command or self._lingering
+        if active and active.handed_off:
+            if active.sudo_prompt:
+                answering = active
+            if data.endswith(("\r", "\n")) or "\x03" in data:
+                active.sudo_prompt = False
+                self._emit_state()
+        elif self._prompt_id is None:
             self._lingering = None
         self._set_controller("user", None)
         await self._write(data, answering=answering)
+        if (
+            active
+            and active.handed_off
+            and "\x03" in data
+            and self._prompt_id is None
+            and self._lingering is active
+        ):
+            active.finish()
+            self._lingering = None
+            if self._shell_command and self._shell_command.status == "running":
+                self._shell_command = ShellCommand(source="agent", status="cancelled")
+            self._emit_state()
 
     @staticmethod
     def _artifact_idle() -> ConflictError:
@@ -1110,6 +1216,12 @@ class TerminalSession:
         if self._agent_busy:
             raise ConflictError(
                 "이 터미널에서 다른 에이전트 작업이 진행 중이다", code="terminal_busy"
+            )
+        if self._lingering is not None and (
+            self._lingering.handed_off or self._lingering.prompt_timer is not None
+        ):
+            raise ConflictError(
+                "사용자에게 넘긴 sudo 명령이 진행 중입니다.", code="sudo_user_control"
             )
         if new_command and self._lingering is not None:
             raise ConflictError(
@@ -1199,11 +1311,16 @@ class TerminalSession:
         # 아직 쓰기 시작하지 않은 명령(대기 중)은 중단시킬 것이 없고, 이후에도 쓰이지 않는다.
         active = command or self._lingering
         agent_running = active is not None and active.typed and not active.done.done()
-        if command is not None and not command.artifact and not command.done.done():
+        if (
+            command is not None
+            and not command.artifact
+            and not command.done.done()
+            and not command.handed_off
+        ):
             command.interrupted = True
             command.finish()
             self._output_activity.set()  # Ctrl-C 뒤의 대기 중이면 깨운다
-        if self._prompt_id is None:
+        if self._prompt_id is None and not (active and active.handed_off):
             self._lingering = None
         self._user_partial = False
         self._user_activity.set()  # 사용자 입력이 끝나기를 기다리던 에이전트를 깨운다
@@ -1211,7 +1328,10 @@ class TerminalSession:
         if interrupt and agent_running and self._status == "running":
             if active is not None:
                 active.cancel_requested = True
-            await self._write("\x03")
+            if active and active.handed_off:
+                await self.write_user_input("\x03")
+            else:
+                await self._write("\x03")
 
     # ---- 공유 명령 실행 ----
 
@@ -1299,6 +1419,8 @@ class TerminalSession:
             raise InvalidRequestError("timeout은 0보다 커야 한다", code="invalid_timeout")
         # Validate before acquiring control, even when no PTY bytes can be sent yet.
         tracked = self._prepare_command(command)
+        if self.shell_family == "posix" and _SUDO_COMMAND.search(command):
+            tracked.handoff = self._loop.create_future()
         label = command.strip()
         if len(label) > AGENT_COMMAND_LABEL_CHARS:
             label = label[:AGENT_COMMAND_LABEL_CHARS] + "…"
@@ -1326,7 +1448,13 @@ class TerminalSession:
                 ):
                     try:
                         async with asyncio.timeout(timeout):
-                            await asyncio.shield(tracked.done)
+                            if tracked.handoff is None:
+                                await asyncio.shield(tracked.done)
+                            else:
+                                await asyncio.wait(
+                                    (tracked.done, tracked.handoff),
+                                    return_when=asyncio.FIRST_COMPLETED,
+                                )
                     except TimeoutError:
                         timed_out = not tracked.done.done()
                     if tracked.abrupt and tracked.prompt_id is None and not tracked.interrupted:
@@ -1380,6 +1508,10 @@ class TerminalSession:
             if turn != self._takeovers:
                 raise self._taken_over()
             raise ConflictError("터미널에 쓸 수 없다(종료 중)", code="terminal_exited")
+        if tracked.handed_off and not tracked.done.done() and self._status == "running":
+            self._lingering = tracked
+            self._emit_state()
+            return CommandResult(output="", exit_code=None, needs_user_input=True)
         if self._status == "running" and (
             timed_out or (tracked.prompt_id is not None and not tracked.returned)
         ):

@@ -1331,3 +1331,144 @@ async def test_closing_a_running_artifact_terminal_ends_the_process(fx: Fixture)
     assert process.closed
     with pytest.raises(NotFoundError):
         fx.service.get(terminal.id)
+
+
+@pytest.mark.parametrize(
+    "prompt", ["[sudo] password for tester: ", "[sudo] tester의 암호: ", "Password: "]
+)
+async def test_sudo_yields_input_before_timeout_and_tracks_retries(
+    fx: Fixture, prompt: str
+) -> None:
+    terminal, process = await fx.open()
+    tid = terminal.id
+    service = fx.service
+    sub = service.subscribe(tid)
+    task = asyncio.create_task(service.run_command(tid, "sudo apt install -y fio", timeout=600))
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    process.emit(f"__SDS_S_{nonce}__\r\n\x1b[33m" + prompt[:5])
+    process.emit(prompt[5:] + "\x1b[0m")
+    result = await asyncio.wait_for(task, 2)
+    assert result.needs_user_input and not result.timed_out and not result.interrupted
+    assert result.exit_code is None and not result.output
+    assert service.get(tid).sudo_prompt and service.get(tid).controller == "user"
+    assert b"\x03" not in b"".join(process.written)
+    with pytest.raises(ConflictError) as err:
+        await service.send_agent_input(tid, "answer\r")
+    assert err.value.code == "sudo_user_control"
+    await service.write_user_input(tid, "test-")
+    await service.write_user_input(tid, "value\r")
+    assert not service.get(tid).sudo_prompt
+    with pytest.raises(ConflictError):
+        await service.run_command(tid, "sudo apt install -y fio")
+    with pytest.raises(ConflictError):
+        await service.send_agent_input(tid, "another\r")
+    await next_state(sub, lambda t: t.sudo_prompt)
+    process.emit("\r\nSorry, try again.\r\n" + prompt)
+    await next_state(sub, lambda t: t.sudo_prompt, 2)
+    await service.write_user_input(tid, "second-value\r")
+    assert "test-value" not in service.read_output(tid)
+    process.emit(f"\r\ninstalled\r\n__SDS_E_{nonce}_0__\r\n$ ")
+    state = await next_state(
+        sub, lambda t: bool(t.shell_command and t.shell_command.status == "completed"), 2
+    )
+    assert not state.sudo_prompt and state.shell_command and state.shell_command.exit_code == 0
+    assert service.agent_state(tid).prompt_unknown
+    process.reply = shell_reply("fio-3")
+    assert (await service.run_command(tid, "fio --version")).output == "fio-3"
+
+
+@pytest.mark.parametrize(
+    ("command", "message"),
+    [
+        ("echo test", "[sudo] password for tester: "),
+        ("printf '[sudo] password for tester: '", "[sudo] password for tester: "),
+        ("sudo -n true", "[sudo] password for tester: \r\n"),
+        ("sudo command", "sudo: a password is required\r\n"),
+        ("sudo apt install fio", "Do you want to continue? [Y/n] "),
+    ],
+)
+async def test_sudo_does_not_unlock_for_other_output(
+    fx: Fixture, command: str, message: str
+) -> None:
+    terminal, process = await fx.open()
+    task = asyncio.create_task(fx.service.run_command(terminal.id, command))
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    process.emit(f"__SDS_S_{nonce}__\r\n" + message)
+    await asyncio.sleep(session_module._SUDO_QUIET * 2)
+    assert not task.done() and fx.service.get(terminal.id).controller == "agent"
+    process.emit(f"\r\n__SDS_E_{nonce}_1__\r\n")
+    assert (await asyncio.wait_for(task, 2)).exit_code == 1
+
+
+async def test_late_sudo_prompt_and_user_cancel(fx: Fixture) -> None:
+    terminal, process = await fx.open()
+    tid = terminal.id
+    service = fx.service
+    assert (await service.run_command(tid, "sudo true", timeout=0.03)).timed_out
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    sub = service.subscribe(tid)
+    process.emit(f"__SDS_S_{nonce}__\r\n[sudo] password for tester: ")
+    await next_state(sub, lambda t: t.sudo_prompt, 2)
+    await service.takeover(tid, interrupt=False)
+    with pytest.raises(ConflictError):
+        await service.send_agent_input(tid, "answer\r")
+    await service.write_user_input(tid, "\x03")
+    assert process.written[-1] == b"\x03"
+    assert not service.get(tid).sudo_prompt
+    process.reply = shell_reply("next")
+    assert (await service.run_command(tid, "echo next")).output == "next"
+
+
+async def test_sudo_handoff_with_shell_integration(fx: Fixture) -> None:
+    fx.integrate = True
+    terminal, process = await fx.open()
+    scope = fx.specs[-1].argv[1]
+    tid = terminal.id
+    sub = fx.service.subscribe(tid)
+    task = asyncio.create_task(fx.service.run_command(tid, "/usr/bin/sudo true"))
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    process.emit("\r\n" + osc("C", scope, nonce) + "[sudo] password for tester: ")
+    assert (await asyncio.wait_for(task, 2)).needs_user_input
+    await fx.service.write_user_input(tid, "test-only\r")
+    process.emit("\r\n" + osc("D;0", scope, nonce) + osc("A", scope, "p2"))
+    done = await next_state(
+        sub, lambda t: bool(t.shell_command and t.shell_command.status == "completed")
+    )
+    assert not done.sudo_prompt and done.shell_command and done.shell_command.exit_code == 0
+
+
+async def test_sudo_drops_queued_input_if_command_finishes_first(fx: Fixture) -> None:
+    terminal, process = await fx.open()
+    tid = terminal.id
+    service = fx.service
+    task = asyncio.create_task(service.run_command(tid, "sudo true"))
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    process.emit(f"__SDS_S_{nonce}__\r\n[sudo] password for tester: ")
+    assert (await asyncio.wait_for(task, 2)).needs_user_input
+    sub = service.subscribe(tid)
+    process.gate = threading.Event()
+    pending = asyncio.create_task(service.write_user_input(tid, "test-only\r"))
+    try:
+        await next_state(sub, lambda t: not t.sudo_prompt)
+        process.emit(f"\r\n__SDS_E_{nonce}_1__\r\n$ ")
+        await next_state(sub, lambda t: bool(t.shell_command and t.shell_command.exit_code == 1))
+    finally:
+        process.gate.set()
+    with pytest.raises(ConflictError) as err:
+        await pending
+    assert err.value.code == "sudo_finished"
+    assert b"test-only" not in b"".join(process.pieces)
+
+
+async def test_sudo_late_end_clears_prompt_without_rewriting_timeout(fx: Fixture) -> None:
+    terminal, process = await fx.open()
+    tid = terminal.id
+    service = fx.service
+    assert (await service.run_command(tid, "sudo true", timeout=0.03)).timed_out
+    nonce = nonce_of(await process.wait_written(SCRIPT))
+    sub = service.subscribe(tid)
+    process.emit(f"__SDS_S_{nonce}__\r\n[sudo] password for tester: ")
+    await next_state(sub, lambda t: t.sudo_prompt, 2)
+    process.emit(f"\r\n__SDS_E_{nonce}_1__\r\n$ ")
+    done = await next_state(sub, lambda t: not t.sudo_prompt, 2)
+    assert done.shell_command and done.shell_command.status == "timed_out"

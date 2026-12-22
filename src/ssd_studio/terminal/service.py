@@ -475,6 +475,7 @@ class TerminalService:
 
         - 끝나기 전에 `timeout`이 지나면 `timed_out=True`와 그때까지의 출력을 돌려준다. 명령은
           죽이지 않고 제어권만 놓는다. 명령이 끝나기 전의 다음 `run_command`는 `terminal_busy`다.
+        - sudo 인증 대기는 즉시 사용자에게 넘긴다(needs_user_input=True). 명령은 계속 돈다.
         - 입력한 뒤 사용자가 제어권을 가져가면 `interrupted=True`, 명령 도중 셸이 끝나면
           `exit_code=None`.
         - 오류: `user_typing`, `terminal_busy`, `terminal_exited`(ConflictError),

@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import base64
 import json
+import re
 import shlex
 import subprocess
 from typing import Any
@@ -323,5 +324,75 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             envs.update_ssh_host(host.id, spec.model_copy(update={"user": "other"}))
             assert "공유 로그인" in (await services.vms.status(target)).message
             assert services.vms.last_check(target) == "failed (ssh_login_required)"
+        finally:
+            await services.aclose()
+
+
+async def test_ssh_sudo_handoff_keeps_same_command(tmp_path, monkeypatch) -> None:
+    """Local SSH transport, simulated sudo and apt. Never spawn a remote shell."""
+    received = asyncio.Queue[bytes]()
+
+    async def serve(process: asyncssh.SSHServerProcess[Any]) -> None:
+        process.stdout.write(b"$ ")
+        script = await process.stdin.readuntil(b"\r")
+        received.put_nowait(script)
+        match = re.search(rb"__SDS_%s_([0-9a-f]{8})__", script)
+        assert match
+        nonce = match[1]
+        process.stdout.write(b"\r\n__SDS_S_" + nonce + b"__\r\n[sudo] pass")
+        await process.stdout.drain()
+        process.stdout.write(b"word for tester: ")
+        received.put_nowait(await process.stdin.readuntil(b"\r"))
+        process.stdout.write(b"\r\ninstalled\r\n__SDS_E_" + nonce + b"_0__\r\n$ ")
+        await process.stdin.read()
+        process.exit(0)
+
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    async with (
+        asyncssh.listen(
+            "127.0.0.1",
+            0,
+            server_factory=Server,
+            server_host_keys=[key],
+            process_factory=serve,
+            encoding=None,
+            line_editor=False,
+        ) as server,
+        asyncio.timeout(20),
+    ):
+        port = server.get_port()
+        (tmp_path / "known_hosts").write_bytes(
+            f"[127.0.0.1]:{port} ".encode() + key.export_public_key()
+        )
+        services = create_services(tmp_path / "data")
+        try:
+            envs = services.environments
+            monkeypatch.setattr(envs, "_ssh_config", tmp_path / "config")
+            host = envs.create_ssh_host(
+                SshHostSpec(
+                    name="test", user="tester", host="127.0.0.1", port=port, shared_login=True
+                )
+            )
+            terminals = services.terminals
+            tid = (await terminals.create(f"ssh:{host.id}")).id
+            while "비밀번호" not in terminals.read_output(tid):
+                await terminals.wait_for_output(tid, 1)
+            await terminals.write_user_input(tid, PASSWORD + "\r")
+            assert "authenticated" in await terminals.wait_for_ssh_login(tid)
+            result = await asyncio.wait_for(
+                terminals.run_command(tid, "sudo apt install -y fio", timeout=600), 3
+            )
+            assert result.needs_user_input and not result.timed_out
+            assert b"sudo apt install -y fio" in await received.get()
+            assert terminals.get(tid).controller == "user" and terminals.get(tid).sudo_prompt
+            with pytest.raises(ConflictError, match="sudo"):
+                await terminals.send_agent_input(tid, "agent input\r")
+            await terminals.write_user_input(tid, "test-only\r")
+            assert await received.get() == b"test-only\r"
+            while "installed" not in terminals.read_output(tid):
+                await terminals.wait_for_output(tid, 1)
+            command = terminals.get(tid).shell_command
+            assert command and command.status == "completed" and command.exit_code == 0
+            assert "test-only" not in terminals.read_output(tid)
         finally:
             await services.aclose()

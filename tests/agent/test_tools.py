@@ -59,7 +59,7 @@ from ssd_studio.agent.tools import (
     studio_tools,
 )
 from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError
-from ssd_studio.models import CommandResult, ExecResult
+from ssd_studio.models import CommandResult, ExecResult, ShellCommand
 from ssd_studio.services.artifacts import ArtifactSpec
 
 from .conftest import RecordingChannel, approval_of
@@ -1141,3 +1141,36 @@ async def test_command_artifacts_keep_the_remote_hop_exception(
     # 같은 명령을 exec_command로 보내면 묻지 않고 거부한다.
     exec_args = ExecCommandInput(environment_id="wsl:Ubuntu", command="ssh lab 'nvme list'")
     assert ExecCommandTool(world.scope).approval(exec_args, tool_ctx) is None
+
+
+async def test_sudo_handoff_does_not_invite_secrets_or_send_input(
+    world: Any, ws: str, tool_ctx: ToolContext
+) -> None:
+    world.terminals.on_run = lambda *_: CommandResult(
+        output="hidden", exit_code=None, needs_user_input=True
+    )
+    tool = TerminalRunTool(world.scope)
+    args = TerminalRunInput(terminal_id="t1", command="sudo apt install -y fio")
+    text = await tool.run(args, tool_ctx)
+    assert "Never ask for a password in chat" in text and "Do not send input" in text
+    assert "hidden" not in text and "Timed out" not in text
+    world.terminals.add("t1", "ssh:lab", workspace_id=ws, sudo_prompt=True, controller="user")
+    read = TerminalReadTool(world.scope)
+    assert "Never ask" in await read.run(
+        TerminalReadInput(terminal_id="t1", wait_for_output_seconds=60), tool_ctx
+    )
+    with pytest.raises(ToolError, match="Never ask"):
+        await TerminalSendInputTool(world.scope).run(
+            TerminalSendInputInput(terminal_id="t1", text="test"), tool_ctx
+        )
+    assert not world.terminals.inputs
+    world.terminals.add(
+        "t1",
+        "ssh:lab",
+        workspace_id=ws,
+        controller="user",
+        shell_command=ShellCommand(source="agent", status="completed", exit_code=0),
+    )
+    assert "completed (exit code 0)" in await read.run(
+        TerminalReadInput(terminal_id="t1"), tool_ctx
+    )

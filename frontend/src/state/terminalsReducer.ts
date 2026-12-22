@@ -55,6 +55,7 @@ function sameTerminal(a: Terminal | undefined, b: Terminal): boolean {
     a.exit_code === b.exit_code &&
     a.controller === b.controller &&
     a.agent_command === b.agent_command &&
+    a.sudo_prompt === b.sudo_prompt &&
     a.cwd === b.cwd &&
     a.workspace_id === b.workspace_id &&
     a.artifact_id === b.artifact_id &&

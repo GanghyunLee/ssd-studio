@@ -26,6 +26,7 @@ const USER_INPUT_WINDOW_MS = 2000;
 const REJECTED_REASONS: Record<string, string> = {
   agent_in_control: "에이전트가 이 터미널에서 명령을 실행 중입니다.",
   terminal_exited: "터미널이 종료되었습니다.",
+  sudo_finished: "sudo 명령이 이미 종료되었습니다.",
   artifact_idle: "다시 실행 버튼으로 실행 파일을 시작하세요.",
 };
 

@@ -92,6 +92,16 @@ describe("TerminalWorkspace", () => {
     );
   });
 
+  it("marks the SSH tab and lets the user respond in the terminal without a takeover", async () => {
+    const user = userEvent.setup();
+    const pending = terminalFixture({ id: "sudo", title: "lab", environment: ssh, controller: "user", sudo_prompt: true });
+    renderStudio(<TerminalWorkspace />, { routes: routes({ "GET /api/studio/terminals": [shell, pending] }) });
+    await user.click(await screen.findByRole("tab", { name: /lab.*sudo 인증 확인 필요/ }));
+    expect(screen.getByRole("alert", { name: "sudo 인증 확인 필요" })).toHaveTextContent("이 터미널에만 직접 입력");
+    expect(screen.queryByRole("button", { name: "제어권 가져오기" })).toBeNull();
+    expect(document.querySelector('input[type="password"]')).toBeNull();
+  });
+
   it("shows the agent banner and takes control back", async () => {
     const user = userEvent.setup();
     const takeovers: unknown[] = [];

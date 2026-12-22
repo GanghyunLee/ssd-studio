@@ -123,6 +123,7 @@ export function TerminalTabs({
             ? "시리얼 콘솔 연결 종료"
             : unknownSshExit ? "SSH 종료, 원격 결과 확인 불가" : `종료됨 코드 ${exitCode ?? "없음"}`;
           const agent = !guestSerial && terminal.controller === "agent";
+          const sudo = terminal.sudo_prompt && !exited;
           const disconnected = connection[terminal.id] === "reconnecting";
           const devices = guestSerial ? [] : terminal.test_devices ?? [];
           const isArtifact = !guestSerial && terminal.artifact_id != null;
@@ -135,14 +136,14 @@ export function TerminalTabs({
             devices.length > 0 ? `허용 디스크: ${devices.join(", ")}` : null,
             guestSerial ? null : terminal.cwd,
             exited ? exitLabel : null,
-            agent ? "에이전트 실행 중" : null,
+            sudo ? "sudo 인증 확인 필요" : agent ? "에이전트 실행 중" : null,
           ]
             .filter(Boolean)
             .join("\n");
           const accessibleName = [
             terminal.title,
             locationLabel,
-            agent ? "에이전트 실행 중" : null,
+            sudo ? "sudo 인증 확인 필요" : agent ? "에이전트 실행 중" : null,
             exited ? exitLabel : null,
             unread.has(terminal.id) ? "새 출력" : null,
           ]
@@ -187,6 +188,7 @@ export function TerminalTabs({
                     <Icon size={13} strokeWidth={2.2} />
                   </span>
                   <span className="ss-tab__title">{terminal.title}</span>
+                  {sudo && <span className="ss-tab__sudo" aria-hidden>인증 확인</span>}
                   {agent && <span className="ss-tab__agent" aria-hidden title="에이전트 실행 중" />}
                   {!agent && unread.has(terminal.id) && !active && <span className="ss-tab__unread" aria-hidden />}
                   {disconnected && <Unplug size={11} aria-hidden className="ss-tab__offline" />}

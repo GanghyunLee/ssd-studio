@@ -185,6 +185,7 @@ export interface Terminal {
   created_at: string;
   controller: Controller;
   agent_command: string | null;
+  sudo_prompt?: boolean;
   /** Device paths the user allowed for this shell. */
   test_devices: string[];
   /**

@@ -117,6 +117,13 @@
   color: var(--ss-text-subtle);
 }
 
+.ss-tab__sudo {
+  flex: none;
+  color: var(--ss-accent);
+  font-size: var(--ss-text-xs);
+  font-weight: 600;
+}
+
 .ss-tab__agent {
   flex: none;
   width: 7px;

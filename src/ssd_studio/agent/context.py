@@ -115,6 +115,8 @@ class StudioContextProvider:
                 f"{terminal.id} | {one_line(terminal.title, 40)} | {one_line(env.label, 40)} "
                 f"| {env.location} | {status} | {terminal.controller}"
             )
+            if terminal.sudo_prompt:
+                line += " | sudo prompt: user input only"
             if env.kind == "ssh" and not terminal.artifact_id:
                 services = self._scope.services
                 disk = services.disks.last_query(env.id)

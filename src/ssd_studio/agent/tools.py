@@ -99,7 +99,15 @@ _INPUT_ECHO_LINES = 30
 _LOCATION_KO = {"local": "로컬 PC", "wsl": "WSL", "remote": "원격(SSH)"}
 _CONTROL_NAMES = {"\r": "<Enter>", "\n": "<Enter>", "\t": "<Tab>", "\x1b": "<Esc>", "\x7f": "<Del>"}
 
+_SUDO_HANDOFF = (
+    "The command is still running under user control. A possible sudo password prompt was "
+    "detected. Tell the user now to verify the host and command. If still prompted, respond in the "
+    "named terminal or cancel there with Ctrl-C. Never ask for a password in chat or offer to "
+    "enter it. Do not send input or repeat the command. Check completion before continuing."
+)
+
 _CONFLICT_HINTS = {
+    "sudo_user_control": "Nothing was sent. " + _SUDO_HANDOFF,
     "user_typing": (
         "The user is typing in this terminal, so nothing was sent. Do not retry immediately: "
         "tell the user and continue when they are done."
@@ -116,7 +124,7 @@ _CONFLICT_HINTS = {
         "This terminal is still running an earlier agent command (for example one whose "
         "terminal_run timed out), so nothing was sent. Do not re-run the command: check its "
         "progress with terminal_read and call terminal_run again only after it has finished. "
-        "terminal_send_input still works: answer a prompt it is waiting on, or stop it with "
+        "terminal_send_input still works for non-secret prompts. You can stop it with "
         'Ctrl-C (text "\\u0003", press_enter false). Another terminal is also free to use.'
     ),
     "terminal_exited": "This terminal session has exited. Open a new one with terminal_open.",
@@ -669,6 +677,8 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
                 line = inputs.line(terminal.id)
                 inputs.set_line(terminal.id, TerminalLine(line.text, _LINE_CANCELLED))
         lines = [_terminal_header(terminal)]
+        if result.needs_user_input:
+            return "\n".join([*lines, _SUDO_HANDOFF])
         if result.interrupted:
             lines.append(
                 "Interrupted: the user took control of this terminal while the command was "
@@ -679,7 +689,8 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
                 f"Timed out after {wait:g}s: the command was not stopped and is still running. "
                 "Until it finishes, terminal_run on this terminal is refused (terminal_busy). Do "
                 "not run the command again: check its progress with terminal_read. "
-                "terminal_send_input still works, so you can answer a prompt it is waiting on or "
+                "terminal_send_input still works for non-secret prompts only. "
+                "Never ask for or type credentials. You can "
                 'stop it with Ctrl-C (text "\\u0003", press_enter false).'
             )
         elif result.shell_exited:
@@ -924,6 +935,8 @@ class TerminalListTool(_StudioTool[NoInput]):
             )
             if terminal.cwd:
                 line += f" | started in {one_line(terminal.cwd, 160)}"
+            if terminal.sudo_prompt:
+                line += " | possible sudo prompt: user input only"
             if terminal.agent_command:
                 line += f" | running: {one_line(terminal.agent_command, 80)}"
             if terminal.environment.kind == "ssh" and terminal.artifact_id is None:
@@ -996,7 +1009,11 @@ class TerminalReadTool(_StudioTool[TerminalReadInput]):
     async def run(self, args: TerminalReadInput, ctx: ToolContext) -> str:
         terminal = self._terminal(args.terminal_id)
         try:
-            if args.wait_for_output_seconds and terminal.environment.kind == "ssh":
+            if (
+                args.wait_for_output_seconds
+                and terminal.environment.kind == "ssh"
+                and not terminal.sudo_prompt
+            ):
                 await self._scope.services.terminals.wait_for_output(
                     terminal.id, args.wait_for_output_seconds
                 )
@@ -1006,6 +1023,14 @@ class TerminalReadTool(_StudioTool[TerminalReadInput]):
             raise _tool_error(exc) from exc
         output, clipped = _clip(text)
         lines = [f"{_terminal_header(terminal)} ({terminal.status})"]
+        command = terminal.shell_command
+        if terminal.sudo_prompt:
+            lines.append(_SUDO_HANDOFF)
+        elif terminal.controller == "user" and command and command.source == "agent":
+            status = f"Last tracked agent command: {command.status}"
+            if command.exit_code is not None:
+                status += f" (exit code {command.exit_code})"
+            lines.append(status)
         if clipped:
             lines.append("Output truncated (middle omitted). Ask for fewer lines to see all of it.")
         lines += [f"Last {args.lines} lines of output:", output.rstrip() or "(no output)"]
@@ -1101,7 +1126,7 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
         "prompt: if a program in it is waiting for input (password prompt, REPL, pager), the "
         "command is typed into that program instead; check with terminal_read first. If the "
         "command does not finish in time it keeps running and the terminal stays busy. The "
-        "result states the execution target; verify it is the machine you intended."
+        "result identifies the target. Verify it. Leave sudo authentication to the user."
     )
     input_model = TerminalRunInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_CONTROL})
@@ -1116,6 +1141,8 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
             "터미널": _terminal_ko(terminal, args.terminal_id),
             "명령": args.command,
         }
+        if terminal is not None and terminal.sudo_prompt:
+            return _CommandCall({}, "", None, refusal=_CONFLICT_HINTS["sudo_user_control"])
         if terminal is not None and terminal.artifact_id is not None:
             return _CommandCall(details, args.command, None, refusal=_not_shell(terminal))
         line = self._terminal_line(terminal)
@@ -1169,8 +1196,8 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
         "(a y/n confirmation, a menu choice, a REPL line) or to send Ctrl-C. It returns the "
         "terminal's latest output shortly after typing. Do not use it to start commands at a "
         "shell prompt; use terminal_run for that. Never type passwords, passphrases, tokens or "
-        "other secrets unless the user explicitly gave you that value for this purpose in this "
-        "conversation; otherwise ask the user to type it into the terminal themselves."
+        "other secrets. Never request them in chat. Authentication is for the user directly "
+        "in the verified terminal."
     )
     input_model = TerminalSendInputInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_CONTROL})
@@ -1178,6 +1205,8 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
     def _command_call(self, args: TerminalSendInputInput) -> _CommandCall:
         terminal = self._scope.find_terminal(args.terminal_id)
         environment = terminal.environment if terminal else None
+        if terminal is not None and terminal.sudo_prompt:
+            return _CommandCall({}, "", None, refusal=_CONFLICT_HINTS["sudo_user_control"])
         details: dict[str, object] = {
             "작업": "터미널에 입력 전송",
             "대상": _target_ko(environment, args.terminal_id),

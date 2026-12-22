@@ -173,6 +173,7 @@ class Terminal(_Model):
     created_at: datetime
     controller: Controller = "none"
     agent_command: str | None = None
+    sudo_prompt: bool = False
     # 사용자가 허용한 디스크. 셸이 끝나거나 터미널을 닫으면 지워진다.
     test_devices: list[str] = []
     # 허용 디스크와 목록 확인 설정을 함께 보호하는 버전.
@@ -302,6 +303,7 @@ class CommandResult(_Model):
     interrupted: bool = False  # 사용자가 제어권을 가져감
     truncated: bool = False
     shell_exited: bool = False
+    needs_user_input: bool = False
 
 
 @dataclass(frozen=True)
