@@ -216,7 +216,7 @@ export interface VmTarget {
   platform: "linux" | "windows";
 }
 
-export type VmGuest = "linux" | "windows-server-2025";
+export type VmGuest = "linux" | "windows-server-2025" | "windows-10";
 
 export interface VmMachineSettings {
   name: string;
@@ -255,7 +255,22 @@ export interface VmPhysicalDisk {
   blocked_reason?: string | null;
 }
 
+export interface VmNvmeController {
+  id: string;
+  bdf: string;
+  vendor: string;
+  device: string;
+  model: string;
+  serial: string;
+  driver: string;
+  group: string;
+  namespaces: { name: string; nsid?: number | null; size: number }[];
+  blocked_reason?: string | null;
+}
+
 export interface VmRun {
+  nvme_controller?: VmNvmeController | null;
+  nvme_recovery?: "restoring" | "failed" | null;
   vm_id: string | null;
   state: "running" | "unknown";
   machine_id: string | null;

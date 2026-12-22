@@ -1,0 +1,15 @@
+[Unit]
+Description=SSD Studio NVMe lease %i
+RequiresMountsFor=/var/lib/ssd-studio-vfio
+
+[Service]
+ExecStart=/usr/bin/python3 -I /usr/local/libexec/ssd-studio-vfio.py
+StandardInput=socket
+StandardOutput=journal
+StandardError=journal
+NoNewPrivileges=yes
+CapabilityBoundingSet=CAP_DAC_READ_SEARCH CAP_SYS_PTRACE
+ProtectHome=read-only
+ProtectSystem=full
+RestrictAddressFamilies=AF_UNIX
+UMask=0077

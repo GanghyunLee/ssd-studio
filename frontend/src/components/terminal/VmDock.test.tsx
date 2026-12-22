@@ -667,3 +667,49 @@ it("keeps verified actions available during partial recovery and confirms the se
   expect(calls.every(({ method }) => method !== "POST")).toBe(true);
   await user.click(dialog.getByRole("button", { name: "취소" }));
 });
+
+it("confirms a single NVMe assignment and blocks new starts during host recovery", async () => {
+  const user = userEvent.setup();
+  const machine = { ...diskMachine, guest: "windows-10" as const };
+  const controller = {
+    id: "c".repeat(64), bdf: "0000:04:00.0", model: "Lab", serial: "TEST001", vendor: "0x1234",
+    device: "0xabcd", driver: "nvme", group: "7", namespaces: [{ name: "nvme1n1", size: 1024 }],
+  };
+  let status: VmStatus = { ...stopped, machines: [machine], graphics: true };
+  const run = {
+    machine_id: machine.machine_id, vm_id: "new-run", state: "running" as const, nvme_controller: controller,
+    image: null, iso: null, accelerator: "kvm" as const, graphics: true, serial: true, message: "",
+  };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": () => status,
+      "GET /api/studio/vms/nvme-controllers": { controllers: [
+        controller, { ...controller, id: "d".repeat(64), blocked_reason: "혼합 그룹" },
+      ] },
+      "POST /api/studio/vms/machines/start": () => (status = { ...status, state: "running", instances: [run] }),
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: /NVMe PCIe 직접 연결 후 시작/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(await dialog.findByRole("radio", { name: /혼합 그룹/ })).toBeDisabled();
+  const confirm = dialog.getByRole("button", { name: "연결하고 시작" });
+  await user.click(dialog.getAllByRole("radio")[0]!);
+  expect(confirm).toBeDisabled();
+  await user.click(dialog.getByRole("checkbox"));
+  await user.click(confirm);
+  expect(await screen.findByText("NVMe PCIe 직접 연결")).toBeVisible();
+  expect(calls.find(({ path }) => path.endsWith("/machines/start"))?.body).toEqual({
+    environment_id: "ssh:lab", target_version: "original", machine_id: machine.machine_id,
+    nvme_controller_id: controller.id, confirmed: true,
+  });
+  status = { ...status, state: "unknown", instances: [
+    { ...run, state: "unknown", nvme_recovery: "failed", message: "확인 필요" },
+  ] };
+  const refresh = screen.getByRole("button", { name: "상태 새로고침" });
+  await waitFor(() => expect(refresh).toBeEnabled());
+  await user.click(refresh);
+  expect(await screen.findByText("NVMe 복구 실패")).toBeVisible();
+  expect(screen.getByRole("button", { name: "테스트 VM 시작" })).toBeDisabled();
+});

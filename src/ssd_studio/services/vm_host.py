@@ -50,18 +50,24 @@ elif TYPE_CHECKING:
         enter_run_dir,
         file_id,
         launch,
+        launch_nvme,
         mounted_iso,
         new_disk,
+        nvme_inventory,
+        nvme_recovery,
         owned,
         physical_disks,
         probe,
         publish_iso,
         relay,
         staging_file,
+        verify_nvme_lease,
         write_json,
     )
 
 SERVER = "windows-server-2025"
+WIN10 = "windows-10"
+WINDOWS_GUESTS = (SERVER, WIN10)
 BASE = ["-no-user-config", "-nodefaults", "-display", "none", "-monitor", "none", "-nic", "none"]
 IMAGES = Path("../images")
 MACHINES = Path("../machines")
@@ -193,12 +199,12 @@ def settings(value):
         or not 256 <= memory <= 65536
         or type(cpus) is not int
         or not 1 <= cpus <= 32
-        or guest not in ("linux", SERVER)
+        or guest not in ("linux", *WINDOWS_GUESTS)
         or type(force_tcg) is not bool
     ):
         raise Conflict("가상 머신 설정을 확인하세요.")
-    if guest == SERVER and (memory < 4096 or value.get("disk_gb", 32) < 32):
-        raise Conflict("Windows Server 2025에는 메모리 4096 MiB와 디스크 32 GiB 이상이 필요합니다.")
+    if guest in WINDOWS_GUESTS and (memory < 4096 or value.get("disk_gb", 32) < 32):
+        raise Conflict("Windows에는 메모리 4096 MiB와 디스크 32 GiB 이상이 필요합니다.")
     return dict(
         name=name.strip(),
         iso=iso,
@@ -377,13 +383,13 @@ def monitor(vm_id, folder):
 
 
 def guest_options(config, accelerator):
-    if config and config["guest"] == SERVER:
+    if config and config["guest"] in WINDOWS_GUESTS:
         cpu = {"kvm": "host", "whpx": "Westmere", "tcg": "max"}[accelerator]
         return ["-machine", "q35", "-cpu", cpu]
     return []
 
 
-def disk_options(config, filename):
+def disk_options(config, filename, *, direct=False):
     block = {
         "driver": "qcow2",
         "node-name": "ssdisk",
@@ -391,14 +397,14 @@ def disk_options(config, filename):
         "file": {"driver": "file", "filename": filename},
     }
     # q35의 ide.0은 ICH9 AHCI의 첫 SATA 포트다.
-    controller = "ide-hd,bus=ide.0" if config["guest"] == SERVER else "virtio-blk-pci"
+    controller = "ide-hd,bus=ide.0" if config["guest"] in WINDOWS_GUESTS else "virtio-blk-pci"
     return [
         "-blockdev",
         json.dumps(block),
         "-device",
-        f"{controller},drive=ssdisk,id=system",
+        f"{controller},drive=ssdisk,id=system" + (",bootindex=1" if direct else ""),
         "-boot",
-        "order=c,once=d" if config["boot"] == "iso" else "order=cd",
+        "strict=on" if direct else ("order=c,once=d" if config["boot"] == "iso" else "order=cd"),
     ]
 
 
@@ -419,7 +425,7 @@ def physical_options(config, filename):
         "read-only": False,
         "file": {"driver": "host_device", "filename": filename},
     }
-    bus = "ide-hd,bus=ide.1" if config["guest"] == SERVER else "virtio-blk-pci"
+    bus = "ide-hd,bus=ide.1" if config["guest"] in WINDOWS_GUESTS else "virtio-blk-pci"
     return [
         "-S",
         "-blockdev",
@@ -436,10 +442,12 @@ def resume_physical(stream, record):
             raise Conflict("실제 디스크 확인 전 게스트 정지 상태를 확인할 수 없습니다.")
         if mounted_iso(stream, record) != record["iso"]:
             raise Conflict("시작 전 설치 ISO가 바뀌었습니다.")
-        if sys.platform == "win32":
+        if record.get("physical_disk") and sys.platform == "win32":
             selected = record["physical_disk"]
             if resolve_physical_disk(selected["id"]) != selected:
                 raise Conflict("시작 전 Windows 실제 디스크가 바뀌었습니다.")
+        if sys.platform == "linux" and record.get("nvme_controller"):
+            verify_nvme_lease(record)
         command(stream, "cont")
     except Exception:
         with suppress(OSError, ValueError):
@@ -448,7 +456,7 @@ def resume_physical(stream, record):
 
 
 def cd_options(config, filename):
-    port = ",index=2" if config["guest"] == SERVER else ""
+    port = ",index=2" if config["guest"] in WINDOWS_GUESTS else ""
     return [
         "-drive",
         f"file={filename},if=ide{port},id=ssiso,media=cdrom,format=raw,readonly=on",
@@ -574,6 +582,11 @@ def inspect_runs():
                 check_directory(folder, private=True)
             record = current(folder)
             if record is None:
+                if sys.platform == "linux" and folder != LEGACY:
+                    recovery = nvme_recovery(folder)
+                    if recovery:
+                        runs[folder] = recovery
+                        continue
                 retire(folder)
                 continue
             expected = run_folder(record["vm_id"])
@@ -594,6 +607,7 @@ def inspect_runs():
                 state="running",
                 iso=iso,
                 physical_disk=record.get("physical_disk"),
+                nvme_controller=record.get("nvme_controller"),
                 accelerator=record["accelerator"],
                 graphics=record.get("graphics", False),
                 serial=True,
@@ -619,6 +633,8 @@ def status(runs, caps=None, started=None):
         note = run["message"]
     if unknown:
         note = "일부 실행 상태가 불명확합니다. 호스트 연결과 실행 기록을 확인하고 다시 조회하세요."
+    if unknown and all(r.get("nvme_recovery") for r in instances if r["state"] == "unknown"):
+        note = "NVMe 회수 상태를 확인한 후 가상 머신을 변경할 수 있습니다."
     data.update(
         state="unknown" if unknown else "running" if instances else "stopped",
         instances=instances,
@@ -651,6 +667,7 @@ def manage(action, value, records):
 def start(action, value, runs, disk_id):
     config = machine(value["machine_id"]) if action == "machine_start" else None
     image = None if config else value
+    selection = value.get("nvme_controller_id") if config else None
     if LEGACY in runs:
         raise Conflict("이전 버전 가상 머신을 먼저 종료하세요.")
     for run in runs.values():
@@ -658,7 +675,7 @@ def start(action, value, runs, disk_id):
             image and run.get("image") == image
         ):
             raise Conflict("이미 실행 중인 가상 머신입니다. 상태를 다시 조회하세요.")
-        if disk_id and run.get("physical_disk"):
+        if (disk_id or selection) and (run.get("physical_disk") or run.get("nvme_controller")):
             raise Conflict("이 계정에서 이미 실제 디스크를 사용 중입니다.")
     caps = probe()
     if not caps["accelerator"]:
@@ -668,16 +685,30 @@ def start(action, value, runs, disk_id):
         if not caps["tcg"]:
             raise Conflict("이 VM에서 선택한 TCG를 초기화할 수 없습니다.")
         selected["accelerator"] = "tcg"
-    if config and config["guest"] == SERVER and not caps["graphics"]:
-        raise Conflict("Windows Server 설치에는 그래픽 콘솔이 필요합니다.")
+    if config and config["guest"] in WINDOWS_GUESTS and not caps["graphics"]:
+        raise Conflict("Windows 설치에는 그래픽 콘솔이 필요합니다.")
     record = new_record(image, config, selected)
+    if selection is not None:
+        if (
+            not config
+            or config["guest"] != WIN10
+            or config["iso"] is not None
+            or config["boot"] != "disk"
+            or selected["accelerator"] != "kvm"
+            or not caps["kvm"]
+        ):
+            raise Conflict("Windows 10, KVM, ISO가 분리된 디스크 부팅이 필요합니다.")
+        record["nvme_controller_id"] = selection
     folder = run_folder(record["vm_id"])
     if sys.platform == "win32":
         folder.mkdir()
     else:
         folder.mkdir(mode=0o700)
     check_directory(folder, private=True)
-    launch(image, config, selected, disk_id, folder, record)
+    if sys.platform == "linux" and selection:
+        launch_nvme(config, selected, folder, record)
+    else:
+        launch(image, config, selected, disk_id, folder, record)
     refreshed = inspect_runs()
     if folder not in refreshed:
         raise Conflict("시작한 가상 머신이 종료되었습니다. 상태를 다시 조회하세요.")
@@ -725,6 +756,18 @@ def control(action, value):
     if action == "upload":
         return upload(value)
     disk_id = value.get("physical_disk_id") if action == "machine_start" else None
+    selection = value.get("nvme_controller_id") if action == "machine_start" else None
+    if action == "nvme_controllers" or selection is not None:
+        if (
+            sys.platform != "linux"
+            or any(name in os.uname().release.lower() for name in ("microsoft", "wsl"))
+            or os.geteuid() == 0
+        ):
+            raise Conflict("일반 계정의 네이티브 Linux에서만 NVMe 직접 연결이 가능합니다.")
+        if action == "nvme_controllers":
+            return nvme_inventory()
+        if not selection or disk_id is not None or value.get("confirmed") is not True:
+            raise Conflict("NVMe 컨트롤러 한 개의 직접 연결을 확인하세요.")
     if action == "physical_disks" or disk_id is not None:
         if sys.platform == "linux" and any(
             name in os.uname().release.lower() for name in ("microsoft", "wsl")

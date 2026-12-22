@@ -7,6 +7,7 @@ import { Field } from "../ui/Field";
 
 export const VM_GUEST_LABELS: Record<VmGuest, string> = {
   linux: "Linux",
+  "windows-10": "Windows 10 x64",
   "windows-server-2025": "Windows Server 2025",
 };
 
@@ -28,7 +29,7 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
   const [guest, setGuest] = useState<VmGuest>(machine?.guest ?? "linux");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const windowsGuest = guest === "windows-server-2025";
+  const windowsGuest = guest !== "linux";
   const windowsOnWindows = windowsGuest && windowsHost;
   const minMemory = windowsGuest ? 4096 : 256;
   const minDisk = windowsGuest ? 32 : 1;
@@ -86,12 +87,13 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
           ) : (
             <select className="ss-select" value={guest} onChange={(event) => setGuest(event.target.value as VmGuest)}>
               <option value="linux">{VM_GUEST_LABELS.linux}</option>
+              <option value="windows-10">{VM_GUEST_LABELS["windows-10"]}</option>
               <option value="windows-server-2025">{VM_GUEST_LABELS["windows-server-2025"]}</option>
             </select>
           )}
         </Field>
         {!machine && windowsGuest && !graphics && <p>이 실행 대상에서 그래픽 콘솔을 사용할 수 없습니다.</p>}
-        {!machine && windowsGuest && diskLimit < minDisk && <p>Windows Server 2025 VM을 만들려면 실행 대상에 32 GiB 이상의 여유 공간이 필요합니다.</p>}
+        {!machine && windowsGuest && diskLimit < minDisk && <p>{VM_GUEST_LABELS[guest]} VM을 만들려면 실행 대상에 32 GiB 이상의 여유 공간이 필요합니다.</p>}
         <Field label="설치 ISO">
           <select
             className="ss-select"
@@ -124,7 +126,7 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
         <Field
           label="TCG 강제 사용"
           hint={windowsOnWindows
-            ? "WHPX에서 Windows Server 2025 부팅이 멈추거나 불안정하면 이 옵션을 선택하세요. TCG는 소프트웨어 가속으로 실행 속도가 느려질 수 있습니다."
+            ? `WHPX에서 ${VM_GUEST_LABELS[guest]} 부팅이 멈추거나 불안정하면 이 옵션을 선택하세요. TCG는 소프트웨어 가속으로 실행 속도가 느려질 수 있습니다.`
             : "하드웨어 가속에서 부팅이나 설치가 불안정할 때 선택하세요. TCG는 소프트웨어 가속으로 실행 속도가 느려질 수 있습니다."}
         >
           <input name="force_tcg" type="checkbox" defaultChecked={machine?.force_tcg ?? false} />

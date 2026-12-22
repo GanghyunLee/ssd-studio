@@ -1,4 +1,4 @@
-# Windows 호스트 및 Windows Server 2025 게스트
+# Windows 호스트와 Windows 10·Server 2025 게스트
 
 [VM 계약 §5.5](architecture.md#55-격리된-qemu-가상-머신) · [사용법](../README.md#격리된-qemu-가상-머신) · [검증 기록](roadmap.md#5-virtual-machine-integration)
 
@@ -37,6 +37,48 @@ Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 Q
 - 요청 잠금과 별도로 [WMI 프로세스 생성](https://learn.microsoft.com/en-us/windows/win32/cimwin32prov/create-method-in-class-win32-process)을 통해 실행 관리자를 시작한다. WMI는 요청의 Job과 독립적이다. 관리자는 계정 SID와 실행 UUID별 전역 뮤텍스와 파일 핸들을 유지한다. 관리자가 죽으면 전용 Job의 QEMU도 종료되므로 비정상 종료 시 파일시스템 손상 가능성이 있다. 호스트 재부팅 후에는 사용자가 VM을 다시 시작한다.
 - QMP·시리얼·VNC는 run 아래 실행별 전용 폴더의 AF_UNIX만 사용한다. QMP UUID 협상, 시리얼 연결과 RFB 인사말까지 확인한다. 재접속하면 실행 잠금, QMP UUID, 디스크와 ISO의 실제 경로·식별자·형식·쓰기 권한을 대조한다. 확인할 수 없으면 변경을 차단한다. 네트워크 리스너와 호스트 폴더 공유가 없다. VM 제어는 인증한 Studio 사용자에게만 제공한다. 호스트 계정과 운영체제 관리자 및 QEMU 자체는 신뢰 경계 안에 있다.
 - [실제 데이터 디스크 연결](../README.md#실제-데이터-디스크-연결)을 선택한 경우에만 전용 파일과 별개로 오프라인 상태의 전체 디스크를 추가한다. [Windows 원시 디스크 접근](https://learn.microsoft.com/windows/win32/api/fileapi/nf-fileapi-createfilew#physical-disks-and-volumes)에 필요한 권한이 로컬 또는 원격 실행 계정에 있어야 한다. QEMU는 게스트가 정지된 상태에서 장치를 열고, 실행 관리자가 QMP와 Windows 저장소 정보를 검증한 뒤 게스트를 실행한다. Windows Server에서는 디스크 관리에서 크기와 장치 정보를 확인한다. 초기화 요청이 떠도 기존 데이터가 있는 디스크를 초기화하지 않는다.
+
+## NVMe PCIe 직접 연결
+
+### 게스트 설치
+
+- Windows 10 x64는 위의 Server와 같은 BIOS·q35·AHCI 구성을 쓴다. 사용 권한이 있는 Windows 10 설치 ISO와 **Windows 10 x64** 프로필을 선택한다. 실제 장치 없이 설치하고 가상 디스크 단독 부팅을 확인한다. 그래픽 콘솔에서 Ctrl+Alt+Del을 보낼 수 있다.
+- 테스트 도구는 정지 중 **설정**에서 설치 ISO 대신 사용자가 만든 데이터 ISO를 선택한 뒤 디스크 우선으로 일반 시작해 복사할 수 있다. CD-ROM은 읽기 전용이다. 복사 후 ISO를 분리하고 정상 종료한다. 게스트 네트워크와 폴더 공유는 열지 않는다.
+- [Windows 11의 공식 요구 사항](https://www.microsoft.com/en-us/windows/windows-11-specifications)에는 Secure Boot를 지원하는 UEFI와 TPM 2.0 등이 있다. 이 프로필은 해당 펌웨어와 vTPM을 제공하지 않는다.
+
+### 전용 Linux 호스트 준비
+
+이 경로는 실장비 인수 전 단계다. 아래 항목은 관리자가 별도 승인한 장비에서만 수행한다. Studio가 자동 설치하거나 권한을 변경하지 않는다.
+
+1. x86-64 네이티브 Linux, systemd, Python 3.12 이상, util-linux lsblk, QEMU의 KVM·q35·vfio-pci와 레거시 VFIO 그룹 인터페이스를 준비한다. 하드웨어 IOMMU와 인터럽트 재매핑을 확인한다. [VFIO 그룹 격리](https://docs.kernel.org/driver-api/vfio.html)를 준수한다. ACS 우회 커널, no-IOMMU, unsafe interrupts, 멀티패스, SR-IOV, 장치 교체, 공유 스토리지, 자동 마운트 및 백그라운드 디스크 도구를 허용하지 않는다. 호스트의 모든 PID·마운트·장치가 보이고 루트 장치 번호를 확인할 수 있어야 한다.
+2. 단일 PCI 브리지 아래 유일한 물리 함수(.0), 단독 IOMMU 그룹, reset_method가 flr 하나인 전용 NVMe를 선택한다. vfio, vfio-pci, vfio_iommu_type1 모듈과 안전 설정을 미리 준비한다. 원래 nvme에 연결되어 있고 driver_override는 비어 있거나 nvme여야 한다. 사전 VFIO 연결은 대상에서 제외한다. 시스템·호스트 부팅 기록·fstab·스왑·Studio 저장소·이미지와 무관한 전용 장치여야 한다. 빈 장치나 기본 데이터 GPT 파티션만 대상으로 하며 인식된 파일시스템은 NTFS·exFAT로 한정한다. 비활성·숨은 네임스페이스가 없고 실제 전체 NSID 목록과 용량이 sysfs와 일치하는지 독립적으로 확인한다.
+3. 전용 일반 계정 하나에 KVM과 VFIO 제어 노드, 해당 장치의 그룹 노드만 허용한다. 그룹 번호는 바뀔 수 있다. 관리자가 장치 신원을 대조하는 udev 정책을 준비한다. 모든 그룹에 대한 접근, disk 그룹이나 sudo 권한을 주지 않는다. VFIO 메모리 고정 한도를 VM에 맞게 준비한다. 이 계정에 로그인하거나 코드를 실행할 수 있는 주체는 장치를 제어할 수 있다. 신뢰할 수 없는 작업과 계정을 공유하지 않는다.
+4. [관리자 구성 파일](../packaging/vfio/)의 broker.py는 root 소유 /usr/local/libexec/ssd-studio-vfio.py로 별도 설치한다. 서비스는 SSH로 전송되지 않는다. 관리자만 쓰는 로컬 영구 디렉터리 /var/lib/ssd-studio-vfio (root, 0755)와 /etc/ssd-studio-vfio.json (root, 0600)을 준비한다. 디렉터리는 모든 계정의 블록 연결과 공용으로 잠근다. 구버전 Studio와 외부 할당 도구의 동시 사용은 금지한다. 아래 예시의 UID와 장치 정보, NSID별 바이트 수는 검증한 값으로 교체한다.
+
+```json
+{
+  "uid": 1001,
+  "devices": [{
+    "bdf": "0000:03:00.0", "vendor": "0x1234", "device": "0xabcd",
+    "model": "EXAMPLE", "serial": "LAB-001",
+    "namespaces": {"1": 256000000000, "2": 256000000000}
+  }]
+}
+```
+
+5. ssd-vfio 그룹에는 해당 UID만 넣는다. 두 systemd 유닛 파일을 /etc/systemd/system에 관리자 소유로 설치하고 유닛을 다시 읽은 다음 ssd-studio-vfio.socket을 활성화한다. 서비스는 소켓의 UID를 대조하고 조회·할당·회수 상태만 처리한다. 그룹 노드 접근은 전환 직후 다시 확인한다. 설치가 불완전하거나 판정할 수 없으면 원인을 확인하고 재조회한다.
+
+### 수명과 복구
+
+실행마다 호스트 전체에서 한 번만 직접 할당한다. 활성 임대 동안 다른 Studio 블록 연결도 차단한다. 설치된 서비스가 active.json에 전환 의도와 신원을 동기화하고 QEMU가 인수한 소켓의 마지막 연결이 닫힐 때까지 기다린다. 시작 중 연결이 끊기면 같은 대상에서 상태를 먼저 확인한다. 종료 요청, 탭 닫기 또는 SSH 단절만으로 회수하지 않는다. QEMU가 비정상 종료해도 실행 UUID와 그룹 해제를 검사하고 같은 PCI 객체에만 원래 드라이버와 override를 복원한다.
+
+**복구 실패**가 표시되면 장치를 호스트에서 사용하지 않는다. 관리자가 서비스 로그와 active.json의 실행 UUID·부팅 ID·장치 신원·단계·오류를 대조한다. 시작 프로세스와 QEMU 종료, 그룹 해제, 동일 하드웨어와 기존 바인딩을 확인하고 원인을 해결한 뒤 관리자가 설치한 /usr/bin/python3 -I /usr/local/libexec/ssd-studio-vfio.py recover 를 실행한다. 소켓으로 복구 명령을 받지 않는다. 다시 조회해 복원된 호스트 장치와 전체 네임스페이스를 대조한다. 재부팅·교체·소유권 불명 시 자동 복구를 중단한다. 기록을 지워 차단을 우회하지 말고 장비 관리자가 별도 점검한다.
+
+### 승인된 장비에서의 인수
+
+1. Windows 빌드, 호스트 BDF와 PCI Vendor/Device ID, 모델·일련번호·펌웨어와 전체 네임스페이스를 기록한다. 게스트 주소는 달라질 수 있다. 장치 관리자에서 **동일한 컨트롤러**의 하드웨어 ID, Microsoft 공급자, 서비스 stornvme와 파일 stornvme.sys를 대조한다.
+2. 해당 컨트롤러 아래의 디스크에서 기존 SW로 읽기 전용 Identify와 지원 로그를 확인한다. PhysicalDrive 번호는 고정하지 않는다. [StorNVMe 기능](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/nvme-features-supported-by-stornvme)과 [명령 지원 표](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/stornvme-command-set-support)를 참고하여 실제 IOCTL·Opcode·빌드별 결과를 별도 기록한다. IOCTL_STORAGE_PROTOCOL_COMMAND라면 Command Supported and Effects Log의 해당 CSUPP를 확인한다. 벤더 명령은 별도 안전 승인이 필요하다.
+3. 정상 종료 후 드라이버·override·네임스페이스 복원과 다음 일반 시작의 장치 미연결을 확인한다. 물리 전원 제어, 리셋, 성능의 실물 PC 동등성은 보장하지 않는다.
 
 ## 검증 방법
 

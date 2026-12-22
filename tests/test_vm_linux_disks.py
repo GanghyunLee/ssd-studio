@@ -9,7 +9,7 @@ import runpy
 import stat
 import subprocess
 import sys
-from contextlib import nullcontext
+from contextlib import ExitStack, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import MagicMock, Mock, call
@@ -320,6 +320,7 @@ def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(ho
         write_json=Mock(),
         guest_options=Mock(return_value=[]),
         drives=Mock(return_value=([50], [])),
+        _raw_guard=Mock(),
         resolve_physical_disk=Mock(return_value=selected),
         _claim_physical=Mock(return_value=nullcontext(52)),
         physical_options=Mock(return_value=["-S"]),
@@ -348,3 +349,46 @@ def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(ho
     resume.assert_called_once_with(
         "qmp", {"vm_id": "vm", "physical_disk": selected, "physical_filename": "/dev/fdset/4"}
     )
+
+
+def test_raw_guard_uses_shared_host_lock_and_blocks_pending_recovery(host):
+    vm, _ = host
+    vm["os"].O_DIRECTORY = 1
+    vm["os"].open = Mock(return_value=7)
+    vm["os"].stat = Mock(side_effect=FileNotFoundError())
+    vm["fcntl"].flock = Mock()
+    vm["fcntl"].LOCK_SH = 1
+    vm["fcntl"].LOCK_NB = 4
+    args = []
+    fds = []
+    with ExitStack() as stack:
+        vm["_raw_guard"](stack, fds, args)
+        assert fds == [7] and "fd=7,set=6" in args
+        vm["fcntl"].flock.assert_called_once_with(7, 5)
+    vm["os"].stat.side_effect = None
+    with pytest.raises(Conflict), ExitStack() as stack:
+        vm["_raw_guard"](stack, [], [])
+    vm["fcntl"].flock.side_effect = BlockingIOError()
+    with pytest.raises(Conflict), ExitStack() as stack:
+        vm["_raw_guard"](stack, [], [])
+
+
+def test_vfio_start_holds_lease_until_qemu_inherits_fd(host):
+    vm, _ = host
+    token = "a" * 64
+    row = dict(id=token, group="9", bdf="0000:03:00.0", driver="nvme")
+    lease = Mock(fileno=lambda: 51)
+    broker = Mock(return_value=nullcontext((lease, {"controller": row})))
+    vm.update(RECORD="instance.json", write_json=Mock(), _broker=broker)
+    record: dict = dict(nvme_controller_id=token, vm_id="run", machine_id="vm")
+    args = []
+    fds = []
+    with ExitStack() as stack:
+        vm["_attach_nvme"](stack, record, Path("test"), fds, args)
+        assert fds == [51] and "-S" in args
+        assert "vfio-pci,id=ssnvme,host=0000:03:00.0,rombar=0" in args
+        assert record["nvme_controller"]["driver"] == "vfio-pci"
+        broker.assert_called_once_with("claim", id=token, vm_id="run", machine_id="vm")
+    row["bdf"] = "bad,romfile=external"
+    with pytest.raises(Conflict), ExitStack() as stack:
+        vm["_attach_nvme"](stack, record, Path("test"), [], [])

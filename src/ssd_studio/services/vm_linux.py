@@ -538,7 +538,7 @@ def current(folder):
         raise ValueError("잠금이 없는 QMP 연결을 발견했습니다.")
 
 
-def drives(stack, image, config):
+def drives(stack, image, config, *, direct=False):
     if not config:
         raw = stack.enter_context(media(image, IMAGES))
         return [raw.fileno()], [
@@ -554,7 +554,7 @@ def drives(stack, image, config):
     args = [
         "-add-fd",
         f"fd={fd},set=1,opaque={config['machine_id']}",
-        *disk_options(config, "/dev/fdset/1"),
+        *disk_options(config, "/dev/fdset/1", direct=direct),
     ]
     fds = [fd]
     if config["iso"]:
@@ -570,15 +570,187 @@ def drives(stack, image, config):
     return fds, args
 
 
+_VFIO_STATE = Path("/var/lib/ssd-studio-vfio")
+_VFIO_SOCKET = "/run/ssd-studio-vfio.sock"
+
+
+@contextmanager
+def _broker(action, **request):
+    with socket.socket(socket.AF_UNIX) as conn:
+        conn.settimeout(15)
+        try:
+            conn.connect(_VFIO_SOCKET)
+            conn.sendall(json.dumps(dict(request, action=action)).encode() + b"\n")
+            with conn.makefile("rb") as stream:
+                reply = json.loads(stream.readline(131072))
+        except (OSError, ValueError) as exc:
+            raise OSError("호스트 VFIO 서비스와 접근 권한을 확인하세요.") from exc
+        if "error" in reply:
+            raise Conflict(reply["error"])
+        yield conn, reply
+
+
+def nvme_inventory():
+    with _broker("list") as (_, reply):
+        reason = None
+        if not probe()["kvm"]:
+            reason = "KVM을 사용할 수 없습니다."
+        elif not os.access("/dev/vfio/vfio", os.R_OK | os.W_OK):
+            reason = "VFIO 접근 권한이 없습니다."
+        if reason:
+            for item in reply["controllers"]:
+                item["blocked_reason"] = item.get("blocked_reason") or reason
+        return reply
+
+
+def nvme_recovery(folder):
+    if not (folder / RECORD).exists():
+        return None
+    record = read_json(folder / RECORD)
+    if not record.get("nvme_controller_id"):
+        return None
+    vm_id = record["vm_id"]
+    if folder.name != "vm-" + vm_id:
+        raise Conflict("NVMe 실행 기록이 일치하지 않습니다.")
+    try:
+        with _broker("status", vm_id=vm_id) as (_, reply):
+            if reply["state"] == "released":
+                return None
+    except (Conflict, OSError) as exc:
+        reply = {"state": "failed", "message": str(exc)}
+    return dict(
+        state="unknown",
+        vm_id=vm_id,
+        machine_id=record["machine_id"],
+        nvme_controller=record.get("nvme_controller"),
+        nvme_recovery=reply["state"],
+        message=reply["message"],
+    )
+
+
+def _raw_guard(stack, fds, args):
+    try:
+        fd = os.open(_VFIO_STATE, os.O_DIRECTORY | os.O_NOFOLLOW)
+    except FileNotFoundError:
+        return  # No administrator-installed VFIO service on this host.
+    stack.callback(os.close, fd)
+    try:
+        fcntl.flock(fd, fcntl.LOCK_SH | fcntl.LOCK_NB)
+        os.stat("active.json", dir_fd=fd)
+    except FileNotFoundError:
+        fds.append(fd)
+        args.extend(["-add-fd", f"fd={fd},set=6"])
+        return
+    except BlockingIOError:
+        pass
+    raise Conflict("호스트의 NVMe 할당 또는 복구가 진행 중입니다.")
+
+
+def _attach_nvme(stack, record, folder, fds, args):
+    selection = record["nvme_controller_id"]
+    if not os.access("/dev/vfio/vfio", os.R_OK | os.W_OK):
+        raise Conflict("VFIO 제어 노드 접근 권한이 없습니다.")
+    write_json(folder / RECORD, record)
+    lease, reply = stack.enter_context(
+        _broker("claim", id=selection, machine_id=record["machine_id"], vm_id=record["vm_id"])
+    )
+    item = reply["controller"]
+    bdf = item["bdf"]
+    if (
+        not re.fullmatch(r"[\da-f]{4}:[\da-f]{2}:[01][\da-f]\.0", bdf)
+        or item["id"] != selection
+        or item.get("blocked_reason")
+        or not item["group"].isdigit()
+        or not os.access("/dev/vfio/" + item["group"], os.R_OK | os.W_OK)
+    ):
+        raise Conflict("NVMe 신원 또는 VFIO 그룹 접근 권한을 확인하세요.")
+    record["nvme_controller"] = dict(item, driver="vfio-pci")
+    fd = lease.fileno()
+    fds.append(fd)
+    args.extend(
+        [
+            "-S",
+            "-add-fd",
+            f"fd={fd},set=5,opaque={selection}",
+            "-device",
+            f"vfio-pci,id=ssnvme,host={bdf},rombar=0",
+        ]
+    )
+
+
+def _verify_nvme(stream, record, fdsets):
+    tags = [fd.get("opaque") for s in fdsets if s["fdset-id"] == 5 for fd in s["fds"]]
+    item = record.get("nvme_controller")
+    if not item:
+        if tags or record.get("nvme_controller_id"):
+            raise ValueError("NVMe 실행 기록이 누락되었습니다.")
+        return
+    path = command(stream, "qom-get", path="/machine/peripheral/ssnvme", property="sysfsdev")
+    ids = [
+        {k: dev["id"][k] for k in ("vendor", "device")}
+        for bus in command(stream, "query-pci")
+        for dev in bus["devices"]
+        if dev.get("qdev_id") == "ssnvme"
+    ]
+    if (
+        tags != [item["id"]]
+        or record.get("nvme_controller_id") != item["id"]
+        or path != "/sys/bus/pci/devices/" + item["bdf"]
+        or ids != [{"vendor": int(item["vendor"], 16), "device": int(item["device"], 16)}]
+        or record.get("physical_disk")
+        or record.get("iso")
+        or record["accelerator"] != "kvm"
+    ):
+        raise ValueError("할당된 NVMe PCI 장치가 실행 기록과 다릅니다.")
+
+
+def verify_nvme_lease(record):
+    with _broker(
+        "verify",
+        id=record["nvme_controller_id"],
+        vm_id=record["vm_id"],
+        machine_id=record["machine_id"],
+    ) as (_, reply):
+        if reply.get("verified") is not True:
+            raise Conflict("NVMe 임대를 확인할 수 없습니다.")
+
+
+def launch_nvme(config, caps, folder, record):
+    # Keep the inherited control lock until QMP validation finishes even if SSH dies.
+    # This standalone Linux helper is single threaded. Only the parent writes stdout.
+    pid = os.fork()
+    if pid == 0:
+        try:
+            os.setsid()
+            with open(os.devnull, "r+b") as sink:
+                for fd in range(3):
+                    os.dup2(sink.fileno(), fd)
+            launch(None, config, caps, None, folder, record)
+        except Exception as exc:
+            try:
+                write_json(folder / "failure.json", {"message": str(exc)[:512]})
+            finally:
+                os._exit(1)
+        os._exit(0)
+    if os.waitpid(pid, 0)[1]:
+        if (folder / "failure.json").exists():
+            raise Conflict(read_json(folder / "failure.json")["message"])
+        raise Conflict("NVMe 시작이 중단되었습니다. 호스트 상태를 다시 조회하세요.")
+
+
 def launch(image, config, caps, physical_disk_id, folder, record):
     vm_id = record["vm_id"]
     with ExitStack() as stack:
-        fds, args = drives(stack, image, config)
+        direct = record.get("nvme_controller_id") is not None
+        fds, args = drives(stack, image, config, direct=direct)
         lock = stack.enter_context(runtime_file(folder / "live.lock"))
         log = stack.enter_context(runtime_file(folder / "launch.log"))
         log.truncate(0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if physical_disk_id is not None:
+        if direct:
+            _attach_nvme(stack, record, folder, fds, args)
+        elif physical_disk_id is not None:
+            _raw_guard(stack, fds, args)
             disk = resolve_physical_disk(physical_disk_id)
             fd = stack.enter_context(_claim_physical(disk))
             record.update(physical_disk=disk, physical_filename=_PHYSICAL_FILE)
@@ -630,7 +802,7 @@ def launch(image, config, caps, physical_disk_id, folder, record):
                 raise Conflict(f"QEMU가 종료되었습니다. {detail}")
             try:
                 with monitor(vm_id, folder) as stream:
-                    if physical_disk_id is not None:
+                    if direct or physical_disk_id is not None:
                         resume_physical(stream, record)
                     else:
                         command(stream, "query-status")
@@ -640,7 +812,7 @@ def launch(image, config, caps, physical_disk_id, folder, record):
                 time.sleep(0.05)
         raise TimeoutError("QMP 시작 대기 시간 초과")
     finally:
-        if physical_disk_id is not None and not started and proc.poll() is None:
+        if (direct or physical_disk_id is not None) and not started and proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
 
@@ -648,6 +820,7 @@ def launch(image, config, caps, physical_disk_id, folder, record):
 def mounted_iso(stream, record):
     # UUID는 실행을 식별한다. fdset 태그로 영구 VM과 미디어도 실행 기록에 대조한다.
     fdsets = command(stream, "query-fdsets")
+    _verify_nvme(stream, record, fdsets)
     tags = {item["fdset-id"]: fd.get("opaque") for item in fdsets for fd in item["fds"]}
     physical_tags = [
         fd.get("opaque") for item in fdsets if item["fdset-id"] == 4 for fd in item["fds"]

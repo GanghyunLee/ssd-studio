@@ -59,6 +59,7 @@ from ssd_studio.services.vms import (
     VmIsoUpload,
     VmMachineParameters,
     VmMachineSettings,
+    VmNvmeControllers,
     VmPayload,
     VmPhysicalDisks,
     VmService,
@@ -119,8 +120,8 @@ class VmMachineCreate(VmMachineParameters, VmMutation):
 
     @model_validator(mode="after")
     def _validate_guest(self) -> Self:
-        if self.guest == "windows-server-2025" and (self.memory_mb < 4096 or self.disk_gb < 32):
-            raise ValueError("Windows Server 2025에는 4096 MiB RAM과 32 GiB 디스크가 필요합니다.")
+        if self.guest != "linux" and (self.memory_mb < 4096 or self.disk_gb < 32):
+            raise ValueError("Windows에는 4096 MiB RAM과 32 GiB 디스크가 필요합니다.")
         return self
 
 
@@ -130,12 +131,15 @@ class VmMachineUpdate(VmMachineSettings, VmMutation):
 
 class VmMachineStart(VmMutation):
     machine_id: MachineId
+    nvme_controller_id: PhysicalDiskId | None = None
     physical_disk_id: PhysicalDiskId | None = None
     confirmed: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def _validate_disk_confirmation(self) -> Self:
-        if (self.physical_disk_id is not None) != self.confirmed:
+        if self.nvme_controller_id is not None and self.physical_disk_id is not None:
+            raise ValueError("실제 디스크와 NVMe 직접 연결을 함께 사용할 수 없습니다.")
+        if bool(self.nvme_controller_id or self.physical_disk_id) != self.confirmed:
             raise ValueError("실제 디스크를 선택하고 원본에 쓰는 작업을 확인하세요.")
         return self
 
@@ -296,6 +300,10 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     @router.get("/vms/status")
     async def vm_status(environment_id: str, target_version: str | None = None) -> VmStatus:
         return await services.vms.status(environment_id, target_version)
+
+    @router.get("/vms/nvme-controllers")
+    async def vm_nvme_controllers(target: Annotated[VmDestination, Query()]) -> VmNvmeControllers:
+        return await services.vms.nvme_controllers(target.environment_id, target.target_version)
 
     @router.get("/vms/physical-disks")
     async def vm_physical_disks(

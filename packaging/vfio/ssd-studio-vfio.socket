@@ -1,0 +1,12 @@
+[Unit]
+Description=SSD Studio dedicated NVMe lease socket
+
+[Socket]
+ListenStream=/run/ssd-studio-vfio.sock
+Accept=yes
+SocketGroup=ssd-vfio
+SocketMode=0660
+MaxConnections=8
+
+[Install]
+WantedBy=sockets.target

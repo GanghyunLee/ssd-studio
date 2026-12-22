@@ -36,6 +36,7 @@ _MAX_WINDOWS_PREFIX = 256 * 1024
 _WINDOWS_REQUEST_BYTES = 4096
 _VERSIONED_ACTIONS = {
     "physical_disks",
+    "nvme_controllers",
     "start",
     "create",
     "update",
@@ -89,7 +90,7 @@ IsoName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_is
 MachineId = Annotated[str, Field(min_length=36, max_length=36), AfterValidator(_machine_id)]
 PhysicalDiskId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DiskGb = Annotated[int, Field(strict=True, ge=1, le=2048)]
-VmGuest = Literal["linux", "windows-server-2025"]
+VmGuest = Literal["linux", "windows-server-2025", "windows-10"]
 VmPlatform = Literal["linux", "windows"]
 
 
@@ -142,7 +143,32 @@ class VmPhysicalDisks(BaseModel):
     disks: list[VmPhysicalDisk]
 
 
+class VmNamespace(BaseModel):
+    name: str
+    nsid: int | None = None
+    size: int = Field(ge=0, strict=True)
+
+
+class VmNvmeController(BaseModel):
+    id: PhysicalDiskId
+    bdf: str
+    vendor: str
+    device: str
+    model: str
+    serial: str
+    driver: str
+    group: str
+    namespaces: list[VmNamespace]
+    blocked_reason: str | None = None
+
+
+class VmNvmeControllers(BaseModel):
+    controllers: list[VmNvmeController]
+
+
 class VmRun(BaseModel):
+    nvme_controller: VmNvmeController | None = None
+    nvme_recovery: Literal["restoring", "failed"] | None = None
     vm_id: str | None
     state: Literal["running", "unknown"]
     image: str | None = None
@@ -332,6 +358,11 @@ class VmService:
         ) and target_version != target.target_version:
             raise _environment_changed()
         env = self._environments.get(environment_id)
+        if (
+            action == "nvme_controllers"
+            or (action == "machine_start" and "nvme_controller_id" in value)
+        ) and (target.platform != "linux" or env.kind not in ("bash", "ssh")):
+            raise InvalidRequestError("NVMe 직접 연결에는 Linux 호스트가 필요합니다.")
         if env.kind == "wsl" and (
             action == "physical_disks"
             or (action == "machine_start" and "physical_disk_id" in value)
@@ -367,7 +398,9 @@ class VmService:
         _, spec = self._launch(environment_id, action, value, target_version)
         version = self._version(environment_id)
         # Windows의 관리자는 장치를 열기 전후에 별도로 저장소 상태를 조회한다.
-        attaching = action == "machine_start" and "physical_disk_id" in value
+        attaching = action == "machine_start" and (
+            "physical_disk_id" in value or "nvme_controller_id" in value
+        )
         result = await self._exec.run_spec(spec, timeout=40 if attaching else 25)
         if version != self._version(environment_id):
             raise UnavailableError("SSH 접속 설정이 바뀌었습니다. 대상을 다시 선택하세요.")
@@ -402,6 +435,15 @@ class VmService:
                 "대상의 Linux 환경과 Python 3 설치를 확인하세요.", code="vm_helper"
             )
         return _host_reply(result.stdout)
+
+    async def nvme_controllers(
+        self, environment_id: str, target_version: str | None
+    ) -> VmNvmeControllers:
+        try:
+            data = await self._exchange(environment_id, "nvme_controllers", "", target_version)
+            return VmNvmeControllers.model_validate(data)
+        except ValueError as exc:
+            raise UnavailableError("NVMe 목록을 확인할 수 없습니다.") from exc
 
     async def physical_disks(
         self, environment_id: str, target_version: str | None

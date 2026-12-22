@@ -45,7 +45,7 @@ const POWER_CONFIRMATIONS = {
 type PowerConfirmation = keyof typeof POWER_CONFIRMATIONS;
 type VmDialog =
   | { type: "create" }
-  | { type: "edit" | "delete" | "physical-disk"; machine: VmMachine }
+  | { type: "edit" | "delete" | "physical-disk" | "nvme"; machine: VmMachine }
   | { type: "isos" }
   | { type: "graphics"; vmId: string; name: string; guest: VmGuest }
   | { type: "power"; vmId: string; name: string; action: PowerConfirmation };
@@ -297,13 +297,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const isos = status?.isos ?? [];
   const images = status?.images ?? [];
   const image = images.includes(selectedImage) ? selectedImage : "";
-  const startMachine = dialog?.type === "physical-disk"
+  const startMachine = (dialog?.type === "physical-disk" || dialog?.type === "nvme")
     ? machines.find(({ machine_id }) => machine_id === dialog.machine.machine_id)
     : undefined;
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
   const canStart = known && !!status?.qemu && !!hostAccel && !running.some((run) => run.legacy);
-  const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => run.physical_disk);
+  const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => run.physical_disk || run.nvme_controller);
   const diskLimit = Math.min(2048, Math.floor((status?.free_bytes ?? 0) / GIB));
   const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
 
@@ -313,7 +313,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
 
   function canStartMachine(machine: VmMachine | undefined) {
     return canStart && !!machine && canEdit(machine.machine_id) && (!machine.force_tcg || !!status?.tcg)
-      && (machine.guest !== "windows-server-2025" || !!hostGraphics);
+      && ((!machine.guest || machine.guest === "linux") || !!hostGraphics);
+  }
+
+  function canAssign(machine: VmMachine | undefined) {
+    return machine?.guest === "windows-10" && !windowsHost && supportsPhysicalDisks
+      && canStartMachine(machine) && !machine.iso && machine.boot === "disk"
+      && !machine.force_tcg && status?.kvm && hostAccel === "kvm";
   }
 
   function closeDialog() { setDialog(null); }
@@ -385,6 +391,12 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         )}
       </div>
       {run.iso && <p>연결된 ISO · {run.iso}</p>}
+      {run.nvme_controller && (
+        <p className="ss-vm-disk-summary">
+          <Badge tone="warning">NVMe PCIe 직접 연결</Badge> {run.nvme_controller.bdf} · {run.nvme_controller.model} · {run.nvme_controller.serial}
+          {" · "}모든 네임스페이스 사용 중 · Windows 드라이버는 게스트에서 확인하세요.
+        </p>
+      )}
       {run.physical_disk && (
         <p className="ss-vm-disk-summary">
           <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · <code>{run.physical_disk.path}</code> · {[describeDisk(run.physical_disk), formatSize(run.physical_disk.size)].filter(Boolean).join(" · ")}
@@ -425,7 +437,11 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       {!tab && windowsHost && (
         <p>Windows 호스트에서는 Python 3.12 이상과 사용자 전용 AF_UNIX 소켓을 지원하는 QEMU x64가 필요합니다. 검증 버전은 QEMU 11.2입니다. 새 디스크를 만들 때는 qemu-img도 필요합니다. WHPX를 사용할 수 없으면 TCG를 사용합니다.</p>
       )}
-      {runs.filter((run) => run.state === "unknown").map((run, i) => <p key={i}>{run.message}</p>)}
+      {runs.filter((run) => run.state === "unknown").map((run, i) => <p key={i} role="status">
+        {run.nvme_recovery && <><Badge tone="warning">{run.nvme_recovery === "failed" ? "NVMe 복구 실패" : "NVMe 복구 중"}</Badge>{" "}
+          {allMachines.find((m) => m.machine_id === run.machine_id)?.name} · {run.nvme_controller?.bdf} · </>}
+        {run.message}{run.nvme_recovery === "failed" && " · 호스트 관리자에게 실행 기록 확인과 복구를 요청하세요."}
+      </p>)}
       {extra.map((run) => {
         const name = run.image ?? run.machine_id ?? target.label;
         return <article key={run.vm_id} className="ss-vm-list__item">
@@ -518,6 +534,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                   <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!start} onClick={() => {
                     void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
                   }}>시작</Button>
+                  {machine.guest === "windows-10" && !windowsHost && supportsPhysicalDisks && (
+                    <>
+                      <Button size="sm" aria-label={`${label} NVMe PCIe 직접 연결 후 시작`} disabled={!canAssign(machine)} onClick={() => setDialog({ type: "nvme", machine })}>
+                        NVMe PCIe 직접 연결 후 시작
+                      </Button>
+                      {(machine.iso || machine.force_tcg || !status?.kvm) && <span className="ss-muted">직접 연결에는 ISO 분리와 KVM 디스크 부팅이 필요합니다.</span>}
+                    </>
+                  )}
                   {supportsPhysicalDisks && (
                     <Button size="sm" aria-label={`${label} 실제 디스크 연결 후 시작`} disabled={!start} onClick={() => setDialog({ type: "physical-disk", machine })}>
                       실제 디스크 연결 후 시작
@@ -547,19 +571,22 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           }}
         />
       )}
-      {dialog?.type === "physical-disk" && (
+      {(dialog?.type === "physical-disk" || dialog?.type === "nvme") && (
         <VmPhysicalDiskDialog
           target={target}
           machine={dialog.machine}
-          available={canStartMachine(startMachine)}
+          nvme={dialog.type === "nvme"}
+          available={dialog.type === "nvme" ? !!canAssign(startMachine) : canStartMachine(startMachine)}
           onTargetChanged={reloadTargets}
           onClose={closeDialog}
           onStart={(diskId) => {
             const id = dialog.machine.machine_id;
-            if (!supportsPhysicalDisks || !canStartMachine(startMachine)) {
+            if (!supportsPhysicalDisks || !canStartMachine(startMachine) || (dialog.type === "nvme" && !canAssign(startMachine))) {
               throw new Error("가상 머신 상태를 다시 확인한 뒤 시도하세요.");
             }
-            return perform(`start:${id}`, null, () => api.startVmMachine(target, id, { physical_disk_id: diskId, confirmed: true }));
+            return perform(`start:${id}`, null, () => api.startVmMachine(target, id, dialog.type === "nvme"
+              ? { nvme_controller_id: diskId, confirmed: true }
+              : { physical_disk_id: diskId, confirmed: true }));
           }}
         />
       )}

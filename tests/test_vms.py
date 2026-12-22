@@ -83,7 +83,15 @@ def expected_status(state, target):
         "started_vm_id": None,
         "host_accelerator": state["accelerator"],
         "host_graphics": state["graphics"],
-        "instances": [{**{key: state[key] for key in fields}, "serial": True, "legacy": False}],
+        "instances": [
+            {
+                **{key: state[key] for key in fields},
+                "serial": True,
+                "legacy": False,
+                "nvme_controller": None,
+                "nvme_recovery": None,
+            }
+        ],
     }
 
 
@@ -430,6 +438,10 @@ def test_physical_disk_ssh_selection_and_start(vm_api) -> None:
 @pytest.mark.parametrize(
     "extra",
     [
+        {"nvme_controller_id": "a" * 64},
+        {"nvme_controller_id": "0000:01:00.0", "confirmed": True},
+        {"nvme_controller_id": "a" * 64, "physical_disk_id": "b" * 64, "confirmed": True},
+        {"nvme_controller_id": "a" * 64, "confirmed": True, "bdf": "0000:01:00.0"},
         {"physical_disk_id": PHYSICAL["id"]},
         {"physical_disk_id": PHYSICAL["id"], "confirmed": 1},
         {"physical_disk_id": "/dev/sda", "confirmed": True},
@@ -666,8 +678,9 @@ def test_invalid_vm_control_never_connects(vm_api, route, data) -> None:
 @pytest.mark.parametrize(
     "accelerator, cpu", [("kvm", "host"), ("tcg", "max"), ("whpx", "Westmere")]
 )
-def test_windows_guest_devices(accelerator: str, cpu: str) -> None:
-    guest = {**MACHINE, "guest": vm_host.SERVER, "memory_mb": 4096, "disk_gb": 32}
+@pytest.mark.parametrize("profile", [vm_host.SERVER, vm_host.WIN10])
+def test_windows_guest_devices(accelerator: str, cpu: str, profile: str) -> None:
+    guest = {**MACHINE, "guest": profile, "memory_mb": 4096, "disk_gb": 32}
     settings = vm_host.settings(guest)
     assert vm_host.guest_options(settings, accelerator) == ["-machine", "q35", "-cpu", cpu]
     disk = vm_host.disk_options(settings, "/dev/fdset/1")
@@ -965,3 +978,56 @@ def test_snapshot_separates_live_acceleration_from_host_capabilities(monkeypatch
     both = vm_host.status({"a": instance, "b": second}, caps, "two")
     assert both["vm_id"] is None and both["image"] is None
     assert both["started_vm_id"] == "two" and both["instances"] == [instance, second]
+
+
+def test_nvme_ssh_selection_and_recovery(vm_api):
+    studio, _, run = vm_api
+    client = studio.client
+    target = _target(vm_api)
+    url = f"{API}/nvme-controllers"
+    token = client.post("/api/studio/cli-token").json()["token"]
+    headers = {"Authorization": f"Bearer {token}"}
+    assert client.get(url, params=target, headers=headers).status_code == 403
+    assert client.get(url, params={**target, "target_version": "stale"}).status_code == 409
+    payload = dict(machine_id=MACHINE_ID, nvme_controller_id="a" * 64, confirmed=True)
+    start = f"{API}/machines/start"
+    assert client.post(start, json={**target, **payload}, headers=headers).status_code == 403
+    assert (
+        client.post(start, json={**target, **payload, "target_version": "old"}).status_code == 409
+    )
+    run.assert_not_called()
+    item = dict(
+        id="a" * 64,
+        bdf="0000:02:00.0",
+        vendor="0x1234",
+        device="0x5678",
+        model="LAB",
+        serial="test",
+        driver="nvme",
+        group="9",
+        namespaces=[dict(name="nvme1n1", nsid=1, size=4096)],
+        blocked_reason=None,
+    )
+    run.return_value = reply(dict(controllers=[item]))
+    assert client.get(url, params=target).json() == {"controllers": [item]}
+    assert _host_action(run.await_args.args[0]) == ["nvme_controllers", "", False]
+    instance = dict(
+        state="running", vm_id="this-run", machine_id=MACHINE_ID, nvme_controller=item, message="ok"
+    )
+    run.return_value = reply(
+        dict(RUNNING, instances=[instance], vm_id="this-run", image=None, machine_id=MACHINE_ID)
+    )
+    assert (
+        client.post(start, json={**target, **payload}).json()["instances"][0]["nvme_controller"]
+        == item
+    )
+    assert _host_action(run.await_args.args[0]) == ["machine_start", payload, False]
+    for state in ["restoring", "failed"]:
+        instance.update(state="unknown", nvme_recovery=state)
+        run.return_value = reply(dict(RUNNING, state="unknown", instances=[instance], vm_id=None))
+        assert (
+            client.get(f"{API}/status", params=target).json()["instances"][0]["nvme_recovery"]
+            == state
+        )
+    run.return_value = ExecResult(exit_code=255, stdout="", stderr="disconnect", duration_ms=1)
+    assert client.get(f"{API}/status", params=target).json()["state"] == "unknown"
