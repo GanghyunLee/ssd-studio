@@ -605,6 +605,8 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - 토글 상태는 모델·권한 모드와 같은 런타임 선택에 Provider별로 저장된다(`ssd-studio.run-options.<provider id>`).
   - 숨은 패널이 다시 보일 때 저장된 선택과 지금 선택을 필드마다 비교해 다르면 저장된 선택으로 맞춘다. 비교·복원 필드는 `model`, `effort`, `permission_mode`, `auth`, `fast`, `thinking`이다.
   - 저장된 `thinking`이 `true`·`false`가 아니면 고르지 않은 것으로 보고 모델의 처음 상태를 쓴다.
+- Local YAML의 `server_type: ollama`에서는 agent-loom이 도구가 있는 요청에만 `tool_choice: auto`를 보낸다. `supports_tools: false`는 도구 자체를 끄므로 도구가 필요한 모델에는 생략한다. 서버가 선택 필드를 명시적으로 거부하면 도구 목록은 유지하고 해당 필드만 제외한다(agent-loom 16.7.4).
+- Local 요청의 HTTP 400·422 원인은 `local_first_output` 로그의 `rejection_hint`에서 확인한다. 서버가 언급한 항목을 고정된 분류로만 남기며 응답 원문은 기록하지 않는다.
 - Local YAML `reasoning`(agent-loom 13.8): 최상위에 두면 모든 모델의 기본값이고, 모델 항목에 두면 그 모델은 최상위 값을 통째로 대체한다.
   - 추론 모델에는 `reasoning: {selectable: true}`를 넣어 모델 선택에서 켜고 끌 수 있게 한다. 서버에서 자동으로 알아내지 않는다.
   - 컨텍스트가 작은 모델은 추론이 출력 한도를 다 쓰기 쉽다. 그대로 켜 두면 답 없이 끝나고 "출력 한도에 걸려 답을 끝내지 못했어요"가 보이기 쉽다. Ollama에서 `qwen3:8b`는 기본으로 추론한다.
