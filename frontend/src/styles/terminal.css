@@ -575,6 +575,18 @@
   gap: 6px;
   margin: 0 0 4px;
   font-size: inherit;
+  color: var(--ss-text);
+}
+
+.ss-ssd-help {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+  line-height: 1.6;
+}
+
+.ss-ssd-help summary {
+  cursor: pointer;
+  color: var(--ss-text);
 }
 
 .ss-vm-dock__header p,

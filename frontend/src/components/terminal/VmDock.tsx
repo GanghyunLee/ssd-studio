@@ -2,6 +2,7 @@ import { Snowflake } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type VmGuest, type VmMachine, type VmRun, type VmStatus, type VmTarget } from "../../api";
 import type { VmTab } from "../../state/selection";
+import { useBootstrap } from "../../state/catalog";
 import { useStudioEvents } from "../../state/events";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -11,11 +12,13 @@ import { Badge, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { describeDisk, formatSize } from "./disks";
+import { SsdProfilesDialog } from "./SsdProfilesDialog";
 import { terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { VmGraphicsDialog } from "./VmGraphicsDialog";
 import { VmIsoDialog } from "./VmIsoDialog";
 import { VM_GUEST_LABELS, VmMachineDialog } from "./VmMachineDialog";
 import { VmPhysicalDiskDialog } from "./VmPhysicalDiskDialog";
+import { VmSsdProfileDialog } from "./VmSsdProfileDialog";
 
 const VM_POLL_INTERVAL_MS = 5_000;
 const GIB = 2 ** 30;
@@ -45,7 +48,7 @@ const POWER_CONFIRMATIONS = {
 type PowerConfirmation = keyof typeof POWER_CONFIRMATIONS;
 type VmDialog =
   | { type: "create" }
-  | { type: "edit" | "delete" | "physical-disk" | "nvme"; machine: VmMachine }
+  | { type: "edit" | "delete" | "physical-disk" | "nvme" | "ssd-profile"; machine: VmMachine }
   | { type: "isos" }
   | { type: "graphics"; vmId: string; name: string; guest: VmGuest }
   | { type: "power"; vmId: string; name: string; action: PowerConfirmation };
@@ -84,6 +87,22 @@ function freeSpace(bytes: number): string {
 
 function machineTag(machine: VmMachine) {
   return <code className="ss-muted" title={machine.machine_id}>{machine.machine_id.slice(0, 8)}</code>;
+}
+
+function SsdProfileManager() {
+  const enabled = useBootstrap().features.freeze_dry;
+  const [open, setOpen] = useState(false);
+  return (
+    <aside className="ss-vm-dock__profiles" aria-label="SSD 프로파일">
+      <div className="ss-vm-dock__row ss-vm-dock__status">
+        <h3><Snowflake size={15} aria-hidden />SSD 프로파일 {!enabled && <Badge tone="subtle">예정</Badge>}</h3>
+        {enabled && <Button size="sm" onClick={() => setOpen(true)}>SSD 프로파일 관리</Button>}
+      </div>
+      <p>{enabled ? "NVMe 응답을 수집하거나 직접 정의해 재생을 검사합니다. VM 연결에는 동결건조 확장을 지원하는 Linux 호스트의 QEMU가 필요합니다."
+        : "실제 SSD 응답을 프로파일로 저장하고 여러 VM에 적용하는 기능을 준비 중입니다."}</p>
+      {enabled && open && <SsdProfilesDialog onClose={() => setOpen(false)} />}
+    </aside>
+  );
 }
 
 export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
@@ -173,10 +192,7 @@ export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
           reloadTargets={targets.reload}
         />
       )}
-      {!tab && <aside className="ss-vm-dock__profiles" aria-label="SSD 프로파일">
-        <h3><Snowflake size={15} aria-hidden />SSD 프로파일 <Badge tone="subtle">예정</Badge></h3>
-        <p>실제 SSD 응답을 프로파일로 저장하고 여러 VM에 적용하는 기능을 준비 중입니다.</p>
-      </aside>}
+      {!tab && <SsdProfileManager />}
     </section>
   );
 }
@@ -195,6 +211,7 @@ interface VmTargetDockProps extends VmViewProps {
 function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onModeChange, onOpenConsole, onOpenSsh, tab, onOpenVm, createRequested, onCreatedDialog, onBusyChange, reloadTargets }: VmTargetDockProps) {
   const api = useApi();
   const targetId = target.id;
+  const freezeDry = useBootstrap().features.freeze_dry;
   const windowsHost = target.platform === "windows";
   const [result, setResult] = useState<StatusResult | null>(null);
   const [checking, setChecking] = useState(true);
@@ -297,12 +314,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const isos = status?.isos ?? [];
   const images = status?.images ?? [];
   const image = images.includes(selectedImage) ? selectedImage : "";
-  const startMachine = (dialog?.type === "physical-disk" || dialog?.type === "nvme")
+  const startMachine = (dialog?.type === "physical-disk" || dialog?.type === "nvme" || dialog?.type === "ssd-profile")
     ? machines.find(({ machine_id }) => machine_id === dialog.machine.machine_id)
     : undefined;
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
   const canStart = known && !!status?.qemu && !!hostAccel && !running.some((run) => run.legacy);
+  const supportsProfiles = freezeDry && !windowsHost && !!status?.freeze_dry;
   const win11Block = windowsHost || targetId.startsWith("wsl:") || !status?.kvm || hostAccel !== "kvm" || !hostGraphics
     ? "Windows 11에는 그래픽을 지원하는 네이티브 Linux x86-64 KVM 호스트를 선택하세요."
     : status.windows11 ? status.windows11.blocked_reason : "Windows 11 지원을 확인할 수 없습니다. 호스트 구성을 확인하세요.";
@@ -318,6 +336,9 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
     return canStart && !!machine && (machine.guest !== "windows-11" || !win11Block) && canEdit(machine.machine_id) && (!machine.force_tcg || !!status?.tcg)
       && ((!machine.guest || machine.guest === "linux") || !!hostGraphics);
   }
+
+  const canUseProfile = dialog?.type === "ssd-profile" && supportsProfiles && startMachine?.name === dialog.machine.name
+    && startMachine.guest !== "windows-11" && canStartMachine(startMachine);
 
   function canAssign(machine: VmMachine | undefined) {
     const approved = machine?.guest === "windows-11" && !!machine.nvme_evidence && !machine.nvme_blocked_reason;
@@ -395,6 +416,10 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         )}
       </div>
       {run.iso && <p>연결된 ISO · {run.iso}</p>}
+      {run.ssd_profile && <p className="ss-vm-disk-summary">
+        <Badge tone="accent">SSD 프로파일</Badge> {run.ssd_profile.name} · 버전 <code title={run.ssd_profile.revision}>{run.ssd_profile.revision.slice(0, 12)}</code>
+        {" · "}1 GiB 가상 NVMe · 쓰기 미보존
+      </p>}
       {run.nvme_controller && (
         <p className="ss-vm-disk-summary">
           <Badge tone="warning">NVMe PCIe 직접 연결</Badge> {run.nvme_controller.bdf} · {run.nvme_controller.model} · {run.nvme_controller.serial}
@@ -438,6 +463,10 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       </div>
       {result?.error != null && <InlineError title="VM 상태를 조회하지 못했습니다" error={result.error} />}
       {operationError && <InlineError {...operationError} />}
+      {freezeDry && state !== "unknown" && (tab?.machineId || (!tab && mode === "machines")) && !supportsProfiles && (
+        <p>{windowsHost ? "Windows 호스트는 SSD 프로파일 연결을 지원하지 않습니다."
+          : "SSD 프로파일을 연결하려면 이 호스트에 동결건조 확장을 지원하는 QEMU가 필요합니다."}</p>
+      )}
       {!tab && windowsHost && (
         <p>Windows 호스트에서는 Python 3.12 이상과 사용자 전용 AF_UNIX 소켓을 지원하는 QEMU x64가 필요합니다. 검증 버전은 QEMU 11.2입니다. 새 디스크를 만들 때는 qemu-img도 필요합니다. WHPX를 사용할 수 없으면 TCG를 사용합니다.</p>
       )}
@@ -538,6 +567,8 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                         : "관리자 승인 후 장치 없이 디스크 부팅과 정상 종료를 확인하세요.")}</span>
                   )}
                   {!run && machine.iso && <span className="ss-muted">설정 ISO · {machine.iso}</span>}
+                  {!run && supportsProfiles && machine.guest === "windows-11" &&
+                    <span className="ss-muted">Windows 11 VM은 SSD 프로파일 연결을 지원하지 않습니다.</span>}
                   {run && controls(run, machine.name, machine)}
                   {machine.force_tcg && state === "stopped" && !status?.tcg && (
                     <span className="ss-muted">이 호스트에서 TCG를 사용할 수 없습니다.</span>
@@ -547,6 +578,10 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                   <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!start} onClick={() => {
                     void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
                   }}>시작</Button>
+                  {supportsProfiles && machine.guest !== "windows-11" && (
+                    <Button size="sm" aria-label={`${label} SSD 프로파일 연결 후 시작`} disabled={!start}
+                      onClick={() => setDialog({ type: "ssd-profile", machine })}>SSD 프로파일 연결 후 시작</Button>
+                  )}
                   {(machine.guest === "windows-11" || (machine.guest === "windows-10" && !windowsHost && supportsPhysicalDisks)) && (
                     <>
                       <Button size="sm" aria-label={`${label} NVMe PCIe 직접 연결 후 시작`} disabled={!canAssign(machine)} onClick={() => setDialog({ type: "nvme", machine })}>
@@ -583,6 +618,17 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
             if (dialog.type === "create") return perform("create", null, () => api.createVmMachine(target, input));
             const { disk_gb: _diskGb, guest: _guest, ...settings } = input;
             return perform("edit", null, () => api.updateVmMachine(target, dialog.machine.machine_id, settings));
+          }}
+        />
+      )}
+      {dialog?.type === "ssd-profile" && (
+        <VmSsdProfileDialog target={target} machine={dialog.machine} available={canUseProfile} onClose={closeDialog}
+          onStart={(profile) => {
+            if (!canUseProfile) throw new Error("가상 머신과 호스트 지원 상태를 다시 확인하세요.");
+            const id = dialog.machine.machine_id;
+            return perform(`start:${id}`, null, () => api.startVmMachine(target, id, {
+              ssd_profile_id: profile.id, ssd_profile_revision: profile.revision, confirmed: true,
+            }));
           }}
         />
       )}

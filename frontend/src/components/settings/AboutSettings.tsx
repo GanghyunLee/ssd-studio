@@ -50,14 +50,15 @@ const ROADMAP: {
   {
     stage: 4,
     title: "SSD Freeze-Dry",
-    summary: "실제 SSD 응답 수집, SSD 프로파일 관리, QEMU 정적 응답 재현",
-    status: "planned",
+    summary: "로컬 NVMe 응답 수집, 프로파일 관리와 재생 검사, 전용 QEMU에서 정적 응답 재현",
+    remaining: "Security Send/Receive 자동 수집, 실제 장치와 게스트 검증",
+    status: "partial",
   },
   {
     stage: 5,
     title: "Virtual Machine Integration",
     summary: "Linux·Windows 호스트의 격리된 QEMU 영구 VM, Linux·Windows Server 2025 게스트 프로필, Linux 호스트의 임시 이미지, 설치 ISO 관리, 사용자 시리얼 콘솔과 그래픽 콘솔",
-    remaining: "게스트 에이전트 제어, SSD 응답 재현",
+    remaining: "게스트 에이전트 제어, 실제 장치 검증",
     status: "partial",
   },
   {
@@ -134,7 +135,9 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
         </h4>
         <ol className="ss-settings-card ss-settings-list">
           {ROADMAP.map((item) => {
-            const status = item.stage === 5 && !bootstrap.features.vm ? "planned" : item.status;
+            const unavailable = (item.stage === 5 && !bootstrap.features.vm)
+              || (item.stage === 4 && !bootstrap.features.freeze_dry);
+            const status = unavailable ? "planned" : item.status;
             return (
               <li key={item.stage} className="ss-settings-row" data-unavailable={status === "planned" || undefined}>
                 <div className="ss-settings-row__main">

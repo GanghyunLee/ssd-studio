@@ -37,6 +37,7 @@ if TYPE_CHECKING:
         media,
         monitor,
         physical_options,
+        profile_device,
         read_json,
         resolve_physical_disk,
         resume_physical,
@@ -48,6 +49,7 @@ if TYPE_CHECKING and sys.platform == "linux":
 
 assert sys.platform != "win32"
 QEMU = "qemu-system-x86_64"
+SSD_QEMU = "qemu-system-x86_64-ssd"
 QEMU_IMG = "qemu-img"
 _BLOCK_CLASS = Path("/sys/class/block")
 _BLOCK_NUMBERS = Path("/sys/dev/block")
@@ -468,11 +470,11 @@ def file_id(handle):
     return os.fstat(handle.fileno()).st_ino
 
 
-def available(*args):
+def available(*args, binary=QEMU):
     # -accel help에는 장치 접근 권한이 없는 KVM도 나온다. 실제 초기화를 확인한다.
     try:
         result = subprocess.run(
-            [QEMU, *BASE, *args, "-S", "-qmp", "stdio"],
+            [binary, *BASE, *args, "-S", "-qmp", "stdio"],
             input=b'{"execute":"qmp_capabilities"}\n{"execute":"quit"}\n',
             capture_output=True,
             timeout=4,
@@ -482,24 +484,55 @@ def available(*args):
         return False
 
 
-def probe():
-    installed = bool(shutil.which(QEMU))
-    kvm = installed and available("-machine", "none", "-accel", "kvm")
-    tcg = installed and available("-machine", "none", "-accel", "tcg")
+def _profile_qemu():
+    return shutil.which(SSD_QEMU) or QEMU
+
+
+def _supports_profiles():
+    try:
+        result = subprocess.run(
+            [_profile_qemu(), "-no-user-config", "-device", "nvme,help"],
+            capture_output=True,
+            timeout=3,
+        )
+        return result.returncode == 0 and b"ssd-profile=<str>" in result.stdout
+    except (OSError, subprocess.TimeoutExpired):
+        return False
+
+
+def profile_capabilities(caps):
+    binary = _profile_qemu()
+    selected = probe(binary) if binary != QEMU else caps.copy()
+    if not selected["accelerator"] or not selected["freeze_dry"]:
+        raise Conflict("동결건조용 QEMU를 초기화할 수 없습니다.")
+    return selected
+
+
+def probe(binary=QEMU):
+    installed = bool(shutil.which(binary))
+    kvm = installed and available("-machine", "none", "-accel", "kvm", binary=binary)
+    tcg = installed and available("-machine", "none", "-accel", "tcg", binary=binary)
     accel = "kvm" if kvm else "tcg" if tcg else None
     version = None
     graphics = False
     if installed:
-        result = subprocess.run([QEMU, "--version"], capture_output=True, timeout=3)
+        result = subprocess.run([binary, "--version"], capture_output=True, timeout=3)
         version = result.stdout.decode(errors="replace").partition("\n")[0][:160]
     if accel:
         with tempfile.TemporaryDirectory(dir=".") as tmp:
             # Unix 소켓 길이 제한을 피하도록 실제 실행과 마찬가지로 상대 경로를 사용한다.
             graphics = available(
-                "-accel", accel, "-vga", "std", "-vnc", f"unix:{Path(tmp).name}/probe"
+                "-accel",
+                accel,
+                "-vga",
+                "std",
+                "-vnc",
+                f"unix:{Path(tmp).name}/probe",
+                binary=binary,
             )
     return {
         "qemu": installed,
+        "freeze_dry": bool(accel) and _supports_profiles(),
         "qemu_version": version,
         "qemu_img": bool(shutil.which("qemu-img")),
         "accelerator": accel,
@@ -799,10 +832,38 @@ def launch_nvme(config, caps, folder, record):
         raise Conflict("NVMe 시작이 중단되었습니다. 호스트 상태를 다시 조회하세요.")
 
 
+def _attach_profile(stack, record, fds, args):
+    profile = record["ssd_profile"]
+    if not re.fullmatch("[0-9a-f]{32}", profile["id"]) or not re.fullmatch(
+        "[0-9a-f]{64}", profile["revision"]
+    ):
+        raise Conflict("잘못된 SSD 프로파일 식별자입니다.")
+    # No profile file in the VM folder. Only the child inherits the anonymous fd.
+    handle = stack.enter_context(tempfile.TemporaryFile(dir="."))  # noqa: SIM115
+    handle.write(record.pop("profile_bytes"))
+    handle.flush()
+    handle.seek(0)
+    fd = handle.fileno()
+    fds.append(fd)
+    record["profile_fd"] = fd
+    args.extend(
+        [
+            "-S",
+            "-blockdev",
+            "driver=null-co,node-name=ssfreeze,size=1073741824,read-zeroes=on",
+            "-device",
+            f"nvme,id={profile_device(profile)},drive=ssfreeze,"
+            f"serial=SSD-STUDIO-FROZEN,ssd-profile=/proc/self/fd/{fd}",
+        ]
+    )
+
+
 def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
     vm_id = record["vm_id"]
     with ExitStack() as stack:
         direct = record.get("nvme_controller_id") is not None
+        frozen = bool(record.get("ssd_profile"))
+        paused = bool(secure or direct or physical_disk_id is not None or frozen)
         fds, args = drives(stack, image, config, direct=direct, approved_cd=secure and secure["cd"])
         if secure:
             fds.extend(secure["fds"])
@@ -811,7 +872,9 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
         log = stack.enter_context(runtime_file(folder / "launch.log"))
         log.truncate(0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
-        if direct:
+        if frozen:
+            _attach_profile(stack, record, fds, args)
+        elif direct:
             _attach_nvme(stack, record, folder, fds, args, secure)
         elif physical_disk_id is not None:
             _raw_guard(stack, fds, args)
@@ -833,7 +896,7 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
         observing = secure and secure.get("observe")
         proc = subprocess.Popen(
             [
-                QEMU,
+                _profile_qemu() if frozen else QEMU,
                 *BASE,
                 "-accel",
                 caps["accelerator"],
@@ -867,7 +930,7 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
                 raise Conflict(f"QEMU가 종료되었습니다. {detail}")
             try:
                 with monitor(vm_id, folder) as stream:
-                    if secure or direct or physical_disk_id is not None:
+                    if paused:
                         resume_physical(stream, record)
                     else:
                         command(stream, "query-status")
@@ -877,11 +940,7 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
                 time.sleep(0.05)
         raise TimeoutError("QMP 시작 대기 시간 초과")
     finally:
-        if (
-            (secure or direct or physical_disk_id is not None)
-            and not started
-            and proc.poll() is None
-        ):
+        if paused and not started and proc.poll() is None:
             proc.kill()
             proc.wait(timeout=2)
 
@@ -900,6 +959,11 @@ def mounted_iso(stream, record):
     ):
         raise ValueError("Windows 11 NVMe fdset 구성이 다릅니다.")
     _verify_nvme(stream, record, fdsets)
+    if record.get("ssd_profile"):
+        path = "/machine/peripheral/" + profile_device(record["ssd_profile"])
+        profile_file = command(stream, "qom-get", path=path, property="ssd-profile")
+        if profile_file != f"/proc/self/fd/{record['profile_fd']}":
+            raise ValueError("실행 중인 SSD 프로파일이 다릅니다.")
     if record.get("win11"):
         verify_win11(stream, record, fdsets)
     elif any(s["fdset-id"] in PFLASH_FDSETS for s in fdsets):

@@ -210,6 +210,56 @@ export interface Terminal {
   state_version?: number;
 }
 
+export interface SsdCommand {
+  opcode: number;
+  nsid: number;
+  cdw: [number, number, number, number, number, number];
+  offset: number;
+  length: number;
+  payload: string;
+}
+
+export interface SsdRule extends SsdCommand {
+  status: number;
+  data: string;
+  source?: "defined" | "captured";
+}
+
+export interface SsdTraceEntry {
+  sqe: string;
+  cqe: string;
+  buffer: string;
+}
+
+export interface SsdProfileRef {
+  id: string;
+  name: string;
+  revision: string;
+}
+
+export interface SsdProfileSummary extends SsdProfileRef {
+  rule_count: number;
+  captured_count: number;
+}
+
+export interface SsdProfile extends SsdProfileRef {
+  rules: SsdRule[];
+}
+
+export interface SsdReplay {
+  action: "respond" | "emulate" | "abort";
+  status: number | null;
+  data: string;
+  source: "defined" | "captured" | null;
+}
+
+export interface SsdDevice {
+  id: string;
+  path: string;
+  model: string;
+  serial: string;
+}
+
 export interface VmTarget {
   id: string;
   label: string;
@@ -272,6 +322,7 @@ export interface VmNvmeController {
 }
 
 export interface VmRun {
+  ssd_profile?: SsdProfileRef | null;
   nvme_controller?: VmNvmeController | null;
   nvme_recovery?: "restoring" | "failed" | null;
   vm_id: string | null;
@@ -288,6 +339,7 @@ export interface VmRun {
 }
 
 export interface VmStatus {
+  freeze_dry?: boolean;
   windows11?: { blocked_reason: string | null; release?: string | null; cpu?: string | null } | null;
   instances?: VmRun[];
   started_vm_id?: string | null;

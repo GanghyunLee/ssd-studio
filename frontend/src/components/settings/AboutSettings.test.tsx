@@ -3,6 +3,16 @@ import { expect, it } from "vitest";
 import { bootstrapFixture, renderStudio } from "../../test/harness";
 import { AboutSettings } from "./AboutSettings";
 
+it("reports profile management separately from QEMU extension availability", () => {
+  renderStudio(<AboutSettings />, { routes: {}, bootstrap: {
+    ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true, freeze_dry: true },
+  } });
+  const stage = screen.getByText("SSD Freeze-Dry").closest("li");
+  expect(stage).toHaveTextContent("일부 구현");
+  expect(stage).toHaveTextContent("전용 QEMU");
+  expect(screen.getByText("SSD 프로파일 (동결건조)").closest("li")).toHaveTextContent("사용 가능");
+});
+
 it("shows the first two stages as complete and Agent Integration as partly implemented", () => {
   renderStudio(<AboutSettings />, { routes: {} });
 

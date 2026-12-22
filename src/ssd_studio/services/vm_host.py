@@ -58,6 +58,7 @@ elif TYPE_CHECKING:
         owned,
         physical_disks,
         probe,
+        profile_capabilities,
         publish_iso,
         relay,
         staging_file,
@@ -548,6 +549,11 @@ def new_record(image, config, caps):
     )
 
 
+def profile_device(profile):
+    # The QOM id binds this specific snapshot to the instance, even after a rename.
+    return "ssd-" + profile["id"] + "-" + profile["revision"]
+
+
 def check_blocks(stream, record, disk_name, iso_name):
     blocks = command(stream, "query-block")
     # Multiple -blockdev frontends can share the empty QMP device name.
@@ -559,6 +565,20 @@ def check_blocks(stream, record, disk_name, iso_name):
     disks = {node.get("node-name"): node for node in nodes}
     physical = record.get("physical_disk")
     expected = {"ssdisk", "ssphysical"} if physical else {"ssdisk"}
+    if record.get("ssd_profile"):
+        expected.add("ssfreeze")
+        ssd = disks.get("ssfreeze", {})
+        controllers = [b.get("qdev") for b in blocks if b.get("inserted") is ssd]
+        if (
+            physical
+            or controllers != [profile_device(record["ssd_profile"])]
+            or record.get("nvme_controller")
+            or record.get("win11")
+            or ssd.get("drv") != "null-co"
+            or ssd.get("ro") is not False
+            or ssd.get("image", {}).get("virtual-size") != GIB
+        ):
+            raise ValueError("동결건조 가상 디스크 구성이 다릅니다.")
     if record.get("win11"):
         expected.update(PFLASH_FDSETS.values())
         for number, name in PFLASH_FDSETS.items():
@@ -706,6 +726,7 @@ def inspect_runs():
                 state="running",
                 iso=iso,
                 physical_disk=record.get("physical_disk"),
+                ssd_profile=record.get("ssd_profile"),
                 nvme_controller=record.get("nvme_controller"),
                 accelerator=record["accelerator"],
                 graphics=record.get("graphics", False),
@@ -789,16 +810,35 @@ def start(action, value, runs, disk_id, control_lock=None):
     if not caps["accelerator"]:
         raise Conflict(acceleration_note(caps))
     selected = caps.copy()
+    if config and value.get("ssd_profile_id"):
+        if (
+            not caps.get("freeze_dry")
+            or sys.platform != "linux"
+            or config["guest"] == WIN11
+            or selection is not None
+            or disk_id is not None
+            or value.get("confirmed") is not True
+        ):
+            raise Conflict("SSD 프로파일과 호스트의 QEMU 확장 지원 여부를 확인하세요.")
+        if sys.platform == "linux":
+            selected = profile_capabilities(caps)
     if config and config["force_tcg"]:
-        if not caps["tcg"]:
+        if not selected["tcg"]:
             raise Conflict("이 VM에서 선택한 TCG를 초기화할 수 없습니다.")
         selected["accelerator"] = "tcg"
-    if config and config["guest"] in WINDOWS_GUESTS and not caps["graphics"]:
+    if config and config["guest"] in WINDOWS_GUESTS and not selected["graphics"]:
         raise Conflict("Windows 설치에는 그래픽 콘솔이 필요합니다.")
     firmware = None
     if sys.platform == "linux" and config and config["guest"] == WIN11:
         firmware = check_win11(caps, config, config, starting=True)
     record: dict = new_record(image, config, selected)
+    if config and value.get("ssd_profile_id"):
+        record["ssd_profile"] = dict(
+            id=value["ssd_profile_id"],
+            name=value["profile_name"],
+            revision=value["ssd_profile_revision"],
+        )
+        record["profile_bytes"] = value["profile_bytes"]
     if selection is not None:
         if (
             not config
@@ -922,6 +962,14 @@ def main():
                 raise ValueError("Windows Python 3.12 이상이 필요합니다.")
         elif sys.platform != "linux" or (wsl and "wsl2" not in os.uname().release.lower()):
             raise ValueError("Linux 또는 WSL2에서만 실행할 수 있습니다.")
+        if action == "machine_start" and value.get("ssd_profile_id"):
+            size = value["profile_size"]
+            if not 68 <= size <= 12 + 128 * 56 + 1024**2:
+                raise Conflict("SSD 프로파일 크기가 올바르지 않습니다.")
+            data = sys.stdin.buffer.read(size)
+            if len(data) != size or hashlib.sha256(data).hexdigest() != value["profile_digest"]:
+                raise Conflict("SSD 프로파일 전송이 불완전합니다.")
+            value["profile_bytes"] = data
         enter_run_dir()
         result = control(action, value)
     except Conflict as exc:

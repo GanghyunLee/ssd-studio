@@ -1,0 +1,92 @@
+--- a/hw/nvme/ctrl.c
++++ b/hw/nvme/ctrl.c
+@@ -7571,12 +7571,15 @@
+     }
+ }
+
++#include "ssd-profile.c.inc"
++
+ static uint16_t nvme_admin_cmd(NvmeCtrl *n, NvmeRequest *req)
+ {
+     trace_pci_nvme_admin_cmd(nvme_cid(req), nvme_sqid(req), req->cmd.opcode,
+                              nvme_adm_opc_str(req->cmd.opcode));
+
+-    if (!(n->cse.acs[req->cmd.opcode] & NVME_CMD_EFF_CSUPP)) {
++    if (!n->ssd_rules &&
++        !(n->cse.acs[req->cmd.opcode] & NVME_CMD_EFF_CSUPP)) {
+         trace_pci_nvme_err_invalid_admin_opc(req->cmd.opcode);
+         return NVME_INVALID_OPCODE | NVME_DNR;
+     }
+@@ -7590,6 +7593,22 @@
+         return NVME_INVALID_FIELD;
+     }
+
++    if (n->ssd_rules) {
++        switch (req->cmd.opcode) {
++        case NVME_ADM_CMD_DELETE_SQ:
++        case NVME_ADM_CMD_CREATE_SQ:
++        case NVME_ADM_CMD_DELETE_CQ:
++        case NVME_ADM_CMD_CREATE_CQ:
++        case NVME_ADM_CMD_ABORT:
++        case NVME_ADM_CMD_SET_FEATURES:
++        case NVME_ADM_CMD_GET_FEATURES:
++        case NVME_ADM_CMD_ASYNC_EV_REQ:
++            break;
++        default:
++            return ssd_admin(n, req);
++        }
++    }
++
+     switch (req->cmd.opcode) {
+     case NVME_ADM_CMD_DELETE_SQ:
+         return nvme_del_sq(n, req);
+@@ -9263,6 +9282,14 @@
+     DeviceState *dev = DEVICE(pci_dev);
+     NvmeNamespace *ns;
+     NvmeCtrl *pn = NVME(pcie_sriov_get_pf(pci_dev));
++    g_autofree uint8_t *rules = NULL;
++
++    if (n->ssd_profile) {
++        rules = ssd_load(n->ssd_profile, errp);
++        if (!rules) {
++            return;
++        }
++    }
+
+     if (pci_is_vf(pci_dev)) {
+         /*
+@@ -9313,6 +9340,7 @@
+
+         n->subsys->namespaces[ns->params.nsid] = ns;
+     }
++    n->ssd_rules = g_steal_pointer(&rules);
+ }
+
+ static void nvme_exit(PCIDevice *pci_dev)
+@@ -9335,6 +9363,7 @@
+     g_free(n->cq);
+     g_free(n->sq);
+     g_free(n->aer_reqs);
++    g_clear_pointer(&n->ssd_rules, g_free);
+
+     if (n->params.cmb_size_mb) {
+         g_free(n->cmb.buf);
+@@ -9374,6 +9403,7 @@
+     DEFINE_PROP_LINK("subsys", NvmeCtrl, subsys, TYPE_NVME_SUBSYS,
+                      NvmeSubsystem *),
+     DEFINE_PROP_STRING("serial", NvmeCtrl, params.serial),
++    DEFINE_PROP_STRING("ssd-profile", NvmeCtrl, ssd_profile),
+     DEFINE_PROP_UINT32("cmb_size_mb", NvmeCtrl, params.cmb_size_mb, 0),
+     DEFINE_PROP_UINT32("num_queues", NvmeCtrl, params.num_queues, 0),
+     DEFINE_PROP_UINT32("max_ioqpairs", NvmeCtrl, params.max_ioqpairs, 64),
+--- a/hw/nvme/nvme.h
++++ b/hw/nvme/nvme.h
+@@ -581,6 +581,8 @@
+     NvmeBar      bar;
+     NvmeParams   params;
+     NvmeBus      bus;
++    char         *ssd_profile;
++    uint8_t      *ssd_rules;
+
+     uint16_t    cntlid;
+     bool        qs_created;

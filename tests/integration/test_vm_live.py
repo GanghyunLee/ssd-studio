@@ -32,6 +32,7 @@ from ssd_studio.errors import ConflictError
 from ssd_studio.models import Environment, LaunchSpec
 from ssd_studio.services import StudioServices, create_services
 from ssd_studio.services.environments import EnvironmentService, SshHostSpec, find_ssh, find_wsl
+from ssd_studio.services.freeze_dry import ProfileDraft, Rule
 from ssd_studio.services.vms import VmPayload, VmStatus
 from ssd_studio.terminal import StateEvent
 from ssd_studio.terminal.pty_pipe import PipeProcess
@@ -184,6 +185,8 @@ def _isolate_launch(
             f"export HOME={shlex.quote(str(host.home))} "
             f"TMPDIR={shlex.quote(str(host.home / 'tmp'))}\n{command}"
         )
+        if extra := os.environ.get("SSD_STUDIO_QEMU_SSD_DIR"):
+            command = f'export PATH="$PATH":{shlex.quote(extra)}\n{command}'
         environment, spec = original(self, environment_id, command, terminal=terminal)
         if environment_id.startswith("ssh:"):
             assert ssh_config is not None
@@ -200,6 +203,63 @@ async def vm_studio(tmp_path: Path) -> AsyncIterator[StudioServices]:
         yield services
     finally:
         await services.aclose()
+
+
+async def test_freeze_dry_wsl(
+    vm_studio: StudioServices, wsl_host: WslHost, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_launch(monkeypatch, wsl_host)
+    vms = vm_studio.vms
+    initial = await vms.status(WSL_ID)
+    if not initial.freeze_dry and not os.environ.get("SSD_STUDIO_QEMU_SSD_DIR"):
+        pytest.skip("동결건조 QEMU 설치 필요")
+    assert initial.freeze_dry, initial.message
+
+    async def chunks() -> AsyncIterator[bytes]:
+        yield bytes(1024)
+
+    await vms.upload_iso(WSL_ID, "empty.iso", 1024, chunks())
+    created = await vms.create_machine(
+        WSL_ID,
+        {
+            "name": "profile-vm",
+            "iso": "empty.iso",
+            "boot": "iso",
+            "memory_mb": 512,
+            "cpus": 1,
+            "disk_gb": 1,
+        },
+    )
+    rule = Rule(
+        opcode=2,
+        nsid=0xFFFFFFFF,
+        cdw=[2, 0, 0, 0, 0, 0],
+        offset=0,
+        length=512,
+        payload="",
+        status=0,
+        data="ab" * 512,
+    )
+    profile = vm_studio.profiles.create(ProfileDraft(name="테스트", rules=[rule]))
+    try:
+        result = await vms.start_machine(
+            WSL_ID,
+            {
+                "machine_id": created.machines[0].machine_id,
+                "ssd_profile_id": profile.id,
+                "ssd_profile_revision": profile.revision,
+                "confirmed": True,
+            },
+        )
+        assert result.started_vm_id, result.message
+        vm_studio.profiles.delete(profile.id, profile.revision)
+        run = (await vms.status(WSL_ID)).instances[0]
+        assert run.state == "running" and run.ssd_profile and run.ssd_profile.id == profile.id
+        assert run.ssd_profile.revision == profile.revision and run.ssd_profile.name == profile.name
+        record = wsl_host.home / f".local/share/ssd-studio/vm/run/vm-{run.vm_id}/instance.json"
+        assert rule.data not in wsl_host.run("cat", str(record))
+    finally:
+        await _cleanup_vm(vm_studio)
 
 
 async def _guest_reply(services: StudioServices, terminal_id: str, char: str) -> None:

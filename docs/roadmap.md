@@ -1,13 +1,13 @@
 # SSD Studio Roadmap
 
-1~2단계의 구현을 완료했다. 3단계와 5단계의 구현 현황과 남은 작업은 아래에 정리한다.
+1~2단계의 구현을 완료했다. 3~5단계의 구현 현황과 남은 작업은 아래에 정리한다.
 
 | 단계 | 내용 | 상태 |
 |---|---|---|
 | 1. Foundation | agent-loom 패키지 의존, 저장소 분리, 범용 Agent UI 재사용 | 구현 완료 |
 | 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 구현 완료 |
 | 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화, Windows 내장 창 및 업데이트 | 일부 구현 |
-| 4. SSD Freeze-Dry | 실제 SSD 응답 수집, 프로파일 관리, QEMU 정적 응답 재현 | 예정 |
+| 4. SSD Freeze-Dry | 로컬 NVMe 조회, 외부 기록 변환, 프로파일 관리와 QEMU 정적 응답 재현 | 구현, 실장치 검증 대기 |
 | 5. Virtual Machine Integration | QEMU ISO 설치·영구 VM, 임시 이미지, 사용자 그래픽·시리얼 콘솔 | 일부 구현 |
 | 6. Advanced Emulation | 상태 머신, 동적 SMART, 오류 주입, Windows/Linux Guest 검증 | 예정 |
 | 7. Automated QA | Build → Deploy → Test → Analyze → Fix → Retest | 예정 |
@@ -41,10 +41,10 @@
 
 ## 4. SSD Freeze-Dry (동결건조)
 
-- 실제 NVMe SSD의 Identify, SMART, Get Log Page, Security Send/Receive 응답 수집과 프로파일 저장. SATA/SAS는 이후.
-- 프로파일 스키마: 명령 파라미터, Offset, Length, Payload 기준 응답. 수집 응답과 인위 정의 응답을 구분하는 출처 표시.
-- 선언형 응답 규칙, Completion Status 재현, 미정의 명령 Abort(드라이버 필수 명령은 정상 에뮬레이션).
-- 가상 머신 화면에서 SSD 프로파일을 관리하고 여러 VM에 재사용할 수 있도록 한다. 개별 VM에서는 적용할 프로파일을 선택한다. 현재는 예정 기능으로만 안내한다.
+- [사용 방법](../README.md#ssd-동결건조) · [계약](architecture.md#556-ssd-동결건조) · [QEMU 빌드](../packaging/qemu/README.md)
+- Windows와 Linux 로컬 NVMe의 Identify Controller, SMART/Health 및 선택적 Firmware Slot 로그 수집을 구현했다. Security Send/Receive는 외부에서 기록한 명령과 결과를 가져온다. 자동 발행하지 않는다. 수집과 직접 정의를 구분하고, 위치·길이·입력까지 일치하는 규칙으로 완료 상태와 응답을 재현한다.
+- WSL2 Ubuntu의 QEMU 10.2.1 확장으로 [관리 큐 명령](../packaging/qemu/verify.py)과 [Studio 시작·재접속](../tests/integration/test_vm_live.py)을 확인했다. 후자는 `SSD_STUDIO_VM_LIVE=1`, `SSD_STUDIO_QEMU_SSD_DIR`에 WSL 빌드의 bin 경로를 지정하고 `test_freeze_dry_wsl`을 실행한다. [Alpine 커널 게스트](../tests/integration/verify_ssd_guest.py)에서는 합성 Identify, 1 GiB 네임스페이스, 두 번의 SMART 응답 일치와 미정의 로그 Abort를 검증했다.
+- 장치 조회는 모의 테스트로 검증했다. 실제 SSD 및 Windows 게스트 호환성, 별도 물리 호스트의 KVM과 SSH 조합은 추가 검증 대상이다. SATA/SAS와 동적 재현은 후속 범위다.
 
 ## 5. Virtual Machine Integration
 
@@ -75,7 +75,7 @@
 - 별도 PC의 Windows OpenSSH 서버에서 원격 시작과 SSH 강제 단절, 사용자 세션 변경, 대용량 ISO 취소를 검증한다. 다른 Windows 계정에서 소켓 접근 거절도 별도로 확인한다.
 - Windows Server 2025의 Linux·WSL2·TCG 전체 설치와 로그인 후 사용자 파일 보존, Windows WHPX 다중 vCPU 호환성을 검증한다.
 - 별도 물리 Linux 호스트, 외부망 SSH, KVM 가속 환경에서 검증한다.
-- 게스트 에이전트 제어, 가상 SSD 연결·해제, 저수준 NVMe 에뮬레이션을 검토한다. 실제 SSD 응답 수집과 재현은 4단계 후속 작업이다.
+- 게스트 에이전트 제어와 실행 중 가상 SSD 연결·해제를 검토한다. 시작 시 정적 프로파일 적용은 4단계에서 지원한다.
 
 ### VM별 실제 데이터 디스크 연결
 

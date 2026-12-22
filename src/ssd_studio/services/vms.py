@@ -25,6 +25,7 @@ from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableErr
 from ssd_studio.models import Environment, LaunchSpec, Terminal
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.exec import ExecPipe, ExecService
+from ssd_studio.services.freeze_dry import Profile, ProfileRef, ProfileService
 
 if TYPE_CHECKING:
     from ssd_studio.terminal.service import TerminalService
@@ -170,6 +171,7 @@ class VmNvmeControllers(BaseModel):
 
 
 class VmRun(BaseModel):
+    ssd_profile: ProfileRef | None = None
     nvme_controller: VmNvmeController | None = None
     nvme_recovery: Literal["restoring", "failed"] | None = None
     vm_id: str | None
@@ -200,6 +202,7 @@ class Windows11Support(BaseModel):
 
 
 class VmStatus(BaseModel):
+    freeze_dry: bool = False
     windows11: Windows11Support | None = None
     instances: list[VmRun] = Field(default_factory=list)
     started_vm_id: str | None = None
@@ -302,7 +305,10 @@ class VmService:
         environments: EnvironmentService,
         terminals: TerminalService,
         executor: ExecService | None = None,
+        *,
+        profiles: ProfileService | None = None,
     ) -> None:
+        self._profiles = profiles
         self._environments = environments
         self._terminals = terminals
         self._exec = executor or ExecService(environments)
@@ -356,6 +362,8 @@ class VmService:
         action: str,
         value: str | VmPayload,
         target_version: str | None = None,
+        *,
+        profile: Profile | None = None,
     ) -> tuple[Environment, LaunchSpec]:
         target = next((target for target in self.targets() if target.id == environment_id), None)
         if target is None:
@@ -384,6 +392,23 @@ class VmService:
             and (target.platform != "linux" or env.kind not in ("bash", "ssh"))
         ):
             raise InvalidRequestError("Windows 11에는 네이티브 Linux KVM이 필요합니다.")
+        binary = b""
+        if profile is not None:
+            if (
+                target.platform != "linux"
+                or action != "machine_start"
+                or not isinstance(value, dict)
+            ):
+                raise InvalidRequestError(
+                    "SSD 프로파일은 Linux 호스트의 영구 VM에만 연결할 수 있습니다."
+                )
+            binary = profile.binary()
+            value = dict(
+                value,
+                profile_size=len(binary),
+                profile_digest=hashlib.sha256(binary).hexdigest(),
+                profile_name=profile.name,
+            )
         data = json.dumps([action, value, env.kind == "wsl"]).encode()
         request = base64.b64encode(data).decode("ascii")
         if target.platform == "windows":
@@ -401,6 +426,8 @@ class VmService:
             f"exec(zlib.decompress(code)) if len(code)=={len(prefix)} else sys.exit(1)"
         )
         argv = ["python3", "-I", "-c", bootstrap, request]
+        # Keep the private command payload and response bytes out of argv.
+        prefix += binary
         if env.kind == "bash":
             return env, LaunchSpec(
                 argv, "posix", unset_env=self._environments.protected_env, stdin_prefix=prefix
@@ -421,7 +448,26 @@ class VmService:
         value: str | VmPayload,
         target_version: str | None,
     ) -> dict[str, object]:
-        _, spec = self._launch(environment_id, action, value, target_version)
+        profile = None
+        if (
+            action == "machine_start"
+            and isinstance(value, dict)
+            and (value.get("ssd_profile_id") or value.get("ssd_profile_revision"))
+        ):
+            profile_id = value.get("ssd_profile_id")
+            revision = value.get("ssd_profile_revision")
+            if (
+                not self._profiles
+                or not isinstance(profile_id, str)
+                or not isinstance(revision, str)
+                or value.get("confirmed") is not True
+                or value.get("physical_disk_id")
+                or value.get("nvme_controller_id")
+                or value.get("win11_acceptance")
+            ):
+                raise InvalidRequestError("연결할 SSD 프로파일과 전송 동의를 확인하세요.")
+            profile = await asyncio.to_thread(self._profiles.get, profile_id, revision)
+        _, spec = self._launch(environment_id, action, value, target_version, profile=profile)
         version = self._version(environment_id)
         # Windows의 관리자는 장치를 열기 전후에 별도로 저장소 상태를 조회한다.
         attaching = action == "machine_start" and (
@@ -510,6 +556,23 @@ class VmService:
                 {**data, "environment_id": environment_id, "error_code": None}
             )
             ids = [r.vm_id for r in status.instances if r.state == "running"]
+            if (
+                action == "machine_start"
+                and isinstance(value, dict)
+                and value.get("ssd_profile_id")
+                and status.state != "unknown"
+                and not any(
+                    r.vm_id == status.started_vm_id
+                    and r.machine_id == value["machine_id"]
+                    and r.ssd_profile
+                    and r.ssd_profile.id == value["ssd_profile_id"]
+                    and r.ssd_profile.revision == value.get("ssd_profile_revision")
+                    and not r.physical_disk
+                    and not r.nvme_controller
+                    for r in status.instances
+                )
+            ):
+                raise ValueError
             if (
                 len(ids) != len(set(ids))
                 or (status.state == "running" and (not ids or len(ids) != len(status.instances)))

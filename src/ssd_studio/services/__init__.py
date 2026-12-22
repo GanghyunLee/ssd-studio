@@ -18,6 +18,7 @@ from ssd_studio.services.disks import DiskService
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.exec import ExecService
+from ssd_studio.services.freeze_dry import ProfileService
 from ssd_studio.services.paths import make_private_dir, resolve_data_dir, state_file
 from ssd_studio.services.projects import ProjectService, WorktreeRemoval, find_git
 from ssd_studio.services.state import StateStore
@@ -42,9 +43,11 @@ class StudioServices:
     workspace_files: WorkspaceFilesService = field(init=False)
     deployments: DeploymentService = field(init=False)
     vms: VmService = field(init=False)
+    profiles: ProfileService = field(init=False)
 
     def __post_init__(self) -> None:
-        self.vms = VmService(self.environments, self.terminals, self.exec)
+        self.profiles = ProfileService(self.data_dir)
+        self.vms = VmService(self.environments, self.terminals, self.exec, profiles=self.profiles)
         self.workspace_files = WorkspaceFilesService(self.projects)
         self.deployments = DeploymentService(
             self.artifacts, self.environments, self.exec, self.terminals

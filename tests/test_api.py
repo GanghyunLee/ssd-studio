@@ -26,7 +26,7 @@ def test_bootstrap_info(make_studio) -> None:
     assert info["user"]["name"]
     assert info["host"]["os"] in ("windows", "linux", "macos")
     assert info["version"]
-    assert info["features"] == {"codex": True, "freeze_dry": False, "vm": True, "sds_cli": True}
+    assert info["features"] == {"codex": True, "freeze_dry": True, "vm": True, "sds_cli": True}
 
 
 @pytest.mark.parametrize("windows", [True, False])

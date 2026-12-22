@@ -136,6 +136,7 @@ Agent Tool ───────────┘            (StudioServices)
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 허용 디스크 지정 |
 | `VmService` | Linux·Windows 실행 대상, 임시 이미지·영구 VM·ISO 관리, QEMU 전원 제어 및 시리얼·그래픽 연결(5.5) |
+| `ProfileService` | 사용자 공용 SSD 프로파일과 출처·버전 관리, 정적 재생 검사 및 실행별 QEMU 규칙 생성(5.5.6) |
 | `ExecService` | 비대화형 명령 실행. stdout/stderr/exit code 분리 수집 |
 | `DiskService` | 실행 환경별 디스크 목록 조회(읽기 전용)·캐시, 허용 디스크 지정의 장치 식별 기록과 장치 바뀜 확인(5.4, 7.4) |
 | `ArtifactService` | 프로젝트별 CLI 산출물 등록, 명령 줄 생성, 사용자 실행(새 산출물 터미널, 9.3) |
@@ -158,6 +159,7 @@ Agent Tool ───────────┘            (StudioServices)
 
 ```
 <data>/studio.json                         프로젝트, SSH 호스트, 산출물, 검토 코멘트
+<data>/ssd-profiles.sqlite3                SSD 관리 명령 프로파일과 수집 응답
 <data>/providers.yaml                      Provider 설정 (사용자 편집)
 <data>/local-llms/<id>.yaml                설정 화면에서 추가한 Local LLM (agent-loom Local LLM YAML, 6)
 <data>/memory/<workspace_id>/LOCAL_MEMORY.md   Local LLM의 Workspace 메모리 (6.6)
@@ -243,6 +245,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | Method | Path | 설명 |
 |---|---|---|
 | GET | `/bootstrap` | `{ user: {name}, host: {os, hostname}, version, features: {freeze_dry, vm, sds_cli, codex}, claude_shell_environments: {Bash, PowerShell} }` (미구현 기능은 `false`). `claude_shell_environments`는 Claude 자체 셸 Tool이 도는 로컬 실행 환경 id로, 7.7의 목록 색인 조회와 같은 `claude_policy.local_environment_id()` 값이다(9.4). 둘 다 `services.environments.claude_shell_environment_id()`를 부른다(API 계층이 `agent` 패키지를 import하지 않게) |
+| GET/POST/PUT/DELETE | `/ssd-profiles` 및 하위 경로 | 사용자 전용 NVMe 수집, 기록 변환, 프로파일 관리와 재생 검사(5.5.6) |
 | GET | `/projects` | `Project[]` |
 | POST | `/projects` | `{path, name?}` → `Project` |
 | PATCH | `/projects/{id}` | `{name}` |
@@ -409,7 +412,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - POST /machines/{create,update,delete,start}는 environment_id,target_version과 함께 create는 {name,iso,boot,memory_mb,cpus,disk_gb,guest?,force_tcg?}, update는 {machine_id,name,iso,boot,memory_mb,cpus,force_tcg?}, delete는 machine_id와 confirmed:true, start는 machine_id를 받는다. machines 항목은 create 필드와 machine_id다. name 1–64자, iso는 파일명 또는 null(생성 시 필수), boot는 iso 또는 disk, 메모리 256–65536 MiB, CPU 1–32, 디스크 1–2048 GiB다. POST /power는 environment_id,target_version,vm_id,action(shutdown,reset,force,eject), reset·force는 confirmed:true를 받는다. POST /isos/delete는 environment_id,target_version,name,confirmed:true를 받는다. 모두 상태를 반환한다.
 - POST /isos/upload?environment_id=…&target_version=…&name=…&size=… 는 브라우저의 `application/octet-stream` 본문(512 B–64 GiB, 대소문자 무관 .iso)을 대상에 스트리밍한다. 전송 진행률과 취소를 제공하며 길이 및 Studio와 대상 간 SHA-256 일치 확인 후에만 새 파일을 공개하고 {name,sha256}을 반환한다. WS /graphics?environment_id=…&target_version=…&vm_id=… 는 인증된 브라우저 noVNC와 잠금 안에서 실행 ID를 재검증한 호스트의 VNC 소켓 사이에서 RFB 바이너리만 중계한다(WebSocket 하위 프로토콜 `binary`). 그래픽과 시리얼은 에이전트에 노출하지 않는다.
 - SSH 호스트는 같은 ID로 접속 설정을 바꿀 수 있다. 가상 머신 화면은 설정 버전(`target_version`)이 달라지면 대상과 이미지를 다시 선택하게 한다. SSH 시작·stop·console·영구 VM 변경·ISO 관리·전원·그래픽 요청에 버전이 없거나 현재 설정과 다르면 서버가 접속 전에 409 `environment_changed`로 거절한다. 표시 이름만 바뀌면 버전을 유지한다. 로컬·WSL은 버전이 `null`이다.
-- 시리얼은 `Terminal.vm_id`로 구분하는 사용자 전용 터미널이다. 셸 통합, 허용 디스크, 산출물 실행과 에이전트 도구·컨텍스트에서 제외한다. 탭을 닫으면 연결만 종료한다. SSD 응답 재현·게스트 에이전트 제어는 후속 범위다.
+- 시리얼은 `Terminal.vm_id`로 구분하는 사용자 전용 터미널이다. 셸 통합, 허용 디스크, 산출물 실행과 에이전트 도구·컨텍스트에서 제외한다. 탭을 닫으면 연결만 종료한다. SSD 응답은 §5.5.6에서 재현한다. 게스트 에이전트 제어는 후속 범위다.
 
 - 호스트 기능은 상태 응답의 최상위 필드와 기본 가속기 `host_accelerator`, 그래픽 지원 `host_graphics`로, 저장 목록은 `machines`, 실행은 `instances[]`로 구분한다. 실행마다 vm_id, machine_id 또는 image, state(running/unknown), iso, physical_disk, accelerator, graphics, serial, legacy(이전 단일 실행 여부), message를 반환한다. 신원 미확인 실행은 식별자가 null일 수 있다. 시작 응답의 `started_vm_id`가 새 실행이다. 기존 단일 응답은 실행이 하나일 때만 투영하고, 여러 개면 최상위 실행 식별자와 매체는 null이다. 하나라도 확인할 수 없으면 전체 state는 unknown이며 검증된 다른 실행은 UUID로 계속 제어할 수 있다. 연결 실패 시 빈 목록을 정지로 해석하지 않는다. status의 선택적 target_version도 주어지면 검사한다.
 - 계정의 control.lock 안에서 시작 예약부터 QMP 확인까지 직렬화하고, 전체 실행과 설정을 검사한 뒤 공유 자원을 변경한다. 같은 machine_id와 동일 임시 이미지의 중복을 거부한다. 실제 디스크 할당은 장치 별칭에 의한 중복을 막기 위해 계정당 한 실행으로 제한한다. 식별 불명 시 시작·설정·삭제를 차단한다. 기존 run 바로 아래 실행도 조회·제어하되 정지 전까지 새 시작은 거부한다. 구버전 Studio와 동시 관리는 지원하지 않는다. 새 실행은 run/vm-<vm_id>/에 기록·생존 잠금·로그·소켓·시작 상태를 분리한다. 작업 디렉터리는 run 그대로이며 Windows 관리자는 SID와 실행 UUID별 전역 뮤텍스 및 고유 Job을 사용한다.
@@ -465,6 +468,16 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - machines[]의 선택적 nvme_blocked_reason 또는 nvme_evidence(64자리 해시)로 안내한다. 사용자 전용 POST /machines/start는 Windows 11 직접 할당에만 현재 증거를 win11_acceptance로 돌려받는다. 설치·디스크 단독 부팅·정상 종료·UEFI·Secure Boot·TPM 2.0·백업과 복구 키 별도 보관을 사용자가 직접 확인했다는 뜻이다. 장치의 confirmed와 별도이며 저장하지 않는다. 서버는 현재 대상 상태와 대조하고 호스트는 control.lock 안에서 다시 계산한다.
 - Windows 11 관리자 한 개가 control.lock 상속 후 live.lock을 잡고 종료 기록을 active로 전환한다. swtpm 준비, qcow2와 승인 재검사, 실행 기록 저장 후 브로커의 호스트 배타 임대를 얻는다. 생존 잠금은 두 자식에, 임대 fdset 5는 QEMU에만 넘긴다. 디스크 1·잠금 2·임대 5·CODE 7·VARS 8 외 fdset과 추가 장치는 거부한다. 단일 -S와 QMP 검증 및 임대 대조 후 한 번만 cont하고 제어 잠금 해제와 준비 통지를 한다. 재연결도 임대를 검사한다. Windows 11은 브로커 list의 partitions_checked=true와 선택 신원을 claim 전에 요구하고 verify의 controller를 실행 기록과 대조한다. 마지막 임대 연결이 닫히면 브로커가 독립 복구한다. 두 자식 종료 후 관리자는 종료 기록을 갱신하고 생존 잠금을 놓는다. 종료 기록 실패도 VFIO 회수 상태와 함께 표시하고 관리자 확인 전 변경을 차단한다.
 
+#### 5.5.6 SSD 동결건조
+
+- 사용자 전용 `/api/studio/ssd-profiles`에서 로컬 Studio 데이터 디렉터리의 공용 NVMe 프로파일을 관리한다. CLI·에이전트에는 노출하지 않는다. GET은 `{profiles:[{id,name,revision,rule_count,captured_count}]}`, GET /{id}는 `{id,revision,name,rules}`, POST는 `{name,rules}`, PUT /{id}는 `{revision,name,rules}`로 저장한 상세를 반환한다. DELETE /{id}?revision=… 는 204다. id는 32자리 소문자 hex, revision은 내용의 SHA-256 hex다. 이름 1~64자, 규칙 1~128개, 전체 데이터 1 MiB 이하. 충돌은 409다. 직접 입력·가져오기는 defined로 저장하며 같은 프로파일에서 변경하지 않은 수집 규칙만 captured로 유지한다.
+- GET /devices는 Studio 서버 로컬의 `{devices:[{id,path,model,serial}],message:string|null}`이다. POST /capture에 `{device_id,name,confirmed:true}`를 보내면 다시 식별한 로컬 NVMe에서 고정된 읽기 전용 Identify Controller와 SMART/Health Get Log Page, 지원 시 Firmware Slot 로그를 수집해 새 상세를 반환한다. 비동기 알림을 유지하도록 RAE=1로 읽고 RAE=1 원본과 같은 내용을 RAE=0으로도 재생하도록 두 규칙을 저장한다. 장치 경로나 임의 명령, 권한 상승은 받지 않는다. Security Send는 장치를 변경할 수 있어 자동 발행하지 않는다.
+- 외부에서 기록한 관리 명령은 POST /trace에 `{entries:[{sqe,cqe,buffer}]}`를 보내 저장 전 `{rules:[...]}`로 변환한다. sqe는 64바이트 명령, cqe는 같은 CID의 16바이트 완료 항목(SQID 0), buffer는 Send 입력이나 성공한 읽기 결과다. 모두 원시 바이트의 hex 문자열이며 전송이 없으면 빈 문자열이다. 완료 상태는 phase를 제외한다. 지원 명령·크기·중복 검사는 저장과 같다. 보안 프로토콜 데이터가 포함될 수 있다. 장치에 명령을 보내지 않으며 검증할 수 없는 외부 출처이므로 직접 정의로 취급한다. 사용자가 저장 전 검토·수정할 수 있다.
+- 규칙은 `{opcode,nsid,cdw,offset,length,payload,status,data,source}`다. 명령은 앞의 여섯 필드다. opcode는 Identify(6), Get Log Page(2, SMART LID 2), Security Send(129), Receive(130)이며 nsid와 cdw[6]은 uint32(CDW10~15)다. 로그는 NUMD와 CDW12~13, 보안은 CDW11을 0으로 정규화하고 offset(로그의 4바이트 정렬 byte 위치, JS 안전 정수)과 length(0~65536 바이트, Identify 4096, 로그 양수 4의 배수)로 따로 표현한다. 그 외 offset은 0이다. payload는 Send 입력, data는 성공한 읽기 응답이며 해당하지 않는 값은 빈 문자열이다. 길이를 일치시킨 hex를 쓴다. status는 phase 제외 NVMe 상태 0~32767, source는 captured 또는 defined다.
+- POST /{id}/replay는 명령을 받고 `{action:"respond"|"emulate"|"abort",status:number|null,data:string,source:"captured"|"defined"|null}`를 돌려준다. 일치하는 명령을 우선하고 중복을 거절한다. 규칙 없는 Identify와 드라이버 필수 관리 명령(큐 생성·삭제, Abort, Set/Get Features, AER)은 QEMU 기본 구현으로 넘긴다. 나머지 미정의 관리 명령은 Abort(7)다. 일반 블록 I/O는 프로파일에 저장하지 않는다.
+- Linux 호스트(WSL2·SSH 포함)의 영구 VM 시작에 선택적 `ssd_profile_id`, `ssd_profile_revision`과 confirmed:true를 함께 받는다. 실제 디스크·직접 할당·Windows 11과 양립하지 않는다. status의 `freeze_dry:boolean`은 해당 QEMU의 확장 지원 여부다. instances[].ssd_profile은 실행 시점의 `{id,name,revision}` 또는 null이다. 선택은 실행별이며 수정·삭제해도 기존 실행에는 영향이 없다. 규칙은 표준 입력으로 전송하고 시리얼·보안 데이터가 게스트와 대상 호스트에 전달됨을 안내한다.
+- 전용 QEMU의 `nvme,ssd-profile=/proc/self/fd/N`과 1 GiB null-co 네임스페이스 하나를 사용한다. 쓰기는 버린다. 확장이 없으면 연결을 거절한다. 규칙 파일은 ASCII `SSDFDR01`, uint32 규칙 수, 각 규칙마다 uint32 opcode, nsid, cdw[6], uint64 offset, uint32 length, status, payload 바이트 수, data 바이트 수, 이어서 payload와 data 원본 바이트다. 정수는 little endian, 패딩은 없다.
+
 ## 6. Agent 연동
 
 - 채팅 입력창 위의 컨텍스트 표시에는 agent-loom의 공통 미터를 사용한다. 주 모델의 최근 호출 사용량과 한도(`context_usage` 또는 모델 설정), Local LLM의 입력 예산이 있으면 해당 기준의 사용 비율을 막대와 백분율로 표시한다. 마우스를 올리면 `컨텍스트 35.7k 토큰`처럼 사용량을 보여 준다. 한도를 알 수 없으면 토큰 수만 표시한다. Codex는 SDK가 보고한 한도를 쓰며 보조 요약 호출은 반영하지 않는다.
@@ -498,7 +511,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md` 또는 `loop.md`)를 넣는다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks의 커밋 전 읽기 전용 리뷰 규칙은 모든 프로젝트와 Provider에 적용한다. 위임할 수 없으면 주 에이전트가 직접 리뷰한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
-- 구현되지 않은 기능(동결건조, VM 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다.
+- 구현되지 않은 기능(VM 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
 - 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
 
 #### 병렬 작업과 전환
@@ -1029,7 +1042,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - 실행 중인 셸 탭에만 하단 약 30%를 **허용 디스크** 도크로 둔다. 대상 셸 이름과 해당 세션의 허용 목록·디스크 목록 확인 설정을 표시한다(7.4). 빈 화면·종료된 탭·실행 파일·VM 시리얼 콘솔은 도크 없이 전체 높이를 쓴다.
 - **가상 머신**은 터미널 없이도 열 수 있는 독립 관리 화면이다. 실행 대상을 직접 선택하며 터미널을 바꿔도 대상은 유지한다(5.5의 설정 버전 검사 적용). 터미널 탭을 선택하거나 시리얼 콘솔을 열면 해당 탭으로 돌아간다. 관리 목록과 개별 보기는 선택한 대상의 조회 결과를 공유하며 늦은 응답은 버린다. VM 탭 키는 (environment_id, target_version)과 영구 machine_id 또는 임시 vm_id다. 열기는 시작과 별개이며 같은 탭을 재선택한다. 공용 선택 상태에서 관리 화면과 개별 VM 탭을 구분하고 두 경우 모두 activeTerminal은 null이다. Workspace별 마지막 터미널 선택은 보존하되 VM 보기는 저장하지 않는다. ×·Delete는 보기와 소유 연결만 닫고 전원·저장소에 영향을 주지 않는다. 시리얼은 별도 터미널 탭으로 연결 수명을 관리한다. 재접속 시 호스트에서 다시 조회한다. 삭제는 정지 확인 후 호스트·이름·전용 디스크 범위를 확인받고 ISO와 실제 디스크를 보존한다.
 - **NVMe PCIe 직접 연결 후 시작**은 호스트와 VM, 컨트롤러 신원·모든 네임스페이스·차단 사유를 표시하고 원본 데이터·펌웨어 변경 위험을 실행마다 확인한다. Windows 11은 관리 목록과 개별 탭 모두 차단 사유와 준비 절차를 표시한다. 장치 확인과 별도로 매번 게스트 인수와 BitLocker 복구 키 별도 보관을 확인한다. 관리 목록과 개별 탭에 할당 및 회수 상태와 오류를 함께 표시한다. 탭·콘솔을 닫아도 할당은 유지된다. 서버가 그래픽 연결 종료를 통지할 때는 해당 중계 파이프부터 정리한다.
-- **SSD 프로파일**은 가상 머신 화면에 예정 기능으로만 안내한다. 실제 SSD 응답을 수집해 재사용할 프로파일을 관리하고 VM별로 적용할 계획이다. 현재 셸의 허용 디스크 설정과 별개다.
+- **SSD 프로파일**은 가상 머신 화면에서 관리하고 VM별로 시작할 때 선택한다(§5.5.6). 현재 셸의 허용 디스크 설정과 별개다.
 - 탭 바 + 메뉴(`NewTerminalMenu`)의 구역 순서: 실행 환경 구역들(로컬, WSL, 원격) → "실행 파일 · <프로젝트 이름>" → 관리(실행 환경 다시 탐지, SSH 호스트 관리…).
 - 원격 SSH 구역의 "SSH 호스트 추가…"는 열린 터미널과 등록된 호스트 유무에 관계없이 사용할 수 있다. 이 항목과 빈 터미널 화면의 같은 이름 버튼은 설정 › SSH 호스트를 등록 폼이 열린 상태로 표시한다(`openSettings("ssh-add")`). "SSH 호스트 관리…"는 SSH 호스트 목록을 연다.
 - "실행 파일" 구역:

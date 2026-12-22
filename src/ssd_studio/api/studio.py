@@ -37,7 +37,7 @@ from ssd_studio.models import (
     WorkspaceFileChange,
     WorkspaceTextFile,
 )
-from ssd_studio.services import StudioServices, dialogs
+from ssd_studio.services import StudioServices, dialogs, nvme_capture
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.deployments import DeploymentResult
 from ssd_studio.services.environments import (
@@ -47,6 +47,18 @@ from ssd_studio.services.environments import (
 )
 from ssd_studio.services.events import EventBus, Subscription
 from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT, ExecPipe
+from ssd_studio.services.freeze_dry import (
+    Command,
+    Profile,
+    ProfileDraft,
+    ProfileId,
+    ProfileList,
+    ProfileName,
+    ProfileUpdate,
+    Replay,
+    Revision,
+)
+from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
 from ssd_studio.services.projects import WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
@@ -137,6 +149,8 @@ class VmMachineUpdate(VmMachineSettings, VmMutation):
 
 class VmMachineStart(VmMutation):
     machine_id: MachineId
+    ssd_profile_id: ProfileId | None = None
+    ssd_profile_revision: Revision | None = None
     nvme_controller_id: PhysicalDiskId | None = None
     win11_acceptance: PhysicalDiskId | None = None
     physical_disk_id: PhysicalDiskId | None = None
@@ -144,6 +158,17 @@ class VmMachineStart(VmMutation):
 
     @model_validator(mode="after")
     def _validate_disk_confirmation(self) -> Self:
+        if self.ssd_profile_id or self.ssd_profile_revision:
+            if (
+                not self.ssd_profile_id
+                or not self.ssd_profile_revision
+                or not self.confirmed
+                or self.physical_disk_id
+                or self.nvme_controller_id
+                or self.win11_acceptance
+            ):
+                raise ValueError("SSD 프로파일 한 개만 선택하고 응답 전송을 확인하세요.")
+            return self
         if self.win11_acceptance is not None and not self.nvme_controller_id:
             raise ValueError("Windows 11 인수 확인은 NVMe 직접 연결에만 사용합니다.")
         if self.nvme_controller_id is not None and self.physical_disk_id is not None:
@@ -160,6 +185,18 @@ def _confirmed(value: object) -> Literal[True]:
 
 
 VmConfirmed = Annotated[Literal[True], BeforeValidator(_confirmed)]
+
+
+class ProfileCapture(_Request):
+    device_id: PhysicalDiskId
+    name: ProfileName
+    confirmed: bool = Field(strict=True)
+
+    @model_validator(mode="after")
+    def _check_confirmation(self) -> Self:
+        if not self.confirmed:
+            raise ValueError("SSD 응답 수집을 확인하세요.")
+        return self
 
 
 class VmMachineDelete(VmMutation):
@@ -251,7 +288,7 @@ class HostInfo(BaseModel):
 class Features(BaseModel):
     """미구현 기능은 false. UI와 프롬프트는 false인 기능을 동작하는 것처럼 보여 주지 않는다."""
 
-    freeze_dry: bool = False
+    freeze_dry: bool = True
     vm: bool = True
     sds_cli: bool = True
     codex: bool = True
@@ -301,6 +338,43 @@ def create_studio_router(services: StudioServices) -> APIRouter:
                 PowerShell=claude_shell_environment_id("PowerShell"),
             ),
         )
+
+    @router.get("/ssd-profiles")
+    def ssd_profiles() -> ProfileList:
+        return services.profiles.summaries()
+
+    @router.get("/ssd-profiles/devices")
+    def capture_devices() -> nvme_capture.CaptureDevices:
+        return nvme_capture.list_devices()
+
+    @router.post("/ssd-profiles/capture")
+    def capture_profile(body: ProfileCapture) -> Profile:
+        draft = ProfileDraft(name=body.name, rules=nvme_capture.capture(body.device_id))
+        return services.profiles.create(draft, captured=True)
+
+    @router.post("/ssd-profiles/trace")
+    def convert_trace(body: TraceRequest) -> TraceRules:
+        return body.convert()
+
+    @router.post("/ssd-profiles")
+    def create_profile(body: ProfileDraft) -> Profile:
+        return services.profiles.create(body)
+
+    @router.get("/ssd-profiles/{profile_id}")
+    def ssd_profile(profile_id: ProfileId) -> Profile:
+        return services.profiles.get(profile_id)
+
+    @router.put("/ssd-profiles/{profile_id}")
+    def update_profile(profile_id: ProfileId, body: ProfileUpdate) -> Profile:
+        return services.profiles.update(profile_id, body)
+
+    @router.delete("/ssd-profiles/{profile_id}", status_code=204)
+    def delete_profile(profile_id: ProfileId, revision: Revision) -> None:
+        services.profiles.delete(profile_id, revision)
+
+    @router.post("/ssd-profiles/{profile_id}/replay")
+    def replay_profile(profile_id: ProfileId, body: Command) -> Replay:
+        return services.profiles.get(profile_id).replay(body)
 
     @router.get("/vms/targets")
     async def vm_targets() -> list[VmTarget]:

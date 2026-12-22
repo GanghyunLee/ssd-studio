@@ -25,6 +25,13 @@ import type {
   PreparedUpdate,
   Project,
   ReviewComment,
+  SsdCommand,
+  SsdDevice,
+  SsdProfile,
+  SsdProfileSummary,
+  SsdReplay,
+  SsdRule,
+  SsdTraceEntry,
   SshHost,
   SshHostInput,
   TakeoverInput,
@@ -69,6 +76,7 @@ export function createStudioApi(http: HttpClient) {
   const artifactPath = (projectId: string, artifactId: string) =>
     `${projectPath(projectId)}/artifacts/${seg(artifactId)}`;
   const terminalPath = (terminalId: string) => `/terminals/${seg(terminalId)}`;
+  const profilePath = (id: string) => `/ssd-profiles/${seg(id)}`;
 
   return {
     bootstrap: (signal?: AbortSignal) => http.get<Bootstrap>("/bootstrap", { signal }),
@@ -149,6 +157,22 @@ export function createStudioApi(http: HttpClient) {
     listDiscoveredSshHosts: (signal?: AbortSignal) =>
       http.get<DiscoveredSshHost[]>("/ssh-hosts/discovered", { signal }),
 
+    // Studio-local NVMe profiles
+    listSsdProfiles: (signal?: AbortSignal) =>
+      http.get<{ profiles: SsdProfileSummary[] }>("/ssd-profiles", { signal }),
+    getSsdProfile: (id: string, signal?: AbortSignal) => http.get<SsdProfile>(profilePath(id), { signal }),
+    createSsdProfile: (input: Pick<SsdProfile, "name" | "rules">) => http.post<SsdProfile>("/ssd-profiles", input),
+    updateSsdProfile: (id: string, input: Omit<SsdProfile, "id">) => http.put<SsdProfile>(profilePath(id), input),
+    deleteSsdProfile: (id: string, revision: string) => http.delete(profilePath(id), { query: { revision } }),
+    listSsdDevices: (signal?: AbortSignal) =>
+      http.get<{ devices: SsdDevice[]; message: string | null }>("/ssd-profiles/devices", { signal }),
+    captureSsdProfile: (deviceId: string, name: string) =>
+      http.post<SsdProfile>("/ssd-profiles/capture", { device_id: deviceId, name, confirmed: true }),
+    convertSsdTrace: (entries: SsdTraceEntry[]) =>
+      http.post<{ rules: SsdRule[] }>("/ssd-profiles/trace", { entries }),
+    replaySsdCommand: (id: string, command: SsdCommand) =>
+      http.post<SsdReplay>(`${profilePath(id)}/replay`, command),
+
     // Isolated virtual machines
     listVmTargets: (signal?: AbortSignal) => http.get<VmTarget[]>("/vms/targets", { signal }),
     getVmStatus: (target: VmTarget, signal?: AbortSignal) =>
@@ -171,7 +195,10 @@ export function createStudioApi(http: HttpClient) {
       http.post<VmStatus>("/vms/machines/update", { ...vmTargetInput(target), machine_id: machineId, ...input }),
     deleteVmMachine: (target: VmTarget, machineId: string) =>
       http.post<VmStatus>("/vms/machines/delete", { ...vmTargetInput(target), machine_id: machineId, confirmed: true }),
-    startVmMachine: (target: VmTarget, machineId: string, device?: { physical_disk_id: string; confirmed: true } | { nvme_controller_id: string; confirmed: true; win11_acceptance?: string }) =>
+    startVmMachine: (target: VmTarget, machineId: string, device?:
+      | { physical_disk_id: string; confirmed: true }
+      | { nvme_controller_id: string; confirmed: true; win11_acceptance?: string }
+      | { ssd_profile_id: string; ssd_profile_revision: string; confirmed: true }) =>
       http.post<VmStatus>("/vms/machines/start", { ...vmTargetInput(target), machine_id: machineId, ...device }),
     powerVm: (target: VmTarget, vmId: string, action: VmPowerAction) =>
       http.post<VmStatus>("/vms/power", { ...vmTargetInput(target), vm_id: vmId, ...action }),

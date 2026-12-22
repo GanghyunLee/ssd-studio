@@ -80,6 +80,7 @@ def expected_status(state, target):
     )
     return {
         **state,
+        "freeze_dry": False,
         "windows11": None,
         "environment_id": target,
         "error_code": None,
@@ -93,6 +94,7 @@ def expected_status(state, target):
                 "legacy": False,
                 "nvme_controller": None,
                 "nvme_recovery": None,
+                "ssd_profile": None,
             }
         ],
     }
@@ -115,6 +117,64 @@ def vm_api(make_studio, monkeypatch: pytest.MonkeyPatch):
     run = AsyncMock(return_value=reply(RUNNING))
     monkeypatch.setattr(studio.services.exec, "run_spec", run)
     return studio, f"ssh:{host.id}", run
+
+
+def test_ssd_profile_start_is_confirmed_versioned_and_private(vm_api) -> None:
+    studio, _, run = vm_api
+    rule = dict(
+        opcode=2,
+        nsid=0xFFFFFFFF,
+        cdw=[2, 0, 0, 0, 0, 0],
+        offset=0,
+        length=512,
+        payload="",
+        status=0,
+        data="ab" * 512,
+    )
+    client = studio.client
+    profile = client.post("/api/studio/ssd-profiles", json={"name": "A", "rules": [rule]}).json()
+    ref = {key: profile[key] for key in ("id", "name", "revision")}
+    url = f"{API}/machines/start"
+    body = dict(
+        _target(vm_api),
+        machine_id=MACHINE_ID,
+        confirmed=True,
+        ssd_profile_id=ref["id"],
+        ssd_profile_revision=ref["revision"],
+    )
+    for invalid in (
+        {"confirmed": False},
+        {"confirmed": 1},
+        {"ssd_profile_id": None},
+        {"ssd_profile_revision": None},
+        {"physical_disk_id": "a" * 64},
+        {"nvme_controller_id": "b" * 64},
+        {"profile_name": "x"},
+    ):
+        assert client.post(url, json={**body, **invalid}).status_code == 422
+    assert client.post(url, json=dict(body, ssd_profile_revision="0" * 64)).status_code == 409
+    assert client.post(url, json=dict(body, target_version="old")).status_code == 409
+    win = client.get(f"{API}/targets").json()[1]
+    assert (
+        client.post(
+            url, json=dict(body, environment_id=win["id"], target_version=win["target_version"])
+        ).status_code
+        == 422
+    )
+    run.assert_not_called()
+    run.return_value = reply(
+        dict(RUNNING, machine_id=MACHINE_ID, image=None, ssd_profile=ref, freeze_dry=True)
+    )
+    result = client.post(url, json=body).json()
+    assert result["instances"][0]["ssd_profile"] == ref
+    spec = run.await_args.args[0]
+    _, action, _ = _host_action(spec)
+    assert spec.stdin_prefix.endswith(studio.services.profiles.get(ref["id"]).binary())
+    assert isinstance(action, dict)
+    assert str(rule["data"]) not in str(action)
+    assert action["profile_size"] == 12 + 56 + 512
+    run.return_value = reply(RUNNING)
+    assert client.post(url, json=body).json()["state"] == "unknown"
 
 
 def test_targets_and_ssh_launch(vm_api) -> None:
@@ -547,6 +607,38 @@ def test_physical_disk_qmp_checks_distinguish_unnamed_drives(monkeypatch) -> Non
         blocks[1]["inserted"] = {**physical, **changed}
         with pytest.raises(ValueError):
             vm_host.check_blocks(None, record, "root", "media")
+
+
+def test_profile_qmp_checks_bind_disk_to_the_selected_revision(monkeypatch) -> None:
+    profile = {"id": "a" * 32, "revision": "b" * 64}
+    record = {"ssd_profile": profile}
+    root = {
+        "node-name": "ssdisk",
+        "file": "root",
+        "drv": "qcow2",
+        "ro": False,
+        "backing_file_depth": 0,
+    }
+    device = {
+        "node-name": "ssfreeze",
+        "drv": "null-co",
+        "ro": False,
+        "image": {"virtual-size": 1024**3},
+    }
+    blocks = [
+        {"device": "", "inserted": root},
+        {"device": "", "inserted": device, "qdev": vm_host.profile_device(profile)},
+    ]
+    monkeypatch.setattr(vm_host, "command", Mock(return_value=blocks))
+    assert vm_host.check_blocks(None, record, "root", "media") is None
+    for change in ({"drv": "host_device"}, {"image": {}}, {"ro": True}):
+        blocks[1]["inserted"] = {**device, **change}
+        with pytest.raises(ValueError):
+            vm_host.check_blocks(None, record, "root", "media")
+    blocks[1]["inserted"] = device
+    profile["revision"] = "c" * 64
+    with pytest.raises(ValueError):
+        vm_host.check_blocks(None, record, "root", "media")
 
 
 def test_windows_rechecks_after_qemu_open_and_quits_on_change(monkeypatch) -> None:
