@@ -117,6 +117,7 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
             title=body.title,
             cols=body.cols,
             rows=body.rows,
+            user_launch=True,
         )
 
     @router.patch("/terminals/{terminal_id}")

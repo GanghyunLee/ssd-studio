@@ -13,7 +13,7 @@ import asyncio
 import logging
 import re
 import secrets
-from collections.abc import Callable
+from collections.abc import Awaitable, Callable
 from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
@@ -47,6 +47,7 @@ ClearedReason = Literal["exited", "container_hop", "remote_hop", "device_changed
 TestDevicesCleared = Callable[[str, str], None]
 
 ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
+ResolveUserLaunch = Callable[[str, str | None], Awaitable[tuple[Environment, LaunchSpec]]]
 # (environment_id, command, cwd) → 명령 한 줄을 실행하고 끝나는 프로세스(산출물 터미널, docs 9.3)
 ResolveCommandLaunch = Callable[[str, str, str | None], tuple[Environment, LaunchSpec]]
 ResolveIntegration = Callable[[Environment, LaunchSpec, str | None, str, bool], LaunchSpec | None]
@@ -68,6 +69,7 @@ class TerminalService:
         *,
         backend: PtyBackend | None = None,
         on_test_devices_cleared: TestDevicesCleared | None = None,
+        resolve_user_launch: ResolveUserLaunch | None = None,
         resolve_command_launch: ResolveCommandLaunch | None = None,
         resolve_integration: ResolveIntegration | None = None,
     ) -> None:
@@ -78,6 +80,7 @@ class TerminalService:
         다른 콘솔 구현을 위한 것이며 기본값은 호스트 OS의 PTY다.
         """
         self._resolve_launch = resolve_launch
+        self._resolve_user_launch = resolve_user_launch
         self._resolve_command_launch = resolve_command_launch
         self._resolve_integration = resolve_integration
         self._notify_callback = notify
@@ -115,6 +118,7 @@ class TerminalService:
         command: str | None = None,
         artifact_id: str | None = None,
         deployment: tuple[ArtifactDeployment, str, LaunchSpec] | None = None,
+        user_launch: bool = False,
     ) -> Terminal:
         """새 셸이나 `command` 실행 전용 산출물 터미널을 연다(docs 9.3)."""
         if self._closed:
@@ -132,7 +136,10 @@ class TerminalService:
             if environment.id != environment_id or artifact_id is None:
                 raise InvalidRequestError("배포 터미널의 환경과 산출물이 필요하다.")
         elif command is None:
-            environment, spec = self._resolve_launch(environment_id, cwd)
+            if user_launch and self._resolve_user_launch:
+                environment, spec = await self._resolve_user_launch(environment_id, cwd)
+            else:
+                environment, spec = self._resolve_launch(environment_id, cwd)
         elif self._resolve_command_launch is None:
             raise UnavailableError("명령 터미널을 열 수 없다", code="unsupported")
         else:

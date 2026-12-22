@@ -129,6 +129,7 @@ export interface Environment {
   detail: string;
   available: boolean;
   shared_login?: boolean;
+  openssh_only?: boolean;
 }
 
 export interface SshHost {
@@ -140,6 +141,7 @@ export interface SshHost {
   identity_file: string | null;
   remote_shell: ShellFamily;
   shared_login?: boolean;
+  openssh_only?: boolean;
 }
 
 export interface ArtifactDeployment {

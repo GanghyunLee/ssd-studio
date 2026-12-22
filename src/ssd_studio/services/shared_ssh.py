@@ -17,14 +17,24 @@ if TYPE_CHECKING:
 
 class SharedSshHost:
     def __init__(
-        self, host: SshHost, known_hosts: Path, connected: Callable[[str], None] | None
+        self,
+        host: SshHost,
+        known_hosts: list[Path],
+        connected: Callable[[str], None] | None,
+        *,
+        password_only: bool = True,
     ) -> None:
         self.host = host
-        self._known_hosts = known_hosts
+        self.known_hosts = known_hosts
         self._connected = connected
+        self._password_only = password_only
         self._sessions: list[asyncssh.SSHClientConnection] = []
         self._owners: set[asyncio.Task[object]] = set()
         self._closed = False
+
+    @property
+    def has_shell(self) -> bool:
+        return bool(self._owners) and not self._closed
 
     def close(self) -> None:
         self._closed = True
@@ -51,11 +61,14 @@ class SharedSshHost:
                     self.host.port,
                     username=self.host.user,
                     config=None,
-                    known_hosts=str(self._known_hosts),
-                    client_keys=None,
-                    agent_path=None,
+                    known_hosts=[str(path) for path in self.known_hosts],
+                    client_keys=None if self._password_only else (),
+                    agent_path=None if self._password_only else (),
+                    agent_forwarding=False,
                     password=password,
-                    preferred_auth="password",
+                    preferred_auth="password"
+                    if self._password_only
+                    else "publickey,keyboard-interactive,password",
                     login_timeout=120,
                     keepalive_interval=15,
                     encoding=None,
@@ -81,9 +94,12 @@ class SharedSshHost:
                 "~/.ssh/known_hosts를 확인하세요."
             ) from exc
         except asyncssh.PermissionDenied as exc:
-            raise UnavailableError(
+            message = (
                 "SSH 비밀번호 인증에 실패했습니다. 사용자와 인증 방식을 확인하세요."
-            ) from exc
+                if self._password_only
+                else "SSH 인증에 실패했습니다. 호스트 설정에서 기본 OpenSSH를 선택할 수 있습니다."
+            )
+            raise UnavailableError(message) from exc
         except (OSError, asyncssh.Error, ValueError) as exc:
             raise UnavailableError("SSH 연결에 실패했거나 연결이 종료되었습니다.") from exc
         finally:

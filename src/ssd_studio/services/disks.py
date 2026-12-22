@@ -618,8 +618,12 @@ class DiskService:
         inventory = DiskInventory(environment_id=environment_id, machine=machine, note=note)
         try:
             target, command, inventory.platform = self._route(environment_id, machine)
-            if machine.startswith("ssh:") and self._environments.get(target).shared_login:
-                spec = self._environments.shared_launch(target, command)
+            spec = (
+                self._environments.ssh_disk_launch(target, command)
+                if machine.startswith("ssh:")
+                else None
+            )
+            if spec is not None:
                 result = await self._exec.run_spec(spec, timeout=QUERY_TIMEOUT)
             else:
                 result = await self._exec.run(target, command, timeout=QUERY_TIMEOUT)
@@ -745,14 +749,32 @@ class DiskService:
             self._check_devices(machine)
         return inventory
 
-    def forget(self, environment_id: str) -> None:
+    def forget(self, environment_id: str, *, login: bool = False) -> None:
         """그 machine의 목록(마지막 성공 목록 포함)을 버린다(SSH 호스트를 고치거나 지움). 지정의
         식별 기록은 남기고 다음 성공한 조회가 확인한다."""
         machine = machine_of(environment_id)
         self._cache.pop(machine, None)
         self._indexes = {k: v for k, v in self._indexes.items() if k[0] != machine}
         self._versions[machine] = self._versions.get(machine, 0) + 1
-        self._events.publish({"type": "disks_changed", "machine": machine})
+        event = {"type": "disks_changed", "machine": machine}
+        if login:
+            self._events.publish({**event, "invalidated": True})
+        else:
+            self._events.publish(event)
+
+    def ssh_connected(self, environment_id: str) -> None:
+        """Invalidate a pre-login inventory, including one still being fetched."""
+        running = self._running.get(environment_id)
+        if running is None:
+            self.forget(environment_id, login=True)
+        else:
+            generation = self._versions.get(environment_id, 0)
+
+            def invalidate(task: asyncio.Task[DiskInventory]) -> None:
+                if not task.cancelled() and self._versions.get(environment_id) == generation + 1:
+                    self.forget(environment_id, login=True)
+
+            running.add_done_callback(invalidate)
 
     async def aclose(self) -> None:
         tasks = list(self._running.values())

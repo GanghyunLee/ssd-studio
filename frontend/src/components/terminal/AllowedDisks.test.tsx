@@ -333,6 +333,24 @@ describe("test SSD disk list", () => {
     expect(within(panel).queryByRole("button", { name: "공유 로그인 설정" })).toBeNull();
   });
 
+  it("reloads the disk list when SSH connects while the first request is still pending", async () => {
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", shared_login: true });
+    const inventory = inventoryFixture({ machine: environment.id, environment_id: environment.id });
+    let finishFirst!: (value: DiskInventory) => void;
+    const beforeLogin = new Promise<DiskInventory>((resolve) => { finishFirst = resolve; });
+    let requests = 0;
+    const { panel } = await openList({
+      "GET /api/studio/terminals": [devShell, { ...testShell, environment }],
+      "GET /api/studio/environments": [environmentFixture(), environment],
+      "GET /api/studio/environments/ssh%3Arig/disks": () => ++requests === 1 ? beforeLogin : inventory,
+    });
+    expect(requests).toBe(1);
+    act(() => eventsSocket().receive({ type: "disks_changed", machine: environment.id, invalidated: true }));
+    expect(await within(panel).findByText("/dev/sda")).toBeInTheDocument();
+    await act(async () => finishFirst({ ...inventory, disks: [], error: "공유 로그인 대기 중" }));
+    expect(within(panel).getByText("/dev/sda")).toBeInTheDocument();
+  });
+
   it("opens a private SSH login and reloads the disk list after it finishes", async () => {
     const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote" });
     const shell = { ...testShell, environment };

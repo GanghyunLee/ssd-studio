@@ -16,7 +16,8 @@ import { groupEnvironments, LOCATION_META, unavailableReason } from "./environme
 function environmentItem(environment: Environment, onOpen: (environment: Environment) => void): MenuItem {
   const { Icon } = LOCATION_META[environment.location];
   const login = environment.kind === "ssh"
-    ? (environment.shared_login ? "공유 로그인" : "기본 OpenSSH · 디스크 별도 인증")
+    ? (environment.shared_login ? "공유 로그인"
+      : environment.openssh_only ? "기본 OpenSSH · 디스크 별도 인증" : "자동 SSH 로그인")
     : undefined;
   return {
     id: environment.id,

@@ -194,7 +194,7 @@ describe("TerminalWorkspace", () => {
     expect(cmd).toHaveTextContent("cmd.exe를 찾을 수 없음");
 
     const sshItem = within(menu).getByRole("menuitem", { name: /lab/ });
-    expect(sshItem).toHaveTextContent("기본 OpenSSH · 디스크 별도 인증");
+    expect(sshItem).toHaveTextContent("자동 SSH 로그인");
     await user.click(sshItem);
     await waitFor(() => expect(created).toEqual([{ environment_id: "ssh:lab", workspace_id: "w1" }]));
     expect(await screen.findByRole("tab", { name: /lab/, selected: true })).toBeInTheDocument();

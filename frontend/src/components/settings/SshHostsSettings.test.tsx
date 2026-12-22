@@ -80,7 +80,7 @@ describe("SshHostsSettings", () => {
     });
     expect(screen.getByRole("tab", { name: "SSH 호스트", selected: true })).toBeInTheDocument();
     const form = await screen.findByRole("form", { name: "lab 편집" });
-    expect(within(form).getByLabelText("로그인 방식")).toHaveValue("default");
+    expect(within(form).getByLabelText("로그인 방식")).toHaveValue("auto");
     expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 });

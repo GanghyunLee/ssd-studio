@@ -326,16 +326,18 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
           </select>
         </Field>
         <Field label="로그인 방식" className="ss-settings-ssh-form__wide"
-          hint={values.shared_login
+          hint={values.loginMode === "shared"
             ? "실제 주소와 사용자로 직접 연결합니다. 먼저 기본 방식에서 호스트 키를 확인하세요. ~/.ssh/config와 점프 호스트는 사용하지 않습니다. 터미널을 닫으면 공유가 끝납니다."
-            : "디스크와 VM은 별도로 인증합니다. 비밀번호로 직접 접속한다면 공유 로그인을 선택하세요."}>
-          <select className="ss-select" value={values.shared_login ? "shared" : "default"}
-            onChange={(event) => change("shared_login", event.currentTarget.value === "shared")}>
-            <option value="default">기본 OpenSSH</option>
+            : values.loginMode === "openssh" ? "시스템 OpenSSH 설정을 사용합니다. 디스크와 VM은 별도로 인증합니다."
+              : "호스트 키를 확인한 직접 연결은 터미널과 디스크가 인증을 공유합니다. 점프 호스트나 전용 키 파일은 OpenSSH를 사용합니다."}>
+          <select className="ss-select" value={values.loginMode}
+            onChange={(event) => change("loginMode", event.currentTarget.value as SshHostFormValues["loginMode"])}>
+            <option value="auto">자동 · 직접 연결은 터미널과 디스크 로그인 공유</option>
+            <option value="openssh">기본 OpenSSH</option>
             <option value="shared">공유 로그인 · 터미널 비밀번호로 디스크와 VM 연결</option>
           </select>
         </Field>
-        <Field label="키 파일" optional className="ss-settings-ssh-form__wide" hint={values.shared_login ? "별도 명령과 배포용입니다. 공유 로그인은 비밀번호를 사용합니다." : "비워 두면 ssh 기본 키와 ~/.ssh/config 설정을 사용합니다."}>
+        <Field label="키 파일" optional className="ss-settings-ssh-form__wide" hint={values.loginMode === "shared" ? "별도 명령과 배포용입니다. 공유 로그인은 비밀번호를 사용합니다." : "비워 두면 ssh 기본 키와 ~/.ssh/config 설정을 사용합니다."}>
           <input
             className="ss-input ss-input--mono"
             value={values.identity_file}

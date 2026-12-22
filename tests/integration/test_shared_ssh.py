@@ -3,17 +3,22 @@
 from __future__ import annotations
 
 import asyncio
+import subprocess
 from typing import Any
 from unittest.mock import Mock
 
 import asyncssh
+import httpx
 import pytest
 
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import NoInput, TerminalListTool, TerminalOpenInput, TerminalOpenTool
+from ssd_studio.api.auth import StudioAuth
+from ssd_studio.app import create_app
 from ssd_studio.errors import ConflictError
 from ssd_studio.services import create_services
+from ssd_studio.services import environments as environments_module
 from ssd_studio.services.disks import LINUX_COMMAND
 from ssd_studio.services.environments import SshHostSpec
 
@@ -26,6 +31,109 @@ class Server(asyncssh.SSHServer):
 
     def validate_password(self, username: str, password: str) -> bool:
         return username == "tester" and password == PASSWORD
+
+
+def test_automatic_mode_preserves_openssh_proxy_settings(tmp_path, monkeypatch) -> None:
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    (tmp_path / "known_hosts").write_bytes(b"127.0.0.1 " + key.export_public_key())
+    settings = b"hostname 127.0.0.1\nuser tester\nport 22\n"
+
+    def effective_config(argv, **options):
+        output = settings if "-F" in argv else settings + b"proxyjump gateway\n"
+        return subprocess.CompletedProcess(argv, 0, output, b"")
+
+    monkeypatch.setattr(environments_module, "run_quiet", effective_config)
+    host = environments_module.SshHost(id="stored", name="stored", host="127.0.0.1")
+    assert environments_module._automatic_ssh_target("ssh", host, tmp_path / "config") is None
+
+
+@pytest.mark.parametrize("saved_host", ["127.0.0.1", "rig-alias"])
+async def test_user_opens_saved_host_and_queries_disks_with_one_login(
+    tmp_path, monkeypatch, saved_host
+) -> None:
+    connections = set()
+    authentications = []
+
+    class PasswordServer(Server):
+        def validate_password(self, username: str, password: str) -> bool:
+            authentications.append(username)
+            return super().validate_password(username, password)
+
+    async def serve(process: asyncssh.SSHServerProcess[Any]) -> None:
+        connections.add(process.get_extra_info("connection"))
+        if process.command is None:
+            process.stdout.write(b"prompt> ")
+            await process.stdin.read()
+        elif process.command == LINUX_COMMAND:
+            process.stdout.write(b'@@lsblk\n{"blockdevices":[]}\n@@end\n')
+        else:
+            pytest.fail("unexpected SSH channel")
+        process.exit(0)
+
+    key = asyncssh.generate_private_key("ssh-ed25519")
+    async with (
+        asyncssh.listen(
+            "127.0.0.1",
+            0,
+            server_factory=PasswordServer,
+            process_factory=serve,
+            server_host_keys=[key],
+            encoding=None,
+        ) as server,
+        asyncio.timeout(25),
+    ):
+        port = server.get_port()
+        (tmp_path / "known_hosts").write_bytes(
+            f"[127.0.0.1]:{port} ".encode() + key.export_public_key()
+        )
+
+        def effective_config(argv, **options):
+            assert argv[1] == "-G"
+            effective_host = saved_host if "-F" in argv else "127.0.0.1"
+            config = f"hostname {effective_host}\nuser tester\nport {port}\n".encode()
+            return subprocess.CompletedProcess(argv, 0, config, b"")
+
+        services = create_services(tmp_path / "data")
+        envs = services.environments
+        envs.detect()
+        if envs._local().ssh is None:
+            await services.aclose()
+            pytest.skip("OpenSSH client unavailable")
+        monkeypatch.setattr(envs, "_ssh_config", tmp_path / "config")
+        monkeypatch.setattr(environments_module, "run_quiet", effective_config)
+        host = envs.create_ssh_host(
+            SshHostSpec(name="stored", host=saved_host, port=port, user="tester")
+        )
+        target = f"ssh:{host.id}"
+        auth = StudioAuth(port=8765)
+        app = create_app(services, auth=auth, frontend_dist=None)
+        base = "http://127.0.0.1:8765"
+        try:
+            async with httpx.AsyncClient(
+                transport=httpx.ASGITransport(app=app), base_url=base, headers={"Origin": base}
+            ) as client:
+                assert (await client.get(auth.bootstrap_path)).status_code == 303
+                response = await client.post(
+                    "/api/studio/terminals", json={"environment_id": target}
+                )
+                terminal = response.raise_for_status().json()
+                assert terminal["environment"]["shared_login"] and not host.shared_login
+                tid = terminal["id"]
+                while "비밀번호" not in services.terminals.read_output(tid):
+                    await services.terminals.wait_for_output(tid, 1)
+                route = f"/api/studio/environments/{target}/disks"
+                pending = (await client.get(route)).raise_for_status().json()
+                assert "공유 로그인" in pending["error"]
+                await services.terminals.write_user_input(tid, PASSWORD + "\r")
+                assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
+                assert (await client.get(route)).raise_for_status().json()["error"] is None
+                assert (
+                    await client.get(route, params={"refresh": True})
+                ).raise_for_status().json()["error"] is None
+                assert len(connections) == 1 and authentications == ["tester"]
+                assert PASSWORD not in services.terminals.read_output(tid)
+        finally:
+            await services.aclose()
 
 
 @pytest.mark.parametrize("failure", [None, "changed_key", "wrong_password"])

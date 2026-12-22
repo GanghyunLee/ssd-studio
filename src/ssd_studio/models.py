@@ -125,6 +125,7 @@ class Environment(_Model):
     detail: str = ""
     available: bool = True
     shared_login: bool = False
+    openssh_only: bool = False
 
 
 class SshHost(_Model):
@@ -136,6 +137,7 @@ class SshHost(_Model):
     identity_file: str | None = None
     remote_shell: ShellFamily = "posix"
     shared_login: bool = False
+    openssh_only: bool = False
 
 
 class ArtifactDeployment(_Model):

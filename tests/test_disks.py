@@ -77,6 +77,9 @@ class FakeEnvironments:
     def shell_family(self, environment_id: str) -> str:
         return FAMILIES[environment_id]
 
+    def ssh_disk_launch(self, environment_id: str, command: str) -> None:
+        return None
+
 
 class FakeExec:
     """조회 명령을 기록하고 `output`을 돌려준다. `gate`가 있으면 열릴 때까지 기다린다."""

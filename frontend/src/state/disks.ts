@@ -65,6 +65,10 @@ export function useDiskLists(environmentIds: readonly string[]) {
 
   useStudioEvents(["disks_changed"], (event) => {
     const shown = new Set(key.split("\n"));
+    if (event?.invalidated === true && typeof event.machine === "string" && shown.has(event.machine)) {
+      void load(event.machine);
+      return;
+    }
     for (const [environmentId, list] of Object.entries(listsRef.current)) {
       if (!shown.has(environmentId)) continue;
       // `null`: the socket (re)opened and an announcement may have been missed.

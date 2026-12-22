@@ -110,6 +110,7 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
     exec_service = ExecService(environments)
     terminals = TerminalService(
         resolve_launch=environments.terminal_launch,
+        resolve_user_launch=environments.user_terminal_launch,
         resolve_command_launch=environments.command_terminal_launch,
         resolve_integration=environments.integrated_terminal_launch,
         notify=lambda: events.publish({"type": "terminals_changed"}),
@@ -122,7 +123,7 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
     # 지정을 먼저 지우고(그 터미널은 다시 지정할 수 없다) 그 machine의 목록을 버린다.
     environments.add_host_listener(terminals.host_changed)
     environments.add_host_listener(disks.forget)
-    environments.on_ssh_connected = disks.forget
+    environments.on_ssh_connected = disks.ssh_connected
     return StudioServices(
         data_dir=root,
         state=state,

@@ -23,7 +23,7 @@ from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
-from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
+from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import (
     Environment,
     EnvironmentKind,
@@ -85,11 +85,14 @@ class SshHostSpec(BaseModel):
     identity_file: str | None = Field(default=None, max_length=1024)
     remote_shell: ShellFamily = "posix"
     shared_login: bool = False
+    openssh_only: bool = False
 
     @model_validator(mode="after")
     def _shared_user(self) -> SshHostSpec:
         if self.shared_login and not self.user:
             raise ValueError("공유 로그인에는 SSH 사용자 이름이 필요합니다.")
+        if self.shared_login and self.openssh_only:
+            raise ValueError("SSH 로그인 방식을 하나만 선택하세요.")
         return self
 
     @field_validator("name")
@@ -173,6 +176,7 @@ class EnvironmentService:
         self._protected = protected_env or ProtectedEnv()
         self._host_listeners: list[Callable[[str], None]] = []
         self._shared: dict[str, SharedSshHost] = {}
+        self._automatic_ssh: dict[str, SharedSshHost] = {}
         self.add_host_listener(self._disconnect)
         self.on_ssh_connected: Callable[[str], None] | None = None
 
@@ -180,6 +184,9 @@ class EnvironmentService:
         shared = self._shared.pop(environment_id, None)
         if shared:
             shared.close()
+        automatic = self._automatic_ssh.pop(environment_id, None)
+        if automatic:
+            automatic.close()
 
     def shared_launch(self, environment_id: str, command: str | None = None) -> LaunchSpec:
         host = self._ssh_host_for(environment_id)
@@ -187,11 +194,19 @@ class EnvironmentService:
             raise InvalidRequestError("공유 로그인 환경이 아닙니다.")
         if environment_id not in self._shared:
             self._shared[environment_id] = SharedSshHost(
-                host, self._ssh_config.with_name("known_hosts"), self.on_ssh_connected
+                host, [self._ssh_config.with_name("known_hosts")], self.on_ssh_connected
             )
         return LaunchSpec(
             [], host.remote_shell, shared_ssh=self._shared[environment_id], ssh_command=command
         )
+
+    def ssh_disk_launch(self, environment_id: str, command: str) -> LaunchSpec | None:
+        if self._ssh_host_for(environment_id).shared_login:
+            return self.shared_launch(environment_id, command)
+        shared = self._automatic_ssh.get(environment_id)
+        if shared and shared.has_shell:
+            return LaunchSpec([], shared.host.remote_shell, shared_ssh=shared, ssh_command=command)
+        return None
 
     def add_host_listener(self, listener: Callable[[str], None]) -> None:
         """SSH 호스트의 접속 설정(host·port·user·identity_file·remote_shell)을 고치거나 호스트를
@@ -262,6 +277,32 @@ class EnvironmentService:
         """대화형 셸 실행 명세. SSH는 cwd를 무시한다(원격 경로를 알 수 없다)."""
         environment, spec = self._terminal_spec(environment_id, cwd)
         return environment, replace(spec, unset_env=self._protected.names)
+
+    async def user_terminal_launch(
+        self, environment_id: str, cwd: str | None
+    ) -> tuple[Environment, LaunchSpec]:
+        if not environment_id.startswith("ssh:"):
+            return self.terminal_launch(environment_id, cwd)
+        host = self._ssh_host_for(environment_id)
+        ssh = self._local().ssh
+        if host.shared_login or host.openssh_only or host.identity_file or ssh is None:
+            return self.terminal_launch(environment_id, cwd)
+
+        automatic = await asyncio.to_thread(_automatic_ssh_target, ssh, host, self._ssh_config)
+        if self._ssh_host_for(environment_id) != host:
+            return self.terminal_launch(environment_id, cwd)
+        shared = self._automatic_ssh.get(environment_id)
+        same_connection = shared is not None and automatic == (shared.host, shared.known_hosts)
+        if shared and shared.has_shell and not same_connection:
+            raise ConflictError("SSH 설정이 바뀌었습니다. 공유 터미널을 닫고 다시 접속하세요.")
+        if automatic is None:
+            return self.terminal_launch(environment_id, cwd)
+        target, known_hosts = automatic
+        if shared is None or not same_connection:
+            shared = SharedSshHost(target, known_hosts, self.on_ssh_connected, password_only=False)
+            self._automatic_ssh[environment_id] = shared
+        environment = _ssh_environment(host, ssh).model_copy(update={"shared_login": True})
+        return environment, LaunchSpec([], host.remote_shell, shared_ssh=shared)
 
     def integrated_terminal_launch(
         self,
@@ -647,7 +688,58 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         detail=detail if ssh else f"{detail} (ssh 클라이언트 없음)",
         available=ssh is not None,
         shared_login=host.shared_login,
+        openssh_only=host.openssh_only or bool(host.identity_file),
     )
+
+
+def _automatic_ssh_target(
+    ssh: str, host: SshHost, user_config: Path
+) -> tuple[SshHost, list[Path]] | None:
+    """Resolve a direct OpenSSH destination without changing its other connection options."""
+    import asyncssh
+
+    options = [*_ssh_options(host), "--", host.host]
+    try:
+        effective = run_quiet([ssh, "-G", *options], timeout=3)
+        defaults = run_quiet([ssh, "-G", "-F", "none", *options], timeout=3)
+        if effective.returncode or defaults.returncode:
+            return None
+        endpoint = (b"hostname ", b"user ", b"port ")
+        effective_lines = effective.stdout.splitlines()
+        if [line for line in effective_lines if not line.startswith(endpoint)] != [
+            line for line in defaults.stdout.splitlines() if not line.startswith(endpoint)
+        ]:
+            return None
+        settings = dict(
+            line.split(" ", 1) for line in effective.stdout.decode().splitlines() if " " in line
+        )
+        hostname = settings["hostname"].removeprefix("[").removesuffix("]")
+        user = settings["user"]
+        port = int(settings["port"])
+        global_dir = (
+            Path(os.environ.get("PROGRAMDATA", "C:/ProgramData")) / "ssh"
+            if _IS_WINDOWS
+            else Path("/etc/ssh")
+        )
+        paths = [
+            user_config.with_name("known_hosts"),
+            user_config.with_name("known_hosts2"),
+            global_dir / "ssh_known_hosts",
+            global_dir / "ssh_known_hosts2",
+        ]
+        known_hosts = [path for path in paths if path.is_file()]
+        if known_hosts:
+            name = hostname if port == 22 else f"[{hostname}]:{port}"
+            keys, authorities, *_ = asyncssh.read_known_hosts(
+                [str(path) for path in known_hosts]
+            ).match(name, "", None)
+            if keys or authorities:
+                return host.model_copy(
+                    update={"host": hostname, "user": user, "port": port}
+                ), known_hosts
+    except (OSError, subprocess.TimeoutExpired, ValueError, KeyError, asyncssh.Error):
+        pass
+    return None
 
 
 def _ssh_options(host: SshHost) -> list[str]:
