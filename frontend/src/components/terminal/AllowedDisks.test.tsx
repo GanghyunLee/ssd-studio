@@ -314,7 +314,7 @@ describe("test SSD disk list", () => {
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
     const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
     const panel = within(bar).getByRole("region", { name: "디스크 목록" });
-    return { user, bar, panel, puts, calls: rendered.calls };
+    return { user, bar, panel, puts, calls: rendered.calls, openSettings: rendered.shell.openSettings };
   }
 
   const diskGets = (calls: FetchCall[]) => calls.filter((call) => call.method === "GET" && call.path === DISKS_PATH);
@@ -330,6 +330,7 @@ describe("test SSD disk list", () => {
     });
     await within(panel).findByText(/공유 로그인 대기 중/);
     expect(within(panel).queryByRole("button", { name: "SSH로 로그인해 조회" })).toBeNull();
+    expect(within(panel).queryByRole("button", { name: "공유 로그인 설정" })).toBeNull();
   });
 
   it("opens a private SSH login and reloads the disk list after it finishes", async () => {
@@ -339,12 +340,14 @@ describe("test SSD disk list", () => {
     let list = inventoryFixture({
       machine: environment.id, environment_id: environment.id, disks: [], note: null, error: "SSH 키 인증 실패",
     });
-    const { user, panel } = await openList({
+    const { user, panel, openSettings } = await openList({
       "GET /api/studio/terminals": [devShell, shell],
       "GET /api/studio/environments": [environmentFixture(), environment],
       [`GET ${sshDisksPath}`]: () => list,
     });
     await within(panel).findByText(/SSH 키 인증 실패/);
+    await user.click(within(panel).getByRole("button", { name: "공유 로그인 설정" }));
+    expect(openSettings).toHaveBeenCalledWith({ sshHostId: "rig" });
     await user.click(within(panel).getByRole("button", { name: "SSH로 로그인해 조회" }));
     const dialog = within(screen.getByRole("dialog", { name: "SSH로 디스크 조회" }));
     const queryId = `ssh-disk-query:${environment.id}`;

@@ -2,6 +2,7 @@ import { Plus, TriangleExclamationPoint, X } from "lucide-react";
 import { useId, useMemo, useState, type FormEvent } from "react";
 import type { Terminal, TestDevicesClearedReason } from "../../api";
 import type { DiskList } from "../../state/disks";
+import { useShell } from "../layout/shellContext";
 import { Button } from "../ui/Button";
 import { describeDisk, diskIndex, type DiskIndex } from "./disks";
 import { DiskListPanel, DiskWarning, SYSTEM_DISK_WARNING } from "./DiskListPanel";
@@ -51,6 +52,7 @@ export interface AllowedDisksProps {
 }
 
 export function AllowedDisks({ terminal, disks, onRefreshDisks, onReloadDisks, onChange }: AllowedDisksProps) {
+  const { openSettings } = useShell();
   const [draft, setDraft] = useState("");
   const [busy, setBusy] = useState(false);
   const [sshQueryOpen, setSshQueryOpen] = useState(false);
@@ -67,7 +69,7 @@ export function AllowedDisks({ terminal, disks, onRefreshDisks, onReloadDisks, o
   // System disks still come from the last successful list when the current one failed.
   const detection = listed ? inventory : (inventory?.last_good ?? null);
   const index = useMemo(() => diskIndex(detection, gitbash), [detection, gitbash]);
-  const ssh = terminal.environment.kind === "ssh";
+  const basicSsh = terminal.environment.kind === "ssh" && !terminal.environment.shared_login;
   const typedSystem = value !== "" && index.system(value).length > 0;
 
   async function update(next: string[], disksVersion?: number, requireDiskInventory?: boolean): Promise<boolean> {
@@ -168,7 +170,8 @@ export function AllowedDisks({ terminal, disks, onRefreshDisks, onReloadDisks, o
         requireInventory={requireInventory}
         onPick={(path) => void update([...devices, path], listVersion)}
         onRefresh={onRefreshDisks}
-        onSshLogin={ssh && !terminal.environment.shared_login ? () => setSshQueryOpen(true) : undefined}
+        onSshLogin={basicSsh ? () => setSshQueryOpen(true) : undefined}
+        onSshSettings={basicSsh ? () => openSettings({ sshHostId: terminal.environment.id.slice("ssh:".length) }) : undefined}
       />
       {sshQueryOpen && (
         <SshDiskQueryDialog terminal={terminal} onFinished={onReloadDisks} onClose={() => setSshQueryOpen(false)} />

@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { describe, expect, it } from "vitest";
 import type { SshHost } from "../../api";
 import { renderStudio } from "../../test/harness";
+import { SettingsDialog } from "./SettingsDialog";
 import { SshHostsSettings } from "./SshHostsSettings";
 
 const lab: SshHost = {
@@ -71,5 +72,15 @@ describe("SshHostsSettings", () => {
     await user.click(within(form).getByRole("button", { name: "저장" }));
 
     await waitFor(() => expect(updates).toEqual([expect.objectContaining({ name: "lab", remote_shell: "powershell", shared_login: true })]));
+  });
+
+  it("opens the requested SSH host directly in its edit form", async () => {
+    const { calls } = renderStudio(<SettingsDialog initialTarget={{ sshHostId: "h1" }} onClose={() => {}} />, {
+      routes: { "GET /api/studio/ssh-hosts": [{ ...lab, id: "h2", name: "other" }, lab] },
+    });
+    expect(screen.getByRole("tab", { name: "SSH 호스트", selected: true })).toBeInTheDocument();
+    const form = await screen.findByRole("form", { name: "lab 편집" });
+    expect(within(form).getByLabelText("로그인 방식")).toHaveValue("default");
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
   });
 });

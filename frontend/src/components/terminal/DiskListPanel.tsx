@@ -14,7 +14,7 @@ function diskListFailure(list: DiskList | undefined, sshLogin: boolean, requireI
   const reason = list?.inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
   if (!reason) return null;
   const hint = sshLogin
-    ? "SSH로 로그인해 다시 조회할 수 있습니다. 터미널 로그인을 함께 쓰려면 설정 › SSH 호스트에서 공유 로그인을 켜고 새 터미널을 여세요."
+    ? "기본 OpenSSH에서는 디스크 조회에 별도 인증이 필요합니다. 터미널 인증을 사용하려면 공유 로그인을 설정하고 새 터미널을 여세요."
     : requireInventory ? "목록을 새로고침하세요." : "장치 경로를 직접 입력할 수 있습니다.";
   return `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. ${hint}`;
 }
@@ -40,10 +40,11 @@ export interface DiskListPanelProps {
   onPick: (path: string) => void;
   onRefresh: () => void;
   onSshLogin?: () => void;
+  onSshSettings?: () => void;
 }
 
 /** Disks to pick from (a disk or NVMe controller `path`); a system disk takes a confirming click. */
-export function DiskListPanel({ list, index, devices, locked, requireInventory, onPick, onRefresh, onSshLogin }: DiskListPanelProps) {
+export function DiskListPanel({ list, index, devices, locked, requireInventory, onPick, onRefresh, onSshLogin, onSshSettings }: DiskListPanelProps) {
   const [confirming, setConfirming] = useState<string | null>(null);
   const inventory = list?.inventory ?? null;
   const failure = diskListFailure(list, Boolean(onSshLogin), requireInventory);
@@ -148,6 +149,11 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
         {onSshLogin && (
           <Button size="sm" variant="secondary" disabled={list?.loading} onClick={onSshLogin}>
             SSH로 로그인해 조회
+          </Button>
+        )}
+        {failure && onSshSettings && (
+          <Button size="sm" variant="secondary" onClick={onSshSettings}>
+            공유 로그인 설정
           </Button>
         )}
       </div>

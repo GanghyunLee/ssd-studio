@@ -35,15 +35,18 @@ type Editing =
 
 export function SshHostsSettings({
   initialAddFormFocusRef,
+  initialEditHostId,
 }: {
   initialAddFormFocusRef?: RefObject<HTMLInputElement | null>;
+  initialEditHostId?: string;
 }) {
   const api = useApi();
   const notify = useNotify();
   const hosts = useResource("ssh-hosts", (signal) => api.listSshHosts(signal));
   useStudioEvents(["environments_changed"], hosts.reload);
   const [editing, setEditing] = useState<Editing>(
-    initialAddFormFocusRef ? { mode: "create", nameRef: initialAddFormFocusRef } : null,
+    initialAddFormFocusRef ? { mode: "create", nameRef: initialAddFormFocusRef }
+      : initialEditHostId ? { mode: "edit", hostId: initialEditHostId } : null,
   );
   const [importOpen, setImportOpen] = useState(false);
   const [deleting, setDeleting] = useState<SshHost | null>(null);

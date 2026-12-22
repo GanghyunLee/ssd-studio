@@ -15,10 +15,15 @@ import { groupEnvironments, LOCATION_META, unavailableReason } from "./environme
 
 function environmentItem(environment: Environment, onOpen: (environment: Environment) => void): MenuItem {
   const { Icon } = LOCATION_META[environment.location];
+  const login = environment.kind === "ssh"
+    ? (environment.shared_login ? "공유 로그인" : "기본 OpenSSH · 디스크 별도 인증")
+    : undefined;
   return {
     id: environment.id,
     label: environment.label,
-    description: environment.available ? environment.detail || undefined : unavailableReason(environment),
+    description: environment.available
+      ? [environment.detail, login].filter(Boolean).join(" · ") || undefined
+      : unavailableReason(environment),
     icon: (
       <span className="ss-location-icon" data-location={environment.location}>
         <Icon size={14} aria-hidden />

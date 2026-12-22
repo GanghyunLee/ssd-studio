@@ -12,7 +12,7 @@ import { ProvidersSettings } from "./ProvidersSettings";
 import { SshHostsSettings } from "./SshHostsSettings";
 
 type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "cli" | "about";
-export type SettingsTarget = SettingsSection | "ssh-add";
+export type SettingsTarget = SettingsSection | "ssh-add" | { sshHostId: string };
 
 const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
   { id: "general", label: "일반", Icon: SlidersHorizontal },
@@ -36,7 +36,8 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
   const { features } = useBootstrap();
   const sections = SECTIONS.filter(({ id }) => id !== "cli" || features.sds_cli);
   const addingSshHost = target === "ssh-add";
-  const active = addingSshHost ? "ssh" : target;
+  const editingSshHost = typeof target === "object" ? target.sshHostId : undefined;
+  const active = typeof target === "object" || addingSshHost ? "ssh" : target;
   const baseId = useId();
   const tabRefs = useRef<Partial<Record<SettingsSection, HTMLButtonElement | null>>>({});
   const initialTabRef = useRef<HTMLButtonElement | null>(null);
@@ -118,7 +119,12 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
         tabIndex={0}
       >
         {active === "general" && <GeneralSettings />}
-        {active === "ssh" && <SshHostsSettings initialAddFormFocusRef={addingSshHost ? sshNameRef : undefined} />}
+        {active === "ssh" && (
+          <SshHostsSettings
+            initialAddFormFocusRef={addingSshHost ? sshNameRef : undefined}
+            initialEditHostId={editingSshHost}
+          />
+        )}
         {active === "environments" && <EnvironmentsSettings />}
         {active === "artifacts" && <ArtifactsSettings />}
         {active === "providers" && <ProvidersSettings />}
