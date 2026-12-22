@@ -106,7 +106,7 @@ export function VmGraphicsDialog({ target, vmId, name, guest, available, onClose
           화면에 맞춤
         </label>
         <Button size="sm" onClick={() => setExpanded((value) => !value)}>{expanded ? "원래 크기" : "크게 보기"}</Button>
-        {(guest === "windows-server-2025" || guest === "windows-10") && (
+        {(guest === "windows-server-2025" || guest === "windows-10" || guest === "windows-11") && (
           <Button size="sm" disabled={!available || state !== "connected"} onClick={() => {
             const client = clientRef.current;
             if (!available || state !== "connected" || !client) return;

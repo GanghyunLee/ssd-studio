@@ -792,12 +792,20 @@ describe("AgentChat", () => {
     expect(screen.queryByText("Ubuntu 콘솔")).not.toBeInTheDocument();
     act(() => {
       stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      const usage = { input_tokens: 35_000, output_tokens: 700 };
+      stream.send({ type: "usage", run_id: "r1", usage });
+      stream.send({ type: "context_usage", run_id: "r1", usage, context_window: 51_000 });
       stream.send({ type: "message_completed", run_id: "r1", message: {
         role: "assistant", id: "m2", content: "## 빌드 계획", tool_calls: [],
       } });
       stream.send({ type: "run_completed", run_id: "r1" });
     });
     expect(await screen.findByRole("heading", { name: "빌드 계획" })).toBeVisible();
+    const meter = screen.getByRole("meter", { name: "컨텍스트 사용량" });
+    expect(meter).toHaveTextContent("컨텍스트70%");
+    expect(meter.querySelector(".alc-context-fill")).toHaveStyle({ width: "70%" });
+    await user.hover(meter);
+    expect(meter).toHaveAttribute("title", "컨텍스트 35.7k 토큰");
     await waitFor(() => expect(activities.at(-1)).toBe("completed"));
   });
 

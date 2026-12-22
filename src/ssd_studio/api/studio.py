@@ -120,6 +120,12 @@ class VmMachineCreate(VmMachineParameters, VmMutation):
 
     @model_validator(mode="after")
     def _validate_guest(self) -> Self:
+        if self.guest == "windows-11" and (
+            self.cpus < 2 or self.disk_gb < 64 or self.force_tcg or self.memory_mb < 4096
+        ):
+            raise ValueError(
+                "Windows 11에는 KVM, 2 vCPU, 4096 MiB RAM과 64 GiB 디스크가 필요합니다."
+            )
         if self.guest != "linux" and (self.memory_mb < 4096 or self.disk_gb < 32):
             raise ValueError("Windows에는 4096 MiB RAM과 32 GiB 디스크가 필요합니다.")
         return self

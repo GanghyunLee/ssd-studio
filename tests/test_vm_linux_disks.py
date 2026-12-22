@@ -16,6 +16,8 @@ from unittest.mock import MagicMock, Mock, call
 
 import pytest
 
+from ssd_studio.services.vm_host import PFLASH_FDSETS
+
 
 class Conflict(Exception):
     pass
@@ -28,7 +30,9 @@ def host(tmp_path, monkeypatch):
     with monkeypatch.context() as patch:
         patch.setattr(sys, "platform", "linux")
         patch.setitem(sys.modules, "fcntl", fcntl)
-        adapter = runpy.run_path(str(source), init_globals={"Conflict": Conflict})
+        adapter = runpy.run_path(
+            str(source), init_globals={"Conflict": Conflict, "PFLASH_FDSETS": PFLASH_FDSETS}
+        )
     vm = adapter["physical_disks"].__globals__
     devices = tmp_path / "dev"
     sys_devices = tmp_path / "sys" / "devices"

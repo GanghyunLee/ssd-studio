@@ -8,6 +8,7 @@ import json
 import shlex
 import sys
 import time
+import zlib
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
 from dataclasses import replace
@@ -78,6 +79,7 @@ def expected_status(state, target):
     )
     return {
         **state,
+        "windows11": None,
         "environment_id": target,
         "error_code": None,
         "started_vm_id": None,
@@ -628,6 +630,10 @@ def test_persistent_vm_routes_use_fixed_host_actions(vm_api, route, action, data
         {"memory_mb": 65537},
         {"disk_gb": 0},
         {"guest": "unknown"},
+        {"guest": "windows-11", "memory_mb": 4095, "disk_gb": 64},
+        {"guest": "windows-11", "memory_mb": 4096, "disk_gb": 63},
+        {"guest": "windows-11", "memory_mb": 4096, "disk_gb": 64, "cpus": 1},
+        {"guest": "windows-11", "memory_mb": 4096, "disk_gb": 64, "force_tcg": True},
         {"guest": "windows-server-2025", "memory_mb": 4095, "disk_gb": 32},
         {"guest": "windows-server-2025", "memory_mb": 4096, "disk_gb": 31},
         {"args": ["-nic", "user"]},
@@ -756,7 +762,13 @@ def _stub_pipe(vm_api, monkeypatch, source: str) -> list[LaunchSpec]:
     @asynccontextmanager
     async def launch(spec: LaunchSpec) -> AsyncIterator[ExecPipe]:
         seen.append(spec)
-        async with open_pipe(replace(spec, argv=[sys.executable, "-I", "-c", source])) as pipe:
+        # Substitute the remote controller but exercise the real Linux bootstrap and binary framing.
+        bootstrap = shlex.split(spec.argv[-1])[-2]
+        assert b"def launch_win11(" in zlib.decompress(spec.stdin_prefix)
+        stub = zlib.compress(source.encode()).ljust(len(spec.stdin_prefix))
+        async with open_pipe(
+            replace(spec, argv=[sys.executable, "-I", "-c", bootstrap], stdin_prefix=stub)
+        ) as pipe:
             yield pipe
 
     monkeypatch.setattr(studio.services.exec, "open_pipe", launch)
@@ -1031,3 +1043,25 @@ def test_nvme_ssh_selection_and_recovery(vm_api):
         )
     run.return_value = ExecResult(exit_code=255, stdout="", stderr="disconnect", duration_ms=1)
     assert client.get(f"{API}/status", params=target).json()["state"] == "unknown"
+
+
+def test_win11_ssh_and_windows_boundary(vm_api, monkeypatch):
+    studio, _, run = vm_api
+    monkeypatch.setattr(sys, "frozen", True, raising=False)
+    client = studio.client
+    linux, windows = client.get(f"{API}/targets").json()
+    request = dict(MACHINE, guest="windows-11", memory_mb=4096, disk_gb=64)
+
+    def create(target, version):
+        return client.post(
+            f"{API}/machines/create",
+            json=dict(request, environment_id=target["id"], target_version=version),
+        )
+
+    assert create(windows, windows["target_version"]).status_code == 422
+    assert create(linux, "stale").status_code == 409
+    run.assert_not_called()
+    assert create(linux, linux["target_version"]).status_code == 200
+    spec = run.call_args.args[0]
+    assert len(spec.argv[-1]) < 8192 and b"def launch_win11(" in zlib.decompress(spec.stdin_prefix)
+    assert _host_action(spec) == ["create", request, False]

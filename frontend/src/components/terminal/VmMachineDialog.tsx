@@ -7,6 +7,7 @@ import { Field } from "../ui/Field";
 
 export const VM_GUEST_LABELS: Record<VmGuest, string> = {
   linux: "Linux",
+  "windows-11": "Windows 11 x64",
   "windows-10": "Windows 10 x64",
   "windows-server-2025": "Windows Server 2025",
 };
@@ -17,23 +18,26 @@ interface VmMachineDialogProps {
   diskLimit: number;
   graphics: boolean;
   windowsHost: boolean;
+  win11Block: string | null;
+  approved?: string;
   available: boolean;
   onClose: () => void;
   onSave: (input: VmMachineInput) => Promise<void>;
 }
 
-export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHost, available, onClose, onSave }: VmMachineDialogProps) {
+export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHost, win11Block, approved, available, onClose, onSave }: VmMachineDialogProps) {
   const formId = useId();
   const [iso, setIso] = useState(machine?.iso ?? "");
   const [boot, setBoot] = useState(machine?.boot ?? "iso");
   const [guest, setGuest] = useState<VmGuest>(machine?.guest ?? "linux");
   const [saving, setSaving] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const win11 = guest === "windows-11";
   const windowsGuest = guest !== "linux";
   const windowsOnWindows = windowsGuest && windowsHost;
   const minMemory = windowsGuest ? 4096 : 256;
-  const minDisk = windowsGuest ? 32 : 1;
-  const canSave = available && (!!machine || (diskLimit >= minDisk && (!windowsGuest || graphics)));
+  const minDisk = win11 ? 64 : windowsGuest ? 32 : 1;
+  const canSave = available && (!win11 || (!win11Block && graphics)) && (!!machine || (diskLimit >= minDisk && (!windowsGuest || graphics)));
 
   async function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
@@ -81,19 +85,27 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
         <Field label="VM 이름">
           <input className="ss-input" name="name" required maxLength={64} defaultValue={machine?.name} />
         </Field>
-        <Field label="게스트 프로필" hint={windowsGuest ? "x86-64 BIOS 설치 ISO, 그래픽 콘솔, 메모리 4096 MiB 및 디스크 32 GiB 이상이 필요합니다." : undefined}>
+        <Field label="게스트 프로필" hint={win11 ? "Linux KVM · UEFI Secure Boot · TPM 2.0 · 그래픽 필수 · 2 vCPU, 4096 MiB, 64 GiB 이상" : windowsGuest ? "x86-64 BIOS 설치 ISO, 그래픽 콘솔, 메모리 4096 MiB 및 디스크 32 GiB 이상이 필요합니다." : undefined}>
           {machine ? (
             <input className="ss-input" value={VM_GUEST_LABELS[guest]} readOnly />
           ) : (
             <select className="ss-select" value={guest} onChange={(event) => setGuest(event.target.value as VmGuest)}>
               <option value="linux">{VM_GUEST_LABELS.linux}</option>
               <option value="windows-10">{VM_GUEST_LABELS["windows-10"]}</option>
+              <option value="windows-11">{VM_GUEST_LABELS["windows-11"]}</option>
               <option value="windows-server-2025">{VM_GUEST_LABELS["windows-server-2025"]}</option>
             </select>
           )}
         </Field>
+        {win11 && (
+          <div className="ss-muted">
+            {win11Block ? <strong role="alert">{win11Block}</strong> : <span>관리자 검토 구성 · {approved}. 게스트 인식은 설치 후 확인하세요.</span>}
+            <div>네트워크가 없습니다. Home·개인용 Pro 초기 설정에는 인터넷과 Microsoft 계정이 필요합니다. 승인된 오프라인 설치 ISO를 사용하세요.</div>
+            <div>BitLocker 복구 키를 별도 보관하고 종료 후 디스크·설정·UEFI 변수·TPM 상태를 함께 백업하세요.</div>
+          </div>
+        )}
         {!machine && windowsGuest && !graphics && <p>이 실행 대상에서 그래픽 콘솔을 사용할 수 없습니다.</p>}
-        {!machine && windowsGuest && diskLimit < minDisk && <p>{VM_GUEST_LABELS[guest]} VM을 만들려면 실행 대상에 32 GiB 이상의 여유 공간이 필요합니다.</p>}
+        {!machine && windowsGuest && diskLimit < minDisk && <p>{VM_GUEST_LABELS[guest]} VM을 만들려면 실행 대상에 {minDisk} GiB 이상의 여유 공간이 필요합니다.</p>}
         <Field label="설치 ISO">
           <select
             className="ss-select"
@@ -106,7 +118,7 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
             {isos.map((name) => <option key={name}>{name}</option>)}
           </select>
         </Field>
-        <Field label="부팅 순서" hint={iso && boot === "iso" ? "전원을 켤 때는 ISO에서, 재부팅할 때는 디스크에서 시작합니다. 설치 후 ISO를 분리하세요." : undefined}>
+        <Field label="부팅 순서" hint={iso && boot === "iso" ? win11 ? "처음에만 DVD 부팅 키를 누르세요. 재부팅 때는 기다리고 설치 후 ISO를 분리하세요." : "전원을 켤 때는 ISO에서, 재부팅할 때는 디스크에서 시작합니다. 설치 후 ISO를 분리하세요." : undefined}>
           <select className="ss-select" value={iso ? boot : "disk"} onChange={(event) => setBoot(event.target.value as VmMachine["boot"])}>
             <option value="iso" disabled={!iso}>ISO 우선</option>
             <option value="disk">디스크 우선</option>
@@ -117,20 +129,20 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
             <input key={guest} className="ss-input" name="memory_mb" type="number" required min={minMemory} max={65_536} defaultValue={machine?.memory_mb ?? (windowsGuest ? 4096 : 2048)} />
           </Field>
           <Field label="CPU 수">
-            <input key={guest} className="ss-input" name="cpus" type="number" required min={1} max={32} defaultValue={machine?.cpus ?? (windowsOnWindows ? 1 : 2)} />
+            <input key={guest} className="ss-input" name="cpus" type="number" required min={win11 ? 2 : 1} max={32} defaultValue={machine?.cpus ?? (!win11 && windowsOnWindows ? 1 : 2)} />
           </Field>
           <Field label="디스크 용량 (GiB)">
             <input key={guest} className="ss-input" name="disk_gb" type="number" required min={minDisk} max={machine ? 2048 : diskLimit} readOnly={!!machine} defaultValue={machine?.disk_gb ?? Math.min(windowsGuest ? 64 : 24, diskLimit)} />
           </Field>
         </div>
-        <Field
+        {!win11 && <Field
           label="TCG 강제 사용"
           hint={windowsOnWindows
             ? `WHPX에서 ${VM_GUEST_LABELS[guest]} 부팅이 멈추거나 불안정하면 이 옵션을 선택하세요. TCG는 소프트웨어 가속으로 실행 속도가 느려질 수 있습니다.`
             : "하드웨어 가속에서 부팅이나 설치가 불안정할 때 선택하세요. TCG는 소프트웨어 가속으로 실행 속도가 느려질 수 있습니다."}
         >
           <input name="force_tcg" type="checkbox" defaultChecked={machine?.force_tcg ?? false} />
-        </Field>
+        </Field>}
         {error != null && <InlineError title={machine ? "VM 설정을 저장하지 못했습니다" : "VM을 만들지 못했습니다"} error={error} />}
       </form>
     </Dialog>

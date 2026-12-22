@@ -13,6 +13,7 @@ import sys
 import zlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager
+from dataclasses import replace
 from functools import cache
 from importlib.resources import files
 from typing import TYPE_CHECKING, Annotated, Literal, Self
@@ -90,7 +91,7 @@ IsoName = Annotated[str, Field(min_length=1, max_length=255), AfterValidator(_is
 MachineId = Annotated[str, Field(min_length=36, max_length=36), AfterValidator(_machine_id)]
 PhysicalDiskId = Annotated[str, Field(pattern=r"^[0-9a-f]{64}$")]
 DiskGb = Annotated[int, Field(strict=True, ge=1, le=2048)]
-VmGuest = Literal["linux", "windows-server-2025", "windows-10"]
+VmGuest = Literal["linux", "windows-server-2025", "windows-10", "windows-11"]
 VmPlatform = Literal["linux", "windows"]
 
 
@@ -190,7 +191,14 @@ class VmRun(BaseModel):
         return self
 
 
+class Windows11Support(BaseModel):
+    blocked_reason: str | None
+    release: str | None = None
+    cpu: str | None = None
+
+
 class VmStatus(BaseModel):
+    windows11: Windows11Support | None = None
     instances: list[VmRun] = Field(default_factory=list)
     started_vm_id: str | None = None
     host_accelerator: Literal["kvm", "tcg", "whpx"] | None = None
@@ -219,14 +227,13 @@ class VmStatus(BaseModel):
 
 
 @cache
-def _helper() -> str:
+def _helper() -> bytes:
     # Windows에서도 WSL과 Linux SSH를 호출하므로 명령줄 크기를 줄인다.
     package = files("ssd_studio.services")
     source = b"\n".join(
-        package.joinpath(name).read_bytes() for name in ("vm_host.py", "vm_linux.py")
+        package.joinpath(name).read_bytes() for name in ("vm_host.py", "vm_linux.py", "vm_win11.py")
     )
-    payload = base64.b64encode(zlib.compress(source + b"\nmain()\n")).decode("ascii")
-    return f'import base64,zlib;exec(zlib.decompress(base64.b64decode("{payload}")))'
+    return zlib.compress(source + b"\nmain()\n")
 
 
 @cache
@@ -368,6 +375,13 @@ class VmService:
             or (action == "machine_start" and "physical_disk_id" in value)
         ):
             raise InvalidRequestError("WSL에서는 실제 디스크를 연결할 수 없습니다.")
+        if (
+            action == "create"
+            and isinstance(value, dict)
+            and value.get("guest") == "windows-11"
+            and (target.platform != "linux" or env.kind not in ("bash", "ssh"))
+        ):
+            raise InvalidRequestError("Windows 11에는 네이티브 Linux KVM이 필요합니다.")
         data = json.dumps([action, value, env.kind == "wsl"]).encode()
         request = base64.b64encode(data).decode("ascii")
         if target.platform == "windows":
@@ -377,16 +391,26 @@ class VmService:
                 )
             bootstrap, prefix = _windows_bootstrap(request)
             return self._environments.windows_vm_launch(environment_id, bootstrap, prefix)
-        argv = ["python3", "-I", "-c", _helper(), request]
+        prefix = _helper()
+        # Read exactly the helper bytes. relay() subsequently reads raw fd 0.
+        bootstrap = (
+            "import io,sys,zlib;reader=io.BufferedReader(sys.stdin.buffer.raw,1);"
+            f"code=reader.read({len(prefix)});"
+            f"exec(zlib.decompress(code)) if len(code)=={len(prefix)} else sys.exit(1)"
+        )
+        argv = ["python3", "-I", "-c", bootstrap, request]
         if env.kind == "bash":
-            return env, LaunchSpec(argv, "posix", unset_env=self._environments.protected_env)
+            return env, LaunchSpec(
+                argv, "posix", unset_env=self._environments.protected_env, stdin_prefix=prefix
+            )
         command = "exec " + shlex.join(argv)
         if env.kind == "ssh":
             shared = self._environments.ssh_shared_launch(environment_id, command)
             if shared is not None:
-                return env, shared
+                return env, replace(shared, stdin_prefix=prefix)
         # 배포와 동일한 비대화형 전송 정책(고정된 배포판 또는 호스트 키 검증, PTY 없음).
-        return self._environments.deployment_launch(environment_id, command)
+        env, spec = self._environments.deployment_launch(environment_id, command)
+        return env, replace(spec, stdin_prefix=prefix)
 
     async def _exchange(
         self,
@@ -401,7 +425,14 @@ class VmService:
         attaching = action == "machine_start" and (
             "physical_disk_id" in value or "nvme_controller_id" in value
         )
-        result = await self._exec.run_spec(spec, timeout=40 if attaching else 25)
+        result = await self._exec.run_spec(
+            spec,
+            timeout=40
+            if attaching
+            else 180
+            if action in ("create", "update", "machine_start")
+            else 25,
+        )
         if version != self._version(environment_id):
             raise UnavailableError("SSH 접속 설정이 바뀌었습니다. 대상을 다시 선택하세요.")
         if result.timed_out:
@@ -427,7 +458,7 @@ class VmService:
                     "VM용 SSH 연결에 실패했습니다. 주소와 포트, 네트워크를 확인하세요.",
                     code="ssh_connection",
                 )
-            if spec.stdin_prefix:
+            if spec.shell_family in ("powershell", "cmd"):
                 raise UnavailableError(
                     "Windows 대상에 Python 3.12 이상이 필요합니다.", code="vm_helper"
                 )

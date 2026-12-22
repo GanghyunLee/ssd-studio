@@ -1,4 +1,4 @@
-# Windows 호스트와 Windows 10·Server 2025 게스트
+# Windows 호스트와 Windows 10·11·Server 2025 게스트
 
 [VM 계약 §5.5](architecture.md#55-격리된-qemu-가상-머신) · [사용법](../README.md#격리된-qemu-가상-머신) · [검증 기록](roadmap.md#5-virtual-machine-integration)
 
@@ -23,7 +23,41 @@ Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 Q
 
 공식 평가판은 180일 기한이다. [Microsoft 설치 안내](https://www.microsoft.com/en-us/evalcenter/download-windows-server-2025)에 따르면 자동 종료를 피하려면 첫 10일 안에 인터넷으로 활성화해야 한다. Studio는 게스트 네트워크를 제공하지 않는다. 이 구성에서는 평가판의 무인 장기 운영을 보장할 수 없다.
 
-## 가상 하드웨어
+## Windows 11 x64
+
+이 절은 로컬 또는 SSH의 **네이티브 Linux x86-64 KVM**에 새로 만드는 Windows 11 영구 VM에 적용한다. 위의 Windows 호스트, WSL, BIOS·TCG 안내는 적용되지 않는다. 기존 프로필과 디스크를 변환하지 않는다. 현재 모의 검증 단계이며 ISO 부팅, 설치, 초기 설정, 설치된 Windows의 디스크 부팅은 각각 실환경 인수가 필요하다.
+
+### 관리자 준비
+
+1. 일반 계정이 /dev/kvm, /proc, memfd와 Unix 소켓을 사용할 수 있어야 한다. Python 3.10 이상, qemu-system-x86_64와 qemu-img, q35 SMM·VGA/VNC·tpm-tis·emulator, [swtpm socket](https://manpages.debian.org/testing/swtpm/swtpm.8.en.html)의 TPM 2.0과 파일 저장·잠금·제어 연결 종료 옵션을 준비한다. Studio는 설치나 권한 변경을 수행하지 않는다. [QEMU의 TPM 예시](https://www.qemu.org/docs/master/specs/tpm.html)에 따라 소프트웨어 TPM만 사용한다.
+2. [Windows 11 VM 요구 사항](https://learn.microsoft.com/en-us/windows/whats-new/windows-11-requirements#virtual-machine-support)과 [릴리스별 지원 CPU 목록](https://learn.microsoft.com/en-us/windows-hardware/design/minimum/windows-processor-requirements)을 기준으로 CPU 제품명·세대·필요 명령어를 확인하고 릴리스·빌드·에디션과 함께 기록한다. Studio는 /proc/cpuinfo의 model name과 관리자 기록의 일치, KVM host CPU 초기화만 확인한다. 사용 권한과 공식 체크섬이 확인된 x64 ISO를 준비한다. [Home과 개인용 Pro](https://www.microsoft.com/en-us/windows/windows-11-specifications)는 초기 설정에 인터넷과 Microsoft 계정이 필요하다. 네트워크 없이 정식 배포할 수 있는 에디션과 절차가 확인되지 않으면 승인하지 않는다.
+3. /etc/qemu/firmware 또는 /usr/share/qemu/firmware의 시스템 JSON 기술자에서 x86_64 pc-q35-* 또는 q35에 맞는 split raw CODE와 VARS를 고른다. secure-boot, enrolled-keys, requires-smm 특성과 [SMM 변수 보호](https://www.qemu.org/docs/master/devel/uefi-vars.html), [실제 키 등록](https://libvirt.org/kbase/secureboot.html)을 확인한다. 기술자·템플릿·CODE·승인 파일과 상위 폴더는 root 소유, 그룹·기타 쓰기 금지, 심볼릭 링크 없는 경로를 사용한다. 관리자는 읽기 전용 변수 조회 도구로 Secure Boot 활성화, PK·KEK·db 및 dbx를 조사하고 ISO의 x64 EFI 부트로더 서명 체인이 등록된 Microsoft Windows CA로 검증되며 해지되지 않았는지 확인한다. 실제 호스트 UEFI나 물리 TPM은 사용하지 않는다.
+4. 검토한 한 조합을 root 소유 /etc/ssd-studio-win11.json에 기록한다. 아래 예시의 문자열은 실제 검토 결과와 소문자 64자리 SHA-256으로 교체한다. 키 원문은 넣지 않는다. Studio의 검증은 관리자가 확인한 조합과의 해시 대조다. 서명 체인이나 Microsoft 인증 여부를 직접 판정하지 않는다. 승인 파일은 읽기 전용 호스트 정책이며 API에서 지정할 수 없다.
+
+```json
+{
+  "release": "Windows 11 릴리스, 빌드, 에디션",
+  "cpu": "/proc/cpuinfo의 정확한 model name",
+  "code": "CODE의 SHA-256",
+  "vars": "초기 VARS의 SHA-256",
+  "iso": "승인한 설치 ISO의 SHA-256",
+  "microsoft_secure_boot": true,
+  "offline": true
+}
+```
+
+### 설치와 최종 인수
+
+1. **영구 VM → ISO 관리**에서 승인한 ISO를 업로드한다. **VM 만들기 → Windows 11 x64**에서 CPU·릴리스와 차단 사유를 확인한다. 최소 2 vCPU, 4096 MiB, 64 GiB, 그래픽과 ISO 우선을 선택한다. 시작 시에도 연결할 ISO 전체를 다시 해시하므로 시간이 걸릴 수 있다.
+2. **시작 → 그래픽 콘솔 열기**에서 첫 DVD 부팅 안내에만 키를 누른다. q35 SATA의 전용 qcow2에 설치한다. UEFI는 장치 우선순위와 저장된 부팅 항목을 사용한다. 설치 재부팅 때 키를 누르지 않는다. 설치 프로그램이 다시 시작되면 UEFI 부팅 메뉴에서 Windows Boot Manager를 선택한다. 초기 설정은 승인한 정식 방식으로 완료한다. 설치 미디어 사용이 끝나면 ISO를 분리한다. 게스트가 잠갔다면 정상 종료 후 설정에서 분리한다.
+3. 호스트 CPU·커널·QEMU·OVMF·swtpm 버전, 게스트 에디션과 빌드를 기록한다. msinfo32에서 BIOS 모드 UEFI, 보안 부팅 켜짐을 확인하고 게스트 관리자 PowerShell에서 `Confirm-SecureBootUEFI`가 True인지 확인한다. tpm.msc의 사양 버전 2.0과 `Get-Tpm`의 TpmPresent·TpmReady를 대조한다. 결과를 기록할 때 키와 TPM 비밀을 제외한다.
+4. 그래픽 탭·SSH·Studio 재연결 뒤 같은 실행인지 확인한다. 완전히 종료한 뒤 ISO 없이 다시 시작해 Windows Boot Manager, 로그인과 위 검사 결과가 유지되는지 확인한다. 실행 UUID는 바뀌고 SMBIOS 시스템 UUID와 디스크는 유지되어야 한다. Windows 11에는 실제 디스크와 NVMe 할당이 없다. 확장하려면 설치 완료 및 위 항목을 검증한 VM에 한해 §5.5.4의 모든 조건을 추가로 검사하고 아래 StorNVMe 인수를 별도로 수행해야 한다.
+
+### 복구와 삭제
+
+BitLocker 복구 키를 VM 밖의 안전한 장소에 보관한다. 종료 후 machines/<UUID>/ 전체(machine.json, disk.qcow2, vars.fd, tpm.bin, state.json)와 승인한 구성·펌웨어 버전을 한 단위로 보호한다. 백업에 TPM 비밀이 포함된다. VM 삭제는 위 전용 파일만 지운다. 실행별 소켓은 재사용하지 않는다. 파일 교체·손실, 관리자 프로세스 중단, 호스트 전원 손실이나 펌웨어 변경 시 재시작이 차단될 수 있다. 다른 inode에 단순 복사한 백업을 자동 수용하지 않는다. 관리자가 일관된 원본과 복구 가능성을 확인해야 한다. 승인 기록이나 상태 파일을 임의로 지우거나 초기화하지 않는다.
+
+## BIOS 프로필의 가상 하드웨어
 
 - [Microsoft 요구 사항](https://learn.microsoft.com/en-us/windows-server/get-started/hardware-requirements)의 x64, NX/DEP, CMPXCHG16b, LAHF/SAHF, PrefetchW, SSE4.2, POPCNT와 SLAT를 검토했다. Windows 프로필은 [QEMU CPU 모델](https://www.qemu.org/docs/master/system/qemu-cpu-models.html) 중 KVM에서 host, TCG에서 max, WHPX에서 Westmere를 요청한다. 가속기 초기화 성공만으로 모든 CPU 기능이나 보안 기능의 동작을 보장하지 않는다. 중첩 가상화는 검증 범위에서 제외한다.
 - BIOS와 q35의 ICH9 AHCI에 시스템 디스크와 읽기 전용 CD-ROM을 연결한다. QEMU의 `ide-hd,bus=ide.0`은 q35의 SATA 포트에 연결된다. Windows 기본 드라이버를 사용하므로 별도 VirtIO 드라이버 ISO를 연결할 필요가 없다. Linux 프로필은 기존 virtio-blk 구성을 유지한다. 프로필은 생성 후 고정한다.
@@ -44,7 +78,7 @@ Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 Q
 
 - Windows 10 x64는 위의 Server와 같은 BIOS·q35·AHCI 구성을 쓴다. 사용 권한이 있는 Windows 10 설치 ISO와 **Windows 10 x64** 프로필을 선택한다. 실제 장치 없이 설치하고 가상 디스크 단독 부팅을 확인한다. 그래픽 콘솔에서 Ctrl+Alt+Del을 보낼 수 있다.
 - 테스트 도구는 정지 중 **설정**에서 설치 ISO 대신 사용자가 만든 데이터 ISO를 선택한 뒤 디스크 우선으로 일반 시작해 복사할 수 있다. CD-ROM은 읽기 전용이다. 복사 후 ISO를 분리하고 정상 종료한다. 게스트 네트워크와 폴더 공유는 열지 않는다.
-- [Windows 11의 공식 요구 사항](https://www.microsoft.com/en-us/windows/windows-11-specifications)에는 Secure Boot를 지원하는 UEFI와 TPM 2.0 등이 있다. 이 프로필은 해당 펌웨어와 vTPM을 제공하지 않는다.
+- [Windows 11의 공식 요구 사항](https://www.microsoft.com/en-us/windows/windows-11-specifications)에는 Secure Boot를 지원하는 UEFI와 TPM 2.0 등이 있다. Windows 10 프로필은 해당 펌웨어와 vTPM을 제공하지 않는다.
 
 ### 전용 Linux 호스트 준비
 

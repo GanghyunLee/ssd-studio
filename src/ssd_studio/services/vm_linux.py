@@ -23,6 +23,7 @@ if TYPE_CHECKING:
         BASE,
         IMAGES,
         ISOS,
+        PFLASH_FDSETS,
         RECORD,
         Conflict,
         cd_options,
@@ -40,6 +41,9 @@ if TYPE_CHECKING:
         resume_physical,
         runtime_file,
     )
+
+if TYPE_CHECKING and sys.platform == "linux":
+    from ssd_studio.services.vm_win11 import verify_win11
 
 assert sys.platform != "win32"
 QEMU = "qemu-system-x86_64"
@@ -538,7 +542,7 @@ def current(folder):
         raise ValueError("잠금이 없는 QMP 연결을 발견했습니다.")
 
 
-def drives(stack, image, config, *, direct=False):
+def drives(stack, image, config, *, direct=False, approved_cd=None):
     if not config:
         raw = stack.enter_context(media(image, IMAGES))
         return [raw.fileno()], [
@@ -558,7 +562,7 @@ def drives(stack, image, config, *, direct=False):
     ]
     fds = [fd]
     if config["iso"]:
-        cd = stack.enter_context(media(config["iso"], ISOS))
+        cd = approved_cd or stack.enter_context(media(config["iso"], ISOS))
         fds.append(cd.fileno())
         args.extend(
             [
@@ -738,12 +742,15 @@ def launch_nvme(config, caps, folder, record):
         raise Conflict("NVMe 시작이 중단되었습니다. 호스트 상태를 다시 조회하세요.")
 
 
-def launch(image, config, caps, physical_disk_id, folder, record):
+def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
     vm_id = record["vm_id"]
     with ExitStack() as stack:
         direct = record.get("nvme_controller_id") is not None
-        fds, args = drives(stack, image, config, direct=direct)
-        lock = stack.enter_context(runtime_file(folder / "live.lock"))
+        fds, args = drives(stack, image, config, direct=direct, approved_cd=secure and secure["cd"])
+        if secure:
+            fds.extend(secure["fds"])
+            args.extend(secure["args"])
+        lock = secure["lock"] if secure else stack.enter_context(runtime_file(folder / "live.lock"))
         log = stack.enter_context(runtime_file(folder / "launch.log"))
         log.truncate(0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
@@ -791,7 +798,7 @@ def launch(image, config, caps, physical_disk_id, folder, record):
             start_new_session=True,
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
-            stderr=log,
+            stderr=subprocess.DEVNULL if secure else log,
         )
     started = False
     try:
@@ -802,17 +809,21 @@ def launch(image, config, caps, physical_disk_id, folder, record):
                 raise Conflict(f"QEMU가 종료되었습니다. {detail}")
             try:
                 with monitor(vm_id, folder) as stream:
-                    if direct or physical_disk_id is not None:
+                    if secure or direct or physical_disk_id is not None:
                         resume_physical(stream, record)
                     else:
                         command(stream, "query-status")
                     started = True
-                    return record
+                    return proc if secure else record
             except (FileNotFoundError, ConnectionRefusedError):
                 time.sleep(0.05)
         raise TimeoutError("QMP 시작 대기 시간 초과")
     finally:
-        if (direct or physical_disk_id is not None) and not started and proc.poll() is None:
+        if (
+            (secure or direct or physical_disk_id is not None)
+            and not started
+            and proc.poll() is None
+        ):
             proc.kill()
             proc.wait(timeout=2)
 
@@ -821,6 +832,10 @@ def mounted_iso(stream, record):
     # UUID는 실행을 식별한다. fdset 태그로 영구 VM과 미디어도 실행 기록에 대조한다.
     fdsets = command(stream, "query-fdsets")
     _verify_nvme(stream, record, fdsets)
+    if record.get("win11"):
+        verify_win11(stream, record, fdsets)
+    elif any(s["fdset-id"] in PFLASH_FDSETS for s in fdsets):
+        raise ValueError("실행 기록에 없는 pflash를 발견했습니다.")
     tags = {item["fdset-id"]: fd.get("opaque") for item in fdsets for fd in item["fds"]}
     physical_tags = [
         fd.get("opaque") for item in fdsets if item["fdset-id"] == 4 for fd in item["fds"]

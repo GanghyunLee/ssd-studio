@@ -303,6 +303,9 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
   const canStart = known && !!status?.qemu && !!hostAccel && !running.some((run) => run.legacy);
+  const win11Block = windowsHost || targetId.startsWith("wsl:") || !status?.kvm || hostAccel !== "kvm" || !hostGraphics
+    ? "Windows 11에는 그래픽을 지원하는 네이티브 Linux x86-64 KVM 호스트를 선택하세요."
+    : status.windows11 ? status.windows11.blocked_reason : "Windows 11 지원을 확인할 수 없습니다. 호스트 구성을 확인하세요.";
   const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => run.physical_disk || run.nvme_controller);
   const diskLimit = Math.min(2048, Math.floor((status?.free_bytes ?? 0) / GIB));
   const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
@@ -312,7 +315,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   }
 
   function canStartMachine(machine: VmMachine | undefined) {
-    return canStart && !!machine && canEdit(machine.machine_id) && (!machine.force_tcg || !!status?.tcg)
+    return canStart && !!machine && (machine.guest !== "windows-11" || !win11Block) && canEdit(machine.machine_id) && (!machine.force_tcg || !!status?.tcg)
       && ((!machine.guest || machine.guest === "linux") || !!hostGraphics);
   }
 
@@ -473,7 +476,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       )}
       {!tab && mode === "machines" && (
         <>
-          {status && state !== "unknown" && isos.length === 0 && <p>ISO 관리에서 x86-64 BIOS 부팅용 설치 ISO를 추가하세요.</p>}
+          {status && state !== "unknown" && isos.length === 0 && <p>ISO 관리에서 게스트에 맞는 x86-64 설치 ISO를 추가하세요.</p>}
           {status && state !== "unknown" && !status.qemu_img && <p>VM을 만들려면 실행 대상에 qemu-img가 필요합니다.</p>}
           {status && state !== "unknown" && diskLimit < 1 && <p>VM을 만들려면 실행 대상에 1 GiB 이상의 여유 공간이 필요합니다.</p>}
           {status && state !== "unknown" && machines.length === 0 && <p>저장된 영구 VM이 없습니다.</p>}
@@ -524,6 +527,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                   <span className="ss-muted">
                     {VM_GUEST_LABELS[machine.guest ?? "linux"]} · {machine.cpus} vCPU · {machine.memory_mb} MiB · {machine.disk_gb} GiB · {machine.boot === "iso" ? "ISO 우선" : "디스크 우선"}
                   </span>
+                  {!run && machine.guest === "windows-11" && win11Block && <span className="ss-muted">{win11Block}</span>}
                   {!run && machine.iso && <span className="ss-muted">설정 ISO · {machine.iso}</span>}
                   {run && controls(run, machine.name, machine)}
                   {machine.force_tcg && state === "stopped" && !status?.tcg && (
@@ -542,7 +546,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                       {(machine.iso || machine.force_tcg || !status?.kvm) && <span className="ss-muted">직접 연결에는 ISO 분리와 KVM 디스크 부팅이 필요합니다.</span>}
                     </>
                   )}
-                  {supportsPhysicalDisks && (
+                  {machine.guest !== "windows-11" && supportsPhysicalDisks && (
                     <Button size="sm" aria-label={`${label} 실제 디스크 연결 후 시작`} disabled={!start} onClick={() => setDialog({ type: "physical-disk", machine })}>
                       실제 디스크 연결 후 시작
                     </Button>
@@ -562,6 +566,8 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           diskLimit={diskLimit}
           graphics={!!hostGraphics}
           windowsHost={windowsHost}
+          win11Block={win11Block}
+          approved={[status?.windows11?.release, status?.windows11?.cpu].filter(Boolean).join(" · ")}
           available={dialog.type === "edit" ? canEdit(dialog.machine.machine_id) : canCreate}
           onClose={closeDialog}
           onSave={(input) => {
@@ -595,7 +601,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           title="가상 머신 삭제"
           tone="danger"
           confirmLabel="VM 삭제"
-          message={<p><strong>{dialog.machine.name}</strong> {machineTag(dialog.machine)} ({dialog.machine.disk_gb} GiB, {target.label})의 전용 가상 디스크와 설정을 삭제합니다. ISO와 실제 디스크는 삭제되지 않습니다. 디스크의 데이터를 복구할 수 없습니다.</p>}
+          message={<p><strong>{dialog.machine.name}</strong> {machineTag(dialog.machine)} ({dialog.machine.disk_gb} GiB, {target.label})의 전용 가상 디스크와 설정{dialog.machine.guest === "windows-11" && ", UEFI 변수와 TPM 상태"}을 삭제합니다. ISO와 실제 디스크는 삭제되지 않습니다. 디스크의 데이터를 복구할 수 없습니다.</p>}
           onClose={closeDialog}
           onConfirm={() => {
             if (!canEdit(dialog.machine.machine_id)) throw new Error("이 VM을 삭제하기 전에 실행 상태를 확인하세요.");

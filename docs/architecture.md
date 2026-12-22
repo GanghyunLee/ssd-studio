@@ -449,8 +449,18 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - GET /status의 instances[].nvme_controller에 실행 장치를 표시한다. QEMU 종료 뒤 회수 중이거나 실패한 실행은 state=unknown, nvme_recovery=restoring 또는 failed 및 message로 보존하고 변경을 막는다. QEMU가 상속한 소켓의 마지막 연결 종료 후 호스트 서비스가 프로세스 종료, 그룹 해제, 동일 PCI 객체를 확인하고 이번 전환만 복구한다. SSH·Studio 수명에 의존하지 않는다. 미완료 기록은 재할당을 막고 관리자가 원인을 제거한 후 같은 검사를 거쳐 재시도한다. 재부팅·교체 등 소유권 불명 시 자동 복원하지 않는다.
 - Windows에서 같은 장치의 PCI ID, Microsoft 공급자, stornvme 서비스와 stornvme.sys를 대조하고 읽기 전용 Identify와 로그를 별도 검증한다. [StorNVMe 명령 지원](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/stornvme-command-set-support)은 Windows 빌드·IOCTL·Opcode별로 확인한다. Studio가 게스트 검증 성공을 추정하지 않는다.
 
+#### 5.5.5 Windows 11 x64 영구 게스트
+
+- Linux QEMU의 fdset 6은 기존 실제 디스크 연결의 VFIO 공유 잠금에 예약한다. Windows 11의 pflash CODE는 fdset 7, VARS는 fdset 8을 사용한다.
+
+- 생성·목록의 guest에 `windows-11`을 추가한다. 새 VM에만 적용하고 기존 BIOS 프로필을 변환하지 않는다. 로컬 bash 또는 등록한 POSIX SSH의 네이티브 Linux x86-64 일반 계정, KVM host CPU, 그래픽, 2 vCPU·4096 MiB·64 GiB 이상이 필수다. 수정은 저장 프로필과 디스크 크기로 검사한다. WSL·Windows 호스트, TCG, 실제 디스크와 VFIO는 금지한다. §5.5.4는 Windows 10 전용이다.
+- status의 선택적 `windows11`은 {blocked_reason:string|null, release:string|null, cpu:string|null}이다. 없으면 지원 미확인이다. 만들기에서 차단 사유·준비 방법, 관리자 대조 범위, 네트워크 없는 설치 제약, BitLocker 복구 키 보관을 안내한다. 설치 매체·에디션·오프라인 배포 방식과 CPU 지원은 관리자가 Microsoft 자료로 검토한다. 호스트는 관리자 소유 승인 목록과 CPU 모델, q35용 시스템 펌웨어 기술자(secure-boot, enrolled-keys, requires-smm), 승인한 CODE·VARS와 ISO의 SHA-256을 대조한다. 키 등록·서명 호환성을 검토한 조합만 허용한다. 실제 게스트 보안 부팅·TPM·초기 설정 확인은 별도 인수다.
+- q35 SMM과 보호된 pflash, 읽기 전용 CODE와 VM별 VARS, swtpm 2.0 전용 파일을 사용한다. 관리 디스크·설정·VARS·TPM·상태 기록을 종료 후 함께 백업하고 삭제 확인 시 범위를 알린다. 파일 신원과 종료 시점 상태 검사가 실패하거나 펌웨어가 바뀌면 재생성하지 않는다. 실행 UUID는 QMP, 영구 UUID는 SMBIOS type 1에 쓴다. ISO 우선은 UEFI 장치 bootindex와 DVD 키 입력으로 요청한다. 설치 재부팅에는 키를 누르지 않고 분리 후 Windows Boot Manager로 부팅한다. BIOS once 동작은 보장하지 않는다.
+- Linux 헬퍼는 표준 입력 앞부분에 전송한다. control.lock에서 예약한 실행별 전용 폴더에 독립 세션 관리자가 생존 잠금을 유지하고 swtpm 소켓 준비 후 QEMU를 -S로 실행한다. UUID·fdset·블록(정확한 pflash 두 개 포함)·KVM·TPM·소켓을 검사한 뒤 cont한다. 재접속에서도 대조한다. 관리자는 직접 시작한 자식만 회수하며 SSH·브라우저와 독립적이다. 종료 기록 불일치 시 자동 복구를 중단한다. 오류와 응답에 비밀 상태를 포함하지 않는다.
+
 ## 6. Agent 연동
 
+- 채팅 입력창 위의 컨텍스트 표시에는 agent-loom의 공통 미터를 사용한다. 주 모델의 최근 호출 사용량과 한도(`context_usage` 또는 모델 설정), Local LLM의 입력 예산이 있으면 해당 기준의 사용 비율을 막대와 백분율로 표시한다. 마우스를 올리면 `컨텍스트 35.7k 토큰`처럼 사용량을 보여 준다. 한도를 알 수 없으면 토큰 수만 표시한다. Codex는 SDK가 보고한 한도를 쓰며 보조 요약 호출은 반영하지 않는다.
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.

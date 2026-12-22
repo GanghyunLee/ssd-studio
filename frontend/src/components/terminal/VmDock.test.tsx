@@ -713,3 +713,41 @@ it("confirms a single NVMe assignment and blocks new starts during host recovery
   expect(await screen.findByText("NVMe 복구 실패")).toBeVisible();
   expect(screen.getByRole("button", { name: "테스트 VM 시작" })).toBeDisabled();
 });
+
+it.each([null, "승인된 Microsoft 키 등록 VARS를 설치하세요."])("checks Windows 11 requirements and host approval (%s)", async (reason) => {
+  const user = userEvent.setup();
+  const machine = { ...diskMachine, guest: "windows-11", disk_gb: 64 };
+  const status = { ...stopped, graphics: true, isos: ["mock.iso"], machines: [machine],
+    windows11: { blocked_reason: reason, cpu: "Lab CPU", release: "Lab release" } };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": status,
+      "POST /api/studio/vms/machines/create": status,
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  const start = await screen.findByRole("button", { name: "테스트 VM 시작" });
+  expect(screen.queryByRole("button", { name: /실제 디스크|NVMe PCIe/ })).toBeNull();
+  await user.click(screen.getByRole("button", { name: "VM 만들기" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await user.selectOptions(dialog.getByLabelText("게스트 프로필"), "windows-11");
+  expect(dialog.queryByLabelText("TCG 강제 사용")).toBeNull();
+  expect(dialog.getByLabelText("CPU 수")).toHaveAttribute("min", "2");
+  expect(dialog.getByLabelText("메모리 (MiB)")).toHaveAttribute("min", "4096");
+  expect(dialog.getByLabelText("디스크 용량 (GiB)")).toHaveAttribute("min", "64");
+  const submit = dialog.getByRole("button", { name: "만들기" });
+  if (reason) {
+    expect(dialog.getByRole("alert")).toHaveTextContent(reason);
+    expect(start).toBeDisabled();
+    expect(submit).toBeDisabled();
+    return;
+  }
+  expect(dialog.getByText(/Lab CPU/)).toBeVisible();
+  await user.type(dialog.getByLabelText("VM 이름"), "Lab");
+  await user.selectOptions(dialog.getByLabelText("설치 ISO"), "mock.iso");
+  await user.click(submit);
+  await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/machines/create"))?.body).toMatchObject({
+    guest: "windows-11", memory_mb: 4096, cpus: 2, disk_gb: 64, force_tcg: false, boot: "iso",
+  }));
+});

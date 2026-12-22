@@ -276,7 +276,9 @@ def test_qmp_direct_prelaunch(monkeypatch):
         calls.append(name)
         return data.get(name)
 
-    host["mounted_iso"].__globals__.update(command=command, check_blocks=vm_host.check_blocks)
+    host["mounted_iso"].__globals__.update(
+        command=command, check_blocks=vm_host.check_blocks, PFLASH_FDSETS=vm_host.PFLASH_FDSETS
+    )
     monkeypatch.setattr(vm_host, "command", command)
     monkeypatch.setattr(vm_host, "mounted_iso", host["mounted_iso"], raising=False)
     monkeypatch.setattr(vm_host, "verify_nvme_lease", Mock(), raising=False)

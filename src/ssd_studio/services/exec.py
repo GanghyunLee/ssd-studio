@@ -127,8 +127,14 @@ class ExecService:
                     async with asyncio.TaskGroup() as group:
                         group.create_task(out.pump(remote.stdout))
                         group.create_task(err.pump(remote.stderr))
-                        await pipe.write(spec.stdin_prefix)
-                        pipe.finish_input()
+                        try:
+                            await pipe.write(spec.stdin_prefix)
+                            pipe.finish_input()
+                        except OSError:
+                            # A missing interpreter can exit before the SSH stdin write.
+                            # Preserve a known failure code, never accept a short successful write.
+                            if not remote.returncode:
+                                raise
                         code = await pipe.wait()
             return ExecResult(
                 exit_code=code,

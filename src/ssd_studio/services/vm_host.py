@@ -65,9 +65,21 @@ elif TYPE_CHECKING:
         write_json,
     )
 
+if TYPE_CHECKING and sys.platform == "linux":
+    from ssd_studio.services.vm_win11 import (
+        check_win11,
+        create_win11,
+        launch_win11,
+        native_win11,
+        win11_files,
+        win11_support,
+    )
+
 SERVER = "windows-server-2025"
 WIN10 = "windows-10"
-WINDOWS_GUESTS = (SERVER, WIN10)
+WIN11 = "windows-11"
+WINDOWS_GUESTS = (SERVER, WIN10, WIN11)
+PFLASH_FDSETS = {7: "sscode", 8: "ssvars"}  # fdset 6 holds the legacy raw disk guard.
 BASE = ["-no-user-config", "-nodefaults", "-display", "none", "-monitor", "none", "-nic", "none"]
 IMAGES = Path("../images")
 MACHINES = Path("../machines")
@@ -203,6 +215,8 @@ def settings(value):
         or type(force_tcg) is not bool
     ):
         raise Conflict("가상 머신 설정을 확인하세요.")
+    if guest == WIN11 and (cpus < 2 or memory < 4096 or value["disk_gb"] < 64 or force_tcg):
+        raise Conflict("Windows 11에는 KVM, 2 vCPU, 4096 MiB 및 64 GiB 이상이 필요합니다.")
     if guest in WINDOWS_GUESTS and (memory < 4096 or value.get("disk_gb", 32) < 32):
         raise Conflict("Windows에는 메모리 4096 MiB와 디스크 32 GiB 이상이 필요합니다.")
     return dict(
@@ -229,7 +243,15 @@ def machine(machine_id):
         or identity != info["inode"]
     ):
         raise Conflict("가상 머신 설정 또는 전용 디스크가 변경되었습니다.")
-    return dict(settings(info), machine_id=machine_id, disk_gb=info["disk_gb"], inode=identity)
+    result = dict(settings(info), machine_id=machine_id, disk_gb=info["disk_gb"], inode=identity)
+    if result["guest"] == WIN11:
+        result["firmware"] = info["firmware"]
+    elif "firmware" in info or (
+        sys.platform == "linux"
+        and any((folder / p).exists() for p in ("vars.fd", "tpm.bin", "state.json"))
+    ):
+        raise Conflict("기존 펌웨어 설정을 변경할 수 없습니다.")
+    return result
 
 
 def inventory():
@@ -239,6 +261,7 @@ def inventory():
             if not folder.name.startswith("."):
                 item = machine(folder.name)
                 del item["inode"]
+                item.pop("firmware", None)
                 result.append(item)
         except (OSError, ValueError, TypeError, KeyError, Conflict):
             # 손상된 디렉터리 하나 때문에 다른 VM의 제어까지 막지 않는다.
@@ -246,13 +269,19 @@ def inventory():
     return sorted(result, key=lambda m: (m["name"], m["machine_id"]))
 
 
-def save_machine(value, create=False):
+def save_machine(value, create=False, *, eject=False):
     saved = None if create else machine(value["machine_id"])
     if saved is not None:
-        value = {**saved, **value, "guest": saved["guest"]}
+        value = {**saved, **value, "guest": saved["guest"], "disk_gb": saved["disk_gb"]}
     info = settings(value)
     if info["iso"] and info["iso"] not in images(ISOS):
         raise Conflict("설치 ISO를 다시 선택하세요.")
+    firmware = None
+    if info["guest"] == WIN11 and not eject:
+        if sys.platform != "linux":
+            raise Conflict("Windows 11에는 네이티브 Linux KVM이 필요합니다.")
+        native_win11()
+        firmware = check_win11(probe(), info, saved)
     if saved is not None:
         folder = machine_dir(value["machine_id"])
         write_json(folder / "machine.json", {**saved, **info})
@@ -273,8 +302,10 @@ def save_machine(value, create=False):
         folder.mkdir(mode=0o700)
     # 새 전용 폴더의 배타적으로 생성한 파일만 qemu-img에 전달한다.
     disk = folder / "disk.qcow2"
+    created = {}
     try:
         with new_disk(disk) as handle:
+            created[disk] = os.fstat(handle.fileno()).st_ino
             fd = handle.fileno()
             result = subprocess.run(
                 [
@@ -296,10 +327,16 @@ def save_machine(value, create=False):
                 raise Conflict("qcow2 디스크를 만들지 못했습니다.")
             info.update(machine_id=machine_id, disk_gb=size, inode=file_id(handle))
             check_qcow(handle, info)
+            if sys.platform == "linux" and firmware is not None:
+                info["firmware"] = create_win11(folder, firmware, created)
             write_json(folder / "machine.json", info)
     except Exception:
-        disk.unlink(missing_ok=True)
-        folder.rmdir()
+        for path, inode in created.items():
+            with suppress(OSError):
+                if path.lstat().st_ino == inode:
+                    path.unlink()
+        with suppress(OSError):
+            folder.rmdir()
         raise
 
 
@@ -323,13 +360,19 @@ def check_qcow(handle, info):
 def delete_machine(value):
     machine_id = value["machine_id"]
     folder = machine_dir(machine_id)
-    machine(machine_id)
+    config = machine(machine_id)
+    extra = []
+    if sys.platform == "linux" and config["guest"] == WIN11:
+        extra = win11_files(config)
     if value["confirmed"] is not True or {p.name for p in folder.iterdir()} != {
         "disk.qcow2",
         "machine.json",
+        *extra,
     }:
         raise Conflict("삭제 확인과 전용 폴더 내용을 확인하세요.")
     # 재귀 삭제 금지. 두 관리 파일의 소유권·종류·링크는 machine()에서 확인한다.
+    for name in extra:
+        (folder / name).unlink()
     (folder / "disk.qcow2").unlink()
     (folder / "machine.json").unlink()
     folder.rmdir()
@@ -383,6 +426,18 @@ def monitor(vm_id, folder):
 
 
 def guest_options(config, accelerator):
+    if config and config["guest"] == WIN11:
+        if accelerator != "kvm":
+            raise Conflict("Windows 11에는 KVM이 필요합니다.")
+        return [
+            "-machine",
+            "q35,smm=on,pflash0=sscode,pflash1=ssvars",
+            "-global",
+            "driver=cfi.pflash01,property=secure,value=on",
+            "-cpu",
+            "host",
+            "-S",
+        ]
     if config and config["guest"] in WINDOWS_GUESTS:
         cpu = {"kvm": "host", "whpx": "Westmere", "tcg": "max"}[accelerator]
         return ["-machine", "q35", "-cpu", cpu]
@@ -398,6 +453,14 @@ def disk_options(config, filename, *, direct=False):
     }
     # q35의 ide.0은 ICH9 AHCI의 첫 SATA 포트다.
     controller = "ide-hd,bus=ide.0" if config["guest"] in WINDOWS_GUESTS else "virtio-blk-pci"
+    if config["guest"] == WIN11:
+        order = 2 if config["boot"] == "iso" else 1
+        return [
+            "-blockdev",
+            json.dumps(block),
+            "-device",
+            f"{controller},drive=ssdisk,id=system,bootindex={order}",
+        ]
     return [
         "-blockdev",
         json.dumps(block),
@@ -456,6 +519,14 @@ def resume_physical(stream, record):
 
 
 def cd_options(config, filename):
+    if config["guest"] == WIN11:
+        order = 1 if config["boot"] == "iso" else 2
+        return [
+            "-drive",
+            f"file={filename},if=none,id=ssiso,media=cdrom,format=raw,readonly=on",
+            "-device",
+            f"ide-cd,bus=ide.2,drive=ssiso,bootindex={order}",
+        ]
     port = ",index=2" if config["guest"] in WINDOWS_GUESTS else ""
     return [
         "-drive",
@@ -481,6 +552,21 @@ def check_blocks(stream, record, disk_name, iso_name):
     disks = {node.get("node-name"): node for node in nodes}
     physical = record.get("physical_disk")
     expected = {"ssdisk", "ssphysical"} if physical else {"ssdisk"}
+    if record.get("win11"):
+        expected.update(PFLASH_FDSETS.values())
+        for number, name in PFLASH_FDSETS.items():
+            readonly = name == "sscode"
+            flash = disks.get(name, {})
+            if (
+                flash.get("file") != f"/dev/fdset/{number}"
+                or flash.get("drv") != "raw"
+                or flash.get("ro") is not readonly
+                or flash.get("backing_file_depth") != 0
+                or flash.get("image", {}).get("virtual-size") != record["win11"][name]["size"]
+            ):
+                raise ValueError("UEFI pflash 구성이 다릅니다.")
+        if len([b for b in blocks if b["device"] == "ssiso"]) > 1:
+            raise ValueError("추가 CD-ROM을 발견했습니다.")
     if len(nodes) != len(expected) or disks.keys() != expected:
         raise ValueError("실행 중인 디스크 구성이 다릅니다.")
     root = disks["ssdisk"]
@@ -530,7 +616,7 @@ def power(stream, record, value, folder=Path(".")):
                 raise Conflict("게스트에서 ISO 사용을 해제하거나 종료 후 분리하세요.") from exc
             if mounted_iso(stream, record):
                 raise Conflict("게스트가 ISO를 사용 중입니다. 종료 후 분리하세요.")
-        save_machine(dict(config, iso=None, boot="disk"))
+        save_machine(dict(config, iso=None, boot="disk"), eject=True)
         record["iso"] = None
         write_json(folder / RECORD, record)
     else:
@@ -556,6 +642,7 @@ def retire(folder):
     if folder != LEGACY:
         with suppress(OSError):
             for name in (
+                "tpm.sock",
                 "qmp.sock",
                 "vnc.sock",
                 "serial.sock",
@@ -623,6 +710,8 @@ def inspect_runs():
 def status(runs, caps=None, started=None):
     caps = caps or probe()
     data: dict = dict(caps, vm_id=None, image=None, machine_id=None, iso=None)
+    if sys.platform == "linux":
+        data["windows11"] = win11_support(caps)
     instances = list(runs.values())
     unknown = any(r["state"] == "unknown" for r in instances)
     note = acceleration_note(caps)
@@ -664,7 +753,7 @@ def manage(action, value, records):
             save_machine(value)
 
 
-def start(action, value, runs, disk_id):
+def start(action, value, runs, disk_id, control_lock=None):
     config = machine(value["machine_id"]) if action == "machine_start" else None
     image = None if config else value
     selection = value.get("nvme_controller_id") if config else None
@@ -677,6 +766,10 @@ def start(action, value, runs, disk_id):
             raise Conflict("이미 실행 중인 가상 머신입니다. 상태를 다시 조회하세요.")
         if (disk_id or selection) and (run.get("physical_disk") or run.get("nvme_controller")):
             raise Conflict("이 계정에서 이미 실제 디스크를 사용 중입니다.")
+    if config and config["guest"] == WIN11:
+        if sys.platform != "linux" or disk_id is not None or selection is not None:
+            raise Conflict("Windows 11에는 Linux KVM과 가상 디스크만 허용됩니다.")
+        native_win11()
     caps = probe()
     if not caps["accelerator"]:
         raise Conflict(acceleration_note(caps))
@@ -687,6 +780,9 @@ def start(action, value, runs, disk_id):
         selected["accelerator"] = "tcg"
     if config and config["guest"] in WINDOWS_GUESTS and not caps["graphics"]:
         raise Conflict("Windows 설치에는 그래픽 콘솔이 필요합니다.")
+    firmware = None
+    if sys.platform == "linux" and config and config["guest"] == WIN11:
+        firmware = check_win11(caps, config, config, starting=True)
     record = new_record(image, config, selected)
     if selection is not None:
         if (
@@ -705,7 +801,9 @@ def start(action, value, runs, disk_id):
     else:
         folder.mkdir(mode=0o700)
     check_directory(folder, private=True)
-    if sys.platform == "linux" and selection:
+    if sys.platform == "linux" and firmware is not None:
+        launch_win11(config, selected, folder, record, firmware, control_lock)
+    elif sys.platform == "linux" and selection:
         launch_nvme(config, selected, folder, record)
     else:
         launch(image, config, selected, disk_id, folder, record)
@@ -785,7 +883,7 @@ def control(action, value):
         if action == "status" or any(r["state"] == "unknown" for r in runs.values()):
             return status(runs)
         if action in ("start", "machine_start"):
-            return start(action, value, runs, disk_id)
+            return start(action, value, runs, disk_id, control_lock)
         manage(action, value, runs.values())
         return status(runs)
 

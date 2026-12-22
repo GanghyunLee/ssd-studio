@@ -25,6 +25,7 @@ from ssd_studio.services import create_services
 from ssd_studio.services import environments as environments_module
 from ssd_studio.services.disks import LINUX_COMMAND
 from ssd_studio.services.environments import SshHostSpec
+from ssd_studio.services.vms import _helper
 
 PASSWORD = "private test input"
 
@@ -87,6 +88,7 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
         elif process.command == LINUX_COMMAND:
             process.stdout.write(b'@@lsblk\n{"blockdevices":[]}\n@@end\n')
         elif process.command.startswith("exec python3 -I"):
+            assert await process.stdin.read() == _helper()
             request = shlex.split(process.command)[-1]
             vm_actions.append(json.loads(base64.b64decode(request))[0])
             process.stdout.write(
@@ -226,6 +228,7 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             return
         else:
             assert process.command.startswith("exec python3 -I")
+            assert await process.stdin.read() == _helper()
             process.stdout.write(
                 b'{"state":"stopped","vm_id":null,"image":null,"images":[],'
                 b'"qemu":true,"accelerator":null,"message":"OK"}'

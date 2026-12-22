@@ -25,7 +25,7 @@ class TestLinuxBlockDevice(unittest.TestCase):
     def test_qemu_holds_the_claim_until_exit(self):
         source = Path(__file__).resolve().parents[2] / "src/ssd_studio/services"
         host = {}
-        for module in ("vm_host.py", "vm_linux.py"):
+        for module in ("vm_host.py", "vm_linux.py", "vm_win11.py"):
             exec((source / module).read_bytes(), host)
 
         home = Path(self.enterContext(tempfile.TemporaryDirectory())).resolve()

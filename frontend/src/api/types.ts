@@ -217,7 +217,7 @@ export interface VmTarget {
   platform: "linux" | "windows";
 }
 
-export type VmGuest = "linux" | "windows-server-2025" | "windows-10";
+export type VmGuest = "linux" | "windows-server-2025" | "windows-10" | "windows-11";
 
 export interface VmMachineSettings {
   name: string;
@@ -286,6 +286,7 @@ export interface VmRun {
 }
 
 export interface VmStatus {
+  windows11?: { blocked_reason: string | null; release?: string | null; cpu?: string | null } | null;
   instances?: VmRun[];
   started_vm_id?: string | null;
   host_accelerator?: VmRun["accelerator"];
