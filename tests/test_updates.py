@@ -12,15 +12,40 @@ import pytest
 from agent_network import NetworkSettings, save_network_settings
 from pydantic import SecretStr
 
-from ssd_studio import app
+from ssd_studio import app, update_launcher
 from ssd_studio.api import updates
 from ssd_studio.errors import ConflictError
-from ssd_studio.services.updates import VerifiedRelease, publish_update
+from ssd_studio.services.updates import VerifiedRelease, publish_update, write_json
 from tests.conftest import StudioFactory
 
 _INFO = "/api/studio/updates"
 _PREPARE = f"{_INFO}/prepare"
 _APPLY = f"{_INFO}/apply"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 배포본")
+@pytest.mark.parametrize(
+    ("cached_version", "redirect"), [("0.0.9", False), ("0.0.10", False), ("0.0.11", True)]
+)
+def test_anchor_redirects_only_to_a_newer_release(
+    tmp_path: Path, monkeypatch, cached_version, redirect
+):
+    anchor = tmp_path / "installed" / "ssd-studio.exe"
+    data_dir = tmp_path / "data"
+    updates_dir = data_dir / "updates"
+    updates_dir.mkdir(parents=True)
+    archive = tmp_path / "release.zip"
+    with ZipFile(archive, "w") as bundle:
+        bundle.writestr("SSDStudio/ssd-studio.exe", b"cached-exe")
+        bundle.writestr("SSDStudio/_internal/python312.dll", b"dll")
+    cached = updates_dir / f"{cached_version}-1"
+    cached_exe = publish_update(archive, cached)
+    write_json(updates_dir / "active.json", {"anchor": str(anchor), "release": cached.name})
+    monkeypatch.setattr(update_launcher, "_executable", lambda: anchor)
+    monkeypatch.setattr(update_launcher, "__version__", "0.0.10")
+
+    with update_launcher.UpdateLauncher(data_dir, [], None).launch() as target:
+        assert target == (cached_exe if redirect else None)
 
 
 @pytest.fixture

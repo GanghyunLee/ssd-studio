@@ -15,7 +15,13 @@ from time import monotonic, sleep
 
 from ssd_studio import __version__
 from ssd_studio.errors import ConflictError, UnavailableError
-from ssd_studio.services.updates import EXE_NAME, VerifiedRelease, read_json, write_json
+from ssd_studio.services.updates import (
+    EXE_NAME,
+    VerifiedRelease,
+    read_json,
+    version_key,
+    write_json,
+)
 
 CONSOLE_EXE_NAME = "ssd-studio-console.exe"
 WORKER_ARG = "--ssd-studio-update-worker"
@@ -97,9 +103,14 @@ class UpdateLauncher:
             with _lock(self.root / "launch.lock"):
                 stack.enter_context(_lock(self.root / "instance.lock"))
                 state = read_json(_active(self.root))
-            if state.get("anchor") == str(_executable()):
+            current = _executable()
+            if state.get("anchor") == str(current):
                 target = VerifiedRelease.load(self.root, state.get("release"))
-                if target is not None and target.executable != _executable():
+                if (
+                    target is not None
+                    and target.executable != current
+                    and version_key(target.version) > version_key(__version__)
+                ):
                     try:
                         executable = target.verify()
                     except (OSError, UnavailableError):
