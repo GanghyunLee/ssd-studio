@@ -320,7 +320,8 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   }
 
   function canAssign(machine: VmMachine | undefined) {
-    return machine?.guest === "windows-10" && !windowsHost && supportsPhysicalDisks
+    const approved = machine?.guest === "windows-11" && !!machine.nvme_evidence && !machine.nvme_blocked_reason;
+    return (machine?.guest === "windows-10" || approved) && !windowsHost && supportsPhysicalDisks
       && canStartMachine(machine) && !machine.iso && machine.boot === "disk"
       && !machine.force_tcg && status?.kvm && hostAccel === "kvm";
   }
@@ -528,6 +529,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                     {VM_GUEST_LABELS[machine.guest ?? "linux"]} · {machine.cpus} vCPU · {machine.memory_mb} MiB · {machine.disk_gb} GiB · {machine.boot === "iso" ? "ISO 우선" : "디스크 우선"}
                   </span>
                   {!run && machine.guest === "windows-11" && win11Block && <span className="ss-muted">{win11Block}</span>}
+                  {!run && machine.guest === "windows-11" && !win11Block && (
+                    <span className="ss-muted">NVMe 직접 연결 · {state === "unknown" ? "실행과 회수 상태를 다시 확인하세요."
+                      : !supportsPhysicalDisks ? "다른 실제 장치 실행의 종료와 회수를 기다리세요."
+                      : machine.iso ? "ISO를 분리하고 장치 없이 일반 시작한 뒤 정상 종료하세요."
+                      : machine.nvme_blocked_reason ?? (machine.nvme_evidence
+                        ? "연결할 때 Windows 부팅과 보안 설정을 직접 확인하세요."
+                        : "관리자 승인 후 장치 없이 디스크 부팅과 정상 종료를 확인하세요.")}</span>
+                  )}
                   {!run && machine.iso && <span className="ss-muted">설정 ISO · {machine.iso}</span>}
                   {run && controls(run, machine.name, machine)}
                   {machine.force_tcg && state === "stopped" && !status?.tcg && (
@@ -538,12 +547,12 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                   <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!start} onClick={() => {
                     void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
                   }}>시작</Button>
-                  {machine.guest === "windows-10" && !windowsHost && supportsPhysicalDisks && (
+                  {(machine.guest === "windows-11" || (machine.guest === "windows-10" && !windowsHost && supportsPhysicalDisks)) && (
                     <>
                       <Button size="sm" aria-label={`${label} NVMe PCIe 직접 연결 후 시작`} disabled={!canAssign(machine)} onClick={() => setDialog({ type: "nvme", machine })}>
                         NVMe PCIe 직접 연결 후 시작
                       </Button>
-                      {(machine.iso || machine.force_tcg || !status?.kvm) && <span className="ss-muted">직접 연결에는 ISO 분리와 KVM 디스크 부팅이 필요합니다.</span>}
+                      {machine.guest === "windows-10" && (machine.iso || machine.force_tcg || !status?.kvm) && <span className="ss-muted">직접 연결에는 ISO 분리와 KVM 디스크 부팅이 필요합니다.</span>}
                     </>
                   )}
                   {machine.guest !== "windows-11" && supportsPhysicalDisks && (
@@ -582,16 +591,16 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           target={target}
           machine={dialog.machine}
           nvme={dialog.type === "nvme"}
-          available={dialog.type === "nvme" ? !!canAssign(startMachine) : canStartMachine(startMachine)}
+          available={dialog.type === "nvme" ? !!canAssign(startMachine) && startMachine?.nvme_evidence === dialog.machine.nvme_evidence : canStartMachine(startMachine)}
           onTargetChanged={reloadTargets}
           onClose={closeDialog}
           onStart={(diskId) => {
             const id = dialog.machine.machine_id;
-            if (!supportsPhysicalDisks || !canStartMachine(startMachine) || (dialog.type === "nvme" && !canAssign(startMachine))) {
+            if (!supportsPhysicalDisks || !canStartMachine(startMachine) || (dialog.type === "nvme" && (!canAssign(startMachine) || startMachine?.nvme_evidence !== dialog.machine.nvme_evidence))) {
               throw new Error("가상 머신 상태를 다시 확인한 뒤 시도하세요.");
             }
             return perform(`start:${id}`, null, () => api.startVmMachine(target, id, dialog.type === "nvme"
-              ? { nvme_controller_id: diskId, confirmed: true }
+              ? { nvme_controller_id: diskId, confirmed: true, win11_acceptance: dialog.machine.nvme_evidence }
               : { physical_disk_id: diskId, confirmed: true }));
           }}
         />

@@ -8,6 +8,7 @@ import re
 import stat
 import subprocess
 import sys
+import threading
 import time
 import uuid
 from contextlib import ExitStack, suppress
@@ -21,7 +22,9 @@ if TYPE_CHECKING:
         BASE,
         ISOS,
         PFLASH_FDSETS,
+        RECORD,
         Conflict,
+        check_qcow,
         command,
         machine,
         machine_dir,
@@ -267,6 +270,7 @@ def _open_state(stack, config):
     folder = machine_dir(config["machine_id"])
     try:
         saved = read_json(folder / _SEAL)
+        saved.pop("evidence", None)
         handles = {
             n: stack.enter_context(checked_file(folder / n, writable=True)) for n in (_VARS, _TPM)
         }
@@ -284,6 +288,94 @@ def win11_files(config):
     with ExitStack() as stack:
         _open_state(stack, config)
     return [_VARS, _TPM, _SEAL]
+
+
+_NEED_BOOT = "ISO를 분리하고 장치 없이 Windows를 일반 시작한 뒤 게스트에서 정상 종료하세요."
+_NEED_APPROVAL = "관리자에게 이 VM의 설치 인수와 NVMe 부팅 차단 펌웨어 승인을 요청하세요."
+
+
+def _direct_policy(config):
+    policy = json.loads(_system_file(_APPROVAL, 65536))
+    if not isinstance(policy, dict):
+        raise Conflict(_NEED_APPROVAL)
+    grant = policy.get("vfio")
+    if (
+        not isinstance(grant, dict)
+        or grant.get("boot_policy") != "sata0-windows-only-v1"
+        or grant.get("code") != policy["code"]
+        or not isinstance(grant.get("machines"), list)
+        or config["machine_id"] not in grant["machines"]
+        or {k: policy[k] for k in _POLICY_FIELDS} != config["firmware"]["policy"]
+    ):
+        raise Conflict(_NEED_APPROVAL)
+    info = _APPROVAL.stat()
+    return [grant, *_identity(info), info.st_ctime_ns]
+
+
+def _binding(config, snapshot, run_id):
+    folder = machine_dir(config["machine_id"])
+    boot = Path("/proc/sys/kernel/random/boot_id").read_text().strip()
+    if (
+        not isinstance(run_id, str)
+        or str(uuid.UUID(boot)) != boot
+        or str(uuid.UUID(run_id)) != run_id
+    ):
+        raise Conflict(_NEED_BOOT)
+    objects = []
+    for name in ("machine.json", "disk.qcow2"):
+        with checked_file(folder / name) as handle:
+            if name == "disk.qcow2":
+                check_qcow(handle, config)
+            info = os.fstat(handle.fileno())
+            objects.append([*_identity(info), info.st_size, info.st_ctime_ns])
+    data = [boot, os.geteuid(), run_id, config, _direct_policy(config), objects, snapshot]
+    return _digest(json.dumps(data, sort_keys=True).encode())
+
+
+def win11_assignment(config):
+    if config["iso"] or config["boot"] != "disk":
+        return dict(nvme_blocked_reason=_NEED_BOOT)
+    try:
+        _direct_policy(config)
+        saved = read_json(machine_dir(config["machine_id"]) / _SEAL)
+        proof = saved.pop("evidence", None)
+        if isinstance(proof, dict) and saved[_TPM]["size"] > 0:
+            win11_files(config)
+            token = _binding(config, saved, proof["run"])
+            if token == proof["digest"]:
+                return dict(nvme_evidence=token)
+    except Conflict as exc:
+        return dict(nvme_blocked_reason=str(exc))
+    except (OSError, KeyError, TypeError, ValueError):
+        return dict(nvme_blocked_reason=_NEED_APPROVAL)
+    return dict(nvme_blocked_reason=_NEED_BOOT)
+
+
+def require_win11_assignment(config, acceptance):
+    result = win11_assignment(config)
+    if not acceptance or result.get("nvme_evidence") != acceptance:
+        raise Conflict(result.get("nvme_blocked_reason") or "Windows 11 인수를 다시 확인하세요.")
+
+
+def _observe_shutdown(qemu, clean):
+    # Private stdio QMP channel, independent of reconnectable control sockets.
+    try:
+        with qemu.stdin as writer, qemu.stdout as reader:
+            if "QMP" not in json.loads(reader.readline(65536)):
+                return
+            writer.write(b'{"execute":"qmp_capabilities"}\n')
+            writer.flush()
+            if "return" not in json.loads(reader.readline(65536)):
+                return
+            while line := reader.readline(65536):
+                msg = json.loads(line)
+                if msg.get("event") == "SHUTDOWN":
+                    data = msg["data"]
+                    if data.get("guest") is True and data.get("reason") == "guest-shutdown":
+                        clean.set()
+                    return
+    except (OSError, ValueError, KeyError, AttributeError):
+        return
 
 
 def _flash_args(number, name, handle, tag):
@@ -375,6 +467,13 @@ def _check_active(record):
     firmware = config.get("firmware")
     if not isinstance(firmware, dict):
         raise Conflict(_BAD_STATE)
+    if record["win11"].get("direct") and (
+        config["iso"]
+        or config["boot"] != "disk"
+        or record["win11"].get("policy")
+        != _digest(json.dumps(firmware["policy"], sort_keys=True).encode())
+    ):
+        raise Conflict(_BAD_STATE)
     if (
         read_json(folder / _SEAL) != {"active": record["vm_id"]}
         or firmware["policy"]["code"] != record["win11"]["sscode"]["tag"]
@@ -402,7 +501,8 @@ def verify_win11(stream, record, fdsets):
         record["accelerator"] != "kvm"
         or not record["graphics"]
         or record.get("physical_disk")
-        or record.get("nvme_controller")
+        or (record.get("nvme_controller") and (record["iso"] or not secure.get("direct")))
+        or bool(secure.get("direct")) != bool(record.get("nvme_controller"))
         or not command(stream, "query-kvm")["enabled"]
         or command(stream, "qom-get", path="/machine", property="smm") != "on"
         or any(
@@ -482,12 +582,41 @@ def _manage_win11(config, caps, folder, record, firmware, control_lock, notify):
             handle, tag = (rom, policy["code"]) if name == "sscode" else (nvram, machine_id)
             secure[name] = dict(tag=tag, size=os.fstat(handle.fileno()).st_size)
             args.extend(_flash_args(number, name, handle, tag))
-        options = dict(
+        options: dict = dict(
             lock=lock,
             fds=[rom.fileno(), nvram.fileno(), bios.fileno()],
             args=args,
             cd=cd,
         )
+        if record.get("nvme_controller_id"):
+            acceptance = record.pop("win11_acceptance")
+            require_win11_assignment(config, acceptance)
+            previous = read_json(home / _SEAL)
+            proof = previous.pop("evidence")
+
+            def recheck():
+                _check_active(record)
+                if (
+                    machine(machine_id) != config
+                    or _binding(config, previous, proof["run"]) != acceptance
+                ):
+                    raise Conflict(_NEED_BOOT)
+
+            options["recheck"] = recheck
+            secure["direct"] = True
+            secure["disk_size"] = config["disk_gb"] << 30
+            secure["policy"] = _digest(json.dumps(policy, sort_keys=True).encode())
+        observed_policy = None
+        if initialized and not cd:
+            with suppress(Conflict, ValueError, KeyError, TypeError, OSError):
+                observed_policy = _direct_policy(config)
+        if observed_policy:
+            args.extend(["-qmp", "stdio"])
+            options["observe"] = True
+        clean = threading.Event()
+        accepted = False
+        record["win11"] = secure
+        write_json(folder / RECORD, record)
         write_json(home / _SEAL, dict(active=record["vm_id"]))
         launched = False
         try:
@@ -509,10 +638,16 @@ def _manage_win11(config, caps, folder, record, firmware, control_lock, notify):
                 )
                 children.callback(_stop_child, tpm)
                 secure["socket"] = _ready(path, tpm)
-                record["win11"] = secure
+                options["tpm"] = tpm
                 qemu = launch(None, config, caps, None, folder, record, secure=options)
                 launched = True
                 children.callback(_stop_child, qemu)
+                watcher = None
+                if observed_policy:
+                    watcher = threading.Thread(
+                        target=_observe_shutdown, args=(qemu, clean), daemon=True
+                    )
+                    watcher.start()
                 if cd:
                     cd.close()
                 control_lock.close()
@@ -520,6 +655,9 @@ def _manage_win11(config, caps, folder, record, firmware, control_lock, notify):
                     os.write(notify, b"1")
                 os.close(notify)
                 _supervise(qemu, tpm)
+                if watcher:
+                    watcher.join(timeout=2)
+                    accepted = clean.is_set() and qemu.poll() == 0 and tpm.poll() == 0
         finally:
             for handle in handles.values():
                 os.fsync(handle.fileno())
@@ -528,6 +666,12 @@ def _manage_win11(config, caps, folder, record, firmware, control_lock, notify):
                 (launched or initialized) and final[_TPM]["size"] == 0
             ):
                 raise Conflict(_BAD_STATE)
+            _check_active(record)
+            if accepted:
+                with suppress(Conflict, OSError, ValueError, KeyError, TypeError):
+                    run_id = record["vm_id"]
+                    if observed_policy == _direct_policy(config) and machine(machine_id) == config:
+                        final["evidence"] = dict(run=run_id, digest=_binding(config, final, run_id))
             write_json(home / _SEAL, final)
 
 

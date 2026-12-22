@@ -114,6 +114,8 @@ class VmMachineSettings(VmMachineParameters):
 
 
 class VmMachine(VmMachineSettings):
+    nvme_evidence: PhysicalDiskId | None = Field(default=None, exclude_if=lambda v: v is None)
+    nvme_blocked_reason: str | None = Field(default=None, exclude_if=lambda v: v is None)
     machine_id: MachineId
     disk_gb: DiskGb
     guest: VmGuest = "linux"
@@ -569,6 +571,47 @@ class VmService:
     async def start_machine(
         self, environment_id: str, value: VmPayload, target_version: str | None = None
     ) -> VmStatus:
+        if value.get("nvme_controller_id"):
+            target = next((t for t in self.targets() if t.id == environment_id), None)
+            if not target or target.platform != "linux" or target.id.startswith("wsl:"):
+                raise InvalidRequestError("NVMe 직접 연결에는 네이티브 Linux가 필요합니다.")
+            if target.target_version != target_version:
+                raise _environment_changed()
+            current = await self.status(environment_id, target_version)
+            if current.state == "unknown":
+                raise UnavailableError("실행 상태를 확인할 수 없습니다. 다시 조회하세요.")
+            mid = value["machine_id"]
+            matches = [m for m in current.machines if m.machine_id == mid]
+            if len(matches) != 1 or any(
+                r.machine_id == mid or r.physical_disk or r.nvme_controller or r.legacy
+                for r in current.instances
+            ):
+                raise ConflictError("VM 또는 장치 사용 상태가 변경되었습니다.", code="vm_conflict")
+            machine = matches[0]
+            acceptance = value.get("win11_acceptance")
+            if (
+                machine.guest not in ("windows-10", "windows-11")
+                or machine.iso
+                or machine.boot != "disk"
+                or machine.force_tcg
+                or not current.kvm
+                or current.host_accelerator != "kvm"
+                or not current.host_graphics
+                or (machine.guest == "windows-10" and acceptance is not None)
+                or (
+                    machine.guest == "windows-11"
+                    and (
+                        not current.windows11
+                        or current.windows11.blocked_reason
+                        or machine.nvme_blocked_reason
+                        or not acceptance
+                        or acceptance != machine.nvme_evidence
+                    )
+                )
+            ):
+                raise ConflictError(
+                    "VM의 직접 연결 조건과 인수를 다시 확인하세요.", code="vm_conflict"
+                )
         return await self._request(environment_id, "machine_start", value, target_version)
 
     async def power(

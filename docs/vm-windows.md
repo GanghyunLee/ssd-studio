@@ -51,7 +51,7 @@ Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 Q
 1. **영구 VM → ISO 관리**에서 승인한 ISO를 업로드한다. **VM 만들기 → Windows 11 x64**에서 CPU·릴리스와 차단 사유를 확인한다. 최소 2 vCPU, 4096 MiB, 64 GiB, 그래픽과 ISO 우선을 선택한다. 시작 시에도 연결할 ISO 전체를 다시 해시하므로 시간이 걸릴 수 있다.
 2. **시작 → 그래픽 콘솔 열기**에서 첫 DVD 부팅 안내에만 키를 누른다. q35 SATA의 전용 qcow2에 설치한다. UEFI는 장치 우선순위와 저장된 부팅 항목을 사용한다. 설치 재부팅 때 키를 누르지 않는다. 설치 프로그램이 다시 시작되면 UEFI 부팅 메뉴에서 Windows Boot Manager를 선택한다. 초기 설정은 승인한 정식 방식으로 완료한다. 설치 미디어 사용이 끝나면 ISO를 분리한다. 게스트가 잠갔다면 정상 종료 후 설정에서 분리한다.
 3. 호스트 CPU·커널·QEMU·OVMF·swtpm 버전, 게스트 에디션과 빌드를 기록한다. msinfo32에서 BIOS 모드 UEFI, 보안 부팅 켜짐을 확인하고 게스트 관리자 PowerShell에서 `Confirm-SecureBootUEFI`가 True인지 확인한다. tpm.msc의 사양 버전 2.0과 `Get-Tpm`의 TpmPresent·TpmReady를 대조한다. 결과를 기록할 때 키와 TPM 비밀을 제외한다.
-4. 그래픽 탭·SSH·Studio 재연결 뒤 같은 실행인지 확인한다. 완전히 종료한 뒤 ISO 없이 다시 시작해 Windows Boot Manager, 로그인과 위 검사 결과가 유지되는지 확인한다. 실행 UUID는 바뀌고 SMBIOS 시스템 UUID와 디스크는 유지되어야 한다. Windows 11에는 실제 디스크와 NVMe 할당이 없다. 확장하려면 설치 완료 및 위 항목을 검증한 VM에 한해 §5.5.4의 모든 조건을 추가로 검사하고 아래 StorNVMe 인수를 별도로 수행해야 한다.
+4. 그래픽 탭·SSH·Studio 재연결 뒤 같은 실행인지 확인한다. 완전히 종료한 뒤 ISO 없이 다시 시작해 Windows Boot Manager, 로그인과 위 검사 결과가 유지되는지 확인한다. 실행 UUID는 바뀌고 SMBIOS 시스템 UUID와 디스크는 유지되어야 한다. 실제 블록 디스크 연결은 금지한다. NVMe 직접 할당은 아래 별도 승인과 StorNVMe 인수가 필요하다.
 
 ### 복구와 삭제
 
@@ -77,8 +77,27 @@ BitLocker 복구 키를 VM 밖의 안전한 장소에 보관한다. 종료 후 m
 ### 게스트 설치
 
 - Windows 10 x64는 위의 Server와 같은 BIOS·q35·AHCI 구성을 쓴다. 사용 권한이 있는 Windows 10 설치 ISO와 **Windows 10 x64** 프로필을 선택한다. 실제 장치 없이 설치하고 가상 디스크 단독 부팅을 확인한다. 그래픽 콘솔에서 Ctrl+Alt+Del을 보낼 수 있다.
-- 테스트 도구는 정지 중 **설정**에서 설치 ISO 대신 사용자가 만든 데이터 ISO를 선택한 뒤 디스크 우선으로 일반 시작해 복사할 수 있다. CD-ROM은 읽기 전용이다. 복사 후 ISO를 분리하고 정상 종료한다. 게스트 네트워크와 폴더 공유는 열지 않는다.
+- Windows 10에서만 테스트 도구를 정지 중 **설정**에서 설치 ISO 대신 사용자가 만든 데이터 ISO를 선택한 뒤 디스크 우선으로 일반 시작해 복사할 수 있다. CD-ROM은 읽기 전용이다. 복사 후 ISO를 분리하고 정상 종료한다. 게스트 네트워크와 폴더 공유는 열지 않는다.
 - [Windows 11의 공식 요구 사항](https://www.microsoft.com/en-us/windows/windows-11-specifications)에는 Secure Boot를 지원하는 UEFI와 TPM 2.0 등이 있다. Windows 10 프로필은 해당 펌웨어와 vTPM을 제공하지 않는다.
+
+### Windows 11 직접 할당 승인
+
+기본적으로 직접 연결을 차단한다. 관리자는 아래 조건을 **모두 확인한 경우에만** 기존 /etc/ssd-studio-win11.json의 다른 필드를 유지한 채 다음 vfio 항목을 추가한다. 예시는 형식만 보여 준다. 이 저장소는 조건을 만족하는 펌웨어를 공급하지 않으며 검증된 배포판이나 해시도 아직 없다.
+
+```json
+{
+  "vfio": {
+    "boot_policy": "sata0-windows-only-v1",
+    "code": "이미 승인한 CODE의 SHA-256",
+    "machines": ["설치 인수를 마친 machine_id"]
+  }
+}
+```
+
+1. 관리자 검토 대상은 해당 CODE와 VARS 조합의 실제 동작이다. ISO 없는 실행에서 q35 내장 SATA 포트 0의 Windows Boot Manager만 실행하고 실패하면 중단해야 한다. NVMe 부팅 드라이버·외부 EFI 드라이버·옵션 ROM과 셸을 통한 우회, BootNext·BootOrder·이동식 경로·복구·메뉴·리셋을 통한 시험 SSD 접근이나 대체 부팅이 불가능해야 한다. 부팅 실패와 시험 SSD의 유효한 EFI 항목까지 포함해 별도 장비에서 검증한다. 일반 OVMF, Secure Boot, bootindex, rombar=0만으로 이 속성을 인정하지 않는다. Studio는 관리자 증명과 해시를 대조한다. 기존 VM에 펌웨어를 덮어쓰지 않는다. 기존 조합을 승인할 수 없으면 일반 시작만 사용한다.
+2. 장치 없이 위의 설치와 최종 인수를 마친 VM의 UUID만 등록한다. 승인 후 기존 VM도 ISO 없이 **시작**하고 Windows 부팅과 로그인, UEFI·Secure Boot·TPM 2.0을 다시 확인한다. 절전·최대 절전·빠른 시작 대신 완전 종료한다. 호스트는 기존 TPM 상태, 정지 상태의 QMP 검증, 게스트 종료 요청 이벤트와 QEMU·swtpm의 성공 종료만 관찰한다. 이벤트는 Windows 설치나 완전 종료의 증명이 아니다. 호스트 계정과 관리자, 승인된 게스트 부팅 체인을 신뢰한다.
+3. 종료 증거는 호스트 부팅 세션·UID, 승인 파일, VM 설정·시스템 디스크 신원 및 변경 시각, 펌웨어 정책, VARS·TPM 종료 기록과 실행 UUID에 연계된다. 설정 저장·ISO 재연결, 호스트 재부팅, 승인 갱신, 비정상 종료나 이벤트 누락 후에는 장치 없는 일반 시작부터 다시 확인한다. 상태 손상은 먼저 복구해야 한다. 정상 종료한 직접 실행은 기존 확인을 갱신한다. VM 전체를 백업하고 BitLocker 복구 키를 별도 보관한다. 키나 TPM 내용을 Studio에 입력하지 않는다.
+4. 아래 호스트 준비 후 **NVMe PCIe 직접 연결 후 시작**에서 모든 네임스페이스와 장치 신원을 대조한다. 설치 및 보안 상태 인수와 원본 변경 위험을 매번 따로 확인한다. Windows 11에는 임의 데이터 ISO를 연결할 수 없다. SW 전달은 승인된 설치 매체와 오프라인 배포 정책을 보존하는 별도 배포 검토가 끝날 때까지 보류한다. 공유 폴더·포트 전달·게스트 네트워크를 열지 않는다.
 
 ### 전용 Linux 호스트 준비
 
@@ -100,7 +119,7 @@ BitLocker 복구 키를 VM 밖의 안전한 장소에 보관한다. 종료 후 m
 }
 ```
 
-5. ssd-vfio 그룹에는 해당 UID만 넣는다. 두 systemd 유닛 파일을 /etc/systemd/system에 관리자 소유로 설치하고 유닛을 다시 읽은 다음 ssd-studio-vfio.socket을 활성화한다. 서비스는 소켓의 UID를 대조하고 조회·할당·회수 상태만 처리한다. 그룹 노드 접근은 전환 직후 다시 확인한다. 설치가 불완전하거나 판정할 수 없으면 원인을 확인하고 재조회한다.
+5. Windows 11은 파티션 변경을 검사하고 현재 임대의 컨트롤러 정보를 반환하는 이 버전의 브로커가 필요하다. 구형 브로커에서는 직접 할당을 차단한다. ssd-vfio 그룹에는 해당 UID만 넣는다. 두 systemd 유닛 파일을 /etc/systemd/system에 관리자 소유로 설치하고 유닛을 다시 읽은 다음 ssd-studio-vfio.socket을 활성화한다. 서비스는 소켓의 UID를 대조하고 조회·할당·회수 상태만 처리한다. 그룹 노드 접근은 전환 직후 다시 확인한다. 설치가 불완전하거나 판정할 수 없으면 원인을 확인하고 재조회한다.
 
 ### 수명과 복구
 
@@ -110,13 +129,24 @@ BitLocker 복구 키를 VM 밖의 안전한 장소에 보관한다. 종료 후 m
 
 ### 승인된 장비에서의 인수
 
-1. Windows 빌드, 호스트 BDF와 PCI Vendor/Device ID, 모델·일련번호·펌웨어와 전체 네임스페이스를 기록한다. 게스트 주소는 달라질 수 있다. 장치 관리자에서 **동일한 컨트롤러**의 하드웨어 ID, Microsoft 공급자, 서비스 stornvme와 파일 stornvme.sys를 대조한다.
-2. 해당 컨트롤러 아래의 디스크에서 기존 SW로 읽기 전용 Identify와 지원 로그를 확인한다. PhysicalDrive 번호는 고정하지 않는다. [StorNVMe 기능](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/nvme-features-supported-by-stornvme)과 [명령 지원 표](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/stornvme-command-set-support)를 참고하여 실제 IOCTL·Opcode·빌드별 결과를 별도 기록한다. IOCTL_STORAGE_PROTOCOL_COMMAND라면 Command Supported and Effects Log의 해당 CSUPP를 확인한다. 벤더 명령은 별도 안전 승인이 필요하다.
-3. 정상 종료 후 드라이버·override·네임스페이스 복원과 다음 일반 시작의 장치 미연결을 확인한다. 물리 전원 제어, 리셋, 성능의 실물 PC 동등성은 보장하지 않는다.
+1. Windows 11은 전용 qcow2의 Windows Boot Manager로 부팅했는지, Secure Boot와 TPM이 유지되는지 다시 확인한다. Windows 빌드, 호스트 BDF와 PCI Vendor/Device ID, 모델·일련번호·펌웨어와 전체 네임스페이스를 기록한다. 게스트 주소는 달라질 수 있다. 장치 관리자에서 **동일한 컨트롤러**의 하드웨어 ID, Microsoft 공급자, 서비스 stornvme와 파일 stornvme.sys를 대조한다.
+2. 해당 컨트롤러 아래의 디스크에서 기존 SW로 읽기 전용 Identify와 지원 로그를 확인한다. PhysicalDrive 번호는 고정하지 않는다. [StorNVMe 기능](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/nvme-features-supported-by-stornvme)과 [명령 지원 표](https://learn.microsoft.com/en-us/windows-hardware/drivers/storage/stornvme-command-set-support)를 참고하여 실제 IOCTL·Opcode·빌드별 결과를 별도 기록한다. IOCTL_STORAGE_PROTOCOL_COMMAND라면 Command Supported and Effects Log의 해당 CSUPP를 확인한다. 벤더 명령·원본 쓰기·펌웨어 변경은 각각 별도 승인이 필요하다. 장치 할당, Microsoft 드라이버 연결, SW 명령 성공을 따로 판정한다.
+3. 정상 종료 후 드라이버·override·네임스페이스 복원과 다음 일반 시작의 장치 미연결 및 Windows 11 UEFI·TPM 상태 유지를 확인한다. 물리 전원 제어, 리셋, 성능의 실물 PC 동등성은 보장하지 않는다.
 
 ## 검증 방법
 
-PowerShell에서 두 테스트를 순차 실행한다. 새 실행은 임시 저장소와 전용 실행 UUID를 사용한다. 구버전 실행 잠금이 남아 있으면 시작을 차단한다.
+### Windows 11과 VFIO 모의 검사
+
+실장비 opt-in 환경 변수를 설정하지 않고 다음을 실행한다. 가짜 sysfs와 임시 파일을 사용하며 실제 드라이버를 전환하지 않는다. Windows 11 실행 관리자의 검사는 모의 swtpm 준비부터 QMP 사전 검사, 임대 대조, 종료와 상태 기록까지 연결한다. 공유 SSH 테스트는 루프백 모의 서버를 사용한다.
+
+```powershell
+uv run pytest tests/test_vm_win11.py tests/test_vm_vfio.py tests/test_vm_linux_disks.py tests/test_vms.py tests/integration/test_shared_ssh.py
+npm --prefix frontend test -- VmDock
+```
+
+### 별도 승인된 Windows 호스트의 실제 QEMU 검사
+
+아래 검사는 Linux의 Windows 11 VFIO 인수와 별개다. PowerShell에서 두 테스트를 순차 실행한다. 새 실행은 임시 저장소와 전용 실행 UUID를 사용한다. 구버전 실행 잠금이 남아 있으면 시작을 차단한다.
 
 ```powershell
 $env:SSD_STUDIO_VM_WINDOWS_LIVE = "1"

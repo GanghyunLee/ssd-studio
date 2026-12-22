@@ -171,7 +171,7 @@ export function createStudioApi(http: HttpClient) {
       http.post<VmStatus>("/vms/machines/update", { ...vmTargetInput(target), machine_id: machineId, ...input }),
     deleteVmMachine: (target: VmTarget, machineId: string) =>
       http.post<VmStatus>("/vms/machines/delete", { ...vmTargetInput(target), machine_id: machineId, confirmed: true }),
-    startVmMachine: (target: VmTarget, machineId: string, device?: { physical_disk_id: string; confirmed: true } | { nvme_controller_id: string; confirmed: true }) =>
+    startVmMachine: (target: VmTarget, machineId: string, device?: { physical_disk_id: string; confirmed: true } | { nvme_controller_id: string; confirmed: true; win11_acceptance?: string }) =>
       http.post<VmStatus>("/vms/machines/start", { ...vmTargetInput(target), machine_id: machineId, ...device }),
     powerVm: (target: VmTarget, vmId: string, action: VmPowerAction) =>
       http.post<VmStatus>("/vms/power", { ...vmTargetInput(target), vm_id: vmId, ...action }),

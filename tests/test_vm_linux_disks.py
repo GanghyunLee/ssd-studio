@@ -380,7 +380,13 @@ def test_raw_guard_uses_shared_host_lock_and_blocks_pending_recovery(host):
 def test_vfio_start_holds_lease_until_qemu_inherits_fd(host):
     vm, _ = host
     token = "a" * 64
-    row = dict(id=token, group="9", bdf="0000:03:00.0", driver="nvme")
+    row = dict(
+        id=token,
+        group="9",
+        bdf="0000:03:00.0",
+        driver="nvme",
+        namespaces=[dict(name="nvme0n1", nsid=1, size=4096)],
+    )
     lease = Mock(fileno=lambda: 51)
     broker = Mock(return_value=nullcontext((lease, {"controller": row})))
     vm.update(RECORD="instance.json", write_json=Mock(), _broker=broker)
@@ -389,7 +395,7 @@ def test_vfio_start_holds_lease_until_qemu_inherits_fd(host):
     fds = []
     with ExitStack() as stack:
         vm["_attach_nvme"](stack, record, Path("test"), fds, args)
-        assert fds == [51] and "-S" in args
+        assert fds == [51] and args.count("-S") == 1
         assert "vfio-pci,id=ssnvme,host=0000:03:00.0,rombar=0" in args
         assert record["nvme_controller"]["driver"] == "vfio-pci"
         broker.assert_called_once_with("claim", id=token, vm_id="run", machine_id="vm")

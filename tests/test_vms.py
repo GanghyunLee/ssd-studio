@@ -14,6 +14,7 @@ from contextlib import asynccontextmanager
 from dataclasses import replace
 from datetime import UTC, datetime
 from pathlib import Path
+from threading import Event
 from typing import Literal
 from unittest.mock import AsyncMock, Mock
 
@@ -754,7 +755,7 @@ def test_host_preserves_guest_on_update_and_eject(monkeypatch) -> None:
     assert settings["boot"] == "disk" and settings["iso"] is None
 
 
-def _stub_pipe(vm_api, monkeypatch, source: str) -> list[LaunchSpec]:
+def _stub_pipe(vm_api, monkeypatch, source: str, closed: Event | None = None) -> list[LaunchSpec]:
     studio, _, _ = vm_api
     open_pipe = studio.services.exec.open_pipe
     seen = []
@@ -770,6 +771,8 @@ def _stub_pipe(vm_api, monkeypatch, source: str) -> list[LaunchSpec]:
             replace(spec, argv=[sys.executable, "-I", "-c", bootstrap], stdin_prefix=stub)
         ) as pipe:
             yield pipe
+        if closed is not None:
+            closed.set()
 
     monkeypatch.setattr(studio.services.exec, "open_pipe", launch)
     return seen
@@ -864,7 +867,8 @@ sys.stdout.buffer.write(sys.stdin.buffer.read(3))
 sys.stdout.buffer.flush()
 sys.stdin.buffer.read()
 """
-    seen = _stub_pipe(vm_api, monkeypatch, source)
+    closed = Event()
+    seen = _stub_pipe(vm_api, monkeypatch, source, closed)
     url = studio.ws_url(f"{API}/graphics")
     params = {**_target(vm_api), "vm_id": "live-instance"}
     headers = {"origin": ORIGIN}
@@ -906,6 +910,7 @@ sys.stdin.buffer.read()
         with pytest.raises(WebSocketDisconnect) as exc:
             websocket.receive_bytes()
         assert exc.value.code == 1003
+        assert closed.is_set()
     (spec,) = seen
     assert _host_action(spec) == ["graphics", "live-instance", False]
 
@@ -992,7 +997,8 @@ def test_snapshot_separates_live_acceleration_from_host_capabilities(monkeypatch
     assert both["started_vm_id"] == "two" and both["instances"] == [instance, second]
 
 
-def test_nvme_ssh_selection_and_recovery(vm_api):
+@pytest.mark.parametrize("guest", ["windows-10", "windows-11"])
+def test_nvme_ssh_selection_and_recovery(vm_api, guest):
     studio, _, run = vm_api
     client = studio.client
     target = _target(vm_api)
@@ -1023,17 +1029,45 @@ def test_nvme_ssh_selection_and_recovery(vm_api):
     run.return_value = reply(dict(controllers=[item]))
     assert client.get(url, params=target).json() == {"controllers": [item]}
     assert _host_action(run.await_args.args[0]) == ["nvme_controllers", "", False]
+    machine = dict(
+        MACHINE,
+        guest=guest,
+        memory_mb=4096,
+        disk_gb=64,
+        machine_id=MACHINE_ID,
+        iso=None,
+        boot="disk",
+    )
+    if guest == "windows-11":
+        machine["nvme_evidence"] = "e" * 64
+    ready = dict(
+        RUNNING,
+        state="stopped",
+        vm_id=None,
+        machines=[machine],
+        graphics=True,
+        windows11=dict(blocked_reason=None),
+        accelerator="kvm",
+        kvm=True,
+    )
+    run.return_value = reply(ready)
+    if guest == "windows-11":
+        for extra in ({}, {"win11_acceptance": "f" * 64}):
+            assert client.post(start, json={**target, **payload, **extra}).status_code == 409
+            assert _host_action(run.await_args.args[0])[0] == "status"
+        payload["win11_acceptance"] = "e" * 64
     instance = dict(
         state="running", vm_id="this-run", machine_id=MACHINE_ID, nvme_controller=item, message="ok"
     )
     run.return_value = reply(
         dict(RUNNING, instances=[instance], vm_id="this-run", image=None, machine_id=MACHINE_ID)
     )
-    assert (
-        client.post(start, json={**target, **payload}).json()["instances"][0]["nvme_controller"]
-        == item
-    )
+    run.side_effect = [reply(ready), run.return_value]
+    response = client.post(start, json={**target, **payload})
+    assert response.status_code == 200, response.text
+    assert response.json()["instances"][0]["nvme_controller"] == item
     assert _host_action(run.await_args.args[0]) == ["machine_start", payload, False]
+    run.side_effect = None
     for state in ["restoring", "failed"]:
         instance.update(state="unknown", nvme_recovery=state)
         run.return_value = reply(dict(RUNNING, state="unknown", instances=[instance], vm_id=None))

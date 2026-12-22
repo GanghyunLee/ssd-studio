@@ -138,11 +138,14 @@ class VmMachineUpdate(VmMachineSettings, VmMutation):
 class VmMachineStart(VmMutation):
     machine_id: MachineId
     nvme_controller_id: PhysicalDiskId | None = None
+    win11_acceptance: PhysicalDiskId | None = None
     physical_disk_id: PhysicalDiskId | None = None
     confirmed: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def _validate_disk_confirmation(self) -> Self:
+        if self.win11_acceptance is not None and not self.nvme_controller_id:
+            raise ValueError("Windows 11 인수 확인은 NVMe 직접 연결에만 사용합니다.")
         if self.nvme_controller_id is not None and self.physical_disk_id is not None:
             raise ValueError("실제 디스크와 NVMe 직접 연결을 함께 사용할 수 없습니다.")
         if bool(self.nvme_controller_id or self.physical_disk_id) != self.confirmed:
@@ -387,7 +390,11 @@ def create_studio_router(services: StudioServices) -> APIRouter:
             query.environment_id, query.vm_id, query.target_version
         ) as pipe:
             await websocket.accept(subprotocol="binary")
-            await _relay_graphics(websocket, pipe)
+            code = await _relay_graphics(websocket, pipe)
+        # Finish closing the relay before the client can reconnect or cancel the request.
+        if code is not None:
+            with suppress(RuntimeError, WebSocketDisconnect, OSError):
+                await websocket.close(code=code)
 
     # --- 프로젝트 / Workspace ---
 
@@ -677,24 +684,20 @@ async def _graphics_to_client(websocket: WebSocket, pipe: ExecPipe) -> int:
         return 1000 if await pipe.wait() == 0 else 1011
 
 
-async def _relay_graphics(websocket: WebSocket, pipe: ExecPipe) -> None:
+async def _relay_graphics(websocket: WebSocket, pipe: ExecPipe) -> int | None:
     incoming = asyncio.create_task(_graphics_from_client(websocket, pipe))
     outgoing = asyncio.create_task(_graphics_to_client(websocket, pipe))
-    code = None
     try:
         done, _ = await asyncio.wait({incoming, outgoing}, return_when=asyncio.FIRST_COMPLETED)
-        code = incoming.result() if incoming in done else outgoing.result()
+        return incoming.result() if incoming in done else outgoing.result()
     except (RuntimeError, WebSocketDisconnect):
-        return
+        return None
     except OSError:
-        code = 1011
+        return 1011
     finally:
         incoming.cancel()
         outgoing.cancel()
         await asyncio.gather(incoming, outgoing, return_exceptions=True)
-    if code is not None:
-        with suppress(RuntimeError, WebSocketDisconnect, OSError):
-            await websocket.close(code=code)
 
 
 async def _stream_events(websocket: WebSocket, events: EventBus) -> None:

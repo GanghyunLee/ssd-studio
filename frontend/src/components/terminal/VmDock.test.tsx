@@ -668,14 +668,15 @@ it("keeps verified actions available during partial recovery and confirms the se
   await user.click(dialog.getByRole("button", { name: "취소" }));
 });
 
-it("confirms a single NVMe assignment and blocks new starts during host recovery", async () => {
+it.each(["windows-10", "windows-11"] as const)("confirms a single NVMe assignment and blocks new starts during recovery (%s)", async (guest) => {
   const user = userEvent.setup();
-  const machine = { ...diskMachine, guest: "windows-10" as const };
+  const win11 = guest === "windows-11";
+  const machine = { ...diskMachine, guest, disk_gb: 64, nvme_evidence: win11 ? "a".repeat(64) : undefined };
   const controller = {
     id: "c".repeat(64), bdf: "0000:04:00.0", model: "Lab", serial: "TEST001", vendor: "0x1234",
     device: "0xabcd", driver: "nvme", group: "7", namespaces: [{ name: "nvme1n1", size: 1024 }],
   };
-  let status: VmStatus = { ...stopped, machines: [machine], graphics: true };
+  let status: VmStatus = { ...stopped, machines: [machine], graphics: true, windows11: { blocked_reason: null } };
   const run = {
     machine_id: machine.machine_id, vm_id: "new-run", state: "running" as const, nvme_controller: controller,
     image: null, iso: null, accelerator: "kvm" as const, graphics: true, serial: true, message: "",
@@ -697,12 +698,17 @@ it("confirms a single NVMe assignment and blocks new starts during host recovery
   const confirm = dialog.getByRole("button", { name: "연결하고 시작" });
   await user.click(dialog.getAllByRole("radio")[0]!);
   expect(confirm).toBeDisabled();
-  await user.click(dialog.getByRole("checkbox"));
+  await user.click(dialog.getByRole("checkbox", { name: /컨트롤러 전체/ }));
+  if (win11) {
+    expect(confirm).toBeDisabled();
+    await user.click(dialog.getByRole("checkbox", { name: /Secure Boot/ }));
+    expect(dialog.getByText(/BitLocker/)).toBeVisible();
+  }
   await user.click(confirm);
   expect(await screen.findByText("NVMe PCIe 직접 연결")).toBeVisible();
   expect(calls.find(({ path }) => path.endsWith("/machines/start"))?.body).toEqual({
     environment_id: "ssh:lab", target_version: "original", machine_id: machine.machine_id,
-    nvme_controller_id: controller.id, confirmed: true,
+    nvme_controller_id: controller.id, confirmed: true, ...(win11 ? { win11_acceptance: machine.nvme_evidence } : {}),
   });
   status = { ...status, state: "unknown", instances: [
     { ...run, state: "unknown", nvme_recovery: "failed", message: "확인 필요" },
@@ -728,7 +734,8 @@ it.each([null, "승인된 Microsoft 키 등록 VARS를 설치하세요."])("chec
   });
   await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
   const start = await screen.findByRole("button", { name: "테스트 VM 시작" });
-  expect(screen.queryByRole("button", { name: /실제 디스크|NVMe PCIe/ })).toBeNull();
+  expect(screen.queryByRole("button", { name: /실제 디스크/ })).toBeNull();
+  expect(screen.getByRole("button", { name: /NVMe PCIe/ })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "VM 만들기" }));
   const dialog = within(screen.getByRole("dialog"));
   await user.selectOptions(dialog.getByLabelText("게스트 프로필"), "windows-11");

@@ -91,6 +91,10 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
             assert await process.stdin.read() == _helper()
             request = shlex.split(process.command)[-1]
             vm_actions.append(json.loads(base64.b64decode(request))[0])
+            if vm_actions[-1] == "nvme_controllers":
+                process.stdout.write(b'{"controllers":[]}')
+                process.exit(0)
+                return
             process.stdout.write(
                 b'{"state":"stopped","vm_id":null,"image":null,"images":[],'
                 b'"qemu":true,"accelerator":null,"message":"OK"}'
@@ -185,7 +189,12 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                     },
                 )
                 assert created.raise_for_status().json()["state"] == "stopped"
-                assert vm_actions == ["status", "create"]
+                controllers = await client.get(
+                    "/api/studio/vms/nvme-controllers",
+                    params={**vm_params, "target_version": vm_target["target_version"]},
+                )
+                assert controllers.raise_for_status().json() == {"controllers": []}
+                assert vm_actions == ["status", "create", "nvme_controllers"]
                 original = envs.ssh_shared_launch(target, LINUX_COMMAND)
                 assert original is not None
                 envs.update_ssh_host(

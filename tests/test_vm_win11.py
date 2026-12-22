@@ -1,11 +1,13 @@
 """Synthetic host and QMP replies only. No QEMU, disks, TPM, or network."""
 
 import hashlib
+import io
 import json
 import os
 import sys
 import uuid
 import zlib
+from contextlib import ExitStack, contextmanager, nullcontext
 from pathlib import Path
 from types import SimpleNamespace
 from unittest.mock import Mock
@@ -186,7 +188,11 @@ def private_files(host):
     def fstat(fd):
         info = os.fstat(fd)
         return SimpleNamespace(
-            st_mode=0o600, st_dev=info.st_dev, st_ino=info.st_ino, st_size=info.st_size
+            st_mode=0o600,
+            st_dev=info.st_dev,
+            st_ino=info.st_ino,
+            st_size=info.st_size,
+            st_ctime_ns=info.st_ctime_ns,
         )
 
     host["os"].fstat = fstat
@@ -410,3 +416,371 @@ def test_manager_cleanup_and_cold_restart(host, tmp_path, failure):
         assert (home / "vars.fd").read_bytes() == VARS
     assert tpm.terminate.call_count == host["subprocess"].Popen.call_count
     assert "vars.fd" in host["win11_files"](config)
+
+
+@pytest.fixture
+def installed(host, tmp_path, monkeypatch):
+    monkeypatch.chdir(tmp_path)
+    private_files(host)
+    home = tmp_path / str(VM["machine_id"])
+    home.mkdir()
+    fw = host["create_win11"](home, (POLICY, CODE, VARS), {})
+    disk = home / "disk.qcow2"
+    header = bytearray(104)
+    header[:8] = b"QFI\xfb\0\0\0\3"
+    header[24:32] = (64 << 30).to_bytes(8, "big")
+    disk.write_bytes(header)
+    config = dict(VM, firmware=fw, iso=None, boot="disk", inode=disk.stat().st_ino)
+    (home / "machine.json").write_text(json.dumps(config))
+    (home / "tpm.bin").write_bytes(b"mock")
+    with ExitStack() as stack:
+        files = {n: stack.enter_context((home / n).open("rb")) for n in ("vars.fd", "tpm.bin")}
+        (home / "state.json").write_text(json.dumps(host["_snapshot"](files)))
+    approval = tmp_path / "approval"
+    grant = dict(
+        code=POLICY["code"], boot_policy="sata0-windows-only-v1", machines=[VM["machine_id"]]
+    )
+    approval.write_text(json.dumps(dict(POLICY, vfio=grant)))
+    boot = tmp_path / "boot"
+    boot.write_text(str(uuid.uuid4()))
+    host.update(
+        _APPROVAL=approval,
+        _system_file=lambda p, _: p.read_bytes(),
+        Path=lambda p: boot if str(p) == "/proc/sys/kernel/random/boot_id" else Path(p),
+        check_directory=Mock(),
+        check_win11=lambda *a, **kw: (POLICY, CODE, VARS),
+        write_json=lambda p, d: p.write_text(json.dumps(d)),
+        runtime_file=lambda p: p.open("w+b"),
+    )
+    return config, home
+
+
+def test_evidence_invalidated(host, installed, tmp_path):
+    config, home = installed
+    seal = home / "state.json"
+    assert "nvme_evidence" not in host["win11_assignment"](config)
+    saved = json.loads(seal.read_text())
+    run = str(uuid.uuid4())
+    token = host["_binding"](config, saved, run)
+    saved["evidence"] = dict(run=run, digest=token)
+    seal.write_text(json.dumps(saved))
+    host["require_win11_assignment"](config, token)
+    seal.write_text(json.dumps(dict(saved, evidence={"run": 1})))
+    assert "nvme_evidence" not in host["win11_assignment"](config)
+    assert host["win11_files"](config)
+    seal.write_text(json.dumps(saved))
+    for f in ("vars.fd", "tpm.bin", "disk.qcow2"):
+        path = home / f
+        path.write_bytes(path.read_bytes() + b"x")
+        with pytest.raises(host["Conflict"]):
+            host["require_win11_assignment"](config, token)
+        path.write_bytes(path.read_bytes()[:-1])
+    for changes in ({"iso": "again.iso"}, {"machine_id": str(uuid.uuid4())}, {"cpus": 4}):
+        with pytest.raises(host["Conflict"]):
+            host["require_win11_assignment"](config | changes, token)
+    (tmp_path / "boot").write_text(str(uuid.uuid4()))
+    assert "nvme_evidence" not in host["win11_assignment"](config)
+    host["_APPROVAL"].write_text(json.dumps(POLICY))
+    assert host["win11_assignment"](config)["nvme_blocked_reason"] == host["_NEED_APPROVAL"]
+    assert host["win11_files"](config)
+
+
+@pytest.mark.parametrize(
+    "fault",
+    [
+        None,
+        "approval",
+        "stale",
+        "tpm",
+        "inventory",
+        "tpm_lost",
+        "changed_policy",
+        "claim",
+        "qemu",
+        "uuid",
+        "prelaunch",
+        "fdset",
+        "iso",
+        "pci",
+        "smm",
+        "lease",
+        "metadata",
+        "crash",
+        "force",
+        "tpm_exit",
+    ],
+)
+def test_combined_lifecycle(host, installed, fault):
+    config, home = installed
+    mid = config["machine_id"]
+    events = []
+    selection = "d" * 64
+    item: dict = dict(
+        id=selection, driver="nvme", group="7", bdf="0000:03:00.0", vendor="0x1234", device="0xabcd"
+    )
+    item.update(blocked_reason=None, namespaces=[dict(name="nvme1n1", nsid=1, size=4096)])
+    fake = host["os"]
+    fake.R_OK, fake.W_OK = 4, 2
+    fake.O_DIRECTORY = 1
+    fake.O_NOFOLLOW = 2
+    fake.open = Mock(return_value=55)
+    fake.close = Mock()
+    fake.write = Mock(side_effect=BrokenPipeError)
+    fake.fsync = Mock()
+    fake.access = Mock(return_value=True)
+    host["fcntl"].LOCK_EX = 1
+    host["fcntl"].LOCK_NB = 2
+    host["time"] = Mock()
+    host["_socket_identity"] = lambda p: [1, 2]
+    host["_connected_tpm"] = lambda p: True
+
+    def memory_file(stack, name, data):
+        if name == "type1":
+            assert data[8:24] == uuid.UUID(str(mid)).bytes_le
+        else:
+            assert data == CODE
+        path = home.parent / name
+        path.write_bytes(data)
+        return stack.enter_context(path.open("rb"))
+
+    host["_memory_file"] = memory_file
+    host["connect"] = lambda p: nullcontext(
+        SimpleNamespace(makefile=lambda mode: io.BytesIO(b'{"QMP":{}}\n'))
+    )
+    direct = False
+    record = {}
+    qemu = Mock()
+    tpm = Mock()
+
+    def ready(path, proc):
+        events.append("ready")
+        if direct and fault == "tpm":
+            raise host["Conflict"]("swtpm")
+        return [1, 2]
+
+    host["_ready"] = ready
+
+    @contextmanager
+    def broker(action, **request):
+        events.append(action)
+        if action == "list":
+            if fault == "tpm_lost":
+                tpm.poll.return_value = 1
+            if fault == "changed_policy":
+                host["_APPROVAL"].write_text(json.dumps(POLICY))
+            yield (
+                None,
+                dict(partitions_checked=True, controllers=[] if fault == "inventory" else [item]),
+            )
+            return
+        assert request["vm_id"] == record["vm_id"]
+        if action == "claim":
+            assert events.index("ready") < events.index("claim")
+            assert Path("vm-" + record["vm_id"], "instance.json").exists()
+            if fault == "claim":
+                raise host["Conflict"]("busy")
+            yield Mock(fileno=lambda: 51), dict(controller=item)
+            events.append("close_parent")
+        elif action == "verify":
+            actual = dict(item, group="8") if fault == "metadata" else item
+            yield None, dict(verified=fault != "lease", controller=actual)
+        else:
+            assert action == "status" and qemu.poll() is not None
+            yield None, dict(state="released")
+
+    host["_broker"] = broker
+
+    def popen(args, **opts):
+        if args[0] == "swtpm":
+            events.append("swtpm")
+            assert 51 not in opts["pass_fds"]
+            tpm.poll.return_value = None
+            return tpm
+        events.append("qemu")
+        assert args.count("-S") == 1 and args[args.index("-uuid") + 1] == record["vm_id"]
+        assert (51 in opts["pass_fds"]) == direct
+        assert sum("vfio-pci" in str(arg) for arg in args) == int(direct)
+        if direct and fault == "qemu":
+            raise OSError("launch")
+        qemu.poll.return_value = None
+        qemu.stdin = io.BytesIO()
+        reason = "host-qmp-quit" if direct and fault == "force" else "guest-shutdown"
+        msg = dict(event="SHUTDOWN", data=dict(guest=reason == "guest-shutdown", reason=reason))
+        qemu.stdout = io.BytesIO(b'{"QMP":{}}\n{"return":{}}\n' + json.dumps(msg).encode())
+        return qemu
+
+    host["subprocess"] = Mock(Popen=popen, PIPE=-1, DEVNULL=-3, TimeoutExpired=TimeoutError)
+
+    def killed():
+        events.append("kill")
+        qemu.poll.return_value = -9
+
+    qemu.kill.side_effect = killed
+
+    def command(stream, name, **kwargs):
+        events.append(name)
+        bad = fault if direct else ""
+        if name == "query-uuid":
+            return {"UUID": "old" if bad == "uuid" else record["vm_id"]}
+        if name == "query-status":
+            return {"status": "running" if bad == "prelaunch" else "prelaunch"}
+        if name == "query-fdsets":
+            tags = {1: mid, 2: None, 7: POLICY["code"], 8: mid}
+            if direct:
+                tags[5] = selection
+            if bad == "fdset":
+                tags[6] = None
+            return [{"fdset-id": k, "fds": [{"opaque": v}]} for k, v in tags.items()]
+        if name == "query-pci":
+            devices: list[dict] = [
+                dict(id=dict(vendor=v, device=d))
+                for v, d in [
+                    (0x8086, 0x29C0),
+                    (0x8086, 0x2918),
+                    (0x8086, 0x2922),
+                    (0x8086, 0x2930),
+                    (0x1234, 0x1111),
+                ]
+            ]
+            devices.append(dict(qdev_id="ssnvme", id=dict(vendor=0x1234, device=0xABCD)))
+            if bad == "pci":
+                devices.append(devices[-1])
+            return [dict(devices=devices)]
+        if name == "qom-get":
+            if kwargs["property"] == "sysfsdev":
+                return "/sys/bus/pci/devices/" + item["bdf"]
+            if kwargs["property"] == "smm":
+                return "off" if bad == "smm" else "on"
+            return True
+        if name == "query-kvm":
+            return dict(enabled=True)
+        if name == "query-tpm":
+            return [
+                dict(
+                    model="tpm-tis",
+                    id="sstpm",
+                    options=dict(type="emulator", data=dict(chardev="ssctrl")),
+                )
+            ]
+        if name == "query-chardev":
+            return [dict(label="ssctrl")]
+        if name == "query-block":
+            blocks = [
+                dict(
+                    device="",
+                    inserted={
+                        "node-name": node,
+                        "file": f"/dev/fdset/{n}",
+                        "drv": "qcow2" if n == 1 else "raw",
+                        "ro": n == 7,
+                        "backing_file_depth": 0,
+                        "image": {"virtual-size": size},
+                    },
+                )
+                for n, node, size in [
+                    (1, "ssdisk", 64 << 30),
+                    (7, "sscode", len(CODE)),
+                    (8, "ssvars", len(VARS)),
+                ]
+            ]
+            if bad == "iso":
+                blocks.append(dict(device="ssiso"))
+            return blocks
+        if name == "cont":
+            assert events.count("cont") == 1
+            if direct:
+                assert events.index("close_parent") < events.index("verify") < events.index("cont")
+
+    host["command"] = command
+
+    def manage(config, caps, folder, current, firmware, control):
+        nonlocal record
+        record = current
+        host["_manage_win11"](config, caps, folder, current, firmware, control, 88)
+
+    def supervise(child, backend):
+        if direct:
+            # A fresh SSH session loads the persisted record and repeats verification.
+            data = host["read_json"](Path("vm-" + record["vm_id"]) / "instance.json")
+            with host["monitor"](record["vm_id"], Path("vm-" + record["vm_id"])) as stream:
+                assert host["mounted_iso"](stream, data) is None
+            assert events.count("verify") == 2 and events.count("cont") == 1
+            data["nvme_controller"]["group"] = "9"
+            with pytest.raises(host["Conflict"]):
+                host["mounted_iso"](None, data)
+            del data["nvme_controller_id"]
+            with pytest.raises(ValueError):
+                host["mounted_iso"](None, data)
+        qemu.poll.return_value = 1 if direct and fault == "crash" else 0
+        tpm.poll.return_value = 1 if direct and fault == "tpm_exit" else 0
+        events.append("exit")
+        supervise_children(child, backend)
+
+    supervise_children = host["_supervise"]
+    host["_supervise"] = supervise
+    host["launch_win11"] = manage
+    host["inspect_runs"] = lambda: {Path("vm-" + record["vm_id"]): record}
+    host["status"] = lambda *args: None
+
+    def start(**kwargs):
+        host["start"]("machine_start", dict(machine_id=mid, **kwargs), {}, None, Mock())
+
+    start()
+    token = host["win11_assignment"](config)["nvme_evidence"]
+    events.clear()
+    direct = True
+    if fault == "approval":
+        host["_APPROVAL"].write_text(json.dumps(POLICY))
+    if fault == "stale":
+        token = "f" * 64
+    request = dict(nvme_controller_id=selection, confirmed=True, win11_acceptance=token)
+    if fault not in (None, "force", "crash", "tpm_exit"):
+        with pytest.raises((host["Conflict"], OSError, ValueError)):
+            start(**request)
+        assert "cont" not in events
+        if fault in ("stale", "approval", "tpm", "inventory", "changed_policy", "tpm_lost"):
+            assert "claim" not in events
+        elif fault not in ("claim", "qemu"):
+            assert "kill" in events
+        assert host["win11_files"](config)
+        return
+    start(**request)
+    folder = Path("vm-" + record["vm_id"])
+    assert host["nvme_recovery"](folder) is None
+    assert events.index("exit") < events.index("status")
+    assert "win11_acceptance" not in host["read_json"](folder / "instance.json")
+    fresh = host["win11_assignment"](config).get("nvme_evidence")
+    assert fresh != token and bool(fresh) == (fault is None)
+    events.clear()
+    direct = False
+    start()
+    assert "claim" not in events
+
+
+def test_recovery_reports_both_failures(host, installed, tmp_path):
+    config, home = installed
+    vm_id = str(uuid.uuid4())
+    folder = tmp_path / ("vm-" + vm_id)
+    folder.mkdir()
+    record = dict(
+        vm_id=vm_id,
+        machine_id=config["machine_id"],
+        win11=dict(direct=True),
+        nvme_controller_id="d" * 64,
+    )
+    host["write_json"](folder / "instance.json", record)
+    saved = (home / "state.json").read_bytes()
+    host["write_json"](home / "state.json", dict(active=vm_id))
+    reply = dict(state="restoring", message="VFIO busy")
+    host["_broker"] = lambda action, **kw: nullcontext((None, reply))
+    for step in ["restoring", "failed", "released"]:
+        reply["state"] = step
+        status = host["nvme_recovery"](folder)
+        assert status["state"] == "unknown"
+        assert "UEFI·TPM" in status["message"]
+        if step != "released":
+            assert status["nvme_recovery"] == step and "VFIO busy" in status["message"]
+        else:
+            assert status["nvme_recovery"] is None and "회수 완료" in status["message"]
+    (home / "state.json").write_bytes(saved)
+    assert host["nvme_recovery"](folder) is None

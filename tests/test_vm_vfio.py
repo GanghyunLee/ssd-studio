@@ -128,6 +128,14 @@ def test_inventory_rechecks_every_namespace_and_pci(broker):
     assert row["blocked_reason"] is None and len(row["namespaces"]) == 2
     (p / "nvme/nvme0/nvme0n2/diskseq").write_text("88")
     assert scan()["id"] != row["id"]
+    ns = p / "nvme/nvme0/nvme0n2"
+    part = ns / "nvme0n2p1"
+    part.mkdir()
+    for name, value in {"partition": "1", "dev": "259:8", "start": "1", "size": "100"}.items():
+        (part / name).write_text(value)
+    selected = scan()["id"]
+    (part / "start").write_text("2")
+    assert scan()["id"] != selected
     b["check_storage"].side_effect = ValueError("시스템 또는 마운트된 디스크입니다.")
     assert "시스템" in scan()["blocked_reason"]
     b["check_storage"].side_effect = PermissionError("permission denied")
@@ -281,7 +289,7 @@ def test_qmp_direct_prelaunch(monkeypatch):
     )
     monkeypatch.setattr(vm_host, "command", command)
     monkeypatch.setattr(vm_host, "mounted_iso", host["mounted_iso"], raising=False)
-    monkeypatch.setattr(vm_host, "verify_nvme_lease", Mock(), raising=False)
+    host["mounted_iso"].__globals__["verify_nvme_lease"] = Mock()
     vm_host.resume_physical(None, record)
     assert calls[-1] == "cont"
     for key, value in [("qom-get", "other"), ("query-pci", []), ("query-block", [])]:

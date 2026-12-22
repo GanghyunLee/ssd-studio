@@ -33,6 +33,8 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
     }
   });
   const [diskId, setDiskId] = useState("");
+  const win11 = nvme && machine.guest === "windows-11";
+  const [accepted, setAccepted] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<unknown>(null);
@@ -40,11 +42,12 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const selectedDisk = disks.find(({ id, blocked_reason }) => id === diskId && !blocked_reason);
   const controllers = inventory.data?.controllers ?? [];
   const selected = controllers.find(({ id, blocked_reason }) => id === diskId && !blocked_reason);
-  const canSubmit = available && (nvme ? !!selected : !!selectedDisk) && confirmed;
+  const canSubmit = available && (!win11 || accepted) && (nvme ? !!selected : !!selectedDisk) && confirmed;
   const device = nvme ? "NVMe 컨트롤러" : "실제 디스크";
 
   function refresh() {
     setDiskId("");
+    setAccepted(false);
     setConfirmed(false);
     setError(null);
     setAttempt((current) => current + 1);
@@ -60,6 +63,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
       onClose();
     } catch (caught) {
       setError(caught);
+      setAccepted(false);
       setConfirmed(false);
       setStarting(false);
     }
@@ -68,7 +72,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   return (
     <Dialog
       title={nvme ? "NVMe PCIe 직접 연결 후 시작" : "실제 디스크 연결 후 시작"}
-      description={`${machine.name} · ${target.label} · VM ${machine.machine_id.slice(0, 8)}`}
+      description={`${machine.name} · ${target.label} · VM ${machine.machine_id}`}
       onClose={starting ? () => {} : onClose}
       footer={(
         <>
@@ -95,7 +99,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
               {controllers.map((item) => (
                 <label key={item.id} className="ss-vm-disk-summary">
                   <input type="radio" name="controller" value={item.id} disabled={!!item.blocked_reason || starting}
-                    checked={diskId === item.id} onChange={() => { setDiskId(item.id); setConfirmed(false); }} />
+                    checked={diskId === item.id} onChange={() => { setDiskId(item.id); setAccepted(false); setConfirmed(false); }} />
                   {" "}<strong>{item.bdf}</strong> · PCI {item.vendor}:{item.device}
                   <br />{item.model || "모델 미확인"} · S/N {item.serial || "미확인"}
                   <br />드라이버 {item.driver || "없음"} · IOMMU 그룹 {item.group || "미확인"}
@@ -104,6 +108,13 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
                 </label>
               ))}
               <p id={`${formId}-risk`}><strong>모든 네임스페이스의 원본 데이터와 펌웨어가 변경될 수 있습니다.</strong> 부팅 중에도 쓰기가 발생할 수 있습니다.</p>
+              {win11 && <>
+                <p>장치 변경으로 BitLocker 복구 키가 필요할 수 있습니다. 호스트는 Windows 설치나 로그인 성공을 판정하지 않습니다.</p>
+                <label className="ss-vm-disk-confirm">
+                  <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} disabled={!selected || starting} />
+                  Windows 11 설치, ISO 없는 가상 디스크 부팅·정상 종료, UEFI·Secure Boot·TPM 2.0, VM 전체 백업과 복구 키 별도 보관을 확인했습니다
+                </label>
+              </>}
               <label className="ss-vm-disk-confirm">
                 <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!selected || starting} />
                 이번 실행에 선택한 컨트롤러 전체의 직접 연결과 쓰기를 허용합니다

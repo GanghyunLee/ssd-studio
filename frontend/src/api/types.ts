@@ -234,6 +234,8 @@ export interface VmMachineInput extends VmMachineSettings {
 }
 
 export interface VmMachine extends VmMachineInput {
+  nvme_evidence?: string;
+  nvme_blocked_reason?: string;
   machine_id: string;
   force_tcg: boolean;
 }

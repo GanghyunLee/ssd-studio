@@ -32,6 +32,7 @@ if TYPE_CHECKING:
         command,
         disk_options,
         guest_options,
+        machine,
         machine_dir,
         media,
         monitor,
@@ -43,7 +44,7 @@ if TYPE_CHECKING:
     )
 
 if TYPE_CHECKING and sys.platform == "linux":
-    from ssd_studio.services.vm_win11 import verify_win11
+    from ssd_studio.services.vm_win11 import verify_win11, win11_files
 
 assert sys.platform != "win32"
 QEMU = "qemu-system-x86_64"
@@ -611,7 +612,17 @@ def nvme_recovery(folder):
     if not (folder / RECORD).exists():
         return None
     record = read_json(folder / RECORD)
+    failure = ""
+    if sys.platform == "linux" and record.get("win11"):
+        try:
+            win11_files(machine(record["machine_id"]))
+        except (Conflict, OSError, ValueError, KeyError, TypeError):
+            failure = "UEFI·TPM 종료 기록 확인 실패. 관리자에게 VM 전체 상태 점검을 요청하세요."
+    if (record.get("win11") or {}).get("direct") and not record.get("nvme_controller_id"):
+        raise Conflict("NVMe 실행 기록이 누락되었습니다.")
     if not record.get("nvme_controller_id"):
+        if failure:
+            raise Conflict(failure)
         return None
     vm_id = record["vm_id"]
     if folder.name != "vm-" + vm_id:
@@ -619,7 +630,11 @@ def nvme_recovery(folder):
     try:
         with _broker("status", vm_id=vm_id) as (_, reply):
             if reply["state"] == "released":
-                return None
+                if not failure:
+                    return None
+                reply = dict(state=None, message="NVMe 회수 완료")
+            elif reply["state"] not in ("restoring", "failed"):
+                raise Conflict("NVMe 회수 상태가 불명확합니다.")
     except (Conflict, OSError) as exc:
         reply = {"state": "failed", "message": str(exc)}
     return dict(
@@ -628,7 +643,7 @@ def nvme_recovery(folder):
         machine_id=record["machine_id"],
         nvme_controller=record.get("nvme_controller"),
         nvme_recovery=reply["state"],
-        message=reply["message"],
+        message=" ".join(filter(None, (reply["message"], failure))),
     )
 
 
@@ -650,10 +665,34 @@ def _raw_guard(stack, fds, args):
     raise Conflict("호스트의 NVMe 할당 또는 복구가 진행 중입니다.")
 
 
-def _attach_nvme(stack, record, folder, fds, args):
+def _controller_record(item):
+    result: dict = dict(item, driver="vfio-pci")
+    result["namespaces"] = [
+        {key: row[key] for key in ("name", "nsid", "size")} for row in item["namespaces"]
+    ]
+    return result
+
+
+def _attach_nvme(stack, record, folder, fds, args, secure=None):
     selection = record["nvme_controller_id"]
     if not os.access("/dev/vfio/vfio", os.R_OK | os.W_OK):
         raise Conflict("VFIO 제어 노드 접근 권한이 없습니다.")
+    expected = None
+    if record.get("win11"):
+        with _broker("list") as (_, inventory_reply):
+            matches = [
+                r
+                for r in inventory_reply["controllers"]
+                if r["id"] == selection and not r["blocked_reason"]
+            ]
+            if inventory_reply.get("partitions_checked") is not True:
+                raise Conflict("관리자에게 VFIO 서비스 업데이트를 요청하세요.")
+            if len(matches) != 1 or not matches[0]["namespaces"]:
+                raise Conflict("NVMe 상태가 변경되었습니다. 다시 선택하세요.")
+            expected = matches[0]
+        if not secure or secure["tpm"].poll() is not None:
+            raise Conflict("swtpm이 종료되었습니다.")
+        secure["recheck"]()
     write_json(folder / RECORD, record)
     lease, reply = stack.enter_context(
         _broker("claim", id=selection, machine_id=record["machine_id"], vm_id=record["vm_id"])
@@ -663,17 +702,18 @@ def _attach_nvme(stack, record, folder, fds, args):
     if (
         not re.fullmatch(r"[\da-f]{4}:[\da-f]{2}:[01][\da-f]\.0", bdf)
         or item["id"] != selection
+        or (expected is not None and expected != item)
         or item.get("blocked_reason")
         or not item["group"].isdigit()
         or not os.access("/dev/vfio/" + item["group"], os.R_OK | os.W_OK)
     ):
         raise Conflict("NVMe 신원 또는 VFIO 그룹 접근 권한을 확인하세요.")
-    record["nvme_controller"] = dict(item, driver="vfio-pci")
+    record["nvme_controller"] = _controller_record(item)
     fd = lease.fileno()
     fds.append(fd)
     args.extend(
         [
-            "-S",
+            *([] if record.get("win11") else ["-S"]),
             "-add-fd",
             f"fd={fd},set=5,opaque={selection}",
             "-device",
@@ -686,14 +726,28 @@ def _verify_nvme(stream, record, fdsets):
     tags = [fd.get("opaque") for s in fdsets if s["fdset-id"] == 5 for fd in s["fds"]]
     item = record.get("nvme_controller")
     if not item:
-        if tags or record.get("nvme_controller_id"):
+        if tags or record.get("nvme_controller_id") or (record.get("win11") or {}).get("direct"):
             raise ValueError("NVMe 실행 기록이 누락되었습니다.")
         return
     path = command(stream, "qom-get", path="/machine/peripheral/ssnvme", property="sysfsdev")
+    devices = [dev for bus in command(stream, "query-pci") for dev in bus["devices"]]
+    if record.get("win11"):
+        # Fixed q35 host bridge, LPC, SATA, SMBus and standard VGA only.
+        onboard = {
+            (0x8086, 0x29C0),
+            (0x8086, 0x2918),
+            (0x8086, 0x2922),
+            (0x8086, 0x2930),
+            (0x1234, 0x1111),
+        }
+        others = [
+            (d["id"]["vendor"], d["id"]["device"]) for d in devices if d.get("qdev_id") != "ssnvme"
+        ]
+        if len(others) != len(onboard) or set(others) != onboard:
+            raise ValueError("Windows 11 PCI 장치 구성이 다릅니다.")
     ids = [
         {k: dev["id"][k] for k in ("vendor", "device")}
-        for bus in command(stream, "query-pci")
-        for dev in bus["devices"]
+        for dev in devices
         if dev.get("qdev_id") == "ssnvme"
     ]
     if (
@@ -715,7 +769,10 @@ def verify_nvme_lease(record):
         vm_id=record["vm_id"],
         machine_id=record["machine_id"],
     ) as (_, reply):
-        if reply.get("verified") is not True:
+        if reply.get("verified") is not True or (
+            record.get("win11")
+            and _controller_record(reply["controller"]) != record["nvme_controller"]
+        ):
             raise Conflict("NVMe 임대를 확인할 수 없습니다.")
 
 
@@ -755,7 +812,7 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
         log.truncate(0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if direct:
-            _attach_nvme(stack, record, folder, fds, args)
+            _attach_nvme(stack, record, folder, fds, args, secure)
         elif physical_disk_id is not None:
             _raw_guard(stack, fds, args)
             disk = resolve_physical_disk(physical_disk_id)
@@ -773,6 +830,7 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
         if caps["graphics"]:
             args.extend(["-vga", "std", "-vnc", f"unix:{folder}/vnc.sock"])
         # 새 세션과 상속된 잠금은 SSH 단절과 ExecService의 프로세스 그룹 정리를 견딘다.
+        observing = secure and secure.get("observe")
         proc = subprocess.Popen(
             [
                 QEMU,
@@ -796,8 +854,8 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
             ],
             pass_fds=(*fds, lock.fileno()),
             start_new_session=True,
-            stdin=subprocess.DEVNULL,
-            stdout=subprocess.DEVNULL,
+            stdin=subprocess.PIPE if observing else subprocess.DEVNULL,
+            stdout=subprocess.PIPE if observing else subprocess.DEVNULL,
             stderr=subprocess.DEVNULL if secure else log,
         )
     started = False
@@ -831,6 +889,16 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
 def mounted_iso(stream, record):
     # UUID는 실행을 식별한다. fdset 태그로 영구 VM과 미디어도 실행 기록에 대조한다.
     fdsets = command(stream, "query-fdsets")
+    if (
+        record.get("win11")
+        and record.get("nvme_controller")
+        and (
+            sorted(s["fdset-id"] for s in fdsets) != [1, 2, 5, 7, 8]
+            or any(len(s["fds"]) != 1 for s in fdsets)
+            or any(s["fds"][0].get("opaque") is not None for s in fdsets if s["fdset-id"] == 2)
+        )
+    ):
+        raise ValueError("Windows 11 NVMe fdset 구성이 다릅니다.")
     _verify_nvme(stream, record, fdsets)
     if record.get("win11"):
         verify_win11(stream, record, fdsets)
@@ -866,6 +934,8 @@ def mounted_iso(stream, record):
     iso = check_blocks(stream, record, "/dev/fdset/1", "/dev/fdset/3")
     if iso and tags.get(3) != hashlib.sha256(iso.encode()).hexdigest():
         raise ValueError("실행 중인 ISO 식별자가 다릅니다.")
+    if record.get("nvme_controller"):
+        verify_nvme_lease(record)
     return iso
 
 

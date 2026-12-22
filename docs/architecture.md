@@ -443,7 +443,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 #### 5.5.4 실행별 NVMe PCIe 직접 할당
 
 - 사용자 인증 전용 GET /api/studio/vms/nvme-controllers?environment_id=…&target_version=… 는 {controllers:[{id,bdf,vendor,device,model,serial,driver,group,namespaces:[{name,nsid,size}],blocked_reason}]}를 반환한다. size는 바이트다. POST /machines/start는 machine_id와 nvme_controller_id(호스트 발급 64자리 해시), confirmed:true를 받는다. physical_disk_id와 양립하지 않는다. 기존 SSH 버전 검사, CLI·에이전트 금지, 입력 오류 422, 변경·충돌 409, 통신 장애 503을 적용한다. 장치 경로나 옵션은 받지 않는다.
-- 로컬·SSH 네이티브 Linux 일반 계정, KVM, 그래픽, 정지된 windows-10 영구 VM, ISO 없는 디스크 부팅만 허용한다. 설치는 장치 없이 qcow2에 한다. TCG·WSL·핫플러그는 제외한다. 설정에 저장하지 않는다. QEMU는 -S로 시작하고 UUID, 가상 부팅 디스크, VFIO 장치의 QOM sysfsdev와 PCI ID, 임대 fd를 확인한 뒤 cont한다. 게스트 슬롯을 호스트 주소로 간주하지 않는다.
+- 로컬·SSH 네이티브 Linux 일반 계정, KVM, 그래픽, 정지된 windows-10 또는 §5.5.5를 충족한 windows-11 영구 VM, ISO 없는 디스크 부팅만 허용한다. 설치는 장치 없이 qcow2에 한다. TCG·WSL·핫플러그는 제외한다. 설정에 저장하지 않는다. QEMU는 -S로 시작하고 UUID, 가상 부팅 디스크, VFIO 장치의 QOM sysfsdev와 PCI ID, 임대 fd를 확인한 뒤 cont한다. 게스트 슬롯을 호스트 주소로 간주하지 않는다.
 - 관리자가 전용 호스트에 [Linux VFIO](https://docs.kernel.org/driver-api/vfio.html), IOMMU와 인터럽트 재매핑, vfio-pci, 단독 그룹과 단독 하위 버스, FLR 전용 리셋, 전용 계정의 KVM과 해당 그룹 접근만 준비한다. ACS override, unsafe 모드, 공유·자동 마운트·핫플러그·외부 동시 접근을 금지한다. [설치 및 인수 절차](vm-windows.md)에 따라 관리자 소유 소켓 서비스에 UID와 전용 PCI·모델·일련번호·네임스페이스 목록을 등록한다. Studio와 QEMU는 권한을 올리지 않는다. 서비스는 고정 작업만 수락하고 peer UID를 확인한다.
 - 조회는 읽기 전용이다. 시작 시 계정 잠금 안에서 호스트 공용 배타 잠금(블록 연결은 공유)을 얻고 부팅 ID, PCI sysfs inode, 그룹·리셋 범위, 드라이버, 모든 네임스페이스·파티션과 diskseq, 열린 장치, 마운트·스왑·시스템·스토리지 계층을 재검사한다. 신원이나 점유 불명, 사전 VFIO 바인딩은 차단한다. 원래 드라이버·override와 신원, machine_id, vm_id, 작업 단계를 관리자 전용 영속 기록에 먼저 동기화한다.
 - GET /status의 instances[].nvme_controller에 실행 장치를 표시한다. QEMU 종료 뒤 회수 중이거나 실패한 실행은 state=unknown, nvme_recovery=restoring 또는 failed 및 message로 보존하고 변경을 막는다. QEMU가 상속한 소켓의 마지막 연결 종료 후 호스트 서비스가 프로세스 종료, 그룹 해제, 동일 PCI 객체를 확인하고 이번 전환만 복구한다. SSH·Studio 수명에 의존하지 않는다. 미완료 기록은 재할당을 막고 관리자가 원인을 제거한 후 같은 검사를 거쳐 재시도한다. 재부팅·교체 등 소유권 불명 시 자동 복원하지 않는다.
@@ -453,10 +453,17 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 - Linux QEMU의 fdset 6은 기존 실제 디스크 연결의 VFIO 공유 잠금에 예약한다. Windows 11의 pflash CODE는 fdset 7, VARS는 fdset 8을 사용한다.
 
-- 생성·목록의 guest에 `windows-11`을 추가한다. 새 VM에만 적용하고 기존 BIOS 프로필을 변환하지 않는다. 로컬 bash 또는 등록한 POSIX SSH의 네이티브 Linux x86-64 일반 계정, KVM host CPU, 그래픽, 2 vCPU·4096 MiB·64 GiB 이상이 필수다. 수정은 저장 프로필과 디스크 크기로 검사한다. WSL·Windows 호스트, TCG, 실제 디스크와 VFIO는 금지한다. §5.5.4는 Windows 10 전용이다.
+- 생성·목록의 guest에 `windows-11`을 추가한다. 새 VM에만 적용하고 기존 BIOS 프로필을 변환하지 않는다. 로컬 bash 또는 등록한 POSIX SSH의 네이티브 Linux x86-64 일반 계정, KVM host CPU, 그래픽, 2 vCPU·4096 MiB·64 GiB 이상이 필수다. 수정은 저장 프로필과 디스크 크기로 검사한다. WSL·Windows 호스트, TCG와 실제 블록 디스크 연결은 금지한다. PCI 직접 할당은 아래 추가 조건을 모두 만족해야 한다.
 - status의 선택적 `windows11`은 {blocked_reason:string|null, release:string|null, cpu:string|null}이다. 없으면 지원 미확인이다. 만들기에서 차단 사유·준비 방법, 관리자 대조 범위, 네트워크 없는 설치 제약, BitLocker 복구 키 보관을 안내한다. 설치 매체·에디션·오프라인 배포 방식과 CPU 지원은 관리자가 Microsoft 자료로 검토한다. 호스트는 관리자 소유 승인 목록과 CPU 모델, q35용 시스템 펌웨어 기술자(secure-boot, enrolled-keys, requires-smm), 승인한 CODE·VARS와 ISO의 SHA-256을 대조한다. 키 등록·서명 호환성을 검토한 조합만 허용한다. 실제 게스트 보안 부팅·TPM·초기 설정 확인은 별도 인수다.
 - q35 SMM과 보호된 pflash, 읽기 전용 CODE와 VM별 VARS, swtpm 2.0 전용 파일을 사용한다. 관리 디스크·설정·VARS·TPM·상태 기록을 종료 후 함께 백업하고 삭제 확인 시 범위를 알린다. 파일 신원과 종료 시점 상태 검사가 실패하거나 펌웨어가 바뀌면 재생성하지 않는다. 실행 UUID는 QMP, 영구 UUID는 SMBIOS type 1에 쓴다. ISO 우선은 UEFI 장치 bootindex와 DVD 키 입력으로 요청한다. 설치 재부팅에는 키를 누르지 않고 분리 후 Windows Boot Manager로 부팅한다. BIOS once 동작은 보장하지 않는다.
 - Linux 헬퍼는 표준 입력 앞부분에 전송한다. control.lock에서 예약한 실행별 전용 폴더에 독립 세션 관리자가 생존 잠금을 유지하고 swtpm 소켓 준비 후 QEMU를 -S로 실행한다. UUID·fdset·블록(정확한 pflash 두 개 포함)·KVM·TPM·소켓을 검사한 뒤 cont한다. 재접속에서도 대조한다. 관리자는 직접 시작한 자식만 회수하며 SSH·브라우저와 독립적이다. 종료 기록 불일치 시 자동 복구를 중단한다. 오류와 응답에 비밀 상태를 포함하지 않는다.
+
+##### Windows 11 직접 할당의 추가 조건
+
+- 기본은 차단이다. 관리자가 설치와 게스트 검사를 마친 VM의 machine_id와 승인 CODE 해시를 root 소유 승인 파일의 선택적 vfio 항목에 등록한다. ISO 없는 부팅에서 전용 SATA 0 Windows Boot Manager만 허용하고 실패 시 중단하며 BootNext·BootOrder·복구·외부 드라이버·옵션 ROM 등으로 NVMe 부팅이 불가능한 검토된 펌웨어가 필수다. 일반 OVMF, bootindex와 rombar=0만으로 허용하지 않는다. 이 속성은 관리자와 승인 바이너리를 신뢰하며 Studio가 바이너리 동작을 입증하지 않는다.
+- 기존 VM도 ISO를 분리하고 장치 없이 일반 시작해 Windows 부팅 및 정상 종료를 재확인한다. Windows 11 실행 관리자는 호스트의 QMP 검증과 별도 비공개 QMP 채널의 [SHUTDOWN guest-shutdown](https://www.qemu.org/docs/master/interop/qemu-qmp-ref.html), 두 자식의 성공 종료를 관찰한다. 이는 Windows 설치·로그인이나 게스트 보안 상태의 증명이 아니다. 이전 TPM이 초기화된 디스크 단독 실행에 대해서만 종료 시 state.json에 선택적 증거를 남긴다. 성공한 직접 실행의 정상 종료는 기존 증거를 새 상태에 연계한다. 부팅 ID·UID·VM 설정 및 정책·관리자 승인·디스크와 설정 파일 신원 및 변경 시각·VARS와 TPM 종료 스냅샷·실행 UUID에 묶는다. 계정 자체와 저장소는 신뢰 경계 안이다. ISO 재연결, 설정 변경, 재부팅, 비정상 종료, 상태 불일치 시 새로 확인한다. 증거만 없으면 일반 시작 가능하다.
+- machines[]의 선택적 nvme_blocked_reason 또는 nvme_evidence(64자리 해시)로 안내한다. 사용자 전용 POST /machines/start는 Windows 11 직접 할당에만 현재 증거를 win11_acceptance로 돌려받는다. 설치·디스크 단독 부팅·정상 종료·UEFI·Secure Boot·TPM 2.0·백업과 복구 키 별도 보관을 사용자가 직접 확인했다는 뜻이다. 장치의 confirmed와 별도이며 저장하지 않는다. 서버는 현재 대상 상태와 대조하고 호스트는 control.lock 안에서 다시 계산한다.
+- Windows 11 관리자 한 개가 control.lock 상속 후 live.lock을 잡고 종료 기록을 active로 전환한다. swtpm 준비, qcow2와 승인 재검사, 실행 기록 저장 후 브로커의 호스트 배타 임대를 얻는다. 생존 잠금은 두 자식에, 임대 fdset 5는 QEMU에만 넘긴다. 디스크 1·잠금 2·임대 5·CODE 7·VARS 8 외 fdset과 추가 장치는 거부한다. 단일 -S와 QMP 검증 및 임대 대조 후 한 번만 cont하고 제어 잠금 해제와 준비 통지를 한다. 재연결도 임대를 검사한다. Windows 11은 브로커 list의 partitions_checked=true와 선택 신원을 claim 전에 요구하고 verify의 controller를 실행 기록과 대조한다. 마지막 임대 연결이 닫히면 브로커가 독립 복구한다. 두 자식 종료 후 관리자는 종료 기록을 갱신하고 생존 잠금을 놓는다. 종료 기록 실패도 VFIO 회수 상태와 함께 표시하고 관리자 확인 전 변경을 차단한다.
 
 ## 6. Agent 연동
 
@@ -1021,7 +1028,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - 중앙 영역의 탭 줄에는 터미널 세션과 개별 VM 탭, + 메뉴(**가상 머신 열기…**, **새 가상 머신…** 포함), 오른쪽에 별도 **가상 머신** 버튼을 둔다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
 - 실행 중인 셸 탭에만 하단 약 30%를 **허용 디스크** 도크로 둔다. 대상 셸 이름과 해당 세션의 허용 목록·디스크 목록 확인 설정을 표시한다(7.4). 빈 화면·종료된 탭·실행 파일·VM 시리얼 콘솔은 도크 없이 전체 높이를 쓴다.
 - **가상 머신**은 터미널 없이도 열 수 있는 독립 관리 화면이다. 실행 대상을 직접 선택하며 터미널을 바꿔도 대상은 유지한다(5.5의 설정 버전 검사 적용). 터미널 탭을 선택하거나 시리얼 콘솔을 열면 해당 탭으로 돌아간다. 관리 목록과 개별 보기는 선택한 대상의 조회 결과를 공유하며 늦은 응답은 버린다. VM 탭 키는 (environment_id, target_version)과 영구 machine_id 또는 임시 vm_id다. 열기는 시작과 별개이며 같은 탭을 재선택한다. 공용 선택 상태에서 관리 화면과 개별 VM 탭을 구분하고 두 경우 모두 activeTerminal은 null이다. Workspace별 마지막 터미널 선택은 보존하되 VM 보기는 저장하지 않는다. ×·Delete는 보기와 소유 연결만 닫고 전원·저장소에 영향을 주지 않는다. 시리얼은 별도 터미널 탭으로 연결 수명을 관리한다. 재접속 시 호스트에서 다시 조회한다. 삭제는 정지 확인 후 호스트·이름·전용 디스크 범위를 확인받고 ISO와 실제 디스크를 보존한다.
-- **NVMe PCIe 직접 연결 후 시작**은 호스트와 VM, 컨트롤러 신원·모든 네임스페이스·차단 사유를 표시하고 원본 데이터·펌웨어 변경 위험을 실행마다 확인한다. 관리 목록과 개별 탭에 할당 및 회수 상태와 오류를 함께 표시한다. 탭·콘솔을 닫아도 할당은 유지된다.
+- **NVMe PCIe 직접 연결 후 시작**은 호스트와 VM, 컨트롤러 신원·모든 네임스페이스·차단 사유를 표시하고 원본 데이터·펌웨어 변경 위험을 실행마다 확인한다. Windows 11은 관리 목록과 개별 탭 모두 차단 사유와 준비 절차를 표시한다. 장치 확인과 별도로 매번 게스트 인수와 BitLocker 복구 키 별도 보관을 확인한다. 관리 목록과 개별 탭에 할당 및 회수 상태와 오류를 함께 표시한다. 탭·콘솔을 닫아도 할당은 유지된다. 서버가 그래픽 연결 종료를 통지할 때는 해당 중계 파이프부터 정리한다.
 - **SSD 프로파일**은 가상 머신 화면에 예정 기능으로만 안내한다. 실제 SSD 응답을 수집해 재사용할 프로파일을 관리하고 VM별로 적용할 계획이다. 현재 셸의 허용 디스크 설정과 별개다.
 - 탭 바 + 메뉴(`NewTerminalMenu`)의 구역 순서: 실행 환경 구역들(로컬, WSL, 원격) → "실행 파일 · <프로젝트 이름>" → 관리(실행 환경 다시 탐지, SSH 호스트 관리…).
 - 원격 SSH 구역의 "SSH 호스트 추가…"는 열린 터미널과 등록된 호스트 유무에 관계없이 사용할 수 있다. 이 항목과 빈 터미널 화면의 같은 이름 버튼은 설정 › SSH 호스트를 등록 폼이 열린 상태로 표시한다(`openSettings("ssh-add")`). "SSH 호스트 관리…"는 SSH 호스트 목록을 연다.

@@ -61,7 +61,6 @@ elif TYPE_CHECKING:
         publish_iso,
         relay,
         staging_file,
-        verify_nvme_lease,
         write_json,
     )
 
@@ -71,6 +70,8 @@ if TYPE_CHECKING and sys.platform == "linux":
         create_win11,
         launch_win11,
         native_win11,
+        require_win11_assignment,
+        win11_assignment,
         win11_files,
         win11_support,
     )
@@ -260,6 +261,8 @@ def inventory():
         try:
             if not folder.name.startswith("."):
                 item = machine(folder.name)
+                if sys.platform == "linux" and item["guest"] == WIN11:
+                    item.update(win11_assignment(item))
                 del item["inode"]
                 item.pop("firmware", None)
                 result.append(item)
@@ -454,6 +457,8 @@ def disk_options(config, filename, *, direct=False):
     # q35의 ide.0은 ICH9 AHCI의 첫 SATA 포트다.
     controller = "ide-hd,bus=ide.0" if config["guest"] in WINDOWS_GUESTS else "virtio-blk-pci"
     if config["guest"] == WIN11:
+        if direct and (config["iso"] or config["boot"] != "disk"):
+            raise Conflict("Windows 11 직접 연결에는 ISO 없는 디스크 부팅이 필요합니다.")
         order = 2 if config["boot"] == "iso" else 1
         return [
             "-blockdev",
@@ -509,8 +514,6 @@ def resume_physical(stream, record):
             selected = record["physical_disk"]
             if resolve_physical_disk(selected["id"]) != selected:
                 raise Conflict("시작 전 Windows 실제 디스크가 바뀌었습니다.")
-        if sys.platform == "linux" and record.get("nvme_controller"):
-            verify_nvme_lease(record)
         command(stream, "cont")
     except Exception:
         with suppress(OSError, ValueError):
@@ -548,6 +551,10 @@ def new_record(image, config, caps):
 def check_blocks(stream, record, disk_name, iso_name):
     blocks = command(stream, "query-block")
     # Multiple -blockdev frontends can share the empty QMP device name.
+    if record.get("nvme_controller") and any(
+        not b.get("inserted") or b["device"] == "ssiso" for b in blocks
+    ):
+        raise ValueError("직접 연결에 추가 블록 장치를 사용할 수 없습니다.")
     nodes = [b["inserted"] for b in blocks if b.get("inserted") and b["device"] != "ssiso"]
     disks = {node.get("node-name"): node for node in nodes}
     physical = record.get("physical_disk")
@@ -573,6 +580,11 @@ def check_blocks(stream, record, disk_name, iso_name):
     if (
         root.get("node-name") != "ssdisk"
         or root.get("drv") != "qcow2"
+        or (
+            record.get("win11")
+            and record.get("nvme_controller")
+            and root.get("image", {}).get("virtual-size") != record["win11"]["disk_size"]
+        )
         or root.get("file") != disk_name
         or root.get("ro") is not False
         or root.get("backing_file_depth") != 0
@@ -757,6 +769,9 @@ def start(action, value, runs, disk_id, control_lock=None):
     config = machine(value["machine_id"]) if action == "machine_start" else None
     image = None if config else value
     selection = value.get("nvme_controller_id") if config else None
+    acceptance = value.get("win11_acceptance") if config else None
+    if acceptance is not None and (not selection or not config or config["guest"] != WIN11):
+        raise Conflict("Windows 11 직접 연결만 인수를 확인할 수 있습니다.")
     if LEGACY in runs:
         raise Conflict("이전 버전 가상 머신을 먼저 종료하세요.")
     for run in runs.values():
@@ -767,7 +782,7 @@ def start(action, value, runs, disk_id, control_lock=None):
         if (disk_id or selection) and (run.get("physical_disk") or run.get("nvme_controller")):
             raise Conflict("이 계정에서 이미 실제 디스크를 사용 중입니다.")
     if config and config["guest"] == WIN11:
-        if sys.platform != "linux" or disk_id is not None or selection is not None:
+        if sys.platform != "linux" or disk_id is not None:
             raise Conflict("Windows 11에는 Linux KVM과 가상 디스크만 허용됩니다.")
         native_win11()
     caps = probe()
@@ -783,17 +798,21 @@ def start(action, value, runs, disk_id, control_lock=None):
     firmware = None
     if sys.platform == "linux" and config and config["guest"] == WIN11:
         firmware = check_win11(caps, config, config, starting=True)
-    record = new_record(image, config, selected)
+    record: dict = new_record(image, config, selected)
     if selection is not None:
         if (
             not config
-            or config["guest"] != WIN10
+            or config["guest"] not in (WIN10, WIN11)
+            or disk_id is not None
             or config["iso"] is not None
             or config["boot"] != "disk"
             or selected["accelerator"] != "kvm"
             or not caps["kvm"]
         ):
-            raise Conflict("Windows 10, KVM, ISO가 분리된 디스크 부팅이 필요합니다.")
+            raise Conflict("Windows 10·11, KVM, ISO가 분리된 디스크 부팅이 필요합니다.")
+        if sys.platform == "linux" and config["guest"] == WIN11:
+            require_win11_assignment(config, acceptance)
+            record["win11_acceptance"] = acceptance
         record["nvme_controller_id"] = selection
     folder = run_folder(record["vm_id"])
     if sys.platform == "win32":
@@ -859,12 +878,19 @@ def control(action, value):
         if (
             sys.platform != "linux"
             or any(name in os.uname().release.lower() for name in ("microsoft", "wsl"))
+            or os.uname().machine != "x86_64"
             or os.geteuid() == 0
         ):
             raise Conflict("일반 계정의 네이티브 Linux에서만 NVMe 직접 연결이 가능합니다.")
         if action == "nvme_controllers":
             return nvme_inventory()
-        if not selection or disk_id is not None or value.get("confirmed") is not True:
+        if (
+            not isinstance(selection, str)
+            or len(selection) != 64
+            or any(c not in "0123456789abcdef" for c in selection)
+            or disk_id is not None
+            or value.get("confirmed") is not True
+        ):
             raise Conflict("NVMe 컨트롤러 한 개의 직접 연결을 확인하세요.")
     if action == "physical_disks" or disk_id is not None:
         if sys.platform == "linux" and any(

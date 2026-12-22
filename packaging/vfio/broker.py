@@ -104,6 +104,19 @@ def prerequisites():
     )
 
 
+def partition_digest(disk):
+    parts = [
+        (
+            part.name,
+            part.stat().st_ino,
+            *(read(part / k) for k in ("partition", "dev", "start", "size")),
+        )
+        for part in sorted(disk.iterdir())
+        if (part / "partition").exists()
+    ]
+    return hashlib.sha256(json.dumps(parts).encode()).hexdigest()
+
+
 def namespaces(p):
     controllers = list((p / "nvme").iterdir())
     require(len(controllers) == 1, "NVMe 컨트롤러를 식별할 수 없습니다.")
@@ -116,17 +129,21 @@ def namespaces(p):
     )
     paths = sorted(q for q in c.iterdir() if re.fullmatch(c.name + r"n\d+", q.name))
     require(paths and len(paths) <= 64, "네임스페이스 구성을 확인하세요.")
-    rows = [
+    rows: list[dict] = [
         dict(
             name=q.name,
             nsid=int(read(q / "nsid")),
             size=512 * int(read(q / "size")),
             seq=int(read(q / "diskseq")),
+            partitions=partition_digest(q),
             number=read(q / "dev"),
         )
         for q in paths
     ]
-    require(all(r["size"] and r["seq"] for r in rows), "네임스페이스 용량을 확인하세요.")
+    require(
+        all(min(r["size"], r["seq"], r["nsid"]) > 0 for r in rows),
+        "네임스페이스 용량을 확인하세요.",
+    )
     return c, paths, rows
 
 
@@ -322,7 +339,9 @@ def change(lock, record, step, expected, relative, value):
             "분리 전 장치 신원 변경",
         )
         check_storage(c, paths)
+        prerequisites()
         same(p, row)
+        require(namespaces(p)[2] == rows, "분리 직전 네임스페이스 또는 파티션 변경")
     (p / relative).write_text(value + "\n")
 
 
@@ -461,7 +480,7 @@ def handle(conn, lock, policy):
         if active.exists():
             for row in rows:
                 row["blocked_reason"] = "호스트에 미회수 NVMe 실행이 있습니다."
-        send(conn, controllers=rows)
+        send(conn, controllers=rows, partitions_checked=True)
         return
     vm_id = req["vm_id"]
     require(str(uuid.UUID(vm_id)) == vm_id, "실행 UUID 오류")
@@ -478,12 +497,13 @@ def handle(conn, lock, policy):
             "NVMe 실행 임대가 일치하지 않습니다.",
         )
         p = PCI / row["bdf"]
+        prerequisites()
         same(p, row)
         require(
             driver(p) == VFIO and read(p / "driver_override") == VFIO,
             "VFIO 바인딩이 변경되었습니다.",
         )
-        send(conn, verified=True)
+        send(conn, verified=True, controller=row)
         return
     if req["action"] == "status":
         try:
