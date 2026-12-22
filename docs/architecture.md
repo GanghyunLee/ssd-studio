@@ -174,7 +174,7 @@ Environment { id, kind, label, location, detail, available }
             kind: "powershell"|"cmd"|"gitbash"|"wsl"|"ssh"|"bash"   (향후 "qemu")
             location: "local"|"wsl"|"remote"                         (향후 "vm")
             id 예: "powershell", "cmd", "gitbash", "wsl:Ubuntu", "ssh:<host_id>"
-SshHost     { id, name, host, port, user, identity_file?, remote_shell: "posix"|"powershell"|"cmd" }
+SshHost     { id, name, host, port, user, identity_file?, shared_login?: boolean, remote_shell: "posix"|"powershell"|"cmd" }
 Terminal    { id, title, environment: Environment, workspace_id?, cwd?, status: "running"|"exited",
               exit_code?, created_at, controller: "none"|"user"|"agent", agent_command?,
               test_devices: string[], test_devices_version: int, require_disk_inventory: bool (7.4),
@@ -307,7 +307,9 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 ## 5. Terminal
 
 - PTY: Windows는 ConPTY(pywinpty), POSIX는 pty. 백엔드는 `PtyBackend` 프로토콜 뒤에 둔다. QEMU 시리얼은 같은 터미널 세션에 파이프 기반 `PtyProcess`를 연결한다(5.5).
-- SSH는 시스템 `ssh` 클라이언트를 PTY 안에서 실행한다. 비밀번호·패스프레이즈는 사용자가 터미널에 직접 입력하며 SSD Studio는 저장하지 않는다.
+- 기본 SSH는 시스템 `ssh` 클라이언트를 PTY 안에서 실행한다. 비밀번호·패스프레이즈는 사용자가 터미널에 직접 입력하며 SSD Studio는 저장하지 않는다.
+- SSH 호스트의 `shared_login`(기본 false, Environment에도 표시)을 켜면 일반 셸을 열 때 등록된 주소·포트·사용자로 직접 연결한다. OpenSSH 별칭·점프 호스트 설정은 사용하지 않는다. 먼저 일반 모드에서 호스트 키를 확인해 둔다. AsyncSSH가 ~/.ssh/known_hosts를 검증한 뒤 사용자에게 비밀번호를 묻는다. 인증 입력은 셸 입력과 별도로 받아 제어권을 바꾸지 않는다. 에이전트 입력은 인증에 사용할 수 없으며 입력을 저장하거나 출력하지 않는다. terminal_list는 공유 로그인 대기·셸 시작·종료를 구분한다.
+- 내부 LaunchSpec의 shared_ssh는 셸과 같은 호스트의 디스크 목록 및 사용자 VM 작업에만 사용한다. 셸이 열린 동안 인증된 연결에서 각각 별도 채널을 열고 셸에 명령을 입력하지 않는다. 셸 종료나 접속 설정 변경·삭제 시 재사용을 중단한다. 연결이 없으면 로그인을 안내하며 다른 대상으로 재시도하지 않는다. 일반 exec·산출물·배포에는 공유 인증을 주지 않는다. 직접 연결 모드에서는 이들 OpenSSH 호출도 설정 파일을 무시한다.
 - 세션은 서버에서 출력 링 버퍼를 유지한다. 재접속 시 재생하고, 에이전트는 ANSI를 제거한 텍스트를 읽는다.
 
 ### 5.1 입력 중재
@@ -362,7 +364,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 | SSH `remote_shell=posix` | `ssh:<id>` | `ExecService`의 키 인증 또는 조회 전용 터미널의 사용자 인증 | Linux 스크립트 |
 | SSH `remote_shell=powershell`·`cmd` | `ssh:<id>` | 같음 | `powershell -NoProfile -NonInteractive -EncodedCommand <Windows 스크립트>` |
 
-- 기본 디스크 목록 조회는 별도의 `BatchMode` 연결에서 실행한다. ssh가 접속하지 못하면 `error`에 원인을 표시한다. SSH 목록에서 **SSH로 로그인해 조회**를 선택하면 별도 사용자 전용 터미널에서 기존 계정으로 인증하고 같은 읽기 전용 조회를 실행한다. 알려진 호스트 키를 검증하고, 비밀번호와 키 암호는 OpenSSH가 표시하는 프롬프트에 입력한다. 이 터미널과 입력은 에이전트의 공유 터미널 목록, 도구, 대화 기록에 들어가지 않는다.
+- 공유 로그인에서는 연결 시 캐시를 비우고 공유 연결로 조회한다. 그 외 기본 디스크 목록 조회는 별도의 `BatchMode` 연결에서 실행한다. ssh가 접속하지 못하면 `error`에 원인을 표시한다. SSH 목록에서 **SSH로 로그인해 조회**를 선택하면 별도 사용자 전용 터미널에서 기존 계정으로 인증하고 같은 읽기 전용 조회를 실행한다. 알려진 호스트 키를 검증하고, 비밀번호와 키 암호는 OpenSSH가 표시하는 프롬프트에 입력한다. 이 터미널과 입력은 에이전트의 공유 터미널 목록, 도구, 대화 기록에 들어가지 않는다.
 - 대화형 조회의 인증된 WebSocket은 `/environments/{id}/disks/ssh/ws`다. SSH 연결과 고정 조회 명령을 이 소켓의 수명에 묶고 120초 후 종료한다. 조회가 끝났을 때 시작 당시와 같은 호스트 설정 및 목록 버전이면 결과를 캐시하고 `disks_changed`를 보낸다. 사용자가 취소하면 기존 목록을 계속 사용한다.
 - 키가 필요하면 같은 창에서 사용할 SSH 호스트의 이름과 셸을 포함한 설정 요청문을 복사한다. 사용자 확인 뒤 선택한 에이전트에 전달한다. 암호와 개인 키 내용은 요청문에 넣지 않는다.
 - 시한 30초. 실패(실행 불가, 시한 초과, 종료 코드, 출력 해석 실패)는 `error`가 있는 목록이 되고 캐시에 남는다. 화면은 까닭을 보이고 직접 입력으로 떨어진다. 다시 조회는 `refresh=true`다.
@@ -396,7 +398,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 ### 5.5 격리된 QEMU 가상 머신
 
-- 하단 도크 **가상 머신**에서 사용자가 실행 대상과 해당 대상의 게스트 이미지를 선택한다. 로컬 Linux(`bash`)·Windows(`powershell`), 탐지한 WSL2 배포판(`wsl:<배포판>`), 등록한 SSH 호스트(`ssh:<id>`)를 지원한다. SSH의 POSIX 셸은 Linux, PowerShell·CMD는 Windows 어댑터를 선택한다. 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. WSL은 배포판을 명시하고 SSH는 기존 등록 설정과 OpenSSH의 비대화형 키 인증·호스트 키 검증을 사용한다. 보호 환경 변수를 제거한다. Linux에서 KVM 초기화가 불가능하면 TCG 사용 가능 여부와 느려질 수 있음을 안내한다. Linux 저장소와 fd 규칙은 아래에, Windows 차이는 §5.5.2에 기술한다.
+- 하단 도크 **가상 머신**에서 사용자가 실행 대상과 해당 대상의 게스트 이미지를 선택한다. 로컬 Linux(`bash`)·Windows(`powershell`), 탐지한 WSL2 배포판(`wsl:<배포판>`), 등록한 SSH 호스트(`ssh:<id>`)를 지원한다. SSH의 POSIX 셸은 Linux, PowerShell·CMD는 Windows 어댑터를 선택한다. 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. WSL은 배포판을 명시하고 SSH는 공유 로그인(5.1) 또는 기존 등록 설정과 OpenSSH의 비대화형 키 인증·호스트 키 검증을 사용한다. 터미널 로그인과 디스크·VM 조회 성공 여부는 별개다. terminal_list와 실패 시 다음 Run의 터미널 컨텍스트는 해당 SSH 환경의 마지막 디스크 조회 성공 여부와 VM 상태 조회 결과 분류만 표시한다. 추가 접속이나 VM 정보·원격 오류 원문 노출은 없다. 보호 환경 변수를 제거한다. Linux에서 KVM 초기화가 불가능하면 TCG 사용 가능 여부와 느려질 수 있음을 안내한다. Linux 저장소와 fd 규칙은 아래에, Windows 차이는 §5.5.2에 기술한다.
 - Linux 호스트의 계정별 전용 폴더 `~/.local/share/ssd-studio/vm/` 아래에 원본 `images/*.raw`·`*.img`(읽기 전용, 임시 스냅샷), 설치 미디어 `iso/*.iso`(읽기 전용 raw CD-ROM), 영구 VM `machines/<machine_id>/{machine.json,disk.qcow2}`와 잠금·소켓 `run/`을 둔다. x86-64 BIOS 게스트를 지원한다. qemu-img로 전용 희소 qcow2만 새로 만들고 덮어쓰지 않는다. 형식을 고정하고 [libvirt의 이미지 체인 보안 지침](https://libvirt.org/kbase/backing_chains.html)에 따라 backing·외부 데이터 파일을 거부한다. 경로 탈출·링크·장치·FIFO를 거부하고 소유권과 열린 inode를 검증한다. 관리 디스크는 VM과 함께만 삭제하고 ISO는 별도로 삭제한다.
 - QEMU 인수는 서버가 고정한다. 기본 장치·사용자 설정·모니터 셸·게스트 네트워크를 끈다. 5.5.3의 실제 데이터 디스크 외에 장치 전달, 폴더 공유, 포트 전달 및 임의 추가 옵션이 없다. QMP·시리얼과 선택적 VGA/VNC는 사용자 전용 Unix 소켓으로만 연결한다. [QMP](https://www.qemu.org/docs/master/interop/qmp-spec.html) 협상 후 실행 UUID, 상태, 영구 디스크와 CD-ROM 장착 상태를 확인한다. 호스트 계정 자체와 QEMU는 신뢰 경계 안에 있다.
 - 계정당 한 대만 실행한다. 호스트 파일 잠금과 실행별 UUID(`vm_id`, 영구 식별자 `machine_id`와 별개)를 사용한다. Studio·콘솔 연결과 VM 수명을 분리하고 SSH 단절·조회 실패 시 unknown으로 표시해 변경을 차단한다. 같은 대상의 QMP로 복구한다. 실행 중인 VM의 설정 변경·삭제를 거부하고 ISO 분리는 QMP로도 지원한다. ISO 우선은 QEMU를 시작할 때마다 첫 부팅에만 적용한다. 같은 프로세스의 재부팅은 디스크 우선이다. 분리하면 저장 설정도 디스크 부팅으로 바꾼다. 종료는 system_powerdown 요청 후 상태를 재조회하며 system_reset과 quit은 데이터 손상 경고와 명시적 확인을 거친다.
@@ -486,8 +488,8 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 | Tool | 승인 | 설명 |
 |---|---|---|
 | `terminal_list` | 없음 | 터미널 세션과 실행 대상. 공유 셸의 허용 디스크를 사용자가 지정했으면 함께 보인다(7.4) |
-| `terminal_read` | 없음 | 세션 최근 출력 |
-| `terminal_open` | 필요 | 새 터미널 세션 |
+| `terminal_read` | 없음 | 세션 최근 출력. SSH에서는 `wait_for_output_seconds`(기본 0, 최대 60) 동안 새 출력이나 종료를 기다릴 수 있다. 출력만으로 인증 성공을 단정하지 않는다 |
+| `terminal_open` | 필요 | 새 터미널 세션. 공유 로그인은 터미널을 먼저 표시하고 최대 120초 동안 인증·셸 시작 또는 종료를 기다려 결과를 보고한다. 완료된 Run은 자동 재개하지 않는다 |
 | `terminal_run` | 필요 | 공유 터미널에서 명령 실행, 출력과 exit code 반환 |
 | `terminal_send_input` | 필요 | 대화형 프롬프트에 입력 전송 |
 | `exec_command` | 필요 | 비대화형 실행, stdout/stderr/exit code 분리 |

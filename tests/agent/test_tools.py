@@ -211,7 +211,9 @@ async def test_terminal_list_shows_only_reachable_terminals(
     assert text.splitlines() == [
         "Terminals of this workspace (2):",
         '- id=t1 | "build" | PowerShell [local] | running | controller=none',
-        '- id=free | "lab shell" | lab1 [remote: root@10.0.0.5] | running | controller=none',
+        '- id=free | "lab shell" | lab1 [remote: root@10.0.0.5] | running | controller=none'
+        " | SSH separate logins | last disk inventory: not checked"
+        " | last VM status check: not checked",
     ]
     assert "secret" not in text
 

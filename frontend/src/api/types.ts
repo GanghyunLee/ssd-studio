@@ -128,6 +128,7 @@ export interface Environment {
   location: Location;
   detail: string;
   available: boolean;
+  shared_login?: boolean;
 }
 
 export interface SshHost {
@@ -138,6 +139,7 @@ export interface SshHost {
   user: string | null;
   identity_file: string | null;
   remote_shell: ShellFamily;
+  shared_login?: boolean;
 }
 
 export interface ArtifactDeployment {

@@ -7,7 +7,10 @@ from __future__ import annotations
 
 from dataclasses import dataclass, field
 from datetime import datetime
-from typing import Literal
+from typing import TYPE_CHECKING, Literal
+
+if TYPE_CHECKING:
+    from ssd_studio.services.shared_ssh import SharedSshHost
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
 
@@ -121,6 +124,7 @@ class Environment(_Model):
     location: Location
     detail: str = ""
     available: bool = True
+    shared_login: bool = False
 
 
 class SshHost(_Model):
@@ -131,6 +135,7 @@ class SshHost(_Model):
     user: str | None = None
     identity_file: str | None = None
     remote_shell: ShellFamily = "posix"
+    shared_login: bool = False
 
 
 class ArtifactDeployment(_Model):
@@ -307,3 +312,5 @@ class LaunchSpec:
     # Windows에서는 대소문자를 구분하지 않고 비교한다.
     unset_env: tuple[str, ...] = ()
     stdin_prefix: bytes = b""
+    shared_ssh: SharedSshHost | None = None
+    ssh_command: str | None = None

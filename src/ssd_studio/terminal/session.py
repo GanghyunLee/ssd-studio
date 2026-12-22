@@ -47,6 +47,7 @@ from ssd_studio.models import (
 )
 from ssd_studio.terminal.integration import parse_marker
 from ssd_studio.terminal.pty import PtyProcess
+from ssd_studio.terminal.pty_ssh import SshPtyProcess
 from ssd_studio.terminal.screen import ScreenText
 from ssd_studio.terminal.sentinel import END_ABRUPT, CommandScript, build_script, new_nonce
 
@@ -527,6 +528,25 @@ class TerminalSession:
             and self._command is None
             and self._lingering is None
         )
+
+    def ssh_login_state(self) -> str:
+        if isinstance(self._proc, SshPtyProcess):
+            return self._proc.login_state()
+        return "unverified"
+
+    async def wait_for_ssh_login(self) -> str:
+        if isinstance(self._proc, SshPtyProcess):
+            return await self._proc.wait_for_login()
+        return "unverified"
+
+    async def wait_for_output(self, seconds: int) -> None:
+        if self._status == "running":
+            self._output_activity.clear()
+            try:
+                async with asyncio.timeout(seconds):
+                    await self._output_activity.wait()
+            except TimeoutError:
+                pass
 
     async def wait_for_integration(self) -> bool:
         try:
@@ -1011,6 +1031,8 @@ class TerminalSession:
         if self.vm_id is not None:
             await self._write(data)
             return
+        if isinstance(self._proc, SshPtyProcess) and self._proc.handle_login_input(data):
+            return
         if _TERMINAL_REPLY.fullmatch(data):
             report = _CURSOR_REPORT.search(data)
             if report and self._loop.time() < self._cursor_report_until:
@@ -1072,6 +1094,8 @@ class TerminalSession:
 
     async def _acquire_agent(self, label: str | None, *, new_command: bool) -> int:
         """에이전트가 제어권을 얻는다. `_write(agent_turn=...)`에 넘길 값을 돌려준다."""
+        if self.ssh_login_state() == "pending":
+            raise ConflictError("사용자가 SSH 로그인 중입니다.", code="ssh_login_pending")
         if self._agent_busy:
             raise ConflictError(
                 "이 터미널에서 다른 에이전트 작업이 진행 중이다", code="terminal_busy"

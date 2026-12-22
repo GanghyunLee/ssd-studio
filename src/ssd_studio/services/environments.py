@@ -21,7 +21,7 @@ from collections.abc import Callable, Iterable, Iterator
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
+from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
 
 from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import (
@@ -33,6 +33,7 @@ from ssd_studio.models import (
 )
 from ssd_studio.services._proc import ProtectedEnv, run_quiet
 from ssd_studio.services.events import EventBus
+from ssd_studio.services.shared_ssh import SharedSshHost
 from ssd_studio.services.shell import (
     is_windows_path,
     quote_cmd,
@@ -83,6 +84,13 @@ class SshHostSpec(BaseModel):
     user: str | None = Field(default=None, max_length=100)
     identity_file: str | None = Field(default=None, max_length=1024)
     remote_shell: ShellFamily = "posix"
+    shared_login: bool = False
+
+    @model_validator(mode="after")
+    def _shared_user(self) -> SshHostSpec:
+        if self.shared_login and not self.user:
+            raise ValueError("공유 로그인에는 SSH 사용자 이름이 필요합니다.")
+        return self
 
     @field_validator("name")
     @classmethod
@@ -164,6 +172,26 @@ class EnvironmentService:
         self._detected: _Detected | None = None
         self._protected = protected_env or ProtectedEnv()
         self._host_listeners: list[Callable[[str], None]] = []
+        self._shared: dict[str, SharedSshHost] = {}
+        self.add_host_listener(self._disconnect)
+        self.on_ssh_connected: Callable[[str], None] | None = None
+
+    def _disconnect(self, environment_id: str) -> None:
+        shared = self._shared.pop(environment_id, None)
+        if shared:
+            shared.close()
+
+    def shared_launch(self, environment_id: str, command: str | None = None) -> LaunchSpec:
+        host = self._ssh_host_for(environment_id)
+        if not host.shared_login:
+            raise InvalidRequestError("공유 로그인 환경이 아닙니다.")
+        if environment_id not in self._shared:
+            self._shared[environment_id] = SharedSshHost(
+                host, self._ssh_config.with_name("known_hosts"), self.on_ssh_connected
+            )
+        return LaunchSpec(
+            [], host.remote_shell, shared_ssh=self._shared[environment_id], ssh_command=command
+        )
 
     def add_host_listener(self, listener: Callable[[str], None]) -> None:
         """SSH 호스트의 접속 설정(host·port·user·identity_file·remote_shell)을 고치거나 호스트를
@@ -313,6 +341,9 @@ class EnvironmentService:
             if host.remote_shell not in {"powershell", "cmd"}:
                 raise InvalidRequestError("Windows VM에는 PowerShell 또는 CMD 원격 셸이 필요하다.")
             command = f'python.exe -I -c "{bootstrap}"'
+            if host.shared_login:
+                spec = self.shared_launch(environment_id, command)
+                return self.get(environment_id), replace(spec, stdin_prefix=prefix)
             env, spec = self._ssh_transfer_launch(host, command)
             return env, replace(spec, stdin_prefix=prefix)
         env = self.get(environment_id)
@@ -357,6 +388,8 @@ class EnvironmentService:
         """Run a fixed query with a local authentication prompt and no remote PTY."""
         _check_command(command, None)
         host = self._ssh_host_for(environment_id)
+        if host.shared_login:
+            raise InvalidRequestError("공유 로그인 터미널에서 로그인한 뒤 새로고침하세요.")
         argv = [self._require_ssh(), "-T", "-e", "none"]
         for option in (
             "BatchMode=no",
@@ -431,6 +464,8 @@ class EnvironmentService:
     ) -> tuple[Environment, LaunchSpec]:
         if environment_id.startswith("ssh:"):
             host = self._ssh_host_for(environment_id)
+            if host.shared_login:
+                return self.get(environment_id), self.shared_launch(environment_id)
             ssh = self._require_ssh()
             argv = [ssh, "-tt", *_ssh_options(host), "--", host.host]
             return _ssh_environment(host, ssh), LaunchSpec(argv, shell_family=host.remote_shell)
@@ -611,12 +646,13 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         location="remote",
         detail=detail if ssh else f"{detail} (ssh 클라이언트 없음)",
         available=ssh is not None,
+        shared_login=host.shared_login,
     )
 
 
 def _ssh_options(host: SshHost) -> list[str]:
     # 기본값은 넘기지 않는다. `-p 22`를 붙이면 ~/.ssh/config의 Port 설정을 덮어쓴다.
-    options: list[str] = []
+    options: list[str] = ["-F", "none"] if host.shared_login else []
     if host.port != 22:
         options += ["-p", str(host.port)]
     if host.identity_file:

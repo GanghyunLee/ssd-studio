@@ -317,6 +317,19 @@ describe("test SSD disk list", () => {
 
   const diskGets = (calls: FetchCall[]) => calls.filter((call) => call.method === "GET" && call.path === DISKS_PATH);
 
+  it("uses the shared SSH login without offering a second password prompt", async () => {
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", shared_login: true });
+    const { panel } = await openList({
+      "GET /api/studio/terminals": [devShell, { ...testShell, environment }],
+      "GET /api/studio/environments": [environmentFixture(), environment],
+      "GET /api/studio/environments/ssh%3Arig/disks": inventoryFixture({
+        machine: environment.id, environment_id: environment.id, disks: [], error: "공유 로그인 대기 중",
+      }),
+    });
+    await within(panel).findByText(/공유 로그인 대기 중/);
+    expect(within(panel).queryByRole("button", { name: "SSH로 로그인해 조회" })).toBeNull();
+  });
+
   it("opens a private SSH login and reloads the disk list after it finishes", async () => {
     const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote" });
     const shell = { ...testShell, environment };

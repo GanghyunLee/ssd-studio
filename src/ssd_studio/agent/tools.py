@@ -926,6 +926,16 @@ class TerminalListTool(_StudioTool[NoInput]):
                 line += f" | started in {one_line(terminal.cwd, 160)}"
             if terminal.agent_command:
                 line += f" | running: {one_line(terminal.agent_command, 80)}"
+            if terminal.environment.kind == "ssh" and terminal.artifact_id is None:
+                env_id = terminal.environment.id
+                services = self._scope.services
+                mode = "separate logins"
+                if terminal.environment.shared_login:
+                    mode = f"shared login ({services.terminals.ssh_login_state(terminal.id)})"
+                line += (
+                    f" | SSH {mode} | last disk inventory: {services.disks.last_query(env_id)}"
+                    f" | last VM status check: {services.vms.last_check(env_id)}"
+                )
             note = self._scope.artifact_note(terminal)
             if note is not None:
                 # 셸이 아니어서 허용 디스크 지정이 없다(docs 9.3).
@@ -957,6 +967,12 @@ def _device_label(device: str, index: DiskIndex | None) -> str:
 
 
 class TerminalReadInput(BaseModel):
+    wait_for_output_seconds: int = Field(
+        default=0,
+        ge=0,
+        le=60,
+        description="SSH only. Wait up to this many seconds for new output or exit before reading.",
+    )
     terminal_id: str = Field(description="Terminal id from terminal_list or the runtime context.")
     lines: int = Field(
         default=200, ge=1, le=2000, description="How many of the most recent lines to return."
@@ -980,6 +996,11 @@ class TerminalReadTool(_StudioTool[TerminalReadInput]):
     async def run(self, args: TerminalReadInput, ctx: ToolContext) -> str:
         terminal = self._terminal(args.terminal_id)
         try:
+            if args.wait_for_output_seconds and terminal.environment.kind == "ssh":
+                await self._scope.services.terminals.wait_for_output(
+                    terminal.id, args.wait_for_output_seconds
+                )
+                terminal = self._terminal(terminal.id)
             text = self._scope.services.terminals.read_output(terminal.id, lines=args.lines)
         except StudioError as exc:
             raise _tool_error(exc) from exc
@@ -1038,11 +1059,24 @@ class TerminalOpenTool(_StudioTool[TerminalOpenInput]):
         text = f"Opened terminal. {_terminal_header(terminal)}"
         if terminal.cwd:
             text += f", started in {terminal.cwd}"
-        if environment.kind == "ssh":
+        if environment.shared_login:
+            try:
+                login = await scope.services.terminals.wait_for_ssh_login(terminal.id)
+            except StudioError as exc:
+                raise _tool_error(exc) from exc
+            text += (
+                f"\nSSH shared login: {login}. Check terminal_read for a prompt before input. "
+                "Disk inventory and VM status checks are independent. See terminal_list."
+            )
+        elif environment.kind == "ssh":
             text += (
                 "\nThis is an SSH session: it may be waiting for a password or host-key "
                 "confirmation that the user must answer. Check with terminal_read before "
-                "running commands."
+                "running commands. Stay in this turn using terminal_read with "
+                "wait_for_output_seconds (up to 60). Verify the shell prompt. "
+                "An ended turn will not resume automatically. Check terminal_list for "
+                "separate disk and VM results. "
+                "This session does not authenticate disk inventory or VM checks."
             )
         return text
 

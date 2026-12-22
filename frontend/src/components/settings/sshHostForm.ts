@@ -16,12 +16,14 @@ export interface SshHostFormValues {
   user: string;
   identity_file: string;
   remote_shell: ShellFamily;
+  shared_login: boolean;
 }
 
 export type SshHostFormErrors = Partial<Record<keyof SshHostFormValues, string>>;
 
 export function formValuesFromHost(host?: SshHost): SshHostFormValues {
   return {
+    shared_login: host?.shared_login ?? false,
     name: host?.name ?? "",
     host: host?.host ?? "",
     port: String(host?.port ?? DEFAULT_SSH_PORT),
@@ -42,11 +44,13 @@ export function validateSshHostForm(values: SshHostFormValues): SshHostFormError
     errors.port = "1–65535 사이의 숫자";
   }
   if (/\s/.test(values.user.trim())) errors.user = "공백 없이 입력하세요.";
+  if (values.shared_login && !values.user.trim()) errors.user = "공유 로그인에 쓸 사용자를 입력하세요.";
   return errors;
 }
 
 export function toSshHostInput(values: SshHostFormValues): SshHostInput {
   return {
+    ...(values.shared_login && { shared_login: true }),
     name: values.name.trim(),
     host: values.host.trim(),
     port: Number(values.port.trim()),

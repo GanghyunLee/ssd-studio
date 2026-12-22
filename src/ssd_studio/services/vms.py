@@ -242,10 +242,15 @@ class VmService:
         self._terminals = terminals
         self._exec = executor or ExecService(environments)
         self._versions: dict[str, str] = {}
+        self._last_check: dict[str, str] = {}
         environments.add_host_listener(self._forget_host)
 
     def _forget_host(self, environment_id: str) -> None:
         self._versions.pop(environment_id, None)
+        self._last_check.pop(environment_id, None)
+
+    def last_check(self, environment_id: str) -> str:
+        return self._last_check.get(environment_id, "not checked")
 
     def _version(self, environment_id: str) -> str | None:
         if not environment_id.startswith("ssh:"):
@@ -312,6 +317,8 @@ class VmService:
         argv = ["python3", "-I", "-c", _helper(), request]
         if env.kind == "bash":
             return env, LaunchSpec(argv, "posix", unset_env=self._environments.protected_env)
+        if env.shared_login:
+            return env, self._environments.shared_launch(environment_id, "exec " + shlex.join(argv))
         # 배포와 동일한 비대화형 전송 정책(고정된 배포판 또는 호스트 키 검증, PTY 없음).
         return self._environments.deployment_launch(environment_id, "exec " + shlex.join(argv))
 
@@ -333,10 +340,33 @@ class VmService:
             raise UnavailableError("요청 시간이 초과되었습니다. 다시 조회하세요.")
         if result.exit_code != 0 or result.truncated:
             if environment_id.startswith("ssh:") and result.exit_code == 255:
-                raise UnavailableError("SSH 연결과 호스트 키, 공개 키 인증을 확인하세요.")
+                error = result.stderr.lower()
+                if (
+                    "host key verification failed" in error
+                    or "host identification has changed" in error
+                ):
+                    raise UnavailableError(
+                        "SSH 호스트 키 검증에 실패했습니다. 서버 지문을 확인하세요.",
+                        code="ssh_host_key",
+                    )
+                if not spec.shared_ssh and "permission denied" in error:
+                    raise UnavailableError(
+                        "VM 조회용 SSH 공개 키 인증에 실패했습니다. 터미널 로그인과 별개입니다. "
+                        "키를 설정하거나 SSH 호스트 설정에서 공유 로그인을 켜고 "
+                        "새 터미널에 로그인하세요.",
+                        code="ssh_public_key",
+                    )
+                raise UnavailableError(
+                    "VM용 SSH 연결에 실패했습니다. 주소와 포트, 네트워크를 확인하세요.",
+                    code="ssh_connection",
+                )
             if spec.stdin_prefix:
-                raise UnavailableError("Windows 대상에 Python 3.12 이상이 필요합니다.")
-            raise UnavailableError("대상의 Linux 환경과 Python 3 설치를 확인하세요.")
+                raise UnavailableError(
+                    "Windows 대상에 Python 3.12 이상이 필요합니다.", code="vm_helper"
+                )
+            raise UnavailableError(
+                "대상의 Linux 환경과 Python 3 설치를 확인하세요.", code="vm_helper"
+            )
         return _host_reply(result.stdout)
 
     async def physical_disks(
@@ -355,6 +385,9 @@ class VmService:
         value: str | VmPayload = "",
         target_version: str | None = None,
     ) -> VmStatus:
+        record = action == "status" and environment_id.startswith("ssh:")
+        version = self._version(environment_id) if record else None
+        outcome = "failed"
         try:
             data = await self._exchange(environment_id, action, value, target_version)
             status = VmStatus.model_validate({**data, "environment_id": environment_id})
@@ -362,11 +395,18 @@ class VmService:
                 not status.vm_id or bool(status.image) == bool(status.machine_id)
             ):
                 raise ValueError
+            if status.state != "unknown":
+                outcome = "succeeded"
             return status
         except UnavailableError as exc:
+            # Only pass local diagnostic categories to the agent, never the host response.
+            outcome = f"failed ({exc.code})"
             return _unknown(environment_id, exc.message)
         except ValueError:
             return _unknown(environment_id, "실행 대상에서 올바른 응답을 받지 못했습니다.")
+        finally:
+            if record and version == self._versions.get(environment_id):
+                self._last_check[environment_id] = outcome
 
     async def status(self, environment_id: str) -> VmStatus:
         return await self._request(environment_id, "status")
@@ -531,7 +571,7 @@ async def _send_iso(
         # 호스트가 전송을 일찍 거절했을 수 있어 stdout의 오류 응답을 확인한다.
         return None
     finally:
-        pipe.stdin.close()
+        pipe.finish_input()
     return checksum.hexdigest()
 
 

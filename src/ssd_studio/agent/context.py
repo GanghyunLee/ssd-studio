@@ -115,6 +115,12 @@ class StudioContextProvider:
                 f"{terminal.id} | {one_line(terminal.title, 40)} | {one_line(env.label, 40)} "
                 f"| {env.location} | {status} | {terminal.controller}"
             )
+            if env.kind == "ssh" and not terminal.artifact_id:
+                services = self._scope.services
+                disk = services.disks.last_query(env.id)
+                vm = services.vms.last_check(env.id)
+                if disk == "failed" or vm.startswith("failed"):
+                    line += f" | last disk inventory: {disk} | last VM status check: {vm}"
             note = self._scope.artifact_note(terminal)
             if note is not None:
                 line += f" | {note}"

@@ -168,7 +168,7 @@ export function AllowedDisks({ terminal, disks, onRefreshDisks, onReloadDisks, o
         requireInventory={requireInventory}
         onPick={(path) => void update([...devices, path], listVersion)}
         onRefresh={onRefreshDisks}
-        onSshLogin={ssh ? () => setSshQueryOpen(true) : undefined}
+        onSshLogin={ssh && !terminal.environment.shared_login ? () => setSshQueryOpen(true) : undefined}
       />
       {sshQueryOpen && (
         <SshDiskQueryDialog terminal={terminal} onFinished={onReloadDisks} onClose={() => setSshQueryOpen(false)} />

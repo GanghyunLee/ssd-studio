@@ -49,7 +49,7 @@ describe("SshHostsSettings", () => {
     );
   });
 
-  it("updates the remote shell when editing a host", async () => {
+  it("updates the remote shell and shared login when editing a host", async () => {
     const user = userEvent.setup();
     const updates: unknown[] = [];
     renderStudio(<SshHostsSettings />, {
@@ -66,8 +66,10 @@ describe("SshHostsSettings", () => {
     const form = screen.getByRole("form", { name: "lab 편집" });
     expect(within(form).getByLabelText("원격 셸")).toHaveValue("posix");
     await user.selectOptions(within(form).getByLabelText("원격 셸"), "powershell");
+    await user.selectOptions(within(form).getByLabelText("로그인 방식"), "shared");
+    expect(within(form).getByText(/실제 주소와 사용자로 직접 연결/)).toBeInTheDocument();
     await user.click(within(form).getByRole("button", { name: "저장" }));
 
-    await waitFor(() => expect(updates).toEqual([expect.objectContaining({ name: "lab", remote_shell: "powershell" })]));
+    await waitFor(() => expect(updates).toEqual([expect.objectContaining({ name: "lab", remote_shell: "powershell", shared_login: true })]));
   });
 });

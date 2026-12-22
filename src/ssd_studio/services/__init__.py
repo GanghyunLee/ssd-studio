@@ -122,6 +122,7 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
     # 지정을 먼저 지우고(그 터미널은 다시 지정할 수 없다) 그 machine의 목록을 버린다.
     environments.add_host_listener(terminals.host_changed)
     environments.add_host_listener(disks.forget)
+    environments.on_ssh_connected = disks.forget
     return StudioServices(
         data_dir=root,
         state=state,

@@ -277,6 +277,23 @@ def test_vm_rejects_paths_and_options_before_launch(vm_api, image: str) -> None:
     run.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("stderr", "hint", "category"),
+    [
+        ("Permission denied (publickey,password).", "공유 로그인", "ssh_public_key"),
+        ("Host key verification failed.", "서버 지문", "ssh_host_key"),
+        ("Connection refused", "네트워크", "ssh_connection"),
+    ],
+)
+def test_ssh_vm_diagnostics(vm_api, stderr: str, hint: str, category: str) -> None:
+    studio, target, run = vm_api
+    run.return_value = ExecResult(exit_code=255, stdout="", stderr=stderr, duration_ms=1)
+    result = studio.client.get(f"{API}/status", params={"environment_id": target}).json()
+    assert result["state"] == "unknown" and hint in result["message"]
+    assert stderr not in result["message"]
+    assert studio.services.vms.last_check(target) == f"failed ({category})"
+
+
 def test_vm_unknown_and_recovery(vm_api) -> None:
     studio, target, run = vm_api
     version = studio.client.get(f"{API}/targets").json()[0]["target_version"]

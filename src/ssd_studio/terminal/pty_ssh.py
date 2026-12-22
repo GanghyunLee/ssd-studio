@@ -1,0 +1,150 @@
+"""Bridge AsyncSSH shell and serial channels to the terminal reader thread."""
+
+from __future__ import annotations
+
+import asyncio
+import threading
+from contextlib import nullcontext
+from typing import TYPE_CHECKING
+
+from ssd_studio.errors import UnavailableError
+from ssd_studio.models import LaunchSpec
+from ssd_studio.terminal.pty import WriteGate
+
+if TYPE_CHECKING:
+    import asyncssh
+
+
+class SshPtyProcess:
+    pid = None
+
+    def __init__(self, spec: LaunchSpec, cols: int, rows: int) -> None:
+        self._loop = asyncio.get_running_loop()
+        self._shell = spec.ssh_command is None
+        self._size = (cols, rows)
+        self._output: asyncio.Queue[bytes] = asyncio.Queue(8)
+        self._done = threading.Event()
+        self._login = asyncio.Event()
+        self._code = 255
+        self._process: asyncssh.SSHClientProcess[bytes] | None = None
+        self._answer: asyncio.Future[str] | None = None
+        self._line: list[str] = []
+        self._task = self._loop.create_task(self._run(spec))
+        self._task.add_done_callback(self._finish)
+
+    def _finish(self, task: asyncio.Task[None]) -> None:
+        self._login.set()
+        self._done.set()
+        if not self._output.full():
+            self._output.put_nowait(b"")
+        if not task.cancelled():
+            task.result()
+
+    def login_state(self) -> str:
+        if self._process:
+            return "authenticated, shell opened"
+        return "failed or closed" if self._login.is_set() else "pending"
+
+    def handle_login_input(self, data: str) -> bool:
+        """Consume only user input on the event loop, outside the shell write queue."""
+        if not self._shell or self._process:
+            return False
+        if "\x03" in data:
+            self._task.cancel()
+        elif self._answer and not self._answer.done():
+            for char in data:
+                if char in "\r\n":
+                    self._answer.set_result("".join(self._line))
+                    break
+                if char in "\b\x7f":
+                    del self._line[-1:]
+                elif char == "\x15":
+                    self._line.clear()
+                elif char >= " " and len(self._line) < 4096:
+                    self._line.append(char)
+        return True
+
+    async def wait_for_login(self) -> str:
+        try:
+            async with asyncio.timeout(120):
+                await self._login.wait()
+        except TimeoutError:
+            return "timed out"
+        return self.login_state()
+
+    async def _password(self) -> str:
+        self._answer = self._loop.create_future()
+        try:
+            await self._output.put("SSH 공유 로그인 · 비밀번호: ".encode())
+            return await self._answer
+        finally:
+            self._line.clear()
+            self._answer = None
+
+    async def _run(self, spec: LaunchSpec) -> None:
+        host = spec.shared_ssh
+        assert host
+        shell = spec.ssh_command is None
+        initial_size = self._size
+        channel = (
+            host.shell(self._password, self._size)
+            if spec.ssh_command is None
+            else host.channel(spec.ssh_command, discard_errors=True)
+        )
+        try:
+            async with channel as process:
+                if shell:
+                    if initial_size != self._size:
+                        process.change_terminal_size(*self._size)
+                    await self._output.put("\r\n디스크와 VM에서 이 연결을 사용합니다.\r\n".encode())
+                if spec.stdin_prefix:
+                    async with asyncio.timeout(25):
+                        process.stdin.write(spec.stdin_prefix)
+                        await process.stdin.drain()
+                self._process = process
+                self._login.set()
+                while data := await process.stdout.read(65536):
+                    await self._output.put(data)
+                await process.wait_closed()
+                if process.returncode is not None:
+                    self._code = process.returncode
+        except UnavailableError as exc:
+            await self._output.put(f"\r\n{exc.message}\r\n".encode())
+        finally:
+            self._process = None
+
+    async def _read(self) -> bytes:
+        if self._task.done() and self._output.empty():
+            return b""
+        return await self._output.get()
+
+    def read(self) -> bytes:
+        return asyncio.run_coroutine_threadsafe(self._read(), self._loop).result()
+
+    async def _write(self, data: bytes, gate: WriteGate | None) -> int:
+        process = self._process
+        if not process:
+            return 0
+        for offset in range(0, len(data), 16384):
+            await process.stdin.drain()
+            with gate() if gate else nullcontext(True) as allowed:
+                if not allowed:
+                    return offset
+                process.stdin.write(data[offset : offset + 16384])
+        return len(data)
+
+    def write(self, data: bytes, gate: WriteGate | None = None) -> int:
+        return asyncio.run_coroutine_threadsafe(self._write(data, gate), self._loop).result()
+
+    def resize(self, cols: int, rows: int) -> None:
+        self._size = (cols, rows)
+        if self._shell and self._process:
+            self._process.change_terminal_size(cols, rows)
+
+    def wait(self, timeout: float | None = None) -> int | None:
+        return self._code if self._done.wait(timeout) else None
+
+    def close(self) -> None:
+        if not self._done.is_set():
+            self._loop.call_soon_threadsafe(self._task.cancel)
+            self._done.wait(5)

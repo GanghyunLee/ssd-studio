@@ -269,6 +269,10 @@ class TerminalService:
         *,
         backend: PtyBackend | None = None,
     ) -> PtyProcess:
+        if spec.shared_ssh:
+            from ssd_studio.terminal.pty_ssh import SshPtyProcess
+
+            return SshPtyProcess(spec, cols, rows)
         backend = backend if backend is not None else self._backend
         spawn = asyncio.create_task(asyncio.to_thread(backend.spawn, spec, cols, rows))
         try:
@@ -420,6 +424,15 @@ class TerminalService:
     def resize(self, terminal_id: str, cols: int, rows: int) -> None:
         _check_size(cols, rows)
         self._session(terminal_id).resize(cols, rows)
+
+    def ssh_login_state(self, terminal_id: str) -> str:
+        return self._session(terminal_id).ssh_login_state()
+
+    async def wait_for_ssh_login(self, terminal_id: str) -> str:
+        return await self._session(terminal_id).wait_for_ssh_login()
+
+    async def wait_for_output(self, terminal_id: str, seconds: int) -> None:
+        await self._session(terminal_id).wait_for_output(seconds)
 
     def read_output(self, terminal_id: str, *, lines: int = 200) -> str:
         """최근 출력의 마지막 `lines`줄. ANSI 시퀀스를 해석해 화면에 보이는 텍스트로 돌려준다."""

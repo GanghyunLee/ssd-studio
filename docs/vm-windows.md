@@ -11,7 +11,7 @@
 
 Windows 검증 빌드는 [Weilnetz 20261218](https://qemu.weilnetz.de/w64/)의 QEMU 11.2.0 x64다. 이 빌드의 실행 파일과 DLL, BIOS, VGA BIOS, keymaps를 포함한 share 폴더를 함께 설치한다. 실행 파일 검색 순서는 `%LOCALAPPDATA%\ssd-studio\qemu`, `%ProgramFiles%\qemu`, PATH의 절대 경로다. Studio 소스 실행에서는 현재 Python, 패키지 실행과 SSH에서는 PATH의 `python.exe`를 사용한다. WHPX를 사용하려면 Windows 기능에서 Windows 하이퍼바이저 플랫폼을 활성화한다. Studio가 OS 기능을 변경하지 않는다.
 
-원격 호스트는 SSH 설정에 Windows의 경우 PowerShell 또는 CMD, Linux의 경우 POSIX 셸로 등록한다. 호스트 키와 공개 키 인증을 미리 준비한다. 홈과 실행 환경은 접속 계정 기준이다. 비대화형 로그인에서도 Python과 QEMU를 찾을 수 있어야 한다. 실행 대상에 따라 ISO와 VM 목록이 달라진다.
+원격 호스트는 SSH 설정에 Windows의 경우 PowerShell 또는 CMD, Linux의 경우 POSIX 셸로 등록한다. 신뢰한 호스트 키와 공개 키 인증을 준비하거나 공유 로그인 터미널을 열어 둔다. 홈과 실행 환경은 접속 계정 기준이다. 비대화형 로그인에서도 Python과 QEMU를 찾을 수 있어야 한다. 실행 대상에 따라 ISO와 VM 목록이 달라진다.
 
 ## 설치와 재사용
 

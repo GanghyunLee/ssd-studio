@@ -1,5 +1,5 @@
 version = 1
-revision = 5
+revision = 3
 requires-python = ">=3.12"
 resolution-markers = [
     "python_full_version >= '3.15' and platform_python_implementation != 'PyPy'",
@@ -1479,6 +1479,7 @@ dependencies = [
     { name = "agent-loom-openai" },
     { name = "agent-loom-server" },
     { name = "agent-loom-workspace" },
+    { name = "asyncssh" },
     { name = "fastapi" },
     { name = "httpx2" },
     { name = "pydantic" },
@@ -1494,7 +1495,6 @@ build = [
     { name = "pyinstaller" },
 ]
 dev = [
-    { name = "asyncssh" },
     { name = "httpx" },
     { name = "pyright" },
     { name = "pytest" },
@@ -1511,6 +1511,7 @@ requires-dist = [
     { name = "agent-loom-openai", editable = "../agent-loom/packages/agent-openai" },
     { name = "agent-loom-server", editable = "../agent-loom/apps/server" },
     { name = "agent-loom-workspace", editable = "../agent-loom/packages/agent-workspace" },
+    { name = "asyncssh", specifier = ">=2.21" },
     { name = "fastapi", specifier = ">=0.168.1" },
     { name = "httpx2", specifier = ">=2.18.1,<3" },
     { name = "pydantic", specifier = ">=2.11" },
@@ -1524,7 +1525,6 @@ requires-dist = [
 [package.metadata.requires-dev]
 build = [{ name = "pyinstaller", specifier = ">=6.22.3" }]
 dev = [
-    { name = "asyncssh", specifier = ">=2.21" },
     { name = "httpx", specifier = ">=0.29.0" },
     { name = "pyright", specifier = ">=1.1.390" },
     { name = "pytest", specifier = ">=8.3" },

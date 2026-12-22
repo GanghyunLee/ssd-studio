@@ -13,7 +13,10 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from typing import Any, BinaryIO
+from typing import TYPE_CHECKING, Any, BinaryIO
+
+if TYPE_CHECKING:
+    import asyncssh
 
 from ssd_studio.errors import InvalidRequestError, UnavailableError
 from ssd_studio.models import ExecResult, LaunchSpec
@@ -37,7 +40,7 @@ class _Capture:
         self._size = 0
         self.truncated = False
 
-    async def pump(self, stream: asyncio.StreamReader) -> None:
+    async def pump(self, stream: asyncio.StreamReader | asyncssh.SSHReader[bytes]) -> None:
         # 상한을 넘어도 끝까지 읽어 버린다. 읽지 않으면 파이프가 차서 자식이 멈춘다.
         while chunk := await stream.read(_CHUNK):
             room = self._limit - self._size
@@ -55,7 +58,7 @@ class _Capture:
 
 
 class ExecPipe:
-    def __init__(self, proc: asyncio.subprocess.Process) -> None:
+    def __init__(self, proc: asyncio.subprocess.Process | asyncssh.SSHClientProcess[bytes]) -> None:
         assert proc.stdin is not None and proc.stdout is not None
         self._proc = proc
         self.stdin = proc.stdin
@@ -69,8 +72,17 @@ class ExecPipe:
             self.stdin.write(data[offset : offset + _CHUNK])
             await self.stdin.drain()
 
+    def finish_input(self) -> None:
+        if isinstance(self._proc, asyncio.subprocess.Process):
+            self.stdin.close()
+        else:
+            self._proc.stdin.write_eof()
+
     async def wait(self) -> int:
-        return await self._proc.wait()
+        if isinstance(self._proc, asyncio.subprocess.Process):
+            return await self._proc.wait()
+        await self._proc.wait_closed()
+        return self._proc.returncode if self._proc.returncode is not None else 255
 
 
 class ExecService:
@@ -102,6 +114,30 @@ class ExecService:
         if not 0 < timeout <= MAX_TIMEOUT:
             raise InvalidRequestError(f"timeout은 0초 초과 {MAX_TIMEOUT:.0f}초 이하여야 한다.")
         started = time.monotonic()
+        if spec.shared_ssh:
+            assert spec.ssh_command and stdin is None
+            out, err = _Capture(self._max_output), _Capture(self._max_output)
+            code = None
+            with contextlib.suppress(TimeoutError):
+                async with (
+                    asyncio.timeout(timeout),
+                    spec.shared_ssh.channel(spec.ssh_command) as remote,
+                ):
+                    pipe = ExecPipe(remote)
+                    async with asyncio.TaskGroup() as group:
+                        group.create_task(out.pump(remote.stdout))
+                        group.create_task(err.pump(remote.stderr))
+                        await pipe.write(spec.stdin_prefix)
+                        pipe.finish_input()
+                        code = await pipe.wait()
+            return ExecResult(
+                exit_code=code,
+                stdout=out.text(),
+                stderr=err.text(),
+                duration_ms=int((time.monotonic() - started) * 1000),
+                timed_out=code is None,
+                truncated=out.truncated or err.truncated,
+            )
         source = stdin if stdin is not None else subprocess.DEVNULL
         proc, tree = await self._spawn(spec, subprocess.PIPE if spec.stdin_prefix else source)
         assert proc.stdout is not None and proc.stderr is not None
@@ -151,6 +187,14 @@ class ExecService:
     @asynccontextmanager
     async def open_pipe(self, spec: LaunchSpec) -> AsyncIterator[ExecPipe]:
         """제한된 버퍼로 바이너리를 전송한다. stderr는 stdout과 별도로 비운다."""
+        if spec.shared_ssh:
+            assert spec.ssh_command
+            async with spec.shared_ssh.channel(spec.ssh_command, discard_errors=True) as remote:
+                pipe = ExecPipe(remote)
+                async with asyncio.timeout(_PREFIX_TIMEOUT):
+                    await pipe.write(spec.stdin_prefix)
+                yield pipe
+            return
         proc, tree = await self._spawn(spec, subprocess.PIPE)
         assert proc.stderr is not None
         pipe = ExecPipe(proc)
@@ -167,8 +211,9 @@ class ExecService:
             yield pipe
         finally:
             # 먼저 EOF를 보내 호스트가 중단된 전송 파일을 정리하도록 한다.
-            pipe.stdin.close()
-            output = asyncio.create_task(_discard(pipe.stdout))
+            assert proc.stdin and proc.stdout
+            proc.stdin.close()
+            output = asyncio.create_task(_discard(proc.stdout))
             try:
                 with contextlib.suppress(TimeoutError):
                     await asyncio.wait_for(pipe.wait(), _DRAIN_GRACE)

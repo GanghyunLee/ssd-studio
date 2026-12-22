@@ -14,7 +14,7 @@ function diskListFailure(list: DiskList | undefined, sshLogin: boolean, requireI
   const reason = list?.inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
   if (!reason) return null;
   const hint = sshLogin
-    ? "SSH로 로그인해 다시 조회할 수 있습니다."
+    ? "SSH로 로그인해 다시 조회할 수 있습니다. 터미널 로그인을 함께 쓰려면 설정 › SSH 호스트에서 공유 로그인을 켜고 새 터미널을 여세요."
     : requireInventory ? "목록을 새로고침하세요." : "장치 경로를 직접 입력할 수 있습니다.";
   return `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. ${hint}`;
 }

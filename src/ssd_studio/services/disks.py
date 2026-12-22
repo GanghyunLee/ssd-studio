@@ -581,6 +581,12 @@ class DiskService:
         )
         return inventory.model_copy(update={"environment_id": environment_id, "last_good": good})
 
+    def last_query(self, environment_id: str) -> str:
+        inventory = self._cache.get(machine_of(environment_id))
+        if inventory is None:
+            return "not checked"
+        return "failed" if inventory.error else "succeeded"
+
     def index_for(self, environment_id: str) -> DiskIndex | None:
         """캐시된 목록(오류면 마지막 성공 목록)의 색인. 없으면 None. 조회하지 않는다."""
         return self._index(machine_of(environment_id), environment_id == "gitbash")
@@ -612,7 +618,11 @@ class DiskService:
         inventory = DiskInventory(environment_id=environment_id, machine=machine, note=note)
         try:
             target, command, inventory.platform = self._route(environment_id, machine)
-            result = await self._exec.run(target, command, timeout=QUERY_TIMEOUT)
+            if machine.startswith("ssh:") and self._environments.get(target).shared_login:
+                spec = self._environments.shared_launch(target, command)
+                result = await self._exec.run_spec(spec, timeout=QUERY_TIMEOUT)
+            else:
+                result = await self._exec.run(target, command, timeout=QUERY_TIMEOUT)
         except StudioError as exc:
             inventory.error = f"디스크 목록 조회 명령을 실행하지 못했다: {exc.message}"
             return inventory
