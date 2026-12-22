@@ -15,8 +15,10 @@ from __future__ import annotations
 import atexit
 import contextlib
 import os
+import subprocess
 import sys
 import traceback
+from pathlib import Path
 
 _ENABLE_QUICK_EDIT_MODE = 0x0040
 _ENABLE_EXTENDED_FLAGS = 0x0080
@@ -33,11 +35,14 @@ def run() -> int:
         run_search_process()
         return 0
 
-    from ssd_studio.update_launcher import TRIAL_ENV, WORKER_ARG
+    from ssd_studio.update_launcher import (
+        CONSOLE_EXE_NAME,
+        TRIAL_ENV,
+        WORKER_ARG,
+        select_executable,
+    )
 
     if sys.platform == "win32" and len(sys.argv) == 4 and sys.argv[1] == WORKER_ARG:
-        from pathlib import Path
-
         from ssd_studio.update_launcher import run_worker
 
         _isolate_child_processes()
@@ -49,8 +54,18 @@ def run() -> int:
         # 다른 셸에서 실행했으면 그 창의 제목과 콘솔 설정을 건드리지 않는다.
         _set_console_title("SSD Studio")
         _disable_quick_edit()
-    enable_frozen_search()
+    windowed = sys.platform == "win32" and sys.stderr is None
+    executable = Path(sys.executable)
+    if windowed:
+        enable_frozen_search([str(executable.with_name(CONSOLE_EXE_NAME)), SEARCH_PROCESS_ARG])
+    else:
+        enable_frozen_search()
     try:
+        if windowed:
+            target = select_executable(executable, sys.argv[1:])
+            if target != executable:
+                _isolate_child_processes()
+                return subprocess.call([str(target), *sys.argv[1:]])
         from ssd_studio.__main__ import main
 
         _isolate_child_processes()
@@ -60,12 +75,20 @@ def run() -> int:
     except SystemExit as exc:
         if exc.code is None or exc.code == 0:
             raise
+        if windowed and exc.code == 2:
+            from ssd_studio.desktop import notify
+
+            notify(f"실행 인수를 확인하세요. 도움말: {CONSOLE_EXE_NAME} --help")
         if not isinstance(exc.code, int):
+            if windowed:
+                raise RuntimeError(str(exc.code)) from exc
             print(exc.code, file=sys.stderr, flush=True)
         if interactive:
             _wait_for_enter()
         return exc.code if isinstance(exc.code, int) else 1
     except BaseException:
+        if windowed:
+            raise
         traceback.print_exc()
         if interactive:
             _wait_for_enter()

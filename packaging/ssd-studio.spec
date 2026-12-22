@@ -1,7 +1,7 @@
 # -*- mode: python ; coding: utf-8 -*-
 # SSD Studio Windows 실행 파일(PyInstaller onedir). `packaging/build_exe.py`가 실행한다.
 #
-# 결과: dist\SSDStudio\ssd-studio.exe + dist\SSDStudio\_internal\ (폴더째 배포한다).
+# 결과: dist\SSDStudio\ (GUI·콘솔 실행 파일과 공용 _internal\).
 
 from pathlib import Path
 
@@ -45,26 +45,21 @@ a = Analysis(
 )
 pyz = PYZ(a.pure)
 
-exe = EXE(
-    pyz,
-    a.scripts,
-    [],
-    exclude_binaries=True,
-    name="ssd-studio",
-    debug=False,
-    bootloader_ignore_signals=False,
-    strip=False,
-    upx=False,
-    # 콘솔 모드의 표준 스트림, Ctrl+C, 그리고 내장 창의 진단 출력을 유지한다.
-    console=True,
-    disable_windowed_traceback=False,
-    argv_emulation=False,
-    target_arch=None,
-    codesign_identity=None,
-    entitlements_file=None,
-)
+executables = [
+    EXE(
+        pyz,
+        a.scripts,
+        [],
+        exclude_binaries=True,
+        name=name,
+        icon=str(ROOT / "packaging" / "ssd-studio.ico"),
+        console=console,
+        upx=False,
+    )
+    for name, console in (("ssd-studio", False), ("ssd-studio-console", True))
+]
 coll = COLLECT(
-    exe,
+    *executables,
     a.binaries,
     a.datas,
     strip=False,

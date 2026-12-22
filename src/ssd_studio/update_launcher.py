@@ -15,10 +15,12 @@ from time import monotonic, sleep
 
 from ssd_studio import __version__
 from ssd_studio.errors import ConflictError, UnavailableError
-from ssd_studio.services.updates import VerifiedRelease, read_json, write_json
+from ssd_studio.services.updates import EXE_NAME, VerifiedRelease, read_json, write_json
 
+CONSOLE_EXE_NAME = "ssd-studio-console.exe"
 WORKER_ARG = "--ssd-studio-update-worker"
 TRIAL_ENV = "SSD_STUDIO_UPDATE_TRIAL"
+_CONSOLE_OPTIONS = frozenset({"--browser", "--no-browser", "--dev", "--version", "--help", "-h"})
 _STARTUP_SECONDS = 60
 _SHUTDOWN_SECONDS = 60
 _HANDOFF_SECONDS = 15
@@ -48,7 +50,18 @@ def _active(root: Path) -> Path:
 
 
 def _executable() -> Path:
-    return Path(sys.executable).resolve()
+    executable = Path(sys.executable).resolve()
+    if executable.name.lower() == CONSOLE_EXE_NAME:
+        return executable.with_name(EXE_NAME)
+    return executable
+
+
+def select_executable(executable: Path, options: list[str]) -> Path:
+    if _CONSOLE_OPTIONS.intersection(options):
+        console = executable.with_name(CONSOLE_EXE_NAME)
+        if console.is_file():
+            return console
+    return executable
 
 
 class Trial:
@@ -210,10 +223,13 @@ def _spawn(
     env = os.environ.copy()
     if trial is not None:
         env[TRIAL_ENV] = str(trial)
+    executable = select_executable(executable, options)
     return subprocess.Popen(
         [str(executable), *options],
         env=env,
-        creationflags=subprocess.CREATE_NEW_CONSOLE,
+        creationflags=subprocess.CREATE_NEW_CONSOLE
+        if _CONSOLE_OPTIONS.intersection(options)
+        else 0,
     )
 
 

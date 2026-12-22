@@ -34,7 +34,7 @@ from ssd_studio.desktop import DesktopUnavailable, console_shutdown, notify, sho
 from ssd_studio.errors import StudioError
 from ssd_studio.services import create_services
 from ssd_studio.services.paths import make_private_dir, resolve_data_dir
-from ssd_studio.update_launcher import TRIAL_ENV, Trial, UpdateLauncher
+from ssd_studio.update_launcher import TRIAL_ENV, Trial, UpdateLauncher, select_executable
 
 HOST = "127.0.0.1"
 DEFAULT_PORT = 8765
@@ -88,7 +88,8 @@ def main(argv: list[str] | None = None) -> int:
     try:
         with updates.launch() as target:
             if target is not None:
-                return subprocess.call([str(target), *updates.options])
+                executable = select_executable(target, updates.options)
+                return subprocess.call([str(executable), *updates.options])
             code = _run_mode(args, desktop, updates)
             updates.finish(code)
             return code
@@ -316,10 +317,18 @@ def _serve_desktop(
                 raise ServerStartupError(
                     "기본 브라우저를 열지 못했다. --browser 옵션으로 다시 실행할 수 있다."
                 ) from None
-            _LOG.info("기본 브라우저에서 실행 중. Ctrl+C로 종료한다.")
-            with console_shutdown(stop):
-                while worker.is_alive():
-                    worker.join(0.2)
+            if sys.stderr is None:
+                if worker.is_alive():
+                    notify(
+                        "기본 브라우저에서 SSD Studio를 실행 중입니다.\n\n"
+                        "이 대화 상자에서 확인을 누르면 SSD Studio가 종료됩니다.",
+                        information=True,
+                    )
+            else:
+                _LOG.info("기본 브라우저에서 실행 중. Ctrl+C로 종료한다.")
+                with console_shutdown(stop):
+                    while worker.is_alive():
+                        worker.join(0.2)
         return int(failed.is_set())
     except KeyboardInterrupt:
         return 0

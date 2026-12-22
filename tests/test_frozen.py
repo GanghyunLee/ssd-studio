@@ -91,6 +91,25 @@ def test_server_start_order(monkeypatch, calls: list[str]) -> None:
     assert calls == ["title", "quick_edit", "enable", "isolate", "main"]
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows GUI 실행 파일")
+def test_windowed_entry_uses_console_executable_for_search(monkeypatch, calls, tmp_path) -> None:
+    executable = tmp_path / "ssd-studio.exe"
+    console = tmp_path / "ssd-studio-console.exe"
+    console.touch()
+    commands: list[list[str]] = []
+    monkeypatch.setattr(sys, "executable", str(executable))
+    monkeypatch.setattr(sys, "argv", [str(executable)])
+    monkeypatch.setattr(frozen, "_owns_console", lambda: False)
+    monkeypatch.setattr(agent_workspace, "enable_frozen_search", commands.append)
+    monkeypatch.setattr(entry, "main", lambda: calls.append("main") or 0)
+    with monkeypatch.context() as windowed:
+        windowed.setattr(sys, "stderr", None)
+        code = frozen.run()
+    assert code == 0
+    assert commands == [[str(console), agent_workspace.SEARCH_PROCESS_ARG]]
+    assert calls == ["isolate", "main"]
+
+
 def test_started_from_existing_console_keeps_its_title_and_does_not_wait(
     monkeypatch, calls: list[str]
 ) -> None:

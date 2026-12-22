@@ -10,7 +10,7 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 
 ## Windows 테스트판 다운로드
 
-Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 `win-x64.zip`을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 서버 준비가 끝나면 Studio가 내장 창에 열리고, 콘솔은 로그를 표시한다. Python, Node.js, uv 없이 실행할 수 있다.
+Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 `win-x64.zip`을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 서버 준비가 끝나면 콘솔 창 없이 Studio가 내장 창에 열린다. Python, Node.js, uv 없이 실행할 수 있다.
 
 내장 창은 Windows 10/11 x64에서 .NET Framework 4.6.2 이상과 Microsoft Edge WebView2 Evergreen Runtime을 사용한다. 런타임이 없으면 Microsoft의 Evergreen Bootstrapper 또는 x64 Standalone Installer로 설치할 수 있다. 엔진을 사용할 수 없으면 오류 창에서 기본 브라우저로 열 수 있다. [Microsoft 다운로드](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) · [pywebview 엔진 요구 사항](https://pywebview.flowrl.com/guide/web_engine.html)
 
@@ -89,7 +89,8 @@ uv run --group build python packaging/build_exe.py
 
 | 결과 | 설명 |
 |---|---|
-| `dist\SSDStudio\ssd-studio.exe` | 실행 파일. 같은 폴더의 `_internal\`이 있어야 실행된다(폴더째 옮긴다) |
+| `dist\SSDStudio\ssd-studio.exe` | 콘솔 창 없이 내장 창을 여는 실행 파일. `SSDStudio\` 폴더째 옮긴다 |
+| `dist\SSDStudio\ssd-studio-console.exe` | `--browser`, `--no-browser`, `--version` 등 콘솔을 사용하는 실행 파일 |
 | `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex·Claude Python SDK 및 pywebview 버전 |
 | `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 배포용 압축. 풀면 `SSDStudio\` 폴더가 나온다 |
 
@@ -98,14 +99,14 @@ uv run --group build python packaging/build_exe.py
 | `--skip-frontend` | `frontend\dist`를 다시 빌드하지 않는다 |
 | `--no-zip` | zip을 만들지 않는다 |
 
-내장 창을 닫을 때는 터미널과 실행 중인 작업의 종료를 확인한다. 서버가 정리를 끝내면 창이 닫힌다. 기본 브라우저를 사용하려면 `ssd-studio.exe --browser`로 실행하고, 종료하려면 콘솔에서 `Ctrl+C`를 누른다. 내장 창의 시작 오류와 WebView2 대체 대화 상자에 로그 경로가 표시된다. 기본 위치는 `%LOCALAPPDATA%\SSDStudio\logs\studio.log`이며, `--data-dir`이나 `SSD_STUDIO_HOME`을 지정하면 해당 경로의 `logs` 아래에 기록한다. 그 위치에 쓸 수 없으면 사용자 임시 디렉터리를 사용한다.
+내장 창을 닫을 때는 터미널과 실행 중인 작업의 종료를 확인한다. 서버가 정리를 끝내면 창이 닫힌다. 기본 브라우저를 사용하려면 `ssd-studio-console.exe --browser`로 실행하고 콘솔에서 `Ctrl+C`로 종료한다. WebView2 시작 실패 후 대화 상자에서 브라우저를 열었다면, 이어서 표시되는 종료 대화 상자에서 **확인**을 눌러 서버를 종료한다. 내장 창의 시작 오류와 WebView2 대체 대화 상자에 로그 경로가 표시된다. 기본 위치는 `%LOCALAPPDATA%\SSDStudio\logs\studio.log`이며, `--data-dir`이나 `SSD_STUDIO_HOME`을 지정하면 해당 경로의 `logs` 아래에 기록한다. 그 위치에 쓸 수 없으면 사용자 임시 디렉터리를 사용한다.
 
 - Claude와 Codex는 소스 실행과 Windows 배포본 모두 실행 PC에 설치된 CLI를 쓴다. Windows 배포본에는 Python SDK만 들어 있다.
 - Claude는 `providers.yaml`의 `cli_path`, PATH의 `claude.exe`, `~\.local\bin\claude.exe` 순으로 찾는다. Windows에서는 네이티브 `claude.exe`가 필요하다. Studio를 실행한 사용자 환경에서 `claude auth status`로 로그인 상태를 확인할 수 있다.
 - Codex는 PATH의 `codex.exe` 또는 공식 npm 설치의 `codex.cmd`와 함께 설치된 `codex.exe`를 쓴다. 로그인 상태는 `codex login status`로 확인한다. `/compact`를 쓰려면 도구가 격리된 요약 스레드를 지원하는 CLI가 필요하다. Codex CLI 0.179.0은 이 프로토콜을 지원한다.
 - WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
 - 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.
-- 탐색기에서 실행하면 콘솔 창의 빠른 편집(QuickEdit)을 끈다. 주소가 표시되는 모드에서는 콘솔 메뉴의 편집 → 표시로 접속 주소를 복사할 수 있다.
+- 탐색기에서 콘솔 실행 파일을 열면 콘솔 창의 빠른 편집(QuickEdit)을 끈다. 주소가 표시되는 모드에서는 콘솔 메뉴의 편집 → 표시로 접속 주소를 복사할 수 있다.
 
 ## Provider 설정
 

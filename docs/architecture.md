@@ -1157,7 +1157,7 @@ Frontend(vitest):
 
 ## 10. 배포: Windows 실행 파일
 
-`packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe` + `_internal/` + `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다.
+`packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe`, `ssd-studio-console.exe`, `_internal/`, `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다. 두 실행 파일은 같은 `_internal/`과 SSD Studio 아이콘을 사용한다.
 
 | 항목 | 계약 |
 |---|---|
@@ -1167,13 +1167,13 @@ Frontend(vitest):
 | 프롬프트 | `ssd_studio/agent/prompts/*.md`를 데이터 파일로 넣는다(`importlib.resources`로 읽는다) |
 | ConPTY | pywinpty의 DLL과 실행 중에 띄우는 `OpenConsole.exe`·`winpty-agent.exe`를 `winpty/`에 넣는다 |
 | Claude·Codex | Python SDK만 패키징한다. 배포본에 `claude.exe`나 `codex.exe`가 들어가면 빌드가 실패한다. 실행 PC에 설치된 CLI와 로그인은 6장의 규칙을 따른다. |
-| `fs_grep` | 묶인 앱에는 인터프리터가 없다. `run()`이 agent-loom `enable_frozen_search()`로 이 exe를 `SEARCH_PROCESS_ARG` 인수 하나로 다시 띄우게 하고, argv가 정확히 `[SEARCH_PROCESS_ARG]`이면 서버 모듈을 import하지 않고 `run_search_process()`만 실행한 뒤 끝낸다 |
+| `fs_grep` | 묶인 앱에는 인터프리터가 없다. `run()`이 agent-loom `enable_frozen_search()`에 `ssd-studio-console.exe`와 `SEARCH_PROCESS_ARG`를 전달한다. agent-loom은 창 없이 파이프로 이 프로세스와 통신한다. 검색 프로세스는 서버 모듈을 import하지 않고 `run_search_process()`를 실행한다. |
 | 자식 프로세스 격리 | 부트로더가 남기는 상속 상태를 서버 모듈 import 직후, 서버 시작 전에 되돌린다. `SetDllDirectoryW(_internal)`은 `os.add_dll_directory(_internal)`(이 프로세스에만 적용, 핸들 유지)로 바꾼 뒤 `SetDllDirectoryW(None)`으로 지우고, PATH에서 `_internal` 하위 항목(`pywin32_system32`)을 빼고, `PYINSTALLER_RESET_ENVIRONMENT=1`을 둔다. 이 프로세스가 나중에 import하는 확장 모듈은 `_internal`의 DLL(vcruntime140_1.dll, python3.dll 등)을 계속 찾고, 터미널·git·Claude CLI는 번들 DLL을 먼저 읽지 않는다 |
-| 콘솔과 로그 | 콘솔은 유지한다. 탐색기가 만든 전용 콘솔에서만 창 제목을 바꾸고 QuickEdit을 끈다. 내장 창 모드의 로그는 데이터 디렉터리의 `logs/studio.log`에도 남긴다. 해당 위치에 쓸 수 없으면 사용자 임시 디렉터리를 사용한다. |
-| 시작과 대체 경로 | 서버가 lifespan 시작과 루프백 소켓 등록을 완료한 뒤에 창을 연다. 포트 바인딩이나 서버 시작 실패는 원인과 로그 위치를 네이티브 대화 상자에 표시한다. WebView2가 없거나 초기화에 실패하면 해당 사유와 로그 위치를 표시하고, 사용자가 선택하면 이미 준비된 서버를 기본 브라우저로 연다. 브라우저 대체 후에는 콘솔의 Ctrl+C로 종료한다. |
+| 콘솔과 로그 | `ssd-studio.exe`는 Windows GUI 실행 파일이며 기본 실행은 콘솔을 만들지 않는다. 브라우저·서버 전용 모드, 개발 모드와 명령줄 출력에는 `ssd-studio-console.exe`를 사용한다. 탐색기가 만든 전용 콘솔에서만 창 제목을 바꾸고 QuickEdit을 끈다. 내장 창 모드의 로그는 데이터 디렉터리의 `logs/studio.log`에 남긴다. 해당 위치에 쓸 수 없으면 사용자 임시 디렉터리를 사용한다. |
+| 시작과 대체 경로 | 서버가 lifespan 시작과 루프백 소켓 등록을 완료한 뒤에 창을 연다. 포트 바인딩이나 서버 시작 실패는 원인과 로그 위치를 네이티브 대화 상자에 표시한다. WebView2가 없거나 초기화에 실패하면 해당 사유와 로그 위치를 표시하고, 사용자가 선택하면 이미 준비된 서버를 기본 브라우저로 연다. GUI 실행에서는 종료 대화 상자를 닫아 서버를 종료한다. 콘솔 실행에서는 Ctrl+C로 종료한다. |
 | 내장 창 종료 | 웹 화면을 시작한 뒤 창을 닫을 때는 터미널과 실행 작업 종료를 안내하고 확인받는다. 엔진 초기화 중에도 종료를 요청할 수 있다. 창은 종료 상태를 표시하고, 서버가 lifespan에서 Agent Hub, 터미널 및 Studio가 소유한 자식 프로세스를 정리하고 끝나면 닫힌다. 기존 콘솔 모드에서도 Ctrl+C로 정상 종료할 수 있다. |
 
-빌드 확인에는 `--version`과 WebView2 번들 파일 검사가 포함된다. 배포 검증에서는 ZIP을 풀어 내장 창 시작, 터미널 열기, 창 닫기, 같은 포트 재실행과 브라우저 대체를 확인한다. 서명, 설치 프로그램, Linux 번들은 없다.
+빌드 확인에는 콘솔 실행 파일의 `--version`과 WebView2 번들 파일 검사가 포함된다. 배포 검증에서는 ZIP을 풀어 내장 창 시작, 터미널 열기, 창 닫기, 같은 포트 재실행과 브라우저 대체를 확인한다. 서명, 설치 프로그램, Linux 번들은 없다.
 
 ### 10.1 업데이트
 

@@ -27,11 +27,12 @@ class DesktopUnavailable(RuntimeError):
     """The launcher can offer to open the already running server in a browser."""
 
 
-def notify(message: str, *, offer_browser: bool = False) -> bool:
+def notify(message: str, *, offer_browser: bool = False, information: bool = False) -> bool:
     if sys.platform != "win32":
         return False
-    # MB_SETFOREGROUND plus either Yes/No (default No), or an error with OK.
-    flags = 0x10000 | (0x124 if offer_browser else 0x10)
+    # MB_SETFOREGROUND plus Yes/No (default No) or OK with the chosen icon.
+    buttons = 0x124 if offer_browser else 0x40 if information else 0x10
+    flags = 0x10000 | buttons
     return ctypes.WinDLL("user32").MessageBoxW(None, message, _TITLE, flags) == 6
 
 

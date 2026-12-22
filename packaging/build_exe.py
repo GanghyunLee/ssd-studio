@@ -7,7 +7,7 @@
 1. 프론트엔드: agent-loom·SSD Studio의 `node_modules`가 없거나 `package-lock.json`보다 오래됐으면
    `npm ci`, 그다음 `npm run build`
 2. PyInstaller(`packaging/ssd-studio.spec`) → `dist/SSDStudio/ssd-studio.exe` (+ `_internal/`)
-3. 확인: Claude·Codex CLI가 없는지 확인하고, `--version`으로 시작 모듈을 검사한다
+3. 확인: Claude·Codex CLI가 없는지 확인하고, 콘솔 실행 파일의 `--version`으로 시작 모듈을 검사한다
    (나중에 import하는 모듈과 빌드 PC에만 있는 시스템 DLL은 확인하지 못한다)
 4. `dist/SSDStudio/BUILD-INFO.txt`: 버전, 빌드 시각, 두 저장소의 커밋, Python SDK 버전
 5. 배포용 압축: `dist/SSDStudio-<버전>-<커밋>-win-x64.zip` (압축을 풀면 `SSDStudio/` 폴더가 나온다)
@@ -33,6 +33,7 @@ SPEC = ROOT / "packaging" / "ssd-studio.spec"
 DIST = ROOT / "dist"
 APP_NAME = "SSDStudio"
 EXE_NAME = "ssd-studio.exe"
+CONSOLE_EXE_NAME = "ssd-studio-console.exe"
 
 
 def main(argv: list[str] | None = None) -> int:
@@ -82,7 +83,7 @@ def main(argv: list[str] | None = None) -> int:
         if path.name.lower() in {"claude.exe", "codex.exe"}:
             raise SystemExit(f"배포 파일에 Provider CLI가 들어 있다: {path}")
     _check_webview_files(app_dir / "_internal")
-    _check_version(exe, __version__)
+    _check_version(app_dir / CONSOLE_EXE_NAME, __version__)
     _write_build_info(
         app_dir / "BUILD-INFO.txt",
         [
