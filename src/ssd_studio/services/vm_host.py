@@ -329,11 +329,16 @@ def delete_machine(value):
     folder.rmdir()
 
 
-def delete_iso(value, record):
+def delete_iso(value, records):
     name = value["name"]
     if value["confirmed"] is not True or name not in images(ISOS):
         raise Conflict("삭제할 ISO를 다시 확인하세요.")
-    if (record and record.get("iso") == name) or any(m["iso"] == name for m in inventory()):
+    # Do not silently skip unreadable settings here as the display inventory does.
+    if any(r.get("iso") == name for r in records) or any(
+        machine(folder.name)["iso"] == name
+        for folder in MACHINES.iterdir()
+        if not folder.name.startswith(".")
+    ):
         raise Conflict("먼저 가상 머신에서 ISO를 분리하세요.")
     (ISOS / name).unlink()
 
@@ -361,8 +366,8 @@ def command(stream, name, **arguments):
 
 
 @contextmanager
-def monitor(vm_id):
-    with connect("qmp.sock") as conn, conn.makefile("rwb") as stream:
+def monitor(vm_id, folder):
+    with connect((folder / "qmp.sock").as_posix()) as conn, conn.makefile("rwb") as stream:
         if "QMP" not in json.loads(stream.readline(65536)):
             raise ValueError("QMP 인사말 오류")
         command(stream, "qmp_capabilities")
@@ -502,7 +507,7 @@ def check_blocks(stream, record, disk_name, iso_name):
     return record["iso"]
 
 
-def power(stream, record, value):
+def power(stream, record, value, folder=Path(".")):
     action = value["action"]
     if action in ("force", "reset") and value.get("confirmed") is not True:
         raise Conflict("데이터가 손상될 수 있습니다. 작업을 확인하세요.")
@@ -519,7 +524,7 @@ def power(stream, record, value):
                 raise Conflict("게스트가 ISO를 사용 중입니다. 종료 후 분리하세요.")
         save_machine(dict(config, iso=None, boot="disk"))
         record["iso"] = None
-        write_json(RECORD, record)
+        write_json(folder / RECORD, record)
     else:
         command(
             stream,
@@ -528,42 +533,192 @@ def power(stream, record, value):
     return action == "force"
 
 
-def status(record, state=None):
-    if record:
-        # 이전 버전이 시작한 raw VM에는 실행 UUID와 이미지, 가속기만 기록되어 있다.
-        assert state is not None
-        data = dict(record)
-        if "qemu" not in data:
-            data = {**probe(), **data, "qemu": True, "graphics": False}
-        note = acceleration_note(data)
-        if not state["running"]:
-            note = f"QEMU 상태: {state['status']}. {note}"
-    else:
-        data = dict(probe(), vm_id=None, image=None, machine_id=None, iso=None)
-        note = acceleration_note(data)
-    return dict(
-        data,
-        state="running" if record else "stopped",
+LEGACY = Path(".")
+VERIFY_ERRORS = (Conflict, OSError, TypeError, ValueError, KeyError, AttributeError)
+
+
+def run_folder(vm_id):
+    if str(uuid.UUID(vm_id)) != vm_id:
+        raise ValueError("잘못된 실행 UUID입니다.")
+    return Path(f"vm-{vm_id}")
+
+
+def retire(folder):
+    # Only after the live lock and QMP have both gone. Never recurse.
+    if folder != LEGACY:
+        with suppress(OSError):
+            for name in (
+                "qmp.sock",
+                "vnc.sock",
+                "serial.sock",
+                "launch.log",
+                "live.lock",
+                "failure.json",
+                "instance.json",
+                "pending.json",
+                "manager.py",
+            ):
+                (folder / name).unlink(missing_ok=True)
+            folder.rmdir()
+
+
+def inspect_runs():
+    runs = {}
+    # glob suppresses directory scan errors, which could hide a live instance.
+    folders = sorted(p for p in Path(".").iterdir() if p.name.startswith("vm-"))
+    for folder in [LEGACY, *folders]:
+        try:
+            if folder != LEGACY:
+                if run_folder(folder.name[3:]) != folder:
+                    raise ValueError("잘못된 실행 경로입니다.")
+                check_directory(folder, private=True)
+            record = current(folder)
+            if record is None:
+                retire(folder)
+                continue
+            expected = run_folder(record["vm_id"])
+            if folder != LEGACY and folder != expected:
+                raise ValueError("실행 기록의 UUID가 다릅니다.")
+            if record.get("machine_id"):
+                machine_dir(record["machine_id"])
+            with monitor(record["vm_id"], folder) as stream:
+                state = command(stream, "query-status")
+                iso = mounted_iso(stream, record)
+            note = acceleration_note(record) if "qemu" in record else "이전 버전 임시 VM"
+            if not state["running"]:
+                note = f"QEMU 상태: {state['status']}. {note}"
+            runs[folder] = dict(
+                vm_id=record["vm_id"],
+                machine_id=record.get("machine_id"),
+                image=record.get("image"),
+                state="running",
+                iso=iso,
+                physical_disk=record.get("physical_disk"),
+                accelerator=record["accelerator"],
+                graphics=record.get("graphics", False),
+                serial=True,
+                legacy=folder == LEGACY,
+                message=note,
+            )
+        except VERIFY_ERRORS as exc:
+            # Do not trust machine IDs or disk reservations from unverified metadata.
+            runs[folder] = dict(state="unknown", vm_id=None, message=f"{folder}: {exc}"[:512])
+    return runs
+
+
+def status(runs, caps=None, started=None):
+    caps = caps or probe()
+    data: dict = dict(caps, vm_id=None, image=None, machine_id=None, iso=None)
+    instances = list(runs.values())
+    unknown = any(r["state"] == "unknown" for r in instances)
+    note = acceleration_note(caps)
+    if len(instances) == 1 and not unknown:
+        run = instances[0]
+        # Only project instance fields. Capabilities at launch can be stale.
+        data.update(run)
+        note = run["message"]
+    if unknown:
+        note = "일부 실행 상태가 불명확합니다. 호스트 연결과 실행 기록을 확인하고 다시 조회하세요."
+    data.update(
+        state="unknown" if unknown else "running" if instances else "stopped",
+        instances=instances,
+        started_vm_id=started,
+        host_accelerator=caps["accelerator"],
+        host_graphics=caps["graphics"],
         images=images(),
         machines=inventory(),
         isos=images(ISOS),
         free_bytes=free_bytes(),
         message=note,
     )
+    return data
 
 
-def manage(action, value, record):
+def manage(action, value, records):
     if action == "iso_delete":
-        delete_iso(value, record)
+        delete_iso(value, records)
     elif action == "create":
         save_machine(value, create=True)
     elif action in ("delete", "update"):
-        if record and record.get("machine_id") == value["machine_id"]:
+        if any(r.get("machine_id") == value["machine_id"] for r in records):
             raise Conflict("실행 중인 가상 머신을 변경하거나 삭제할 수 없습니다.")
         if action == "delete":
             delete_machine(value)
         else:
             save_machine(value)
+
+
+def start(action, value, runs, disk_id):
+    config = machine(value["machine_id"]) if action == "machine_start" else None
+    image = None if config else value
+    if LEGACY in runs:
+        raise Conflict("이전 버전 가상 머신을 먼저 종료하세요.")
+    for run in runs.values():
+        if (config and run.get("machine_id") == config["machine_id"]) or (
+            image and run.get("image") == image
+        ):
+            raise Conflict("이미 실행 중인 가상 머신입니다. 상태를 다시 조회하세요.")
+        if disk_id and run.get("physical_disk"):
+            raise Conflict("이 계정에서 이미 실제 디스크를 사용 중입니다.")
+    caps = probe()
+    if not caps["accelerator"]:
+        raise Conflict(acceleration_note(caps))
+    selected = caps.copy()
+    if config and config["force_tcg"]:
+        if not caps["tcg"]:
+            raise Conflict("이 VM에서 선택한 TCG를 초기화할 수 없습니다.")
+        selected["accelerator"] = "tcg"
+    if config and config["guest"] == SERVER and not caps["graphics"]:
+        raise Conflict("Windows Server 설치에는 그래픽 콘솔이 필요합니다.")
+    record = new_record(image, config, selected)
+    folder = run_folder(record["vm_id"])
+    if sys.platform == "win32":
+        folder.mkdir()
+    else:
+        folder.mkdir(mode=0o700)
+    check_directory(folder, private=True)
+    launch(image, config, selected, disk_id, folder, record)
+    refreshed = inspect_runs()
+    if folder not in refreshed:
+        raise Conflict("시작한 가상 머신이 종료되었습니다. 상태를 다시 조회하세요.")
+    return status(refreshed, caps, refreshed[folder]["vm_id"])
+
+
+def operate(action, value, runs, control_lock):
+    expected = value["vm_id"] if action == "power" else value
+    matches = [folder for folder, run in runs.items() if run["vm_id"] == expected]
+    if len(matches) != 1:
+        raise Conflict("가상 머신이 바뀌었거나 종료되었습니다. 상태를 다시 조회하세요.")
+    folder = matches[0]
+    record = current(folder)
+    if not record or record["vm_id"] != expected:
+        raise Conflict("실행이 변경되었습니다. 다시 조회하세요.")
+    wait = False
+    with monitor(expected, folder) as stream:
+        command(stream, "query-status")
+        mounted_iso(stream, record)
+        if action in ("console", "graphics"):
+            if action == "graphics" and not record.get("graphics"):
+                raise Conflict("그래픽 콘솔을 사용할 수 없습니다.")
+        elif action == "stop":
+            if record.get("machine_id"):
+                raise Conflict("영구 VM의 강제 종료는 확인이 필요합니다.")
+            command(stream, "quit")
+        else:
+            wait = power(stream, record, value, folder)
+    if action in ("console", "graphics"):
+        channel = "vnc.sock" if action == "graphics" else "serial.sock"
+        with connect((folder / channel).as_posix()) as conn:
+            control_lock_file(control_lock, release=True)
+            return relay(conn)
+    if action == "stop" or wait:
+        for _ in range(100):
+            if current(folder) is None:
+                break
+            time.sleep(0.05)
+        else:
+            raise TimeoutError("가상 머신 종료 대기 시간 초과")
+    return status(inspect_runs())
 
 
 def control(action, value):
@@ -581,55 +736,15 @@ def control(action, value):
             raise Conflict("실제 디스크에 쓰는 작업을 확인하세요.")
     with runtime_file("control.lock") as control_lock:
         control_lock_file(control_lock)
-        record = current()
+        runs = inspect_runs()
+        if action in ("stop", "power", "console", "graphics"):
+            return operate(action, value, runs, control_lock)
+        if action == "status" or any(r["state"] == "unknown" for r in runs.values()):
+            return status(runs)
         if action in ("start", "machine_start"):
-            if record:
-                raise Conflict("이 계정에 실행 중인 가상 머신이 있습니다. 상태를 다시 조회하세요.")
-            caps = probe()
-            if not caps["accelerator"]:
-                raise Conflict(acceleration_note(caps))
-            config = machine(value["machine_id"]) if action == "machine_start" else None
-            if config and config["force_tcg"]:
-                if not caps["tcg"]:
-                    raise Conflict("이 VM에서 선택한 TCG를 초기화할 수 없습니다.")
-                caps["accelerator"] = "tcg"
-            if config and config["guest"] == SERVER and not caps["graphics"]:
-                raise Conflict("Windows Server 설치에는 그래픽 콘솔이 필요합니다.")
-            record = launch(None if config else value, config, caps, disk_id)
-        elif action in ("stop", "power", "console", "graphics"):
-            expected = value["vm_id"] if action == "power" else value
-            if not record or record["vm_id"] != expected:
-                raise Conflict("가상 머신이 바뀌었거나 종료되었습니다. 상태를 다시 조회하세요.")
-        if not record:
-            manage(action, value, None)
-            return status(None)
-        with monitor(record["vm_id"]) as stream:
-            state = command(stream, "query-status")
-            iso = mounted_iso(stream, record)
-            if action in ("console", "graphics"):
-                if action == "graphics" and not record.get("graphics"):
-                    raise Conflict("그래픽 콘솔을 사용할 수 없습니다.")
-            elif action == "stop":
-                if record.get("machine_id"):
-                    raise Conflict("영구 VM의 강제 종료는 확인이 필요합니다.")
-                command(stream, "quit")
-            elif action == "power":
-                if not power(stream, record, value):
-                    return status(
-                        dict(record, iso=None if value["action"] == "eject" else iso), state
-                    )
-            else:
-                manage(action, value, record)
-                return status(dict(record, iso=iso), state)
-        if action in ("console", "graphics"):
-            with connect("vnc.sock" if action == "graphics" else "serial.sock") as conn:
-                control_lock_file(control_lock, release=True)
-                return relay(conn)
-        for _ in range(100):
-            if current() is None:
-                return status(None)
-            time.sleep(0.05)
-        raise TimeoutError("가상 머신 종료 대기 시간 초과")
+            return start(action, value, runs, disk_id)
+        manage(action, value, runs.values())
+        return status(runs)
 
 
 def main():

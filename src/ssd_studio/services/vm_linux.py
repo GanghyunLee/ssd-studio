@@ -34,7 +34,6 @@ if TYPE_CHECKING:
         machine_dir,
         media,
         monitor,
-        new_record,
         physical_options,
         read_json,
         resolve_physical_disk,
@@ -513,13 +512,15 @@ def connect(name):
         yield conn
 
 
-def current():
+def current(folder):
     # VM 프로세스가 상속한 잠금은 SSH와 요청 수명에 무관하며 비정상 종료 시에도 풀린다.
-    with runtime_file("live.lock") as lock:
+    if (folder / RECORD).exists() and not (folder / "live.lock").exists():
+        raise ValueError("실행 기록의 생존 잠금 파일이 없습니다.")
+    with runtime_file(folder / "live.lock") as lock:
         try:
             fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         except BlockingIOError:
-            record = read_json(RECORD)
+            record = read_json(folder / RECORD)
             if (
                 not record.get("vm_id")
                 or bool(record.get("image")) == bool(record.get("machine_id"))
@@ -531,7 +532,7 @@ def current():
     with socket.socket(socket.AF_UNIX) as conn:
         conn.settimeout(1)
         try:
-            conn.connect("qmp.sock")
+            conn.connect(str(folder / "qmp.sock"))
         except (ConnectionRefusedError, FileNotFoundError):
             return None
         raise ValueError("잠금이 없는 QMP 연결을 발견했습니다.")
@@ -569,13 +570,12 @@ def drives(stack, image, config):
     return fds, args
 
 
-def launch(image, config, caps, physical_disk_id=None):
-    record = new_record(image, config, caps)
+def launch(image, config, caps, physical_disk_id, folder, record):
     vm_id = record["vm_id"]
     with ExitStack() as stack:
         fds, args = drives(stack, image, config)
-        lock = stack.enter_context(runtime_file("live.lock"))
-        log = stack.enter_context(runtime_file("launch.log"))
+        lock = stack.enter_context(runtime_file(folder / "live.lock"))
+        log = stack.enter_context(runtime_file(folder / "launch.log"))
         log.truncate(0)
         fcntl.flock(lock, fcntl.LOCK_EX | fcntl.LOCK_NB)
         if physical_disk_id is not None:
@@ -590,9 +590,9 @@ def launch(image, config, caps, physical_disk_id=None):
                     *physical_options(config, _PHYSICAL_FILE),
                 ]
             )
-        write_json(RECORD, record)
+        write_json(folder / RECORD, record)
         if caps["graphics"]:
-            args.extend(["-vga", "std", "-vnc", "unix:vnc.sock"])
+            args.extend(["-vga", "std", "-vnc", f"unix:{folder}/vnc.sock"])
         # 새 세션과 상속된 잠금은 SSH 단절과 ExecService의 프로세스 그룹 정리를 견딘다.
         proc = subprocess.Popen(
             [
@@ -611,9 +611,9 @@ def launch(image, config, caps, physical_disk_id=None):
                 f"fd={lock.fileno()},set=2",
                 *args,
                 "-qmp",
-                "unix:qmp.sock,server=on,wait=off",
+                f"unix:{folder}/qmp.sock,server=on,wait=off",
                 "-serial",
-                "unix:serial.sock,server=on,wait=off",
+                f"unix:{folder}/serial.sock,server=on,wait=off",
             ],
             pass_fds=(*fds, lock.fileno()),
             start_new_session=True,
@@ -625,11 +625,11 @@ def launch(image, config, caps, physical_disk_id=None):
     try:
         for _ in range(100):
             if proc.poll() is not None:
-                with checked_file(Path("launch.log")) as output:
+                with checked_file(folder / "launch.log") as output:
                     detail = output.read(512).decode(errors="replace")
                 raise Conflict(f"QEMU가 종료되었습니다. {detail}")
             try:
-                with monitor(vm_id) as stream:
+                with monitor(vm_id, folder) as stream:
                     if physical_disk_id is not None:
                         resume_physical(stream, record)
                     else:
@@ -661,6 +661,19 @@ def mounted_iso(stream, record):
     if tags.get(1) != record.get("machine_id"):
         raise ValueError("실행 중인 디스크의 가상 머신 ID가 다릅니다.")
     if not record.get("machine_id"):
+        # Snapshot mode presents a writable temporary overlay over the raw fd.
+        blocks = [b["inserted"] for b in command(stream, "query-block") if b.get("inserted")]
+        node = blocks[0] if len(blocks) == 1 else {}
+        base = node.get("image", {}).get("backing-image", {})
+        if (
+            1 not in tags
+            or node.get("drv") != "qcow2"
+            or node.get("ro") is not False
+            or node.get("backing_file_depth") != 1
+            or base.get("format") != "raw"
+            or base.get("filename") != "/dev/fdset/1"
+        ):
+            raise ValueError("임시 이미지의 스냅샷 구성이 다릅니다.")
         return None
     iso = check_blocks(stream, record, "/dev/fdset/1", "/dev/fdset/3")
     if iso and tags.get(3) != hashlib.sha256(iso.encode()).hexdigest():

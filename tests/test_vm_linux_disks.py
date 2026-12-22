@@ -319,7 +319,6 @@ def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(ho
         runtime_file=lambda _: nullcontext(guard),
         write_json=Mock(),
         guest_options=Mock(return_value=[]),
-        new_record=Mock(return_value={"vm_id": "vm"}),
         drives=Mock(return_value=([50], [])),
         resolve_physical_disk=Mock(return_value=selected),
         _claim_physical=Mock(return_value=nullcontext(52)),
@@ -332,11 +331,14 @@ def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(ho
 
     args = (None, {"memory_mb": 1024, "cpus": 1}, {"accelerator": "tcg", "graphics": False})
     if verified:
-        assert vm["launch"](*args, disk_id)["physical_disk"] == selected
+        assert (
+            vm["launch"](*args, disk_id, Path("vm-test"), {"vm_id": "vm"})["physical_disk"]
+            == selected
+        )
         proc.kill.assert_not_called()
     else:
         with pytest.raises(Conflict, match="QMP mismatch"):
-            vm["launch"](*args, disk_id)
+            vm["launch"](*args, disk_id, Path("vm-test"), {"vm_id": "vm"})
         proc.kill.assert_called_once()
         proc.wait.assert_called_once_with(timeout=2)
 

@@ -22,7 +22,7 @@ interface TerminalsContextValue extends TerminalsState {
   /** Applies a terminal snapshot from a terminal socket `state` frame. */
   applyState: (terminal: Terminal) => void;
   create: (input: CreateTerminalInput) => Promise<Terminal>;
-  openVmConsole: (environmentId: string, vmId: string, workspaceId?: string) => Promise<Terminal>;
+  openVmConsole: (environmentId: string, vmId: string, workspaceId?: string, version?: string | null) => Promise<Terminal>;
   /** Runs an artifact in a new artifact terminal and lists it right away. */
   runArtifact: (projectId: string, artifactId: string, input: ArtifactRunInput) => Promise<Terminal>;
   rerunTerminalArtifact: (terminalId: string) => Promise<void>;
@@ -79,8 +79,8 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         dispatch({ type: "upserted", terminal });
         return terminal;
       },
-      openVmConsole: async (environmentId, vmId, workspaceId) => {
-        const terminal = await api.openVmConsole(environmentId, vmId, workspaceId);
+      openVmConsole: async (environmentId, vmId, workspaceId, version) => {
+        const terminal = await api.openVmConsole(environmentId, vmId, workspaceId, version);
         dispatch({ type: "upserted", terminal });
         return terminal;
       },

@@ -212,7 +212,7 @@ Windows 설치 화면에서 새 SATA 디스크를 선택한다. 설치 후 로�
 
 **영구 VM**은 Windows의 `%LOCALAPPDATA%\ssd-studio\vm`, Linux의 `~/.local/share/ssd-studio/vm/` 아래 `machines/<UUID>/`에 설정과 qcow2 디스크를 보관한다. `iso/`에는 설치 매체를 보관한다. 가상 디스크 크기 이상의 여유 공간이 있어야 만들 수 있고 실제 사용량은 게스트가 쓸수록 늘어난다. Linux 호스트의 **임시 이미지**는 `images/`의 `.raw`·`.img`를 읽기 전용으로 열어 임시 스냅샷에서 실행하며 전원을 끄면 쓰기 내용이 사라진다.
 
-실행 대상의 계정당 한 대만 실행한다. 콘솔 탭이나 Studio를 닫아도 VM은 남는다. SSH가 끊겼다면 같은 대상에서 상태를 다시 조회하고 콘솔을 연다. 호스트 폴더 공유·게스트 네트워크는 꺼져 있고, 에이전트가 VM 콘솔에 접근할 수 없다. [격리 범위와 한계](docs/architecture.md#55-격리된-qemu-가상-머신) · [검증한 환경](docs/roadmap.md#5-virtual-machine-integration)
+같은 계정에서 서로 다른 VM을 동시에 실행할 수 있다. **+ → 가상 머신 열기…**에서 호스트와 VM을 고르면 전원을 바꾸지 않고 개별 탭을 연다. **×** 또는 **Delete**로 보기를 닫고 오른쪽 **가상 머신**에서 다시 열 수 있다. 실제 디스크 연결은 계정당 한 실행으로 제한한다. 콘솔 탭이나 Studio를 닫아도 VM은 남는다. SSH가 끊겼다면 같은 대상에서 상태를 다시 조회하고 콘솔을 연다. 호스트 폴더 공유·게스트 네트워크는 꺼져 있고, 에이전트가 VM 콘솔에 접근할 수 없다. [격리 범위와 한계](docs/architecture.md#55-격리된-qemu-가상-머신) · [검증한 환경](docs/roadmap.md#5-virtual-machine-integration)
 
 #### 실제 데이터 디스크 연결
 

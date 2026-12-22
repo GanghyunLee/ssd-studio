@@ -2,6 +2,7 @@ import { Cpu, Unplug, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
+import type { VmTab } from "../../state/selection";
 import { LOCATION_META } from "./environment";
 
 export function terminalTabId(terminalId: string): string {
@@ -27,6 +28,8 @@ export interface TerminalTabsProps {
   onClose: (terminal: Terminal) => void;
   /** The "+" menu. */
   newTerminal: ReactNode;
+  vmTabs: VmTab[];
+  onCloseVm: (id: string) => void;
   vmOpen: boolean;
   onToggleVm?: () => void;
   /**
@@ -53,6 +56,8 @@ export function TerminalTabs({
   onClose,
   newTerminal,
   vmOpen,
+  vmTabs,
+  onCloseVm,
   onToggleVm,
   artifactName,
 }: TerminalTabsProps) {
@@ -62,29 +67,32 @@ export function TerminalTabs({
     document.getElementById(terminalTabId(terminalId))?.focus();
   }
 
-  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, terminal: Terminal) {
-    const index = terminals.findIndex((item) => item.id === terminal.id);
-    let next: Terminal | undefined;
+  const tabs = [...terminals, ...vmTabs];
+
+  function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, terminal: Terminal | VmTab) {
+    const index = tabs.findIndex((item) => item.id === terminal.id);
+    let next: Terminal | VmTab | undefined;
     switch (event.key) {
       case "ArrowRight":
-        next = terminals[(index + 1) % terminals.length];
+        next = tabs[(index + 1) % tabs.length];
         break;
       case "ArrowLeft":
-        next = terminals[(index - 1 + terminals.length) % terminals.length];
+        next = tabs[(index - 1 + tabs.length) % tabs.length];
         break;
       case "Home":
-        next = terminals[0];
+        next = tabs[0];
         break;
       case "End":
-        next = terminals[terminals.length - 1];
+        next = tabs[tabs.length - 1];
         break;
       case "F2":
         event.preventDefault();
-        setRenaming(terminal.id);
+        if ("environment" in terminal) setRenaming(terminal.id);
         return;
       case "Delete":
         event.preventDefault();
-        onClose(terminal);
+        if ("environment" in terminal) onClose(terminal);
+        else onCloseVm(terminal.id);
         return;
       case "Enter":
         event.preventDefault();
@@ -197,6 +205,25 @@ export function TerminalTabs({
                 title={guestSerial ? "시리얼 콘솔 연결 닫기" : "닫기"}
                 onClick={() => onClose(terminal)}
               >
+                <X size={12} aria-hidden />
+              </button>
+            </div>
+          );
+        })}
+        {vmTabs.map((tab, index) => {
+          const active = tab.id === activeId;
+          const label = `VM ${tab.name}`;
+          return (
+            <div key={tab.id} className="ss-tab" role="presentation" data-active={active || undefined}>
+              <button type="button" role="tab" className="ss-tab__button"
+                id={terminalTabId(tab.id)} aria-controls={terminalPanelId(tab.id)}
+                aria-selected={active} tabIndex={active || (vmOpen && !terminals.length && !index) ? 0 : -1}
+                title={`${label} · ${tab.target.label} · ${tab.machineId ?? tab.vmId}`}
+                onClick={() => onSelect(tab.id, false)} onKeyDown={(event) => handleKeyDown(event, tab)}>
+                <Cpu size={13} aria-hidden /><span className="ss-tab__title">{label}</span>
+              </button>
+              <button type="button" className="ss-tab__close" tabIndex={active ? 0 : -1}
+                aria-label={`${label} 닫기`} title="보기만 닫기" onClick={() => onCloseVm(tab.id)}>
                 <X size={12} aria-hidden />
               </button>
             </div>

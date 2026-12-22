@@ -93,6 +93,7 @@ class VmStart(_Request):
 
 
 class VmInstance(_Request):
+    target_version: str | None = Field(default=None, max_length=64)
     environment_id: str
     vm_id: str = Field(min_length=1, max_length=64)
 
@@ -293,8 +294,8 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         return services.vms.targets()
 
     @router.get("/vms/status")
-    async def vm_status(environment_id: str) -> VmStatus:
-        return await services.vms.status(environment_id)
+    async def vm_status(environment_id: str, target_version: str | None = None) -> VmStatus:
+        return await services.vms.status(environment_id, target_version)
 
     @router.get("/vms/physical-disks")
     async def vm_physical_disks(
@@ -308,13 +309,15 @@ def create_studio_router(services: StudioServices) -> APIRouter:
 
     @router.post("/vms/stop")
     async def stop_vm(body: VmInstance) -> VmStatus:
-        return await services.vms.stop(body.environment_id, body.vm_id)
+        return await services.vms.stop(body.environment_id, body.vm_id, body.target_version)
 
     @router.post("/vms/console")
     async def vm_console(body: VmConsole) -> Terminal:
         if body.workspace_id is not None:
             await projects.resolve_workspace(body.workspace_id)
-        return await services.vms.console(body.environment_id, body.vm_id, body.workspace_id)
+        return await services.vms.console(
+            body.environment_id, body.vm_id, body.workspace_id, body.target_version
+        )
 
     @router.post("/vms/machines/create")
     async def vm_machine_create(body: VmMachineCreate) -> VmStatus:

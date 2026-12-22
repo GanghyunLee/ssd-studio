@@ -2,6 +2,7 @@ import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "../../api";
+import { useSelection } from "../../state/selection";
 import {
   bootstrapFixture,
   environmentFixture,
@@ -411,6 +412,80 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(firstTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("region", { name: "터미널 도크" })).toHaveTextContent("PowerShell");
     expect(screen.queryByRole("region", { name: "가상 머신 관리" })).not.toBeInTheDocument();
+  });
+
+  it("shares host state across VM tabs, reopens both and closes only the views", async () => {
+    const user = userEvent.setup();
+    const machines = ["Ubuntu", "Windows"].map((name) => ({
+      machine_id: name + "-id", name, guest: "linux", iso: "test.iso", boot: "iso",
+      memory_mb: 1024, disk_gb: 2, cpus: 1, force_tcg: false,
+    }));
+    const instances = machines.map((machine) => ({
+      machine_id: machine.machine_id, state: "running", vm_id: machine.name + "-run",
+      iso: machine.iso, graphics: true, serial: true, accelerator: "tcg",
+    }));
+    const status = {
+      environment_id: ssh.id, machines, instances, state: "running", vm_id: null,
+      isos: ["test.iso"], images: [], qemu: true, qemu_img: true, host_graphics: true,
+      host_accelerator: "kvm", free_bytes: 10 * 2 ** 30,
+    };
+    function ActiveTerminal() {
+      return <span data-testid="active-session">{useSelection().activeTerminal?.id}</span>;
+    }
+    const { calls } = renderStudio(<><TerminalWorkspace /><ActiveTerminal /></>, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({
+        "GET /api/studio/terminals": [shell],
+        "GET /api/studio/vms/targets": [
+          { id: ssh.id, label: "lab", platform: "linux", target_version: "version" },
+          { id: "ssh:unused", label: "unused", platform: "linux", target_version: "other" },
+        ],
+        "GET /api/studio/vms/status": status,
+        "POST /api/studio/vms/power": status,
+      }),
+    });
+    const original = await screen.findByTestId("xterm-t1");
+    await waitFor(() => expect(screen.getByTestId("active-session")).toHaveTextContent("t1"));
+    const button = (name: string) => screen.getByRole("button", { name });
+    const open = async (name: string) => {
+      await user.click(button(name + " 열기"));
+      expect(screen.getByRole("tab", { name: "VM " + name })).toHaveAttribute("aria-selected", "true");
+      expect(screen.getByRole("tabpanel")).toHaveTextContent(name);
+      expect(screen.getByTestId("active-session")).toBeEmptyDOMElement();
+    };
+    await user.click(button("새 터미널"));
+    await user.click(screen.getByRole("menuitem", { name: "가상 머신 열기…" }));
+    await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), ssh.id);
+    await screen.findByRole("button", { name: "Ubuntu 열기" });
+    for (const name of ["Ubuntu", "Windows", "Ubuntu"]) {
+      await open(name);
+      await user.click(button("가상 머신"));
+    }
+    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    const queries = calls.filter(({ path }) => path.endsWith("/vms/status"));
+    expect(queries).toHaveLength(1);
+    expect(queries[0]?.search).toBe("?environment_id=ssh%3Alab&target_version=version");
+    await user.click(screen.getByRole("tab", { name: "VM Ubuntu" }));
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "VM Windows" })).toHaveFocus();
+    await user.keyboard("{Delete}");
+    expect(screen.getByRole("tab", { name: "VM Ubuntu" })).toHaveFocus();
+    await user.click(button("VM Ubuntu 닫기"));
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByTestId("xterm-t1")).toBe(original);
+    expect(screen.getByTestId("active-session")).toBeEmptyDOMElement();
+    await open("Ubuntu");
+    await user.click(button("가상 머신"));
+    await open("Windows");
+    expect(calls.filter(({ method, path }) => method !== "GET" && path.includes("/vms/"))).toEqual([]);
+    await user.click(button("정상 종료"));
+    expect(await screen.findByText(/종료 신호를 보냈습니다/)).toBeVisible();
+    expect(calls.find(({ path }) => path.endsWith("/vms/power"))?.body).toEqual({
+      environment_id: ssh.id, target_version: "version", vm_id: "Windows-run", action: "shutdown",
+    });
+    await user.click(button("새 터미널"));
+    await user.click(screen.getByRole("menuitem", { name: "새 가상 머신…" }));
+    expect(await screen.findByRole("dialog", { name: "VM 만들기" })).toBeVisible();
   });
 
   it("offers only closing the tab for an exited VM serial console", async () => {

@@ -45,6 +45,8 @@ _VERSIONED_ACTIONS = {
     "iso_delete",
     "upload",
     "graphics",
+    "stop",
+    "console",
 }
 VmPayload = dict[str, str | int | bool | None]
 
@@ -140,7 +142,33 @@ class VmPhysicalDisks(BaseModel):
     disks: list[VmPhysicalDisk]
 
 
+class VmRun(BaseModel):
+    vm_id: str | None
+    state: Literal["running", "unknown"]
+    image: str | None = None
+    machine_id: MachineId | None = None
+    physical_disk: VmPhysicalDisk | None = None
+    iso: IsoName | None = None
+    accelerator: Literal["kvm", "tcg", "whpx"] | None = None
+    graphics: bool = False
+    serial: bool = False
+    legacy: bool = False
+    message: str
+
+    @model_validator(mode="after")
+    def validate_run(self) -> Self:
+        if self.state == "running" and (
+            not self.vm_id or bool(self.image) == bool(self.machine_id)
+        ):
+            raise ValueError("실행 식별자가 올바르지 않습니다.")
+        return self
+
+
 class VmStatus(BaseModel):
+    instances: list[VmRun] = Field(default_factory=list)
+    started_vm_id: str | None = None
+    host_accelerator: Literal["kvm", "tcg", "whpx"] | None = None
+    host_graphics: bool = False
     environment_id: str
     state: Literal["running", "stopped", "unknown"]
     vm_id: str | None
@@ -297,7 +325,9 @@ class VmService:
             raise InvalidRequestError(
                 "로컬 Linux, Windows, WSL2 또는 등록한 SSH 호스트를 선택하세요."
             )
-        if action in _VERSIONED_ACTIONS and target_version != target.target_version:
+        if (
+            action in _VERSIONED_ACTIONS or target_version is not None
+        ) and target_version != target.target_version:
             raise _environment_changed()
         env = self._environments.get(environment_id)
         if env.kind == "wsl" and (
@@ -390,9 +420,22 @@ class VmService:
         outcome = "failed"
         try:
             data = await self._exchange(environment_id, action, value, target_version)
+            if "instances" not in data:
+                data.setdefault("host_graphics", data.get("graphics", False))
+                data.setdefault("host_accelerator", data.get("accelerator"))
+                if data.get("state") == "running":
+                    data["instances"] = [VmRun.model_validate({**data, "serial": True})]
+                    if action in ("machine_start", "start"):
+                        data["started_vm_id"] = data.get("vm_id")
             status = VmStatus.model_validate({**data, "environment_id": environment_id})
-            if status.state == "running" and (
-                not status.vm_id or bool(status.image) == bool(status.machine_id)
+            ids = [r.vm_id for r in status.instances if r.state == "running"]
+            if (
+                len(ids) != len(set(ids))
+                or (status.state == "running" and (not ids or len(ids) != len(status.instances)))
+                or (status.state == "stopped" and status.instances)
+                or (len(status.instances) != 1 and status.vm_id is not None)
+                or (status.vm_id is not None and status.vm_id not in ids)
+                or (status.started_vm_id and status.started_vm_id not in ids)
             ):
                 raise ValueError
             if status.state != "unknown":
@@ -408,8 +451,8 @@ class VmService:
             if record and version == self._versions.get(environment_id):
                 self._last_check[environment_id] = outcome
 
-    async def status(self, environment_id: str) -> VmStatus:
-        return await self._request(environment_id, "status")
+    async def status(self, environment_id: str, target_version: str | None = None) -> VmStatus:
+        return await self._request(environment_id, "status", target_version=target_version)
 
     async def start(
         self, environment_id: str, image: str, target_version: str | None = None
@@ -424,8 +467,10 @@ class VmService:
             raise InvalidRequestError("전용 폴더의 .raw 또는 .img 파일 이름만 허용합니다.")
         return await self._request(environment_id, "start", image, target_version)
 
-    async def stop(self, environment_id: str, vm_id: str) -> VmStatus:
-        return await self._request(environment_id, "stop", vm_id)
+    async def stop(
+        self, environment_id: str, vm_id: str, target_version: str | None = None
+    ) -> VmStatus:
+        return await self._request(environment_id, "stop", vm_id, target_version)
 
     async def create_machine(
         self, environment_id: str, value: VmPayload, target_version: str | None = None
@@ -505,15 +550,23 @@ class VmService:
             yield pipe
 
     async def console(
-        self, environment_id: str, vm_id: str, workspace_id: str | None = None
+        self,
+        environment_id: str,
+        vm_id: str,
+        workspace_id: str | None = None,
+        target_version: str | None = None,
     ) -> Terminal:
-        status = await self.status(environment_id)
-        if status.state == "unknown":
+        if target_version != self._version(environment_id):
+            raise _environment_changed()
+        status = await self.status(environment_id, target_version)
+        if status.state == "unknown" and not status.instances:
             raise UnavailableError(status.message)
-        if status.state != "running" or status.vm_id != vm_id:
+        if not any(
+            r.vm_id == vm_id and r.state == "running" and r.serial for r in status.instances
+        ):
             raise ConflictError("가상 머신이 변경되었습니다. 다시 조회하세요.", code="vm_conflict")
         # 연결할 때 호스트의 잠금 안에서 다시 QMP UUID를 검사한다.
-        env, spec = self._launch(environment_id, "console", vm_id)
+        env, spec = self._launch(environment_id, "console", vm_id, target_version)
         return await self._terminals.create_console(
             environment=env, vm_id=vm_id, workspace_id=workspace_id, spec=spec
         )

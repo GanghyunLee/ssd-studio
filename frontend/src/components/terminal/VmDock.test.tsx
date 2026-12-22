@@ -76,7 +76,7 @@ it.each([
   const console = screen.getByRole("button", { name: "시리얼 콘솔 열기" });
   await waitFor(() => expect(console).toBeEnabled());
   await user.click(console);
-  expect(onOpenConsole).toHaveBeenCalledWith(target.id, "with-disk");
+  expect(onOpenConsole).toHaveBeenCalledWith(target.id, "with-disk", target.target_version);
 });
 
 it("requires a new physical disk selection on refresh and allows a regular start after a disk query fails", async () => {
@@ -185,7 +185,7 @@ it("starts a listed image and confirms an immediate power-off of the verified VM
   await user.click(within(confirmation).getByRole("button", { name: "전원 끄기" }));
   await waitFor(() => expect(confirmation).not.toBeInTheDocument());
   expect(calls.filter(({ method, path }) => method === "POST" && path.startsWith("/api/studio/vms/")).map(({ body }) => body))
-    .toEqual([{ environment_id: "ssh:lab", image: "guest.raw", target_version: "original" }, { environment_id: "ssh:lab", vm_id: "vm1" }]);
+    .toEqual([{ environment_id: "ssh:lab", image: "guest.raw", target_version: "original" }, { environment_id: "ssh:lab", vm_id: "vm1", target_version: "original" }]);
 });
 
 it("requires a fresh selection after an SSH host is edited in place", async () => {
@@ -295,20 +295,20 @@ it("blocks actions on an unreachable target and restores them after polling conf
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getByText("상태 확인 불가")).toBeVisible();
     expect(screen.getByText("SSH 연결이 끊겼습니다")).toBeVisible();
-    expect(stop).toBeDisabled();
-    expect(openConsole).toBeDisabled();
+    expect(stop).not.toBeInTheDocument();
+    expect(openConsole).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "VM 시작" })).toBeDisabled();
 
     response = { ...stopped, state: "unknown", message: "VM 상태를 확인하는 중입니다" };
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getByText("VM 상태를 확인하는 중입니다")).toBeVisible();
-    expect(stop).toBeDisabled();
+    expect(stop).not.toBeInTheDocument();
 
     response = { ...running, vm_id: "vm2" };
     await act(async () => { await vi.advanceTimersByTimeAsync(5_000); });
     expect(screen.getByText("실행 중")).toBeVisible();
-    expect(stop).toBeEnabled();
-    expect(openConsole).toBeEnabled();
+    expect(screen.getByRole("button", { name: "VM 전원 끄기" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "시리얼 콘솔 열기" })).toBeEnabled();
   } finally {
     vi.useRealTimers();
   }
@@ -383,9 +383,9 @@ it("creates separate persistent VMs and uses different IDs for machine settings 
   await user.click(await screen.findByRole("button", { name: "Alpine 시작" }));
 
   expect(await screen.findByRole("button", { name: "그래픽 콘솔 열기" })).toBeEnabled();
-  expect(screen.getByRole("button", { name: "Debian 시작" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Alpine 설정" })).toBeDisabled();
-  expect(screen.getByRole("button", { name: "Alpine 삭제" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Debian 시작" })).toBeEnabled();
+  expect(screen.queryByRole("button", { name: "Alpine 설정" })).toBeNull();
+  expect(screen.queryByRole("button", { name: "Alpine 삭제" })).toBeNull();
   await user.click(screen.getByRole("button", { name: "Debian 설정" }));
   const edit = within(screen.getByRole("dialog", { name: "VM 설정" }));
   expect(edit.getByLabelText("디스크 용량 (GiB)")).toHaveAttribute("readonly");
@@ -495,7 +495,7 @@ it("configures a persistent Windows Server VM and distinguishes its accelerator 
   await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "취소" }));
   await user.click(screen.getByRole("button", { name: "Server 시작" }));
   expect(await screen.findByText("실행 중 가속기")).toHaveTextContent("TCG");
-  expect(screen.queryByText("호스트 기본 가속기")).toBeNull();
+  expect(screen.getByText("호스트 기본 가속기")).toBeVisible();
   await user.click(screen.getByRole("button", { name: "그래픽 콘솔 열기" }));
   const graphics = within(screen.getByRole("dialog", { name: "그래픽 콘솔 · Server" }));
   expect(graphics.getByRole("button", { name: "Ctrl+Alt+Del 보내기" })).toBeDisabled();
@@ -599,4 +599,57 @@ it("streams an ISO as a binary body, shows progress, allows cancel and retry, an
   expect(calls.find(({ path }) => path.endsWith("/isos/delete"))?.body).toEqual({
     environment_id: status.environment_id, target_version: null, name: file.name, confirmed: true,
   });
+});
+
+
+it("keeps unsaved settings when a newly unverified instance blocks the update", async () => {
+  const user = userEvent.setup();
+  const initial = { ...stopped, machines: [diskMachine] };
+  const partial = {
+    ...initial, state: "unknown", message: "실행 기록을 확인하세요.",
+    instances: [{ state: "unknown", vm_id: null, message: "QMP 연결 실패" }],
+  };
+  renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": vi.fn().mockReturnValueOnce(initial).mockReturnValue(partial),
+      "POST /api/studio/vms/machines/update": partial,
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: "테스트 VM 설정" }));
+  const dialog = within(screen.getByRole("dialog"));
+  await user.type(dialog.getByLabelText("VM 이름"), " 2");
+  await user.click(dialog.getByRole("button", { name: "저장" }));
+  expect(await dialog.findByRole("alert")).toHaveTextContent("실행 기록을 확인하세요.");
+  expect(dialog.getByLabelText("VM 이름")).toHaveValue("테스트 VM 2");
+  expect(dialog.getByRole("button", { name: "저장" })).toBeDisabled();
+});
+
+it("keeps verified actions available during partial recovery and confirms the selected execution", async () => {
+  const user = userEvent.setup();
+  const active = {
+    machine_id: diskMachine.machine_id, vm_id: "verified", state: "running" as const, image: null,
+    accelerator: "kvm" as const, serial: true, graphics: false, iso: null, message: "",
+  };
+  const idle = { ...diskMachine, machine_id: "not-verified", name: "Other" };
+  const status = {
+    ...stopped, state: "unknown", machines: [diskMachine, idle],
+    instances: [active, { state: "unknown", vm_id: null, message: "QMP 연결 실패" }],
+  };
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": () => status,
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  expect(await screen.findByText("QMP 연결 실패")).toBeVisible();
+  expect(screen.getByRole("button", { name: "Other 시작" })).toBeDisabled();
+  expect(screen.getByRole("button", { name: "Other 삭제" })).toBeDisabled();
+  await user.click(screen.getByRole("button", { name: "리셋" }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(dialog.getByText(/디스크가 손상될 수 있습니다/)).toHaveTextContent("verified");
+  expect(calls.every(({ method }) => method !== "POST")).toBe(true);
+  await user.click(dialog.getByRole("button", { name: "취소" }));
 });

@@ -48,7 +48,7 @@
 
 ## 5. Virtual Machine Integration
 
-터미널 탭 줄 오른쪽의 **가상 머신**에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 한 대씩 실행한다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 실제 데이터 디스크는 실행별로 선택하며 게스트 네트워크와 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
+터미널 탭 줄 오른쪽의 **가상 머신**에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 동시에 실행한다. 개별 탭을 닫아도 관리 목록에서 다시 열 수 있다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 실제 데이터 디스크는 실행별로 선택하며 게스트 네트워크와 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture.md#55-격리된-qemu-가상-머신)
 
 ### 검증 환경
 
@@ -57,6 +57,7 @@
 | 실행 경로 | 실제 확인한 동작 |
 |---|---|
 | Windows → 네이티브 Windows QEMU | Microsoft Server 2025 Standard Evaluation x64 영문 ISO 8,152,356,864바이트 전송, WHPX·Westmere·1 vCPU·4096 MiB·64 GiB AHCI 설치, QMP ISO 분리, ACPI 종료, 디스크 단독 재시작과 첫 관리자 암호 설정 화면, RFB 1024×768 수신, 종료 후 qemu-img 검사 |
+| Windows·WSL2 → 격리된 다중 VM | 서로 다른 영구 VM 동시 실행, Windows에서 한 VM을 리셋·정지·재시작·삭제하는 동안 다른 VM의 RFB 연결 유지, WSL2에서 중복 시작 경합과 일부 기록 손상 시 다른 VM의 시리얼 연결 및 ISO 분리 |
 | Windows → 임시 Windows 저장소 | 자동 가속과 TCG 강제 사용, 더미 ISO, 경로 교체 차단, Studio 서비스 재생성 후 중복 실행 거절, 시리얼 연결, RFB 인사말, 실행 중 매체 분리·삭제와 디스크 재시작 |
 | WSL2 Ubuntu → Windows Server 2025 | 같은 Microsoft ISO의 SHA-256 대조, TCG·max·2 vCPU·4096 MiB·64 GiB SATA VM에서 Windows Server Setup 언어 선택 화면까지 부팅 |
 | Windows OpenSSH 클라이언트 → Windows의 루프백 AsyncSSH 시험 서버 | CMD·PowerShell에서 [임시 VM 시작](../tests/integration/test_vm_windows_ssh.py)과 상태 조회, 그래픽 단절과 unknown, 시험 서버 재시작 후 같은 실행 UUID·디스크·ISO·가속기 확인과 RFB 재연결 |

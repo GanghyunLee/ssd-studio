@@ -150,18 +150,18 @@ export function createStudioApi(http: HttpClient) {
 
     // Isolated virtual machines
     listVmTargets: (signal?: AbortSignal) => http.get<VmTarget[]>("/vms/targets", { signal }),
-    getVmStatus: (environmentId: string, signal?: AbortSignal) =>
-      http.get<VmStatus>("/vms/status", { query: { environment_id: environmentId }, signal }),
+    getVmStatus: (target: VmTarget, signal?: AbortSignal) =>
+      http.get<VmStatus>("/vms/status", { query: vmTargetInput(target), signal }),
     listVmPhysicalDisks: (target: VmTarget, signal?: AbortSignal) =>
       http.get<{ disks: VmPhysicalDisk[] }>("/vms/physical-disks", { query: vmTargetInput(target), signal }),
     startVm: (target: VmTarget, image: string) =>
       http.post<VmStatus>("/vms/start", {
         environment_id: target.id, image, target_version: target.target_version,
       }),
-    stopVm: (environmentId: string, vmId: string) =>
-      http.post<VmStatus>("/vms/stop", { environment_id: environmentId, vm_id: vmId }),
-    openVmConsole: (environmentId: string, vmId: string, workspaceId?: string) =>
-      http.post<Terminal>("/vms/console", { environment_id: environmentId, vm_id: vmId, workspace_id: workspaceId }),
+    stopVm: (target: VmTarget, vmId: string) =>
+      http.post<VmStatus>("/vms/stop", { ...vmTargetInput(target), vm_id: vmId }),
+    openVmConsole: (environmentId: string, vmId: string, workspaceId?: string, version?: string | null) =>
+      http.post<Terminal>("/vms/console", { target_version: version ?? undefined, environment_id: environmentId, vm_id: vmId, workspace_id: workspaceId }),
     createVmMachine: (target: VmTarget, input: VmMachineInput) =>
       http.post<VmStatus>("/vms/machines/create", { ...vmTargetInput(target), ...input }),
     updateVmMachine: (target: VmTarget, machineId: string, input: VmMachineSettings) =>

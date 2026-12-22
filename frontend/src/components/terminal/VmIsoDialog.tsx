@@ -140,7 +140,7 @@ export function VmIsoDialog({ target, status, available, onRefresh, onTargetChan
         <ul className="ss-vm-list" aria-label="저장된 설치 ISO">
           {status.isos.map((name) => {
             const machines = status.machines.filter((machine) => machine.iso === name);
-            const inUse = status.iso === name || machines.length > 0;
+            const inUse = status.iso === name || status.instances?.some((run) => run.iso === name) || machines.length > 0;
             return (
               <li key={name} className="ss-vm-list__item">
                 <div className="ss-vm-list__main">

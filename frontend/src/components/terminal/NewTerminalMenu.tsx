@@ -1,4 +1,4 @@
-import { KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus, Upload } from "lucide-react";
+import { Cpu, KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus, Upload } from "lucide-react";
 import { useEffect, useState } from "react";
 import type { Artifact, ArtifactDeployInput, ArtifactDeployResult, Environment, Workspace } from "../../api";
 import { useEnvironments, useRefreshEnvironments } from "../../state/catalog";
@@ -69,6 +69,7 @@ function artifactItem(
 }
 
 export interface NewTerminalMenuProps {
+  onVm?: (create: boolean) => void;
   /** Opens a shell terminal in the environment. */
   onOpen: (environment: Environment) => void;
   /** Artifacts of the active project (`useArtifacts`). */
@@ -82,7 +83,7 @@ export interface NewTerminalMenuProps {
  * "+" of the tab strip: detected environments grouped by execution target, then the active
  * project's artifacts (architecture.md §9.2), then management.
  */
-export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
+export function NewTerminalMenu({ onVm, onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const notify = useNotify();
@@ -150,6 +151,13 @@ export function NewTerminalMenu({ onOpen, artifacts, onRunArtifact, onDeployArti
     onSelect: () => openSettings("ssh-add"),
   });
   sections.push({ id: "remote", label: LOCATION_META.remote.label, items: sshItems });
+  if (onVm) sections.push({
+    id: "vm", label: "가상 머신",
+    items: [
+      { id: "vm-open", label: "가상 머신 열기…", icon: <Cpu size={14} aria-hidden />, onSelect: () => onVm(false) },
+      { id: "vm-create", label: "새 가상 머신…", icon: <SquarePlus size={14} aria-hidden />, onSelect: () => onVm(true) },
+    ],
+  });
   sections.push({
     id: "artifacts",
     label: activeProject ? `실행 파일 · ${activeProject.name}` : "실행 파일",

@@ -636,7 +636,12 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
-  padding: 6px 8px;
+  padding: 10px 12px;
+}
+
+article.ss-vm-list__item {
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
 }
 
 .ss-vm-list__item + .ss-vm-list__item {
@@ -647,7 +652,7 @@
   display: grid;
   flex: 1 1 12rem;
   min-width: 0;
-  gap: 2px;
+  gap: 6px;
   overflow-wrap: anywhere;
 }
 

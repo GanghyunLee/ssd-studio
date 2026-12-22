@@ -1,4 +1,4 @@
-"""Opt-in native QEMU lifecycle test. Stop other VMs on this Windows account first."""
+"""Opt-in native QEMU lifecycle test."""
 
 from __future__ import annotations
 
@@ -100,5 +100,70 @@ async def test_windows_guardian(tmp_path: Path, monkeypatch: pytest.MonkeyPatch,
                 await services.vms.power(
                     HOST, {"vm_id": status.vm_id, "action": "force", "confirmed": True}
                 )
+        finally:
+            await services.aclose()
+
+
+async def test_two_guardians(tmp_path: Path, monkeypatch: pytest.MonkeyPatch):
+    qemu = Path(os.environ["LOCALAPPDATA"]) / "ssd-studio" / "qemu"
+    monkeypatch.setenv("PATH", str(qemu) + os.pathsep + os.environ["PATH"])
+    monkeypatch.setenv("LOCALAPPDATA", str(tmp_path))
+    services = create_services(tmp_path / "client")
+    vms = services.vms
+
+    async def chunks():
+        yield bytes(2048)
+
+    async def force(vm_id):
+        return await vms.power(HOST, {"action": "force", "vm_id": vm_id, "confirmed": True})
+
+    try:
+        name = (await vms.upload_iso(HOST, "multi.iso", 2048, chunks())).name
+        status = await vms.status(HOST)
+        for label in ("A", "B"):
+            status = await vms.create_machine(
+                HOST,
+                {
+                    "name": label,
+                    "memory_mb": 256,
+                    "disk_gb": 1,
+                    "cpus": 1,
+                    "iso": name,
+                    "boot": "iso",
+                    "force_tcg": True,
+                },
+            )
+        a: VmPayload = {"machine_id": status.machines[0].machine_id}
+        b: VmPayload = {"machine_id": status.machines[1].machine_id}
+        old = (await vms.start_machine(HOST, a)).started_vm_id
+        both = await vms.start_machine(HOST, b)
+        other = both.started_vm_id
+        assert old and other and other != old and both.vm_id is None, both
+        assert {r.vm_id for r in both.instances} == {old, other}
+        with pytest.raises(ConflictError):
+            await vms.start_machine(HOST, a)
+        with pytest.raises(ConflictError):
+            await vms.delete_iso(HOST, {"name": name, "confirmed": True})
+        with pytest.raises(ConflictError):
+            await vms.delete_machine(HOST, {**a, "confirmed": True})
+        async with vms.open_graphics(HOST, other) as pipe:
+            assert await asyncio.wait_for(pipe.stdout.readexactly(4), 8) == b"RFB "
+            await vms.power(HOST, {"action": "reset", "vm_id": old, "confirmed": True})
+            assert (await force(old)).vm_id == other
+            restarted = (await vms.start_machine(HOST, a)).started_vm_id
+            assert restarted and restarted != old
+            with pytest.raises(ConflictError):
+                await force(old)
+            await force(restarted)
+            status = await vms.delete_machine(HOST, {**a, "confirmed": True})
+            assert status.vm_id == other and status.iso == name and len(status.machines) == 1
+            assert await pipe.stdout.readexactly(8) == b"003.008\n"
+            await pipe.write(b"RFB 003.008\n")
+            assert await asyncio.wait_for(pipe.stdout.readexactly(2), 5) == b"\x01\x01"
+    finally:
+        try:
+            for run in (await vms.status(HOST)).instances:
+                if run.vm_id:
+                    await force(run.vm_id)
         finally:
             await services.aclose()

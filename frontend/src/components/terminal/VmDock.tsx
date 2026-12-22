@@ -1,6 +1,7 @@
 import { Snowflake } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
-import { ApiError, type VmGuest, type VmMachine, type VmStatus, type VmTarget } from "../../api";
+import { ApiError, type VmGuest, type VmMachine, type VmRun, type VmStatus, type VmTarget } from "../../api";
+import type { VmTab } from "../../state/selection";
 import { useStudioEvents } from "../../state/events";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -10,6 +11,7 @@ import { Badge, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { describeDisk, formatSize } from "./disks";
+import { terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { VmGraphicsDialog } from "./VmGraphicsDialog";
 import { VmIsoDialog } from "./VmIsoDialog";
 import { VM_GUEST_LABELS, VmMachineDialog } from "./VmMachineDialog";
@@ -53,7 +55,20 @@ interface StatusResult {
   error: unknown;
 }
 
-type OpenConsole = (targetId: string, vmId: string) => Promise<void>;
+interface VmViewProps {
+  tab?: VmTab;
+  createRequested?: boolean;
+  onCreatedDialog?: () => void;
+  onOpenVm?: (tab: VmTab) => void;
+  onOpenConsole: (targetId: string, vmId: string, version?: string | null) => Promise<void>;
+}
+
+function vmRuns(status?: VmStatus | null): VmRun[] {
+  if (!status) return [];
+  if (status.instances) return status.instances;
+  if (status.state !== "running" || !status.vm_id) return [];
+  return [{ ...status, state: "running", serial: true }];
+}
 
 function verifyTarget(status: VmStatus, targetId: string): VmStatus {
   if (status.environment_id !== targetId) throw new Error("선택한 실행 대상의 상태를 받지 못했습니다.");
@@ -70,39 +85,54 @@ function machineTag(machine: VmMachine) {
   return <code className="ss-muted" title={machine.machine_id}>{machine.machine_id.slice(0, 8)}</code>;
 }
 
-export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConsole: OpenConsole }) {
+export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
+  const { tab, createRequested } = view;
   const api = useApi();
   const targets = useResource(active ? "vm-targets" : null, (signal) => api.listVmTargets(signal));
   useStudioEvents(["environments_changed"], targets.reload);
   const [selectedTarget, setSelectedTarget] = useState<VmTarget | null>(null);
   const [selectedImage, setSelectedImage] = useState("");
   const [mode, setMode] = useState<"machines" | "raw">("machines");
-  const [busyTarget, setBusyTarget] = useState<string | null>(null);
+  const [busyTargets, setBusyTargets] = useState<ReadonlySet<string>>(() => new Set());
+  const selection = tab?.target ?? selectedTarget;
   const target = targets.data?.find((item) =>
-    item.id === selectedTarget?.id && item.target_version === selectedTarget.target_version
+    item.id === selection?.id && item.target_version === selection.target_version
   );
   const targetKey = target ? JSON.stringify([target.id, target.target_version]) : null;
 
   useEffect(() => {
-    if (selectedTarget && targets.data && !target) {
+    if (!tab && selectedTarget && targets.data && !target) {
       setSelectedTarget(null);
       setSelectedImage("");
     }
-  }, [selectedTarget, target, targets.data]);
+  }, [tab, selectedTarget, target, targets.data]);
 
   function setTargetBusy(busy: boolean) {
-    if (busy) setBusyTarget(targetKey);
-    else setBusyTarget((current) => current === targetKey ? null : current);
+    if (!targetKey) return;
+    setBusyTargets((previous) => {
+      const next = new Set(previous);
+      if (busy) next.add(targetKey);
+      else next.delete(targetKey);
+      return next;
+    });
   }
+
+  useEffect(() => {
+    if (createRequested) setMode("machines");
+  }, [createRequested]);
 
   if (!active) return null;
 
   return (
-    <section className="ss-vm-dock" aria-label="가상 머신 관리">
+    <section className="ss-vm-dock" aria-label={tab ? undefined : "가상 머신 관리"}
+      role={tab ? "tabpanel" : undefined} id={tab && terminalPanelId(tab.id)}
+      aria-labelledby={tab && terminalTabId(tab.id)}>
       <header className="ss-vm-dock__header">
-        <h2>가상 머신 관리</h2>
-        <p>VM은 호스트별로 관리합니다. 콘솔을 닫아도 VM은 계속 실행됩니다.</p>
+        <h2>{tab ? `VM ${tab.name} · ${target?.label ?? tab.target.label}` : "가상 머신 관리"}</h2>
+        <p>{createRequested ? "새 가상 머신을 만들 호스트를 선택하세요. 설치 ISO가 없으면 먼저 ISO 관리에서 추가하세요."
+          : "콘솔이나 탭을 닫아도 VM은 계속 실행됩니다."}</p>
       </header>
+      {tab && targets.data && !target && <p role="alert">호스트 설정이 바뀌었습니다. 가상 머신 관리에서 대상을 다시 선택하세요.</p>}
       {!targets.data && targets.status === "loading" && <LoadingBlock>실행 대상을 불러오는 중…</LoadingBlock>}
       {targets.error != null && (
         <InlineError title="실행 대상을 불러오지 못했습니다" error={targets.error} onRetry={targets.reload} />
@@ -110,12 +140,12 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
       {targets.data?.length === 0 && (
         <p>사용할 수 있는 실행 대상이 없습니다. 로컬 Linux 또는 Windows, WSL2, SSH로 등록한 Linux 또는 Windows 호스트를 사용하세요.</p>
       )}
-      {targets.data && targets.data.length > 0 && (
+      {!tab && targets.data && targets.data.length > 0 && (
         <Field label="VM 실행 대상">
           <select
             className="ss-select"
             value={target?.id ?? ""}
-            disabled={targetKey !== null && busyTarget === targetKey}
+            disabled={targetKey !== null && busyTargets.has(targetKey)}
             onChange={(event) => {
               setSelectedTarget(targets.data?.find((item) => item.id === event.target.value) ?? null);
               setSelectedImage("");
@@ -133,36 +163,35 @@ export function VmDock({ active, onOpenConsole }: { active: boolean; onOpenConso
           key={targetKey}
           target={target}
           mode={target.platform === "windows" ? "machines" : mode}
-          busy={busyTarget === targetKey}
+          busy={busyTargets.has(targetKey)}
           selectedImage={selectedImage}
           onImageChange={setSelectedImage}
           onModeChange={setMode}
-          onOpenConsole={onOpenConsole}
+          {...view}
           onBusyChange={setTargetBusy}
           reloadTargets={targets.reload}
         />
       )}
-      <aside className="ss-vm-dock__profiles" aria-label="SSD 프로파일">
+      {!tab && <aside className="ss-vm-dock__profiles" aria-label="SSD 프로파일">
         <h3><Snowflake size={15} aria-hidden />SSD 프로파일 <Badge tone="subtle">예정</Badge></h3>
         <p>실제 SSD 응답을 프로파일로 저장하고 여러 VM에 적용하는 기능을 준비 중입니다.</p>
-      </aside>
+      </aside>}
     </section>
   );
 }
 
-interface VmTargetDockProps {
+interface VmTargetDockProps extends VmViewProps {
   target: VmTarget;
   mode: "machines" | "raw";
   busy: boolean;
   selectedImage: string;
   onImageChange: (image: string) => void;
   onModeChange: (mode: "machines" | "raw") => void;
-  onOpenConsole: OpenConsole;
   onBusyChange: (busy: boolean) => void;
   reloadTargets: () => void;
 }
 
-function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onModeChange, onOpenConsole, onBusyChange, reloadTargets }: VmTargetDockProps) {
+function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onModeChange, onOpenConsole, tab, onOpenVm, createRequested, onCreatedDialog, onBusyChange, reloadTargets }: VmTargetDockProps) {
   const api = useApi();
   const targetId = target.id;
   const windowsHost = target.platform === "windows";
@@ -171,7 +200,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const [refresh, setRefresh] = useState(0);
   const [operation, setOperation] = useState<string | null>(null);
   const [operationError, setOperationError] = useState<{ title: string; error: unknown } | null>(null);
-  const [shutdownRequested, setShutdownRequested] = useState<string | null>(null);
+  const [shutdownRequested, setShutdownRequested] = useState<ReadonlySet<string>>(() => new Set());
   const [dialog, setDialog] = useState<VmDialog | null>(null);
   const inFlight = useRef(false);
   const poll = useRef<AbortController | null>(null);
@@ -185,10 +214,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
 
     async function checkStatus() {
       try {
-        const status = verifyTarget(await api.getVmStatus(targetId, signal), targetId);
+        const status = verifyTarget(await api.getVmStatus(target, signal), targetId);
         if (!signal.aborted) setResult({ status, error: null });
       } catch (error) {
-        if (!signal.aborted) setResult({ status: null, error });
+        if (!signal.aborted) {
+          setResult({ status: null, error });
+          if (error instanceof ApiError && error.code === "environment_changed") reloadTargets();
+        }
       } finally {
         if (!signal.aborted) {
           setChecking(false);
@@ -203,7 +235,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       clearTimeout(timer);
       poll.current = null;
     };
-  }, [api, targetId, refresh, busy, operation]);
+  }, [api, target, targetId, refresh, busy, operation]);
 
   function refreshStatus() {
     poll.current?.abort();
@@ -215,6 +247,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
     key: string,
     title: string | null,
     request: () => Promise<VmStatus | void>,
+    scope: "host" | "instance" = "host",
   ): Promise<void> {
     if (inFlight.current) return;
     inFlight.current = true;
@@ -222,12 +255,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
     poll.current?.abort();
     setOperation(key);
     setOperationError(null);
-    setShutdownRequested(null);
     try {
       const updated = await request();
       if (updated) {
         const verified = verifyTarget(updated, targetId);
-        if (verified.state === "unknown") throw new Error(verified.message);
+        // The host skips shared changes if any instance cannot be verified.
+        if (verified.state === "unknown" && (scope === "host" || !verified.instances?.length)) {
+          throw new Error(verified.message);
+        }
         setResult({ status: verified, error: null });
       }
     } catch (error) {
@@ -246,187 +281,195 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   }
 
   const status = result?.status;
-  const vmId = status?.state === "running" ? status.vm_id : null;
-  const state = status?.state === "running" && !vmId ? "unknown" : status?.state ?? "unknown";
+  const runs = vmRuns(status);
+  const running = runs.filter((run) => run.state === "running" && run.vm_id);
+  const state = status?.state === "running" && !running.length ? "unknown" : status?.state ?? "unknown";
+  const allMachines = status?.machines ?? [];
+  const machines = tab ? allMachines.filter((machine) => machine.machine_id === tab.machineId) : allMachines;
+  const extra = running.filter((run) => !allMachines.some((m) => m.machine_id === run.machine_id)
+    && (!tab || (tab.machineId ? tab.machineId === run.machine_id : tab.vmId === run.vm_id)));
+  const hostGraphics = status?.host_graphics ?? status?.graphics;
+  const hostAccel = status?.host_accelerator === undefined ? status?.accelerator : status.host_accelerator;
   const badge = STATE_BADGES[state];
-  const machines = status?.machines ?? [];
   const nameCounts = new Map<string, number>();
   for (const { name } of machines) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
   const isos = status?.isos ?? [];
   const images = status?.images ?? [];
   const image = images.includes(selectedImage) ? selectedImage : "";
-  const activeMachineId = vmId ? status?.machine_id : null;
-  const activeMachine = machines.find(({ machine_id }) => machine_id === activeMachineId);
   const startMachine = dialog?.type === "physical-disk"
     ? machines.find(({ machine_id }) => machine_id === dialog.machine.machine_id)
     : undefined;
-  const activeName = activeMachine?.name ?? status?.image ?? target.label;
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
-  const canStart = available && state === "stopped" && !!status?.qemu && !!status.accelerator;
-  const supportsPhysicalDisks = !targetId.startsWith("wsl:");
+  const canStart = known && !!status?.qemu && !!hostAccel && !running.some((run) => run.legacy);
+  const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => run.physical_disk);
   const diskLimit = Math.min(2048, Math.floor((status?.free_bytes ?? 0) / GIB));
   const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
 
   function canEdit(machineId: string) {
-    return known && activeMachineId !== machineId && machines.some((machine) => machine.machine_id === machineId);
+    return known && !running.some((r) => r.machine_id === machineId) && machines.some((machine) => machine.machine_id === machineId);
   }
 
   function canStartMachine(machine: VmMachine | undefined) {
-    return canStart && !!machine && (!machine.force_tcg || !!status?.tcg)
-      && (machine.guest !== "windows-server-2025" || !!status?.graphics);
+    return canStart && !!machine && canEdit(machine.machine_id) && (!machine.force_tcg || !!status?.tcg)
+      && (machine.guest !== "windows-server-2025" || !!hostGraphics);
   }
 
   function closeDialog() { setDialog(null); }
 
-  function askPower(action: PowerConfirmation) {
-    if (vmId) setDialog({ type: "power", vmId, name: activeName, action });
+  useEffect(() => { setDialog(null); }, [tab?.id]);
+  useEffect(() => {
+    if (createRequested && canCreate && !dialog) {
+      setDialog({ type: "create" });
+      onCreatedDialog?.();
+    }
+  }, [createRequested, canCreate, dialog, onCreatedDialog]);
+
+  function openButton(name: string, machineId: string | null, vmId: string | null) {
+    if (tab || !onOpenVm) return null;
+    const id = "vm-" + encodeURIComponent(JSON.stringify([targetId, target.target_version, machineId, vmId]));
+    return <Button size="sm" aria-label={`${name} 열기`} onClick={() =>
+      onOpenVm({ id, target, name, machineId, vmId })}>열기</Button>;
   }
 
   function confirmPower(confirmedVmId: string, action: PowerConfirmation) {
-    if (!available || confirmedVmId !== vmId) throw new Error("실행 중인 VM을 다시 확인한 뒤 시도하세요.");
+    if (!available || !running.some((run) => run.vm_id === confirmedVmId)) throw new Error("실행 중인 VM을 다시 확인한 뒤 시도하세요.");
     return perform(action, null, () => action === "stop"
-      ? api.stopVm(targetId, confirmedVmId)
-      : api.powerVm(target, confirmedVmId, { action, confirmed: true }));
+      ? api.stopVm(target, confirmedVmId)
+      : api.powerVm(target, confirmedVmId, { action, confirmed: true }), "instance");
+  }
+
+  function controls(run: VmRun, activeName: string, activeMachine?: VmMachine) {
+    const vmId = run.vm_id;
+    if (!vmId) return null;
+    function askPower(action: PowerConfirmation) {
+      if (vmId) setDialog({ type: "power", vmId, name: activeName, action });
+    }
+    return <>
+      <div className="ss-vm-dock__row">
+        <Badge tone="success">실행 중</Badge>
+        <code className="ss-muted" title={vmId}>실행 {vmId.slice(0, 8)}</code>
+        {run.accelerator && <span>실행 중 가속기 <Badge tone="subtle">{run.accelerator.toUpperCase()}</Badge></span>}
+        {run.message && (tab || run.message !== status?.message) && <span>{run.message}</span>}
+      </div>
+      {run.legacy && <p>이전 버전 VM을 먼저 종료해야 다른 VM을 시작할 수 있습니다.</p>}
+      <div className="ss-vm-dock__row">
+        <Button size="sm" busy={operation === `console:${vmId}`} disabled={!available || !run.serial} onClick={() => {
+          void perform(`console:${vmId}`, "시리얼 콘솔을 열지 못했습니다", () => onOpenConsole(targetId, vmId, target.target_version));
+        }}>시리얼 콘솔 열기</Button>
+        {run.graphics && (
+          <Button size="sm" disabled={!available} onClick={() => setDialog({
+            type: "graphics", vmId, name: activeName, guest: activeMachine?.guest ?? "linux",
+          })}>그래픽 콘솔 열기</Button>
+        )}
+        <Button size="sm" busy={operation === `shutdown:${vmId}`} disabled={!available} onClick={() => {
+          void perform(`shutdown:${vmId}`, "종료 신호를 보내지 못했습니다", async () => {
+            const updated = await api.powerVm(target, vmId, { action: "shutdown" });
+            if (vmRuns(updated).some((r) => r.vm_id === vmId)) {
+              setShutdownRequested((previous) => new Set(previous).add(vmId));
+            }
+            return updated;
+          }, "instance");
+        }}>정상 종료</Button>
+        <Button size="sm" disabled={!available} onClick={() => askPower("reset")}>리셋</Button>
+        {run.machine_id ? (
+          <Button size="sm" variant="danger" disabled={!available} onClick={() => askPower("force")}>강제 종료</Button>
+        ) : (
+          <Button size="sm" variant="danger" disabled={!available} onClick={() => askPower("stop")}>VM 전원 끄기</Button>
+        )}
+        {run.iso && (
+          <Button size="sm" busy={operation === `eject:${vmId}`} disabled={!available} onClick={() => {
+            void perform(`eject:${vmId}`, "ISO를 분리하지 못했습니다", () => api.powerVm(target, vmId, { action: "eject" }), "instance");
+          }}>ISO 분리</Button>
+        )}
+      </div>
+      {run.iso && <p>연결된 ISO · {run.iso}</p>}
+      {run.physical_disk && (
+        <p className="ss-vm-disk-summary">
+          <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · <code>{run.physical_disk.path}</code> · {[describeDisk(run.physical_disk), formatSize(run.physical_disk.size)].filter(Boolean).join(" · ")}
+        </p>
+      )}
+      {shutdownRequested.has(vmId) && <p role="status">종료 신호를 보냈습니다. 게스트가 종료하면 상태가 갱신됩니다.</p>}
+    </>;
   }
 
   return (
     <>
       <div className="ss-vm-dock__row ss-vm-dock__status">
         <div className="ss-vm-dock__row" role="status">
-          {checking && !result && !operationError ? <span>VM 상태 확인 중…</span> : <Badge tone={badge.tone}>{badge.label}</Badge>}
-          {vmId && <strong>{activeName}</strong>}
+          {checking && !result && !operationError ? <span>VM 상태 확인 중…</span> : (
+            state === "unknown" || (!tab && state === "stopped")
+              ? <Badge tone={badge.tone}>{badge.label}</Badge>
+              : !tab && <span>실행 중인 VM {running.length}대</span>
+          )}
           {status?.qemu_version && <span>{status.qemu_version}</span>}
-          {status?.accelerator && state !== "unknown" && (
+          {hostAccel && state !== "unknown" && (
             <span className="ss-vm-dock__row">
-              {state === "running" ? "실행 중 가속기" : "호스트 기본 가속기"}
-              <Badge tone={status.accelerator === "tcg" ? "warning" : "subtle"}>{status.accelerator.toUpperCase()}</Badge>
+              호스트 기본 가속기
+              <Badge tone={hostAccel === "tcg" ? "warning" : "subtle"}>{hostAccel.toUpperCase()}</Badge>
             </span>
           )}
-          {!windowsHost && status?.qemu && !status.graphics && <Badge tone="warning">시리얼 전용</Badge>}
+          {!windowsHost && status?.qemu && !hostGraphics && <Badge tone="warning">시리얼 전용</Badge>}
           {status && state !== "unknown" && <span>여유 공간 {freeSpace(status.free_bytes)}</span>}
-          {status?.message && <span>{status.message}</span>}
+          {status?.message && (!tab || state === "unknown") && <span>{status.message}</span>}
           {state === "unknown" && result && <span>상태를 다시 확인하면 VM을 관리할 수 있습니다.</span>}
         </div>
         <Button size="sm" variant="ghost" disabled={!available} onClick={refreshStatus}>상태 새로고침</Button>
       </div>
       {result?.error != null && <InlineError title="VM 상태를 조회하지 못했습니다" error={result.error} />}
       {operationError && <InlineError {...operationError} />}
-      {windowsHost && (
+      {!tab && windowsHost && (
         <p>Windows 호스트에서는 Python 3.12 이상과 사용자 전용 AF_UNIX 소켓을 지원하는 QEMU x64가 필요합니다. 검증 버전은 QEMU 11.2입니다. 새 디스크를 만들 때는 qemu-img도 필요합니다. WHPX를 사용할 수 없으면 TCG를 사용합니다.</p>
       )}
-      {(vmId || mode === "raw") && (
-        <div className="ss-vm-dock__row">
-          <Button size="sm" busy={operation === "console"} disabled={!available || !vmId} onClick={() => {
-            if (vmId) void perform("console", "시리얼 콘솔을 열지 못했습니다", () => onOpenConsole(targetId, vmId));
-          }}>시리얼 콘솔 열기</Button>
-          {vmId && status?.graphics && (
-            <Button size="sm" disabled={!available} onClick={() => setDialog({
-              type: "graphics", vmId, name: activeName, guest: activeMachine?.guest ?? "linux",
-            })}>그래픽 콘솔 열기</Button>
+      {runs.filter((run) => run.state === "unknown").map((run, i) => <p key={i}>{run.message}</p>)}
+      {extra.map((run) => {
+        const name = run.image ?? run.machine_id ?? target.label;
+        return <article key={run.vm_id} className="ss-vm-list__item">
+          <div className="ss-vm-list__main">
+            <div className="ss-vm-dock__row"><strong>{name}</strong>
+              {openButton(name, run.machine_id, run.machine_id ? null : run.vm_id)}
+            </div>
+            {controls(run, name)}
+          </div>
+        </article>;
+      })}
+      {tab && known && !machines.length && !extra.length &&
+        <p>{tab.machineId ? "저장된 VM을 찾을 수 없습니다." : "임시 VM 실행이 종료되었습니다."}</p>}
+      {!tab && (
+        <div className="ss-vm-dock__row ss-vm-dock__toolbar">
+          {!windowsHost && (
+            <div className="ss-vm-dock__modes" role="group" aria-label="가상 머신 유형">
+              <Button size="sm" variant={mode === "machines" ? "secondary" : "ghost"} aria-pressed={mode === "machines"} onClick={() => onModeChange("machines")}>영구 VM</Button>
+              <Button size="sm" variant={mode === "raw" ? "secondary" : "ghost"} aria-pressed={mode === "raw"} onClick={() => onModeChange("raw")}>임시 이미지</Button>
+            </div>
           )}
-          {vmId && activeMachineId ? (
-            <>
-              <Button size="sm" busy={operation === "shutdown"} disabled={!available} onClick={() => {
-                void perform("shutdown", "종료 신호를 보내지 못했습니다", async () => {
-                  const updated = await api.powerVm(target, vmId, { action: "shutdown" });
-                  setShutdownRequested(vmId);
-                  return updated;
-                });
-              }}>정상 종료</Button>
-              <Button size="sm" disabled={!available} onClick={() => askPower("reset")}>리셋</Button>
-              <Button size="sm" variant="danger" disabled={!available} onClick={() => askPower("force")}>강제 종료</Button>
-              {status?.iso && (
-                <Button size="sm" busy={operation === "eject"} disabled={!available} onClick={() => {
-                  void perform("eject", "ISO를 분리하지 못했습니다", () => api.powerVm(target, vmId, { action: "eject" }));
-                }}>ISO 분리</Button>
-              )}
-            </>
-          ) : (
-            <Button size="sm" variant="danger" disabled={!available || !vmId} onClick={() => askPower("stop")}>VM 전원 끄기</Button>
+          {mode === "machines" && (
+            <div className="ss-vm-dock__row">
+              <Button size="sm" disabled={!known} onClick={() => setDialog({ type: "isos" })}>ISO 관리</Button>
+              <Button size="sm" variant="primary" disabled={!canCreate} onClick={() => setDialog({ type: "create" })}>VM 만들기</Button>
+            </div>
           )}
         </div>
       )}
-      {vmId && status?.iso && <p>연결된 ISO · {status.iso}</p>}
-      {vmId && status?.physical_disk && (
-        <p className="ss-vm-disk-summary">
-          <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · <code>{status.physical_disk.path}</code> · {[describeDisk(status.physical_disk), formatSize(status.physical_disk.size)].filter(Boolean).join(" · ")}
-        </p>
-      )}
-      {vmId && shutdownRequested === vmId && <p role="status">종료 신호를 보냈습니다. 게스트가 종료하면 상태가 갱신됩니다.</p>}
-      <div className="ss-vm-dock__row ss-vm-dock__toolbar">
-        {!windowsHost && (
-          <div className="ss-vm-dock__modes" role="group" aria-label="가상 머신 유형">
-            <Button size="sm" variant={mode === "machines" ? "secondary" : "ghost"} aria-pressed={mode === "machines"} onClick={() => onModeChange("machines")}>영구 VM</Button>
-            <Button size="sm" variant={mode === "raw" ? "secondary" : "ghost"} aria-pressed={mode === "raw"} onClick={() => onModeChange("raw")}>임시 이미지</Button>
-          </div>
-        )}
-        {mode === "machines" && (
-          <div className="ss-vm-dock__row">
-            <Button size="sm" disabled={!known} onClick={() => setDialog({ type: "isos" })}>ISO 관리</Button>
-            <Button size="sm" variant="primary" disabled={!canCreate} onClick={() => setDialog({ type: "create" })}>VM 만들기</Button>
-          </div>
-        )}
-      </div>
-      {mode === "machines" ? (
+      {!tab && mode === "machines" && (
         <>
           {status && state !== "unknown" && isos.length === 0 && <p>ISO 관리에서 x86-64 BIOS 부팅용 설치 ISO를 추가하세요.</p>}
           {status && state !== "unknown" && !status.qemu_img && <p>VM을 만들려면 실행 대상에 qemu-img가 필요합니다.</p>}
           {status && state !== "unknown" && diskLimit < 1 && <p>VM을 만들려면 실행 대상에 1 GiB 이상의 여유 공간이 필요합니다.</p>}
           {status && state !== "unknown" && machines.length === 0 && <p>저장된 영구 VM이 없습니다.</p>}
-          {machines.length > 0 && (
-            <ul className="ss-vm-list" aria-label="영구 VM 목록">
-              {machines.map((machine) => {
-                const id = machine.machine_id;
-                const edit = canEdit(id);
-                const start = canStartMachine(machine);
-                const label = nameCounts.get(machine.name) === 1 ? machine.name : `${machine.name} ${id.slice(0, 8)}`;
-                return (
-                  <li key={id} className="ss-vm-list__item">
-                    <div className="ss-vm-list__main">
-                      <div className="ss-vm-dock__row">
-                        <strong>{machine.name}</strong>
-                        {machineTag(machine)}
-                        {id === activeMachineId && <Badge tone="success">실행 중</Badge>}
-                        {machine.force_tcg && <Badge tone="warning">TCG 강제 사용</Badge>}
-                      </div>
-                      <span className="ss-muted">
-                        {VM_GUEST_LABELS[machine.guest ?? "linux"]} · {machine.cpus} vCPU · {machine.memory_mb} MiB · {machine.disk_gb} GiB · {machine.boot === "iso" ? "ISO 우선" : "디스크 우선"}
-                      </span>
-                      {machine.iso && <span className="ss-muted">{machine.iso}</span>}
-                      {machine.force_tcg && state === "stopped" && !status?.tcg && (
-                        <span className="ss-muted">이 호스트에서 TCG를 사용할 수 없습니다.</span>
-                      )}
-                    </div>
-                    <div className="ss-vm-dock__row">
-                      <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!start} onClick={() => {
-                        void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
-                      }}>시작</Button>
-                      {supportsPhysicalDisks && (
-                        <Button size="sm" aria-label={`${label} 실제 디스크 연결 후 시작`} disabled={!start} onClick={() => setDialog({ type: "physical-disk", machine })}>
-                          실제 디스크 연결 후 시작
-                        </Button>
-                      )}
-                      <Button size="sm" aria-label={`${label} 설정`} disabled={!edit} onClick={() => setDialog({ type: "edit", machine })}>설정</Button>
-                      <Button size="sm" variant="ghost" aria-label={`${label} 삭제`} disabled={!edit} onClick={() => setDialog({ type: "delete", machine })}>삭제</Button>
-                    </div>
-                  </li>
-                );
-              })}
-            </ul>
-          )}
         </>
-      ) : (
+      )}
+      {!tab && mode === "raw" && (
         <>
           <div className="ss-vm-dock__fields ss-vm-dock__target">
             <Field label="게스트 이미지">
-              <select className="ss-select" value={status?.image ?? image} onChange={(event) => onImageChange(event.target.value)} disabled={!known || state !== "stopped" || !images.length}>
+              <select className="ss-select" value={image} onChange={(event) => onImageChange(event.target.value)} disabled={!known || !images.length}>
                 <option value="">{images.length ? "이미지 선택" : "사용 가능한 이미지 없음"}</option>
                 {status?.image && !images.includes(status.image) && <option>{status.image}</option>}
                 {images.map((name) => <option key={name}>{name}</option>)}
               </select>
             </Field>
-            <Button size="sm" variant="primary" busy={operation === "start"} disabled={!canStart || !image} onClick={() => {
+            <Button size="sm" variant="primary" busy={operation === "start"} disabled={!canStart || !image || running.some((run) => run.image === image)} onClick={() => {
               void perform("start", "가상 머신을 시작하지 못했습니다", () => api.startVm(target, image));
             }}>VM 시작</Button>
           </div>
@@ -437,15 +480,59 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
               게스트 디스크의 변경 사항은 VM을 끄면 사라집니다.
             </p>
           )}
-          {vmId && status?.image && <p>시리얼 콘솔이 비어 있으면 Enter를 눌러 보세요.</p>}
+          {extra.some((r) => r.image) && <p>시리얼 콘솔이 비어 있으면 Enter를 눌러 보세요.</p>}
         </>
+      )}
+      {machines.length > 0 && (
+        <ul className="ss-vm-list" aria-label="영구 VM 목록">
+          {machines.map((machine) => {
+            const id = machine.machine_id;
+            const run = running.find((r) => r.machine_id === id);
+            const edit = canEdit(id);
+            const start = canStartMachine(machine);
+            const label = nameCounts.get(machine.name) === 1 ? machine.name : `${machine.name} ${id.slice(0, 8)}`;
+            return (
+              <li key={id} className="ss-vm-list__item">
+                <div className="ss-vm-list__main">
+                  <div className="ss-vm-dock__row">
+                    <strong>{machine.name}</strong>
+                    {machineTag(machine)}
+                    {!run && <Badge tone={state === "unknown" ? "warning" : "subtle"}>{state === "unknown" ? "확인 필요" : "전원 꺼짐"}</Badge>}
+                    {openButton(machine.name, id, null)}
+                    {machine.force_tcg && <Badge tone="warning">TCG 강제 사용</Badge>}
+                  </div>
+                  <span className="ss-muted">
+                    {VM_GUEST_LABELS[machine.guest ?? "linux"]} · {machine.cpus} vCPU · {machine.memory_mb} MiB · {machine.disk_gb} GiB · {machine.boot === "iso" ? "ISO 우선" : "디스크 우선"}
+                  </span>
+                  {!run && machine.iso && <span className="ss-muted">설정 ISO · {machine.iso}</span>}
+                  {run && controls(run, machine.name, machine)}
+                  {machine.force_tcg && state === "stopped" && !status?.tcg && (
+                    <span className="ss-muted">이 호스트에서 TCG를 사용할 수 없습니다.</span>
+                  )}
+                </div>
+                {!run && <div className="ss-vm-dock__row">
+                  <Button size="sm" variant="primary" aria-label={`${label} 시작`} busy={operation === `start:${id}`} disabled={!start} onClick={() => {
+                    void perform(`start:${id}`, "가상 머신을 시작하지 못했습니다", () => api.startVmMachine(target, id));
+                  }}>시작</Button>
+                  {supportsPhysicalDisks && (
+                    <Button size="sm" aria-label={`${label} 실제 디스크 연결 후 시작`} disabled={!start} onClick={() => setDialog({ type: "physical-disk", machine })}>
+                      실제 디스크 연결 후 시작
+                    </Button>
+                  )}
+                  <Button size="sm" aria-label={`${label} 설정`} disabled={!edit} onClick={() => setDialog({ type: "edit", machine })}>설정</Button>
+                  <Button size="sm" variant="ghost" aria-label={`${label} 삭제`} disabled={!edit} onClick={() => setDialog({ type: "delete", machine })}>삭제</Button>
+                </div>}
+              </li>
+            );
+          })}
+        </ul>
       )}
       {(dialog?.type === "create" || dialog?.type === "edit") && (
         <VmMachineDialog
           machine={dialog.type === "edit" ? dialog.machine : undefined}
           isos={isos}
           diskLimit={diskLimit}
-          graphics={!!status?.graphics}
+          graphics={!!hostGraphics}
           windowsHost={windowsHost}
           available={dialog.type === "edit" ? canEdit(dialog.machine.machine_id) : canCreate}
           onClose={closeDialog}
@@ -477,7 +564,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           title="가상 머신 삭제"
           tone="danger"
           confirmLabel="VM 삭제"
-          message={<p><strong>{dialog.machine.name}</strong> {machineTag(dialog.machine)} ({dialog.machine.disk_gb} GiB, {target.label})의 관리 디스크와 설정을 삭제합니다. 디스크의 데이터를 복구할 수 없습니다.</p>}
+          message={<p><strong>{dialog.machine.name}</strong> {machineTag(dialog.machine)} ({dialog.machine.disk_gb} GiB, {target.label})의 전용 가상 디스크와 설정을 삭제합니다. ISO와 실제 디스크는 삭제되지 않습니다. 디스크의 데이터를 복구할 수 없습니다.</p>}
           onClose={closeDialog}
           onConfirm={() => {
             if (!canEdit(dialog.machine.machine_id)) throw new Error("이 VM을 삭제하기 전에 실행 상태를 확인하세요.");
@@ -498,7 +585,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           onTargetChanged={reloadTargets}
           onClose={closeDialog}
           onRemove={(name) => {
-            if (!known || status?.iso === name || machines.some((machine) => machine.iso === name)) {
+            if (!known || runs.some((run) => run.iso === name) || allMachines.some((machine) => machine.iso === name)) {
               throw new Error("ISO를 삭제하기 전에 모든 VM에서 분리하세요.");
             }
             return perform("deleteISO", null, () => api.deleteVmIso(target, name));
@@ -510,13 +597,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           title={POWER_CONFIRMATIONS[dialog.action].title}
           tone="danger"
           confirmLabel={POWER_CONFIRMATIONS[dialog.action].label}
-          message={<p><strong>{dialog.name}</strong>의 {POWER_CONFIRMATIONS[dialog.action].warning}</p>}
+          message={<p><strong>{dialog.name}</strong> ({target.label}, 실행 {dialog.vmId.slice(0, 8)})의 {POWER_CONFIRMATIONS[dialog.action].warning}</p>}
           onClose={closeDialog}
           onConfirm={() => confirmPower(dialog.vmId, dialog.action)}
         />
       )}
       {dialog?.type === "graphics" && (
-        <VmGraphicsDialog target={target} vmId={dialog.vmId} name={dialog.name} guest={dialog.guest} available={vmId === dialog.vmId && !!status?.graphics} onClose={closeDialog} />
+        <VmGraphicsDialog target={target} vmId={dialog.vmId} name={dialog.name} guest={dialog.guest} available={running.some((r) => r.vm_id === dialog.vmId && r.graphics)} onClose={closeDialog} />
       )}
     </>
   );

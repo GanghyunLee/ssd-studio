@@ -64,6 +64,28 @@ RUNNING = {
 }
 
 
+def expected_status(state, target):
+    fields = (
+        "vm_id",
+        "machine_id",
+        "state",
+        "image",
+        "iso",
+        "accelerator",
+        "physical_disk",
+        "graphics",
+        "message",
+    )
+    return {
+        **state,
+        "environment_id": target,
+        "started_vm_id": None,
+        "host_accelerator": state["accelerator"],
+        "host_graphics": state["graphics"],
+        "instances": [{**{key: state[key] for key in fields}, "serial": True, "legacy": False}],
+    }
+
+
 def reply(data: object) -> ExecResult:
     return ExecResult(exit_code=0, stdout=json.dumps(data), stderr="", duration_ms=1)
 
@@ -92,7 +114,8 @@ def test_targets_and_ssh_launch(vm_api) -> None:
     assert windows["label"] == "win" and windows["platform"] == "windows"
     body = {"environment_id": target, "image": "boot.raw", "target_version": item["target_version"]}
     response = client.post(f"{API}/start", json=body)
-    assert response.json() == {**RUNNING, "environment_id": target}
+    data = response.json()
+    assert data == {**expected_status(RUNNING, target), "started_vm_id": RUNNING["vm_id"]}
     spec = run.await_args.args[0]
     assert "PRIVATE_API_KEY" in spec.unset_env
     assert {"-T", "BatchMode=yes", "StrictHostKeyChecking=yes", "ClearAllForwardings=yes"} <= set(
@@ -262,6 +285,12 @@ def test_vm_start_rejects_retargeted_ssh_host_before_connecting(vm_api) -> None:
     response = client.post(f"{API}/start", json={**body, "target_version": version})
     assert response.status_code == 409
     assert response.json()["error"]["code"] == "environment_changed"
+    for route in ("console", "stop"):
+        for stale in (version, None):
+            instance = {"environment_id": target, "target_version": stale, "vm_id": "old"}
+            assert client.post(f"{API}/{route}", json=instance).status_code == 409
+    params = {"environment_id": target, "target_version": version}
+    assert client.get(f"{API}/status", params=params).status_code == 409
     run.assert_not_called()
 
 
@@ -308,10 +337,9 @@ def test_vm_unknown_and_recovery(vm_api) -> None:
         data = studio.client.get(f"{API}/status", params={"environment_id": target}).json()
         assert data["state"] == "unknown" and data["vm_id"] is None
         assert "sensitive" not in data["message"]
-    assert studio.client.get(f"{API}/status", params={"environment_id": target}).json() == {
-        **RUNNING,
-        "environment_id": target,
-    }
+    assert studio.client.get(
+        f"{API}/status", params={"environment_id": target}
+    ).json() == expected_status(RUNNING, target)
     assert (
         studio.client.post(
             f"{API}/start",
@@ -334,7 +362,7 @@ def test_vm_console_requires_current_id_and_browser_session(vm_api, monkeypatch)
     )
     create = AsyncMock(return_value=session)
     monkeypatch.setattr(studio.services.terminals, "create_console", create)
-    body = {"environment_id": target, "vm_id": "old"}
+    body = {**_target(vm_api), "vm_id": "old"}
     assert client.post(f"{API}/console", json=body).status_code == 409
     create.assert_not_called()
     body["vm_id"] = "live-instance"
@@ -556,7 +584,8 @@ def test_persistent_vm_routes_use_fixed_host_actions(vm_api, route, action, data
     response = studio.client.post(f"{API}/{route}", json=body)
     assert response.status_code == 200
     assert response.json() == {
-        **state,
+        **expected_status(state, target),
+        "started_vm_id": state["vm_id"] if action == "machine_start" else None,
         "machines": [{**MACHINE, "machine_id": MACHINE_ID, "guest": "linux", "force_tcg": False}],
         "environment_id": target,
     }
@@ -852,3 +881,85 @@ sys.stdin.buffer.read()
         assert exc.value.code == 1003
     (spec,) = seen
     assert _host_action(spec) == ["graphics", "live-instance", False]
+
+
+def test_host_refuses_overlapping_physical_or_legacy_start(monkeypatch):
+    monkeypatch.setattr(vm_host, "machine", lambda _: {"machine_id": MACHINE_ID})
+    request = {"machine_id": MACHINE_ID}
+    runs = {"other": {"machine_id": "another", "physical_disk": PHYSICAL}}
+    with pytest.raises(vm_host.Conflict, match="실제 디스크"):
+        vm_host.start("machine_start", request, runs, PHYSICAL["id"])
+    with pytest.raises(vm_host.Conflict, match="이전 버전"):
+        vm_host.start("machine_start", request, {vm_host.LEGACY: RUNNING}, None)
+
+
+def test_legacy_live_record_and_unknown_lock(tmp_path, monkeypatch):
+    from contextlib import nullcontext
+
+    monkeypatch.chdir(tmp_path)
+    old = {"vm_id": MACHINE_ID, "image": "legacy.raw", "accelerator": "tcg"}
+    current = Mock(return_value=old)
+    monkeypatch.setattr(vm_host, "current", current, raising=False)
+    monkeypatch.setattr(vm_host, "monitor", lambda *_: nullcontext(), raising=False)
+    monkeypatch.setattr(vm_host, "mounted_iso", lambda *_: None, raising=False)
+    monkeypatch.setattr(vm_host, "command", lambda *_: {"running": True})
+    assert vm_host.inspect_runs()[vm_host.LEGACY]["vm_id"] == MACHINE_ID
+    current.side_effect = FileNotFoundError("instance.json")
+    assert vm_host.inspect_runs()[vm_host.LEGACY]["state"] == "unknown"
+
+
+def test_multi_instance_status_and_console_with_partial_recovery(vm_api, monkeypatch):
+    studio, target, run = vm_api
+    params = _target(vm_api)
+    healthy = {**RUNNING, "vm_id": "second", "serial": True}
+    broken = {"state": "unknown", "message": "QMP failure", "vm_id": None}
+    status = {
+        **RUNNING,
+        "vm_id": None,
+        "image": None,
+        "state": "unknown",
+        "instances": [broken, healthy],
+    }
+    run.return_value = reply(status)
+    client = studio.client
+    result = client.get(f"{API}/status", params=params).json()
+    assert result["state"] == "unknown" and result["vm_id"] is None
+    assert result["instances"][1]["vm_id"] == "second"
+    console = AsyncMock(
+        return_value=Terminal(
+            id="test",
+            vm_id="second",
+            title="console",
+            environment=Environment(id=target, label="host", kind="ssh", location="remote"),
+            created_at=datetime.now(UTC),
+        )
+    )
+    monkeypatch.setattr(studio.services.terminals, "create_console", console)
+    assert client.post(f"{API}/console", json={**params, "vm_id": "first"}).status_code == 409
+    assert client.post(f"{API}/console", json={**params, "vm_id": "second"}).status_code == 200
+    assert console.await_args is not None
+    assert console.await_args.kwargs["vm_id"] == "second"
+    run.return_value = reply({**status, "state": "running", "instances": [healthy, healthy]})
+    assert client.get(f"{API}/status", params=params).json()["state"] == "unknown"
+
+
+def test_snapshot_separates_live_acceleration_from_host_capabilities(monkeypatch):
+    monkeypatch.setattr(vm_host, "images", lambda *_: [])
+    monkeypatch.setattr(vm_host, "inventory", lambda: [])
+    monkeypatch.setattr(vm_host, "free_bytes", lambda: 4096)
+    caps = {"qemu": True, "accelerator": "kvm", "graphics": True, "qemu_img": False}
+    instance = {
+        "message": "TCG",
+        "vm_id": "one",
+        "accelerator": "tcg",
+        "state": "running",
+        "graphics": False,
+        "image": "x.raw",
+    }
+    single = vm_host.status({"a": instance}, caps)
+    assert single["host_graphics"] and not single["graphics"]
+    assert single["host_accelerator"] == "kvm" and single["accelerator"] == "tcg"
+    second = {**instance, "vm_id": "two", "image": "y.img"}
+    both = vm_host.status({"a": instance, "b": second}, caps, "two")
+    assert both["vm_id"] is None and both["image"] is None
+    assert both["started_vm_id"] == "two" and both["instances"] == [instance, second]

@@ -8,7 +8,7 @@ import { isDisksChanged, useDiskLists } from "../../state/disks";
 import { useStudioEvents } from "../../state/events";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
-import { useSelection } from "../../state/selection";
+import { useSelection, type VmTab } from "../../state/selection";
 import { isEnvironmentChanged, isTestDevicesChanged, useTerminals } from "../../state/terminals";
 import { useShell } from "../layout/shellContext";
 import { DeploymentDetails, DeploymentSummary } from "../artifacts/DeployArtifactDialog";
@@ -40,8 +40,13 @@ import { TerminalView } from "./TerminalView";
 export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {}) {
   const terminals = useTerminals();
   const { features } = useBootstrap();
-  const [vmOpen, setVmOpen] = useState(false);
-  const { activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal } = useSelection();
+  const [vmTabs, setVmTabs] = useState<VmTab[]>([]);
+  const {
+    activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal,
+    terminalView: view, setTerminalView: setView,
+  } = useSelection();
+  const vmOpen = view !== "terminal";
+  const vmTab = typeof view === "object" ? view : undefined;
   const { workspaces } = useProjects();
   const artifacts = useArtifacts(activeProject?.id ?? null);
   const artifactNames = useMemo(
@@ -63,9 +68,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
-  const diskTerminal = !vmOpen && activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
+  const diskTerminal = activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
   const disks = useDiskLists(diskTerminal ? [diskTerminal.environment.id] : []);
-  const activeId = vmOpen ? null : activeTerminal?.id ?? null;
+  const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
   // The latest list, for steps that run after an await.
   const terminalsRef = useRef(terminals.terminals);
@@ -109,7 +114,6 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
 
   const select = useCallback(
     (terminalId: string, focusTerminal: boolean) => {
-      setVmOpen(false);
       selectTerminal(terminalId);
       if (focusTerminal) requestFocus(terminalId);
     },
@@ -132,8 +136,26 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     }
   }
 
-  async function openVmConsole(environmentId: string, vmId: string) {
-    const terminal = await terminals.openVmConsole(environmentId, vmId, activeWorkspace?.id);
+  function openVm(tab: VmTab) {
+    setVmTabs((tabs) => tabs.some((item) => item.id === tab.id)
+      ? tabs.map((item) => item.id === tab.id ? tab : item)
+      : [...tabs, tab]);
+    setView(tab);
+    requestAnimationFrame(() => document.getElementById(terminalTabId(tab.id))?.focus());
+  }
+
+  function closeVm(id: string) {
+    const index = vmTabs.findIndex((item) => item.id === id);
+    setVmTabs(vmTabs.filter((item) => item.id !== id));
+    if (vmTab?.id !== id) return;
+    const next = vmTabs[index + 1] ?? vmTabs[index - 1];
+    setView(next ?? "manager");
+    if (next) document.getElementById(terminalTabId(next.id))?.focus();
+    else document.querySelector<HTMLButtonElement>(".ss-tabs__vm")?.focus();
+  }
+
+  async function openVmConsole(environmentId: string, vmId: string, version?: string | null) {
+    const terminal = await terminals.openVmConsole(environmentId, vmId, activeWorkspace?.id, version);
     select(terminal.id, true);
   }
 
@@ -259,17 +281,24 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     <section className="ss-terminals" aria-label="터미널" aria-hidden={covered || undefined} inert={covered || undefined}>
       <TerminalTabs
         terminals={visibleTerminals}
-        activeId={activeId}
+        activeId={vmTab?.id ?? activeId}
         unread={unread}
         connection={connection}
-        onSelect={select}
-        vmOpen={vmOpen}
-        onToggleVm={features.vm ? () => setVmOpen((open) => !open) : undefined}
+        onSelect={(id, focus) => {
+          const tab = vmTabs.find((item) => item.id === id);
+          if (tab) setView(tab);
+          else select(id, focus);
+        }}
+        vmTabs={vmTabs}
+        onCloseVm={closeVm}
+        vmOpen={vmOpen && !vmTab}
+        onToggleVm={features.vm ? () => setView(vmOpen && !vmTab ? "terminal" : "manager") : undefined}
         onRename={rename}
         onClose={requestClose}
         artifactName={(artifactId) => artifactNames.get(artifactId)}
         newTerminal={
           <NewTerminalMenu
+            onVm={features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
             onOpen={(environment) => void openTerminal(environment)}
             artifacts={artifacts}
             onRunArtifact={runFromMenu}
@@ -362,7 +391,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           </div>
         </section>
       )}
-      {features.vm && <VmDock active={vmOpen && !covered} onOpenConsole={openVmConsole} />}
+      {features.vm && <VmDock active={vmOpen && !covered} tab={vmTab}
+        createRequested={view === "create"} onCreatedDialog={() => setView("manager")}
+        onOpenVm={openVm} onOpenConsole={openVmConsole} />}
       {closing && (
         <ConfirmDialog
           title="터미널 닫기"

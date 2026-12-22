@@ -36,11 +36,11 @@ if TYPE_CHECKING:
         machine_dir,
         media,
         monitor,
-        new_record,
         physical_options,
         read_json,
         resolve_physical_disk,
         resume_physical,
+        run_folder,
         runtime_file,
     )
     from ssd_studio.services.vm_win_storage import (
@@ -312,19 +312,19 @@ def control_lock_file(handle, release=False):
     msvcrt.locking(handle.fileno(), msvcrt.LK_UNLCK if release else msvcrt.LK_LOCK, 1)
 
 
-def current():
-    with _win_mutex("live") as free:
+def current(folder):
+    with _win_mutex("live" + folder.name) as free:
         if not free:
-            record = read_json(RECORD)
+            record = read_json(folder / RECORD)
             if not record["machine_id"] or record["accelerator"] not in ("whpx", "tcg"):
                 raise ValueError("Windows VM 실행 기록이 잘못되었습니다.")
             return record
         try:
-            with connect("qmp.sock"):
+            with connect((folder / "qmp.sock").as_posix()):
                 raise ValueError("관리자 잠금이 없는 QMP를 발견했습니다.")
         except ConnectionRefusedError:
             # Revoke a launch that lost its SSH client before taking the live lock.
-            Path("pending.json").unlink(missing_ok=True)
+            (folder / "pending.json").unlink(missing_ok=True)
             return None
 
 
@@ -375,13 +375,13 @@ def _qemu_error(log):
     return Conflict(log.read(512).decode(errors="replace") or "Windows QEMU가 종료되었습니다.")
 
 
-def _resume_guarded(proc, record, log):
+def _resume_guarded(proc, record, log, folder):
     deadline = time.monotonic() + _QMP_START_TIMEOUT
     while time.monotonic() < deadline:
         if proc.poll() is not None:
             raise _qemu_error(log)
         try:
-            with monitor(record["vm_id"]) as stream:
+            with monitor(record["vm_id"], folder) as stream:
                 resume_physical(stream, record)
             return
         except (ConnectionRefusedError, ConnectionResetError):
@@ -389,7 +389,7 @@ def _resume_guarded(proc, record, log):
     raise TimeoutError("Windows VM 실제 디스크의 QMP 준비 대기 시간이 초과되었습니다.")
 
 
-def _run_guarded(record):
+def _run_guarded(record, folder):
     _attach_job()
     config = machine(record["machine_id"])
     if config["iso"] != record["iso"] or config["inode"] != record["disk_id"]:
@@ -427,12 +427,12 @@ def _run_guarded(record):
             record["physical_filename"] = physical["path"]
             args.extend(physical_options(config, physical["path"]))
         else:
-            write_json(RECORD, record)
-            original = RECORD.stat().st_ino
-        log = stack.enter_context(runtime_file("launch.log"))
+            write_json(folder / RECORD, record)
+            original = (folder / RECORD).stat().st_ino
+        log = stack.enter_context(runtime_file(folder / "launch.log"))
         log.truncate(0)
         with subprocess.Popen(
-            [*args, *_channels("")],
+            [*args, *_channels(folder.name + "/")],
             stdin=subprocess.DEVNULL,
             stdout=subprocess.DEVNULL,
             stderr=log,
@@ -455,9 +455,9 @@ def _run_guarded(record):
         ) as proc:
             try:
                 if selection:
-                    _resume_guarded(proc, record, log)
-                    write_json(RECORD, record)
-                    original = RECORD.stat().st_ino
+                    _resume_guarded(proc, record, log, folder)
+                    write_json(folder / RECORD, record)
+                    original = (folder / RECORD).stat().st_ino
             except BaseException:
                 with suppress(OSError):
                     proc.kill()
@@ -469,8 +469,8 @@ def _run_guarded(record):
                     proc.wait(timeout=0.5)
                 except subprocess.TimeoutExpired:
                     with suppress(OSError, Conflict, ValueError):
-                        if RECORD.stat().st_ino != original:
-                            updated = read_json(RECORD)
+                        if (folder / RECORD).stat().st_ino != original:
+                            updated = read_json(folder / RECORD)
                             if (
                                 updated.get("vm_id") == record["vm_id"]
                                 and updated.get("iso") is None
@@ -486,10 +486,11 @@ def _guardian(vm_id):
     enter_run_dir()
     if Path.cwd() != manager_dir:
         raise ValueError("VM 관리 폴더가 바뀌었습니다.")
-    with _win_mutex("live") as free:
+    folder = run_folder(vm_id)
+    with pin_directory(folder), _win_mutex("live" + folder.name) as free:
         if not free:
             return
-        pending = Path("pending.json")
+        pending = folder / "pending.json"
         if not pending.exists():
             return
         record = read_json(pending)
@@ -497,9 +498,9 @@ def _guardian(vm_id):
             return
         pending.unlink()
         try:
-            _run_guarded(record)
+            _run_guarded(record, folder)
         except Exception as exc:
-            write_json(Path("failure.json"), {"vm_id": vm_id, "error": str(exc)[:512]})
+            write_json(folder / "failure.json", {"vm_id": vm_id, "error": str(exc)[:512]})
 
 
 # WMI owns the process creation, independent of the requesting Studio Job and
@@ -519,18 +520,17 @@ exit $result.ReturnValue
 """
 
 
-def launch(image, config, caps, physical_disk_id=None):
+def launch(image, config, caps, physical_disk_id, folder, record):
     if image or not config:
         raise Conflict("Windows에서는 영구 가상 머신만 실행할 수 있습니다.")
-    record = new_record(None, config, caps)
     vm_id = record["vm_id"]
     record["disk_id"] = config["inode"]
     if physical_disk_id:
         record["physical_disk_id"] = physical_disk_id
-    script = Path(f"manager-{vm_id}.py")
-    failure = Path("failure.json")
+    script = folder / "manager.py"
+    failure = folder / "failure.json"
     failure.unlink(missing_ok=True)
-    write_json(Path("pending.json"), record)
+    write_json(folder / "pending.json", record)
     try:
         common, windows = globals()["COMMON"], globals()["WINDOWS"]
         with script.open("xb") as out:
@@ -565,12 +565,12 @@ def launch(image, config, caps, physical_disk_id=None):
             try:
                 # The guardian owns QMP until it verifies and resumes the guest.
                 # The instance record is published only after it releases QMP.
-                if physical_disk_id and read_json(RECORD).get("vm_id") != vm_id:
+                if physical_disk_id and read_json(folder / RECORD).get("vm_id") != vm_id:
                     time.sleep(0.05)
                     continue
-                with monitor(vm_id) as stream:
+                with monitor(vm_id, folder) as stream:
                     command(stream, "query-status")
-                    return read_json(RECORD)
+                    return read_json(folder / RECORD)
             except (FileNotFoundError, ConnectionRefusedError, ConnectionResetError):
                 time.sleep(0.05)
         raise TimeoutError("Windows VM 관리자와 QMP 시작 대기 시간 초과")

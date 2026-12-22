@@ -11,6 +11,7 @@ from typing import TYPE_CHECKING
 
 import pytest
 
+from ssd_studio.errors import ConflictError
 from ssd_studio.services import vms as vm_module
 
 if TYPE_CHECKING:
@@ -125,6 +126,24 @@ async def test_windows_vm_recovers_after_loopback_ssh_restart(
         assert status.state == "running" and status.vm_id, status.message
         assert status.physical_disk == selection
         vm_id = status.vm_id
+        # The same account is accessible via both SSH and the local launcher.
+        with pytest.raises(ConflictError, match="실행 중"):
+            await vms.start_machine(local, {"machine_id": machine_id})
+        saved = await vms.create_machine(
+            local,
+            {
+                "name": "other",
+                "iso": name,
+                "boot": "iso",
+                "memory_mb": 256,
+                "cpus": 1,
+                "disk_gb": 1,
+            },
+        )
+        other = next(m.machine_id for m in saved.machines if m.machine_id != machine_id)
+        with pytest.raises(ConflictError, match="실제 디스크"):
+            await vms.start_machine(local, {**request, "machine_id": other})
+        await vms.delete_machine(local, {"machine_id": other, "confirmed": True})
         allow("graphics", vm_id)
 
         async with vms.open_graphics(environment_id, vm_id, version) as pipe:

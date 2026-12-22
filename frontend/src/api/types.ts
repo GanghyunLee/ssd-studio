@@ -251,7 +251,25 @@ export interface VmPhysicalDisk {
   blocked_reason?: string | null;
 }
 
+export interface VmRun {
+  vm_id: string | null;
+  state: "running" | "unknown";
+  machine_id: string | null;
+  image: string | null;
+  iso: string | null;
+  physical_disk?: VmPhysicalDisk | null;
+  accelerator: "kvm" | "whpx" | "tcg" | null;
+  graphics: boolean;
+  serial: boolean;
+  legacy?: boolean;
+  message: string;
+}
+
 export interface VmStatus {
+  instances?: VmRun[];
+  started_vm_id?: string | null;
+  host_accelerator?: VmRun["accelerator"];
+  host_graphics?: boolean;
   environment_id: string;
   state: "running" | "stopped" | "unknown";
   vm_id: string | null;

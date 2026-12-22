@@ -4,10 +4,11 @@ import {
   useEffect,
   useMemo,
   useReducer,
+  useState,
   type Dispatch,
   type ReactNode,
 } from "react";
-import type { Project, Terminal, Workspace } from "../api";
+import type { Project, Terminal, VmTarget, Workspace } from "../api";
 import { useProjects } from "./projects";
 import {
   initialSelection,
@@ -24,7 +25,19 @@ import { terminalsForWorkspace } from "./terminalsReducer";
 
 const STORAGE_KEY = "selection";
 
+export interface VmTab {
+  id: string;
+  target: VmTarget;
+  name: string;
+  machineId: string | null;
+  vmId: string | null;
+}
+
+type TerminalView = "terminal" | "manager" | "create" | VmTab;
+
 interface SelectionContextValue {
+  terminalView: TerminalView;
+  setTerminalView: (view: TerminalView) => void;
   state: SelectionState;
   dispatch: Dispatch<SelectionAction>;
   activeProject: Project | null;
@@ -38,6 +51,8 @@ interface SelectionContextValue {
 const SelectionContext = createContext<SelectionContextValue | null>(null);
 
 export function SelectionProvider({ children }: { children: ReactNode }) {
+  // A VM view must never supply a background shell to the agent.
+  const [terminalView, setTerminalView] = useState<TerminalView>("terminal");
   const [state, dispatch] = useReducer(
     selectionReducer,
     undefined,
@@ -80,7 +95,9 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
     () => terminalsForWorkspace(terminals.terminals, activeWorkspace?.id ?? null, knownWorkspaceIds),
     [terminals.terminals, activeWorkspace?.id, knownWorkspaceIds],
   );
-  const activeTerminal = pickActiveTerminal(visibleTerminals, state.terminalByScope[scope]);
+  const activeTerminal = terminalView === "terminal"
+    ? pickActiveTerminal(visibleTerminals, state.terminalByScope[scope])
+    : null;
 
   const value = useMemo<SelectionContextValue>(
     () => ({
@@ -90,9 +107,14 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
       activeWorkspace,
       visibleTerminals,
       activeTerminal,
-      selectTerminal: (terminalId) => dispatch({ type: "selectTerminal", scope, terminalId }),
+      terminalView,
+      setTerminalView,
+      selectTerminal: (terminalId) => {
+        setTerminalView("terminal");
+        dispatch({ type: "selectTerminal", scope, terminalId });
+      },
     }),
-    [state, activeProject, activeWorkspace, visibleTerminals, activeTerminal, scope],
+    [state, activeProject, activeWorkspace, visibleTerminals, activeTerminal, terminalView, scope],
   );
   return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
 }

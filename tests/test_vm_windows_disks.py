@@ -150,7 +150,7 @@ def test_guardian_resumes_physical_guest_before_publishing_record(adapter, monke
         calls.append("start")
         return FakeQemu()
 
-    def resume(proc, record, log):
+    def resume(proc, record, log, folder):
         assert not instance.exists()
         assert record["physical_disk"] == disk
         assert record["physical_filename"] == disk["path"]
@@ -190,7 +190,8 @@ def test_guardian_resumes_physical_guest_before_publishing_record(adapter, monke
             "disk_id": config["inode"],
             "iso": None,
             "physical_disk_id": disk["id"],
-        }
+        },
+        tmp_path,
     )
 
     assert calls == ["start", "resume", "publish"]

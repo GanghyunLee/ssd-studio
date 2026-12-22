@@ -230,7 +230,8 @@ async def _start_vm(services: StudioServices, environment_id: str) -> str:
 async def _open_console(
     services: StudioServices, environment_id: str, vm_id: str, char: str
 ) -> str:
-    terminal = await services.vms.console(environment_id, vm_id)
+    version = next(t.target_version for t in services.vms.targets() if t.id == environment_id)
+    terminal = await services.vms.console(environment_id, vm_id, target_version=version)
     assert terminal.vm_id == vm_id and terminal.environment.id == environment_id
     await _guest_reply(services, terminal.id, char)
     return terminal.id
@@ -262,7 +263,7 @@ async def test_wsl_qemu_serial_lifecycle(
             with pytest.raises(ConflictError):
                 await vm_studio.vms.start(WSL_ID, rejected)
         vm_id = await _start_vm(vm_studio, WSL_ID)
-        run = wsl_host.home / ".local/share/ssd-studio/vm/run"
+        run = wsl_host.home / ".local/share/ssd-studio/vm/run" / f"vm-{vm_id}"
         assert wsl_host.run("stat", "-c", "%a", str(run)) == "700"
         for name in ("qmp.sock", "serial.sock"):
             wsl_host.run("test", "-S", str(run / name))
@@ -286,8 +287,7 @@ async def test_wsl_qemu_serial_lifecycle(
         wsl_host.run("mv", qmp, qmp + ".hidden")
         try:
             assert (await vm_studio.vms.status(WSL_ID)).state == "unknown"
-            with pytest.raises(ConflictError):
-                await vm_studio.vms.start(WSL_ID, IMAGE)
+            assert (await vm_studio.vms.start(WSL_ID, IMAGE)).state == "unknown"
         finally:
             wsl_host.run("mv", qmp + ".hidden", qmp)
         first = await _open_console(vm_studio, WSL_ID, vm_id, "a")
@@ -473,7 +473,7 @@ async def test_ssh_qemu_recovers_same_vm_after_disconnect(
         await server.stop()
         assert (await vm_studio.vms.status(environment_id)).state == "unknown"
         assert (await vm_studio.vms.start(environment_id, IMAGE, version)).state == "unknown"
-        assert (await vm_studio.vms.stop(environment_id, vm_id)).state == "unknown"
+        assert (await vm_studio.vms.stop(environment_id, vm_id, version)).state == "unknown"
         await server.start()
         recovered = await vm_studio.vms.status(environment_id)
         assert recovered.state == "running", recovered.message
@@ -481,7 +481,7 @@ async def test_ssh_qemu_recovers_same_vm_after_disconnect(
         with pytest.raises(ConflictError):
             await vm_studio.vms.start(environment_id, IMAGE, version)
         assert await _open_console(vm_studio, environment_id, vm_id, "y") != console
-        assert (await vm_studio.vms.stop(environment_id, vm_id)).state == "stopped"
+        assert (await vm_studio.vms.stop(environment_id, vm_id, version)).state == "stopped"
     finally:
         await _cleanup_vm(vm_studio)
 
@@ -671,7 +671,7 @@ async def test_persistent_alpine_wsl_install_and_ssh_recovery(
         await server.start()
         assert (await studio.vms.status(ssh_id)).vm_id == disk_vm_id
 
-        reconnected = await studio.vms.console(ssh_id, disk_vm_id)
+        reconnected = await studio.vms.console(ssh_id, disk_vm_id, target_version=version)
         assert reconnected.id != terminal.id
         guest = AlpineConsole(studio, reconnected.id)
         await guest.run("grep -qx ssd-studio-persistent /root/ssd-live.txt")
@@ -681,7 +681,7 @@ async def test_persistent_alpine_wsl_install_and_ssh_recovery(
         restarted = await studio.vms.start_machine(ssh_id, machine, version)
         restart_id = restarted.vm_id
         assert restarted.state == "running" and restart_id and restart_id != disk_vm_id, restarted
-        terminal = await studio.vms.console(ssh_id, restart_id)
+        terminal = await studio.vms.console(ssh_id, restart_id, target_version=version)
         guest = AlpineConsole(studio, terminal.id)
         await guest.login(installed=True)
         await guest.run("grep -qx ssd-studio-persistent /root/ssd-live.txt")
@@ -779,7 +779,7 @@ async def test_wsl_vm_storage_guards(
             await vms.stop(WSL_ID, state.vm_id)
         with pytest.raises(ConflictError):
             await vms.update_machine(WSL_ID, {**config, "machine_id": machine_id})
-        metadata = root / "run" / "instance.json"
+        metadata = root / "run" / f"vm-{state.vm_id}" / "instance.json"
         previous = wsl_host.run("cat", str(metadata))
         try:
             wsl_host.write(metadata, previous.replace(machine_id, second.machines[1].machine_id))
@@ -790,3 +790,58 @@ async def test_wsl_vm_storage_guards(
         assert (await vms.status(WSL_ID)).machine_id == machine_id
     finally:
         await _cleanup_vm(vm_studio)
+
+
+async def test_wsl_parallel_start_and_partial_recovery(
+    wsl_host: WslHost, vm_studio: StudioServices, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    _isolate_launch(monkeypatch, wsl_host)
+    vms = vm_studio.vms
+    root = wsl_host.home / ".local/share/ssd-studio/vm/run"
+
+    async def chunks():
+        yield bytes(2048)
+
+    name = (await vms.upload_iso(WSL_ID, "shared.iso", 2048, chunks())).name
+    config: VmPayload = {
+        "name": "A",
+        "iso": name,
+        "boot": "iso",
+        "cpus": 1,
+        "disk_gb": 1,
+        "memory_mb": 256,
+    }
+    await vms.create_machine(WSL_ID, config)
+    saved = await vms.create_machine(WSL_ID, {**config, "name": "B"})
+    a: VmPayload = {"machine_id": saved.machines[0].machine_id}
+    b: VmPayload = {"machine_id": saved.machines[1].machine_id}
+    try:
+        results = await asyncio.gather(
+            vms.start_machine(WSL_ID, a), vms.start_machine(WSL_ID, a), return_exceptions=True
+        )
+        assert sum(isinstance(r, ConflictError) for r in results) == 1, results
+        first = next(r.started_vm_id for r in results if isinstance(r, VmStatus))
+        second = (await vms.start_machine(WSL_ID, b)).started_vm_id
+        assert first and second and first != second
+        metadata = root / f"vm-{first}" / "instance.json"
+        previous = wsl_host.run("cat", str(metadata))
+        try:
+            wsl_host.write(metadata, previous.replace(first, second))
+            partial = await vms.status(WSL_ID)
+            assert partial.state == "unknown" and partial.vm_id is None
+            assert {run.vm_id for run in partial.instances} == {None, second}
+            assert (await vms.delete_machine(WSL_ID, {**a, "confirmed": True})).state == "unknown"
+            terminal = await vms.console(WSL_ID, second)
+            await vm_studio.terminals.close(terminal.id)
+            with pytest.raises(ConflictError):
+                await vms.power(WSL_ID, {"action": "reset", "vm_id": first, "confirmed": True})
+        finally:
+            wsl_host.write(metadata, previous)
+        status = await vms.power(WSL_ID, {"action": "eject", "vm_id": first})
+        assert {run.vm_id: run.iso for run in status.instances} == {first: None, second: name}
+        with pytest.raises(ConflictError):
+            await vms.delete_iso(WSL_ID, {"name": name, "confirmed": True})
+    finally:
+        for run in (await vms.status(WSL_ID)).instances:
+            if run.vm_id:
+                await vms.power(WSL_ID, {"action": "force", "vm_id": run.vm_id, "confirmed": True})
