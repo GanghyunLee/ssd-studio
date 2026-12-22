@@ -1,4 +1,6 @@
-"""Opt-in Linux x86-64 guest test. No host block devices, guest network or root needed.
+"""Opt-in Linux x86-64 guest test for two synthetic NVMe profiles.
+
+No host block devices, guest network or root needed.
 
 Prepare vmlinuz-virt and modloop-virt (Alpine 3.23.8 x86_64 netboot, 6.18.60-0-virt)
 from https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/netboot/
@@ -17,11 +19,43 @@ import struct
 import subprocess
 import sys
 import tempfile
+from dataclasses import dataclass
 from pathlib import Path
 
 KERNEL_SHA = "0c41150f2c75a1edf0456ffeb54880837fd9cba86cbf3a351c4a1c94b6ab7978"
 MODLOOP_SHA = "37cd6d77a271f8b99e0e019a5998ccc6c498687be017603de4db59304a4e520b"
 MODULES = "modules/6.18.60-0-virt/kernel/drivers/nvme/host"
+
+
+@dataclass(frozen=True)
+class SyntheticProfile:
+    name: str
+    identify: bytes
+    smart: bytes
+
+
+def _synthetic_profile(name: str, temperature: int, marker: int) -> SyntheticProfile:
+    # Keep the controller fields used by Linux compatible with QEMU's namespace.
+    identify = bytearray(4096)
+    struct.pack_into("<HH", identify, 0, 0x1B36, 0x1AF4)
+    identify[4:24] = name.encode("ascii").ljust(20)
+    identify[24:64] = b"Studio NVMe".ljust(40)
+    identify[64:72] = b"1.0".ljust(8)
+    identify[77] = 7  # MDTS
+    struct.pack_into("<I", identify, 80, 0x10400)
+    identify[512], identify[513], identify[516] = 0x66, 0x44, 1  # SQES, CQES, NN
+    identify[-1] = marker  # Controller vendor-specific data
+    smart = bytearray(512)
+    struct.pack_into("<H", smart, 1, temperature)
+    smart[32], smart[-1] = marker, marker
+    return SyntheticProfile(name, bytes(identify), bytes(smart))
+
+
+SYNTHETIC_PROFILES = (
+    _synthetic_profile("synthetic-a", temperature=295, marker=0xAB),
+    _synthetic_profile("synthetic-b", temperature=312, marker=0x4D),
+)
+
 
 # This binary only runs as the initramfs init inside the guest.
 INIT = r"""
@@ -46,6 +80,20 @@ static void load(const char *name) {
     close(fd);
 }
 
+static void admin(int fd, const char *name, struct nvme_admin_cmd *cmd) {
+    unsigned char *data = (unsigned char *)cmd->addr;
+    memset(data, 0xa5, cmd->data_len);
+    int status = ioctl(fd, NVME_IOCTL_ADMIN_CMD, cmd);
+    if (status < 0) perror(name);
+    printf("NVME %s %d", name, status);
+    if (status == 0) {
+        putchar(' ');
+        for (unsigned int i = 0; i < cmd->data_len; ++i)
+            printf("%02x", (unsigned int)data[i]);
+    }
+    putchar('\n');
+}
+
 int main(void) {
     if (getpid() != 1) return 1;
     mkdir("/dev", 0755);
@@ -53,7 +101,7 @@ int main(void) {
     int tty = open("/dev/console", O_RDWR);
     dup2(tty, 1);
     dup2(tty, 2);
-    setbuf(stdout, NULL);
+    setvbuf(stdout, NULL, _IOLBF, BUFSIZ);
     load("/nvme-core.ko");
     load("/nvme.ko");
     int disk = -1;
@@ -71,23 +119,16 @@ int main(void) {
         .opcode=6, .cdw10=1, .addr=(unsigned long long)identify,
         .data_len=sizeof(identify), .timeout_ms=5000
     };
-    if (ioctl(fd, NVME_IOCTL_ADMIN_CMD, &identify_cmd) || memcmp(identify+4, "FROZEN", 6))
-        return 5;
-    puts("Identify: FROZEN");
-    unsigned char data[512], expected[512] = {[1]=39, [2]=1, [32]=171, [511]=240};
+    admin(fd, "identify", &identify_cmd);
+    unsigned char data[512];
     struct nvme_admin_cmd cmd = {
         .opcode=2, .nsid=0xffffffff, .cdw10=(127 << 16) | 2,
         .addr=(unsigned long long)data, .data_len=sizeof(data), .timeout_ms=5000
     };
-    for (int i = 0; i < 2; ++i) {
-        memset(data, 0, sizeof(data));
-        int status = ioctl(fd, NVME_IOCTL_ADMIN_CMD, &cmd);
-        printf("SMART status=%d temperature=%d K\n", status, data[1] + (data[2] << 8));
-        if (status || memcmp(data, expected, sizeof(data))) return 3;
-    }
+    admin(fd, "smart-1", &cmd);
+    admin(fd, "smart-2", &cmd);
     cmd.cdw10 = (127 << 16) | 3;
-    if (ioctl(fd, NVME_IOCTL_ADMIN_CMD, &cmd) != 7) return 4;
-    puts("PASS: SMART repeated and undefined log aborted");
+    admin(fd, "undefined-log", &cmd);
     reboot(RB_POWER_OFF);
     return 0;
 }
@@ -101,45 +142,50 @@ def _entry(name: str, data: bytes, ino: int) -> bytes:
     return header + bytes(-len(header) % 4) + data + bytes(-len(data) % 4)
 
 
-def verify(executable: Path, kernel: Path, modloop: Path) -> None:
-    if sys.platform != "linux" or os.geteuid() == 0:
-        raise SystemExit("Use a non-root Linux account.")
-    for path, digest in [(kernel, KERNEL_SHA), (modloop, MODLOOP_SHA)]:
-        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
-            raise SystemExit(f"Unexpected Alpine image: {path}")
-    with tempfile.TemporaryDirectory() as home, tempfile.TemporaryFile(dir=home) as profile:
-        root = Path(home)
-        env = {"HOME": home, "PATH": os.environ["PATH"], "TMPDIR": home}
-        subprocess.run(
-            ["gcc", "-static", "-Os", "-x", "c", "-", "-o", root / "init"],
-            input=INIT.encode(),
-            check=True,
-            cwd=root,
-            env=env,
-        )
-        archive = _entry("init", (root / "init").read_bytes(), 1)
-        for index, name in enumerate(("nvme-core.ko", "nvme.ko"), start=2):
-            module = subprocess.check_output(
-                ["unsquashfs", "-cat", modloop, f"{MODULES}/{name}"], cwd=root, env=env
+def _check_response(
+    output: list[str], profile: str, command: str, label: str, expected: bytes | None
+) -> None:
+    prefix = f"NVME {label} "
+    record = next((line[len(prefix) :] for line in output if line.startswith(prefix)), "")
+    status, _, data = record.partition(" ")
+    expected_status, status_name = (7, "Abort") if expected is None else (0, "Success")
+    context = (
+        f"{profile} {command}: expected completion status {expected_status} ({status_name}), "
+        f"actual {status or 'missing'}"
+    )
+    if status != str(expected_status):
+        raise SystemExit(context)
+    if expected is None:
+        return
+    try:
+        actual = bytes.fromhex(data)
+    except ValueError as exc:
+        raise SystemExit(f"{context}; invalid response hex") from exc
+    if len(actual) != len(expected):
+        raise SystemExit(f"{context}; expected {len(expected)} response bytes, got {len(actual)}")
+    for offset, (wanted, received) in enumerate(zip(expected, actual, strict=True)):
+        if wanted != received:
+            raise SystemExit(
+                f"{context}; first differing byte at offset {offset:#x}, "
+                f"expected {wanted:#04x}, got {received:#04x}"
             )
-            archive += _entry(name, module, index)
-        (root / "initramfs").write_bytes(archive + _entry("TRAILER!!!", b"", 4))
+
+
+def _verify_profile(
+    executable: Path, kernel: Path, root: Path, env: dict[str, str], expected: SyntheticProfile
+) -> None:
+    with tempfile.TemporaryFile(dir=root) as profile:
         profile.write(struct.pack("<8sI", b"SSDFDR01", 2))
-        # Synthetic Identify Controller. Identify Namespace remains QEMU's own.
-        identify = bytearray(4096)
-        struct.pack_into("<HH", identify, 0, 0x1B36, 0x1AF4)
-        identify[4:24] = b"FROZEN".ljust(20)
-        identify[24:64] = b"Studio NVMe".ljust(40)
-        identify[64:72] = b"1.0".ljust(8)
-        identify[77] = 7  # MDTS
-        struct.pack_into("<I", identify, 80, 0x10400)
-        identify[512], identify[513], identify[516] = 0x66, 0x44, 1  # SQES, CQES, NN
-        profile.write(struct.pack("<8IQ4I", 6, 0, 1, 0, 0, 0, 0, 0, 0, 4096, 0, 0, 4096))
-        profile.write(identify)
-        data = bytearray(512)
-        data[1], data[2], data[32], data[511] = 39, 1, 171, 240
-        profile.write(struct.pack("<8IQ4I", 2, 0xFFFFFFFF, 2, 0, 0, 0, 0, 0, 0, 512, 0, 0, 512))
-        profile.write(data)
+        for opcode, nsid, cdw10, data in (
+            (6, 0, 1, expected.identify),
+            (2, 0xFFFFFFFF, 2, expected.smart),
+        ):
+            profile.write(
+                struct.pack(
+                    "<8IQ4I", opcode, nsid, cdw10, 0, 0, 0, 0, 0, 0, len(data), 0, 0, len(data)
+                )
+            )
+            profile.write(data)
         profile.flush()
         device = f"nvme,drive=stub,serial=STUDIO,ssd-profile=/proc/self/fd/{profile.fileno()}"
         args = [
@@ -169,23 +215,59 @@ def verify(executable: Path, kernel: Path, modloop: Path) -> None:
             "-device",
             device,
         ]
-        result = subprocess.run(
-            args,
+        try:
+            result = subprocess.run(
+                args,
+                cwd=root,
+                env=env,
+                stdin=subprocess.DEVNULL,
+                pass_fds=(profile.fileno(),),
+                stdout=subprocess.PIPE,
+                stderr=subprocess.STDOUT,
+                timeout=90,
+                check=False,
+            )
+        except subprocess.TimeoutExpired as exc:
+            raise SystemExit(f"{expected.name}: QEMU did not shut down within 90 seconds") from exc
+
+    output = result.stdout.decode(errors="replace").splitlines()
+    for line in output:
+        if not line.startswith("NVME "):
+            print(f"{expected.name}: {line}")
+    _check_response(output, expected.name, "Identify Controller", "identify", expected.identify)
+    _check_response(output, expected.name, "SMART/Health #1", "smart-1", expected.smart)
+    _check_response(output, expected.name, "SMART/Health #2", "smart-2", expected.smart)
+    _check_response(output, expected.name, "Get Log Page (LID 0x03)", "undefined-log", None)
+    if result.returncode:
+        raise SystemExit(f"{expected.name}: QEMU exited with status {result.returncode}")
+    print(f"{expected.name}: PASS (Identify Controller, SMART/Health twice, undefined log Abort)")
+
+
+def verify(executable: Path, kernel: Path, modloop: Path) -> None:
+    if sys.platform != "linux" or os.geteuid() == 0:
+        raise SystemExit("Use a non-root Linux account.")
+    for path, digest in [(kernel, KERNEL_SHA), (modloop, MODLOOP_SHA)]:
+        if hashlib.sha256(path.read_bytes()).hexdigest() != digest:
+            raise SystemExit(f"Unexpected Alpine image: {path}")
+    with tempfile.TemporaryDirectory() as home:
+        root = Path(home)
+        env = {"HOME": home, "PATH": os.environ["PATH"], "TMPDIR": home}
+        subprocess.run(
+            ["gcc", "-static", "-Os", "-x", "c", "-", "-o", root / "init"],
+            input=INIT.encode(),
+            check=True,
             cwd=root,
             env=env,
-            stdin=subprocess.DEVNULL,
-            pass_fds=(profile.fileno(),),
-            stdout=subprocess.PIPE,
-            stderr=subprocess.STDOUT,
-            timeout=90,
-            check=False,
         )
-        print(result.stdout.decode(errors="replace"))
-        if (
-            result.returncode
-            or b"PASS: SMART repeated and undefined log aborted" not in result.stdout
-        ):
-            raise SystemExit("NVMe guest verification failed")
+        archive = _entry("init", (root / "init").read_bytes(), 1)
+        for index, name in enumerate(("nvme-core.ko", "nvme.ko"), start=2):
+            module = subprocess.check_output(
+                ["unsquashfs", "-cat", modloop, f"{MODULES}/{name}"], cwd=root, env=env
+            )
+            archive += _entry(name, module, index)
+        (root / "initramfs").write_bytes(archive + _entry("TRAILER!!!", b"", 4))
+        for profile in SYNTHETIC_PROFILES:
+            _verify_profile(executable, kernel, root, env, profile)
 
 
 if __name__ == "__main__":

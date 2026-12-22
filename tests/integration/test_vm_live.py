@@ -37,6 +37,8 @@ from ssd_studio.services.vms import VmPayload, VmStatus
 from ssd_studio.terminal import StateEvent
 from ssd_studio.terminal.pty_pipe import PipeProcess
 
+from .verify_ssd_guest import SYNTHETIC_PROFILES
+
 if TYPE_CHECKING:
     from conftest import SshKeys
 
@@ -230,36 +232,57 @@ async def test_freeze_dry_wsl(
             "disk_gb": 1,
         },
     )
-    rule = Rule(
-        opcode=2,
-        nsid=0xFFFFFFFF,
-        cdw=[2, 0, 0, 0, 0, 0],
-        offset=0,
-        length=512,
-        payload="",
-        status=0,
-        data="ab" * 512,
-    )
-    profile = vm_studio.profiles.create(ProfileDraft(name="테스트", rules=[rule]))
-    try:
-        result = await vms.start_machine(
-            WSL_ID,
-            {
-                "machine_id": created.machines[0].machine_id,
-                "ssd_profile_id": profile.id,
-                "ssd_profile_revision": profile.revision,
-                "confirmed": True,
-            },
+    profiles = [
+        vm_studio.profiles.create(
+            ProfileDraft(
+                name=fixture.name,
+                rules=[
+                    Rule(
+                        opcode=opcode,
+                        nsid=nsid,
+                        cdw=[cdw10, 0, 0, 0, 0, 0],
+                        offset=0,
+                        length=len(data),
+                        payload="",
+                        status=0,
+                        data=data.hex(),
+                    )
+                    for opcode, nsid, cdw10, data in (
+                        (6, 0, 1, fixture.identify),
+                        (2, 0xFFFFFFFF, 2, fixture.smart),
+                    )
+                ],
+            )
         )
-        assert result.started_vm_id, result.message
-        vm_studio.profiles.delete(profile.id, profile.revision)
-        run = (await vms.status(WSL_ID)).instances[0]
-        assert run.state == "running" and run.ssd_profile and run.ssd_profile.id == profile.id
-        assert run.ssd_profile.revision == profile.revision and run.ssd_profile.name == profile.name
-        record = wsl_host.home / f".local/share/ssd-studio/vm/run/vm-{run.vm_id}/instance.json"
-        assert rule.data not in wsl_host.run("cat", str(record))
-    finally:
-        await _cleanup_vm(vm_studio)
+        for fixture in SYNTHETIC_PROFILES
+    ]
+    # Select each saved profile on the same VM and check its launch-time reference.
+    for profile in profiles:
+        try:
+            result = await vms.start_machine(
+                WSL_ID,
+                {
+                    "machine_id": created.machines[0].machine_id,
+                    "ssd_profile_id": profile.id,
+                    "ssd_profile_revision": profile.revision,
+                    "confirmed": True,
+                },
+            )
+            assert result.started_vm_id, (profile.name, result.message)
+            vm_studio.profiles.delete(profile.id, profile.revision)
+            (run,) = (await vms.status(WSL_ID)).instances
+            assert run.vm_id == result.started_vm_id and run.state == "running", (profile.name, run)
+            assert run.ssd_profile is not None, (profile.name, run)
+            assert (run.ssd_profile.id, run.ssd_profile.name, run.ssd_profile.revision) == (
+                profile.id,
+                profile.name,
+                profile.revision,
+            )
+            record = wsl_host.home / f".local/share/ssd-studio/vm/run/vm-{run.vm_id}/instance.json"
+            metadata = wsl_host.run("cat", str(record))
+            assert all(rule.data not in metadata for rule in profile.rules), profile.name
+        finally:
+            await _cleanup_vm(vm_studio)
 
 
 async def _guest_reply(services: StudioServices, terminal_id: str, char: str) -> None:

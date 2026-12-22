@@ -30,3 +30,24 @@ python3 packaging/qemu/verify.py qemu-system-x86_64-ssd
 ```
 
 `verify.py`는 운영체제 이미지나 물리 디스크 없이 qtest로 QEMU의 PCI 레지스터와 게스트 메모리를 조작한다. 관리 큐에 명령을 제출해 Identify, SMART, 64비트 로그 위치, 최대 64 KiB PRP 목록 전송, Security Send의 입력 일치와 오류 상태, Receive, 미정의 명령, 기본 컨트롤러를 검사한다. 잘못된 규칙 파일의 기동 거절도 확인한다. 개별 게스트 OS 드라이버와의 호환성은 별도 검증 대상이다.
+
+### Alpine 게스트 정적 재생
+
+일반 사용자로 Linux x86-64 또는 WSL2에서 실행한다. `gcc`, 정적 libc, Linux UAPI 헤더와 `unsquashfs`가 필요하다. Alpine 3.23.8 x86_64 [netboot 릴리스](https://dl-cdn.alpinelinux.org/alpine/v3.23/releases/x86_64/)의 `alpine-netboot-3.23.8-x86_64.tar.gz`에서 `boot/vmlinuz-virt`와 `boot/modloop-virt`를 꺼낸다. 검증기는 두 파일의 SHA-256을 확인한다.
+
+```bash
+python3 tests/integration/verify_ssd_guest.py "$(command -v qemu-system-x86_64-ssd)" \
+    /path/to/boot/vmlinuz-virt /path/to/boot/modloop-virt
+```
+
+같은 initramfs로 합성 프로파일 `synthetic-a`, `synthetic-b`를 각각 부팅한다. 매 실행에서 1 GiB 네임스페이스를 확인하고 Identify Controller 4,096바이트와 SMART/Health 512바이트를 선택한 프로파일의 예상 응답과 비교한다. SMART/Health는 두 번 읽으며 미정의 Get Log Page(LID `0x03`)의 완료 상태는 `Abort`(7)여야 한다.
+
+### Studio에서 WSL2 프로파일 선택
+
+Windows PowerShell에서 아래 명령으로 실행한다. WSL2 Ubuntu에 일반 QEMU와 전용 QEMU가 필요하다. Studio가 같은 VM을 두 프로파일로 각각 시작하고, 저장된 프로파일을 삭제한 뒤에도 실행 시점의 프로파일 참조가 유지되는지 확인한다.
+
+```powershell
+$env:SSD_STUDIO_VM_LIVE = '1'
+$env:SSD_STUDIO_QEMU_SSD_DIR = '/home/<user>/qemu-ssd-10.2.1/bin'
+uv run pytest tests/integration/test_vm_live.py -k test_freeze_dry_wsl
+```
