@@ -21,6 +21,7 @@ import { VmDock } from "./VmDock";
 import { AgentBannerSlot } from "./AgentControlBanner";
 import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
+import { PcEmpty, PcList, PcOpenButton } from "./PcList";
 import { hasUnknownSshExit, TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
 import {
   DISKS_CHANGED_MESSAGE,
@@ -43,9 +44,11 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const [vmTabs, setVmTabs] = useState<VmTab[]>([]);
   const {
     activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal,
-    terminalView: view, setTerminalView: setView,
+    terminalView: view, setTerminalView: setView, selectedPc,
   } = useSelection();
-  const vmOpen = view !== "terminal";
+  const pcView = view === "pc";
+  const tabs = pcView ? selectedPc?.terminals ?? [] : visibleTerminals;
+  const vmOpen = !pcView && view !== "terminal";
   const vmTab = typeof view === "object" ? view : undefined;
   const { workspaces } = useProjects();
   const artifacts = useArtifacts(activeProject?.id ?? null);
@@ -286,9 +289,12 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   }
 
   return (
-    <section className="ss-terminals" aria-label="터미널" aria-hidden={covered || undefined} inert={covered || undefined}>
+    <section className="ss-terminals" data-pc={pcView || undefined}
+      aria-label="터미널" aria-hidden={covered || undefined} inert={covered || undefined}>
       <TerminalTabs
-        terminals={visibleTerminals}
+        pcView={pcView}
+        onChangeView={setView}
+        terminals={tabs}
         activeId={vmTab?.id ?? activeId}
         unread={unread}
         connection={connection}
@@ -297,14 +303,17 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           if (tab) setView(tab);
           else select(id, focus);
         }}
-        vmTabs={vmTabs}
+        vmTabs={pcView ? [] : vmTabs}
         onCloseVm={closeVm}
         vmOpen={vmOpen && !vmTab}
-        onToggleVm={features.vm ? () => setView(vmOpen && !vmTab ? "terminal" : "manager") : undefined}
+        onToggleVm={features.vm && !pcView ? () => setView(vmOpen && !vmTab ? "terminal" : "manager") : undefined}
         onRename={rename}
         onClose={requestClose}
         artifactName={(artifactId) => artifactNames.get(artifactId)}
-        newTerminal={
+        newTerminal={pcView ? (
+          selectedPc && tabs.length > 0 &&
+            <PcOpenButton key={selectedPc.host.id} host={selectedPc.host} onOpen={openTerminal} compact />
+        ) : (
           <NewTerminalMenu
             onVm={features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
             onOpen={(environment) => void openTerminal(environment)}
@@ -312,8 +321,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             onRunArtifact={runFromMenu}
             onDeployArtifact={deployFromMenu}
           />
-        }
+        )}
       />
+      {pcView && <PcList />}
       <div className="ss-terminal-stack" hidden={vmOpen}>
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;
@@ -369,12 +379,14 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             </div>
           );
         })}
-        {visibleTerminals.length === 0 && (
+        {tabs.length === 0 && (
           <div className="ss-terminal-empty">
             {terminals.status === "loading" ? (
               <LoadingBlock>터미널 세션을 불러오는 중…</LoadingBlock>
             ) : terminals.status === "error" ? (
               <InlineError title="터미널 목록을 불러오지 못했습니다" error={terminals.error} onRetry={terminals.reload} />
+            ) : pcView ? (
+              <PcEmpty onOpen={openTerminal} />
             ) : (
               <QuickStart hasWorkspace={activeWorkspace != null} onOpen={(environment) => void openTerminal(environment)} />
             )}

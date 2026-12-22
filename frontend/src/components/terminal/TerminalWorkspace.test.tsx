@@ -92,6 +92,93 @@ describe("TerminalWorkspace", () => {
     );
   });
 
+  it("groups duplicate names by SSH id, opens on the empty PC and restores both selections", async () => {
+    const user = userEvent.setup();
+    const second = { ...ssh, id: "ssh:second", detail: "qa@10.0.0.6", shared_login: true };
+    const one = terminalFixture({ id: "a", environment: ssh, title: "lab" });
+    const two = { ...one, id: "b" };
+    const created = { ...one, id: "c", environment: second };
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/environments": [wsl, ssh, second],
+      "GET /api/studio/terminals": [shell, one, two, { ...otherWorkspace, environment: second }],
+      "POST /api/studio/terminals": created,
+    }) });
+    await screen.findByRole("tab", { name: /PowerShell/ });
+    const mode = (name: string) => user.click(screen.getByRole("button", { name }));
+    await mode("PC 보기");
+    const hosts = within(screen.getByRole("navigation", { name: "SSH 호스트" })).getAllByRole("button");
+    expect(hosts).toHaveLength(2);
+    expect(hosts[0]).toHaveAccessibleName(/lab.*2개.*10\.0\.0\.5/);
+    expect(hosts[1]).toHaveAccessibleName(/lab.*0개.*10\.0\.0\.6/);
+    const tabs = screen.getAllByRole("tab");
+    expect(tabs).toHaveLength(2);
+    await user.click(tabs[1]!);
+    await user.click(hosts[1]!);
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    expect(screen.queryByRole("region", { name: "터미널 도크" })).toBeNull();
+    await mode("터미널 열기");
+    expect(await screen.findByRole("tabpanel")).toContainElement(screen.getByTestId("xterm-c"));
+    expect(calls.filter((call) => call.method === "POST").map((call) => call.body))
+      .toEqual([{ environment_id: second.id, workspace_id: "w1" }]);
+    expect(hosts[1]).toHaveAccessibleName(/1개/);
+    await mode("탭 보기");
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("PowerShell");
+    await mode("PC 보기");
+    expect(screen.getByRole("tabpanel")).toContainElement(screen.getByTestId("xterm-c"));
+    await user.click(screen.getByRole("button", { name: /10\.0\.0\.5/ }));
+    expect(screen.getByRole("tabpanel")).toContainElement(screen.getByTestId("xterm-b"));
+  });
+
+  it("uses SSH settings for an empty catalog and never opens an unavailable host", async () => {
+    const user = userEvent.setup();
+    const environments = [wsl];
+    const { shell: shellActions } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/environments": () => environments,
+    }) });
+    await user.click(await screen.findByRole("button", { name: "PC 보기" }));
+    await user.click(await screen.findByRole("button", { name: "SSH 호스트 추가…" }));
+    expect(shellActions.openSettings).toHaveBeenCalledWith("ssh-add");
+    environments.push({ ...ssh, available: false });
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"))!;
+    act(() => events.open());
+    expect(await screen.findByRole("button", { name: "터미널 열기" })).toBeDisabled();
+  });
+
+  it("remembers PCs per workspace and falls back if the selected host is removed", async () => {
+    const user = userEvent.setup();
+    const second = { ...ssh, id: "ssh:second", label: "Lab B" };
+    let environments = [ssh, second];
+    function SwitchScope() {
+      const { activeWorkspace, dispatch } = useSelection();
+      const workspaceId = activeWorkspace?.id === "w1" ? "w2" : "w1";
+      return <button onClick={() => dispatch({ type: "selectWorkspace", projectId: "p1", workspaceId })}>
+        {workspaceId}
+      </button>;
+    }
+    renderStudio(<><SwitchScope /><TerminalWorkspace /></>, { routes: routes({
+      "GET /api/studio/environments": () => environments,
+      "GET /api/studio/terminals": [
+        { ...shell, environment: second },
+        { ...otherWorkspace, environment: ssh },
+      ],
+    }) });
+    await screen.findByRole("tab", { name: /PowerShell/ });
+    await user.click(screen.getByRole("button", { name: "PC 보기" }));
+    await user.click(screen.getByRole("button", { name: "w2" }));
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("다른 곳");
+    await user.click(screen.getByRole("button", { name: /Lab B/ }));
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "w1" }));
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("PowerShell");
+    await user.click(screen.getByRole("button", { name: "w2" }));
+    expect(screen.queryByRole("tabpanel")).toBeNull();
+    environments = [ssh];
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"))!;
+    act(() => events.receive({ type: "environments_changed" }));
+    expect(await screen.findByRole("tab", { selected: true })).toHaveTextContent("다른 곳");
+  });
+
   it("marks the SSH tab and lets the user respond in the terminal without a takeover", async () => {
     const user = userEvent.setup();
     const pending = terminalFixture({ id: "sudo", title: "lab", environment: ssh, controller: "user", sudo_prompt: true });

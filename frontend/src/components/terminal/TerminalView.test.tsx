@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal as FakeXTerm } from "../../test/fakeXterm";
 import {
+  environmentFixture,
   FakeWebSocket,
   projectFixture,
   renderStudio,
@@ -160,6 +161,40 @@ describe("TerminalView session check", () => {
 describe("TerminalWorkspace focus", () => {
   beforeEach(() => {
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+  });
+
+  it("keeps one live SSH socket and xterm while a command prints across view and host switches", async () => {
+    const user = userEvent.setup();
+    const environment = environmentFixture({ id: "ssh:a", kind: "ssh", location: "remote", label: "Lab A" });
+    const terminal = terminalFixture({ title: "running", environment, controller: "agent", agent_command: "make" });
+    renderStudio(<TerminalWorkspace />, { routes: {
+      "GET /api/studio/projects": [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+      "GET /api/studio/environments": [{ ...environment, id: "ssh:b", label: "Lab B" }, environment],
+      "GET /api/studio/terminals": [terminal],
+    } });
+    await screen.findByRole("tab", { name: /running/ });
+    const socket = terminalSocket(terminal.id);
+    const xterm = FakeXTerm.last();
+    act(() => {
+      socket.open();
+      socket.receive({ type: "state", terminal });
+      socket.receive({ type: "output", data: "start\r\n" });
+    });
+    await user.click(screen.getByRole("button", { name: "PC 보기" }));
+    expect(screen.getByRole("button", { name: /Lab A/ })).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("button", { name: /Lab B/ }));
+    expect(screen.queryByRole("status", { name: "에이전트 실행 중" })).toBeNull();
+    act(() => socket.receive({ type: "output", data: "working\r\n" }));
+    await user.click(screen.getByRole("button", { name: "탭 보기" }));
+    expect(screen.getByRole("status", { name: "에이전트 실행 중" })).toHaveTextContent("make");
+    act(() => socket.receive({ type: "output", data: "done\r\n" }));
+    expect(terminalSocket(terminal.id)).toBe(socket);
+    expect(socket.readyState).toBe(1);
+    expect(FakeXTerm.instances).toHaveLength(1);
+    expect(xterm.disposed).toBe(false);
+    expect(xterm.writes).toEqual(["\x1bc", "start\r\n", "working\r\n", "done\r\n"]);
+    expect(sentInput(socket)).toEqual([]);
   });
 
   it("keeps focus on the tab strip while arrow keys switch tabs; Enter or a click moves it into the terminal", async () => {

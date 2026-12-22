@@ -1,4 +1,4 @@
-import { Cpu, Unplug, X } from "lucide-react";
+import { AppWindow, Cpu, Monitor, Unplug, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
@@ -18,6 +18,8 @@ export function hasUnknownSshExit(terminal: Terminal): boolean {
 }
 
 export interface TerminalTabsProps {
+  pcView: boolean;
+  onChangeView: (view: "terminal" | "pc") => void;
   terminals: Terminal[];
   activeId: string | null;
   /** Background tabs that printed output since they were last shown. */
@@ -47,6 +49,8 @@ export function exitTone(exitCode: number | null): "ok" | "failed" | "unknown" {
 
 /** Tab strip (ARIA tabs with automatic activation; F2 renames, Delete closes). */
 export function TerminalTabs({
+  pcView,
+  onChangeView,
   terminals,
   activeId,
   unread,
@@ -62,6 +66,15 @@ export function TerminalTabs({
   artifactName,
 }: TerminalTabsProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
+
+  // A restored tab can be outside the horizontal viewport even when its id hasn't changed.
+  useEffect(() => {
+    if (activeId) {
+      document.getElementById(terminalTabId(activeId))?.parentElement?.scrollIntoView?.({
+        block: "nearest", inline: "nearest",
+      });
+    }
+  }, [activeId, pcView]);
 
   function focusTab(terminalId: string) {
     document.getElementById(terminalTabId(terminalId))?.focus();
@@ -110,6 +123,14 @@ export function TerminalTabs({
 
   return (
     <div className="ss-tabs">
+      <div className="ss-tabs__mode" role="group" aria-label="터미널 보기">
+        <button type="button" aria-pressed={!pcView} onClick={() => onChangeView("terminal")}>
+          <AppWindow size={14} aria-hidden />탭 보기
+        </button>
+        <button type="button" aria-pressed={pcView} onClick={() => onChangeView("pc")}>
+          <Monitor size={14} aria-hidden />PC 보기
+        </button>
+      </div>
       <div className="ss-tabs__list" role="tablist" aria-label="터미널 세션">
         {terminals.map((terminal, index) => {
           const active = terminal.id === activeId;
