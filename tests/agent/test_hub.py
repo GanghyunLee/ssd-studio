@@ -1198,6 +1198,8 @@ async def test_mounted_ollama_uses_the_chat_api_and_reports_rejections(
         if "$defs" in questions:
             return httpx2.Response(400, json={"error": "JSON schema conversion failed"})
         question = questions["properties"]["questions"]["items"]
+        if question["properties"]["question"]["maxLength"] >= 2000:
+            return httpx2.Response(400, json={"error": "Failed to parse grammar"})
         assert question["properties"]["options"]["items"]["type"] == "object"
         assert "TodoWrite" in schemas
         if status != 200:

@@ -598,7 +598,7 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 
 - 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
 - 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
-- Loop Provider는 중첩 스키마 참조를 처리하지 못하는 서버와 호환되도록 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣는다(agent-loom 12.9).
+- Loop Provider는 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣고 질문 길이 한도를 1999자로 표시한다. 중첩 스키마와 길이 한도를 처리하는 로컬 서버의 문법 생성기와 호환하기 위해서다(agent-loom 12.9).
 - 계획 승인 뒤 이어 갈 모드는 그 Provider가 노출한 모드에서 `plan`을 뺀 것이다. Claude는 `default`·`acceptEdits`, Local·OpenAI 호환은 `default`·`bypassPermissions`이고 표시는 둘 다 "일반"·"모두 허용"이다.
 - 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
 - `onPlanRequestChange`로 전송 중·실패와 처리 결과를 중앙에 반영한다. 중앙에 **계속 계획 요청됨** 상태의 요청 카드가 열려 있고 같은 실행에서 다른 대기 계획이 오면 새 계획으로 전환한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 **크게 보기**로 초점이 돌아간다. 해당 버튼을 쓸 수 없으면 에이전트 제목으로, 패널이 접혀 있으면 패널 열기 버튼으로 돌아간다. 대화 변경 시 초점이 중앙 화면에 있으면 같은 대체 위치로 돌려준다.
