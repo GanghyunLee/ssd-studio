@@ -140,8 +140,10 @@ providers:
 | Provider | 시스템 프롬프트 | 권한 모드 | Tool |
 |---|---|---|---|
 | Codex | Codex 기본 지시 + SSD Studio 지시 | 일반, 모두 허용 | SSD Studio·Workspace 도구. 자체 셸은 끈다 |
-| Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 일반, 모두 허용, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
+| Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 모두 허용(기본), 일반, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
 | Local / OpenAI 호환 | agent-loom 기본 Agent Prompt + SSD Studio 지시 | 일반, 모두 허용, 계획 | SSD Studio Tool + Workspace 파일 Tool |
+
+Claude 모델이 지원하면 기본 추론 강도는 **Medium**이다. 모델 설정에 저장한 선택이 기본값보다 우선한다.
 
 Local LLM은 설정 화면의 Provider 탭에서 "Local LLM 추가"로도 만든다(이름, 서버 종류 Ollama·llama.cpp·OpenAI 호환, 주소, 모델, 컨텍스트 길이, API 키 환경 변수 이름). `providers.yaml`은 그대로 두고 `<데이터 디렉터리>\local-llms\<id>.yaml`에 agent-loom Local LLM YAML이 하나씩 만들어지며, 같은 화면에서 YAML을 편집하거나 삭제한다(삭제해도 대화 기록은 남는다). `providers.yaml`의 `kind: local` 항목은 화면에 "providers.yaml에서 관리"로 보이고 화면에서는 고치지 않는다.
 

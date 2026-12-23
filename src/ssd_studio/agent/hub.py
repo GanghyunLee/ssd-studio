@@ -146,6 +146,8 @@ def provider_settings(
             "claude_cwd": Path(workspace_path),
             "claude_cli_path": config.cli_path,
             "claude_system_cli_only": True,
+            "claude_effort": "medium",
+            "claude_permission_mode": "acceptEdits",
             "claude_permission_modes": list(CLAUDE_PERMISSION_MODES),
             # 처음 선택되는 인증. `api_key`이면 항목 검증이 api_key_env를 요구하고, 그 변수가
             # 비었으면 앱을 만들기 전에 Provider가 사용 불가가 된다(`unavailable_reason`).

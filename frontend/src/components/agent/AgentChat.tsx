@@ -389,7 +389,7 @@ export function AgentChat({
   const currentRun = useRef<{
     session: string;
     id?: string;
-    confirmedMode: string;
+    confirmedMode?: string;
     requestedMode?: string;
     changes: Promise<void>;
   } | null>(null);
@@ -437,8 +437,9 @@ export function AgentChat({
       sendMessage(id, input, signal) {
         runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
           (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
+        // Keep an implicit choice unset so rollback follows the provider's default.
         currentRun.current = {
-          session: id, confirmedMode: input.options?.permission_mode ?? "default", changes: Promise.resolve(),
+          session: id, confirmedMode: input.options?.permission_mode ?? undefined, changes: Promise.resolve(),
         };
         return trackStream(base.sendMessage(id, input, signal), signal, publish);
       },
@@ -606,7 +607,8 @@ export function AgentChat({
         case "run_started":
           if (currentRun.current?.session !== event.session_id) {
             currentRun.current = {
-              session: event.session_id, id: event.run_id, confirmedMode: "default", changes: Promise.resolve(),
+              session: event.session_id, id: event.run_id,
+              confirmedMode: selection.permission_mode ?? undefined, changes: Promise.resolve(),
             };
           } else {
             currentRun.current.id = event.run_id;
@@ -636,7 +638,7 @@ export function AgentChat({
           return;
       }
     },
-    [reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode],
+    [reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).

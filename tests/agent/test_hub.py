@@ -1042,8 +1042,9 @@ def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
     assert settings.claude_cwd == tmp_path
     assert settings.claude_cli_path is None
     assert settings.claude_system_cli_only is True
+    assert settings.claude_effort == "medium"
     # bypassPermissions, auto는 노출하지 않는다. "모두 허용"은 acceptEdits + 명령 정책이다.
-    assert settings.claude_permission_mode == "default"
+    assert settings.claude_permission_mode == "acceptEdits"
     assert settings.claude_permission_modes == ["default", "acceptEdits", "plan"]
     assert settings.system_prompt is not None and "mcp__host__" in settings.system_prompt
 
@@ -1392,7 +1393,7 @@ def mock_claude_sdk(
 async def test_image_only_message_reaches_claude_sdk_and_saved_history(
     world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
 ) -> None:
-    transport, _ = mock_claude_sdk
+    transport, launches = mock_claude_sdk
     providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
     data = (
         "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l"
@@ -1412,6 +1413,8 @@ async def test_image_only_message_reaches_claude_sdk_and_saved_history(
             transport.result([first["uuid"]])
             await running
         assert call.events[-1]["type"] == "run_completed"
+        assert launches[0].effort == "medium"
+        assert launches[0].permission_mode == "acceptEdits"
         assert first["message"]["content"] == [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
         ]
@@ -1463,13 +1466,19 @@ async def test_mounted_claude_permission_mode_changes_during_approval(
             f"{session}/messages",
             {
                 "content": "test permissions",
-                "options": {"model": "claude-haiku-5-5", "permission_mode": "default"},
+                "options": {
+                    "model": "claude-haiku-5-5",
+                    "permission_mode": "default",
+                    "effort": "high",
+                },
                 "tool_approvals": True,
             },
         )
         async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
             running = call.start()
             first = await transport.prompts.get()
+            assert launches[0].permission_mode == "default"
+            assert launches[0].effort == "high"
             callback = launches[0].can_use_tool
             assert callback is not None
 

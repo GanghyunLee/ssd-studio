@@ -725,12 +725,12 @@ describe("AgentChat", () => {
     const base = "/agent/w1/claude/api";
     const stream = eventStream();
     const path = `${base}/sessions/s1/runs/r1/permission-mode`;
-    let status = 204;
+    let status = 409;
     const catalog = {
       ...reasoningCatalog(), provider: "claude", label: "Claude",
       models: [{ ...reasoningCatalog().models[0], id: "claude-haiku-5-5", label: "Haiku" }],
       permission_modes: [{ id: "default", label: "일반", available: true }, { id: "acceptEdits", label: "모두 허용", available: true }],
-      defaults: { model: "claude-haiku-5-5", permission_mode: "default" },
+      defaults: { model: "claude-haiku-5-5", permission_mode: "acceptEdits" },
     };
     const { calls } = renderStudio(
       <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId={undefined}
@@ -749,16 +749,22 @@ describe("AgentChat", () => {
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
     await user.click(picker.getByText("권한", { selector: "summary span" }));
     const permissions = within(picker.getByRole("radiogroup", { name: "권한" }));
-    await user.click(permissions.getByRole("radio", { name: "모두 허용" }));
-    const changes = () => calls.filter((call) => call.path === path).map((call) => call.body);
-    await waitFor(() => expect(changes()).toEqual([{ mode: "acceptEdits" }]));
-    act(() => stream.send({ type: "permission_mode_changed", run_id: "r1", mode: "acceptEdits" }));
-    await user.click(permissions.getByRole("radio", { name: "일반" }));
-    await waitFor(() => expect(changes()).toEqual([{ mode: "acceptEdits" }, { mode: "default" }]));
-    status = 409;
-    await user.click(permissions.getByRole("radio", { name: "모두 허용" }));
+    const allow = permissions.getByRole("radio", { name: "모두 허용" });
+    const normal = permissions.getByRole("radio", { name: "일반" });
+    expect(allow).toBeChecked();
+    await user.click(normal);
     await screen.findByText(/Claude 권한 변경을 확인하지 못해/);
-    expect(permissions.getByRole("radio", { name: "일반" })).toBeChecked();
+    expect(allow).toBeChecked();
+
+    status = 204;
+    await user.click(normal);
+    const changes = () => calls.filter((call) => call.path === path).map((call) => call.body);
+    await waitFor(() => expect(changes()).toEqual([{ mode: "default" }, { mode: "default" }]));
+    act(() => stream.send({ type: "permission_mode_changed", run_id: "r1", mode: "default" }));
+    status = 409;
+    await user.click(allow);
+    await waitFor(() => expect(normal).toBeChecked());
+    expect(changes()).toEqual([{ mode: "default" }, { mode: "default" }, { mode: "acceptEdits" }]);
     act(() => stream.send({ type: "run_completed", run_id: "r1" }));
   });
 
