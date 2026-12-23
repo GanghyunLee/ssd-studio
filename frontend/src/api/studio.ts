@@ -19,6 +19,7 @@ import type {
   ExecResult,
   FolderDialogInput,
   FolderDialogResult,
+  GatewayBudget,
   LocalUpdateStatus,
   LocalLLMFile,
   LocalLLMInput,
@@ -261,6 +262,8 @@ export function createStudioApi(http: HttpClient) {
      */
     pickFolder: (input: FolderDialogInput = {}, signal?: AbortSignal) =>
       http.post<FolderDialogResult>("/dialogs/folder", input, { signal }),
+    getGatewayBudget: (signal?: AbortSignal) =>
+      http.get<GatewayBudget | null>("/agent/gateway-budget", { signal }),
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),

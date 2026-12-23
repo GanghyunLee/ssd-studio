@@ -27,6 +27,7 @@ import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
 import { Dialog } from "../ui/Dialog";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
+import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { ProviderIcon } from "./ProviderIcon";
 import { SubagentStatus } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
@@ -584,6 +585,7 @@ export function AgentChat({
         getClientContext={getClientContext}
         composerToolbar={
           <>
+            {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             {activeTerminal && (
               <ChatChip
                 icon={<SquareTerminal size={14} aria-hidden />}

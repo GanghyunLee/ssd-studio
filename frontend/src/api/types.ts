@@ -515,6 +515,12 @@ export interface AgentProviderCatalog {
 }
 
 // ---- Request bodies -------------------------------------------------------------------------
+export interface GatewayBudget {
+  used_usd: number;
+  limit_usd: number;
+  used_percent: number;
+}
+
 
 export interface CreateProjectInput {
   path: string;

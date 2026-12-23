@@ -20,6 +20,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ssd_studio.agent.gateway_budget import GatewayBudget, GatewayBudgetReader
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
 from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
@@ -32,6 +33,7 @@ logger = logging.getLogger(__name__)
 
 MOUNT_PATH = "/agent"
 PROVIDERS_PATH = "/api/studio/agent/providers"
+GATEWAY_BUDGET_PATH = "/api/studio/agent/gateway-budget"
 LOCAL_LLMS_PATH = "/api/studio/agent/local-llms"
 
 # Claude Code 인증에 쓰는 비밀 변수. `providers.yaml`에 이름이 없어도 터미널과 exec 자식
@@ -216,6 +218,13 @@ def install_agent(
         methods=["GET"],
         dependencies=[Depends(auth.require_session)],
     )
+    budget_reader = GatewayBudgetReader()
+
+    @app.get(GATEWAY_BUDGET_PATH, dependencies=[Depends(auth.require_session)])
+    async def agent_gateway_budget(response: Response) -> GatewayBudget | None:
+        response.headers["Cache-Control"] = "no-store"
+        return await budget_reader.get()
+
     store = LocalLLMStore(providers, sessions_dir=hub.sessions_dir)
     app.include_router(local_llm_router(store, auth))
     # 하위 앱도 요청마다 같은 검사를 하지만, 인증되지 않은 요청이 Runtime 생성을 일으키지 않게

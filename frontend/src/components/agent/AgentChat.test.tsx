@@ -63,6 +63,31 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
+  it("displays just the GatewayCLI amounts and percentage in the Claude composer", async () => {
+    renderStudio(
+      <AgentChat
+        workspace={workspaceFixture()}
+        provider={provider}
+        active
+        sessionId={undefined}
+        onSessionChange={() => {}}
+        activeTerminal={null}
+      />,
+      {
+        routes: {
+          "GET /api/studio/agent/gateway-budget": {
+            used_usd: 12.34,
+            limit_usd: 50,
+            used_percent: 25,
+          },
+        },
+      },
+    );
+
+    expect(await screen.findByText("$12.34/$50.00(25%)")).toBeVisible();
+    expect(screen.queryByText(/게이트웨이 예산|Sonnet:/)).not.toBeInTheDocument();
+  });
+
   it("sends steering to the advertised runtime and restores the delivered message in history", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";

@@ -235,6 +235,13 @@
   min-height: 0;
 }
 
+.ss-agent-gateway-budget {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-xs);
+  font-variant-numeric: tabular-nums;
+  white-space: nowrap;
+}
+
 .ss-agent-local-delegation {
   display: inline-flex;
   align-items: center;
