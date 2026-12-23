@@ -27,6 +27,7 @@ class SshPtyProcess:
     ) -> None:
         self._loop = asyncio.get_running_loop()
         self._shell = spec.ssh_command is None
+        self._has_pty = self._shell or spec.ssh_pty
         self._size = (cols, rows)
         self._output: asyncio.Queue[bytes] = asyncio.Queue(8)
         self._done = threading.Event()
@@ -102,13 +103,17 @@ class SshPtyProcess:
         channel = (
             host.shell(self._password, self._size, on_target=set_target)
             if spec.ssh_command is None
-            else host.channel(spec.ssh_command, discard_errors=True)
+            else host.channel(
+                spec.ssh_command,
+                discard_errors=True,
+                pty_size=initial_size if spec.ssh_pty else None,
+            )
         )
         try:
             async with channel as process:
+                if self._has_pty and initial_size != self._size:
+                    process.change_terminal_size(*self._size)
                 if shell:
-                    if initial_size != self._size:
-                        process.change_terminal_size(*self._size)
                     await self._output.put(f"\r\n{self.destination}에 연결했습니다.\r\n".encode())
                 if spec.stdin_prefix:
                     async with asyncio.timeout(25):
@@ -159,7 +164,7 @@ class SshPtyProcess:
 
     def resize(self, cols: int, rows: int) -> None:
         self._size = (cols, rows)
-        if self._shell and self._process:
+        if self._has_pty and self._process:
             self._process.change_terminal_size(cols, rows)
 
     def wait(self, timeout: float | None = None) -> int | None:

@@ -100,6 +100,12 @@ class FakeEnvironments:
     def list(self) -> list[Environment]:
         return [self.get(environment_id) for environment_id in ENVIRONMENTS]
 
+    def get_ssh_host(self, host_id: str):
+        from ssd_studio.models import SshHost
+
+        self.get(f"ssh:{host_id}")
+        return SshHost(id=host_id, name="lab1", host="10.0.0.5", user="root")
+
     def get(self, environment_id: str) -> Environment:
         if environment_id not in ENVIRONMENTS:
             raise NotFoundError(f"실행 환경을 찾을 수 없다: {environment_id}")
@@ -283,6 +289,7 @@ class FakeTerminals:
         rows: int = 30,
         command: str | None = None,
         artifact_id: str | None = None,
+        user_launch: bool = False,
     ) -> Terminal:
         if self.error is not None:
             raise self.error

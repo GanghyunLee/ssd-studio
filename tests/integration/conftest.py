@@ -398,6 +398,8 @@ def write_client_config(directory: Path, known_hosts: str) -> Path:
 
 
 def _isolated(spec: LaunchSpec, config: Path, launches: list[Launch]) -> LaunchSpec:
+    if spec.shared_ssh is not None:
+        return spec
     argv = [spec.argv[0], "-F", str(config), *spec.argv[1:]]
     launches.append(Launch(list(spec.argv), argv))
     return LaunchSpec(argv, spec.shell_family, cwd=spec.cwd, env=dict(spec.env))

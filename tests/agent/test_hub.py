@@ -170,6 +170,7 @@ STUDIO_COMMAND_TOOLS = {
     "terminal_run",
     "terminal_send_input",
     "exec_command",
+    "ssh_upload",
     "artifact_run",
 }
 
@@ -1338,7 +1339,7 @@ class ClaudeSteeringTransport(Transport):
     async def end_input(self) -> None:
         pass
 
-    def result(self, prompt_ids: list[str]) -> None:
+    def result(self, prompt_ids: list[str], *, cost: float | None = None) -> None:
         self.incoming.put_nowait(
             {
                 "type": "result",
@@ -1348,6 +1349,7 @@ class ClaudeSteeringTransport(Transport):
                 "is_error": False,
                 "num_turns": 1,
                 "session_id": "sdk-1",
+                "total_cost_usd": cost,
                 "usage": {"input_tokens": 4, "output_tokens": 2},
                 "user_message_uuid": prompt_ids[-1] if prompt_ids else None,
                 "user_message_uuids": prompt_ids,
@@ -1382,6 +1384,38 @@ def mock_claude_sdk(
     monkeypatch.setattr(claude_runtime, "discover_models", discover)
     monkeypatch.setattr(claude_client, "ClaudeSDKClient", mock_client)
     return transport, launches
+
+
+async def test_paid_cost_survives_studio_restart(
+    world: World,
+    mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    transport, _ = mock_claude_sdk
+    monkeypatch.setenv("SSD_STUDIO_TEST_CLAUDE_KEY", "sk-test")
+    providers = (
+        "providers:\n  - {id: claude, kind: claude, auth: api_key, "
+        "api_key_env: SSD_STUDIO_TEST_CLAUDE_KEY}\n"
+    )
+    base = f"/agent/{world.workspace_id}/claude"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        session = f"{base}/api/sessions/{await new_session(client, base)}"
+        call = studio.stream(
+            f"{session}/messages",
+            {"content": "hello", "options": {"model": "claude-haiku-5-5", "auth": "api_key"}},
+        )
+        async with asyncio.timeout(10):
+            running = call.start()
+            first = await transport.prompts.get()
+            transport.result([first["uuid"]], cost=0.125)
+            await running
+        assert call.events[-1]["type"] == "run_completed"
+        assert [e["session_cost_usd"] for e in call.events if e["type"] == "cost"] == [0.125]
+
+    async with running_studio(world, providers) as reopened, reopened.client() as client:
+        assert (await client.get(session)).raise_for_status().json()["cost_usd"] == 0.125
+        other = f"{base}/api/sessions/{await new_session(client, base)}"
+        assert (await client.get(other)).raise_for_status().json()["cost_usd"] is None
 
 
 async def test_mounted_claude_permission_mode_changes_during_approval(

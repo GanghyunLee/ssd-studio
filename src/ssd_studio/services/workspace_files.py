@@ -13,6 +13,7 @@ import tempfile
 import threading
 from collections.abc import Iterator
 from contextlib import contextmanager, suppress
+from io import BufferedReader
 from pathlib import Path, PureWindowsPath
 from typing import Literal
 
@@ -202,6 +203,21 @@ def _read_for_save(root: Path, parts: tuple[str, ...]) -> tuple[bytes, Path, os.
         if exc.code in ("file_too_large", "file_unsupported"):
             raise _file_changed() from exc
         raise
+
+
+@contextmanager
+def open_workspace_binary(root: Path, path: str) -> Iterator[BufferedReader]:
+    """Stream a regular workspace file with the same containment checks as the editor."""
+    with _file_errors():
+        root = _workspace_root(root)
+        parts = _relative_parts(path)
+        target, metadata = _target(root, parts, directory=False)
+        with open(os.open(target, _READ_FLAGS), "rb") as handle:
+            opened = os.fstat(handle.fileno())
+            _, current = _target(root, parts, directory=False)
+            if not (os.path.samestat(metadata, opened) and os.path.samestat(current, opened)):
+                raise _file_changed()
+            yield handle
 
 
 def _read_bytes(root: Path, parts: tuple[str, ...]) -> tuple[bytes, Path, os.stat_result]:

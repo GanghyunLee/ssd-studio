@@ -64,6 +64,7 @@ from ssd_studio.models import (
     Environment,
     ExecResult,
     ShellFamily,
+    SshHost,
     Terminal,
 )
 from ssd_studio.safety import CommandRisk, DeviceOp
@@ -77,6 +78,7 @@ logger = logging.getLogger(__name__)
 CAP_TERMINAL_READ = "studio.terminal.read"
 CAP_TERMINAL_CONTROL = "studio.terminal.control"
 CAP_EXEC = "studio.exec"
+CAP_SSH_UPLOAD = "studio.ssh.upload"
 CAP_ARTIFACT_READ = "studio.artifact.read"
 CAP_ARTIFACT_PROPOSE = "studio.artifact.propose"
 CAP_ARTIFACT_RUN = "studio.artifact.run"
@@ -1073,13 +1075,14 @@ class TerminalOpenTool(_StudioTool[TerminalOpenInput]):
                 workspace_id=scope.workspace_id,
                 cwd=self._default_cwd(environment),
                 title=args.title or None,
+                user_launch=environment.kind == "ssh",
             )
         except StudioError as exc:
             raise _tool_error(exc) from exc
         text = f"Opened terminal. {_terminal_header(terminal)}"
         if terminal.cwd:
             text += f", started in {terminal.cwd}"
-        if environment.shared_login:
+        if terminal.environment.shared_login:
             try:
                 login = await scope.services.terminals.wait_for_ssh_login(terminal.id)
             except StudioError as exc:
@@ -1339,6 +1342,93 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
 
 
 # --- 산출물 ---
+
+
+class SshUploadInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True)
+
+    environment_id: str = Field(pattern=r"^ssh:.+", description="Registered SSH environment id.")
+    source: str = Field(
+        min_length=1,
+        max_length=4096,
+        description="Regular local workspace file, relative path using /, e.g. build/test.bin.",
+    )
+    destination: str = Field(
+        min_length=1,
+        max_length=4096,
+        description="Full POSIX remote file path under / or ~/ in an existing directory.",
+    )
+    overwrite: bool = Field(
+        default=False, strict=True, description="Replace an existing regular file."
+    )
+    executable: bool = Field(
+        default=False, strict=True, description="Give the owner execute permission."
+    )
+
+
+class SshUploadTool(_StudioTool[SshUploadInput]):
+    name = "ssh_upload"
+    description = (
+        "Upload a workspace file to a registered POSIX SSH host without running it. "
+        "Reuses the Studio shared login, including password sessions. Prefer this over scp "
+        "or rsync. Verifies SHA-256. For directories, archive first. Never send secrets. "
+        "Run tests separately with terminal_run."
+    )
+    input_model = SshUploadInput
+    timeout: ClassVar[float | None] = _COMMAND_TOOL_TIMEOUT
+    capabilities: ClassVar[frozenset[str]] = frozenset({CAP_SSH_UPLOAD})
+
+    def __init__(self, scope: WorkspaceScope) -> None:
+        super().__init__(scope)
+        self._uploads: OrderedDict[tuple[str, str], tuple[SshUploadInput, SshHost]] = OrderedDict()
+
+    def _host(self, args: SshUploadInput) -> SshHost:
+        return self._scope.services.environments.get_ssh_host(
+            args.environment_id.removeprefix("ssh:")
+        )
+
+    def approval(self, args: SshUploadInput, ctx: ToolContext) -> ToolApprovalRequest | None:
+        key = (ctx.run_id, ctx.call_id)
+        self._uploads.pop(key, None)
+        try:
+            host = self._host(args)
+        except StudioError:
+            return None
+        self._uploads[key] = (args, host)
+        while len(self._uploads) > _MAX_APPROVED:
+            self._uploads.popitem(last=False)
+        return ToolApprovalRequest(
+            details={
+                "작업": "SSH 파일 전송",
+                "대상": f"{host.name} · {host.destination}",
+                "Workspace 파일": args.source,
+                "원격 파일": args.destination,
+                "기존 파일 교체": "예" if args.overwrite else "아니요",
+                "실행 권한": "소유자" if args.executable else "없음",
+            }
+        )
+
+    async def run(self, args: SshUploadInput, ctx: ToolContext) -> str:
+        approved = self._uploads.pop((ctx.run_id, ctx.call_id), None)
+        try:
+            if approved != (args, self._host(args)):
+                raise ToolError(
+                    "Upload target changed or approval expired. Request approval again."
+                )
+            size, digest = await self._scope.services.deployments.upload(
+                self._scope.workspace_path,
+                args.environment_id,
+                args.source,
+                args.destination,
+                overwrite=args.overwrite,
+                executable=args.executable,
+            )
+        except StudioError as exc:
+            raise _tool_error(exc) from exc
+        return (
+            f"Uploaded {size} bytes to {args.environment_id} {args.destination}. "
+            f"SHA-256 verified: {digest}. No program was started."
+        )
 
 
 class ArtifactListTool(_StudioTool[NoInput]):
@@ -1635,13 +1725,14 @@ def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[
         TerminalRunTool(scope),
         TerminalSendInputTool(scope),
         ExecCommandTool(scope),
+        SshUploadTool(scope),
         ArtifactListTool(scope),
         ArtifactProposeTool(scope),
         ArtifactRunTool(scope),
     ]
     if defer_loading:
         for tool in tools:
-            if tool.name.startswith(("terminal_", "artifact_")):
+            if tool.name.startswith(("terminal_", "artifact_")) or tool.name == "ssh_upload":
                 tool.defer_loading = True  # pyright: ignore[reportAttributeAccessIssue]
     return tools
 

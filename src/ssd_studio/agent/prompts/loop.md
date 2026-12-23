@@ -1,5 +1,6 @@
 ### Tools in this session
 
-- `fs_*` tools access only the local workspace, never WSL or SSH files.
-- Run commands with `exec_command` (non-interactive, separate stdout and stderr) or `terminal_run` (shared terminal). Select the environment or terminal from context.
+- `fs_*` reads and writes local workspace files only.
+- Pick targets from context. Use `exec_command` for batch jobs and `terminal_run` for shared shells.
+- `ssh_upload` reuses POSIX SSH logins. Never send secrets.
 - Propose executables with `artifact_propose`.

@@ -125,8 +125,8 @@ export function DeployArtifactDialog({
             placeholder="/opt/test/run.sh 또는 ~/run.sh" onChange={(event) => setPath(event.target.value)} />
         </Field>
         {target?.kind === "ssh" && (
-          <p>POSIX SSH 배포에는 등록된 OpenSSH 호스트 키와 키 파일 또는 SSH 에이전트가 필요합니다.
-            일반 SSH 접속에서 호스트 키를 확인하고 <code>ssh -o BatchMode=yes</code>로 접속을 확인하세요.</p>
+          <p>비밀번호를 사용하면 이 호스트의 공유 로그인 터미널에서 먼저 로그인하고 탭을 열어 두세요.
+            OpenSSH 전용 연결은 호스트 키를 확인한 뒤 키 파일이나 SSH 에이전트로 <code>ssh -o BatchMode=yes</code> 접속이 가능해야 합니다.</p>
         )}
         {error != null && <InlineError title="배포 응답을 확인하지 못했습니다" error={error} />}
         {result && <div role="status"><DeploymentSummary deployment={result} /><DeploymentDetails deployment={result} /></div>}

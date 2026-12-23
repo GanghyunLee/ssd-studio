@@ -115,7 +115,7 @@ class ExecService:
             raise InvalidRequestError(f"timeout은 0초 초과 {MAX_TIMEOUT:.0f}초 이하여야 한다.")
         started = time.monotonic()
         if spec.shared_ssh:
-            assert spec.ssh_command and stdin is None
+            assert spec.ssh_command
             out, err = _Capture(self._max_output), _Capture(self._max_output)
             code = None
             with contextlib.suppress(TimeoutError):
@@ -128,7 +128,7 @@ class ExecService:
                         group.create_task(out.pump(remote.stdout))
                         group.create_task(err.pump(remote.stderr))
                         try:
-                            await pipe.write(spec.stdin_prefix)
+                            await _write_stdin(pipe, spec.stdin_prefix, stdin)
                             pipe.finish_input()
                         except OSError:
                             # A missing interpreter can exit before the SSH stdin write.
@@ -276,12 +276,16 @@ async def _discard(stream: asyncio.StreamReader) -> None:
         pass
 
 
+async def _write_stdin(pipe: ExecPipe, prefix: bytes, source: BinaryIO | None) -> None:
+    await pipe.write(prefix)
+    if source is not None:
+        while chunk := await asyncio.to_thread(source.read, _CHUNK):
+            await pipe.write(chunk)
+
+
 async def _send_stdin(pipe: ExecPipe, prefix: bytes, source: BinaryIO | None) -> None:
     try:
-        await pipe.write(prefix)
-        if source is not None:
-            while chunk := await asyncio.to_thread(source.read, _CHUNK):
-                await pipe.write(chunk)
+        await _write_stdin(pipe, prefix, source)
     except (BrokenPipeError, ConnectionResetError):
         # The child may reject the request before reading the rest of stdin.
         pass

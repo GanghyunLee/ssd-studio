@@ -22,13 +22,18 @@ from pathlib import Path
 from typing import TYPE_CHECKING
 
 import pytest
+from agent_core import ToolContext, ToolError
 
+from ssd_studio.agent.mount import STUDIO_PRINCIPAL
+from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.terminal_input import TerminalInputs
+from ssd_studio.agent.tools import SshUploadInput, SshUploadTool
 from ssd_studio.errors import ConflictError
 from ssd_studio.models import Terminal
 from ssd_studio.services import deployments
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.disks import LINUX_COMMAND, WINDOWS_SCRIPT, encoded_powershell
-from ssd_studio.services.environments import find_git_bash, find_posix_bash, find_ssh
+from ssd_studio.services.environments import SshHostSpec, find_git_bash, find_posix_bash, find_ssh
 from ssd_studio.services.projects import workspace_id_for
 from ssd_studio.terminal import OutputEvent, StateEvent
 
@@ -140,6 +145,95 @@ async def test_remote_exit_status_ends_the_terminal(studio: SshStudio) -> None:
     assert exited.exit_code == 5
     (session,) = studio.server.sessions
     assert session.exit_status == 5 and not session.client_gone
+
+
+@pytest.mark.parametrize("ssh_password", ["private upload test password"], indirect=True)
+async def test_password_login_reused_for_agent_upload_and_deploy(
+    studio: SshStudio, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ssh_password: str
+) -> None:
+    services = studio.services
+    envs = services.environments
+    monkeypatch.setattr(envs, "_ssh_config", studio.client_dir / "config")
+    envs.update_ssh_host(
+        studio.host.id,
+        SshHostSpec(
+            name="lab", host="127.0.0.1", port=studio.server.port, user="tester", shared_login=True
+        ),
+    )
+    work = tmp_path / "work"
+    work.mkdir()
+    project = services.projects.register(str(work))
+    workspace = workspace_id_for(project.path)
+    scope = WorkspaceScope(services, project.id, workspace, str(work), TerminalInputs())
+    tool = SshUploadTool(scope)
+    ctx = ToolContext(run_id="r", session_id="s", call_id="c", principal=STUDIO_PRINCIPAL)
+    name = "배포 파일 ' $(echo no).bin"
+    target = studio.server.home / name
+    data = b"a\x00b" * 100000
+    source = work / "app.bin"
+    source.write_bytes(data)
+    args = SshUploadInput(
+        environment_id=studio.environment_id,
+        source=source.name,
+        destination=f"~/{name}",
+        executable=True,
+    )
+
+    async def send(request: SshUploadInput) -> str:
+        approval = tool.approval(request, ctx)
+        assert approval and approval.details["원격 파일"] == request.destination
+        return await tool.run(request, ctx)
+
+    with pytest.raises(ToolError, match="로그인"):
+        await send(args)
+    terminal = await services.terminals.create(studio.environment_id, workspace_id=workspace)
+    await studio.wait_screen(terminal.id, "비밀번호")
+    await services.terminals.write_user_input(terminal.id, ssh_password + "\r")
+    assert "authenticated" in await services.terminals.wait_for_ssh_login(terminal.id)
+    (connection,) = studio.server.connections
+    result = await send(args)
+    assert hashlib.sha256(data).hexdigest() in result
+    assert target.read_bytes() == data
+    assert ssh_password not in result
+    source.write_bytes(b"new")
+    with pytest.raises(ToolError, match="대상 경로"):
+        await send(args)
+    assert target.read_bytes() == data
+    replace = args.model_copy(update={"overwrite": True})
+    with monkeypatch.context() as patch:
+        patch.setattr(deployments, "_hash_source", lambda _: "0" * 64)
+        with pytest.raises(ToolError, match="SHA-256"):
+            await send(replace)
+    assert target.read_bytes() == data
+    await send(replace)
+    assert target.read_bytes() == b"new"
+    assert not list(studio.server.home.glob(".ssd-studio-*"))
+
+    source.write_bytes(b"#!/bin/sh\necho deployed > result.txt\nexit 7\n")
+    artifact = services.artifacts.create(
+        project.id,
+        ArtifactSpec(
+            name="demo",
+            path=source.name,
+            environment_id="gitbash" if sys.platform == "win32" else "bash",
+        ),
+    )
+    deployed = await services.deployments.deploy(
+        project.id,
+        artifact.id,
+        workspace_id=workspace,
+        environment_id=studio.environment_id,
+        path="~/demo.sh",
+        cols=110,
+        rows=28,
+    )
+    assert deployed.terminal is not None, deployed.deployment
+    finished = await studio.wait_state(deployed.terminal.id, lambda t: t.status == "exited")
+    assert finished.exit_code == 7, services.terminals.read_output(finished.id)
+    assert (studio.server.home / "result.txt").read_bytes().strip() == b"deployed"
+    assert studio.server.sessions[-1].term_type and not studio.server.sessions[-2].term_type
+    assert studio.server.connections == {connection} and not studio.launches
+    assert ssh_password not in services.terminals.read_output(terminal.id)
 
 
 # ---- 산출물 터미널 (docs 9.3) ----

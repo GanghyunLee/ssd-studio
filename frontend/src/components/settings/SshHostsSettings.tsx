@@ -327,9 +327,9 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
         </Field>
         <Field label="로그인 방식" className="ss-settings-ssh-form__wide"
           hint={values.loginMode === "shared"
-            ? "실제 주소와 사용자로 직접 연결합니다. 직접 접속용 SSH 별칭도 사용할 수 있습니다. 호스트 키를 먼저 확인하세요."
-            : values.loginMode === "openssh" ? "시스템 OpenSSH 설정을 사용합니다. 디스크와 VM은 별도로 인증합니다."
-              : "이미 확인한 호스트로 직접 접속하면 새 터미널의 로그인으로 디스크 조회와 가상 머신을 사용할 수 있습니다."}>
+            ? "실제 주소와 사용자로 직접 연결합니다. 직접 접속용 SSH 별칭도 사용할 수 있습니다. 호스트 키 확인 후 터미널 로그인을 파일 전송에도 사용합니다."
+            : values.loginMode === "openssh" ? "시스템 OpenSSH 설정을 사용합니다. 디스크와 VM은 별도로 인증합니다. 파일 전송에는 공개 키 인증이 필요합니다."
+              : "이미 확인한 호스트로 직접 접속하면 한 번의 로그인으로 디스크 조회, 가상 머신 관리, POSIX 파일 전송을 할 수 있습니다."}>
           <select className="ss-select" value={values.loginMode}
             onChange={(event) => change("loginMode", event.currentTarget.value as SshHostFormValues["loginMode"])}>
             <option value="auto">자동 (권장)</option>

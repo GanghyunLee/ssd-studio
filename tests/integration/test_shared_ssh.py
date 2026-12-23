@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import base64
+import hashlib
 import json
 import re
 import shlex
@@ -62,6 +63,7 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
     connections = set()
     authentications = []
     vm_actions = []
+    payload = bytes(range(256)) * 2048
 
     class PasswordServer(Server):
         def password_auth_supported(self) -> bool:
@@ -87,6 +89,13 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
             await process.stdin.read()
         elif process.command == LINUX_COMMAND:
             process.stdout.write(b'@@lsblk\n{"blockdevices":[]}\n@@end\n')
+        elif process.command.startswith("sh -c ") and "SSD_DEPLOY_" in process.command:
+            assert process.get_terminal_type() is None
+            args = shlex.split(process.command)
+            assert await process.stdin.read() == payload
+            assert args[6] == hashlib.sha256(payload).hexdigest()
+            assert args[8:] == ["./file.bin", "no", "no"]
+            process.stdout.write(f"\n{args[7]}:verified\n".encode())
         elif process.command.startswith("exec python3 -I"):
             assert await process.stdin.read() == _helper()
             request = shlex.split(process.command)[-1]
@@ -207,6 +216,16 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 )
                 assert controllers.raise_for_status().json() == {"controllers": []}
                 assert vm_actions == ["status", "create", "nvme_controllers"]
+                (tmp_path / "source.bin").write_bytes(payload)
+                result = await services.deployments.upload(
+                    str(tmp_path),
+                    target,
+                    "source.bin",
+                    "~/file.bin",
+                    overwrite=False,
+                    executable=False,
+                )
+                assert result == (len(payload), hashlib.sha256(payload).hexdigest())
                 original = envs.ssh_shared_launch(target, LINUX_COMMAND)
                 assert original is not None
                 envs.update_ssh_host(

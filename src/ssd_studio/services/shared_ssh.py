@@ -111,7 +111,7 @@ class SharedSshHost:
 
     @asynccontextmanager
     async def channel(
-        self, command: str, *, discard_errors: bool = False
+        self, command: str, *, discard_errors: bool = False, pty_size: tuple[int, int] | None = None
     ) -> AsyncIterator[asyncssh.SSHClientProcess[bytes]]:
         import asyncssh
 
@@ -125,7 +125,11 @@ class SharedSshHost:
                 process = await self._sessions[-1].create_process(
                     command,
                     encoding=None,
-                    stderr=asyncssh.DEVNULL if discard_errors else asyncssh.PIPE,
+                    term_type="xterm-256color" if pty_size else None,
+                    term_size=pty_size,
+                    stderr=asyncssh.STDOUT
+                    if pty_size
+                    else (asyncssh.DEVNULL if discard_errors else asyncssh.PIPE),
                 )
             try:
                 try:

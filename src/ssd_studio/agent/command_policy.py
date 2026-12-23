@@ -185,6 +185,7 @@ def remote_hop_message(tools: Sequence[str]) -> str:
         "does not let agents hop to other hosts from inside a terminal or command, because the "
         "user cannot see or control where the command then runs. Ask the user to register that "
         "host as an SSH execution environment in SSD Studio, then open a terminal for it "
-        "(terminal_open) and run the command there. Copying files with scp or rsync is still "
+        "(terminal_open) and run the command there. Prefer ssh_upload to reuse the shared login. "
+        "Copying files with scp or rsync is still "
         "allowed."
     )

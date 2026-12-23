@@ -390,6 +390,9 @@ class EnvironmentService:
             host = self._ssh_host_for(environment_id)
             if host.remote_shell != "posix":
                 raise InvalidRequestError("SSH 배포에는 POSIX 원격 셸이 필요하다.")
+            shared = self.ssh_shared_launch(environment_id, command)
+            if shared is not None:
+                return self.get(environment_id), replace(shared, ssh_pty=terminal)
             return self._ssh_transfer_launch(host, command, terminal=terminal)
         shell = self._local_shell(environment_id)
         if shell.environment.kind != "wsl":

@@ -315,9 +315,9 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - Windows에서 ConPTY가 시작한 셸은 이미 실행 중이므로 `ProcessTree(pid, suspended=False)`로 Job에 연결한다. 터미널을 닫을 때 `taskkill`이 목록을 얻은 뒤 만들어진 자식까지 Job을 닫아 정리한다. Job 할당 전 실행된 자식과 할당이 제한된 환경을 위해 기존 트리 종료도 유지한다. 일시 중지로 시작하는 일반 명령과 VM 시리얼은 기존대로 Job에 연결한 뒤 실행을 재개한다.
 - 기본 SSH는 시스템 `ssh` 클라이언트를 PTY 안에서 실행한다. 비밀번호·패스프레이즈는 사용자가 터미널에 직접 입력하며 SSD Studio는 저장하지 않는다.
 - SSH 호스트의 `shared_login`(기본 false, Environment에도 표시)을 켜면 OpenSSH의 유효 설정으로 주소·포트·사용자를 정한 뒤 직접 연결한다. 호스트 키를 확인한 직접 연결에 비밀번호 인증과 단일 비밀번호를 요구하는 keyboard-interactive 인증을 지원한다. 호환되지 않는 SSH 설정이면 터미널 종료 화면에 원인을 표시하며, `POST /terminals`의 `openssh: true`로 해당 탭을 기본 OpenSSH 방식으로 열 수 있다. 인증 입력은 셸 입력과 별도로 받아 제어권을 바꾸지 않는다. 에이전트 입력은 인증에 사용할 수 없으며 입력을 저장하거나 출력하지 않는다. terminal_list는 공유 로그인 대기·셸 시작·종료를 구분한다.
-- 사용자가 **+** 또는 가상 머신 화면에서 SSH 터미널을 열면 기존 저장 호스트도 자동 모드를 사용한다. OpenSSH의 유효 설정(`ssh -G`)으로 직접 접속할 주소·포트·계정을 결정한다. 그 값 외에는 OpenSSH 기본 설정과 같고 `known_hosts`에 서버가 등록되어 있으면 AsyncSSH로 셸·읽기 전용 디스크 조회·사용자 VM 채널을 한 연결에서 연다. 자동 모드는 키와 사용자 입력 비밀번호를 지원한다. 점프 호스트 등 별도 접속 설정이나 호스트 키 확인이 필요한 접속은 기본 OpenSSH를 사용한다. SSH 호스트 편집에서 `openssh_only`를 지정하면 자동 선택을 끌 수 있다. VM 상태 응답의 `error_code`가 `ssh_login_required` 또는 `ssh_public_key`이면 가상 머신 화면에서 같은 대상의 SSH 탭을 열거나 기존 공유 SSH 탭으로 이동할 수 있다.
+- 사용자가 **+** 또는 가상 머신 화면에서, 혹은 에이전트가 `terminal_open`으로 SSH 터미널을 열면 기존 저장 호스트도 자동 모드를 사용한다. OpenSSH의 유효 설정(`ssh -G`)으로 직접 접속할 주소·포트·계정을 결정한다. 그 값 외에는 OpenSSH 기본 설정과 같고 `known_hosts`에 서버가 등록되어 있으면 AsyncSSH로 셸·읽기 전용 디스크 조회·사용자 VM·파일 전송과 배포 채널을 한 연결에서 연다. 자동 모드는 키와 사용자 입력 비밀번호를 지원한다. 점프 호스트 등 별도 접속 설정이나 호스트 키 확인이 필요한 접속은 기본 OpenSSH를 사용한다. SSH 호스트 편집에서 `openssh_only`를 지정하면 자동 선택을 끌 수 있다. VM 상태 응답의 `error_code`가 `ssh_login_required` 또는 `ssh_public_key`이면 가상 머신 화면에서 같은 대상의 SSH 탭을 열거나 기존 공유 SSH 탭으로 이동할 수 있다.
 - **+** 메뉴의 SSH 항목은 등록된 접속 대상을 표시한다. 직접 연결의 유효 설정을 확인하면 해당 터미널의 `environment.detail`에 `계정명@주소`를 표시하고 기본 포트가 아니면 포트도 덧붙인다. 비밀번호 프롬프트와 연결 완료 메시지에도 같은 대상을 표시한다.
-- 내부 LaunchSpec의 shared_ssh는 셸과 같은 호스트의 디스크 목록 및 사용자 VM 작업에만 사용한다. 셸이 열린 동안 인증된 연결에서 각각 별도 채널을 연다. 셸 종료나 접속 설정 변경·삭제 시 재사용을 중단한다. 접속 설정을 바꾸기 전에 열린 터미널은 `host_changed`로 표시하며, 허용 디스크 화면에서 같은 호스트의 새 탭을 열 수 있다. 초기 SSH 실패 원인은 `ssh_start_error`에 표시한다. 일반 exec·산출물·배포는 OpenSSH 설정과 별도의 인증을 사용한다.
+- 내부 LaunchSpec의 shared_ssh는 셸과 같은 호스트의 디스크 목록, 사용자 VM 작업, 파일 전송과 배포에 사용한다. 셸이 열린 동안 인증된 연결에서 각각 별도 채널을 연다. 셸 종료나 접속 설정 변경·삭제 시 재사용을 중단한다. 접속 설정을 바꾸기 전에 열린 터미널은 `host_changed`로 표시하며, 허용 디스크 화면에서 같은 호스트의 새 탭을 열 수 있다. 초기 SSH 실패 원인은 `ssh_start_error`에 표시한다. 일반 exec와 원격에 이미 있는 산출물의 바로 실행은 OpenSSH 설정과 별도의 인증을 사용한다.
 - 세션은 서버에서 출력 링 버퍼를 유지한다. 재접속 시 재생하고, 에이전트는 ANSI를 제거한 텍스트를 읽는다.
 - 대량 출력 중에도 Ctrl+C 등 입력이 처리되도록 이벤트 루프에 한 번에 넘기는 출력 크기를 제한한다. 화면 폭 이내의 일반 ASCII 줄은 일괄 처리할 수 있다. 원본 출력, 화면 줄 번호와 명령 표식 순서는 유지한다.
 
@@ -493,6 +493,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 ## 6. Agent 연동
 
+- `이번 대화 $`는 같은 워크스페이스·제공자의 같은 대화에서 agent-loom이 보고한 비용을 누적한다. SQLite에 비용 이벤트를 먼저 저장해 재시작 후 복원하고, 재연결 시 이미 저장된 비용은 다시 더하지 않는다. 비용을 보고하지 않는 실행은 기존 합계를 유지한다.
 - Claude 채팅에는 대화 비용과 별도로 GatewayCLI 사용액과 한도를 `$12.34/$50.00(25%)` 형식으로 표시한다. 인증된 `GET /api/studio/agent/gateway-budget`는 Windows Studio 서버에 설치된 `C:\Program Files\GatewayCLI\statusline.exe`에 빈 JSON 객체를 보내고, 상태줄에서 이 형식으로 단독 표시된 필드만 읽어 `{used_usd, limit_usd, used_percent}`로 돌려준다. 파일이 없거나 해당 필드를 읽지 못하면 `null`이며 화면에는 표시하지 않는다. 실행 경로와 입력은 고정이며 상태줄 원문은 노출하지 않는다. 조회 결과는 서버 프로세스에서 15초 재사용하며, 활성 Claude 채팅은 열릴 때와 30초 간격으로 조회한다.
 - 채팅 입력창 위의 컨텍스트 표시에는 agent-loom의 공통 미터를 사용한다. 주 모델의 최근 호출 사용량과 한도(`context_usage` 또는 모델 설정), Local LLM의 입력 예산이 있으면 해당 기준의 사용 비율을 막대와 백분율로 표시한다. 마우스를 올리면 `컨텍스트 35.7k 토큰`처럼 사용량을 보여 준다. 한도를 알 수 없으면 토큰 수만 표시한다. Codex는 SDK가 보고한 한도를 쓰며 보조 요약 호출은 반영하지 않는다. Claude는 SDK 결과에 주 모델의 한도가 없으면 같은 턴의 `Stop` 훅에 실린 한도를 쓴다.
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
@@ -552,6 +553,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 | `terminal_run` | 필요 | 공유 터미널에서 명령 실행, 출력과 exit code 반환 |
 | `terminal_send_input` | 필요 | 대화형 프롬프트에 입력 전송 |
 | `exec_command` | 필요 | 비대화형 실행, stdout/stderr/exit code 분리 |
+| `ssh_upload` | 필요 | 현재 Workspace의 일반 파일 하나를 등록된 POSIX SSH 환경에 복사한다. `environment_id`, `source`(상대 경로), `destination`(절대 또는 ~/ 파일 경로), `overwrite`·`executable`(기본 false). 실행은 별도 터미널 명령이다. 로컬 LLM에서는 `ToolSearch`로 불러온다(9.10) |
 | `artifact_list` | 없음 | 등록된 산출물. `command` 종류는 `path` 대신 `command=…`로 보인다 |
 | `artifact_propose` | 저장할 때 사용자 확인 | 실행 파일 경로를 등록 카드로 제안한다(9.4). Tool은 조회와 검증만 한다 |
 | `artifact_run` | 필요 | 산출물 실행(출력 캡처, 새 공유 터미널, 기존 공유 터미널). 상대 경로 산출물은 Tool의 Workspace(worktree 포함) 기준. `command` 종류는 저장한 명령 줄을 그대로 쓰고 추가 인수를 받지 않는다(9.1) |
@@ -560,7 +562,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 - 터미널 Tool은 그 Workspace의 터미널과 Workspace에 속하지 않은 터미널만 다룬다. 다른 Workspace의 터미널은 없는 것으로 취급한다.
 - 산출물 터미널(9.3): `terminal_list`와 Runtime Context의 터미널 줄에 `runs artifact '<이름>' (not a shell)`을 붙인다. 이름은 지금 등록된 산출물에서 찾고, 지워졌으면 터미널 제목을 쓴다. `terminal_read`는 두 방식 모두 지원하고 `terminal_send_input`은 일회성 실행에만 허용한다. 전용 셸 입력, `terminal_run`, `terminal_id`를 준 `artifact_run`은 승인 전에 거부한다. 허용 디스크 지정은 적용되지 않는다.
 - 산출물은 사용자가 화면의 대화 상자에서 저장한다(9.2, 9.4). 계획 모드에서는 실행 파일 등록 제안을 호출할 수 없다.
-- 승인은 agent-loom 승인 게이트(`Tool.approval`)가 묻는다. `terminal_open`은 판정 없이 일반 승인을 요청한다. 명령을 실행하거나 터미널에 입력하는 Tool(이하 명령 Tool: `terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류하고(7.2) 판정 규칙(7.5)으로 `force`와 카드 내용을 정한다. 다른 호스트로 넘어가는 명령은 묻지 않고 실행하지 않는다. 사용자가 등록한 `artifact_run`만 예외로 실행한다(7.5).
+- 승인은 agent-loom 승인 게이트(`Tool.approval`)가 묻는다. `terminal_open`과 `ssh_upload`는 일반 승인을 요청한다. 파일 전송은 대상과 경로·덮어쓰기·실행 권한을 표시하고 승인 뒤 변경된 대상은 거부한다. 명령을 실행하거나 터미널에 입력하는 Tool(이하 명령 Tool: `terminal_run`, `terminal_send_input`, `exec_command`, `artifact_run`)은 호출마다 명령을 분류하고(7.2) 판정 규칙(7.5)으로 `force`와 카드 내용을 정한다. 다른 호스트로 넘어가는 명령은 묻지 않고 실행하지 않는다. 사용자가 등록한 `artifact_run`만 예외로 실행한다(7.5).
 - 권한 모드와 게이트:
 
   | Provider | 표시 | 권한 모드 | 게이트 | 일반 요청 | `force` 요청 |
@@ -1217,7 +1219,8 @@ Frontend(vitest):
 ### 9.10 복사 후 실행
 
 - 터미널 + 메뉴의 **복사 후 실행…** 대화 상자에서 등록된 파일형 산출물, 소스 Workspace, 대상 환경과 파일 경로를 확인한다. Studio 호스트에서 읽을 수 있는 로컬·WSL 파일을 소스로 사용한다. 상대 경로는 소스 Workspace 기준이고 WSL의 Linux 절대 경로와 `~/`는 소스 배포판의 `wslpath`로 호스트 경로를 구한다. 기본 인수는 옮긴 파일에 그대로 전달한다. 실행 작업 폴더는 대상 파일의 부모다. 기존 메뉴의 바로 실행은 등록된 환경과 경로를 쓴다.
-- 대상은 WSL 배포판 또는 POSIX 셸로 등록된 SSH 호스트다. 대상 부모 폴더는 미리 만들어 둔다. Linux 절대 경로와 `~/` 경로를 받으며, WSL에서 Windows 드라이브 절대 경로를 주면 선택한 배포판의 `wslpath`로 변환한다. POSIX 도구(`sh`, `sha256sum`, `mv -T` 등)가 필요하다. SSH는 등록된 설정과 OpenSSH 설정을 사용하고, `BatchMode=yes`, `StrictHostKeyChecking=yes`로 접속한다. 신뢰된 호스트 키와 비대화형 공개 키 인증(키 파일 또는 SSH 에이전트)이 필요하다. GUI에서 호스트 키 확인 및 키 설정 조치를 안내한다.
+- 대상은 WSL 배포판 또는 POSIX 셸로 등록된 SSH 호스트다. 대상 부모 폴더는 미리 만들어 둔다. Linux 절대 경로와 `~/` 경로를 받으며, WSL에서 Windows 드라이브 절대 경로를 주면 선택한 배포판의 `wslpath`로 변환한다. POSIX 도구(`sh`, `sha256sum`, `mv -T` 등)가 필요하다. SSH는 해당 환경의 공유 로그인 연결을 우선한다. `EnvironmentService.deployment_launch`는 연결의 독립 채널을 사용하며 `ExecService.run_spec`은 PTY 없이 표준 입력에 파일을 나눠 보낸다. 산출물 실행만 `LaunchSpec.ssh_pty`로 원격 PTY를 요청한다. 공유 로그인 전용 호스트는 로그인이 필요하다. 공유 연결이 없는 일반 OpenSSH는 기존 `BatchMode=yes`, `StrictHostKeyChecking=yes` 공개 키 경로를 쓴다. 인증 정보를 Tool에 전달하지 않는다.
+- 에이전트의 `DeploymentService.upload`는 등록이나 실행 없이 현재 Workspace 안의 일반 파일을 전송한다. 파일 탐색기와 같은 경로·링크 검사를 적용하고 소스와 원격 SHA-256이 일치할 때만 공개한다. 기본은 새 파일 생성이고 교체는 명시적으로 요청해야 한다. 파일명은 셸 인자로 인용한다. 받은 파일의 크기와 해시를 보고하며 요청된 테스트는 기존 터미널 승인·디스크 정책을 따른다.
 - `ArtifactService`에서 등록과 Workspace 소속을 확인한다. 배포는 소스 파일의 SHA-256을 구하고 `ExecService`로 대상 부모의 고유 임시 디렉터리에 바이트를 보낸다. 원격 체크섬과 일치한다는 응답을 받은 뒤에만 같은 대상 설정으로 산출물 터미널을 시작한다. 원격 셸은 대상 교체를 잠그고 체크섬을 다시 확인한 다음 임시 파일에 실행 권한을 주고 같은 파일시스템에서 원자적으로 이름을 바꾼 뒤 실행한다. 전송 실패 시 기존 파일을 건드리지 않는다. 임시 파일은 정상 종료와 처리 가능한 실패에서 정리하며, 강제 종료나 연결 단절 시 대상에 임시 디렉터리가 남을 수 있다.
 - 결과에는 소스 Workspace·파일 경로, 대상 환경·파일 경로, SHA-256, 전송 상태, 실행 상태와 확인된 종료 코드를 담는다. 실행 상태는 원격 셸의 완료 표식으로 판단한다. 단절 등으로 결과를 받지 못하면 실행 결과를 알 수 없음으로 표시한다. 배포 터미널에는 기존의 다시 실행 버튼을 제공하지 않는다. 다시 배포하려면 사용자가 새 대화 상자에서 확인한다. 토큰, 개인 키나 암호는 결과에 넣지 않는다.
 

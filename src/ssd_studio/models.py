@@ -330,3 +330,4 @@ class LaunchSpec:
     stdin_prefix: bytes = b""
     shared_ssh: SharedSshHost | None = None
     ssh_command: str | None = None
+    ssh_pty: bool = False
