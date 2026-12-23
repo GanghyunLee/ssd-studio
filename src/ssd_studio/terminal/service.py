@@ -218,7 +218,7 @@ class TerminalService:
         workspace_id: str | None,
         spec: LaunchSpec,
     ) -> Terminal:
-        """서버가 만든 시리얼 연결 명세로 사용자 전용 터미널을 연다(docs 5.5)."""
+        """서버가 만든 시리얼 연결 명세로 게스트 콘솔을 연다(docs 5.5)."""
         generation = self._host_generations.get(environment.id, 0)
         async with self._console_lock:
             if self._closed:
@@ -251,7 +251,7 @@ class TerminalService:
                     terminal_id=secrets.token_hex(6),
                     title=f"가상 머신 · {environment.label}",
                     environment=environment,
-                    shell_family=spec.shell_family,
+                    shell_family="posix",  # 선택한 게스트 셸. spec은 호스트의 실행 명세다.
                     proc=proc,
                     cols=cols,
                     rows=rows,
@@ -467,6 +467,17 @@ class TerminalService:
         session = self._session(terminal_id)
         await session.takeover(interrupt=interrupt)
         return session.snapshot()
+
+    def console_input_version(self, terminal_id: str) -> int:
+        return self._session(terminal_id).console_input_version()
+
+    async def run_console_command(
+        self, terminal_id: str, command: str, wait: float, *, vm_id: str, input_version: int
+    ) -> CommandResult:
+        """그룹에 포함된 POSIX 게스트에서 개별 승인한 명령만 실행한다."""
+        return await self._session(terminal_id).run_command(
+            command, wait, console=(vm_id, input_version)
+        )
 
     async def run_command(
         self,

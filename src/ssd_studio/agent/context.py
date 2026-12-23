@@ -11,9 +11,10 @@ import logging
 import platform
 from collections.abc import Callable, Sequence
 
-from agent_core import ContextItem, ContextRequest
+from agent_core import ContextItem, ContextRequest, ToolError
 
 from ssd_studio.agent.delegation import ALLOW_LOCAL_DELEGATION
+from ssd_studio.agent.groups import TargetGroup, selected_group
 from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line
 from ssd_studio.errors import NotFoundError, StudioError
 
@@ -32,7 +33,12 @@ class StudioContextProvider:
         self._scope = scope
 
     async def provide(self, request: ContextRequest) -> Sequence[ContextItem]:
+        try:
+            group = selected_group(self._scope, request.client_context)
+        except ToolError as exc:
+            return [ContextItem(source=SOURCE, title="Invalid target group", content=str(exc))]
         lines = [
+            *(group.lines() if group else []),
             f"Host: {platform.system()} {platform.release()}, hostname {platform.node()}. "
             'SSD Studio and "local" environments run on this PC.',
             *(
@@ -41,11 +47,17 @@ class StudioContextProvider:
                 else []
             ),
             *await self._workspace_lines(),
-            *_section("Environments (id | label | location)", self._environment_lines),
+            *(
+                []
+                if group
+                else _section("Environments (id | label | location)", self._environment_lines)
+            ),
             *_section(
                 "Terminals of this workspace (id | title | environment | location | status "
                 "| controller)",
-                lambda: self._terminal_lines(request.client_context.get("active_terminal_id")),
+                lambda: self._terminal_lines(
+                    request.client_context.get("active_terminal_id"), group
+                ),
             ),
             *_section(
                 "Artifacts of this project (name | environment id | path or command)",
@@ -99,8 +111,11 @@ class StudioContextProvider:
             lines.append(line if env.available else f"{line} | unavailable")
         return lines
 
-    def _terminal_lines(self, active_id: object) -> list[str]:
+    def _terminal_lines(self, active_id: object, group: TargetGroup | None) -> list[str]:
         terminals = self._scope.terminals()
+        if group:
+            active_id = None
+            terminals = [t for t in terminals if group.includes(t)]
         # client_context는 신뢰하지 않는 입력이다. 실제로 있는 터미널을 가리킬 때만 쓴다.
         viewed = next((t for t in terminals if t.id == active_id), None)
         if viewed is not None:

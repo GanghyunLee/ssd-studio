@@ -77,7 +77,7 @@ export function TopBar({
             {activeTerminal.vm_id != null ? (
               <Badge title={activeTerminal.environment.label}>VM 시리얼 콘솔</Badge>
             ) : <EnvironmentBadge environment={activeTerminal.environment} />}
-            {activeTerminal.vm_id == null && activeTerminal.controller === "agent" && (
+            {activeTerminal.controller === "agent" && (
               <span className="ss-target__agent" title="에이전트가 이 터미널에서 명령을 실행 중입니다">
                 에이전트 실행 중
               </span>

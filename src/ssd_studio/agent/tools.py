@@ -56,6 +56,7 @@ from ssd_studio.agent.command_policy import (
     decide,
     remote_hop_message,
 )
+from ssd_studio.agent.groups import TargetGroup, selected_group
 from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line, target_label
 from ssd_studio.agent.terminal_input import CLEAN_LINE, TerminalLine
 from ssd_studio.errors import StudioError
@@ -226,6 +227,8 @@ class _CommandCall:
     않는다."""
     terminal_id: str | None = None
     """명령을 입력할 기존 터미널(대화형 컨테이너 진입 뒤 지정을 지울 곳)."""
+    console: tuple[Terminal, int] | None = None
+    """승인한 게스트 시리얼과 사용자 입력 버전."""
     test_devices: _TestDevices | None = None
     """그 터미널이 test 환경이면 지정 상태."""
     refusal: str | None = None
@@ -743,6 +746,20 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
     def _command_call(self, args: InputT) -> _CommandCall:
         """승인 카드 내용, 분류할 문자열, 셸 종류, 실행 대상(호출할 때의 상태로 다시 만든다)."""
 
+    def _scoped_call(self, args: InputT, ctx: ToolContext) -> _CommandCall:
+        try:
+            group = selected_group(self._scope, ctx.run_client_context)
+            if group is None:
+                return self._command_call(args)
+            call = self._group_call(args, group)
+            return replace(call, details={"환경 그룹": group.name, **call.details})
+        except (ToolError, StudioError) as exc:
+            return _CommandCall({}, "", None, refusal=str(exc))
+
+    @abstractmethod
+    def _group_call(self, args: InputT, group: TargetGroup) -> _CommandCall:
+        """그룹에서 실행할 수 있는 대상인지 승인 전과 실행 전에 확인한다."""
+
     def _evaluate(self, call: _CommandCall) -> CommandRisk:
         """판정한다. 닫히거나 끝난 터미널에 보낸 입력의 기억도 여기서 지운다."""
         running = self._scope.services.terminals.list()
@@ -794,12 +811,14 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
             decision = replace(
                 decision, refuse=(), clear_designation=True, clear_reason="remote_hop"
             )
+        if call.console:
+            decision = replace(decision, force=True)
         return call, risk, decision
 
     def approval(self, args: InputT, ctx: ToolContext) -> ToolApprovalRequest | None:
         """다른 호스트로 넘어가는 명령과 셸이 아닌 산출물 터미널에 보내는 명령은 묻지 않는다(None).
         `run()`이 실행하지 않고 안내한다."""
-        call = self._command_call(args)
+        call = self._scoped_call(args, ctx)
         if call.refusal is not None:
             return None
         call, risk, decision = self._judge(call)
@@ -866,7 +885,7 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         생겼으면 실행하지 않는다. 승인 기록이 없으면(밀려남, 직접 호출) 묻지 않고 실행할 수 있는
         판정(normal)일 때만 실행한다.
         """
-        call = self._command_call(args)
+        call = self._scoped_call(args, ctx)
         approved = self._approved.pop((ctx.run_id, ctx.call_id), None)
         if call.refusal is not None:
             raise ToolError(call.refusal)
@@ -917,10 +936,14 @@ class TerminalListTool(_StudioTool[NoInput]):
     read_only = True
 
     async def run(self, args: NoInput, ctx: ToolContext) -> str:
+        group = selected_group(self._scope, ctx.run_client_context)
         terminals = self._scope.terminals()
-        if not terminals:
+        if group:
+            terminals = [t for t in terminals if group.includes(t)]
+        if not terminals and not group:
             return "No terminals are open in this workspace. Use terminal_open to create one."
-        lines = [f"Terminals of this workspace ({len(terminals)}):"]
+        lines = group.lines() if group else []
+        lines.append(f"Terminals of this workspace ({len(terminals)}):")
         for terminal in terminals:
             status = terminal.status
             if terminal.status == "exited" and terminal.exit_code is not None:
@@ -930,7 +953,7 @@ class TerminalListTool(_StudioTool[NoInput]):
                 f"{target_label(terminal.environment)} | {status} | "
                 f"controller={terminal.controller}"
             )
-            if terminal.environment.kind == "ssh":
+            if group or terminal.environment.kind == "ssh":
                 line += f" | environment_id={one_line(terminal.environment.id, 256)}"
             if terminal.cwd:
                 line += f" | started in {one_line(terminal.cwd, 160)}"
@@ -1007,6 +1030,9 @@ class TerminalReadTool(_StudioTool[TerminalReadInput]):
 
     async def run(self, args: TerminalReadInput, ctx: ToolContext) -> str:
         terminal = self._terminal(args.terminal_id)
+        group = selected_group(self._scope, ctx.run_client_context)
+        if group:
+            group.check_terminal(terminal)
         try:
             if (
                 args.wait_for_output_seconds
@@ -1057,19 +1083,30 @@ class TerminalOpenTool(_StudioTool[TerminalOpenInput]):
     input_model = TerminalOpenInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_CONTROL})
 
-    def approval(self, args: TerminalOpenInput, ctx: ToolContext) -> ToolApprovalRequest:
+    def approval(self, args: TerminalOpenInput, ctx: ToolContext) -> ToolApprovalRequest | None:
+        try:
+            group = selected_group(self._scope, ctx.run_client_context)
+            if group:
+                group.check_environment(args.environment_id)
+        except ToolError:
+            return None
         environment = self._scope.find_environment(args.environment_id)
         details: dict[str, object] = {
             "작업": "터미널 열기",
             "대상": _target_ko(environment, args.environment_id),
             "작업 디렉터리": self._default_cwd(environment) or "(환경 기본 위치)",
         }
+        if group:
+            details["환경 그룹"] = group.name
         if args.title:
             details["제목"] = args.title
         return ToolApprovalRequest(details=details)
 
     async def run(self, args: TerminalOpenInput, ctx: ToolContext) -> str:
         scope = self._scope
+        group = selected_group(scope, ctx.run_client_context)
+        if group:
+            group.check_environment(args.environment_id)
         try:
             environment = scope.services.environments.get(args.environment_id)
             terminal = await scope.services.terminals.create(
@@ -1132,6 +1169,31 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_CONTROL})
     timeout: ClassVar[float | None] = _COMMAND_TOOL_TIMEOUT
 
+    def _group_call(self, args: TerminalRunInput, group: TargetGroup) -> _CommandCall:
+        guest = group.consoles.get(args.terminal_id)
+        if guest is None:
+            group.check_terminal(self._scope.find_terminal(args.terminal_id))
+            return self._command_call(args)
+        if guest.sudo_prompt:
+            raise ToolError(_CONFLICT_HINTS["sudo_user_control"])
+        version = self._scope.services.terminals.console_input_version(guest.id)
+        return _CommandCall(
+            {
+                "작업": "VM 게스트에서 명령 실행",
+                "대상": f"{guest.title} · VM {guest.vm_id}",
+                "터미널": guest.id,
+                "명령": args.command,
+                "확인": (
+                    "로그인한 게스트의 빈 POSIX 셸 프롬프트를 확인하세요. "
+                    "호스트의 디스크 보호 설정은 적용되지 않습니다."
+                ),
+            },
+            args.command,
+            "posix",
+            where=(guest.id, guest.vm_id, version),
+            console=(guest, version),
+        )
+
     def _command_call(self, args: TerminalRunInput) -> _CommandCall:
         terminal = self._scope.find_terminal(args.terminal_id)
         environment = terminal.environment if terminal else None
@@ -1164,6 +1226,27 @@ class TerminalRunTool(_CommandTool[TerminalRunInput]):
 
     async def run(self, args: TerminalRunInput, ctx: ToolContext) -> str:
         call, decision = self._before_run(args, ctx)
+        if call.console:
+            guest, version = call.console
+            assert guest.vm_id is not None
+            try:
+                result = await self._scope.services.terminals.run_console_command(
+                    guest.id,
+                    args.command,
+                    args.timeout_seconds or DEFAULT_TIMEOUT,
+                    vm_id=guest.vm_id,
+                    input_version=version,
+                )
+            except StudioError as exc:
+                raise _tool_error(exc) from exc
+            header = f"VM guest {guest.vm_id} (serial terminal {guest.id})"
+            if result.needs_user_input:
+                return f"{header}\n{_SUDO_HANDOFF}"
+            if result.timed_out or result.interrupted or result.exit_code is None:
+                return f"{header}: Result unknown. Do not retry. Ask the user to check the VM."
+            output, clipped = _clip(result.output)
+            note = " (truncated)" if result.truncated or clipped else ""
+            return f"{header}\nExit code: {result.exit_code}\nOutput{note}:\n{output}"
         terminal = self._terminal(args.terminal_id)
         wait = _command_wait(args.timeout_seconds, terminal.environment)
         self._leave_designation(call, decision)
@@ -1201,6 +1284,10 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
     )
     input_model = TerminalSendInputInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_CONTROL})
+
+    def _group_call(self, args: TerminalSendInputInput, group: TargetGroup) -> _CommandCall:
+        group.check_terminal(self._scope.find_terminal(args.terminal_id))
+        return self._command_call(args)
 
     def _command_call(self, args: TerminalSendInputInput) -> _CommandCall:
         terminal = self._scope.find_terminal(args.terminal_id)
@@ -1308,6 +1395,10 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
     input_model = ExecCommandInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_EXEC})
     timeout: ClassVar[float | None] = _COMMAND_TOOL_TIMEOUT
+
+    def _group_call(self, args: ExecCommandInput, group: TargetGroup) -> _CommandCall:
+        group.check_environment(args.environment_id)
+        return self._command_call(args)
 
     def _command_call(self, args: ExecCommandInput) -> _CommandCall:
         environment = self._scope.find_environment(args.environment_id)
@@ -1507,6 +1598,12 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
     # 산출물 명령은 사용자가 직접 등록한 것이라 그 안의 원격 접속(ssh 등)은 모르는 호스트로 가는
     # 것이 아니다. 거부하지 않는다. 원격 안쪽 op는 대상 모름으로 분류한다.
     allows_remote_hops: ClassVar[bool] = True
+
+    def _group_call(self, args: ArtifactRunInput, group: TargetGroup) -> _CommandCall:
+        group.check_environment(self._artifact(args.name).environment_id)
+        if args.terminal_id is not None:
+            group.check_terminal(self._scope.find_terminal(args.terminal_id))
+        return self._command_call(args)
 
     def _command_call(self, args: ArtifactRunInput) -> _CommandCall:
         details: dict[str, object] = {"작업": "산출물 실행", "산출물": args.name}

@@ -242,6 +242,81 @@
   white-space: nowrap;
 }
 
+.ss-target-groups {
+  display: inline-flex;
+  align-items: center;
+  max-width: min(100%, 220px);
+  border-radius: var(--ss-radius);
+}
+
+.ss-target-groups .ss-button {
+  min-width: 0;
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-target-groups[data-selected] {
+  background: var(--ss-accent-soft);
+}
+
+.ss-target-groups[data-selected] .ss-button {
+  color: var(--ss-accent);
+}
+
+.ss-target-groups[data-stale] .ss-button {
+  color: var(--ss-warning);
+}
+
+.ss-group-count {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  margin: var(--ss-space-3) 0 var(--ss-space-1);
+  font-size: var(--ss-text-sm);
+  font-weight: 600;
+}
+
+.ss-group-row {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+  padding: var(--ss-space-1) var(--ss-space-2);
+  border-radius: var(--ss-radius);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-group-row:hover {
+  background: var(--ss-surface-hover);
+}
+
+.ss-group-row:has(:checked),
+.ss-group-row:has([aria-pressed="true"]) {
+  background: var(--ss-accent-soft);
+}
+
+.ss-group-row input {
+  accent-color: var(--ss-accent);
+}
+
+.ss-group-row svg {
+  flex: none;
+}
+
+.ss-group-option {
+  display: grid;
+  flex: 1;
+  min-width: 0;
+  gap: 2px;
+  padding: var(--ss-space-1) 0;
+  text-align: left;
+  overflow-wrap: anywhere;
+}
+
+.ss-group-option > span {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-xs);
+}
+
 .ss-agent-local-delegation {
   display: inline-flex;
   align-items: center;

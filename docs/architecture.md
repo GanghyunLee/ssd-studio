@@ -45,6 +45,8 @@ D:\work\
 
 에이전트 대화는 chat-ui의 `renderUserMarkdown`을 켠다. 입력창은 Markdown과 Excel에서 복사한 탭 구분 표를 원문 편집란 위에 미리 보여 준다. 전송한 사용자 메시지와 대화 기록도 같은 방식으로 표시한다. Excel이 이미지와 함께 제공한 표는 텍스트를 우선한다. 셀 값은 서식 없이 표시하고 클립보드 HTML은 메시지에 넣지 않는다. 기존 텍스트 전송·저장 형식을 유지한다.
 
+에이전트 대화의 일반 메시지 입력창은 chat-ui의 `allowImagePaste`를 켠다. 클립보드의 화면 캡처 또는 복사한 이미지 파일(PNG·JPEG·WebP·GIF, 메시지당 최대 4장, 원본 합계 5 MiB)을 붙여넣으면 전송 전에 미리 보고 개별 삭제할 수 있다. 텍스트 없이도 전송한다. 실행 중 추가 지시에는 이미지를 받지 않는다. 첨부 초안은 패널 메모리에만 두고, 전송한 이미지는 세션 기록에 저장한다. 전송 형식은 agent-loom의 `images` 계약을 따른다. OpenAI 호환·로컬 모델은 이미지 입력 지원 여부가 모델과 서버에 달려 있다.
+
 에이전트 명령 고정(9.4)은 chat-ui의 Tool 호출 줄에 호스트가 정한 동작 버튼을 붙여야 한다. chat-ui는 SSD Studio를 모르므로 Tool 이름·인자·결과를 받아 버튼 목록을 돌려주는 범용 확장점을 둔다. agent-loom 구현과 함께 agent-loom `docs`와 chat-ui README에 같은 계약을 적는다.
 
 ```ts
@@ -312,6 +314,12 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - 인증은 4.1과 같다. 세션이 없는 요청은 Runtime을 만들기 전에 거부한다.
 - UI는 메시지를 보낼 때 `client_context.active_terminal_id`에 사용자가 보고 있는 터미널 id를 넣는다. 서버는 이 값을 신뢰하지 않고, 그 Workspace에 실제로 있는 터미널일 때만 Context에 표시한다.
 
+#### 실행 환경 그룹
+
+- 채팅의 **환경 그룹**에서 이름과 대상 1~32개를 저장·수정·삭제한다. 브라우저의 Workspace별 저장소에 보관하고 대화마다 그룹을 고르고 선택을 해제하거나 패널을 닫을 때까지 유지한다. agent-loom의 Loop·Claude 호스트·Codex는 시작 요청의 client_context를 ToolContext.run_client_context에 전달한다. 끼어들기는 실행 중인 그룹을 변경하지 않는다. 현재 탭 대신 `client_context.target_group = {name, environments: [{id, version}], consoles: [{id, vm_id}]}`를 보낸다. SSH의 version은 Environment.connection_version(저장된 접속 설정의 지문), 나머지는 null이다. 콘솔 id는 열려 있는 터미널 ID다. 탭이 여러 개여도 환경당 한 대상이다.
+- 서버는 환경과 Workspace의 VM 시리얼을 다시 확인한다. 대상이 사라지거나 접속 설정이 바뀌면 그룹 요청의 Studio 명령을 거부한다. Runtime Context에 선택을 우선 표시하며 terminal_list로 전체 대상을 확인한다. 에이전트가 대상별로 기존 도구를 호출해 결과와 실패를 구분해 알린다. 일괄 승인이나 원자적 실행은 제공하지 않는다.
+- 그룹이 전달된 Studio 터미널 도구와 exec_command·artifact_run은 해당 대상만 허용한다. Claude의 자체 Bash·PowerShell은 그룹 요청에서 거부한다. 파일 접근 등 다른 도구를 격리하는 샌드박스가 아니다. 시스템 지시는 그룹 명령에 Studio 도구만 사용하도록 한다.
+
 ## 5. Terminal
 
 - PTY: Windows는 ConPTY(pywinpty), POSIX는 pty. 백엔드는 `PtyBackend` 프로토콜 뒤에 둔다. QEMU 시리얼은 같은 터미널 세션에 파이프 기반 `PtyProcess`를 연결한다(5.5).
@@ -428,9 +436,10 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - 같은 계정에서 서로 다른 영구 VM을 동시에 실행할 수 있다. 호스트 파일 잠금과 실행별 UUID(`vm_id`, 영구 식별자 `machine_id`와 별개)를 사용한다. Studio·콘솔 연결과 VM 수명을 분리하고 SSH 단절·조회 실패 시 unknown으로 표시해 변경을 차단한다. 같은 대상의 QMP로 복구한다. 실행 중인 VM의 설정 변경·삭제를 거부하고 ISO 분리는 QMP로도 지원한다. ISO 우선은 QEMU를 시작할 때마다 첫 부팅에만 적용한다. 같은 프로세스의 재부팅은 디스크 우선이다. 분리하면 저장 설정도 디스크 부팅으로 바꾼다. 종료는 system_powerdown 요청 후 상태를 재조회하며 system_reset과 quit은 데이터 손상 경고와 명시적 확인을 거친다.
 - 사용자 인증 전용 `/api/studio/vms` 아래 기존 GET /targets, GET /status?environment_id=…, POST /start(임시 raw), /stop(임시 강제 종료), /console(시리얼 Terminal)을 유지한다. CLI 토큰은 허용하지 않는다. 상태 응답은 기존 environment_id,state,vm_id,image,images,qemu,accelerator,message에 `machines`(아래 설정 객체 배열), `isos:string[]`, `machine_id,iso,qemu_version`(문자열 또는 null), `qemu_img,kvm,tcg,graphics`(boolean), `free_bytes`(정수)를 추가한다. 영구 VM의 image는 null이다.
 - POST /machines/{create,update,delete,start}는 environment_id,target_version과 함께 create는 {name,iso,boot,memory_mb,cpus,disk_gb,guest?,force_tcg?}, update는 {machine_id,name,iso,boot,memory_mb,cpus,force_tcg?}, delete는 machine_id와 confirmed:true, start는 machine_id를 받는다. machines 항목은 create 필드와 machine_id다. name 1–64자, iso는 파일명 또는 null(생성 시 필수), boot는 iso 또는 disk, 메모리 256–65536 MiB, CPU 1–32, 디스크 1–2048 GiB다. POST /power는 environment_id,target_version,vm_id,action(shutdown,reset,force,eject), reset·force는 confirmed:true를 받는다. POST /isos/delete는 environment_id,target_version,name,confirmed:true를 받는다. 모두 상태를 반환한다.
-- POST /isos/upload?environment_id=…&target_version=…&name=…&size=… 는 브라우저의 `application/octet-stream` 본문(512 B–64 GiB, 대소문자 무관 .iso)을 대상에 스트리밍한다. 전송 진행률과 취소를 제공하며 길이 및 Studio와 대상 간 SHA-256 일치 확인 후에만 새 파일을 공개하고 {name,sha256}을 반환한다. WS /graphics?environment_id=…&target_version=…&vm_id=… 는 인증된 브라우저 noVNC와 잠금 안에서 실행 ID를 재검증한 호스트의 VNC 소켓 사이에서 RFB 바이너리만 중계한다(WebSocket 하위 프로토콜 `binary`). 그래픽과 시리얼은 에이전트에 노출하지 않는다.
+- POST /isos/upload?environment_id=…&target_version=…&name=…&size=… 는 브라우저의 `application/octet-stream` 본문(512 B–64 GiB, 대소문자 무관 .iso)을 대상에 스트리밍한다. 전송 진행률과 취소를 제공하며 길이 및 Studio와 대상 간 SHA-256 일치 확인 후에만 새 파일을 공개하고 {name,sha256}을 반환한다. WS /graphics?environment_id=…&target_version=…&vm_id=… 는 인증된 브라우저 noVNC와 잠금 안에서 실행 ID를 재검증한 호스트의 VNC 소켓 사이에서 RFB 바이너리만 중계한다(WebSocket 하위 프로토콜 `binary`). 그래픽과 시리얼 출력 기록은 에이전트에 노출하지 않는다.
 - SSH 호스트는 같은 ID로 접속 설정을 바꿀 수 있다. 가상 머신 화면은 설정 버전(`target_version`)이 달라지면 대상과 이미지를 다시 선택하게 한다. SSH 시작·stop·console·영구 VM 변경·ISO 관리·전원·그래픽 요청에 버전이 없거나 현재 설정과 다르면 서버가 접속 전에 409 `environment_changed`로 거절한다. 표시 이름만 바뀌면 버전을 유지한다. 로컬·WSL은 버전이 `null`이다.
-- 시리얼은 `Terminal.vm_id`로 구분하는 사용자 전용 터미널이다. 셸 통합, 허용 디스크, 산출물 실행과 에이전트 도구·컨텍스트에서 제외한다. 탭을 닫으면 연결만 종료한다. SSD 응답은 §5.5.6에서 재현한다. 게스트 에이전트 제어는 후속 범위다.
+- 시리얼은 `Terminal.vm_id`로 구분한다. 탭을 닫으면 연결만 종료한다. SSD 응답은 §5.5.6에서 재현한다. 셸 통합, 허용 디스크, 산출물 실행, 일반 에이전트 접근에서 제외한다.
+- 예외로 그룹에 명시한 실행 중인 시리얼에서만 `terminal_run`으로 POSIX 게스트 명령을 실행할 수 있다. 사용자가 먼저 로그인하고 빈 셸 프롬프트를 직접 확인한다. 호스트 셸 종류와 디스크 목록을 적용하지 않는다. 매번 게스트 실행 ID와 명령을 표시해 강제 승인하고, 입력 중이거나 승인 대기 중 사용자 조작이 있으면 거부한다. TerminalService는 이 경우에만 승인한 VM ID와 사용자 입력 버전을 받는다. 명령 제어권 회수와 사용자 인증은 공유 셸 규칙을 따른다. 시작·끝 표식으로 구분한 명령 결과만 전달한다. 임의 입력과 콘솔 기록 조회는 허용하지 않는다.
 
 - 호스트 기능은 상태 응답의 최상위 필드와 기본 가속기 `host_accelerator`, 그래픽 지원 `host_graphics`로, 저장 목록은 `machines`, 실행은 `instances[]`로 구분한다. 실행마다 vm_id, machine_id 또는 image, state(running/unknown), iso, physical_disk, accelerator, graphics, serial, legacy(이전 단일 실행 여부), message를 반환한다. 신원 미확인 실행은 식별자가 null일 수 있다. 시작 응답의 `started_vm_id`가 새 실행이다. 기존 단일 응답은 실행이 하나일 때만 투영하고, 여러 개면 최상위 실행 식별자와 매체는 null이다. 하나라도 확인할 수 없으면 전체 state는 unknown이며 검증된 다른 실행은 UUID로 계속 제어할 수 있다. 연결 실패 시 빈 목록을 정지로 해석하지 않는다. status의 선택적 target_version도 주어지면 검사한다.
 - 계정의 control.lock 안에서 시작 예약부터 QMP 확인까지 직렬화하고, 전체 실행과 설정을 검사한 뒤 공유 자원을 변경한다. 같은 machine_id와 동일 임시 이미지의 중복을 거부한다. 실제 디스크 할당은 장치 별칭에 의한 중복을 막기 위해 계정당 한 실행으로 제한한다. 식별 불명 시 시작·설정·삭제를 차단한다. 기존 run 바로 아래 실행도 조회·제어하되 정지 전까지 새 시작은 거부한다. 구버전 Studio와 동시 관리는 지원하지 않는다. 새 실행은 run/vm-<vm_id>/에 기록·생존 잠금·로그·소켓·시작 상태를 분리한다. 작업 디렉터리는 run 그대로이며 Windows 관리자는 SID와 실행 UUID별 전역 뮤텍스 및 고유 Job을 사용한다.
@@ -521,6 +530,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Claude `auth`: 채팅에서 처음 선택되는 인증(`auto` | `subscription` | `api_key` | `cloud` | `gateway`, 생략하면 `auto`)이며 agent-loom `claude_auth`로 넘긴다(`AGENT_CLAUDE_AUTH`는 읽지 않는다). `auto`는 카탈로그를 만들 때 감지된 클라우드 공급자, 커스텀 HTTPS `ANTHROPIC_BASE_URL`, 구독 로그인 순으로 고른다(agent-loom 15.7). 게이트웨이는 기존 환경과 Claude Code 사용자 설정의 인증을 사용한다. `auth: api_key`에는 `api_key_env`가 필요하다. 모델 목록은 게이트웨이를 포함한 기본 인증의 환경에서 검증된 Claude Code CLI의 초기화 응답을 읽어 표시한다. 목록을 읽을 수 없으면 기본 모델 목록을 쓰고, 게이트웨이에 구성된 기본 모델 ID가 있으면 함께 표시한다. 기본 파일의 `auth` 안내 주석은 파일을 새로 만들 때만 들어간다.
   - 잘못된 항목, 꺼진 항목, 환경 변수가 없는 항목, CLI를 찾지 못한 항목은 목록에 `available: false`와 `reason`으로 남는다. 가짜 항목은 만들지 않는다.
 - 설정 화면(Provider)에서 추가하는 Local LLM은 사용자가 주석을 달아 고치는 `providers.yaml`을 다시 쓰지 않고 `<data>/local-llms/<id>.yaml`에 agent-loom Local LLM YAML 그대로 둔다(`agent/local_llms.py`, REST는 4.2).
+  - Local LLM의 모델 목록 조회와 채팅 요청에서 HTTP 401·403을 받으면 agent-loom이 요청 종류, 상태 코드, 클라이언트의 API 키 설정 여부를 구분해 안내한다. 거부된 요청이 클라이언트에 설정된 프록시를 거쳤으면 이를 표시한다. 키 값이나 서버 응답 원문은 표시하지 않는다.
   - 파일 하나가 `kind: local` Provider 하나다. id는 파일 이름(`.yaml` 제외), 이름은 YAML의 `label`(없으면 id)이다. 목록에는 `providers.yaml` 항목 다음에 파일 이름 순으로 붙고 `managed: true`다. `.yaml`이 아닌 파일과 `.`으로 시작하는 파일(쓰는 중인 임시 파일)은 보지 않는다.
   - 파일 이름이 id 규칙에 맞지 않거나, 다른 Provider id와 겹치거나(대소문자 무시. Windows에서 대화 기록 DB 이름이 겹치지 않게), 키 값으로 보이는 필드(`providers.yaml`과 같은 이름 목록, 어느 깊이든)가 있으면 그 파일은 `available: false`인 오류 항목이 된다. 겹친 쪽이 앞의 항목을 가리지 않는다. 목록의 id가 겹치지 않게 id가 겹친 파일과 이름이 규칙에 맞지 않는 파일의 항목 id는 `managed-N`이다(겹친 파일의 `local_llm_id`는 파일 이름 그대로, 이름이 맞지 않는 파일에는 없다). 키 값 필드가 있는 파일은 파일 이름을 id로 쓴다.
   - `providers.yaml`을 지금 읽지 못하면(편집 중 문법 오류, 저장하는 순간의 잠금) 마지막으로 읽은 `providers.yaml`의 id와 겹치는지 본다. 이 서버 실행 중 한 번도 읽지 못했으면 겹치는지 알 수 없으므로 관리 파일은 모두 `available: false`다. 파일이 잠깐 깨진 사이에 관리 파일이 `claude` 같은 id를 차지해 메시지가 다른 서버로 가지 않게 하기 위함이다.
@@ -533,7 +543,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md` 또는 `loop.md`)를 넣는다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 별도 컨텍스트가 유용하고 허용된 도구가 있으면 대량의 원문을 읽기 전에 위임하고, 작은 작업이나 위임할 수 없는 경우에는 먼저 검색해 필요한 부분만 읽는다. 커밋 전 읽기 전용 리뷰는 위임하거나 주 에이전트가 직접 수행한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
-- 구현되지 않은 기능(VM 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
+- 구현되지 않은 기능(VM 전원·그래픽 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
 - 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
 
 #### 병렬 작업과 전환

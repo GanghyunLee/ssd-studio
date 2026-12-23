@@ -1002,7 +1002,10 @@ class TerminalSession:
 
     def _require_agent_access(self) -> None:
         if self.vm_id is not None:
-            raise ConflictError("가상 머신 콘솔은 사용자 전용이다", code="not_shell_terminal")
+            raise ConflictError(
+                "가상 머신 콘솔에서는 그룹으로 승인한 명령만 실행할 수 있다",
+                code="not_shell_terminal",
+            )
 
     async def _write(
         self,
@@ -1057,6 +1060,7 @@ class TerminalSession:
                         not revoked.is_set()
                         and self._status == "running"
                         and (agent_turn is None or agent_turn == self._takeovers)
+                        and (agent_turn is None or self.vm_id is None or not self.host_changed)
                         and (answering is None or not answering.done.done())
                         and (guard is None or guard(self.agent_state()))
                     )
@@ -1140,9 +1144,6 @@ class TerminalSession:
         if not data:
             return
         self._require_running()
-        if self.vm_id is not None:
-            await self._write(data)
-            return
         if isinstance(self._proc, SshPtyProcess) and self._proc.handle_login_input(data):
             return
         if _TERMINAL_REPLY.fullmatch(data):
@@ -1276,7 +1277,7 @@ class TerminalSession:
     def _release_agent(self) -> None:
         self._agent_busy = False
         if self._controller == "agent":
-            self._set_controller("none", None)
+            self._set_controller("user" if self.vm_id else "none", None)
         elif self._artifact_ready():
             self._emit_state()
 
@@ -1314,8 +1315,6 @@ class TerminalSession:
             self._release_agent()
 
     async def takeover(self, *, interrupt: bool) -> None:
-        if self.vm_id is not None:
-            return
         with self._state_lock:
             self._takeovers += 1
             self._user_activity_count += 1
@@ -1414,16 +1413,26 @@ class TerminalSession:
         )
         self._emit_state()
 
+    def console_input_version(self) -> int:
+        self._require_running()
+        if not self.vm_id or self.host_changed or self._user_partial or self._write_lock.locked():
+            raise ConflictError("게스트 셸의 빈 프롬프트를 확인하세요.", code="terminal_busy")
+        return self._user_activity_count
+
     async def run_command(
         self,
         command: str,
         timeout: float,  # noqa: ASYNC109
         *,
         guard: WriteGuard | None = None,
+        console: tuple[str, int] | None = None,
     ) -> CommandResult:
         """`guard`: 쓰기 직전에 확인할 조건(`_write`). 끝 표식과 함께 정상 종료하면 셸이 프롬프트로
         돌아왔다고 보고, 그렇지 않으면(시한 초과, 중단, 취소) 알 수 없는 상태로 둔다."""
-        self._require_agent_access()
+        if console is None:
+            self._require_agent_access()
+        elif console != (self.vm_id, self.console_input_version()):
+            raise ConflictError("승인 뒤 게스트 콘솔이 바뀌었습니다.", code="approval_stale")
         if self.artifact_id is not None:
             raise ConflictError(
                 "산출물 전용 터미널에서 에이전트 명령을 실행할 수 없다", code="not_shell_terminal"
@@ -1433,12 +1442,17 @@ class TerminalSession:
             raise InvalidRequestError("timeout은 0보다 커야 한다", code="invalid_timeout")
         # Validate before acquiring control, even when no PTY bytes can be sent yet.
         tracked = self._prepare_command(command)
+        if console and len(tracked.script.text.encode()) > 4096:
+            raise InvalidRequestError("시리얼 명령이 너무 깁니다.", code="command_too_long")
         if self.shell_family == "posix" and _SUDO_COMMAND.search(command):
             tracked.handoff = self._loop.create_future()
         label = command.strip()
         if len(label) > AGENT_COMMAND_LABEL_CHARS:
             label = label[:AGENT_COMMAND_LABEL_CHARS] + "…"
         turn = await self._acquire_agent(label, new_command=True)
+        if console is not None and console[1] != self._user_activity_count:
+            self._release_agent()
+            raise ConflictError("승인 뒤 게스트 콘솔이 바뀌었습니다.", code="approval_stale")
         if self._prompt_id is not None and not self._ready:
             self._release_agent()
             raise ConflictError("셸이 프롬프트로 돌아오지 않았다", code="terminal_busy")
@@ -1561,7 +1575,16 @@ class TerminalSession:
             exit_code=None if timed_out or tracked.interrupted else tracked.exit_code,
         )
         self._emit_state()
-        output, truncated = self._collect_output(tracked)
+        if console and (
+            tracked.out_start is None
+            or tracked.end is None
+            or tracked.end[0] < tracked.out_start
+            or tracked.interrupted
+        ):
+            # Never fall back to serial scrollback when guest command markers are absent.
+            output, truncated = "", False
+        else:
+            output, truncated = self._collect_output(tracked)
         return CommandResult(
             output=output,
             exit_code=None if timed_out or tracked.interrupted else tracked.exit_code,

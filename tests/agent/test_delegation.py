@@ -301,6 +301,56 @@ async def test_local_tool_search_limits_visibility_to_the_next_request_and_curre
     assert _wire_tools(new_session_request).keys() == initial_tools.keys()
 
 
+async def test_local_group_request_checks_each_target_in_the_same_run(world: World) -> None:
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        if messages[-1]["role"] != "user":
+            return _completion(model, {"content": "Done"})
+        calls = [
+            _tool_call(
+                "exec_command",
+                {"environment_id": env, "command": "hostname"},
+                index=i,
+                call_id=f"env-{i}",
+            )
+            for i, env in enumerate(["powershell", "wsl:Ubuntu", "ssh:lab"])
+        ]
+        return _completion(model, {"tool_calls": calls}, "tool_calls")
+
+    async with (
+        _model_server(world, context_window=65536, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        session = await new_session(client, base)
+        group = {
+            "name": "build machines",
+            "environments": [
+                {"id": "powershell", "version": None},
+                {"id": "wsl:Ubuntu", "version": None},
+            ],
+            "consoles": [],
+        }
+        stream = studio.stream(
+            f"{base}/api/sessions/{session}/messages",
+            {
+                "content": "Check each hostname.",
+                "client_context": {"target_group": group},
+                "options": {"model": "selected-model", "permission_mode": "bypassPermissions"},
+            },
+        )
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+    assert "build machines" in json.dumps(requests[0]["messages"])
+    results = {e["call_id"]: e for e in stream.events if e["type"] == "tool_call_completed"}
+    assert not results["env-0"]["is_error"] and not results["env-1"]["is_error"]
+    assert results["env-2"]["is_error"] and "outside" in results["env-2"]["content"]
+    assert sorted(call["environment_id"] for call in world.exec.calls) == [
+        "powershell",
+        "wsl:Ubuntu",
+    ]
+
+
 async def test_local_search_keeps_requested_command_in_small_context_and_checks_approval(
     world: World,
 ) -> None:

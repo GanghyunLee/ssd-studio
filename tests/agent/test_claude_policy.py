@@ -54,6 +54,16 @@ def policy(world: World) -> ClaudeCommandPolicy:
     return ClaudeCommandPolicy(world.services)
 
 
+@pytest.mark.parametrize("tool", ["PowerShell", "Bash"])
+async def test_group_commands_require_studio_tools(policy: ClaudeCommandPolicy, tool: str) -> None:
+    result = await policy(
+        request(
+            "hostname", "acceptEdits", tool, run_client_context={"target_group": {"name": "lab"}}
+        )
+    )
+    assert result and result.decision == "deny" and "terminal_list" in result.reason
+
+
 # --- 판정 표 ---
 
 

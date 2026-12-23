@@ -30,6 +30,7 @@ import { useNotify } from "../ui/Toasts";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { ProviderIcon } from "./ProviderIcon";
+import { requireSavedGroup, TargetGroups, type TargetGroup } from "./TargetGroups";
 import { SubagentStatus } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
@@ -323,6 +324,7 @@ export function AgentChat({
     running: boolean;
   } | null>(null);
   const [allowLocalDelegation, setAllowLocalDelegation] = useState(false);
+  const [targetGroup, setTargetGroup] = useState<TargetGroup | null>(null);
   const [composerReady, setComposerReady] = useState(false);
   const planViewRef = useRef<HTMLElement>(null);
 
@@ -426,7 +428,8 @@ export function AgentChat({
         }
       },
       sendMessage(id, input, signal) {
-        runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) || undefined;
+        runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
+          (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
         currentRun.current = {
           session: id, confirmedMode: input.options?.permission_mode ?? "default", changes: Promise.resolve(),
         };
@@ -476,21 +479,31 @@ export function AgentChat({
     if (!sameSelection(stored, selectionRef.current)) setOptions(stored);
   }, [active, storageKey, setOptions, provider.kind]);
 
+  // Keep the selection when the first message creates this conversation.
+  const previousSession = useRef(sessionId);
+  useLayoutEffect(() => {
+    if (previousSession.current && previousSession.current !== sessionId) setTargetGroup(null);
+    previousSession.current = sessionId;
+  }, [sessionId]);
+  useLayoutEffect(() => setTargetGroup(null), [workspace.id, provider.id]);
+
   // Read at send time: what the user is looking at right now.
   const context = useRef<ClientContext>({});
-  useEffect(() => {
+  useLayoutEffect(() => {
     context.current = {
       active_workspace_id: workspace.id,
-      active_terminal_id: activeTerminal?.id ?? null,
+      active_terminal_id: targetGroup ? null : activeTerminal?.id ?? null,
+      ...(targetGroup && { target_group: targetGroup }),
     };
   });
-  const showLocalDelegation = isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
+  const showLocalDelegation = !targetGroup && isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
   const getClientContext = useCallback(() => {
+    if (targetGroup) requireSavedGroup(workspace.id, targetGroup);
     setAllowLocalDelegation(false);
     return showLocalDelegation && allowLocalDelegation
       ? { ...context.current, allow_local_delegation: true }
       : context.current;
-  }, [showLocalDelegation, allowLocalDelegation]);
+  }, [showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id]);
   useEffect(() => {
     setAllowLocalDelegation(false);
   }, [showLocalDelegation, sessionId]);
@@ -631,6 +644,7 @@ export function AgentChat({
         steering={runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
+        allowImagePaste
         composerDraft={draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
@@ -641,7 +655,7 @@ export function AgentChat({
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
         titleIcon={provider.kind === "claude" || provider.kind === "codex" ? <ProviderIcon kind={provider.kind} /> : undefined}
-        placeholder="에이전트에게 요청 · 표·Markdown 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
+        placeholder="에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
         theme={resolvedTheme}
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
@@ -653,7 +667,9 @@ export function AgentChat({
         composerToolbar={
           <>
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
-            {activeTerminal && (
+            <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
+              onChange={setTargetGroup} disabled={!composerReady} />
+            {!targetGroup && activeTerminal && (
               <ChatChip
                 icon={<SquareTerminal size={14} aria-hidden />}
                 title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}

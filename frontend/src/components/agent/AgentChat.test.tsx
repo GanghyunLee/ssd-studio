@@ -113,6 +113,106 @@ describe("AgentChat", () => {
     await waitFor(() => expect(input).toBeEnabled());
   });
 
+  it.each(["", "화면 분석"])("pastes a screenshot and copied files with caption '%s'", async (content) => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const base = "/agent/w1/claude/api";
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />,
+      { routes: {
+        ["GET " + base + "/runtime"]: { catalog: null, steering: true },
+        ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
+        ["POST " + base + "/sessions/live/messages"]: () => stream.response(),
+      } },
+    );
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.click(input);
+    if (content) await user.paste(content);
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const file = new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "screen.png", { type: "image/png" });
+    fireEvent.paste(input, { clipboardData: { items: [{ kind: "file", getAsFile: () => file }] } });
+    expect(await screen.findByAltText("첨부 이미지 1")).toHaveAttribute("src", "data:image/png;base64," + png);
+    const copied = new File([file], "file.PNG");
+    fireEvent.paste(input, { clipboardData: { files: [file, copied] } });
+    await screen.findByAltText("첨부 이미지 3");
+    fireEvent.paste(input, { clipboardData: { files: [file, file] } });
+    expect(screen.getByRole("alert")).toHaveTextContent("최대 4장");
+    await user.click(screen.getByRole("button", { name: "이미지 2 삭제" }));
+    expect(calls.some(({ path }) => path.endsWith("/messages"))).toBe(false);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/messages"))?.body).toMatchObject({
+      content, images: Array(2).fill("data:image/png;base64," + png),
+    }));
+    expect(screen.queryByRole("button", { name: "이미지 1 삭제" })).toBeNull();
+    expect(screen.getAllByAltText(/첨부 이미지/)).toHaveLength(2);
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(input).toBeEnabled());
+  });
+
+  it("selects a saved mixed group instead of the active tab and keeps other workspaces private", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const stream = eventStream();
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={terminalFixture()} />,
+      { routes: {
+        "GET /api/studio/environments": [
+          environmentFixture(),
+          environmentFixture({ id: "wsl:U", label: "Ubuntu", kind: "wsl", location: "wsl" }),
+          environmentFixture({ id: "ssh:L", label: "Lab", kind: "ssh", location: "remote", connection_version: "v" }),
+        ],
+        "GET /api/studio/terminals": [
+          terminalFixture({ id: "serial", vm_id: "vm1", title: "Linux 게스트" }),
+          terminalFixture({ id: "other", vm_id: "vm2", title: "비공개", workspace_id: "w2" }),
+        ],
+        [`GET ${base}/runtime`]: { catalog: null, steering: true },
+        [`GET ${base}/sessions/live`]: { id: "live", messages: [] },
+        [`POST ${base}/sessions/live/messages`]: () => stream.response(),
+      } },
+    );
+    const button = screen.getByRole("button", { name: "환경 그룹" });
+    await waitFor(() => expect(button).toBeEnabled());
+    await user.click(button);
+    expect(screen.queryByText("비공개")).not.toBeInTheDocument();
+    await user.type(screen.getByLabelText("그룹 이름"), "검증");
+    expect(screen.getByRole("button", { name: "저장하고 선택" })).toBeDisabled();
+    for (const name of [/Ubuntu/, /Lab/, /Linux 게스트/]) {
+      await user.click(screen.getByRole("checkbox", { name }));
+    }
+    await user.click(screen.getByRole("button", { name: "저장하고 선택" }));
+    await user.click(screen.getByRole("button", { name: "그룹 선택 해제" }));
+    await user.click(screen.getByRole("button", { name: "환경 그룹" }));
+    await user.click(screen.getByRole("button", { name: "검증 수정" }));
+    await user.type(screen.getByLabelText("그룹 이름"), "실");
+    await user.click(screen.getByRole("button", { name: "저장하고 선택" }));
+    await user.click(screen.getByRole("button", { name: /검증실 · 3개/ }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: /검증실 · 3개/ }));
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "각 환경의 hostname 확인{Enter}");
+    await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/messages"))?.body).toMatchObject({
+      client_context: {
+        active_terminal_id: null, active_workspace_id: "w1",
+        target_group: { name: "검증실", environments: [{ id: "wsl:U", version: null }, { id: "ssh:L", version: "v" }],
+          consoles: [{ id: "serial", vm_id: "vm1" }] },
+      },
+    }));
+    expect(screen.getByRole("button", { name: "그룹 선택 해제" })).toBeDisabled();
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /검증실 · 3개/ })).toBeEnabled());
+    await user.click(screen.getByRole("button", { name: /검증실 · 3개/ }));
+    await user.click(screen.getByRole("button", { name: "검증실 삭제" }));
+    await user.click(screen.getByRole("button", { name: "삭제" }));
+    expect(screen.queryByRole("button", { name: "그룹 선택 해제" })).not.toBeInTheDocument();
+  });
+
   it("displays just the GatewayCLI amounts and percentage in the Claude composer", async () => {
     renderStudio(
       <AgentChat
@@ -1041,7 +1141,7 @@ describe("AgentChat", () => {
       },
     );
     const input = await screen.findByRole("textbox", { name: "메시지 입력" });
-    expect(input).toHaveAttribute("placeholder", "에이전트에게 요청 · 표·Markdown 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈");
+    expect(input).toHaveAttribute("placeholder", "에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈");
 
     await user.type(input, "안녕{Enter}");
     const sent = await waitFor(() => {

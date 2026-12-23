@@ -259,11 +259,11 @@ export function createStudioApi(http: HttpClient) {
      */
     pickFolder: (input: FolderDialogInput = {}, signal?: AbortSignal) =>
       http.post<FolderDialogResult>("/dialogs/folder", input, { signal }),
-    getGatewayBudget: (signal?: AbortSignal) =>
-      http.get<GatewayBudget | null>("/agent/gateway-budget", { signal }),
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),
+    getGatewayBudget: (signal?: AbortSignal) =>
+      http.get<GatewayBudget | null>("/agent/gateway-budget", { signal }),
     /** 409 `provider_exists` when the id is taken (case-insensitive); 422 when invalid. */
     createLocalLLM: (input: LocalLLMInput) => http.post<LocalLLMFile>("/agent/local-llms", input),
     getLocalLLM: (localLlmId: string, signal?: AbortSignal) =>

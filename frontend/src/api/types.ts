@@ -524,13 +524,13 @@ export interface AgentProviderCatalog {
   error?: string | null;
 }
 
-// ---- Request bodies -------------------------------------------------------------------------
 export interface GatewayBudget {
   used_usd: number;
   limit_usd: number;
   used_percent: number;
 }
 
+// ---- Request bodies -------------------------------------------------------------------------
 
 export interface CreateProjectInput {
   path: string;

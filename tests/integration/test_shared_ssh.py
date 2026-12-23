@@ -310,7 +310,9 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             assert (await services.vms.status(target)).error_code == "ssh_login_required"
             events = services.events.subscribe()
             opening = asyncio.create_task(
-                TerminalOpenTool(scope).run(TerminalOpenInput(environment_id=target), Mock())
+                TerminalOpenTool(scope).run(
+                    TerminalOpenInput(environment_id=target), Mock(run_client_context={})
+                )
             )
             while not terminals.list():
                 await anext(events)
@@ -326,7 +328,9 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             while "비밀번호" not in terminals.read_output(tid):
                 assert not opening.done(), terminals.read_output(tid)
                 await terminals.wait_for_output(tid, 1)
-            assert "pending" in await TerminalListTool(scope).run(NoInput(), Mock())
+            assert "pending" in await TerminalListTool(scope).run(
+                NoInput(), Mock(run_client_context={})
+            )
             with pytest.raises(ConflictError, match="로그인 중"):
                 await terminals.send_agent_input(tid, "agent input\r")
             if failure == "wrong_password":
@@ -340,7 +344,9 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             assert not terminals.get(tid).disk_allowlist_enabled
             assert not terminals.agent_state(tid).require_disk_inventory
             assert terminals.get(tid).controller == "none"
-            assert "authenticated" in await TerminalListTool(scope).run(NoInput(), Mock())
+            assert "authenticated" in await TerminalListTool(scope).run(
+                NoInput(), Mock(run_client_context={})
+            )
             await terminals.send_agent_input(tid, "pwd\r")
             assert await shell_input.get() == b"pwd\r"
             assert (await services.disks.inventory(target)).error is None
@@ -348,7 +354,7 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             assert status.state == "stopped", status.message
             fail_vm = True
             assert "Python" in (await services.vms.status(target)).message
-            summary = await TerminalListTool(scope).run(NoInput(), Mock())
+            summary = await TerminalListTool(scope).run(NoInput(), Mock(run_client_context={}))
             assert (
                 "disk inventory: succeeded" in summary
                 and "VM status check: failed (vm_helper)" in summary

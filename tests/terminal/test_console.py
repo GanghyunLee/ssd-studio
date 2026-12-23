@@ -11,6 +11,7 @@ import pytest
 
 from ssd_studio.errors import ConflictError, NotFoundError
 from ssd_studio.models import Environment, LaunchSpec
+from ssd_studio.terminal.session import TerminalSession
 
 ENVIRONMENT = Environment(id="wsl:Test", kind="wsl", label="Test", location="wsl")
 
@@ -112,3 +113,111 @@ async def test_console_close_unblocks_pending_paste(harness: Any) -> None:
     async with asyncio.timeout(5):
         await service.close(console.id)
         await paste
+
+
+async def test_approved_guest_command_returns_only_delimited_output(harness: Any) -> None:
+    # Emulate a POSIX guest on a Windows host without launching QEMU or a shell.
+    program = r"""
+import re, sys
+print("prior console history", flush=True)
+line = b""
+while not line.endswith(b"\r"):
+    line += sys.stdin.buffer.read(1)
+nonce = re.search(rb"__SDS_%s_([0-9a-f]{8})__", line).group(1).decode()
+assert b"eval 'hostname'" in line
+print(f"__SDS_S_{nonce}__\nguest-name\n__SDS_E_{nonce}_0__", flush=True)
+sys.stdin.buffer.read()
+"""
+    service = harness.service
+    console = await service.create_console(
+        environment=ENVIRONMENT,
+        vm_id="vm-1",
+        workspace_id="w",
+        spec=LaunchSpec([sys.executable, "-u", "-c", program], "powershell"),
+    )
+    await harness.wait_screen(console.id, "prior console history", timeout=5)
+    version = service.console_input_version(console.id)
+    result = await service.run_console_command(
+        console.id, "hostname", 3, vm_id="vm-1", input_version=version
+    )
+    assert (result.exit_code, result.output.strip()) == (0, "guest-name")
+    assert service.get(console.id).controller == "user"
+
+
+async def test_guest_rejects_stale_approval_and_supports_takeover(harness: Any) -> None:
+    service = harness.service
+    program = (
+        "import sys; sys.stdin.buffer.read(2); print('received', flush=True); "
+        "sys.stdin.buffer.read(1); print('started', flush=True); sys.stdin.buffer.read()"
+    )
+    console = await service.create_console(
+        environment=ENVIRONMENT,
+        vm_id="vm-2",
+        workspace_id="w",
+        spec=LaunchSpec([sys.executable, "-u", "-c", program], "posix"),
+    )
+    version = service.console_input_version(console.id)
+    await service.write_user_input(console.id, "x")
+    with pytest.raises(ConflictError):
+        service.console_input_version(console.id)
+    await service.write_user_input(console.id, "\r")
+    await harness.wait_screen(console.id, "received", timeout=5)
+    with pytest.raises(ConflictError, match="승인"):
+        await service.run_console_command(
+            console.id, "hostname", 2, vm_id="vm-2", input_version=version
+        )
+    run = asyncio.create_task(
+        service.run_console_command(
+            console.id,
+            "hostname",
+            5,
+            vm_id="vm-2",
+            input_version=service.console_input_version(console.id),
+        )
+    )
+    await harness.wait_screen(console.id, "started", timeout=3)
+    assert service.get(console.id).controller == "agent"
+    with pytest.raises(ConflictError):
+        await service.write_user_input(console.id, "user input")
+    await service.takeover(console.id, interrupt=True)
+    result = await run
+    assert result.interrupted and not result.output
+
+
+async def test_guest_approval_expires_while_waiting_for_typing(
+    harness: Any, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service = harness.service
+    loop = asyncio.get_running_loop()
+    waiting = asyncio.Event()
+    user_typed = asyncio.Event()
+
+    def typing_until(session: TerminalSession) -> float | None:
+        waiting.set()
+        return None if user_typed.is_set() else loop.time() + 1
+
+    monkeypatch.setattr(TerminalSession, "_user_typing_until", typing_until)
+    program = "import sys; sys.stdin.buffer.read()"
+    console = await service.create_console(
+        environment=ENVIRONMENT,
+        vm_id="vm-1",
+        workspace_id="w",
+        spec=LaunchSpec([sys.executable, "-u", "-c", program], "posix"),
+    )
+    run = asyncio.create_task(
+        service.run_console_command(
+            console.id,
+            "hostname",
+            3,
+            vm_id="vm-1",
+            input_version=service.console_input_version(console.id),
+        )
+    )
+    async with asyncio.timeout(5):
+        await waiting.wait()
+        user_typed.set()
+        await service.write_user_input(console.id, "x")
+        with pytest.raises(ConflictError) as conflict:
+            await run
+        assert conflict.value.code == "approval_stale"
+    assert service.get(console.id).controller == "user"

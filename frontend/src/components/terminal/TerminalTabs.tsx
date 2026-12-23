@@ -143,7 +143,7 @@ export function TerminalTabs({
           const exitLabel = guestSerial
             ? "시리얼 콘솔 연결 종료"
             : unknownSshExit ? "SSH 종료, 원격 결과 확인 불가" : `종료됨 코드 ${exitCode ?? "없음"}`;
-          const agent = !guestSerial && terminal.controller === "agent";
+          const agent = terminal.controller === "agent";
           const sudo = terminal.sudo_prompt && !exited;
           const disconnected = connection[terminal.id] === "reconnecting";
           const devices = guestSerial || !terminal.disk_allowlist_enabled ? [] : terminal.test_devices ?? [];

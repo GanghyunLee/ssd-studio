@@ -34,7 +34,7 @@ FEATURES: Mapping[str, bool] = {
 _UNAVAILABLE: Mapping[str, str] = {
     "freeze_dry": "SSD freeze-dry profiles for capturing and replaying device responses.",
     "vm": "The virtual machine dock.",
-    "vm_agent": "Agent control of QEMU VMs, SSD profiles and guest consoles. These are user-only.",
+    "vm_agent": "QEMU management, graphics and SSD profiles.",
     "sds_cli": "The `sds` command-line tool. Do not run or suggest `sds` commands.",
     "device_protection": "Device-identity based OS enforcement and per-device locks.",
 }

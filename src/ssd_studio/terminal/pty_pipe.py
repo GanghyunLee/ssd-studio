@@ -1,4 +1,4 @@
-"""사용자 전용 시리얼 연결에는 호스트의 터미널 드라이버를 거치지 않는다."""
+"""시리얼 연결에는 호스트의 터미널 드라이버를 거치지 않는다."""
 
 from __future__ import annotations
 
@@ -96,9 +96,13 @@ class PipeProcess:
                 raise
 
     def write(self, data: bytes, gate: WriteGate | None = None) -> int:
-        if gate is not None:
-            raise OSError("시리얼 콘솔은 사용자 입력만 지원한다")
         with self._write_lock:
+            # Commit one bounded serial input under the gate. A blocked pipe must never
+            # hold the session lock needed by takeover and close.
+            if gate is not None:
+                with gate() as allowed:
+                    if not allowed:
+                        return 0
             view = memoryview(data)
             while view:
                 if self._closed:

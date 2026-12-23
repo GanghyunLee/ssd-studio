@@ -1164,6 +1164,8 @@ async def test_codex_provider_opens_a_session_through_agent_loom(world: World) -
         ("/ollama/v1/", "/ollama/v1", 200, "run_completed"),
         ("/api", "/v1", 404, "Check the API base URL"),
         ("/v1", "/v1", 400, "HTTP 400, tools_unsupported"),
+        ("/v1", "/v1", 401, "HTTP 401 인증 필요, API 키 미설정"),
+        ("/v1", "/v1", 403, "HTTP 403 접근 거부, API 키 미설정"),
         ("/v1", "/v1", 404, "Check the API base URL and model ID"),
     ],
 )
@@ -1255,7 +1257,9 @@ async def test_mounted_ollama_uses_the_chat_api_and_reports_rejections(
         assert "연결됨" in call.text
     else:
         assert terminal["type"] == "run_failed"
-        assert terminal["error"]["code"] == "llm_bad_request"
+        assert terminal["error"]["code"] == (
+            "llm_authentication_error" if status in (401, 403) else "llm_bad_request"
+        )
         assert expected in terminal["error"]["message"]
         assert private_detail not in call.text
 
@@ -1383,6 +1387,36 @@ def mock_claude_sdk(
     monkeypatch.setattr(claude_runtime, "discover_models", discover)
     monkeypatch.setattr(claude_client, "ClaudeSDKClient", mock_client)
     return transport, launches
+
+
+async def test_image_only_message_reaches_claude_sdk_and_saved_history(
+    world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
+) -> None:
+    transport, _ = mock_claude_sdk
+    providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
+    data = (
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0l"
+        "EQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    image = f"data:image/png;base64,{data}"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/claude"
+        session = f"{base}/api/sessions/{await new_session(client, base)}"
+        call = studio.stream(
+            f"{session}/messages",
+            {"content": "", "images": [image], "options": {"model": "claude-haiku-5-5"}},
+        )
+        async with asyncio.timeout(10):
+            running = call.start()
+            first = await transport.prompts.get()
+            transport.result([first["uuid"]])
+            await running
+        assert call.events[-1]["type"] == "run_completed"
+        assert first["message"]["content"] == [
+            {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
+        ]
+        saved = (await client.get(session)).raise_for_status().json()["messages"][0]
+        assert saved["images"] == [image] and saved["content"] == ""
 
 
 async def test_paid_cost_survives_studio_restart(

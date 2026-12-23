@@ -391,13 +391,11 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
               role="tabpanel"
               aria-labelledby={terminalTabId(terminal.id)}
               data-shown={shown || undefined}
-              data-agent={(!guestSerial && terminal.controller === "agent") || undefined}
+              data-agent={terminal.controller === "agent" || undefined}
               aria-hidden={!shown || undefined}
             >
               {/* Banner and exit bar take their own rows, so no terminal line is hidden under them. */}
-              {!guestSerial && (
-                <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
-              )}
+              <AgentBannerSlot terminal={terminal} shown={shown} onTakeover={(interrupt) => takeover(terminal, interrupt)} />
               {shown && !guestSerial && terminal.deployment && (
                 <details className="ss-terminal-deployment">
                   <summary><DeploymentSummary deployment={terminal.deployment} /></summary>

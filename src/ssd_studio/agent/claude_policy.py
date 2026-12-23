@@ -83,6 +83,10 @@ class ClaudeCommandPolicy:
         self._services = services
 
     async def __call__(self, request: CommandRequest) -> CommandVerdict | None:
+        if "target_group" in request.run_client_context:
+            return CommandVerdict.deny(
+                "환경 그룹은 Studio 도구로만 실행하세요. mcp__host__terminal_list로 확인하세요."
+            )
         family = shell_family(request.tool_name)
         command = request.command
         if len(command) <= _INLINE_CHARS:
