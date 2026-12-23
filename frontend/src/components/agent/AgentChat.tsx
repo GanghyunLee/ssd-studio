@@ -18,7 +18,7 @@ import {
   type UseRuntimeOptionsResult,
 } from "@agent-loom/chat-ui";
 import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
-import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Terminal, Workspace } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
@@ -230,48 +230,21 @@ function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean 
   return RUN_OPTION_FIELDS.every((field) => (a[field] ?? null) === (b[field] ?? null));
 }
 
-function PermissionModes({ runtime, onChange }: {
-  runtime: UseRuntimeOptionsResult;
-  onChange: (patch: Partial<RunOptions>) => void;
-}) {
-  const name = useId();
-  const modes = runtime.catalog?.permission_modes;
-  if (!modes?.length) return null;
-  const selected = runtime.options.permission_mode;
-  const current = modes.find((mode) => mode.id === selected);
-  return (
-    <div className="ss-agent-permissions" role="radiogroup" aria-label="권한">
-      <span>권한</span>
-      {modes.map((mode) => (
-        <label key={mode.id} title={mode.detail || mode.description}>
-          <input type="radio" name={name} value={mode.id} checked={selected === mode.id}
-            disabled={!mode.available} onChange={() => onChange({ permission_mode: mode.id })} />
-          <span>{mode.label}</span>
-        </label>
-      ))}
-      {selected && !current?.available && <span role="status">{current?.detail || "권한을 다시 선택하세요"}</span>}
-    </div>
-  );
-}
-
 /**
  * Model picker. With provider tabs it always shows (loading, failed and option-less states
  * included). Without them: its loading/failed chip, or nothing when the provider takes no options.
  */
 function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl | null): ReactNode {
-  // Permissions have their own always-visible controls in the composer.
-  const catalog = runtime.catalog && { ...runtime.catalog, permission_modes: [] };
-  const options = { ...runtime.options, permission_mode: null };
   if (picker) {
     return (
       <RuntimePicker
-        catalog={catalog}
+        catalog={runtime.catalog}
         status={runtime.status}
         error={runtime.error}
         onRetry={runtime.reload}
         onRefresh={runtime.refresh}
         refreshing={runtime.refreshing}
-        options={options}
+        options={runtime.options}
         onChange={runtime.setOptions}
         // Opening re-reads the options (login state), but not while the first load is in flight
         // (a panel shown by a provider switch opens as it mounts) nor after a failure: there the
@@ -287,8 +260,8 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
   if (runtime.status === "ready" && runtime.catalog) {
     return (
       <RuntimePicker
-        catalog={catalog}
-        options={options}
+        catalog={runtime.catalog}
+        options={runtime.options}
         onChange={runtime.setOptions}
         onOpen={runtime.reload}
         onRefresh={runtime.refresh}
@@ -728,7 +701,6 @@ export function AgentChat({
         getClientContext={getClientContext}
         composerToolbar={
           <>
-            <PermissionModes runtime={runtime} onChange={changeOptions} />
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
               onChange={setTargetGroup} disabled={!composerReady} />

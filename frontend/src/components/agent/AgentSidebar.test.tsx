@@ -716,12 +716,14 @@ describe("AgentSidebar", () => {
     await user.type(input, "초안");
     changed = true;
     await user.click(screen.getByRole("button", { name: "reload providers" }));
-    const chip = await screen.findByRole("button", { name: "Lab · new" });
+    const chip = await screen.findByRole("button", { name: "Lab · new · 계획" });
     expect(input).toHaveValue("초안");
-    expect(screen.getByRole("radio", { name: "계획" })).toBeChecked();
+    expect(screen.queryByRole("radio", { name: "계획" })).not.toBeInTheDocument();
     expect(JSON.parse(window.localStorage.getItem(key)!)).toEqual({ permission_mode: "plan" });
     await user.click(chip);
     const picker = within(screen.getByRole("dialog", { name: "모델 설정" }));
+    await user.click(picker.getByText("권한", { selector: "summary span" }));
+    expect(picker.getByRole("radio", { name: "계획" })).toBeChecked();
     expect(!!picker.queryByRole("radio", { name: "old" })).toBe(keepOld);
     await user.click(picker.getByRole("radio", { name: "other" }));
     await user.keyboard("{Escape}");
@@ -733,13 +735,13 @@ describe("AgentSidebar", () => {
     await screen.findByRole("button", { name: "중지" });
     changed = false;
     await user.click(screen.getByRole("button", { name: "reload providers" }));
-    expect(screen.getByRole("button", { name: "Lab · other" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Lab · other · 계획" })).toBeVisible();
     expect(stream.state.cancelled).toBe(false);
     act(() => {
       stream.send({ type: "run_completed", run_id: "run" });
       stream.close();
     });
-    expect(await screen.findByRole("button", { name: "Lab · old" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "Lab · old · 계획" })).toBeVisible();
   });
 
   it("refreshes models from the header without replacing history or the draft", async () => {
