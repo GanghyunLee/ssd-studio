@@ -33,6 +33,18 @@ async function openExcel(user: ReturnType<typeof userEvent.setup>) {
 }
 
 describe("Excel Studio", () => {
+  it("shows the policy error when finding open workbooks is disabled", async () => {
+    const user = userEvent.setup();
+    const message = "Excel 자동화가 꺼져 있습니다. SSD_STUDIO_EXCEL_AUTOMATION 설정을 확인하세요.";
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${base}/books`]: () => jsonResponse({ error: { code: "unavailable", message } }, 503),
+    } });
+    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    await user.click(screen.getByRole("button", { name: "열린 통합 문서 새로 고침" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent(message);
+  });
+
   it("inspects sheet headers without model requests even when a provider is available", async () => {
     const user = userEvent.setup();
     const inspect = vi.fn(({ body }: { body: { sheet?: string; header_row?: number } }) =>

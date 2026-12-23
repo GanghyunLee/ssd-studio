@@ -229,7 +229,7 @@ export function ExcelWorkspace({
           </select>
         </div>, agentHost,
       )}
-      {error && <InlineError error={error} />}
+      {error && <InlineError error={new Error(error)} />}
       {!book && <EmptyState icon={<FileSpreadsheet size={22} aria-hidden />}
         title={books?.length === 0 ? "연결 가능한 통합 문서가 없습니다" : "열린 통합 문서를 선택하세요"}
         description={books?.length ? "위 목록에서 작업할 문서를 선택하세요. 창을 바꿔도 대상은 유지됩니다."
