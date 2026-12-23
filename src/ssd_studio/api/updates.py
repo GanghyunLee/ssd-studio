@@ -10,9 +10,10 @@ import sys
 import zlib
 from collections.abc import AsyncIterator, Callable
 from contextlib import asynccontextmanager, suppress
+from html.parser import HTMLParser
 from pathlib import Path
 from tempfile import TemporaryDirectory
-from time import monotonic, time
+from time import localtime, monotonic, strftime, time
 from zipfile import BadZipFile
 
 import httpx2
@@ -71,6 +72,7 @@ class AvailableUpdate(BaseModel):
     release_url: str
     asset_name: str | None
     can_prepare: bool
+    notice: str | None = None
 
 
 class UpdateStatus(BaseModel):
@@ -94,27 +96,114 @@ class ApplyUpdate(BaseModel):
 
 class _RateLimited(UnavailableError):
     def __init__(self, http_status: int, retry_at: float) -> None:
+        try:
+            retry = strftime(
+                "%m월 %d일 %H:%M:%S", localtime(time() + max(0, retry_at - monotonic()))
+            )
+            when = f"{retry}부터 API를 다시 요청할 수 있습니다."
+        except (ValueError, OverflowError, OSError):
+            when = "잠시 뒤 다시 확인하세요."
         super().__init__(
-            f"GitHub API 요청 한도에 도달했습니다 (HTTP {http_status}). "
-            "잠시 뒤 다시 확인하거나 브라우저에서 릴리스 페이지를 여세요.",
+            f"GitHub API 요청 한도에 도달했습니다 (HTTP {http_status}). {when}",
             code="update_rate_limited",
         )
         self.http_status = http_status
         self.retry_at = retry_at
 
 
+class _PublicAsset(BaseModel):
+    tag: str
+    name: str
+    digest: str
+    size: int | None = None
+    id: int
+
+
+def _windows_zip(name: str, version: str) -> bool:
+    return name == "win-x64.zip" or bool(
+        re.fullmatch(rf"SSDStudio-{re.escape(version)}-[0-9a-f]+(?:-dirty)?-win-x64\.zip", name)
+    )
+
+
+class _AssetList(HTMLParser):
+    """Only pair a release link with the digest in its own list item."""
+
+    def __init__(self, tag: str) -> None:
+        super().__init__()
+        self.tag = tag
+        self.prefix = f"/{_REPO}/releases/download/{tag}/"
+        self.assets: list[_PublicAsset] = []
+        self.in_item = False
+        self.names: list[str] = []
+        self.digests: list[str] = []
+
+    def handle_starttag(self, tag: str, attrs: list[tuple[str, str | None]]) -> None:
+        if tag == "li":
+            self.in_item = True
+            self.names.clear()
+            self.digests.clear()
+        elif self.in_item and tag == "a":
+            href = dict(attrs).get("href") or ""
+            if href.startswith(self.prefix):
+                name = href.removeprefix(self.prefix)
+                if _windows_zip(name, self.tag.removeprefix("v")):
+                    self.names.append(name)
+
+    def handle_data(self, data: str) -> None:
+        if self.in_item and re.fullmatch(r"sha256:[0-9a-f]{64}", data.strip()):
+            self.digests.append(data.strip())
+
+    def handle_endtag(self, tag: str) -> None:
+        if tag == "li" and self.in_item:
+            self.in_item = False
+            if len(self.names) == len(self.digests) == 1:
+                self.assets.append(
+                    _PublicAsset(
+                        tag=self.tag,
+                        name=self.names[0],
+                        digest=self.digests[0],
+                        # No asset ID in the HTML. Keep cache keys outside GitHub's ID range.
+                        id=(1 << 64) + int(self.digests[0].removeprefix("sha256:")[:16], 16),
+                    )
+                )
+
+
+async def _public_asset(client: httpx2.AsyncClient, tag: str) -> _PublicAsset:
+    url = f"{_RELEASES}/expanded_assets/{tag}"
+    async with asyncio.timeout(10), client.stream("GET", url, follow_redirects=False) as response:
+        if response.status_code != 200:
+            raise UnavailableError(f"공개 배포 파일 목록 조회 실패 (HTTP {response.status_code}).")
+        html = bytearray()
+        async for chunk in response.aiter_bytes():
+            html.extend(chunk)
+            if len(html) > 2 * 1024 * 1024:
+                raise UnavailableError("공개 배포 파일 목록이 너무 큽니다.")
+    parser = _AssetList(tag)
+    parser.feed(html.decode("utf-8", errors="replace"))
+    parser.close()
+    if not parser.assets:
+        raise UnavailableError("공개 릴리스에서 Windows ZIP과 SHA-256을 확인할 수 없습니다.")
+    return max(parser.assets, key=lambda asset: asset.name == "win-x64.zip")
+
+
+def _lookup_reason(exc: Exception, source: str) -> str:
+    if isinstance(exc, UnavailableError):
+        return exc.message
+    if isinstance(exc, (TimeoutError, httpx2.TimeoutException)):
+        return f"{source} 응답 시간이 초과됐습니다."
+    return f"{source}에 연결하지 못했습니다. 네트워크와 프록시 설정을 확인하세요."
+
+
 def _asset_for(release: _Release, version: str) -> _Asset | None:
-    canonical = "win-x64.zip"
-    built_name = re.compile(rf"SSDStudio-{re.escape(version)}-[0-9a-f]+(?:-dirty)?-win-x64\.zip")
     return max(
         (
             asset
             for asset in release.assets
             if asset.state == "uploaded"
             and 0 < asset.size <= _MAX_ZIP_BYTES
-            and (asset.name == canonical or built_name.fullmatch(asset.name))
+            and _windows_zip(asset.name, version)
         ),
-        key=lambda asset: (asset.name == canonical, asset.id),
+        key=lambda asset: (asset.name == "win-x64.zip", asset.id),
         default=None,
     )
 
@@ -262,19 +351,26 @@ def _download_url(response: httpx2.Response) -> httpx2.URL:
 
 
 async def _download(
-    client: httpx2.AsyncClient, asset: _Asset, archive: Path, token: str | None
+    client: httpx2.AsyncClient, asset: _Asset | _PublicAsset, archive: Path, token: str | None
 ) -> None:
-    request = client.build_request(
-        "GET", f"{_API}/assets/{asset.id}", headers=_api_headers("application/octet-stream", token)
-    )
+    if isinstance(asset, _PublicAsset):
+        request = client.build_request("GET", f"{_RELEASES}/download/{asset.tag}/{asset.name}")
+    else:
+        request = client.build_request(
+            "GET",
+            f"{_API}/assets/{asset.id}",
+            headers=_api_headers("application/octet-stream", token),
+        )
     async with asyncio.timeout(300):
-        response = await client.send(request, stream=True)
+        response = await client.send(request, stream=True, follow_redirects=False)
         try:
             if response.status_code == 302:
                 await response.aclose()
                 # 리다이렉트에는 GitHub API 토큰을 전달하지 않는다.
                 response = await client.send(
-                    client.build_request("GET", _download_url(response)), stream=True
+                    client.build_request("GET", _download_url(response)),
+                    stream=True,
+                    follow_redirects=False,
                 )
             if response.status_code != 200 or "json" in response.headers.get("Content-Type", ""):
                 raise UnavailableError(
@@ -285,11 +381,11 @@ async def _download(
             with archive.open("xb") as file:
                 async for chunk in response.aiter_bytes(chunk_size=256 * 1024):
                     received += len(chunk)
-                    if received > asset.size:
+                    if received > (asset.size or _MAX_ZIP_BYTES):
                         raise UnavailableError("다운로드한 ZIP의 크기가 릴리스 정보와 다릅니다.")
                     digest.update(chunk)
                     await run_in_threadpool(file.write, chunk)
-            if received != asset.size:
+            if asset.size is not None and received != asset.size:
                 raise UnavailableError("다운로드한 ZIP의 크기가 릴리스 정보와 다릅니다.")
             if asset.digest is not None and asset.digest != f"sha256:{digest.hexdigest()}":
                 raise UnavailableError("다운로드한 ZIP의 SHA-256이 릴리스 정보와 다릅니다.")
@@ -323,27 +419,52 @@ def create_update_router(
                 rate_limit = (exc.http_status, exc.retry_at)
                 raise
 
-    @router.get("")
+    async def lookup(
+        client: httpx2.AsyncClient,
+    ) -> tuple[AvailableUpdate | None, _Asset | _PublicAsset | None]:
+        tag = None
+        if not token:
+            with suppress(*_RELEASE_LOOKUP_ERRORS):
+                tag = await _latest_public_tag(client)
+            if tag is not None and version_key(tag) <= version_key(__version__):
+                return None, None
+        try:
+            update, asset = await latest_api(client)
+        except _RELEASE_LOOKUP_ERRORS as exc:
+            if tag is None:
+                raise
+            reason = _lookup_reason(exc, "GitHub API")
+        else:
+            if tag is None or update is None or update.release_url != f"{_RELEASES}/tag/{tag}":
+                return update, asset
+            if asset is not None:
+                if asset.digest:
+                    # The last available API request may have been spent on metadata.
+                    return update, _PublicAsset(
+                        tag=tag, name=asset.name, digest=asset.digest, size=asset.size, id=asset.id
+                    )
+                return update, asset
+            reason = "GitHub API에서 이 버전의 Windows ZIP을 찾지 못했습니다."
+
+        try:
+            public = await _public_asset(client, tag)
+        except _RELEASE_LOOKUP_ERRORS as exc:
+            public = None
+            notice = f"{reason} {_lookup_reason(exc, '공개 배포 파일 목록')}"
+        else:
+            notice = f"{reason} 공개 릴리스에서 ZIP과 SHA-256을 확인했습니다."
+        return AvailableUpdate(
+            version=tag.removeprefix("v"),
+            release_url=f"{_RELEASES}/tag/{tag}",
+            asset_name=public.name if public else None,
+            can_prepare=public is not None and sys.platform == "win32",
+            notice=notice,
+        ), public
+
+    @router.get("", response_model_exclude_unset=True)
     async def check_update() -> UpdateStatus:
         async with _github_client() as client:
-            tag = None
-            if not token:
-                # The API can still be reachable when the public web URL fails.
-                with suppress(*_RELEASE_LOOKUP_ERRORS):
-                    tag = await _latest_public_tag(client)
-                if tag is not None and version_key(tag) <= version_key(__version__):
-                    return UpdateStatus(current_version=__version__, update=None)
-            try:
-                update, _ = await latest_api(client)
-            except _RELEASE_LOOKUP_ERRORS:
-                if tag is None:
-                    raise
-                update = AvailableUpdate(
-                    version=tag.removeprefix("v"),
-                    release_url=f"{_RELEASES}/tag/{tag}",
-                    asset_name=None,
-                    can_prepare=False,
-                )
+            update, _ = await lookup(client)
         return UpdateStatus(current_version=__version__, update=update)
 
     @router.post("/prepare")
@@ -351,7 +472,9 @@ def create_update_router(
         if sys.platform != "win32":
             raise UnsupportedError("업데이트 ZIP 준비는 Windows에서 지원됩니다.")
         async with prepare_lock, _github_client() as client:
-            update, asset = await latest_api(client)
+            update, asset = await lookup(client)
+            if update and update.version == body.version and asset is None and update.notice:
+                raise UnavailableError(update.notice)
             if update is None or update.version != body.version or asset is None:
                 raise ConflictError("준비할 업데이트가 변경되었습니다. 업데이트를 다시 확인하세요.")
             root = data_dir / "updates"

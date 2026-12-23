@@ -50,13 +50,31 @@ it("shows a GitHub connection error and checks again from About", async () => {
   expect(check).toHaveBeenCalledTimes(2);
 });
 
+it("shows the API retry time without blocking preparation from a verified public release", async () => {
+  const user = userEvent.setup();
+  const notice = "GitHub API 요청 한도에 도달했습니다. 14:20:00부터 API를 다시 요청할 수 있습니다. 공개 릴리스에서 ZIP과 SHA-256을 확인했습니다.";
+  renderStudio(<AppShell />, {
+    routes: {
+      "GET /api/studio/updates": { ...available, update: { ...available.update, notice } },
+      "GET /api/studio/updates/local": { can_restart: true, prepared: null, failure: null },
+      "POST /api/studio/updates/prepare": { executable },
+    },
+  });
+
+  await user.click(await screen.findByRole("button", { name: "v0.0.10 업데이트" }));
+  const region = within(screen.getByRole("region", { name: "업데이트" }));
+  expect(region.getByText(notice)).toBeVisible();
+  await user.click(region.getByRole("button", { name: "새 버전 준비" }));
+  expect(await region.findByRole("button", { name: "업데이트 후 재시작" })).toBeEnabled();
+});
+
 it("keeps the release link when the public tag is known but asset information is unavailable", async () => {
   const user = userEvent.setup();
   renderStudio(<AppShell />, {
     routes: {
       "GET /api/studio/updates": {
         ...available,
-        update: { ...available.update, asset_name: null, can_prepare: false },
+        update: { ...available.update, asset_name: null, can_prepare: false, notice: "공개 배포 파일 목록 조회 실패 (HTTP 503)." },
       },
     },
   });
@@ -65,6 +83,7 @@ it("keeps the release link when the public tag is known but asset information is
   const region = within(screen.getByRole("region", { name: "업데이트" }));
   expect(region.getByRole("link", { name: "GitHub 릴리스 보기" })).toHaveAttribute("href", available.update?.release_url);
   expect(region.getByText(/릴리스 페이지에서 배포 파일 확인/)).toBeVisible();
+  expect(region.getByText(/공개 배포 파일 목록 조회 실패/)).toBeVisible();
   expect(region.queryByRole("button", { name: "새 버전 준비" })).toBeNull();
 });
 

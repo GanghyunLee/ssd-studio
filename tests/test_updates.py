@@ -163,6 +163,143 @@ def test_public_latest_installed_does_not_request_the_api(
     assert response.json() == {"current_version": "0.0.2", "update": None}
 
 
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows 배포본")
+@pytest.mark.parametrize(
+    "failure", [None, "timeout", "missing_asset", "digest", "redirect", "oversize", "last_request"]
+)
+def test_public_zip_when_api_unavailable(
+    make_studio: StudioFactory, github, monkeypatch: pytest.MonkeyPatch, failure: str | None
+) -> None:
+    mock, _, _ = github
+    buffer = io.BytesIO()
+    with ZipFile(buffer, "w") as bundle:
+        bundle.writestr("SSDStudio/ssd-studio.exe", b"exe")
+        bundle.writestr("SSDStudio/_internal/python312.dll", b"dll")
+    data = buffer.getvalue()
+    if failure == "oversize":
+        monkeypatch.setattr(updates, "_MAX_ZIP_BYTES", len(data) - 1)
+    name = "SSDStudio-0.0.10-ab12-win-x64.zip"
+    path = f"/{updates._REPO}/releases/download/v0.0.10/{name}"
+    digest = "0" * 64 if failure == "digest" else hashlib.sha256(data).hexdigest()
+    requests: list[str] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        assert "Authorization" not in request.headers
+        requests.append(request.url.path)
+        if request.url.host == "api.github.com":
+            assert str(request.url) == f"{updates._API}/latest"
+            if failure == "timeout":
+                raise httpx2.ReadTimeout("timeout")
+            if failure == "last_request":
+                return httpx2.Response(
+                    200,
+                    headers={"X-RateLimit-Remaining": "0"},
+                    json={
+                        "tag_name": "v0.0.10",
+                        "draft": False,
+                        "prerelease": False,
+                        "assets": [
+                            {
+                                "id": 88,
+                                "name": name,
+                                "size": len(data),
+                                "state": "uploaded",
+                                "digest": f"sha256:{digest}",
+                            }
+                        ],
+                    },
+                )
+            if failure == "missing_asset":
+                return httpx2.Response(
+                    200,
+                    json={"tag_name": "v0.0.10", "draft": False, "prerelease": False, "assets": []},
+                )
+            return httpx2.Response(429, headers={"Retry-After": "120"})
+        if request.url.host == "release-assets.githubusercontent.com":
+            return httpx2.Response(200, content=data)
+        assert request.url.host == "github.com"
+        if request.url.path.endswith("/latest"):
+            return httpx2.Response(302, headers={"Location": f"{updates._RELEASES}/tag/v0.0.10"})
+        if request.url.path.endswith("/expanded_assets/v0.0.10"):
+            return httpx2.Response(
+                200, text=(f'<li><a href="{path}">{name}</a><span>sha256:{digest}</span></li>')
+            )
+        assert request.url.path == path
+        host = (
+            "invalid.example" if failure == "redirect" else "release-assets.githubusercontent.com"
+        )
+        return httpx2.Response(302, headers={"Location": f"https://{host}/download"})
+
+    mock(respond)
+    studio = make_studio()
+    info = studio.client.get(_INFO).json()["update"]
+    assert info["can_prepare"] and info["asset_name"] == name
+    if failure == "last_request":
+        assert "notice" not in info
+    else:
+        assert "SHA-256" in info["notice"]
+    if failure == "timeout":
+        assert "초과" in info["notice"]
+    elif failure not in ("missing_asset", "last_request"):
+        assert "429" in info["notice"] and "부터" in info["notice"]
+    assert studio.client.post(_PREPARE, json={"version": "0.0.9"}).status_code == 409
+    assert path not in requests
+    response = studio.client.post(_PREPARE, json={"version": "0.0.10"})
+    if failure in ("digest", "redirect", "oversize"):
+        assert response.status_code == 503
+        assert not list((studio.services.data_dir / "updates").iterdir())
+        return
+    assert response.status_code == 200
+    exe = Path(response.json()["executable"])
+    assert exe.read_bytes() == b"exe"
+    local = studio.client.get(f"{_INFO}/local").json()
+    assert local["prepared"] == {"version": "0.0.10", "executable": str(exe)}
+    assert studio.client.post(_PREPARE, json={"version": "0.0.10"}).json() == response.json()
+    assert requests.count(path) == 1
+    if failure == "last_request":
+        assert exe.parent.parent.name == "0.0.10-88"
+        assert not any("/expanded_assets/" in url for url in requests)
+    if failure is None:
+        assert requests.count(f"/repos/{updates._REPO}/releases/latest") == 1
+
+
+@pytest.mark.parametrize(
+    "invalid", ["repository", "tag", "foreign", "query", "separate", "no_digest"]
+)
+def test_unverified_public_asset_keeps_manual_link(
+    make_studio: StudioFactory, github, invalid: str
+) -> None:
+    mock, _, _ = github
+    path = f"/{updates._REPO}/releases/download/v0.0.10/win-x64.zip"
+    if invalid == "repository":
+        path = path.replace(updates._REPO, "other/studio")
+    elif invalid == "tag":
+        path = path.replace("v0.0.10", "v0.0.11")
+    elif invalid == "foreign":
+        path = f"https://example.invalid{path}"
+    elif invalid == "query":
+        path += "?a"
+    sep = "</li><li>" if invalid == "separate" else ""
+    digest = "" if invalid == "no_digest" else "sha256:" + "1" * 64
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.host == "api.github.com":
+            return httpx2.Response(403)
+        if request.url.path.endswith("/latest"):
+            return httpx2.Response(302, headers={"Location": f"{updates._RELEASES}/tag/v0.0.10"})
+        assert request.url.path.endswith("/expanded_assets/v0.0.10")
+        return httpx2.Response(
+            200, text=f'<li><a href="{path}">zip</a>{sep}<span>{digest}</span></li>'
+        )
+
+    mock(respond)
+    studio = make_studio()
+    info = studio.client.get(_INFO).json()["update"]
+    assert not info["can_prepare"] and info["asset_name"] is None
+    assert "403" in info["notice"] and "SHA-256" in info["notice"]
+    assert info["release_url"] == f"{updates._RELEASES}/tag/v0.0.10"
+
+
 def test_public_link_remains_available_until_the_api_cooldown_ends(
     make_studio: StudioFactory, github, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -191,7 +328,10 @@ def test_public_link_remains_available_until_the_api_cooldown_ends(
         now[0] = tick
         response = studio.client.get(_INFO)
         assert response.status_code == 200
-        assert response.json()["update"] == {
+        update = response.json()["update"]
+        notice = update.pop("notice")
+        assert "HTTP 403" in notice and "부터 API" in notice and "HTTP 302" in notice
+        assert update == {
             "version": "0.0.10",
             "release_url": f"{updates._RELEASES}/tag/{tag}",
             "asset_name": None,

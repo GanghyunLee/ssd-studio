@@ -50,6 +50,7 @@ export function UpdateSettings({ updates }: { updates: StudioUpdates }) {
               {update && !update.asset_name && " · 릴리스 페이지에서 배포 파일 확인"}
             </div>
           )}
+          {update?.notice && <div className="ss-settings-row__meta">{update.notice}</div>}
         </div>
         <div className="ss-settings-row__actions">
           <Button size="sm" busy={checking} disabled={preparing || busy} icon={<RotateCw size={14} aria-hidden />} onClick={refresh}>

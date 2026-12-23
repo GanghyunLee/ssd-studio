@@ -297,6 +297,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 ### 4.4 Agent
 
+같은 Workspace·Provider·세션에서 agent-loom이 SQLite에 저장한 대화를 이어 간다. Claude는 일치하는 로컬 CLI 기록이 확인되면 그 세션을 복원하고, 없으면 저장된 대화와 압축 요약을 참고한다. Codex는 같은 계정·작업 폴더·도구 구성에서 확인된 스레드를 다시 열며, 새 스레드와 Local LLM도 같은 대화 기록으로 요청을 구성한다. 긴 도구 출력 때문에 이전 턴 전체가 빠질 때는 예산 안에서 최근 사용자 요청과 답변을 발췌한다. 새 대화나 다른 Provider로 기록을 복사하지 않는다.
+
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱은 첫 요청 시 지연 생성한다.
 
 - `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
@@ -1244,10 +1246,10 @@ Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받
 ### 10.1 업데이트
 
 - 화면을 열면 인증된 `GET /api/studio/updates`로 `GanghyunLee/ssd-studio`의 GitHub 최신 정식 Release를 확인한다. 더 높은 버전이면 상단에 알리고 설정 → 정보에서 다시 확인할 수 있다. 버전은 정수 세 부분을 비교하고 초기 배포 태그 `v0.01`은 `0.0.1`로 취급한다. 조회 실패는 정보 화면에 표시한다.
-- 공개 조회는 먼저 같은 네트워크 설정으로 GitHub 웹의 `releases/latest` 리다이렉트를 읽는다. 해당 저장소의 HTTPS 태그 경로와 버전을 검증한다. 설치 버전이 최신이면 웹 조회로 끝내고, 더 새 버전이 있거나 웹 조회가 실패하면 API에서 릴리스 정보와 ZIP 메타데이터를 읽는다. 웹에서 새 버전을 확인했는데 API가 실패하면 릴리스 링크를 표시해 브라우저에서 배포 파일을 받을 수 있게 한다. 토큰을 설정한 비공개 경로는 API를 사용한다.
+- 공개 조회는 먼저 같은 네트워크 설정으로 GitHub 웹의 `releases/latest` 리다이렉트를 읽는다. 해당 저장소의 HTTPS 태그 경로와 버전을 검증한다. 설치 버전이 최신이면 웹 조회로 끝내고, 더 새 버전이 있거나 웹 조회가 실패하면 API에서 릴리스 정보와 ZIP 메타데이터를 읽는다. 웹에서 새 버전을 확인했는데 API 요청이 실패하거나 Windows ZIP 정보가 없으면 같은 태그의 GitHub 공개 배포 파일 목록(`expanded_assets`)을 확인한다. 조회와 준비 모두 같은 절차를 사용한다. 정해진 저장소·태그 경로의 파일명과 같은 항목의 SHA-256을 확인해야 공개 다운로드를 허용한다. 공개 태그가 API 결과와 일치하고 API가 SHA-256을 제공하면 다운로드는 GitHub 공개 URL을 사용해 추가 API 요청을 줄인다. 공개 요청에는 토큰을 보내지 않는다. 토큰을 설정한 비공개 경로는 API를 사용한다.
 - API 조회가 사용량 제한을 받으면 `Retry-After` 또는 한도 초기화 시간까지 같은 Studio 프로세스에서 API 조회를 멈춘다. 둘 다 없으면 1분 후 다시 시도할 수 있다. 웹에서도 버전을 확인할 수 없으면 `update_rate_limited`를 표시한다. 그 외 HTTP 403은 `update_release_forbidden`이다. 조회 실패 시 정보 화면에 GitHub 릴리스 페이지 링크를 표시한다.
-- 응답은 `{current_version, update}`다. `update`는 새 버전이 없으면 null, 있으면 `{version, release_url, asset_name, can_prepare}`다. `asset_name`에는 Windows x64 ZIP 이름 또는 null이 들어간다. `win-x64.zip`과 이 장의 빌드 스크립트가 만드는 이름을 인식한다.
-- Windows의 인증된 `POST /api/studio/updates/prepare`는 `{version}`을 받아 현재 Release를 다시 확인한 뒤 해당 ZIP을 준비한다. GitHub 메타데이터의 크기와 제공된 SHA-256을 검증하고, 예상 배포 구조와 안전한 경로를 검사한 후 데이터 디렉터리의 `updates/<버전>-<릴리스 자산 ID>/SSDStudio/`에 완성된 폴더와 검증 기록을 함께 게시한다. 응답은 수동 실행에 사용할 `{executable}`이다. 검증 기록이 없는 기존 폴더를 재사용할 때는 릴리스 ZIP으로 내용을 다시 확인한다.
+- 응답은 `{current_version, update}`다. `update`는 새 버전이 없으면 null, 있으면 `{version, release_url, asset_name, can_prepare, notice?}`다. 공개 목록을 사용한 경우 `notice`로 API 실패 사유와 대체 조회 결과를 표시하고, 요청 한도가 걸리면 서버 현지 시각으로 API 재시도 가능 시간을 알린다. 두 경로 모두 파일 정보를 얻지 못하면 수동 다운로드 링크를 유지한다. `asset_name`에는 Windows x64 ZIP 이름 또는 null이 들어간다. `win-x64.zip`과 이 장의 빌드 스크립트가 만드는 이름을 인식한다.
+- Windows의 인증된 `POST /api/studio/updates/prepare`는 `{version}`을 받아 현재 Release를 다시 확인한 뒤 해당 ZIP을 준비한다. API로 찾은 파일은 메타데이터의 크기와 제공된 SHA-256을 검증한다. 공개 목록으로 찾은 파일은 정확한 바이트 수가 없어 다운로드 크기를 1 GiB로 제한하고 SHA-256 일치를 필수로 한다. 공개 목록에서는 자산 ID 대신 SHA-256에서 유도한 별도의 숫자 키를 쓴다. 두 경로 모두 예상 배포 구조와 안전한 경로를 검사한 후 데이터 디렉터리의 `updates/<버전>-<릴리스 자산 ID>/SSDStudio/`에 완성된 폴더와 검증 기록을 함께 게시한다. 응답은 수동 실행에 사용할 `{executable}`이다. 검증 기록이 없는 기존 폴더를 재사용할 때는 릴리스 ZIP으로 내용을 다시 확인한다.
 - 인증된 `GET /api/studio/updates/local`은 GitHub 연결 없이 준비된 상위 버전과 자동 재시작 지원 여부, 마지막 재시작 실패 원인과 로그 경로를 돌려준다. **설정 → 정보 → 업데이트**에서 준비된 버전에 **업데이트 후 재시작**을 제공한다. 자동 재시작을 사용할 수 없거나 실패하면 표시된 경로에서 같은 데이터 디렉터리로 수동 실행할 수 있다.
 - 인증된 `POST /api/studio/updates/apply`는 `{version, confirm_stop}`만 받는다. 서버가 데이터 디렉터리의 검증 기록으로 준비된 상위 릴리스를 고른다. 인계 직전까지 실행 중인 터미널과 에이전트 Run(재연결 대기 중인 Run 포함)을 확인하고, 종료에 동의하지 않았으면 `409 update_work_active`를 돌려준다. 인계 중 요청은 중복 실행되지 않는다. Windows ZIP 런처로 실행한 Studio에서 지원한다.
 - 별도 런처 프로세스가 데이터 디렉터리의 시작 잠금을 잡고 기존 Studio를 기다린다. 요청 응답 뒤 기존 서버가 정상 종료 경로로 들어간다. Agent Hub, 터미널과 서비스 정리가 성공하고 기존 프로세스가 끝난 뒤에만 새 버전을 시작한다. 런처는 정규화된 절대 `--data-dir`, 포트 지정과 창 모드를 전달한다. 새 Studio가 자체 세션을 발급하며 인계 인수와 로그에 세션 토큰이나 자격 증명을 넣지 않는다.

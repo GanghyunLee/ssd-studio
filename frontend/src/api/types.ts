@@ -10,6 +10,7 @@ export interface UpdateStatus {
     release_url: string;
     asset_name: string | null;
     can_prepare: boolean;
+    notice?: string | null;
   } | null;
 }
 
