@@ -24,7 +24,7 @@ import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { Button } from "../ui/Button";
 import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
 import { ShellContext, type ShellActions } from "./shellContext";
-import { TopBar } from "./TopBar";
+import { TopBar, type StudioTab } from "./TopBar";
 
 /**
  * Saved split of the old terminals / artifacts centre column (architecture.md §9.1). No longer
@@ -52,6 +52,8 @@ export function AppShell() {
   const { activeProject, activeWorkspace } = useSelection();
   const { projects, workspaces } = useProjects();
   const updates = useUpdates();
+  const [studio, setStudio] = useState<StudioTab>("ssd");
+  const excel = studio === "excel";
   const scope = activeProject && activeWorkspace && activeWorkspace.project_id === activeProject.id
     ? JSON.stringify([activeProject.id, activeWorkspace.id])
     : null;
@@ -65,7 +67,7 @@ export function AppShell() {
   const browserOpen = opened?.view === "browser" && opened.scope === scope;
   const fileOpen = opened?.view === "file" && opened.scope === scope && currentFiles !== undefined;
   if (opened && !reviewOpen && !browserOpen && !fileOpen) setOpened(null);
-  const covered = reviewOpen || browserOpen || fileOpen;
+  const covered = excel || reviewOpen || browserOpen || fileOpen;
 
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
@@ -166,9 +168,11 @@ export function AppShell() {
       <ShellContext.Provider value={shell}>
         <div className="ss-app">
           <TopBar
+            studio={studio}
+            onSelectStudio={setStudio}
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
-            rightPanelLabel={rightTab === "agent" ? "에이전트" : "파일"}
+            rightPanelLabel={excel || rightTab === "agent" ? "에이전트" : "파일"}
             onToggleLeft={() => toggle(leftRef)}
             onToggleRight={() => toggle(rightRef)}
             agentToggleRef={agentToggle}
@@ -177,7 +181,7 @@ export function AppShell() {
                 v{updates.update.version} 업데이트
               </Button>
             )}
-            workspaceAction={scope && <>
+            workspaceAction={!excel && scope && <>
               {reviewScope && (
                 <Button
                   ref={reviewToggle}
@@ -238,7 +242,8 @@ export function AppShell() {
               </Panel>
               <Separator className="ss-separator ss-separator--vertical" />
               <Panel id="centre" className="ss-column ss-column--centre" minSize={360}>
-                <div className="ss-centre-pane" ref={setCentrePane} data-review-open={reviewOpen || undefined}
+                <div id="ss-studio-panel-ssd" role="tabpanel" aria-labelledby="ss-studio-tab-ssd"
+                  className="ss-centre-pane" ref={setCentrePane} hidden={excel} inert={excel} data-review-open={reviewOpen || undefined}
                   data-preview-open={browserOpen || undefined} data-editor-open={fileOpen || undefined}>
                   <TerminalWorkspace covered={covered} />
                   {[...files].map(([editorScope, tabs]) => (
@@ -264,6 +269,10 @@ export function AppShell() {
                     />
                   )}
                 </div>
+                <div id="ss-studio-panel-excel" role="tabpanel" aria-labelledby="ss-studio-tab-excel"
+                  className="ss-excel-placeholder" hidden={!excel} inert={!excel} tabIndex={0}>
+                  <p>Excel 작업 화면을 준비 중입니다.</p>
+                </div>
               </Panel>
               <Separator className="ss-separator ss-separator--vertical" />
               <Panel
@@ -278,12 +287,18 @@ export function AppShell() {
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={track("right", rightRef)}
               >
-                <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
-                  agent={<AgentSidebar hidden={collapsed.right || rightTab !== "agent"} planHost={planHost} />}
-                  files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
-                    isGit={reviewScope !== null} savedVersion={(scope && fileSaveVersions.get(scope)) || 0}
-                    visible={!collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
-                    onOpen={openFile} />} />
+                <div className="ss-studio-sidebar" hidden={excel} inert={excel}>
+                  <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
+                    agent={<AgentSidebar hidden={excel || collapsed.right || rightTab !== "agent"} planHost={planHost} />}
+                    files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
+                      isGit={reviewScope !== null} savedVersion={(scope && fileSaveVersions.get(scope)) || 0}
+                      visible={!excel && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
+                      onOpen={openFile} />} />
+                </div>
+                <aside className="ss-excel-placeholder" aria-label="Excel 에이전트"
+                  hidden={!excel || collapsed.right} inert={!excel || collapsed.right}>
+                  <p>Excel 에이전트를 준비 중입니다.</p>
+                </aside>
               </Panel>
             </Group>
           </div>

@@ -1,5 +1,5 @@
 import { ChevronRight, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
-import type { ReactNode, Ref } from "react";
+import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
 import { IconButton } from "../ui/Button";
@@ -8,7 +8,16 @@ import { EnvironmentBadge } from "../terminal/environment";
 import { workspaceLabel } from "../projects/workspaceLabel";
 import { BrandMark } from "./BrandMark";
 
+export type StudioTab = "ssd" | "excel";
+
+const studios = [
+  { id: "ssd", label: "SSD Studio" },
+  { id: "excel", label: "Excel Studio" },
+] as const;
+
 export interface TopBarProps {
+  studio: StudioTab;
+  onSelectStudio: (studio: StudioTab) => void;
   leftCollapsed: boolean;
   rightCollapsed: boolean;
   rightPanelLabel?: string;
@@ -20,16 +29,55 @@ export interface TopBarProps {
 }
 
 export function TopBar({
+  studio, onSelectStudio,
   leftCollapsed, rightCollapsed, rightPanelLabel = "에이전트", onToggleLeft, onToggleRight, agentToggleRef, workspaceAction, updateAction,
 }: TopBarProps) {
   const { activeProject, activeWorkspace, activeTerminal } = useSelection();
   const events = useEventsConnection();
 
+  function onStudioKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
+    let next: StudioTab;
+    switch (event.key) {
+      case "ArrowLeft":
+      case "ArrowRight":
+        next = studio === "ssd" ? "excel" : "ssd";
+        break;
+      case "Home":
+        next = "ssd";
+        break;
+      case "End":
+        next = "excel";
+        break;
+      default:
+        return;
+    }
+    event.preventDefault();
+    onSelectStudio(next);
+    event.currentTarget.ownerDocument.getElementById(`ss-studio-tab-${next}`)?.focus();
+  }
+
   return (
     <header className="ss-topbar">
       <div className="ss-topbar__brand">
         <BrandMark />
-        <span className="ss-topbar__name">SSD Studio</span>
+        <div className="ss-studio-tabs" role="tablist" aria-label="스튜디오">
+          {studios.map(({ id, label }) => (
+            <button
+              key={id}
+              type="button"
+              role="tab"
+              id={`ss-studio-tab-${id}`}
+              aria-controls={`ss-studio-panel-${id}`}
+              aria-selected={studio === id}
+              tabIndex={studio === id ? 0 : -1}
+              onClick={() => onSelectStudio(id)}
+              onKeyDown={onStudioKeyDown}
+            >
+              {label}
+              {id === "excel" && <>{" "}<span className="ss-studio-tabs__experimental">실험 중</span></>}
+            </button>
+          ))}
+        </div>
       </div>
       <IconButton
         label={leftCollapsed ? "프로젝트 패널 열기" : "프로젝트 패널 닫기"}
@@ -70,7 +118,7 @@ export function TopBar({
           서버 연결 끊김 · 재연결 중
         </button>
       )}
-      <div className="ss-target" aria-label="활성 터미널의 실행 대상">
+      {studio === "ssd" && <div className="ss-target" aria-label="활성 터미널의 실행 대상">
         <span className="ss-target__label">터미널 환경</span>
         {activeTerminal ? (
           <>
@@ -86,7 +134,7 @@ export function TopBar({
         ) : (
           <span className="ss-target__none">활성 터미널 없음</span>
         )}
-      </div>
+      </div>}
       <IconButton
         label={`${rightPanelLabel} 패널 ${rightCollapsed ? "열기" : "닫기"}`}
         ref={agentToggleRef}

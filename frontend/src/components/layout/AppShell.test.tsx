@@ -105,6 +105,42 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
+  it("switches studios by keyboard and preserves the SSD workspace and files tab", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    renderStudio(<AppShell />, { routes });
+
+    const workspace = await screen.findByRole("button", { name: /^main/, current: true });
+    const ssd = screen.getByRole("tab", { name: "SSD Studio" });
+    const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
+    const ssdPanel = screen.getByRole("tabpanel", { name: "SSD Studio" });
+    const files = screen.getByRole("tab", { name: "파일" });
+    await user.click(files);
+    ssd.focus();
+    await user.keyboard("{ArrowRight}");
+
+    expect(excel).toHaveFocus();
+    expect(excel).toHaveAttribute("aria-selected", "true");
+    expect(ssd).toHaveAttribute("tabindex", "-1");
+    expect(ssdPanel).toHaveAttribute("inert");
+    expect(ssdPanel).toHaveAttribute("hidden");
+    expect(screen.getByRole("tabpanel", { name: "Excel Studio 실험 중" })).toBeVisible();
+    expect(screen.getByRole("complementary", { name: "Excel 에이전트" })).toBeVisible();
+    expect(screen.queryByRole("complementary", { name: "에이전트" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "파일" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "브라우저 미리보기" })).toBeNull();
+    expect(screen.queryByLabelText("활성 터미널의 실행 대상")).toBeNull();
+    expect(screen.getByRole("button", { name: /^main/, current: true })).toBe(workspace);
+
+    await user.keyboard("{Home}");
+    expect(ssd).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "SSD Studio" })).toBe(ssdPanel);
+    expect(screen.getByRole("tab", { name: "파일", selected: true })).toBe(files);
+    expect(screen.getByRole("button", { name: "브라우저 미리보기" })).toBeVisible();
+    await user.click(excel);
+    expect(excel).toHaveAttribute("aria-selected", "true");
+  });
+
   it.each([false, true])("adds an SSH host from an open terminal with an existing host: %s", async (withHost) => {
     const user = userEvent.setup();
     selectMain();
