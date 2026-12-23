@@ -38,7 +38,7 @@ if TYPE_CHECKING:
         monitor,
         physical_options,
         read_json,
-        resolve_physical_disk,
+        resolve_physical_disks,
         resume_physical,
         run_folder,
         runtime_file,
@@ -333,11 +333,12 @@ def _disk_path(machine_id):
 
 
 def mounted_iso(stream, record):
-    if (
-        record.get("physical_disk")
-        and record["physical_disk"]["path"] != record["physical_filename"]
-    ):
-        raise ValueError("실행 중인 Windows 실제 디스크 경로가 다릅니다.")
+    if record.get("physical_disk"):
+        physical = record.get("physical_disks", [record["physical_disk"]])
+        if [d["path"] for d in physical] != record.get(
+            "physical_filenames", [record["physical_filename"]]
+        ):
+            raise ValueError("실행 중인 Windows 실제 디스크 경로가 다릅니다.")
     disk = _disk_path(record["machine_id"])
     with checked_file(disk) as handle:
         if file_id(handle) != record["disk_id"]:
@@ -422,10 +423,16 @@ def _run_guarded(record, folder):
         selection = record.pop("physical_disk_id", None)
         original = 0
         if selection:
-            physical = resolve_physical_disk(selection)
-            record["physical_disk"] = physical
-            record["physical_filename"] = physical["path"]
-            args.extend(physical_options(config, physical["path"]))
+            disks = resolve_physical_disks(selection)
+            paths = [d["path"] for d in disks]
+            record.update(
+                physical_disk=disks[0],
+                physical_disks=disks,
+                physical_filename=paths[0],
+                physical_filenames=paths,
+            )
+            for i, path in enumerate(paths):
+                args.extend(physical_options(config, path, i))
         else:
             write_json(folder / RECORD, record)
             original = (folder / RECORD).stat().st_ino

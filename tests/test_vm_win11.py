@@ -489,6 +489,7 @@ def test_evidence_invalidated(host, installed, tmp_path):
     "fault",
     [
         None,
+        "multi",
         "approval",
         "stale",
         "tpm",
@@ -514,11 +515,26 @@ def test_combined_lifecycle(host, installed, fault):
     config, home = installed
     mid = config["machine_id"]
     events = []
+    multi = fault == "multi"
+    if multi:
+        fault = None
     selection = "d" * 64
     item: dict = dict(
         id=selection, driver="nvme", group="7", bdf="0000:03:00.0", vendor="0x1234", device="0xabcd"
     )
     item.update(blocked_reason=None, namespaces=[dict(name="nvme1n1", nsid=1, size=4096)])
+    items = [item]
+    if multi:
+        items.append(
+            dict(
+                item,
+                id="c" * 64,
+                group="9",
+                bdf="0000:04:00.0",
+                namespaces=[dict(name=f"nvme2n{n}", nsid=n, size=4096) for n in range(1, 65)],
+            )
+        )
+    ids = [i["id"] for i in items]
     fake = host["os"]
     fake.R_OK, fake.W_OK = 4, 2
     fake.O_DIRECTORY = 1
@@ -570,7 +586,11 @@ def test_combined_lifecycle(host, installed, fault):
                 host["_APPROVAL"].write_text(json.dumps(POLICY))
             yield (
                 None,
-                dict(partitions_checked=True, controllers=[] if fault == "inventory" else [item]),
+                dict(
+                    partitions_checked=True,
+                    multi=True,
+                    controllers=[] if fault == "inventory" else items,
+                ),
             )
             return
         assert request["vm_id"] == record["vm_id"]
@@ -579,11 +599,14 @@ def test_combined_lifecycle(host, installed, fault):
             assert Path("vm-" + record["vm_id"], "instance.json").exists()
             if fault == "claim":
                 raise host["Conflict"]("busy")
-            yield Mock(fileno=lambda: 51), dict(controller=item)
+            yield (
+                Mock(fileno=lambda: 51),
+                dict(controllers=items) if multi else dict(controller=item),
+            )
             events.append("close_parent")
         elif action == "verify":
             actual = dict(item, group="8") if fault == "metadata" else item
-            yield None, dict(verified=fault != "lease", controller=actual)
+            yield None, dict(verified=fault != "lease", controller=actual, controllers=items)
         else:
             assert action == "status" and qemu.poll() is not None
             yield None, dict(state="released")
@@ -599,7 +622,7 @@ def test_combined_lifecycle(host, installed, fault):
         events.append("qemu")
         assert args.count("-S") == 1 and args[args.index("-uuid") + 1] == record["vm_id"]
         assert (51 in opts["pass_fds"]) == direct
-        assert sum("vfio-pci" in str(arg) for arg in args) == int(direct)
+        assert sum("vfio-pci" in str(arg) for arg in args) == (len(items) if direct else 0)
         if direct and fault == "qemu":
             raise OSError("launch")
         qemu.poll.return_value = None
@@ -627,7 +650,7 @@ def test_combined_lifecycle(host, installed, fault):
         if name == "query-fdsets":
             tags = {1: mid, 2: None, 7: POLICY["code"], 8: mid}
             if direct:
-                tags[5] = selection
+                tags[5] = host["_lease_tag"](ids) if multi else selection
             if bad == "fdset":
                 tags[6] = None
             return [{"fdset-id": k, "fds": [{"opaque": v}]} for k, v in tags.items()]
@@ -643,12 +666,14 @@ def test_combined_lifecycle(host, installed, fault):
                 ]
             ]
             devices.append(dict(qdev_id="ssnvme", id=dict(vendor=0x1234, device=0xABCD)))
+            if multi:
+                devices.append(dict(qdev_id="ssnvme-2", id=dict(vendor=0x1234, device=0xABCD)))
             if bad == "pci":
                 devices.append(devices[-1])
             return [dict(devices=devices)]
         if name == "qom-get":
             if kwargs["property"] == "sysfsdev":
-                return "/sys/bus/pci/devices/" + item["bdf"]
+                return "/sys/bus/pci/devices/" + items[int(kwargs["path"].endswith("-2"))]["bdf"]
             if kwargs["property"] == "smm":
                 return "off" if bad == "smm" else "on"
             return True
@@ -705,7 +730,10 @@ def test_combined_lifecycle(host, installed, fault):
             with host["monitor"](record["vm_id"], Path("vm-" + record["vm_id"])) as stream:
                 assert host["mounted_iso"](stream, data) is None
             assert events.count("verify") == 2 and events.count("cont") == 1
-            data["nvme_controller"]["group"] = "9"
+            if multi:
+                data["nvme_controllers"][1]["namespaces"].pop()
+            else:
+                data["nvme_controller"]["group"] = "9"
             with pytest.raises(host["Conflict"]):
                 host["mounted_iso"](None, data)
             del data["nvme_controller_id"]
@@ -733,7 +761,10 @@ def test_combined_lifecycle(host, installed, fault):
         host["_APPROVAL"].write_text(json.dumps(POLICY))
     if fault == "stale":
         token = "f" * 64
-    request = dict(nvme_controller_id=selection, confirmed=True, win11_acceptance=token)
+    request: dict = dict(nvme_controller_id=selection, confirmed=True, win11_acceptance=token)
+    if multi:
+        request.pop("nvme_controller_id")
+        request["nvme_controller_ids"] = ids
     if fault not in (None, "force", "crash", "tpm_exit"):
         with pytest.raises((host["Conflict"], OSError, ValueError)):
             start(**request)

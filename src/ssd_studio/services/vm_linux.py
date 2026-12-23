@@ -39,7 +39,7 @@ if TYPE_CHECKING:
         physical_options,
         profile_device,
         read_json,
-        resolve_physical_disk,
+        resolve_physical_disks,
         resume_physical,
         runtime_file,
     )
@@ -69,7 +69,13 @@ _BOOT_PARTITION_TYPES = {
     "9e1a2d38-c612-4316-aa26-8b49521e5a8b",  # PReP boot
     "bc13c2ff-59e6-4262-a352-b275fd6f7172",  # Extended Boot Loader Partition
 }
-_PHYSICAL_FILE = "/dev/fdset/4"
+
+
+def _physical_set(index):
+    # 5-8 are reserved for VFIO, its guard and pflash.
+    return 4 if index == 0 else 8 + index
+
+
 # Linux UAPI (linux/fs.h), for x86-64: _IOR(0x12, 128, __u64).
 _BLKGETDISKSEQ = 0x80081280
 _UNKNOWN_USE = "호스트 시스템 디스크 또는 사용 상태를 확인할 수 없습니다."
@@ -241,6 +247,24 @@ def _udev_disk_labels(number):
     return labels
 
 
+def _namespace_controllers(device):
+    parent = device.parent
+    if re.fullmatch(r"nvme\d+", parent.name):
+        return [parent.name]
+    if re.fullmatch(r"nvme-subsys\d+", parent.name):
+        # A multipath head is named after the subsystem, not the controller.
+        members = sorted(
+            p.resolve(strict=True) for p in parent.iterdir() if re.fullmatch(r"nvme\d+", p.name)
+        )
+        owners = []
+        for c in members:
+            if any(re.sub(r"c\d+n", "n", p.name) == device.name for p in c.iterdir()):
+                owners.append(c.name)
+        if owners:
+            return owners
+    raise ValueError("NVMe 네임스페이스의 컨트롤러를 확인할 수 없습니다.")
+
+
 def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
     device = entry.resolve(strict=True)
     virtual = _SYS_DEVICES / "virtual"
@@ -297,8 +321,32 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
     labels = _udev_disk_labels(number) if number else {}
     model = _disk_label(device, "model") or labels.get("E:ID_MODEL", "")
     serial = _disk_label(device, "serial") or labels.get("E:ID_SERIAL_SHORT", "")
+    owners = []
+    namespace = None
+    if re.fullmatch(r"nvme\d+n\d+", entry.name):
+        try:
+            owners = [str(_DEVICES / name) for name in _namespace_controllers(device)]
+            nqn = (device.parent / "subsysnqn").read_text().strip()
+            nsid = int((device / "nsid").read_text())
+            if not nqn or nsid < 1:
+                raise ValueError
+            namespace = (nqn, nsid)
+        except (OSError, ValueError):
+            reason = reason or "NVMe 컨트롤러, 서브시스템 또는 NSID를 확인할 수 없습니다."
     identity = json.dumps(
-        [boot_id, str(path), number, sequence, inode, filesystem, size, model, serial]
+        [
+            boot_id,
+            str(path),
+            number,
+            sequence,
+            inode,
+            filesystem,
+            size,
+            model,
+            serial,
+            owners,
+            namespace,
+        ]
     )
     disk = {
         "id": hashlib.sha256(identity.encode()).hexdigest(),
@@ -307,6 +355,9 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
         "model": model,
         "serial": serial,
     }
+    if owners:
+        disk["owners"] = owners
+        disk["namespace"] = namespace
     if not reason:
         try:
             if int((device / "diskseq").read_text()) != sequence:
@@ -321,6 +372,8 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
 def physical_disks():
     used, partitions, boot_id, scan_error = _scan_physical_use()
     result = []
+    groups: dict[str, list] = {}
+    namespaces: dict[tuple[str, int], list] = {}
     for entry in sorted(_BLOCK_CLASS.iterdir()):
         try:
             snapshot = _disk_snapshot(entry, used, partitions, boot_id, scan_error)
@@ -328,12 +381,45 @@ def physical_disks():
             # A device can disappear during enumeration. Start always checks again.
             continue
         if snapshot is not None:
-            result.append(snapshot[0])
+            disk = snapshot[0]
+            result.append(disk)
+            # Without native multipath, distinct nodes may alias the same storage.
+            if namespace := disk.pop("namespace", None):
+                namespaces.setdefault(namespace, []).append(disk)
+            for owner in disk.pop("owners", []):
+                groups.setdefault(owner, []).append(disk)
+    for aliases in namespaces.values():
+        if len(aliases) > 1:
+            for disk in aliases:
+                disk.setdefault(
+                    "blocked_reason", "같은 NVMe 네임스페이스에 여러 블록 장치가 있습니다."
+                )
+    for owner, disks in groups.items():
+        # Bind selection to the complete set, including siblings missing from class/block.
+        try:
+            controller_name = Path(owner).name
+            expected = set()
+            for parent in {
+                (_BLOCK_CLASS / Path(d["path"]).name).resolve(strict=True).parent for d in disks
+            }:
+                for p in parent.iterdir():
+                    if re.fullmatch(
+                        r"nvme\d+n\d+", p.name
+                    ) and controller_name in _namespace_controllers(p):
+                        expected.add(p.name)
+            complete = expected == {Path(d["path"]).name for d in disks}
+        except (ValueError, OSError):
+            complete = False
+        token = hashlib.sha256(json.dumps([owner, [d["id"] for d in disks]]).encode()).hexdigest()
+        for d in disks:
+            d.setdefault("controllers", []).append({"id": token, "path": owner})
+            if not complete:
+                d.setdefault("blocked_reason", "컨트롤러의 모든 네임스페이스를 확인할 수 없습니다.")
     return result
 
 
 @contextmanager
-def _claim_physical(disk):
+def _claim_physical(disk, scan=None):
     path = Path(disk["path"])
     with ExitStack() as stack:
         try:
@@ -354,7 +440,7 @@ def _claim_physical(disk):
             ) or not stat.S_ISBLK(after.st_mode):
                 raise ValueError
             sequence = int.from_bytes(fcntl.ioctl(fd, _BLKGETDISKSEQ, bytes(8)), sys.byteorder)
-            snapshot = _disk_snapshot(_BLOCK_CLASS / path.name, *_scan_physical_use())
+            snapshot = _disk_snapshot(_BLOCK_CLASS / path.name, *(scan or _scan_physical_use()))
             if snapshot is None:
                 raise ValueError
             current, current_sequence = snapshot
@@ -620,7 +706,7 @@ def _broker(action, **request):
             conn.connect(_VFIO_SOCKET)
             conn.sendall(json.dumps(dict(request, action=action)).encode() + b"\n")
             with conn.makefile("rb") as stream:
-                reply = json.loads(stream.readline(131072))
+                reply = json.loads(stream.readline(1 << 20))
         except (OSError, ValueError) as exc:
             raise OSError("호스트 VFIO 서비스와 접근 권한을 확인하세요.") from exc
         if "error" in reply:
@@ -675,6 +761,7 @@ def nvme_recovery(folder):
         vm_id=vm_id,
         machine_id=record["machine_id"],
         nvme_controller=record.get("nvme_controller"),
+        nvme_controllers=record.get("nvme_controllers", []),
         nvme_recovery=reply["state"],
         message=" ".join(filter(None, (reply["message"], failure))),
     )
@@ -706,63 +793,107 @@ def _controller_record(item):
     return result
 
 
+def _lease_args(record):
+    selection = record["nvme_controller_id"]
+    key = "ids" if isinstance(selection, list) else "id"
+    return {key: selection, "machine_id": record["machine_id"], "vm_id": record["vm_id"]}
+
+
+def _lease_tag(selection):
+    return (
+        hashlib.sha256("".join(selection).encode()).hexdigest()
+        if isinstance(selection, list)
+        else selection
+    )
+
+
+def _nvme_name(index):
+    return "ssnvme" if index == 0 else f"ssnvme-{index + 1}"
+
+
 def _attach_nvme(stack, record, folder, fds, args, secure=None):
     selection = record["nvme_controller_id"]
     if not os.access("/dev/vfio/vfio", os.R_OK | os.W_OK):
         raise Conflict("VFIO 제어 노드 접근 권한이 없습니다.")
+    multi = isinstance(selection, list)
+    ids = selection if multi else [selection]
     expected = None
-    if record.get("win11"):
+    if multi or record.get("win11"):
         with _broker("list") as (_, inventory_reply):
+            if inventory_reply.get("partitions_checked") is not True or (
+                multi and inventory_reply.get("multi") is not True
+            ):
+                raise Conflict("관리자에게 VFIO 서비스 업데이트를 요청하세요.")
             matches = [
                 r
                 for r in inventory_reply["controllers"]
-                if r["id"] == selection and not r["blocked_reason"]
+                if r["id"] in ids and not r["blocked_reason"] and r["namespaces"]
             ]
-            if inventory_reply.get("partitions_checked") is not True:
-                raise Conflict("관리자에게 VFIO 서비스 업데이트를 요청하세요.")
-            if len(matches) != 1 or not matches[0]["namespaces"]:
+            by_id = {r["id"]: r for r in matches}
+            if len(matches) != len(ids) or len(by_id) != len(ids):
                 raise Conflict("NVMe 상태가 변경되었습니다. 다시 선택하세요.")
-            expected = matches[0]
+            expected = [by_id[i] for i in ids]
+    if record.get("win11"):
         if not secure or secure["tpm"].poll() is not None:
             raise Conflict("swtpm이 종료되었습니다.")
         secure["recheck"]()
     write_json(folder / RECORD, record)
-    lease, reply = stack.enter_context(
-        _broker("claim", id=selection, machine_id=record["machine_id"], vm_id=record["vm_id"])
-    )
-    item = reply["controller"]
-    bdf = item["bdf"]
+    lease, reply = stack.enter_context(_broker("claim", **_lease_args(record)))
+    items = reply["controllers"] if multi else [reply["controller"]]
     if (
-        not re.fullmatch(r"[\da-f]{4}:[\da-f]{2}:[01][\da-f]\.0", bdf)
-        or item["id"] != selection
-        or (expected is not None and expected != item)
-        or item.get("blocked_reason")
-        or not item["group"].isdigit()
-        or not os.access("/dev/vfio/" + item["group"], os.R_OK | os.W_OK)
+        [item["id"] for item in items] != ids
+        or (expected is not None and items != expected)
+        or len({item["bdf"] for item in items}) != len(items)
+        or len({item["group"] for item in items}) != len(items)
     ):
-        raise Conflict("NVMe 신원 또는 VFIO 그룹 접근 권한을 확인하세요.")
-    record["nvme_controller"] = _controller_record(item)
+        raise Conflict("선택한 NVMe 구성과 임대가 일치하지 않습니다.")
+    for item in items:
+        if (
+            not re.fullmatch(r"[\da-f]{4}:[\da-f]{2}:[01][\da-f]\.0", item["bdf"])
+            or item.get("blocked_reason")
+            or not item["group"].isdigit()
+            or not os.access("/dev/vfio/" + item["group"], os.R_OK | os.W_OK)
+        ):
+            raise Conflict("NVMe 신원 또는 VFIO 그룹 접근 권한을 확인하세요.")
+    controllers = [_controller_record(item) for item in items]
+    record["nvme_controller"] = controllers[0]
+    if multi:
+        record["nvme_controllers"] = controllers
     fd = lease.fileno()
     fds.append(fd)
-    args.extend(
-        [
-            *([] if record.get("win11") else ["-S"]),
-            "-add-fd",
-            f"fd={fd},set=5,opaque={selection}",
-            "-device",
-            f"vfio-pci,id=ssnvme,host={bdf},rombar=0",
-        ]
-    )
+    if not record.get("win11"):
+        args.append("-S")
+    args.extend(["-add-fd", f"fd={fd},set=5,opaque={_lease_tag(selection)}"])
+    for i, item in enumerate(items):
+        args.extend(["-device", f"vfio-pci,id={_nvme_name(i)},host={item['bdf']},rombar=0"])
 
 
 def _verify_nvme(stream, record, fdsets):
     tags = [fd.get("opaque") for s in fdsets if s["fdset-id"] == 5 for fd in s["fds"]]
     item = record.get("nvme_controller")
     if not item:
-        if tags or record.get("nvme_controller_id") or (record.get("win11") or {}).get("direct"):
+        if (
+            tags
+            or record.get("nvme_controllers")
+            or record.get("nvme_controller_id")
+            or (record.get("win11") or {}).get("direct")
+        ):
             raise ValueError("NVMe 실행 기록이 누락되었습니다.")
         return
-    path = command(stream, "qom-get", path="/machine/peripheral/ssnvme", property="sysfsdev")
+    items = record.get("nvme_controllers", [item])
+    selection = record.get("nvme_controller_id")
+    if (
+        not items
+        or items[0] != item
+        or not selection
+        or [r["id"] for r in items] != (selection if isinstance(selection, list) else [selection])
+        or tags != [_lease_tag(selection)]
+        or record.get("physical_disk")
+        or record.get("iso")
+        or record["accelerator"] != "kvm"
+    ):
+        raise ValueError("할당된 NVMe PCI 장치가 실행 기록과 다릅니다.")
+    names = [_nvme_name(i) for i in range(len(items))]
     devices = [dev for bus in command(stream, "query-pci") for dev in bus["devices"]]
     if record.get("win11"):
         # Fixed q35 host bridge, LPC, SATA, SMBus and standard VGA only.
@@ -774,39 +905,34 @@ def _verify_nvme(stream, record, fdsets):
             (0x1234, 0x1111),
         }
         others = [
-            (d["id"]["vendor"], d["id"]["device"]) for d in devices if d.get("qdev_id") != "ssnvme"
+            (d["id"]["vendor"], d["id"]["device"]) for d in devices if d.get("qdev_id") not in names
         ]
         if len(others) != len(onboard) or set(others) != onboard:
             raise ValueError("Windows 11 PCI 장치 구성이 다릅니다.")
-    ids = [
-        {k: dev["id"][k] for k in ("vendor", "device")}
-        for dev in devices
-        if dev.get("qdev_id") == "ssnvme"
-    ]
-    if (
-        tags != [item["id"]]
-        or record.get("nvme_controller_id") != item["id"]
-        or path != "/sys/bus/pci/devices/" + item["bdf"]
-        or ids != [{"vendor": int(item["vendor"], 16), "device": int(item["device"], 16)}]
-        or record.get("physical_disk")
-        or record.get("iso")
-        or record["accelerator"] != "kvm"
-    ):
-        raise ValueError("할당된 NVMe PCI 장치가 실행 기록과 다릅니다.")
+    if sorted(
+        d["qdev_id"] for d in devices if (d.get("qdev_id") or "").startswith("ssnvme")
+    ) != sorted(names):
+        raise ValueError("NVMe PCI 장치 수가 다릅니다.")
+    for name, item in zip(names, items, strict=True):
+        path = command(stream, "qom-get", path="/machine/peripheral/" + name, property="sysfsdev")
+        pci = next(d["id"] for d in devices if d.get("qdev_id") == name)
+        if path != "/sys/bus/pci/devices/" + item["bdf"] or any(
+            pci[k] != int(item[k], 16) for k in ("vendor", "device")
+        ):
+            raise ValueError("할당된 NVMe PCI 장치가 실행 기록과 다릅니다.")
 
 
 def verify_nvme_lease(record):
-    with _broker(
-        "verify",
-        id=record["nvme_controller_id"],
-        vm_id=record["vm_id"],
-        machine_id=record["machine_id"],
-    ) as (_, reply):
-        if reply.get("verified") is not True or (
-            record.get("win11")
-            and _controller_record(reply["controller"]) != record["nvme_controller"]
-        ):
+    with _broker("verify", **_lease_args(record)) as (_, reply):
+        if reply.get("verified") is not True:
             raise Conflict("NVMe 임대를 확인할 수 없습니다.")
+        multi = isinstance(record["nvme_controller_id"], list)
+        if multi or record.get("win11"):
+            items = reply["controllers"] if multi else [reply["controller"]]
+            if [_controller_record(r) for r in items] != record.get(
+                "nvme_controllers", [record["nvme_controller"]]
+            ):
+                raise Conflict("NVMe 임대 장치가 실행 기록과 다릅니다.")
 
 
 def launch_nvme(config, caps, folder, record):
@@ -878,16 +1004,31 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
             _attach_nvme(stack, record, folder, fds, args, secure)
         elif physical_disk_id is not None:
             _raw_guard(stack, fds, args)
-            disk = resolve_physical_disk(physical_disk_id)
-            fd = stack.enter_context(_claim_physical(disk))
-            record.update(physical_disk=disk, physical_filename=_PHYSICAL_FILE)
-            fds.append(fd)
-            args.extend(
-                [
-                    "-add-fd",
-                    f"fd={fd},set=4,opaque={disk['id']}",
-                    *physical_options(config, _PHYSICAL_FILE),
-                ]
+            disks = resolve_physical_disks(physical_disk_id)
+            filenames = []
+            scan = _scan_physical_use() if len(disks) > 1 else None
+            for i, disk in enumerate(disks):
+                fd = stack.enter_context(_claim_physical(disk, scan))
+                number = _physical_set(i)
+                filename = f"/dev/fdset/{number}"
+                filenames.append(filename)
+                fds.append(fd)
+                args.extend(
+                    [
+                        "-add-fd",
+                        f"fd={fd},set={number},opaque={disk['id']}",
+                        *physical_options(config, filename, i),
+                    ]
+                )
+            if (len(disks) > 1 or disks[0].get("controllers")) and resolve_physical_disks(
+                physical_disk_id
+            ) != disks:
+                raise Conflict("열기 전후 NVMe 네임스페이스 구성이 바뀌었습니다.")
+            record.update(
+                physical_disk=disks[0],
+                physical_filename=filenames[0],
+                physical_disks=disks,
+                physical_filenames=filenames,
             )
         write_json(folder / RECORD, record)
         if caps["graphics"]:
@@ -969,14 +1110,25 @@ def mounted_iso(stream, record):
     elif any(s["fdset-id"] in PFLASH_FDSETS for s in fdsets):
         raise ValueError("실행 기록에 없는 pflash를 발견했습니다.")
     tags = {item["fdset-id"]: fd.get("opaque") for item in fdsets for fd in item["fds"]}
-    physical_tags = [
-        fd.get("opaque") for item in fdsets if item["fdset-id"] == 4 for fd in item["fds"]
-    ]
+    physical_tags = sorted(
+        (item["fdset-id"], fd.get("opaque"))
+        for item in fdsets
+        if item["fdset-id"] == 4 or item["fdset-id"] >= 9
+        for fd in item["fds"]
+    )
     disk = record.get("physical_disk")
     if disk is not None:
-        if record.get("physical_filename") != _PHYSICAL_FILE or physical_tags != [disk["id"]]:
+        physical = record.get("physical_disks", [disk])
+        expected = [(_physical_set(i), d["id"]) for i, d in enumerate(physical)]
+        if (
+            not physical
+            or physical[0] != disk
+            or physical_tags != expected
+            or record.get("physical_filenames", [record.get("physical_filename")])
+            != [f"/dev/fdset/{n}" for n, _ in expected]
+        ):
             raise ValueError("실행 중인 실제 디스크 식별자가 다릅니다.")
-    elif physical_tags:
+    elif physical_tags or record.get("physical_disks"):
         raise ValueError("실행 기록에 없는 실제 디스크를 발견했습니다.")
     if tags.get(1) != record.get("machine_id"):
         raise ValueError("실행 중인 디스크의 가상 머신 ID가 다릅니다.")

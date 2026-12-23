@@ -66,14 +66,14 @@ it.each([
   await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
   const dialog = screen.getByRole("dialog", { name: "실제 디스크 연결 후 시작" });
   expect(dialog).toHaveTextContent(`${machine.name} · ${target.label}`);
-  const select = await within(dialog).findByLabelText("실제 디스크", { selector: "select" });
-  expect(within(select).getByRole("option", { name: /시스템 디스크/ })).toBeDisabled();
-  expect(within(select).getByRole("option", { name: /테스트 SSD · S\/N LAB-123 · 512.0 GB/ })).toHaveTextContent(disk.path);
+  const select = await within(dialog).findByRole("checkbox", { name: /테스트 SSD · S\/N LAB-123 · 512.0 GB/ });
+  expect(within(dialog).getByRole("checkbox", { name: /시스템 디스크/ })).toBeDisabled();
+  expect(select.closest("label")).toHaveTextContent(disk.path);
   const confirm = within(dialog).getByRole("button", { name: "연결하고 시작" });
   const checkbox = within(dialog).getByRole("checkbox", { name: "선택한 실제 디스크에 쓰기를 허용합니다" });
   expect(confirm).toBeDisabled();
   expect(checkbox).toBeDisabled();
-  await user.selectOptions(select, disk.id);
+  await user.click(select);
   expect(dialog).toHaveTextContent("게스트가 부팅 중에도 디스크에 쓸 수 있습니다");
   expect(dialog).toHaveTextContent("원본 디스크에 즉시 반영됩니다");
   expect(confirm).toBeDisabled();
@@ -83,7 +83,7 @@ it.each([
   expect(calls.find(({ path }) => path.endsWith("/physical-disks"))?.search).toBe(query);
   expect(calls.filter(({ path }) => path.endsWith("/machines/start")).map(({ body }) => body)).toEqual([{
     environment_id: target.id, target_version: target.target_version, machine_id: machine.machine_id,
-    physical_disk_id: disk.id, confirmed: true,
+    physical_disk_ids: [disk.id], confirmed: true,
   }]);
   expect(screen.getByText(/연결된 실제 디스크/)).toHaveTextContent(disk.path);
   expect(onOpenConsole).not.toHaveBeenCalled();
@@ -112,8 +112,8 @@ it("requires a new physical disk selection on refresh and allows a regular start
   await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
   await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
   const dialog = screen.getByRole("dialog");
-  await user.selectOptions(await within(dialog).findByLabelText("실제 디스크", { selector: "select" }), physicalDisk.id);
-  await user.click(within(dialog).getByRole("checkbox"));
+  await user.click(await within(dialog).findByRole("checkbox", { name: /LAB-123/ }));
+  await user.click(within(dialog).getByRole("checkbox", { name: /쓰기를 허용/ }));
   const confirm = within(dialog).getByRole("button", { name: "연결하고 시작" });
   expect(confirm).toBeEnabled();
   failQuery = true;
@@ -122,8 +122,8 @@ it("requires a new physical disk selection on refresh and allows a regular start
   expect(confirm).toBeDisabled();
   failQuery = false;
   await user.click(within(dialog).getByRole("button", { name: "다시 시도" }));
-  expect(await within(dialog).findByLabelText("실제 디스크", { selector: "select" })).toHaveValue("");
-  expect(within(dialog).getByRole("checkbox")).not.toBeChecked();
+  expect(await within(dialog).findByRole("checkbox", { name: /LAB-123/ })).not.toBeChecked();
+  expect(within(dialog).getByRole("checkbox", { name: /쓰기를 허용/ })).not.toBeChecked();
   expect(confirm).toBeDisabled();
   await user.click(within(dialog).getByRole("button", { name: "취소" }));
   await user.click(screen.getByRole("button", { name: "테스트 VM 시작" }));
@@ -151,8 +151,8 @@ it("clears physical disk confirmation when the SSH target changes and does not o
   await user.selectOptions(target, "ssh:lab");
   await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
   const dialog = screen.getByRole("dialog");
-  await user.selectOptions(await within(dialog).findByLabelText("실제 디스크", { selector: "select" }), physicalDisk.id);
-  await user.click(within(dialog).getByRole("checkbox"));
+  await user.click(await within(dialog).findByRole("checkbox", { name: /LAB-123/ }));
+  await user.click(within(dialog).getByRole("checkbox", { name: /쓰기를 허용/ }));
   version = "changed";
   act(() => events.receive({ type: "environments_changed" }));
   await waitFor(() => expect(dialog).not.toBeInTheDocument());
@@ -160,7 +160,7 @@ it("clears physical disk confirmation when the SSH target changes and does not o
 
   await user.selectOptions(target, "ssh:lab");
   await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
-  expect(await screen.findByLabelText("실제 디스크", { selector: "select" })).toHaveValue("");
+  expect(await screen.findByRole("checkbox", { name: /LAB-123/ })).not.toBeChecked();
   expect(screen.getByRole("button", { name: "연결하고 시작" })).toBeDisabled();
   await user.click(screen.getByRole("button", { name: "취소" }));
 
@@ -694,9 +694,9 @@ it.each(["windows-10", "windows-11"] as const)("confirms a single NVMe assignmen
   await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
   await user.click(await screen.findByRole("button", { name: /NVMe PCIe 직접 연결 후 시작/ }));
   const dialog = within(screen.getByRole("dialog"));
-  expect(await dialog.findByRole("radio", { name: /혼합 그룹/ })).toBeDisabled();
+  expect(await dialog.findByRole("checkbox", { name: /혼합 그룹/ })).toBeDisabled();
   const confirm = dialog.getByRole("button", { name: "연결하고 시작" });
-  await user.click(dialog.getAllByRole("radio")[0]!);
+  await user.click(dialog.getAllByRole("checkbox")[0]!);
   expect(confirm).toBeDisabled();
   await user.click(dialog.getByRole("checkbox", { name: /컨트롤러 전체/ }));
   if (win11) {
@@ -708,7 +708,7 @@ it.each(["windows-10", "windows-11"] as const)("confirms a single NVMe assignmen
   expect(await screen.findByText("NVMe PCIe 직접 연결")).toBeVisible();
   expect(calls.find(({ path }) => path.endsWith("/machines/start"))?.body).toEqual({
     environment_id: "ssh:lab", target_version: "original", machine_id: machine.machine_id,
-    nvme_controller_id: controller.id, confirmed: true, ...(win11 ? { win11_acceptance: machine.nvme_evidence } : {}),
+    nvme_controller_ids: [controller.id], confirmed: true, ...(win11 ? { win11_acceptance: machine.nvme_evidence } : {}),
   });
   status = { ...status, state: "unknown", instances: [
     { ...run, state: "unknown", nvme_recovery: "failed", message: "확인 필요" },
@@ -757,4 +757,72 @@ it.each([null, "승인된 Microsoft 키 등록 VARS를 설치하세요."])("chec
   await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/machines/create"))?.body).toMatchObject({
     guest: "windows-11", memory_mb: 4096, cpus: 2, disk_gb: 64, force_tcg: false, boot: "iso",
   }));
+});
+
+it("selects entire controller groups, counts shared namespaces once and resets write consent", async () => {
+  const user = userEvent.setup();
+  const controllers = ["c", "d"].map((id, index) => ({ id: id.repeat(64), path: "/dev/nvme" + index }));
+  const disks = [
+    { ...physicalDisk, path: "/dev/nvme0n1", controllers },
+    { ...physicalDisk, id: "e".repeat(64), path: "/dev/nvme0n2", controllers: controllers.slice(1) },
+    { ...blockedDisk, controllers: [{ id: "f".repeat(64), path: "/dev/nvme2" }] },
+  ];
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": { ...stopped, machines: [diskMachine] },
+      "GET /api/studio/vms/physical-disks": { disks },
+      "POST /api/studio/vms/machines/start": { ...running, machines: [diskMachine], physical_disks: disks.slice(0, 2), machine_id: diskMachine.machine_id, image: null },
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: /실제 디스크 연결 후 시작/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(await dialog.findByRole("checkbox", { name: /nvme2/ })).toBeDisabled();
+  await user.click(dialog.getByRole("checkbox", { name: /^\/dev\/nvme0 / }));
+  const consent = dialog.getByRole("checkbox", { name: /쓰기를 허용/ });
+  await user.click(consent);
+  await user.click(dialog.getByRole("checkbox", { name: /^\/dev\/nvme1 / }));
+  expect(consent).not.toBeChecked();
+  expect(dialog.getByText(/연결할 블록 디스크 2개/)).toBeVisible();
+  await user.click(consent);
+  await user.click(dialog.getByRole("button", { name: "연결하고 시작" }));
+  expect(calls.find(({ path }) => path.endsWith("/machines/start"))?.body).toMatchObject({
+    physical_disk_ids: controllers.map((c) => c.id), confirmed: true,
+  });
+  expect(await screen.findAllByText(/연결된 실제 디스크/)).toHaveLength(2);
+});
+
+it("requires all controllers of a shared subsystem and posts controller IDs only", async () => {
+  const user = userEvent.setup();
+  const machine = { ...diskMachine, guest: "windows-10" as const };
+  const controllers = ["c", "d"].map((token, i) => ({
+    id: token.repeat(64), controller: "/dev/nvme" + i, cntlid: i + 1, subsysnqn: "nqn.lab",
+    bdf: "0000:0" + (i + 3) + ":00.0", vendor: "1234", device: "5678", serial: "SAME", model: "Lab",
+    driver: "nvme", group: String(i + 1),
+    namespaces: Array.from({ length: 64 }, (_, j) => ({ name: "nvme" + i + "n" + (j + 1), nsid: j + 1, size: 4096 })),
+  }));
+  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": { ...stopped, machines: [machine], graphics: true },
+      "GET /api/studio/vms/nvme-controllers": { controllers, multi: true },
+      "POST /api/studio/vms/machines/start": { ...running, machines: [machine], machine_id: machine.machine_id, image: null },
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: /NVMe PCIe 직접 연결 후 시작/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  const boxes = await dialog.findAllByRole("checkbox");
+  expect(boxes).toHaveLength(3);
+  expect(dialog.getByText(/nvme1n64 · NSID 64/)).toBeInTheDocument();
+  await user.click(boxes[0]!);
+  expect(boxes[2]).toBeDisabled();
+  expect(dialog.getByRole("status")).toHaveTextContent("/dev/nvme1");
+  await user.click(boxes[1]!);
+  await user.click(boxes[2]!);
+  await user.click(dialog.getByRole("button", { name: "연결하고 시작" }));
+  expect(calls.find(({ path }) => path.endsWith("/machines/start"))?.body).toMatchObject({
+    nvme_controller_ids: controllers.map((c) => c.id), confirmed: true,
+  });
 });

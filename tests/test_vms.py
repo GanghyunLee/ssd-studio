@@ -81,6 +81,7 @@ def expected_status(state, target):
     return {
         **state,
         "freeze_dry": False,
+        "physical_disks": [],
         "windows11": None,
         "environment_id": target,
         "error_code": None,
@@ -93,6 +94,8 @@ def expected_status(state, target):
                 "serial": True,
                 "legacy": False,
                 "nvme_controller": None,
+                "nvme_controllers": [],
+                "physical_disks": [],
                 "nvme_recovery": None,
                 "ssd_profile": None,
             }
@@ -503,6 +506,13 @@ def test_physical_disk_ssh_selection_and_start(vm_api) -> None:
     [
         {"nvme_controller_id": "a" * 64},
         {"nvme_controller_id": "0000:01:00.0", "confirmed": True},
+        {"physical_disk_ids": [], "confirmed": True},
+        {"physical_disk_ids": ["a" * 64, "a" * 64], "confirmed": True},
+        {"physical_disk_ids": ["a" * 64, "/dev/sda"], "confirmed": True},
+        {"physical_disk_ids": ["a" * 64], "physical_disk_id": "b" * 64, "confirmed": True},
+        {"physical_disk_ids": ["a" * 64], "nvme_controller_ids": ["c" * 64], "confirmed": True},
+        {"nvme_controller_ids": ["a" * 64, "a" * 64], "confirmed": True},
+        {"nvme_controller_ids": ["a" * 64, "b" * 64]},
         {"nvme_controller_id": "a" * 64, "physical_disk_id": "b" * 64, "confirmed": True},
         {"nvme_controller_id": "a" * 64, "confirmed": True, "bdf": "0000:01:00.0"},
         {"physical_disk_id": PHYSICAL["id"]},
@@ -530,10 +540,10 @@ def test_physical_disk_selection_is_resolved_again_on_host(monkeypatch) -> None:
         ]
     )
     monkeypatch.setattr(vm_host, "physical_disks", inventory, raising=False)
-    assert vm_host.resolve_physical_disk(PHYSICAL["id"]) == PHYSICAL
+    assert vm_host.resolve_physical_disks(PHYSICAL["id"]) == [PHYSICAL]
     for _ in range(3):
         with pytest.raises(vm_host.Conflict):
-            vm_host.resolve_physical_disk(PHYSICAL["id"])
+            vm_host.resolve_physical_disks(PHYSICAL["id"])
     with pytest.raises(vm_host.Conflict):
         vm_host.control("machine_start", {"physical_disk_id": PHYSICAL["id"]})
 
@@ -1191,3 +1201,44 @@ def test_win11_ssh_and_windows_boundary(vm_api, monkeypatch):
     spec = run.call_args.args[0]
     assert len(spec.argv[-1]) < 8192 and b"def launch_win11(" in zlib.decompress(spec.stdin_prefix)
     assert _host_action(spec) == ["create", request, False]
+
+
+def test_ssh_start_many_physical_disks(vm_api):
+    studio, _, run = vm_api
+    disks = [PHYSICAL, dict(PHYSICAL, id="b" * 64, path="/dev/sdc")]
+    payload = dict(
+        machine_id=MACHINE_ID, physical_disk_ids=[d["id"] for d in disks], confirmed=True
+    )
+    run.return_value = reply(
+        dict(
+            RUNNING, image=None, machine_id=MACHINE_ID, physical_disk=PHYSICAL, physical_disks=disks
+        )
+    )
+    response = studio.client.post(f"{API}/machines/start", json={**_target(vm_api), **payload})
+    assert response.status_code == 200
+    assert response.json()["instances"][0]["physical_disks"] == disks
+    assert _host_action(run.await_args.args[0]) == ["machine_start", payload, False]
+
+
+def test_shared_namespace_expands_once(monkeypatch):
+    controllers = [dict(id=c * 64, path=f"/dev/nvme{i}") for i, c in enumerate("cd")]
+    shared = dict(PHYSICAL, controllers=controllers)
+    other = dict(PHYSICAL, id="b" * 64, path="/dev/nvme1n2", controllers=controllers[1:])
+    monkeypatch.setattr(vm_host, "physical_disks", lambda: [shared, other], raising=False)
+    assert vm_host.resolve_physical_disks([c["id"] for c in controllers]) == [shared, other]
+
+
+@pytest.mark.parametrize("guest", ["linux", "windows-10"])
+def test_large_block_set_uses_distinct_guest_devices(guest):
+    args = []
+    for i in range(128):
+        args.extend(vm_host.physical_options({"guest": guest}, f"/dev/fdset/{i + 10}", i))
+    assert args.count("-S") == 1
+    devices = [arg for arg in args if "drive=ssphysical" in arg]
+    assert len({arg.split("serial=")[1] for arg in devices}) == 128
+    if guest == "windows-10":
+        buses = {arg.split("bus=")[1].split(",")[0] for arg in devices}
+        assert len(buses) == 128 and not {"ide.0", "ide.2"} & buses
+    else:
+        assert sum("virtio-scsi-pci" in arg for arg in args) == 1
+        assert sum("scsi-hd" in arg for arg in args) == 112

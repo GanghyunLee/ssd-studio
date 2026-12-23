@@ -35,7 +35,7 @@ MAX_ISO_BYTES = 64 * 1024**3
 _UPLOAD_IDLE = 90.0
 _MAX_UPLOAD_REPLY = 16_384
 _MAX_WINDOWS_PREFIX = 256 * 1024
-_WINDOWS_REQUEST_BYTES = 4096
+_WINDOWS_REQUEST_BYTES = 8192
 _VERSIONED_ACTIONS = {
     "physical_disks",
     "nvme_controllers",
@@ -51,7 +51,7 @@ _VERSIONED_ACTIONS = {
     "stop",
     "console",
 }
-VmPayload = dict[str, str | int | bool | None]
+VmPayload = dict[str, str | list[str] | int | bool | None]
 
 
 def _iso_filename(name: str) -> str:
@@ -134,7 +134,13 @@ class VmTarget(BaseModel):
     platform: VmPlatform
 
 
+class VmDiskController(BaseModel):
+    id: PhysicalDiskId
+    path: str
+
+
 class VmPhysicalDisk(BaseModel):
+    controllers: list[VmDiskController] = Field(default_factory=list, exclude_if=lambda v: not v)
     id: PhysicalDiskId
     path: str = Field(min_length=1)
     model: str
@@ -154,6 +160,9 @@ class VmNamespace(BaseModel):
 
 
 class VmNvmeController(BaseModel):
+    subsysnqn: str | None = Field(default=None, exclude_if=lambda v: v is None)
+    cntlid: int | None = Field(default=None, exclude_if=lambda v: v is None)
+    controller: str | None = Field(default=None, exclude_if=lambda v: v is None)
     id: PhysicalDiskId
     bdf: str
     vendor: str
@@ -167,18 +176,21 @@ class VmNvmeController(BaseModel):
 
 
 class VmNvmeControllers(BaseModel):
+    multi: bool = Field(default=False, strict=True, exclude_if=lambda v: not v)
     controllers: list[VmNvmeController]
 
 
 class VmRun(BaseModel):
     ssd_profile: ProfileRef | None = None
     nvme_controller: VmNvmeController | None = None
+    nvme_controllers: list[VmNvmeController] = Field(default_factory=list)
     nvme_recovery: Literal["restoring", "failed"] | None = None
     vm_id: str | None
     state: Literal["running", "unknown"]
     image: str | None = None
     machine_id: MachineId | None = None
     physical_disk: VmPhysicalDisk | None = None
+    physical_disks: list[VmPhysicalDisk] = Field(default_factory=list)
     iso: IsoName | None = None
     accelerator: Literal["kvm", "tcg", "whpx"] | None = None
     graphics: bool = False
@@ -188,6 +200,10 @@ class VmRun(BaseModel):
 
     @model_validator(mode="after")
     def validate_run(self) -> Self:
+        if self.physical_disk and not self.physical_disks:
+            self.physical_disks = [self.physical_disk]
+        if self.nvme_controller and not self.nvme_controllers:
+            self.nvme_controllers = [self.nvme_controller]
         if self.state == "running" and (
             not self.vm_id or bool(self.image) == bool(self.machine_id)
         ):
@@ -221,6 +237,7 @@ class VmStatus(BaseModel):
     isos: list[IsoName] = Field(default_factory=list)
     machine_id: MachineId | None = None
     physical_disk: VmPhysicalDisk | None = None
+    physical_disks: list[VmPhysicalDisk] = Field(default_factory=list)
     iso: IsoName | None = None
     qemu_version: str | None = None
     qemu_img: bool = False
@@ -377,12 +394,18 @@ class VmService:
         env = self._environments.get(environment_id)
         if (
             action == "nvme_controllers"
-            or (action == "machine_start" and "nvme_controller_id" in value)
+            or (
+                action == "machine_start"
+                and ("nvme_controller_id" in value or "nvme_controller_ids" in value)
+            )
         ) and (target.platform != "linux" or env.kind not in ("bash", "ssh")):
             raise InvalidRequestError("NVMe 직접 연결에는 Linux 호스트가 필요합니다.")
         if env.kind == "wsl" and (
             action == "physical_disks"
-            or (action == "machine_start" and "physical_disk_id" in value)
+            or (
+                action == "machine_start"
+                and ("physical_disk_id" in value or "physical_disk_ids" in value)
+            )
         ):
             raise InvalidRequestError("WSL에서는 실제 디스크를 연결할 수 없습니다.")
         if (
@@ -461,8 +484,8 @@ class VmService:
                 or not isinstance(profile_id, str)
                 or not isinstance(revision, str)
                 or value.get("confirmed") is not True
-                or value.get("physical_disk_id")
-                or value.get("nvme_controller_id")
+                or (value.get("physical_disk_id") or value.get("physical_disk_ids"))
+                or (value.get("nvme_controller_id") or value.get("nvme_controller_ids"))
                 or value.get("win11_acceptance")
             ):
                 raise InvalidRequestError("연결할 SSD 프로파일과 전송 동의를 확인하세요.")
@@ -471,7 +494,8 @@ class VmService:
         version = self._version(environment_id)
         # Windows의 관리자는 장치를 열기 전후에 별도로 저장소 상태를 조회한다.
         attaching = action == "machine_start" and (
-            "physical_disk_id" in value or "nvme_controller_id" in value
+            ("physical_disk_id" in value or "physical_disk_ids" in value)
+            or ("nvme_controller_id" in value or "nvme_controller_ids" in value)
         )
         result = await self._exec.run_spec(
             spec,
@@ -555,6 +579,8 @@ class VmService:
             status = VmStatus.model_validate(
                 {**data, "environment_id": environment_id, "error_code": None}
             )
+            if status.physical_disk and not status.physical_disks:
+                status.physical_disks = [status.physical_disk]
             ids = [r.vm_id for r in status.instances if r.state == "running"]
             if (
                 action == "machine_start"
@@ -567,8 +593,8 @@ class VmService:
                     and r.ssd_profile
                     and r.ssd_profile.id == value["ssd_profile_id"]
                     and r.ssd_profile.revision == value.get("ssd_profile_revision")
-                    and not r.physical_disk
-                    and not r.nvme_controller
+                    and not r.physical_disks
+                    and not r.nvme_controllers
                     for r in status.instances
                 )
             ):
@@ -634,7 +660,7 @@ class VmService:
     async def start_machine(
         self, environment_id: str, value: VmPayload, target_version: str | None = None
     ) -> VmStatus:
-        if value.get("nvme_controller_id"):
+        if value.get("nvme_controller_id") or value.get("nvme_controller_ids"):
             target = next((t for t in self.targets() if t.id == environment_id), None)
             if not target or target.platform != "linux" or target.id.startswith("wsl:"):
                 raise InvalidRequestError("NVMe 직접 연결에는 네이티브 Linux가 필요합니다.")
@@ -646,7 +672,7 @@ class VmService:
             mid = value["machine_id"]
             matches = [m for m in current.machines if m.machine_id == mid]
             if len(matches) != 1 or any(
-                r.machine_id == mid or r.physical_disk or r.nvme_controller or r.legacy
+                r.machine_id == mid or r.physical_disks or r.nvme_controllers or r.legacy
                 for r in current.instances
             ):
                 raise ConflictError("VM 또는 장치 사용 상태가 변경되었습니다.", code="vm_conflict")

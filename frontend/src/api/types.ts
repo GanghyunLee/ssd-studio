@@ -302,6 +302,7 @@ export interface VmIsoUpload {
 }
 
 export interface VmPhysicalDisk {
+  controllers?: { id: string; path: string }[];
   id: string;
   path: string;
   model: string;
@@ -311,6 +312,9 @@ export interface VmPhysicalDisk {
 }
 
 export interface VmNvmeController {
+  subsysnqn?: string;
+  cntlid?: number;
+  controller?: string | null;
   id: string;
   bdf: string;
   vendor: string;
@@ -326,6 +330,7 @@ export interface VmNvmeController {
 export interface VmRun {
   ssd_profile?: SsdProfileRef | null;
   nvme_controller?: VmNvmeController | null;
+  nvme_controllers?: VmNvmeController[];
   nvme_recovery?: "restoring" | "failed" | null;
   vm_id: string | null;
   state: "running" | "unknown";
@@ -333,6 +338,7 @@ export interface VmRun {
   image: string | null;
   iso: string | null;
   physical_disk?: VmPhysicalDisk | null;
+  physical_disks?: VmPhysicalDisk[];
   accelerator: "kvm" | "whpx" | "tcg" | null;
   graphics: boolean;
   serial: boolean;
@@ -354,6 +360,7 @@ export interface VmStatus {
   image: string | null;
   iso: string | null;
   physical_disk?: VmPhysicalDisk | null;
+  physical_disks?: VmPhysicalDisk[];
   images: string[];
   machines: VmMachine[];
   isos: string[];

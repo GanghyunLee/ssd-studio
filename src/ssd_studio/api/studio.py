@@ -152,28 +152,43 @@ class VmMachineStart(VmMutation):
     ssd_profile_id: ProfileId | None = None
     ssd_profile_revision: Revision | None = None
     nvme_controller_id: PhysicalDiskId | None = None
+    nvme_controller_ids: list[PhysicalDiskId] | None = Field(
+        default=None, min_length=1, max_length=16
+    )
+    physical_disk_ids: list[PhysicalDiskId] | None = Field(
+        default=None, min_length=1, max_length=64
+    )
     win11_acceptance: PhysicalDiskId | None = None
     physical_disk_id: PhysicalDiskId | None = None
     confirmed: bool = Field(default=False, strict=True)
 
     @model_validator(mode="after")
     def _validate_disk_confirmation(self) -> Self:
+        for ids in (self.physical_disk_ids, self.nvme_controller_ids):
+            if ids and len(ids) != len(set(ids)):
+                raise ValueError("같은 장치를 두 번 선택할 수 없습니다.")
+        if (self.physical_disk_id and self.physical_disk_ids) or (
+            self.nvme_controller_id and self.nvme_controller_ids
+        ):
+            raise ValueError("단일 장치와 장치 목록을 함께 지정할 수 없습니다.")
+        physical = self.physical_disk_ids or self.physical_disk_id
+        direct = self.nvme_controller_ids or self.nvme_controller_id
         if self.ssd_profile_id or self.ssd_profile_revision:
             if (
                 not self.ssd_profile_id
                 or not self.ssd_profile_revision
                 or not self.confirmed
-                or self.physical_disk_id
-                or self.nvme_controller_id
+                or physical
+                or direct
                 or self.win11_acceptance
             ):
                 raise ValueError("SSD 프로파일 한 개만 선택하고 응답 전송을 확인하세요.")
             return self
-        if self.win11_acceptance is not None and not self.nvme_controller_id:
+        if self.win11_acceptance is not None and not direct:
             raise ValueError("Windows 11 인수 확인은 NVMe 직접 연결에만 사용합니다.")
-        if self.nvme_controller_id is not None and self.physical_disk_id is not None:
+        if direct and physical:
             raise ValueError("실제 디스크와 NVMe 직접 연결을 함께 사용할 수 없습니다.")
-        if bool(self.nvme_controller_id or self.physical_disk_id) != self.confirmed:
+        if bool(direct or physical) != self.confirmed:
             raise ValueError("실제 디스크를 선택하고 원본에 쓰는 작업을 확인하세요.")
         return self
 

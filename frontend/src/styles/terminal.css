@@ -831,6 +831,19 @@ article.ss-vm-list__item {
   border-radius: var(--ss-radius);
 }
 
+label.ss-vm-disk-summary:has(input:checked) {
+  border-color: var(--ss-accent);
+}
+
+.ss-vm-namespaces {
+  display: grid;
+  max-height: 9rem;
+  overflow: auto;
+  padding-left: 1.5rem;
+  color: var(--ss-muted);
+  font-size: var(--ss-text-xs);
+}
+
 .ss-vm-disk-confirm {
   display: flex;
   align-items: center;

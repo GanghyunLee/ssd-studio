@@ -105,7 +105,7 @@ def runtime_file(name):
 
 def read_json(path):
     with checked_file(path) as handle:
-        data = json.loads(handle.read(16384))
+        data = json.loads(handle.read(1 << 20) if path.name == RECORD.name else handle.read(16384))
         if not isinstance(data, dict):
             raise ValueError("가상 머신 설정 형식이 잘못되었습니다.")
         return data
@@ -411,7 +411,7 @@ def command(stream, name, **arguments):
     stream.write(json.dumps({"execute": name, "arguments": arguments}).encode() + b"\r\n")
     stream.flush()
     while True:
-        reply = json.loads(stream.readline(65536))
+        reply = json.loads(stream.readline(1 << 20))
         if "event" not in reply:
             if "return" not in reply:
                 raise ValueError(f"QMP {name} 실패")
@@ -421,7 +421,7 @@ def command(stream, name, **arguments):
 @contextmanager
 def monitor(vm_id, folder):
     with connect((folder / "qmp.sock").as_posix()) as conn, conn.makefile("rwb") as stream:
-        if "QMP" not in json.loads(stream.readline(65536)):
+        if "QMP" not in json.loads(stream.readline(1 << 20)):
             raise ValueError("QMP 인사말 오류")
         command(stream, "qmp_capabilities")
         if command(stream, "query-uuid")["UUID"].lower() != vm_id:
@@ -477,30 +477,86 @@ def disk_options(config, filename, *, direct=False):
     ]
 
 
-def resolve_physical_disk(disk_id):
-    # Only host-generated records can supply a device path, never the request.
-    matches = [disk for disk in physical_disks() if disk["id"] == disk_id]
-    if len(matches) != 1 or matches[0].get("blocked_reason") is not None:
-        raise Conflict("실제 디스크가 변경되었거나 사용할 수 없습니다. 다시 선택하세요.")
-    return matches[0]
+def selection_ids(value, key):
+    one, many = value.get(key), value.get(key + "s")
+    if one is None and many is None:
+        return None
+    ids = [one] if many is None else many
+    limit = 64 if key == "physical_disk_id" else 16
+    if (
+        (one is not None and many is not None)
+        or not isinstance(ids, list)
+        or not 1 <= len(ids) <= limit
+        or any(
+            not isinstance(i, str) or len(i) != 64 or any(c not in "0123456789abcdef" for c in i)
+            for i in ids
+        )
+        or len(ids) != len(set(ids))
+    ):
+        raise Conflict(f"중복 없이 장치 1~{limit}개를 선택하세요.")
+    return ids[0] if len(ids) == 1 else ids
 
 
-def physical_options(config, filename):
+def resolve_physical_disks(selection):
+    # Resolve the entire selection from one fresh inventory, including group membership.
+    ids = selection if isinstance(selection, list) else [selection]
+    inventory = physical_disks()
+    choices: dict[str, list] = {}
+    for disk in inventory:
+        if disk.get("controllers"):
+            for c in disk["controllers"]:
+                choices.setdefault(c["id"], []).append(disk)
+        elif disk["id"] in choices:
+            raise Conflict("실제 디스크 식별자가 중복되었습니다.")
+        else:
+            choices[disk["id"]] = [disk]
+    selected: dict[str, dict] = {}
+    for token in ids:
+        if token not in choices:
+            raise Conflict("실제 디스크가 변경되었거나 사용할 수 없습니다. 다시 선택하세요.")
+        for disk in choices[token]:
+            if disk.get("blocked_reason") is not None:
+                raise Conflict("선택한 장치에 연결할 수 없는 디스크가 있습니다.")
+            selected[disk["id"]] = disk
+    if not 1 <= len(selected) <= 128 or len({d["path"] for d in selected.values()}) != len(
+        selected
+    ):
+        raise Conflict("중복 없이 최대 128개의 블록 디스크를 연결할 수 있습니다.")
+    return list(selected.values())
+
+
+def physical_options(config, filename, index=0):
     # Explicit raw over host_device, as for libvirt's <disk type='block'>.
     # The Windows system disk and installer already use SATA ports 0 and 2.
+    suffix = f"-{index + 1}" if index else ""
     block = {
         "driver": "raw",
-        "node-name": "ssphysical",
+        "node-name": "ssphysical" + suffix,
         "read-only": False,
         "file": {"driver": "host_device", "filename": filename},
     }
-    bus = "ide-hd,bus=ide.1" if config["guest"] in WINDOWS_GUESTS else "virtio-blk-pci"
+    extra = []
+    if config["guest"] in WINDOWS_GUESTS:
+        if index < 4:
+            bus = f"ide-hd,bus=ide.{(1, 3, 4, 5)[index]}"
+        else:
+            controller, port = divmod(index - 4, 6)
+            if not port:
+                extra = ["-device", f"ich9-ahci,id=ssata{controller}"]
+            bus = f"ide-hd,bus=ssata{controller}.{port}"
+    elif index >= 16:
+        if index == 16:
+            extra = ["-device", "virtio-scsi-pci,id=ssscsi"]
+        bus = f"scsi-hd,bus=ssscsi.0,scsi-id={index - 16},lun=0"
+    else:
+        bus = "virtio-blk-pci"
     return [
-        "-S",
+        *([] if index else ["-S"]),
+        *extra,
         "-blockdev",
         json.dumps(block),
         "-device",
-        f"{bus},drive=ssphysical,id=physical,serial=SSD-STUDIO-DATA",
+        f"{bus},drive=ssphysical{suffix},id=physical{suffix},serial=SSD-STUDIO-DATA{suffix}",
     ]
 
 
@@ -512,8 +568,8 @@ def resume_physical(stream, record):
         if mounted_iso(stream, record) != record["iso"]:
             raise Conflict("시작 전 설치 ISO가 바뀌었습니다.")
         if record.get("physical_disk") and sys.platform == "win32":
-            selected = record["physical_disk"]
-            if resolve_physical_disk(selected["id"]) != selected:
+            selected = record.get("physical_disks", [record["physical_disk"]])
+            if resolve_physical_disks([d["id"] for d in selected]) != selected:
                 raise Conflict("시작 전 Windows 실제 디스크가 바뀌었습니다.")
         command(stream, "cont")
     except Exception:
@@ -563,8 +619,11 @@ def check_blocks(stream, record, disk_name, iso_name):
         raise ValueError("직접 연결에 추가 블록 장치를 사용할 수 없습니다.")
     nodes = [b["inserted"] for b in blocks if b.get("inserted") and b["device"] != "ssiso"]
     disks = {node.get("node-name"): node for node in nodes}
-    physical = record.get("physical_disk")
-    expected = {"ssdisk", "ssphysical"} if physical else {"ssdisk"}
+    physical = record.get("physical_disks") or (
+        [record["physical_disk"]] if record.get("physical_disk") else []
+    )
+    names = ["ssphysical" + (f"-{i + 1}" if i else "") for i in range(len(physical))]
+    expected = {"ssdisk", *names}
     if record.get("ssd_profile"):
         expected.add("ssfreeze")
         ssd = disks.get("ssfreeze", {})
@@ -610,14 +669,23 @@ def check_blocks(stream, record, disk_name, iso_name):
         or root.get("backing_file_depth") != 0
     ):
         raise ValueError("실행 중인 가상 디스크를 확인할 수 없습니다.")
-    if physical:
-        data = disks["ssphysical"]
+    if physical and (physical[0] != record.get("physical_disk") or record.get("nvme_controller")):
+        raise ValueError("실제 디스크 기록이 다릅니다.")
+    filenames = record.get(
+        "physical_filenames", [record.get("physical_filename")] if physical else []
+    )
+    if len(filenames) != len(physical) or (
+        physical and filenames[0] != record["physical_filename"]
+    ):
+        raise ValueError("실제 디스크 경로 기록이 다릅니다.")
+    for name, disk, filename in zip(names, physical, filenames, strict=True):
+        data = disks[name]
         if (
             data.get("drv") != "raw"
-            or data.get("file") != record["physical_filename"]
+            or data.get("file") != filename
             or data.get("ro") is not False
             or data.get("backing_file_depth") != 0
-            or data.get("image", {}).get("virtual-size") != physical["size"]
+            or data.get("image", {}).get("virtual-size") != disk["size"]
         ):
             raise ValueError("실행 중인 실제 디스크를 확인할 수 없습니다.")
     cd = next((b.get("inserted") for b in blocks if b["device"] == "ssiso"), None)
@@ -726,6 +794,8 @@ def inspect_runs():
                 state="running",
                 iso=iso,
                 physical_disk=record.get("physical_disk"),
+                physical_disks=record.get("physical_disks", []),
+                nvme_controllers=record.get("nvme_controllers", []),
                 ssd_profile=record.get("ssd_profile"),
                 nvme_controller=record.get("nvme_controller"),
                 accelerator=record["accelerator"],
@@ -789,7 +859,7 @@ def manage(action, value, records):
 def start(action, value, runs, disk_id, control_lock=None):
     config = machine(value["machine_id"]) if action == "machine_start" else None
     image = None if config else value
-    selection = value.get("nvme_controller_id") if config else None
+    selection = selection_ids(value, "nvme_controller_id") if config else None
     acceptance = value.get("win11_acceptance") if config else None
     if acceptance is not None and (not selection or not config or config["guest"] != WIN11):
         raise Conflict("Windows 11 직접 연결만 인수를 확인할 수 있습니다.")
@@ -912,8 +982,8 @@ def operate(action, value, runs, control_lock):
 def control(action, value):
     if action == "upload":
         return upload(value)
-    disk_id = value.get("physical_disk_id") if action == "machine_start" else None
-    selection = value.get("nvme_controller_id") if action == "machine_start" else None
+    disk_id = selection_ids(value, "physical_disk_id") if action == "machine_start" else None
+    selection = selection_ids(value, "nvme_controller_id") if action == "machine_start" else None
     if action == "nvme_controllers" or selection is not None:
         if (
             sys.platform != "linux"
@@ -924,14 +994,8 @@ def control(action, value):
             raise Conflict("일반 계정의 네이티브 Linux에서만 NVMe 직접 연결이 가능합니다.")
         if action == "nvme_controllers":
             return nvme_inventory()
-        if (
-            not isinstance(selection, str)
-            or len(selection) != 64
-            or any(c not in "0123456789abcdef" for c in selection)
-            or disk_id is not None
-            or value.get("confirmed") is not True
-        ):
-            raise Conflict("NVMe 컨트롤러 한 개의 직접 연결을 확인하세요.")
+        if disk_id is not None or value.get("confirmed") is not True:
+            raise Conflict("선택한 NVMe 컨트롤러의 직접 연결을 확인하세요.")
     if action == "physical_disks" or disk_id is not None:
         if sys.platform == "linux" and any(
             name in os.uname().release.lower() for name in ("microsoft", "wsl")

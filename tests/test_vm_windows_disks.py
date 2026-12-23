@@ -173,8 +173,8 @@ def test_guardian_resumes_physical_guest_before_publishing_record(adapter, monke
         "disk_options": lambda *args: [],
         "guest_options": lambda *args: [],
         "machine": lambda _: config,
-        "physical_options": lambda config, path: ["-S", path],
-        "resolve_physical_disk": lambda _: disk,
+        "physical_options": lambda config, path, i: ["-S", path],
+        "resolve_physical_disks": lambda _: [disk],
         "runtime_file": lambda _: io.BytesIO(),
         "write_json": publish,
     }

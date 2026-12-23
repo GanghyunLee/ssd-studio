@@ -67,6 +67,14 @@ interface VmViewProps {
   onOpenConsole: (targetId: string, vmId: string, version?: string | null) => Promise<void>;
 }
 
+function attachedControllers(run: VmRun) {
+  return run.nvme_controllers?.length ? run.nvme_controllers : run.nvme_controller ? [run.nvme_controller] : [];
+}
+
+function attachedDisks(run: VmRun) {
+  return run.physical_disks?.length ? run.physical_disks : run.physical_disk ? [run.physical_disk] : [];
+}
+
 function vmRuns(status?: VmStatus | null): VmRun[] {
   if (!status) return [];
   if (status.instances) return status.instances;
@@ -324,7 +332,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const win11Block = windowsHost || targetId.startsWith("wsl:") || !status?.kvm || hostAccel !== "kvm" || !hostGraphics
     ? "Windows 11에는 그래픽을 지원하는 네이티브 Linux x86-64 KVM 호스트를 선택하세요."
     : status.windows11 ? status.windows11.blocked_reason : "Windows 11 지원을 확인할 수 없습니다. 호스트 구성을 확인하세요.";
-  const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => run.physical_disk || run.nvme_controller);
+  const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => attachedDisks(run).length || attachedControllers(run).length);
   const diskLimit = Math.min(2048, Math.floor((status?.free_bytes ?? 0) / GIB));
   const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
 
@@ -420,17 +428,26 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         <Badge tone="accent">SSD 프로파일</Badge> {run.ssd_profile.name} · 버전 <code title={run.ssd_profile.revision}>{run.ssd_profile.revision.slice(0, 12)}</code>
         {" · "}1 GiB 가상 NVMe · 쓰기 미보존
       </p>}
-      {run.nvme_controller && (
-        <p className="ss-vm-disk-summary">
-          <Badge tone="warning">NVMe PCIe 직접 연결</Badge> {run.nvme_controller.bdf} · {run.nvme_controller.model} · {run.nvme_controller.serial}
-          {" · "}모든 네임스페이스 사용 중 · Windows 드라이버는 게스트에서 확인하세요.
+      {attachedControllers(run).map((item) => (
+        <details key={item.id} className="ss-vm-disk-summary">
+          <summary>
+            <Badge tone="warning">NVMe PCIe 직접 연결</Badge> {item.controller} {item.bdf} · {item.model} · {item.serial}
+            {" · "}시작 시 네임스페이스 {item.namespaces.length}개
+          </summary>
+          {item.subsysnqn && <p>{item.subsysnqn} · CNTLID {item.cntlid}</p>}
+          <span className="ss-vm-namespaces">{item.namespaces.map((ns) => (
+            <span key={ns.name}>{ns.name} · {ns.nsid ? "NSID " + ns.nsid + " · " : ""}{formatSize(ns.size)}</span>
+          ))}</span>
+          Windows 드라이버와 현재 구성은 게스트에서 확인하세요.
+        </details>
+      ))}
+      {attachedDisks(run).map((disk, index) => (
+        <p key={disk.id} className="ss-vm-disk-summary">
+          <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · {disk.controllers?.length ? <>{disk.controllers.map((c) => c.path).join(", ")} → </> : null}
+          <code>{disk.path}</code> · {[describeDisk(disk), formatSize(disk.size)].filter(Boolean).join(" · ")}
+          {" · "}게스트 일련번호 <code>SSD-STUDIO-DATA{index ? `-${index + 1}` : ""}</code>
         </p>
-      )}
-      {run.physical_disk && (
-        <p className="ss-vm-disk-summary">
-          <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · <code>{run.physical_disk.path}</code> · {[describeDisk(run.physical_disk), formatSize(run.physical_disk.size)].filter(Boolean).join(" · ")}
-        </p>
-      )}
+      ))}
       {shutdownRequested.has(vmId) && <p role="status">종료 신호를 보냈습니다. 게스트가 종료하면 상태가 갱신됩니다.</p>}
     </>;
   }
@@ -472,7 +489,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       )}
       {runs.filter((run) => run.state === "unknown").map((run, i) => <p key={i} role="status">
         {run.nvme_recovery && <><Badge tone="warning">{run.nvme_recovery === "failed" ? "NVMe 복구 실패" : "NVMe 복구 중"}</Badge>{" "}
-          {allMachines.find((m) => m.machine_id === run.machine_id)?.name} · {run.nvme_controller?.bdf} · </>}
+          {allMachines.find((m) => m.machine_id === run.machine_id)?.name} · {attachedControllers(run).map((item) => item.bdf).join(", ")} · </>}
         {run.message}{run.nvme_recovery === "failed" && " · 호스트 관리자에게 실행 기록 확인과 복구를 요청하세요."}
       </p>)}
       {extra.map((run) => {
@@ -582,7 +599,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
                     <Button size="sm" aria-label={`${label} SSD 프로파일 연결 후 시작`} disabled={!start}
                       onClick={() => setDialog({ type: "ssd-profile", machine })}>SSD 프로파일 연결 후 시작</Button>
                   )}
-                  {(machine.guest === "windows-11" || (machine.guest === "windows-10" && !windowsHost && supportsPhysicalDisks)) && (
+                  {(!windowsHost && !targetId.startsWith("wsl:") && (machine.guest === "windows-11" || (machine.guest === "windows-10" && supportsPhysicalDisks))) && (
                     <>
                       <Button size="sm" aria-label={`${label} NVMe PCIe 직접 연결 후 시작`} disabled={!canAssign(machine)} onClick={() => setDialog({ type: "nvme", machine })}>
                         NVMe PCIe 직접 연결 후 시작
@@ -640,14 +657,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           available={dialog.type === "nvme" ? !!canAssign(startMachine) && startMachine?.nvme_evidence === dialog.machine.nvme_evidence : canStartMachine(startMachine)}
           onTargetChanged={reloadTargets}
           onClose={closeDialog}
-          onStart={(diskId) => {
+          onStart={(diskIds) => {
             const id = dialog.machine.machine_id;
             if (!supportsPhysicalDisks || !canStartMachine(startMachine) || (dialog.type === "nvme" && (!canAssign(startMachine) || startMachine?.nvme_evidence !== dialog.machine.nvme_evidence))) {
               throw new Error("가상 머신 상태를 다시 확인한 뒤 시도하세요.");
             }
             return perform(`start:${id}`, null, () => api.startVmMachine(target, id, dialog.type === "nvme"
-              ? { nvme_controller_id: diskId, confirmed: true, win11_acceptance: dialog.machine.nvme_evidence }
-              : { physical_disk_id: diskId, confirmed: true }));
+              ? { nvme_controller_ids: diskIds, confirmed: true, win11_acceptance: dialog.machine.nvme_evidence }
+              : { physical_disk_ids: diskIds, confirmed: true }));
           }}
         />
       )}

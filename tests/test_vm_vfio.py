@@ -61,6 +61,8 @@ def broker(tmp_path, monkeypatch):
         "model": "Lab",
         "serial": "TEST",
         "transport": "pcie",
+        "subsysnqn": "nqn.lab",
+        "cntlid": "7",
         "state": "live",
         "dev": "244:1",
     }.items():
@@ -75,6 +77,9 @@ def broker(tmp_path, monkeypatch):
             "dev": f"259:{n}",
         }.items():
             (q / name).write_text(value)
+    peer = tmp_path / "class/nvme/nvme0"
+    peer.mkdir(parents=True)
+    (peer / "subsysnqn").write_text("nqn.lab")
     dev = tmp_path / "vfio/7"
     dev.parent.mkdir()
     dev.touch()
@@ -361,3 +366,77 @@ def test_windows_bundle_does_not_shadow_adapter():
     exec(scope["COMMON"], scope)
     assert scope["WINDOWS"] == windows
     compile(windows, "vm_windows.py", "exec")
+
+
+def test_shared_subsystem_requires_every_controller(broker):
+    b, p, policy = broker
+    row = b["inspect_device"](p, policy)
+    peer = b["SYS"] / "class/nvme/nvme8"
+    peer.mkdir()
+    (peer / "subsysnqn").write_text("nqn.lab")
+    with pytest.raises(ValueError, match="서브시스템"):
+        b["check_subsystems"]([row])
+    b["check_subsystems"]([row, dict(row, controller="/dev/nvme8")])
+
+
+@pytest.mark.parametrize("failure", ["bind", "restore", None])
+def test_multi_controller_lease_and_rollback(broker, failure):
+    b, p, policy = broker
+    row = b["inspect_device"](p, policy)
+    peer = b["SYS"] / "class/nvme/nvme8"
+    peer.mkdir()
+    (peer / "subsysnqn").write_text("nqn.lab")
+    rows = [
+        row,
+        dict(row, id=TOKEN, controller="/dev/nvme8", bdf="0000:04:00.0", group="8", cntlid=8),
+    ]
+    req = dict(
+        action="claim", machine_id=str(uuid4()), vm_id=str(uuid4()), ids=[r["id"] for r in rows]
+    )
+    conn = Mock()
+    conn.getsockopt.return_value = struct.pack("3i", 12, 1000, 1000)
+    conn.makefile.return_value = nullcontext(SimpleNamespace(readline=lambda _: json.dumps(req)))
+    conn.recv.return_value = b""
+    events = []
+    active = b["STATE"] / "active.json"
+
+    def bind(lock, record):
+        device = b["current_device"](record)
+        device["intents"] = ["override"]
+        events.append(("bind", record["index"]))
+        b["journal"](lock, record, "override")
+        assert len(json.loads(active.read_text())["devices"]) == 2
+        if failure == "bind" and record["index"] == 1:
+            raise OSError("bind")
+
+    def restore_one(lock, record):
+        events.append(("restore", record["index"]))
+        if failure == "restore" and record["index"] == 1:
+            raise OSError("restore")
+
+    b.update(
+        inventory=lambda _: rows,
+        inspect_device=Mock(side_effect=rows),
+        socket=Mock(),
+        pinned=lambda _: nullcontext(),
+        bind=bind,
+        restore_device=restore_one,
+        released=lambda _: True,
+    )
+    if failure:
+        with pytest.raises((ValueError, OSError), match=failure):
+            b["handle"](conn, 1, policy)
+    else:
+        b["handle"](conn, 1, policy)
+    assert events == [("bind", 0), ("bind", 1), ("restore", 1), ("restore", 0)]
+    if failure == "bind":
+        conn.sendall.assert_not_called()
+    else:
+        assert json.loads(conn.sendall.call_args.args[0])["controllers"] == rows
+    if failure == "restore":
+        record = json.loads(active.read_text())
+        assert record["step"] == "failed" and record["devices"][0]["restored"]
+        failure = None
+        b["restore"](1, record)
+        assert events[4:] == [("restore", 1)]
+    assert not active.exists()

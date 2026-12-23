@@ -1,11 +1,10 @@
 import { useId, useState, type FormEvent } from "react";
-import { ApiError, type VmMachine, type VmTarget } from "../../api";
+import { ApiError, type VmMachine, type VmPhysicalDisk, type VmTarget } from "../../api";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
-import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { describeDisk, formatSize } from "./disks";
 
@@ -16,7 +15,18 @@ interface VmPhysicalDiskDialogProps {
   available: boolean;
   onTargetChanged: () => void;
   onClose: () => void;
-  onStart: (diskId: string) => Promise<void>;
+  onStart: (diskIds: string[]) => Promise<void>;
+}
+
+function diskChoices(disks: VmPhysicalDisk[]) {
+  const choices = new Map<string, { id: string; path: string; members: VmPhysicalDisk[] }>();
+  for (const disk of disks) {
+    for (const { id, path } of disk.controllers?.length ? disk.controllers : [disk]) {
+      if (!choices.has(id)) choices.set(id, { id, path, members: [] });
+      choices.get(id)!.members.push(disk);
+    }
+  }
+  return [...choices.values()];
 }
 
 export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTargetChanged, onClose, onStart }: VmPhysicalDiskDialogProps) {
@@ -25,28 +35,42 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const [attempt, setAttempt] = useState(0);
   const inventory = useResource(String(attempt), async (signal) => {
     try {
-      if (nvme) return { controllers: (await api.listVmNvmeControllers(target, signal)).controllers, disks: [] };
-      return { controllers: [], disks: (await api.listVmPhysicalDisks(target, signal)).disks };
+      if (nvme) return { ...await api.listVmNvmeControllers(target, signal), disks: [] };
+      return { multi: true, controllers: [], disks: (await api.listVmPhysicalDisks(target, signal)).disks };
     } catch (caught) {
       if (!signal.aborted && caught instanceof ApiError && caught.code === "environment_changed") onTargetChanged();
       throw caught;
     }
   });
-  const [diskId, setDiskId] = useState("");
+  const [ids, setIds] = useState<string[]>([]);
   const win11 = nvme && machine.guest === "windows-11";
   const [accepted, setAccepted] = useState(false);
   const [confirmed, setConfirmed] = useState(false);
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const disks = inventory.data?.disks ?? [];
-  const selectedDisk = disks.find(({ id, blocked_reason }) => id === diskId && !blocked_reason);
+  const choices = diskChoices(disks);
   const controllers = inventory.data?.controllers ?? [];
-  const selected = controllers.find(({ id, blocked_reason }) => id === diskId && !blocked_reason);
-  const canSubmit = available && (!win11 || accepted) && (nvme ? !!selected : !!selectedDisk) && confirmed;
+  const limit = nvme ? (inventory.data?.multi ? 16 : 1) : 64;
+  const selectedDisks = new Set(choices.filter((c) => ids.includes(c.id)).flatMap((c) => c.members));
+  const selectedControllers = controllers.filter((c) => ids.includes(c.id));
+  const missing = controllers.filter((c) => c.subsysnqn && !ids.includes(c.id)
+    && selectedControllers.some((selected) => selected.subsysnqn === c.subsysnqn));
+  const valid = !missing.length && ids.length > 0 && ids.length <= limit && selectedDisks.size <= 128 && ids.every((id) => nvme
+    ? controllers.some((c) => c.id === id && !c.blocked_reason)
+    : choices.some((c) => c.id === id && c.members.every((d) => !d.blocked_reason)));
+  const canSubmit = available && (!win11 || accepted) && valid && confirmed;
   const device = nvme ? "NVMe 컨트롤러" : "실제 디스크";
 
+  function toggle(id: string) {
+    setIds((prev) => prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]);
+    setAccepted(false);
+    setConfirmed(false);
+    setError(null);
+  }
+
   function refresh() {
-    setDiskId("");
+    setIds([]);
     setAccepted(false);
     setConfirmed(false);
     setError(null);
@@ -59,7 +83,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
     setError(null);
     setStarting(true);
     try {
-      await onStart(diskId);
+      await onStart(ids);
       onClose();
     } catch (caught) {
       setError(caught);
@@ -82,8 +106,11 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
       )}
     >
       <form id={formId} className="ss-vm-form" onSubmit={(event) => void submit(event)}>
-        {nvme ? <p>이번 실행에만 물리 컨트롤러 전체를 할당합니다. VM 종료와 복구 확인 전까지 호스트에서 사용하거나 분리하지 마세요.</p> : <>
-        <p>이번 실행에만 가상 디스크와 함께 연결합니다. 게스트에서는 일련번호 <code>SSD-STUDIO-DATA</code>로 표시됩니다.</p>
+        {nvme ? <p>선택한 PCIe 컨트롤러 전체와 하위 네임스페이스를 이번 실행에 할당합니다. 같은 NVMe 서브시스템의 컨트롤러는 모두 선택하세요. VM 종료와 복구 확인 전까지 호스트에서 사용하거나 분리하지 마세요.</p> : <>
+        <p>이번 실행에만 블록 디스크로 연결합니다. NVMe 컨트롤러를 선택하면 하위 네임스페이스를 모두 포함하며 공유 디스크는 한 번만 연결합니다. 실제 NVMe 관리 명령은 전달되지 않습니다.</p>
+        {machine.guest === "windows-10" && target.platform === "linux" && (
+          <p><strong>실제 NVMe 구성을 시험하려면</strong> 이 창을 닫고 VM에서 ‘NVMe PCIe 직접 연결 후 시작’을 선택하세요.</p>
+        )}
         <p>{target.platform === "windows"
           ? "실행 호스트에서 미리 오프라인으로 둔 디스크와 관리자 권한이 필요합니다."
           : "실행 호스트에서 디스크를 사용하는 프로그램을 모두 종료하세요. 다른 사용자의 작업은 감지되지 않을 수 있습니다."}</p>
@@ -96,56 +123,62 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
           <>
             {nvme ? <>
               {!controllers.length && <p>NVMe 컨트롤러가 없습니다.</p>}
+              {limit === 1 && controllers.length > 1 && <p>여러 컨트롤러를 연결하려면 호스트 VFIO 서비스를 업데이트하세요.</p>}
               {controllers.map((item) => (
                 <label key={item.id} className="ss-vm-disk-summary">
-                  <input type="radio" name="controller" value={item.id} disabled={!!item.blocked_reason || starting}
-                    checked={diskId === item.id} onChange={() => { setDiskId(item.id); setAccepted(false); setConfirmed(false); }} />
-                  {" "}<strong>{item.bdf}</strong> · PCI {item.vendor}:{item.device}
+                  <input type="checkbox" value={item.id} disabled={!!item.blocked_reason || starting || (!ids.includes(item.id) && ids.length >= limit)}
+                    checked={ids.includes(item.id)} onChange={() => toggle(item.id)} />
+                  {" "}<strong>{item.controller} {item.bdf}</strong> · PCI {item.vendor}:{item.device}
                   <br />{item.model || "모델 미확인"} · S/N {item.serial || "미확인"}
+                  {item.subsysnqn && <><br />{item.subsysnqn} · CNTLID {item.cntlid}</>}
                   <br />드라이버 {item.driver || "없음"} · IOMMU 그룹 {item.group || "미확인"}
-                  <br />{item.namespaces.map((ns) => `${ns.name} (${ns.nsid ? `NSID ${ns.nsid}, ` : ""}${formatSize(ns.size)})`).join(" · ") || "네임스페이스 미확인"}
+                  <br />네임스페이스 {item.namespaces.length}개
+                  <span className="ss-vm-namespaces">{item.namespaces.map((ns) =>
+                    <span key={ns.name}>{ns.name} · {ns.nsid ? "NSID " + ns.nsid + " · " : ""}{formatSize(ns.size)}</span>)}</span>
                   {item.blocked_reason && <><br /><strong>선택 불가 · {item.blocked_reason}</strong></>}
                 </label>
               ))}
+              {missing.length > 0 && <p role="status">같은 서브시스템에서 추가로 필요한 컨트롤러 · {missing.map((c) => c.controller || c.bdf).join(", ")}</p>}
+              <p>컨트롤러 {ids.length}개 선택 · Windows 기본 StorNVMe의 Namespace Management와 Attachment는 WinPE 전용입니다. 네임스페이스 구성이 바뀌면 호스트 복구 시 관리자 확인이 필요합니다.</p>
               <p id={`${formId}-risk`}><strong>모든 네임스페이스의 원본 데이터와 펌웨어가 변경될 수 있습니다.</strong> 부팅 중에도 쓰기가 발생할 수 있습니다.</p>
               {win11 && <>
                 <p>장치 변경으로 BitLocker 복구 키가 필요할 수 있습니다. 호스트는 Windows 설치나 로그인 성공을 판정하지 않습니다.</p>
                 <label className="ss-vm-disk-confirm">
-                  <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} disabled={!selected || starting} />
+                  <input type="checkbox" checked={accepted} onChange={(event) => setAccepted(event.target.checked)} disabled={!valid || starting} />
                   Windows 11 설치, ISO 없는 가상 디스크 부팅·정상 종료, UEFI·Secure Boot·TPM 2.0, VM 전체 백업과 복구 키 별도 보관을 확인했습니다
                 </label>
               </>}
               <label className="ss-vm-disk-confirm">
-                <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!selected || starting} />
+                <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!valid || starting} />
                 이번 실행에 선택한 컨트롤러 전체의 직접 연결과 쓰기를 허용합니다
               </label>
             </> : disks.length === 0 ? <p>연결할 수 있는 실제 디스크가 없습니다.</p> : (
               <>
-                <Field label="실제 디스크">
-                  <select className="ss-select" value={diskId} disabled={starting} onChange={(event) => {
-                    setDiskId(event.target.value);
-                    setConfirmed(false);
-                  }}>
-                    <option value="">디스크 선택</option>
-                    {disks.map((disk) => (
-                      <option key={disk.id} value={disk.id} disabled={!!disk.blocked_reason}>
-                        {[disk.path, describeDisk(disk), formatSize(disk.size), disk.blocked_reason].filter(Boolean).join(" · ")}
-                      </option>
-                    ))}
-                  </select>
-                </Field>
-                {disks.every(({ blocked_reason }) => !!blocked_reason) && <p>연결할 수 있는 실제 디스크가 없습니다.</p>}
-                {selectedDisk && (
-                  <p className="ss-vm-disk-summary">
-                    <strong>{selectedDisk.path}</strong> · {[describeDisk(selectedDisk), formatSize(selectedDisk.size)].filter(Boolean).join(" · ")}
-                  </p>
-                )}
+                {choices.map(({ id, path, members }) => {
+                  const blocked = members.find((d) => d.blocked_reason);
+                  const grouped = !!members[0]?.controllers?.length;
+                  return (
+                    <label key={id} className="ss-vm-disk-summary">
+                      <input type="checkbox" checked={ids.includes(id)} onChange={() => toggle(id)}
+                        disabled={!!blocked || starting || (!ids.includes(id) && ids.length >= limit)} />
+                      {" "}<strong>{path}</strong> · {describeDisk(members[0]!)} · {formatSize(members.reduce((total, d) => total + d.size, 0))}
+                      {grouped && <>
+                        <br />네임스페이스 {members.length}개
+                        <span className="ss-vm-namespaces">{members.map((d) =>
+                          <span key={d.id}>{d.path} · {formatSize(d.size)}{d.controllers!.length > 1 && " · 공유"}</span>)}</span>
+                      </>}
+                      {blocked && <><br /><strong>선택 불가 · {blocked.path} · {blocked.blocked_reason}</strong></>}
+                    </label>
+                  );
+                })}
+                <p>{ids.length}개 선택 · 연결할 블록 디스크 {selectedDisks.size}개
+                  {selectedDisks.size > 128 && <strong> · 최대 128개까지 연결할 수 있습니다.</strong>}</p>
                 <p id={`${formId}-risk`}>
                   <strong>게스트가 부팅 중에도 디스크에 쓸 수 있습니다.</strong>{" "}
                   게스트의 쓰기가 호스트의 원본 디스크에 즉시 반영됩니다. VM이 종료될 때까지 호스트에서 이 디스크를 사용하지 마세요.
                 </p>
                 <label className="ss-vm-disk-confirm">
-                  <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!selectedDisk || starting} />
+                  <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!valid || starting} />
                   선택한 실제 디스크에 쓰기를 허용합니다
                 </label>
               </>

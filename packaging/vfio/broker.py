@@ -258,7 +258,14 @@ def inspect_device(p, policy):
             row["driver"] == "nvme", "기존 nvme 드라이버가 필요합니다. 사전 VFIO 연결은 제외합니다."
         )
         c, paths, rows = namespaces(p)
-        row.update(model=read(c / "model"), serial=read(c / "serial"), namespaces=rows)
+        row.update(
+            controller="/dev/" + c.name,
+            model=read(c / "model"),
+            serial=read(c / "serial"),
+            namespaces=rows,
+        )
+        row.update(subsysnqn=read(c / "subsysnqn"), cntlid=int(read(c / "cntlid")))
+        require(row["subsysnqn"], "NVMe 서브시스템을 확인할 수 없습니다.")
         require(row["group"], "IOMMU 그룹이 없습니다.")
         row.update(identity(p))
         prerequisites()
@@ -280,6 +287,18 @@ def inspect_device(p, policy):
         json.dumps([policy["uid"], row], sort_keys=True).encode()
     ).hexdigest()
     return row
+
+
+def check_subsystems(rows):
+    # Also account for unapproved or non-PCI peers outside the selectable inventory.
+    selected = {r["controller"] for r in rows}
+    nqns = {r["subsysnqn"] for r in rows}
+    peers = {
+        "/dev/" + c.name
+        for c in (SYS / "class/nvme").iterdir()
+        if re.fullmatch(r"nvme\d+", c.name) and read(c / "subsysnqn") in nqns
+    }
+    require(peers == selected, "같은 NVMe 서브시스템의 모든 컨트롤러를 함께 선택하세요.")
 
 
 def inventory(policy):
@@ -318,13 +337,18 @@ def same(p, row):
     )
 
 
+def current_device(record):
+    # Legacy single-device journals store the controller and intents at top level.
+    return record["devices"][record["index"]] if "devices" in record else record
+
+
 def change(lock, record, step, expected, relative, value):
-    row = record["controller"]
+    row = current_device(record)["controller"]
     p = PCI / row["bdf"]
     same(p, row)
     require(driver(p) == expected, "드라이버 소유권을 확인할 수 없습니다.")
     if step in ("override", "unbind", "bind"):
-        record.setdefault("intents", []).append(step)
+        current_device(record).setdefault("intents", []).append(step)
     journal(lock, record, step)
     same(p, row)
     require(driver(p) == expected, "전환 중 드라이버 변경")
@@ -335,7 +359,9 @@ def change(lock, record, step, expected, relative, value):
         require(
             rows == row["namespaces"]
             and read(c / "serial") == row["serial"]
-            and read(c / "model") == row["model"],
+            and read(c / "model") == row["model"]
+            and read(c / "subsysnqn") == row["subsysnqn"]
+            and int(read(c / "cntlid")) == row["cntlid"],
             "분리 전 장치 신원 변경",
         )
         check_storage(c, paths)
@@ -346,7 +372,7 @@ def change(lock, record, step, expected, relative, value):
 
 
 def bind(lock, record):
-    row = record["controller"]
+    row = current_device(record)["controller"]
     p = PCI / row["bdf"]
     _, paths, rows = namespaces(p)
     require(rows == row["namespaces"], "네임스페이스가 변경되었습니다.")
@@ -374,7 +400,8 @@ def bind(lock, record):
         time.sleep(0.05)
     else:
         raise ValueError("VFIO 그룹 장치가 없습니다.")
-    journal(lock, record, "leased")
+    if "devices" not in record:
+        journal(lock, record, "leased")
 
 
 def released(record):
@@ -391,9 +418,66 @@ def released(record):
     return True
 
 
-def restore(lock, record):
-    row = record["controller"]
+def restore_device(lock, record):
+    row = current_device(record)["controller"]
     p = PCI / row["bdf"]
+    same(p, row)
+    override = read(p / "driver_override")
+    require(override in (VFIO, row["override"]), "driver_override 소유권 불명")
+    intents = current_device(record).get("intents", [])
+    require(override != VFIO or "override" in intents, "외부 driver_override 변경")
+    require(driver(p) or "unbind" in intents, "외부 드라이버 분리")
+    if driver(p) == VFIO:
+        require("bind" in intents, "외부 VFIO 연결")
+        require(override == VFIO, "VFIO 소유권 불명")
+        # Legacy VFIO group is single-open. Also reject a live container.
+        with (DEV / "vfio" / row["group"]).open("rb+", buffering=0) as group:
+            _, flags = struct.unpack("II", fcntl.ioctl(group, 0x3B67, struct.pack("II", 8, 0)))
+            require(flags == 1, "VFIO 그룹 해제를 확인할 수 없습니다.")
+        change(lock, record, "release", VFIO, "driver/unbind", p.name)
+    original = row["driver"]
+    if override == VFIO:
+        require(driver(p) in ("", original), "예상하지 않은 드라이버입니다.")
+        change(
+            lock,
+            record,
+            "clear",
+            driver(p),
+            "driver_override",
+            "" if row["override"] == "(null)" else row["override"],
+        )
+    if not driver(p):
+        change(lock, record, "reattach", "", PCI.parent / "drivers/nvme/bind", p.name)
+    same(p, row)
+    require(
+        driver(p) == original and read(p / "driver_override") == row["override"],
+        "원래 드라이버 복원 실패",
+    )
+    for _ in range(60):
+        try:
+            c, _, rows = namespaces(p)
+            if (
+                read(c / "serial") == row["serial"]
+                and read(c / "model") == row["model"]
+                and (
+                    "subsysnqn" not in row
+                    or (
+                        read(c / "subsysnqn") == row["subsysnqn"]
+                        and int(read(c / "cntlid")) == row["cntlid"]
+                    )
+                )
+                and sorted((n["nsid"], n["size"]) for n in rows)
+                == sorted((n["nsid"], n["size"]) for n in row["namespaces"])
+            ):
+                break
+        except (OSError, ValueError):
+            pass
+        time.sleep(0.1)
+    else:
+        raise ValueError("복원 후 NVMe 신원·네임스페이스 확인 실패")
+
+
+def restore(lock, record):
     try:
         journal(lock, record, "restoring")
         for _ in range(50):
@@ -402,53 +486,22 @@ def restore(lock, record):
             time.sleep(0.1)
         else:
             raise ValueError("QEMU 종료를 확인할 수 없습니다.")
-        same(p, row)
-        override = read(p / "driver_override")
-        require(override in (VFIO, row["override"]), "driver_override 소유권 불명")
-        intents = record.get("intents", [])
-        require(override != VFIO or "override" in intents, "외부 driver_override 변경")
-        require(driver(p) or "unbind" in intents, "외부 드라이버 분리")
-        if driver(p) == VFIO:
-            require("bind" in intents, "외부 VFIO 연결")
-            require(override == VFIO, "VFIO 소유권 불명")
-            # Legacy VFIO group is single-open. Also reject a live container.
-            with (DEV / "vfio" / row["group"]).open("rb+", buffering=0) as group:
-                _, flags = struct.unpack("II", fcntl.ioctl(group, 0x3B67, struct.pack("II", 8, 0)))
-                require(flags == 1, "VFIO 그룹 해제를 확인할 수 없습니다.")
-            change(lock, record, "release", VFIO, "driver/unbind", p.name)
-        original = row["driver"]
-        if override == VFIO:
-            require(driver(p) in ("", original), "예상하지 않은 드라이버입니다.")
-            change(
-                lock,
-                record,
-                "clear",
-                driver(p),
-                "driver_override",
-                "" if row["override"] == "(null)" else row["override"],
-            )
-        if not driver(p):
-            change(lock, record, "reattach", "", PCI.parent / "drivers/nvme/bind", p.name)
-        same(p, row)
-        require(
-            driver(p) == original and read(p / "driver_override") == row["override"],
-            "원래 드라이버 복원 실패",
-        )
-        for _ in range(60):
-            try:
-                c, _, rows = namespaces(p)
-                if (
-                    read(c / "serial") == row["serial"]
-                    and read(c / "model") == row["model"]
-                    and [(n["nsid"], n["size"]) for n in rows]
-                    == [(n["nsid"], n["size"]) for n in row["namespaces"]]
-                ):
-                    break
-            except (OSError, ValueError):
-                pass
-            time.sleep(0.1)
+        if "devices" in record:
+            errors = []
+            for index in reversed(range(len(record["devices"]))):
+                device = record["devices"][index]
+                if not device.get("intents") or device.get("restored"):
+                    continue
+                record["index"] = index
+                try:
+                    restore_device(lock, record)
+                    device["restored"] = True
+                    journal(lock, record, "restoring")
+                except Exception as exc:
+                    errors.append(f"{device['controller']['bdf']} {exc}")
+            require(not errors, ", ".join(errors))
         else:
-            raise ValueError("복원 후 NVMe 신원·네임스페이스 확인 실패")
+            restore_device(lock, record)
         (STATE / "active.json").unlink()
         os.fsync(lock)
     except Exception as exc:
@@ -480,30 +533,47 @@ def handle(conn, lock, policy):
         if active.exists():
             for row in rows:
                 row["blocked_reason"] = "호스트에 미회수 NVMe 실행이 있습니다."
-        send(conn, controllers=rows, partitions_checked=True)
+        send(conn, controllers=rows, partitions_checked=True, multi=True)
         return
     vm_id = req["vm_id"]
     require(str(uuid.UUID(vm_id)) == vm_id, "실행 UUID 오류")
+    if req["action"] in ("claim", "verify"):
+        ids = req.get("ids", [req.get("id")])
+        require(
+            isinstance(ids, list)
+            and 1 <= len(ids) <= 16
+            and all(isinstance(i, str) and re.fullmatch("[0-9a-f]{64}", i) for i in ids)
+            and len(set(ids)) == len(ids)
+            and not ("ids" in req and "id" in req),
+            "NVMe 선택 오류",
+        )
+    else:
+        ids = []
     if req["action"] == "verify":
         record = json.loads(read(active))
-        row = record["controller"]
+        rows = [d["controller"] for d in record.get("devices", [record])]
         require(
             record["step"] == "leased"
             and not exclusive(lock)
             and record["uid"] == uid
             and record["vm_id"] == vm_id
             and record["machine_id"] == req["machine_id"]
-            and row["id"] == req["id"],
+            and [r["id"] for r in rows] == ids,
             "NVMe 실행 임대가 일치하지 않습니다.",
         )
-        p = PCI / row["bdf"]
         prerequisites()
-        same(p, row)
-        require(
-            driver(p) == VFIO and read(p / "driver_override") == VFIO,
-            "VFIO 바인딩이 변경되었습니다.",
+        for row in rows:
+            p = PCI / row["bdf"]
+            same(p, row)
+            require(
+                driver(p) == VFIO and read(p / "driver_override") == VFIO,
+                "VFIO 바인딩이 변경되었습니다.",
+            )
+        send(
+            conn,
+            verified=True,
+            **({"controllers": rows} if "ids" in req else {"controller": rows[0]}),
         )
-        send(conn, verified=True, controller=row)
         return
     if req["action"] == "status":
         try:
@@ -526,17 +596,34 @@ def handle(conn, lock, policy):
         "잘못된 VFIO 요청입니다.",
     )
     require(exclusive(lock) and not active.exists(), "다른 실행이 사용 중이거나 복구가 필요합니다.")
-    # Recheck the selected device last, after the potentially slow inventory scan.
-    matches = [r for r in inventory(policy) if r["id"] == req["id"] and not r["blocked_reason"]]
-    require(len(matches) == 1, "장치 신원 또는 사용 상태가 변경되었습니다. 다시 조회하세요.")
-    row = matches[0]
-    require(inspect_device(PCI / row["bdf"], policy) == row, "시작 직전 장치 변경")
-    record = dict(launcher=pid, uid=uid, controller=row, vm_id=vm_id, machine_id=req["machine_id"])
-    with pinned(row):
+    matches = [r for r in inventory(policy) if r["id"] in ids and not r["blocked_reason"]]
+    by_id = {r["id"]: r for r in matches}
+    require(
+        len(matches) == len(by_id) == len(ids),
+        "장치 신원 또는 사용 상태가 변경되었습니다. 다시 조회하세요.",
+    )
+    rows = [by_id[i] for i in ids]
+    require(len({r["group"] for r in rows}) == len(rows), "IOMMU 그룹 중복")
+    record: dict = dict(launcher=pid, uid=uid, vm_id=vm_id, machine_id=req["machine_id"])
+    if "ids" in req:
+        record.update(devices=[dict(controller=row) for row in rows], index=0)
+    else:
+        record["controller"] = rows[0]
+    with ExitStack() as stack:
+        for row in rows:
+            stack.enter_context(pinned(row))
+            require(inspect_device(PCI / row["bdf"], policy) == row, "시작 직전 장치 변경")
+        check_subsystems(rows)
         journal(lock, record, "prepared")
         try:
-            bind(lock, record)
-            send(conn, controller=row)
+            for index in range(len(rows)):
+                record["index"] = index
+                bind(lock, record)
+            if "ids" in req:
+                journal(lock, record, "leased")
+                send(conn, controllers=rows)
+            else:
+                send(conn, controller=rows[0])
             conn.settimeout(None)
             while conn.recv(1024):
                 pass
@@ -553,7 +640,12 @@ def main():
         require(exclusive(lock), "실행 중입니다.")
         record = json.loads(read(STATE / "active.json"))
         require(not (PROC / str(record["launcher"])).exists(), "시작 프로세스 확인 필요")
-        with pinned(record["controller"]):
+        with ExitStack() as stack:
+            for device in record.get("devices", [record]):
+                if not device.get("restored") and (
+                    "devices" not in record or device.get("intents")
+                ):
+                    stack.enter_context(pinned(device["controller"]))
             restore(lock, record)
         return
     with socket.socket(fileno=0) as conn:
