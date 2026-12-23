@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import type { RuntimeCatalog } from "@agent-loom/chat-ui";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
@@ -63,6 +63,56 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
+  it("previews Markdown and Excel together, then sends the editable text without a bitmap", async () => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const base = "/agent/w1/local/api";
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />,
+      { routes: {
+        ["GET " + base + "/runtime"]: { catalog: null, steering: true },
+        ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
+        ["POST " + base + "/sessions/live/messages"]: () => stream.response(),
+      } },
+    );
+    const input = screen.getByRole<HTMLTextAreaElement>("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.click(input);
+    await user.paste("요약해 줘");
+    expect(screen.queryByText("미리보기", { selector: "summary" })).toBeNull();
+    await user.paste("\n\n## 월별 **매출**\n교체\n- 분석");
+    const heading = await screen.findByRole("heading", { name: "월별 매출" });
+    expect(heading.querySelector("strong")).toHaveTextContent("매출");
+    const start = input.value.indexOf("교체");
+    input.setSelectionRange(start, start + 2);
+    const table = '항목\t수량\t비고\r\nA|B\t0\t"첫 줄\n둘째 줄"\r\n**원문**\t\t끝';
+    fireEvent.paste(input, { clipboardData: {
+      getData: (type: string) => type === "text/plain" ? table : "",
+      files: [new File(["bitmap"], "range.png", { type: "image/png" })],
+    } });
+    const content = "요약해 줘\n\n## 월별 **매출**\n" + table.replaceAll("\r\n", "\n") + "\n- 분석";
+    expect(input).toHaveValue(content);
+    expect(input.selectionStart).toBe(content.indexOf("\n- 분석"));
+    expect(await screen.findByRole("columnheader", { name: "항목" })).toBeVisible();
+    expect(screen.getAllByRole("cell").map(cell => cell.textContent)).toEqual([
+      "A|B", "0", "첫 줄\n둘째 줄", "**원문**", "", "끝",
+    ]);
+    expect(screen.queryByRole("img", { name: /첨부 이미지/ })).toBeNull();
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/messages"))?.body).toMatchObject({ content }));
+    expect(calls.find(({ path }) => path.endsWith("/messages"))?.body).not.toHaveProperty("images");
+    expect(input).toHaveValue("");
+    expect(screen.queryByText("미리보기", { selector: "summary" })).toBeNull();
+    expect(screen.getByRole("heading", { name: "월별 매출" })).toBeVisible();
+    expect(screen.getByRole("cell", { name: "A|B" })).toBeVisible();
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(input).toBeEnabled());
+  });
+
   it("displays just the GatewayCLI amounts and percentage in the Claude composer", async () => {
     renderStudio(
       <AgentChat
@@ -991,7 +1041,7 @@ describe("AgentChat", () => {
       },
     );
     const input = await screen.findByRole("textbox", { name: "메시지 입력" });
-    expect(input).toHaveAttribute("placeholder", "에이전트에게 요청 · / 명령 · Enter 전송, Shift+Enter 줄바꿈");
+    expect(input).toHaveAttribute("placeholder", "에이전트에게 요청 · 표·Markdown 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈");
 
     await user.type(input, "안녕{Enter}");
     const sent = await waitFor(() => {

@@ -43,6 +43,8 @@ D:\work\
 
 ### 2.3 agent-loom에 필요한 확장
 
+에이전트 대화는 chat-ui의 `renderUserMarkdown`을 켠다. 입력창은 Markdown과 Excel에서 복사한 탭 구분 표를 원문 편집란 위에 미리 보여 준다. 전송한 사용자 메시지와 대화 기록도 같은 방식으로 표시한다. Excel이 이미지와 함께 제공한 표는 텍스트를 우선한다. 셀 값은 서식 없이 표시하고 클립보드 HTML은 메시지에 넣지 않는다. 기존 텍스트 전송·저장 형식을 유지한다.
+
 에이전트 명령 고정(9.4)은 chat-ui의 Tool 호출 줄에 호스트가 정한 동작 버튼을 붙여야 한다. chat-ui는 SSD Studio를 모르므로 Tool 이름·인자·결과를 받아 버튼 목록을 돌려주는 범용 확장점을 둔다. agent-loom 구현과 함께 agent-loom `docs`와 chat-ui README에 같은 계약을 적는다.
 
 ```ts

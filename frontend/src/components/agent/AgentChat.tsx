@@ -630,6 +630,7 @@ export function AgentChat({
         showTodos={false}
         steering={runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
+        renderUserMarkdown
         composerDraft={draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
@@ -640,7 +641,7 @@ export function AgentChat({
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
         titleIcon={provider.kind === "claude" || provider.kind === "codex" ? <ProviderIcon kind={provider.kind} /> : undefined}
-        placeholder="에이전트에게 요청 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
+        placeholder="에이전트에게 요청 · 표·Markdown 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
         theme={resolvedTheme}
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
@@ -709,6 +710,7 @@ export function AgentChat({
             theme={resolvedTheme}
             showTodos={false}
             readOnly
+            renderUserMarkdown
           />
         </Dialog>
       )}
