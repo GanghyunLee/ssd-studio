@@ -10,6 +10,7 @@ import { AgentChat } from "../agent/AgentChat";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
+import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission } from "./excelApproval";
 import { ExcelResults } from "./ExcelResults";
 import "./ExcelWorkspace.css";
 
@@ -56,7 +57,7 @@ export function ExcelWorkspace({
   const { api } = useStudioDeps();
   const catalog = useAgentProviders();
   const providers = (catalog.data?.providers ?? []).filter(
-    ({ kind, available }) => available && ["codex", "local", "openai"].includes(kind),
+    ({ kind, available }) => available && (supportsExcelAutoApproval(kind) || kind === "openai"),
   );
   const [books, setBooks] = useState<ExcelBook[] | null>(null);
   const [bookId, setBookId] = useState("");
@@ -220,6 +221,7 @@ export function ExcelWorkspace({
       {chatWorkspace && book && provider && agentHost ? (
         <ExcelConversation key={JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id, provider.id])}
           workspace={chatWorkspace} book={book} provider={provider} active={active && agentVisible}
+          studioVisible={active}
           agentHost={agentHost} onBusyChange={reportBusy} updatingBook={undoing}
           lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
           refreshUndo={refreshUndo} updateUndo={updateUndo} />
@@ -304,9 +306,11 @@ interface ResultTab {
   runId: string;
   number: number;
   latest: number;
+  latestResultId: string;
   pending: boolean;
   result?: ExcelResultRecord;
   error?: string;
+  changeError?: string;
   applied?: boolean;
   undone?: boolean;
 }
@@ -318,12 +322,13 @@ function resultLabel(tab: ResultTab) {
 }
 
 function ExcelConversation({
-  workspace, book, provider, active, agentHost, onBusyChange, updatingBook, lastUndoneId, refreshUndo, updateUndo,
+  workspace, book, provider, active, studioVisible, agentHost, onBusyChange, updatingBook, lastUndoneId, refreshUndo, updateUndo,
 }: {
   workspace: Workspace;
   book: ExcelBook;
   provider: AgentProvider;
   active: boolean;
+  studioVisible: boolean;
   agentHost: HTMLElement;
   onBusyChange: (busy: boolean, workspace: Workspace) => void;
   updatingBook: boolean;
@@ -333,20 +338,35 @@ function ExcelConversation({
 }) {
   const { api } = useStudioDeps();
   const [sessionId, setSessionId] = useState<string | undefined>();
+  const currentSession = useRef<string | undefined>(undefined);
+  const [permission, setPermission] = useState<ExcelPermission>("manual");
+  const supportsAuto = supportsExcelAutoApproval(provider.kind);
   const id = useId();
   const [history, setHistory] = useState<{ tabs: ResultTab[]; latestNumber: number; selected: string; sourceId?: string }>({
     tabs: [], latestNumber: 0, selected: "",
   });
   const [runningRun, setRunningRun] = useState(false);
+  const [verifyingChange, setVerifyingChange] = useState(false);
   const [inserting, setInserting] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ runId: string; result: ExcelResultRecord } | null>(null);
   const requests = useRef(new Set<AbortController>());
   const eventNumber = useRef(0);
+  const lastPreview = useRef<{ resultId: string; runId: string; validated: Promise<boolean> } | null>(null);
   const closedRun = useRef<string | null>(null);
   const mounted = useRef(false);
   const initialWorkspace = useRef(workspace);
   const running = useRef(false);
   const mutating = useRef(false);
+
+  function changeSession(next: string | null) {
+    const previous = currentSession.current;
+    if (!next || (previous && previous !== next)) {
+      setPermission("manual");
+      setHistory((current) => ({ ...current, sourceId: undefined }));
+    }
+    currentSession.current = next ?? undefined;
+    setSessionId(next ?? undefined);
+  }
 
   useEffect(() => {
     mounted.current = true;
@@ -361,7 +381,6 @@ function ExcelConversation({
   const onActivity = useCallback((activity: AgentActivity) => {
     running.current = isBusy(activity);
     setRunningRun(running.current);
-    if (!running.current) closedRun.current = null;
     onBusyChange(running.current || mutating.current, initialWorkspace.current);
   }, [onBusyChange]);
 
@@ -373,15 +392,16 @@ function ExcelConversation({
     setHistory((current) => {
       if (current.tabs.some((tab) => tab.runId === runId)) {
         return { ...current, tabs: current.tabs.map((tab) => tab.runId === runId
-          ? { ...tab, latest: revision, pending: true, error: undefined }
+          ? { ...tab, latest: revision, latestResultId: resultId, pending: true, error: undefined,
+            ...(tab.latestResultId !== resultId && { applied: false, undone: false, changeError: undefined }) }
           : tab) };
       }
       const number = current.latestNumber + 1;
-      const tab = { runId, number, latest: revision, pending: true };
+      const tab = { runId, number, latest: revision, latestResultId: resultId, pending: true };
       return { tabs: [...current.tabs, tab].slice(-resultTabLimit), latestNumber: number, selected: runId };
     });
 
-    void (async () => {
+    const validated = (async () => {
       let result: ExcelResultRecord | undefined;
       let error: string | undefined;
       try {
@@ -395,20 +415,21 @@ function ExcelConversation({
       } finally {
         requests.current.delete(controller);
       }
-      if (controller.signal.aborted) return;
+      if (controller.signal.aborted) return false;
       setHistory((current) => {
         const previous = current.tabs.find((tab) => tab.runId === runId);
         if (!previous || revision !== previous.latest) return current;
         const replaced = result?.id !== previous.result?.id;
-        const next = { ...previous, result, error, pending: false,
-          applied: replaced ? false : previous.applied, undone: replaced ? false : previous.undone };
+        const next = { ...previous, result, error, pending: false };
         return {
           ...current,
           sourceId: replaced && current.selected === runId ? undefined : current.sourceId,
           tabs: current.tabs.map((tab) => tab === previous ? next : tab),
         };
       });
+      return Boolean(result);
     })();
+    lastPreview.current = { resultId, runId, validated };
   }, [api, book.id]);
 
   const selected = history.tabs.find((tab) => tab.runId === history.selected);
@@ -432,7 +453,7 @@ function ExcelConversation({
   }
 
   function closeResult(tab: ResultTab) {
-    if (running.current && history.tabs.at(-1) === tab) closedRun.current = tab.runId;
+    if (lastPreview.current?.runId === tab.runId) closedRun.current = tab.runId;
     const index = history.tabs.indexOf(tab);
     const next = selected !== tab ? selected : history.tabs[index + 1] ?? history.tabs[index - 1];
     setHistory((current) => ({
@@ -465,8 +486,51 @@ function ExcelConversation({
   }
 
   function confirmResult(tab: ResultTab) {
-    if (tab.result?.sheet && !tab.applied && !tab.pending && !tab.error && !running.current && !mutating.current && !updatingBook) {
+    if (tab.result?.sheet && !tab.applied && !tab.pending && !tab.error && !tab.changeError &&
+      !running.current && !mutating.current && !updatingBook) {
       setConfirming({ runId: tab.runId, result: tab.result });
+    }
+  }
+
+  async function applyChange(
+    runId: string,
+    resultId: string,
+    execute: () => Promise<{ undo: ExcelUndoInfo | null }>,
+    validate?: () => Promise<boolean>,
+  ) {
+    if (!mounted.current || mutating.current || updatingBook) return;
+    mutating.current = true;
+    onBusyChange(true, initialWorkspace.current);
+    let error: string | undefined;
+    let applied = false;
+    let posted = false;
+    try {
+      if (validate) {
+        setVerifyingChange(true);
+        if (!await validate()) return;
+        setVerifyingChange(false);
+      }
+      posted = true;
+      setInserting(resultId);
+      const response = await execute();
+      updateUndo(book.id, response.undo);
+      applied = true;
+    } catch (failure) {
+      const latest = await refreshUndo(book.id);
+      applied = latest?.result_id === resultId;
+      if (!applied) error = `${errorText(failure)} Excel 상태를 확인한 후 새 미리보기를 요청하세요.`;
+    } finally {
+      mutating.current = false;
+      setVerifyingChange(false);
+      setInserting(null);
+      if (mounted.current) {
+        if (posted) setHistory((current) => ({
+          ...current,
+          tabs: current.tabs.map((item) => item.runId === runId && item.latestResultId === resultId
+            ? { ...item, applied, changeError: error } : item),
+        }));
+        onBusyChange(running.current, initialWorkspace.current);
+      }
     }
   }
 
@@ -474,44 +538,48 @@ function ExcelConversation({
     const tab = selected;
     if (!tab || !confirming || tab.runId !== confirming.runId || tab.result?.id !== confirming.result.id) return;
     const { result } = tab;
-    if (!result.sheet || tab.applied || tab.pending || tab.error || running.current || mutating.current || updatingBook) return;
-    mutating.current = true;
-    setInserting(result.id);
-    onBusyChange(true, initialWorkspace.current);
-    let error: string | undefined;
-    let applied = false;
-    try {
-      const response = result.filter_action ? await api.applyExcelFilter(book.id, result.id)
-        : await api.insertExcelChart(book.id, result.id);
-      updateUndo(book.id, response.undo);
-      applied = true;
-    } catch (failure) {
-      const latest = await refreshUndo(book.id);
-      applied = latest?.result_id === result.id;
-      if (!applied) error = `${errorText(failure)} Excel 상태를 확인한 후 새 미리보기를 요청하세요.`;
-    } finally {
-      mutating.current = false;
-      setInserting(null);
-      if (mounted.current) {
-        setHistory((current) => ({
-          ...current,
-          tabs: current.tabs.map((item) => item.result?.id === result.id ? { ...item, applied, error } : item),
-        }));
-        onBusyChange(running.current, initialWorkspace.current);
-      }
-    }
+    if (!result.sheet || tab.applied || tab.pending || tab.error || tab.changeError || running.current) return;
+    await applyChange(tab.runId, result.id, () => result.filter_action ? api.applyExcelFilter(book.id, result.id)
+      : api.insertExcelChart(book.id, result.id));
+  }
+
+  function autoApprove({ bookId, resultId, sessionId: owner, runId }: ExcelAutoApproval) {
+    const preview = lastPreview.current;
+    if (!supportsAuto || bookId !== book.id || owner !== currentSession.current || closedRun.current === runId ||
+      preview?.resultId !== resultId || preview.runId !== runId) return;
+    void applyChange(runId, resultId, () => api.autoApplyExcelChange(bookId, resultId, owner, runId), async () =>
+      await preview.validated && mounted.current && owner === currentSession.current &&
+      closedRun.current !== runId && lastPreview.current === preview);
   }
 
   const approvedResult = confirming?.result;
   const approvedAction = approvedResult && excelActionLabels[approvedResult.filter_action ?? "chart"];
   return (
     <>
-      {approvedResult?.sheet && approvedAction && (
+      {studioVisible && approvedResult?.sheet && approvedAction && (
         <ConfirmDialog tone="danger" title="Excel 변경 승인" confirmLabel={`승인 후 ${approvedAction}`}
           message={<ExcelChangeDetails book={book.name} sheet={approvedResult.sheet} action={approvedAction}
             details={approvedResult.filter_action ? approvedResult.filter_description
               : approvedResult.chart === "bar" ? "막대 차트" : "선 차트"} />}
           onConfirm={applyResult} onClose={() => setConfirming(null)} />
+      )}
+      {supportsAuto && (
+        <div className="ss-excel__permission">
+          <label>
+            Excel 변경 권한
+            <select className="ss-select" aria-label="Excel 변경 권한" value={permission}
+              disabled={runningRun || verifyingChange || inserting !== null || updatingBook}
+              onChange={(event) => setPermission(event.target.value === "auto" ? "auto" : "manual")}>
+              <option value="manual">기본 승인</option>
+              <option value="auto">모두 허용</option>
+            </select>
+          </label>
+          <p className="ss-excel__policy">
+            {permission === "auto" ? "이 문서와 대화에서 필터 변경이나 차트 삽입을 요청당 한 건까지 자동 적용합니다."
+              : "필터 변경과 차트 삽입은 건별로 승인합니다."}
+            {" "}저장은 Excel에서 직접 하세요. 자동 저장 중에는 변경할 수 없습니다.
+          </p>
+        </div>
       )}
       {!history.tabs.length && <EmptyState icon={<ChartColumn size={22} aria-hidden />}
         title="표와 차트 미리보기"
@@ -534,12 +602,14 @@ function ExcelConversation({
       {history.tabs.map((tab) => {
         const { result, applied = false, undone = false } = tab;
         const inactive = tab !== selected;
-        const blocked = inserting !== null || runningRun || tab.pending || updatingBook;
+        const blocked = inserting !== null || runningRun || tab.pending || verifyingChange || updatingBook;
         return (
           <section key={tab.runId} id={panelId(tab)} role="tabpanel" aria-labelledby={tabId(tab)}
             className="ss-excel__result-panel" hidden={inactive} inert={inactive}>
             {tab.error && <InlineError error={new Error(tab.error)} />}
+            {tab.changeError && <InlineError error={new Error(tab.changeError)} />}
             {tab.pending && <p role="status">결과 불러오는 중…</p>}
+            {inserting === tab.latestResultId && <p role="status">Excel에 변경 적용 중…</p>}
             {result?.can_reference && (
               <label className="ss-excel__source">
                 <input type="checkbox" checked={history.sourceId === result.id} disabled={blocked}
@@ -562,22 +632,24 @@ function ExcelConversation({
                     기존 필터를 교체합니다. 숫자를 텍스트로 저장한 셀 등은 Excel에서 적용한 결과가 미리보기와 다를 수 있습니다.
                   </p>
                 )}
-                <Button size="sm" disabled={blocked || applied || !!tab.error || !result.sheet} onClick={() => confirmResult(tab)}>
+                <Button size="sm" disabled={blocked || applied || !!tab.error || !!tab.changeError || !result.sheet}
+                  onClick={() => confirmResult(tab)}>
                   {undone ? "되돌리기 완료" : applied ? "필터 변경 완료" : excelActionLabels[result.filter_action]}
                 </Button>
               </div>
             )}
             <ExcelResults result={result ?? null} onInsert={() => confirmResult(tab)}
-              disabled={blocked || !!tab.error || !result?.sheet} inserting={inserting !== null && inserting === result?.id}
+              disabled={blocked || !!tab.error || !!tab.changeError || !result?.sheet}
+              inserting={inserting !== null && inserting === result?.id}
               inserted={applied} undone={undone} />
           </section>
         );
       })}
       {createPortal(
         <AgentChat workspace={workspace} provider={provider} active={active}
-          sessionId={sessionId} onSessionChange={(id) => setSessionId(id ?? undefined)}
+          sessionId={sessionId} onSessionChange={changeSession}
           activeTerminal={null} onActivity={onActivity}
-          excel={{ bookId: book.id, sourceId: history.sourceId, onResult: getResult }} />,
+          excel={{ bookId: book.id, sourceId: history.sourceId, permission, onResult: getResult, onAutoApprove: autoApprove }} />,
         agentHost,
       )}
     </>

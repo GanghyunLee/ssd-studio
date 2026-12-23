@@ -133,6 +133,10 @@ export function createStudioApi(http: HttpClient) {
       http.post<{ inserted: true } & ExcelUndoStatus>("/excel/insert", { book_id: bookId, result_id: resultId }),
     applyExcelFilter: (bookId: string, resultId: string) =>
       http.post<{ applied: true } & ExcelUndoStatus>("/excel/filter", { book_id: bookId, result_id: resultId }),
+    autoApplyExcelChange: (bookId: string, resultId: string, sessionId: string, runId: string) =>
+      http.post<{ undo: ExcelUndoInfo }>("/excel/auto-apply", {
+        book_id: bookId, result_id: resultId, session_id: sessionId, run_id: runId,
+      }),
     getExcelUndo: (bookId: string, signal?: AbortSignal) =>
       http.get<ExcelUndoStatus>("/excel/undo", { query: { book_id: bookId }, signal }),
     undoExcelChange: (bookId: string, undoId: string) =>

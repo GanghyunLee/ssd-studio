@@ -34,7 +34,7 @@ from ssd_studio.agent.tools import policy_for
 from ssd_studio.errors import StudioError, UnavailableError
 from ssd_studio.models import Project, Workspace
 from ssd_studio.services import StudioServices
-from ssd_studio.services.excel import ExcelPlan, ExcelService
+from ssd_studio.services.excel import ExcelPlan, ExcelRun, ExcelService
 
 PROMPT = load_prompt("excel")
 
@@ -46,14 +46,16 @@ class ExcelTool(Tool[ExcelPlan]):
         "for sheets. Conditions are AND, numeric for ordering, one per column for Excel filters. "
         "For queries select columns or omit for all. For bar/line chart select two columns "
         "[category, number]. For aggregation omit columns and give aggregate, group_by "
-        "(required for charts), and numeric measure (omit for count). Max 100 chart points."
+        "(required for charts), and numeric measure (omit for count). Max 100 chart points. "
+        "Set insert_chart only for an explicit request to insert a chart into Excel."
     )
     capabilities: ClassVar = frozenset({"studio.excel.preview"})
     input_model = ExcelPlan
     read_only = True
 
-    def __init__(self, service: ExcelService):
+    def __init__(self, service: ExcelService, *, supports_auto_apply: bool = False):
         self.service = service
+        self.supports_auto_apply = supports_auto_apply
 
     async def run(self, args: ExcelPlan, ctx: ToolContext) -> str:
         book_id = ctx.run_client_context.get("excel_book_id")
@@ -62,14 +64,17 @@ class ExcelTool(Tool[ExcelPlan]):
         source_id = ctx.run_client_context.get("excel_source_id")
         if source_id is not None and not isinstance(source_id, str):
             raise ToolError("참조할 결과를 다시 선택하세요.")
+        run = ExcelRun(ctx.session_id, ctx.run_id) if self.supports_auto_apply else None
         try:
-            result = await self.service.plan(book_id, args, source_id=source_id)
+            result = await self.service.plan(book_id, args, source_id=source_id, run=run)
         except StudioError as exc:
             raise ToolError(exc.message) from None
         summary: dict[str, object] = {
             "result_id": result.id,
             "preview": args.action,
         }
+        if args.requests_change:
+            summary["change"] = True
         if args.action in ("sheets", "columns"):
             summary["source"] = "previous_table" if source_id is not None else "workbook"
             # Keep JSON parseable under the agent tool output cap. The Studio table
@@ -117,9 +122,8 @@ class ExcelHub(AgentHub):
         local_targets: LocalTargets,
     ) -> FastAPI:
         self.excel.check_policy()
-        if isinstance(config, ClaudeProvider):
-            raise UnavailableError("Excel Studio에서는 Claude 기본 도구를 사용할 수 없습니다.")
-        tools = [ExcelTool(self.excel)]
+        supports_auto_apply = isinstance(config, (ClaudeProvider, CodexProvider, LocalProvider))
+        tools = [ExcelTool(self.excel, supports_auto_apply=supports_auto_apply)]
         registry = ToolRegistry(tools)
         policy = policy_for(tools)
         settings = provider_settings(config, label, workspace.path, self.providers.path).model_copy(
@@ -130,7 +134,22 @@ class ExcelHub(AgentHub):
             }
         )
         limits = settings.run_limits()
-        if isinstance(config, CodexProvider):
+        required_model = None
+        if isinstance(config, ClaudeProvider):
+            from ssd_studio.agent.excel_claude import EXCEL_CLAUDE_MODEL, excel_claude_runtime
+
+            required_model = EXCEL_CLAUDE_MODEL
+            settings = settings.model_copy(
+                update={
+                    "claude_model": required_model,
+                    "claude_permission_mode": "default",
+                    "claude_permission_modes": ["default"],
+                    "claude_setting_sources": [],
+                }
+            )
+            runtime = excel_claude_runtime(settings, registry, policy, PROMPT)
+        elif isinstance(config, CodexProvider):
+            required_model = settings.codex_model
             cli = await asyncio.to_thread(find_isolated_system_cli)
             if cli is None:
                 raise UnavailableError("도구 격리를 지원하는 Codex CLI가 필요합니다.")
@@ -160,16 +179,13 @@ class ExcelHub(AgentHub):
             )
         else:
             runtime = None
-        # The stock Codex parent and local runtime permit additional tools. Construct
-        # those two explicitly with the restricted agent-loom runtime options above.
+        # Each provider with automatic approval needs an isolated tool registry.
         if runtime is not None:
             service = AgentService(
                 runtime=runtime,
                 sessions=InMemorySessionStore(),
                 limits=limits,
-                required_request_model=settings.codex_model
-                if isinstance(config, CodexProvider)
-                else None,
+                required_request_model=required_model,
             )
             composed = ComposedService(service, limits, runtime.aclose)
         else:

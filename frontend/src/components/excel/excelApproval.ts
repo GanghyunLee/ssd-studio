@@ -1,0 +1,74 @@
+import type { AgentEvent } from "@agent-loom/chat-ui";
+
+export interface ExcelAutoApproval {
+  bookId: string;
+  resultId: string;
+  sessionId: string;
+  runId: string;
+}
+
+export type ExcelPermission = "manual" | "auto";
+
+export function supportsExcelAutoApproval(kind: string) {
+  return kind === "claude" || kind === "codex" || kind === "local";
+}
+
+type ExcelToolEvent = Extract<AgentEvent, { type: "tool_call_completed" }>;
+
+export function excelToolResult(event: ExcelToolEvent): { resultId: string; change: boolean } | null {
+  if (event.is_error || (event.tool_name !== "excel_plan" && event.tool_name !== "mcp__host__excel_plan")) return null;
+  try {
+    const payload: unknown = JSON.parse(event.content);
+    if (payload && typeof payload === "object" && "result_id" in payload &&
+      typeof payload.result_id === "string" && payload.result_id.length > 0) {
+      return { resultId: payload.result_id, change: "change" in payload && payload.change === true };
+    }
+  } catch {
+    // An invalid tool result cannot authorize a change.
+  }
+  return null;
+}
+
+/** A resumed stream cannot grant approval. This follows only the original send's event stream. */
+export async function* followExcelApproval(
+  events: AsyncIterable<AgentEvent>,
+  signal: AbortSignal | undefined,
+  sessionId: string,
+  approve: (resultId: string, runId: string) => void,
+): AsyncGenerator<AgentEvent> {
+  let runId: string | undefined;
+  let resultId: string | undefined;
+  let valid = true;
+  const pending = new Set<string>();
+  const superseded = new Set<string>();
+  const calls = new Map<string, string>();
+  for await (const event of events) {
+    if (signal?.aborted) return;
+    if (event.type === "run_started") {
+      if (runId || event.session_id !== sessionId || !event.run_id) valid = false;
+      runId = event.run_id;
+    } else if (!runId || runId !== event.run_id || ("session_id" in event && event.session_id !== sessionId)) {
+      valid = false;
+    } else if (event.type === "run_steered") {
+      resultId = undefined;
+      for (const callId of pending) superseded.add(callId);
+    } else if (event.type === "tool_call_started") {
+      if (!calls.has(event.call_id)) pending.add(event.call_id);
+    } else if (event.type === "tool_call_completed") {
+      pending.delete(event.call_id);
+      const result = excelToolResult(event);
+      const previous = calls.get(event.call_id);
+      if (!result || !event.call_id || (previous !== undefined && previous !== event.content)) valid = false;
+      else if (previous === undefined) {
+        calls.set(event.call_id, event.content);
+        if (!superseded.has(event.call_id)) resultId = result.change ? result.resultId : undefined;
+      }
+    } else if (event.type === "run_completed" && valid && resultId && !pending.size) {
+      approve(resultId, runId);
+      valid = false;
+    } else if (event.type === "run_failed" || event.type === "run_cancelled") {
+      valid = false;
+    }
+    yield event;
+  }
+}

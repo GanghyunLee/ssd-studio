@@ -18,6 +18,7 @@ from ssd_studio.services.excel import (
     MAX_ROWS,
     Condition,
     ExcelPlan,
+    ExcelRun,
     ExcelService,
 )
 
@@ -254,6 +255,9 @@ async def test_invalid_headers_and_unknown_columns(excel: tuple[ExcelService, Fa
         {"action": "save"},
         {"action": "undo"},
         {"action": "insert"},
+        {"insert_chart": True},
+        {"action": "chart", "chart": "bar", "columns": ["Region", "Value"], "insert_chart": "true"},
+        {"action": "clear_filter", "auto_apply": True},
         {
             "action": "filter",
             "approved": True,
@@ -581,3 +585,64 @@ async def test_undo_rejects_replaced_sheet_and_reports_port_errors(
         await service.undo(BOOK, second_change.undo_id)
     assert fake.calls[-1] == ("undo", BOOK, SHEET, fake.changes[1], fake.identity)
     assert fake.calls[-1][-1] is not pinned_sheet
+
+
+async def test_auto_apply_requires_latest_change_and_matching_run(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    run = ExcelRun("s1", "r1")
+    plan = ExcelPlan(action="clear_filter", sheet=SHEET)
+    unbound = await service.plan(BOOK, plan)
+    with pytest.raises(ConflictError):
+        await service.auto_apply(BOOK, unbound.id, run)
+    first = await service.plan(BOOK, plan, run=run)
+    await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET), run=run)
+    with pytest.raises(ConflictError):
+        await service.auto_apply(BOOK, first.id, run)
+    second = await service.plan(BOOK, plan, run=run)
+    newer = ExcelRun("s1", "r2")
+    last = await service.plan(BOOK, plan, run=newer)
+    other = ExcelRun("s2", "r2")
+    await service.plan(BOOK, plan, run=other)
+    for book_id, result_id, origin in [
+        (BOOK, second.id, run),
+        (OTHER_BOOK, last.id, newer),
+        (BOOK, last.id, run),
+        (BOOK, last.id, other),
+    ]:
+        with pytest.raises(ConflictError):
+            await service.auto_apply(book_id, result_id, origin)
+    assert not fake.changes
+    info = await service.auto_apply(BOOK, last.id, newer)
+    assert info.action == "clear_filter"
+    assert fake.calls[-1][:4] == ("filter", BOOK, SHEET, {})
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, last.id, insert=False)
+    await service.undo(BOOK, info.undo_id)
+    with pytest.raises(ConflictError):
+        await service.auto_apply(BOOK, last.id, newer)
+    assert len(fake.changes) == 1
+
+
+async def test_auto_apply_chart_is_explicit_and_uses_undo(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    run = ExcelRun("s1", "r1")
+    plan = ExcelPlan(action="chart", sheet=SHEET, group_by="Region", aggregate="count", chart="bar")
+    chart = await service.plan(BOOK, plan, run=run)
+    with pytest.raises(ConflictError):
+        await service.auto_apply(BOOK, chart.id, run)
+    assert not fake.changes
+    request = ExcelPlan(
+        action="chart", sheet=SHEET, columns=chart.columns, chart="line", insert_chart=True
+    )
+    proposed = await service.plan(BOOK, request, run=run, source_id=chart.id)
+    assert not fake.changes
+    info = await service.auto_apply(BOOK, proposed.id, run)
+    assert fake.calls[-1][:6] == ("insert", BOOK, SHEET, "line", ["East", "West"], [2.0, 2.0])
+    assert info.action == "chart"
+    assert await service.latest_undo(BOOK) == info
+    assert await service.undo(BOOK, info.undo_id) is None
+    assert fake.calls[-1][0] == "undo"

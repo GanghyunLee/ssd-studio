@@ -1335,7 +1335,7 @@ headers(book_id,sheet) → list[object]는 열 탐색용으로 헤더만 읽는�
 /agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
 AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. Codex는 격리된 동적 도구를
 지원하는 CLI에서만 고정 Sol을 쓴다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
-Claude의 기본 도구는 이 경계에서 제외할 수 없어 제공하지 않는다. 실행 시작 시
+Claude는 §11.7의 격리된 SDK 어댑터를 사용한다. 실행 시작 시
 client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
 excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 중 하나다.
 tool_call_completed.content의 JSON에 result_id와 요약만 넣는다. Studio는 인증된
@@ -1386,7 +1386,7 @@ Excel 에이전트의 시스템 프롬프트는 전용 prompts/excel.md에서 �
 전용 또는 Excel AutoSaveOn이 켜져 있으면 거절한다. 해당 속성이 없는 구버전은 지원하되
 판독 오류는 중단한다. 외부 이벤트 처리기나 DRM의 자체 저장은 통제할 수 없다.
 
-모델이 필터 적용·해제나 차트 삽입을 제안하면 UI는 미리보기에서 해당 결과 하나에 대해
+기본 승인에서 모델이 필터 적용·해제나 차트 삽입을 제안하면 UI는 미리보기에서 해당 결과 하나에 대해
 대상 문서·시트·동작과 저장 주의를 보여 주고 사용자 승인을 받는다. 대화에서의 허락이나
 모델이 만든 인자로 승인할 수 없다. 모델이 접근할 수 없는
 인증된 기존 /api/studio/excel/insert 및 /filter의 본문은 유지한다. 성공 시 기존 응답에
@@ -1405,3 +1405,34 @@ ExcelPort.undo(book_id, sheet, change: object, *, expected_sheet: object) → No
 AutoFilter 범위와 조건을 복구한다. 안전하게 복원할 수 없는 필터는 변경 전에 거절한다.
 Excel의 전역 Undo, 저장·재열기, 셀 덮어쓰기는 사용하지 않는다. 변경 도중 오류 시 가능한
 범위에서 직전 상태 복원을 시도하고 실패하면 사용자가 Excel을 확인하도록 알린다.
+
+### 11.7 Excel 변경 권한과 Claude 격리
+
+Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초기값)과 **모두 허용**을
+선택한다. OpenAI 호환은 기존 건별 승인을 유지한다. 선택은 UI 메모리에서 현재 Workspace,
+제공자, 통합 문서, 대화 세션에 한정한다. 첫 메시지로 생성한 세션에는 선택이 이어진다.
+새 대화, 세션 교체, 대상 변경, 화면 재로드 시 기본 승인으로 돌아간다. 변경 범위와
+저장 제한을 알리고 실행 중 권한 선택을 잠근다. 모델의 권한 모드나 client_context로
+허용할 수 없다. 이 선택은 Studio 인증을 거친 UI가 실행 완료 시 한 건을 승인하는 정책이다.
+
+- 단일 읽기 전용 excel_plan은 변경을 직접 수행하지 않는다. ExcelPlan.insert_chart는
+  기본 false이며 chart에서만 명시적으로 true일 수 있다. 원본 또는 이전 표를 Excel에
+  삽입해 달라는 요청일 때만 true를 준다. 단순 차트는 계속 미리보기다. filter,
+  clear_filter, 삽입 요청 차트의 도구 출력 JSON에만 change:true를 추가한다.
+- UI는 전송 시 선택을 고정한다. 모두 허용이면 정상 종료한 실행의 최종 성공 계획이
+  변경안일 때만 인증된 POST /api/studio/excel/auto-apply
+  {book_id,result_id,session_id,run_id} → {undo:UndoInfo}로 승인한다. 오류·취소·중간 결과·
+  단순 조회에는 자동 요청을 보내지 않는다. 원래 결과 탭에 적용 여부와 오류를 반영하고
+  최근 변경 되돌리기를 갱신한다. 건별 승인 버튼 및 직접 되돌리기는 §11.6과 같다.
+- 서비스 내부 ExcelRun(session_id,run_id)은 허용된 제공자에서만 호스트의 ToolContext로
+  만든다. ExcelService.plan(...,run=...)은 실행 출처를 메모리에만 보관한다.
+  ExcelService.auto_apply(book_id,result_id,run)는 출처와 최종 계획, 변경 종류를 확인하여
+  기존 apply와 같은 STA에서 대상·정책·1회 실행·저장 보호·되돌리기를 적용한다.
+- Claude는 ClaudeCodeRuntime의 격리된 SDK 요청에 한해 허용한다. Claude 기본 도구,
+  외부 MCP, 사용자·프로젝트 설정 파일의 도구 및 대화형 도구를 열지 않는다.
+  mcp__host__excel_plan 하나만 제공하고 Excel 프롬프트를 쓴다. Excel Claude는
+  claude-haiku-5-5, Codex는 gpt-6.2-sol을 명시한다. 확인 불가 시 중단한다.
+  Excel 전용 임시 디렉터리에서 CLI 세션 저장을 끄고 대화는 메모리에서 이어 간다.
+  인증·취소·메시지 추가를 유지하기 위해 agent-loom 내부의 ClientQuery와 런타임의
+  세션 매핑을 사용한다. 이 의존성이 변경되면 모의 SDK 테스트로 도구·모델과 두 번째
+  요청의 기록 전달을 다시 확인한다.

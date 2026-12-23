@@ -3,7 +3,7 @@
 from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelService, UndoInfo
+from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelRun, ExcelService, UndoInfo
 
 
 class _Selection(BaseModel):
@@ -17,6 +17,11 @@ class Inspect(_Selection):
 
 class ApplyResult(_Selection):
     result_id: str = Field(min_length=1, max_length=128)
+
+
+class AutoApplyResult(ApplyResult):
+    session_id: str = Field(min_length=1, max_length=128)
+    run_id: str = Field(min_length=1, max_length=128)
 
 
 class UndoRequest(_Selection):
@@ -48,6 +53,11 @@ def excel_router(service: ExcelService) -> APIRouter:
     async def apply_filter(body: ApplyResult) -> dict[str, bool | UndoInfo]:
         info = await service.apply(body.book_id, body.result_id, insert=False)
         return {"applied": True, "undo": info}
+
+    @router.post("/auto-apply")
+    async def auto_apply(body: AutoApplyResult) -> dict[str, UndoInfo]:
+        run = ExcelRun(body.session_id, body.run_id)
+        return {"undo": await service.auto_apply(body.book_id, body.result_id, run)}
 
     @router.get("/undo")
     async def latest_undo(

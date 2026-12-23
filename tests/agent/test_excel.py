@@ -149,6 +149,7 @@ async def test_excel_rest_requires_authentication_and_only_inspects_metadata(
     async with excel_studio.client(login=False) as client:
         assert (await client.get(f"{API}/books")).status_code == 401
         assert (await client.get(f"{API}/results/unknown")).status_code == 401
+        assert (await client.post(f"{API}/auto-apply", json={})).status_code == 401
         response = await client.get(f"{API}/undo", params={"book_id": BOOK})
         assert response.status_code == 401
         response = await client.post(f"{API}/undo", json={"book_id": BOOK, "undo_id": "unknown"})
@@ -319,6 +320,18 @@ async def test_excel_filter_uses_workbook_from_current_run(
         preview = (await client.get(f"{API}/results/{preview_id}")).json()
         assert preview["filter_action"] == "filter"
         assert preview["book_id"] == OTHER
+        # This fixture uses the OpenAI-compatible provider. A valid manual
+        # preview must not be usable for the automatic approval route.
+        response = await client.post(
+            f"{API}/auto-apply",
+            json={
+                "book_id": OTHER,
+                "result_id": preview_id,
+                "session_id": session_id,
+                "run_id": second["run_id"],
+            },
+        )
+        assert response.status_code == 409, response.text
         response = await client.post(
             f"{API}/filter", json={"book_id": OTHER, "result_id": preview_id}
         )
@@ -362,13 +375,26 @@ async def test_excel_policy_denies_authenticated_requests_before_build_or_port_u
         assert builds.llms == []
 
 
-async def test_excel_local_wire_exposes_only_preview(world: World, excel_port: ExcelPort) -> None:
+@pytest.mark.parametrize("action", ["query", "filter", "chart", "insert_chart"])
+async def test_excel_local_wire_exposes_only_preview(
+    world: World, excel_port: ExcelPort, action: str
+) -> None:
     from .test_delegation import PROVIDERS, _call, _completion, _model_server, _wire_tools
 
     def reply(model: str, messages: list[dict[str, Any]]) -> Any:
         if messages[-1]["role"] == "tool":
             return _completion(model, {"content": "Ready"})
-        return _call(model, "excel_plan", {"action": "query", "sheet": SHEET})
+        plan: dict[str, Any] = {"action": action, "sheet": SHEET}
+        if action == "filter":
+            plan["conditions"] = [{"column": "Value", "op": "gt", "value": 0}]
+        if action in ("chart", "insert_chart"):
+            plan.update(
+                action="chart",
+                chart="bar",
+                columns=["Category", "Value"],
+                insert_chart=action == "insert_chart",
+            )
+        return _call(model, "excel_plan", plan)
 
     async with (
         _model_server(world, reply=reply) as requests,
@@ -403,6 +429,35 @@ async def test_excel_local_wire_exposes_only_preview(world: World, excel_port: E
             assert PRIVATE_LABEL not in repr(request)
             assert str(PRIVATE_VALUE) not in repr(request)
 
+        tool = next(event for event in call.events if event["type"] == "tool_call_completed")
+        summary = json.loads(tool["content"])
+        change = action in ("filter", "insert_chart")
+        assert summary.get("change", False) is change
+        body = {
+            "session_id": sid,
+            "run_id": tool["run_id"],
+            "book_id": BOOK,
+            "result_id": summary["result_id"],
+        }
+        for field in ("book_id", "session_id", "run_id"):
+            wrong = await client.post(f"{API}/auto-apply", json={**body, field: "other"})
+            assert wrong.status_code == 409, wrong.text
+        assert not excel_port.changes
+        applied = await client.post(f"{API}/auto-apply", json=body)
+        if change:
+            assert applied.status_code == 200, applied.text
+            info = applied.json()["undo"]
+            assert info["action"] == ("chart" if action == "insert_chart" else "filter")
+            assert (await client.post(f"{API}/auto-apply", json=body)).status_code == 409
+            assert len(excel_port.changes) == 1
+            restored = await client.post(
+                f"{API}/undo", json={"book_id": BOOK, "undo_id": info["undo_id"]}
+            )
+            assert restored.json() == {"undo": None}
+        else:
+            assert applied.status_code == 409
+            assert not excel_port.changes
+
 
 async def test_excel_codex_requires_isolation_and_explicit_sol(
     world: World, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
@@ -422,6 +477,48 @@ async def test_excel_codex_requires_isolation_and_explicit_sol(
         monkeypatch.setattr(agent_excel, "find_isolated_system_cli", lambda: world.data_dir)
         sid = (await client.post(base)).raise_for_status().json()["id"]
         for options in ({}, {"model": "other"}):
+            response = await client.post(
+                f"{base}/{sid}/messages",
+                json={
+                    "content": "data",
+                    "options": options,
+                    "client_context": {"excel_book_id": BOOK},
+                },
+            )
+            assert response.status_code in (400, 422), response.text
+        connect.assert_not_called()
+        assert not excel_port.calls
+
+
+async def test_excel_claude_requires_explicit_haiku_before_run(
+    world: World, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    from types import SimpleNamespace
+    from unittest.mock import AsyncMock
+
+    from agent_claude import CLAUDE_MODELS, ClaudeCodeRuntime
+    from agent_core import RunOptions, RuntimeCatalog
+
+    from ssd_studio.agent.providers import ProviderCatalog
+
+    # No CLI discovery, SDK connection, or external model request.
+    connect = AsyncMock(side_effect=AssertionError("No real Claude calls"))
+    monkeypatch.setattr(ProviderCatalog, "_claude_reason", AsyncMock(return_value=None))
+    catalog = RuntimeCatalog(
+        provider="claude",
+        label="Claude",
+        models=tuple(m.model_copy(update={"efforts": ()}) for m in CLAUDE_MODELS),
+        defaults=RunOptions(model="claude-haiku-5-5"),
+    )
+    monkeypatch.setattr(
+        ClaudeCodeRuntime, "_snapshot", AsyncMock(return_value=SimpleNamespace(catalog=catalog))
+    )
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", connect)
+    providers = "providers:\n  - {id: claude, kind: claude}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/excel-agent/{world.workspace_id}/claude/api/sessions"
+        sid = (await client.post(base)).raise_for_status().json()["id"]
+        for options in ({}, {"model": "haiku"}, {"model": "other"}):
             response = await client.post(
                 f"{base}/{sid}/messages",
                 json={

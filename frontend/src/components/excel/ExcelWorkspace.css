@@ -93,6 +93,32 @@
   overflow-wrap: anywhere;
 }
 
+.ss-excel__permission {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ss-space-2);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-excel__permission label {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.ss-excel__permission select {
+  width: auto;
+  font-weight: 400;
+}
+
+.ss-excel__permission p {
+  flex: 1 1 250px;
+  word-break: keep-all;
+}
+
 .ss-excel__change-details {
   display: grid;
   grid-template-columns: max-content minmax(0, 1fr);

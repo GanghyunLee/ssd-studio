@@ -106,6 +106,7 @@ class ExcelPlan(BaseModel):
     measure: Name | None = None
     aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
     chart: Chart | None = None
+    insert_chart: bool = False
 
     @model_validator(mode="after")
     def validate_plan(self) -> Self:
@@ -113,6 +114,8 @@ class ExcelPlan(BaseModel):
             raise ValueError("Specify a sheet except when listing sheets")
         if (self.action == "chart") != (self.chart is not None):
             raise ValueError("Only chart requests require chart type")
+        if self.insert_chart and self.action != "chart":
+            raise ValueError("insert_chart requires a chart")
         if self.action not in {"query", "chart"} and (
             self.columns or self.group_by or self.measure or self.aggregate
         ):
@@ -136,6 +139,16 @@ class ExcelPlan(BaseModel):
         if len(set(self.columns)) != len(self.columns):
             raise ValueError("Duplicate projection")
         return self
+
+    @property
+    def requests_change(self) -> bool:
+        return self.action in ("filter", "clear_filter") or self.insert_chart
+
+
+@dataclass(frozen=True)
+class ExcelRun:
+    session_id: str
+    run_id: str
 
 
 class ExcelResult(BaseModel):
@@ -174,6 +187,7 @@ class _Preview:
     criteria: dict[int, str] | None = None
     sheet_identity: object | None = None
     consumed: bool = False
+    auto_run: ExcelRun | None = None
 
 
 def _cell(value: object) -> Cell:
@@ -367,9 +381,20 @@ class ExcelService:
         return await self._call(lambda port: port.books())
 
     async def plan(
-        self, book_id: str, plan: ExcelPlan, *, source_id: str | None = None
+        self,
+        book_id: str,
+        plan: ExcelPlan,
+        *,
+        source_id: str | None = None,
+        run: ExcelRun | None = None,
     ) -> ExcelResult:
-        def run(port: ExcelPort) -> ExcelResult:
+        def prepare(port: ExcelPort) -> ExcelResult:
+            if run is not None:
+                # A newer plan (even a metadata probe or a failed plan) supersedes
+                # any pending automatic change in the same conversation.
+                for cached in self._results.values():
+                    if cached.auto_run and cached.auto_run.session_id == run.session_id:
+                        cached.auto_run = None
             previous = self._get(source_id) if source_id is not None else None
             pin = plan.sheet if plan.action not in ("columns", "sheets") else None
             if previous:
@@ -390,13 +415,15 @@ class ExcelService:
                 if identity != port.sheet_identity(book_id, pin):
                     raise ConflictError("조회 도중 시트가 교체됐습니다. 다시 요청하세요.")
                 preview.sheet_identity = identity
+            if plan.requests_change:
+                preview.auto_run = run
             cache = self._results if preview.result.can_reference else self._metadata
             cache[preview.result.id] = preview
             if len(cache) > MAX_RESULTS:
                 cache.popitem(last=False)
             return preview.result.model_copy(deep=True)
 
-        return await self._call(run)
+        return await self._call(prepare)
 
     def _get(self, result_id: str) -> _Preview:
         cache = self._metadata if result_id in self._metadata else self._results
@@ -410,14 +437,25 @@ class ExcelService:
         return await self._call(lambda _: self._get(result_id).result.model_copy(deep=True))
 
     async def apply(self, book_id: str, result_id: str, *, insert: bool) -> UndoInfo:
+        return await self._apply(book_id, result_id, insert=insert, run=None)
+
+    async def auto_apply(self, book_id: str, result_id: str, run: ExcelRun) -> UndoInfo:
+        return await self._apply(book_id, result_id, insert=None, run=run)
+
+    async def _apply(
+        self, book_id: str, result_id: str, *, insert: bool | None, run: ExcelRun | None
+    ) -> UndoInfo:
         def commit(port: ExcelPort) -> UndoInfo:
             preview = self._get(result_id)
             result = preview.result
             sheet = result.sheet
             if not sheet or result.book_id != book_id:
                 raise ConflictError("선택한 통합 문서의 결과가 아닙니다.")
-            action = "chart" if insert else result.filter_action
-            if action is None or (insert and result.chart is None):
+            if insert is None and (run is None or preview.auto_run != run):
+                raise ConflictError("현재 실행의 자동 적용 대상이 아닙니다.")
+            is_chart = result.chart is not None
+            action = "chart" if is_chart else result.filter_action
+            if action is None or (insert is not None and insert != is_chart):
                 raise InvalidRequestError("요청한 작업을 지원하지 않는 결과입니다.")
             if preview.consumed:
                 raise ConflictError("이미 실행을 요청한 결과입니다. Excel에서 확인하세요.")
@@ -425,7 +463,7 @@ class ExcelService:
                 raise ConflictError("열이 변경됐습니다. 다시 요청하세요.")
             # COM 실패는 일부 변경이 이미 반영됐을 수도 있어 재전송하지 않는다.
             preview.consumed = True
-            if insert and result.chart:
+            if result.chart:
                 change = port.insert(
                     book_id,
                     sheet,
@@ -434,7 +472,7 @@ class ExcelService:
                     [_number(r[1]) for r in result.rows],
                     expected_sheet=preview.sheet_identity,
                 )
-            elif not insert and preview.criteria is not None:
+            elif preview.criteria is not None:
                 change = port.filter(
                     book_id, sheet, preview.criteria, expected_sheet=preview.sheet_identity
                 )

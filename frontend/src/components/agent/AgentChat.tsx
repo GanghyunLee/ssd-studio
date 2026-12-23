@@ -25,6 +25,13 @@ import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
+import {
+  excelToolResult,
+  followExcelApproval,
+  supportsExcelAutoApproval,
+  type ExcelAutoApproval,
+  type ExcelPermission,
+} from "../excel/excelApproval";
 import { Dialog } from "../ui/Dialog";
 import { useNotify } from "../ui/Toasts";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
@@ -53,7 +60,13 @@ export function runOptionsStorageKey(providerId: string): string {
 }
 
 export interface AgentChatProps {
-  excel?: { bookId: string; sourceId?: string; onResult: (resultId: string, runId: string) => void };
+  excel?: {
+    bookId: string;
+    sourceId?: string;
+    permission: ExcelPermission;
+    onResult: (resultId: string, runId: string) => void;
+    onAutoApprove: (approval: ExcelAutoApproval) => void;
+  };
   workspace: Workspace;
   provider: AgentProvider;
   /**
@@ -328,6 +341,9 @@ export function AgentChat({
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";
   const isExcel = Boolean(excel);
+  const pinnedExcelModel = isExcel
+    ? provider.kind === "claude" ? "claude-haiku-5-5" : isCodex ? "gpt-6.2-sol" : undefined
+    : undefined;
   const planHost = isCodex ? null : workspacePlanHost;
   const [preview, setPreview] = useState<PlanViewState | null>(null);
   const [child, setChild] = useState<{
@@ -395,10 +411,17 @@ export function AgentChat({
   const currentRun = useRef<{
     session: string;
     id?: string;
+    excelCalls?: Set<string>;
     confirmedMode?: string;
     requestedMode?: string;
     changes: Promise<void>;
   } | null>(null);
+  const excelApproval = useRef<{
+    bookId: string;
+    sessionId?: string;
+    approve: (approval: ExcelAutoApproval) => void;
+  } | null>(null);
+  const autoApprovedRuns = useRef(new Set<string>());
   const notify = useNotify();
   const fetchAgent = useMemo(() => {
     const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
@@ -446,20 +469,56 @@ export function AgentChat({
         // Keep an implicit choice unset so rollback follows the provider's default.
         currentRun.current = {
           session: id, confirmedMode: input.options?.permission_mode ?? undefined, changes: Promise.resolve(),
+          ...(isExcel && { excelCalls: new Set<string>() }),
         };
-        return trackStream(base.sendMessage(id, input, signal), signal, publish);
+        const approval = excelApproval.current;
+        excelApproval.current = null;
+        const events = base.sendMessage(id, input, signal);
+        const eligible = approval && (!approval.sessionId || approval.sessionId === id) &&
+          input.clientContext?.excel_book_id === approval.bookId;
+        const stream = eligible ? followExcelApproval(events, signal, id, (resultId, runId) => {
+          const key = JSON.stringify([id, runId]);
+          if (autoApprovedRuns.current.has(key)) return;
+          autoApprovedRuns.current.add(key);
+          approval.approve({ bookId: approval.bookId, resultId, sessionId: id, runId });
+        }) : events;
+        return trackStream(stream, signal, publish);
       },
     };
     // Excel conversations belong to the current workbook. No history picker
     // or compact operation that could reopen a different workbook's context.
     if (isExcel) delete client.listSessions;
+    const getRuntime = base.getRuntime;
+    if (isExcel && getRuntime) {
+      client.getRuntime = async (signal) => {
+        const info = await getRuntime(signal);
+        const { catalog } = info;
+        if (!catalog) return info;
+        return {
+          ...info,
+          catalog: {
+            ...catalog,
+            models: pinnedExcelModel ? catalog.models.filter((model) => model.id === pinnedExcelModel) : catalog.models,
+            ...(pinnedExcelModel && { model_discovery: [] }),
+            permission_modes: [],
+            defaults: {
+              ...catalog.defaults,
+              ...(pinnedExcelModel && { model: pinnedExcelModel }),
+              permission_mode: null,
+            },
+          },
+        };
+      };
+    }
     if (!isExcel && compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     }
     const resumeRun = base.resumeRun;
     if (resumeRun) {
-      client.resumeRun = (id, runId, input, signal) =>
-        trackStream(resumeRun(id, runId, input, signal), signal, publish);
+      client.resumeRun = (id, runId, input, signal) => {
+        if (isExcel) currentRun.current = { session: id, id: runId, excelCalls: new Set(), changes: Promise.resolve() };
+        return trackStream(resumeRun(id, runId, input, signal), signal, publish);
+      };
     }
     const listSessions = base.listSessions;
     if (!isExcel && listSessions) {
@@ -470,7 +529,7 @@ export function AgentChat({
       };
     }
     return client;
-  }, [fetchAgent, baseUrl, isExcel]);
+  }, [fetchAgent, baseUrl, isExcel, pinnedExcelModel]);
 
   const storageKey = runOptionsStorageKey(excel ? `excel.${provider.id}` : provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
@@ -618,6 +677,8 @@ export function AgentChat({
     (event: AgentEvent) => {
       switch (event.type) {
         case "run_started":
+          if (excel && (currentRun.current?.session !== event.session_id ||
+            (currentRun.current.id && currentRun.current.id !== event.run_id))) return;
           if (currentRun.current?.session !== event.session_id) {
             currentRun.current = {
               session: event.session_id, id: event.run_id,
@@ -625,6 +686,7 @@ export function AgentChat({
             };
           } else {
             currentRun.current.id = event.run_id;
+            if (excel) currentRun.current.excelCalls ??= new Set();
             if (currentRun.current.requestedMode) applyPermissionMode(currentRun.current.requestedMode);
           }
           return;
@@ -643,15 +705,11 @@ export function AgentChat({
           return;
         case "tool_call_completed":
           if (excel) {
-            if (event.tool_name === "excel_plan" && !event.is_error) {
-              try {
-                const payload: unknown = JSON.parse(event.content);
-                if (payload && typeof payload === "object" && "result_id" in payload &&
-                  typeof payload.result_id === "string") excel.onResult(payload.result_id, event.run_id);
-              } catch {
-                notify.info("Excel 결과를 읽지 못했습니다. 요청 범위를 좁혀 주세요.");
-              }
-            }
+            const run = currentRun.current;
+            if (run?.id !== event.run_id || !run.excelCalls || run.excelCalls.has(event.call_id)) return;
+            run.excelCalls.add(event.call_id);
+            const result = excelToolResult(event);
+            if (result) excel.onResult(result.resultId, event.run_id);
             return;
           }
           onToolCompleted(event, currentRun.current?.session ?? null);
@@ -723,14 +781,20 @@ export function AgentChat({
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
         modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
-        getRunOptions={isCodex
-          ? () => {
-            if (excel && (runtime.status !== "ready" ||
-              !runtime.catalog?.models.some((m) => m.id === "gpt-6.2-sol" && m.available !== false))) {
-              throw new Error("Codex에서 gpt-6.2-sol을 확인한 뒤 다시 시도하세요.");
-            }
-            return { ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" };
+        getRunOptions={excel ? () => {
+          excelApproval.current = null;
+          if (pinnedExcelModel && (runtime.status !== "ready" ||
+            !runtime.catalog?.models.some((item) => item.id === pinnedExcelModel && item.available !== false))) {
+            throw new Error(`${provider.label}에서 ${pinnedExcelModel}을 확인한 뒤 다시 시도하세요.`);
           }
+          const options = { ...(runtime.requestOptions() ?? runtime.options), permission_mode: null };
+          if (pinnedExcelModel) options.model = pinnedExcelModel;
+          if (excel.permission === "auto" && supportsExcelAutoApproval(provider.kind)) {
+            excelApproval.current = { bookId: excel.bookId, sessionId, approve: excel.onAutoApprove };
+          }
+          return options;
+        } : isCodex
+          ? () => ({ ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" })
           : runtime.requestOptions}
         getClientContext={getClientContext}
         composerToolbar={!excel &&

@@ -128,7 +128,7 @@ describe("Excel Studio", () => {
       [`POST ${base}/undo`]: undoRequest,
     } });
     const book = await openExcel(user);
-    expect(screen.queryByRole("option", { name: "Claude" })).toBeNull();
+    expect(screen.getByRole("option", { name: "Claude" })).toBeInTheDocument();
     await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "local");
     const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
     await waitFor(() => expect(composer).toBeEnabled());
@@ -257,5 +257,244 @@ describe("Excel Studio", () => {
       .some(({ search }) => search === "?book_id=first")).toBe(true);
     await user.selectOptions(book, "second");
     expect(screen.queryByRole("cell", { name: "20" })).toBeNull();
+  });
+});
+
+function runtimeFixture(kind: string, selected: string, models = [selected]) {
+  return { catalog: {
+    provider: kind, label: kind, auth_methods: [], permission_modes: [], efforts: [],
+    defaults: { model: selected, effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
+    models: models.map((id) => ({ id, label: id, available: true, efforts: [], supports_fast: false })),
+  } };
+}
+
+function stagedEvents() {
+  const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
+  const encoder = new TextEncoder();
+  const response = () => new Response(
+    new ReadableStream<Uint8Array>({ start: (controller) => streams.push(controller) }),
+    { headers: { "Content-Type": "text/event-stream" } },
+  );
+  function send(stream: number, ...events: object[]) {
+    act(() => {
+      for (const event of events) streams[stream]!.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    });
+  }
+  function close(stream: number) {
+    act(() => streams[stream]!.close());
+  }
+  return { streams, response, send, close };
+}
+
+const runStarted = (run_id: string) => ({ type: "run_started", run_id, session_id: "s1" });
+const toolCompleted = (run_id: string, result: string, change = false, is_error = false) => ({
+  type: "tool_call_completed", run_id, call_id: result, tool_name: "excel_plan", is_error,
+  content: JSON.stringify({ result_id: result, ...(change ? { change: true } : {}) }),
+});
+
+function useFixtureWorkspace() {
+  window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+}
+
+async function sendMessage(user: ReturnType<typeof userEvent.setup>, message: string) {
+  const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+  await waitFor(() => expect(composer).toBeEnabled());
+  composer.focus();
+  await user.keyboard(message);
+  expect(composer).toHaveValue(message);
+  await user.click(screen.getByRole("button", { name: "보내기" }));
+}
+
+describe("Excel change permission", () => {
+  it("auto-applies a completed final change once, then exposes the matching undo", { timeout: 15_000 }, async () => {
+    useFixtureWorkspace();
+    const user = userEvent.setup();
+    const events = stagedEvents();
+    const filterResult = {
+      id: "change", book_id: "first", sheet: "Summary", columns: ["Amount"], rows: [[20]],
+      total: 1, chart: null, filter_action: "filter", filter_description: "Amount > 10",
+    };
+    const undo = { undo_id: "u1", book_id: "first", sheet: "Summary", action: "filter", result_id: "change" };
+    let latest: typeof undo | null = null;
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+      [`GET ${excelAgent}/sessions`]: { sessions: [] },
+      [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+      [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
+      [`GET ${base}/results/change`]: filterResult,
+      [`GET ${base}/results/earlier`]: { ...filterResult, id: "earlier" },
+      [`GET ${base}/undo`]: () => ({ undo: latest }),
+      [`POST ${base}/auto-apply`]: () => { latest = undo; return { undo }; },
+      [`POST ${base}/undo`]: () => { latest = null; return { undo: null }; },
+    } });
+    const book = await openExcel(user);
+    await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "local");
+    const permission = () => screen.getByRole("combobox", { name: "Excel 변경 권한" });
+    expect(permission()).toHaveValue("manual");
+    await user.selectOptions(permission(), "auto");
+    await sendMessage(user, "Apply the filter");
+    await waitFor(() => expect(events.streams).toHaveLength(1));
+    events.send(0, runStarted("r1"));
+    expect(permission()).toHaveValue("auto");
+    await waitFor(() => expect(permission()).toBeDisabled());
+    const autoCalls = () => calls.filter(({ path }) => path === `${base}/auto-apply`);
+    events.send(0, toolCompleted("r1", "earlier", true));
+    expect(await screen.findByRole("cell", { name: "20" })).toBeVisible();
+    expect(autoCalls()).toHaveLength(0);
+    events.send(0, toolCompleted("r1", "change", true), { type: "run_completed", run_id: "r1" });
+    events.close(0);
+
+    expect(await screen.findByRole("button", { name: "필터 변경 완료" })).toBeDisabled();
+    expect(autoCalls().map(({ body }) => body)).toEqual([
+      { book_id: "first", result_id: "change", session_id: "s1", run_id: "r1" },
+    ]);
+    expect(calls.some(({ path }) => path === `${base}/filter`)).toBe(false);
+    await user.click(await screen.findByRole("button", { name: "최근 변경 되돌리기" }));
+    const dialog = within(screen.getByRole("dialog", { name: "Excel 변경 되돌리기 확인" }));
+    await user.click(dialog.getByRole("button", { name: "되돌리기" }));
+    expect(await screen.findByRole("button", { name: "되돌리기 완료" })).toBeDisabled();
+    expect(calls.find(({ path, method }) => path === `${base}/undo` && method === "POST")?.body)
+      .toEqual({ book_id: "first", undo_id: "u1" });
+
+    expect(permission()).toHaveValue("auto");
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(permission()).toHaveValue("manual");
+    await user.selectOptions(permission(), "auto");
+    await user.selectOptions(book, "second");
+    expect(permission()).toHaveValue("manual");
+  });
+
+  it.each([
+    ["manual mode", "manual", "run_completed", true, null, false, "first"],
+    ["read-only query", "auto", "run_completed", false, null, false, "first"],
+    ["plain chart", "auto", "run_completed", false, "bar", false, "first"],
+    ["failed run", "auto", "run_failed", true, null, false, "first"],
+    ["cancelled run", "auto", "run_cancelled", true, null, false, "first"],
+    ["failed final plan", "auto", "run_completed", true, null, true, "first"],
+    ["query after an intermediate change", "auto", "run_completed", true, null, false, "first"],
+    ["stale session events", "auto", "run_completed", true, null, false, "first"],
+    ["stale workbook result", "auto", "run_completed", true, null, false, "second"],
+  ] as const)("does not auto-apply for %s", async (label, mode, end, change, chart, finalError, resultBook) => {
+    useFixtureWorkspace();
+    const user = userEvent.setup();
+    const events = stagedEvents();
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+      [`GET ${excelAgent}/sessions`]: { sessions: [] },
+      [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+      [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
+      [`GET ${base}/results/earlier`]: {
+        id: "earlier", book_id: resultBook, sheet: "Summary", columns: ["Group", "Amount"],
+        rows: [["A", 20]], total: 1, chart, filter_action: change && !chart ? "filter" : null,
+      },
+      [`GET ${base}/results/final-query`]: {
+        id: "final-query", book_id: "first", sheet: "Summary", columns: ["Amount"],
+        rows: [[21]], total: 1, chart: null,
+      },
+    } });
+    await openExcel(user);
+    await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "local");
+    const permission = screen.getByRole("combobox", { name: "Excel 변경 권한" });
+    if (mode === "auto") await user.selectOptions(permission, mode);
+    await sendMessage(user, "Show result");
+    await waitFor(() => expect(events.streams).toHaveLength(1));
+    events.send(0, label === "stale session events"
+      ? { ...runStarted("r1"), session_id: "unrelated" } : runStarted("r1"),
+    toolCompleted("r1", "earlier", change));
+    await waitFor(() => expect(permission).toBeDisabled());
+    if (resultBook === "second") await screen.findByText("선택한 통합 문서의 결과를 찾을 수 없습니다.");
+    if (finalError) events.send(0, toolCompleted("r1", "failed", false, true));
+    if (label === "query after an intermediate change") events.send(0, toolCompleted("r1", "final-query"));
+    events.send(0, { type: end, run_id: "r1", error: { code: "test", message: "Stopped" } });
+    events.close(0);
+    await waitFor(() => expect(permission).toBeEnabled());
+    expect(calls.some(({ path }) => path === `${base}/auto-apply`)).toBe(false);
+
+    if (mode === "manual") {
+      await user.click(await screen.findByRole("button", { name: "필터 적용" }));
+      expect(screen.getByRole("dialog", { name: "Excel 변경 승인" })).toBeVisible();
+      expect(calls.some(({ path }) => path === `${base}/filter`)).toBe(false);
+    }
+  });
+
+  it("keeps OpenAI-compatible providers on individual approval", async () => {
+    useFixtureWorkspace();
+    const user = userEvent.setup();
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/agent/providers": { providers: [
+        { id: "compatible", kind: "openai", label: "Compatible", available: true },
+      ], config_path: "" },
+    } });
+    await openExcel(user);
+    await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "compatible");
+    await screen.findByRole("textbox", { name: "메시지 입력" });
+    expect(screen.queryByRole("combobox", { name: "Excel 변경 권한" })).toBeNull();
+  });
+
+  it.each([
+    ["claude", "Claude", "claude-haiku-5-5", "claude-sonnet", "valid"],
+    ["codex", "Codex", "gpt-6.2-sol", "gpt-6.2-astra", "valid"],
+    ["claude", "Claude", "claude-haiku-5-5", "claude-sonnet", "wrong workbook"],
+    ["codex", "Codex", "gpt-6.2-sol", "gpt-6.2-astra", "failed"],
+  ] as const)("%s pins %s to %s with default %s and a delayed %s preview", async (kind, label, expected, defaultModel, outcome) => {
+    useFixtureWorkspace();
+    const user = userEvent.setup();
+    const agent = `/excel-agent/w1/${kind}/api`;
+    const provider = { id: kind, kind, label, available: true };
+    const events = stagedEvents();
+    const resultId = "pending-change";
+    const undo = { undo_id: "u1", book_id: "first", sheet: "Summary", action: "filter", result_id: resultId };
+    let resolvePreview!: (value: Response) => void;
+    const preview = new Promise<Response>((resolve) => { resolvePreview = resolve; });
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/agent/providers": { providers: [provider], config_path: "" },
+      [`GET ${agent}/runtime`]: runtimeFixture(kind, defaultModel, [defaultModel, expected]),
+      [`GET ${agent}/sessions`]: { sessions: [] },
+      [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+      [`POST ${agent}/sessions/s1/messages`]: events.response,
+      [`GET ${base}/results/${resultId}`]: () => preview,
+      [`POST ${base}/auto-apply`]: { undo },
+    } });
+    await openExcel(user);
+    const providerSelect = screen.getByRole("combobox", { name: "에이전트 제공자" });
+    expect(within(providerSelect).getByRole("option", { name: label })).toBeVisible();
+    await user.selectOptions(providerSelect, kind);
+    await user.selectOptions(screen.getByRole("combobox", { name: "Excel 변경 권한" }), "auto");
+    await waitFor(() => expect(calls.some(({ path }) => path === `${agent}/runtime`)).toBe(true));
+    await sendMessage(user, "Show data");
+    await waitFor(() => expect(events.streams).toHaveLength(1));
+    expect(calls.find(({ path }) => path === `${agent}/sessions/s1/messages`)?.body)
+      .toMatchObject({ options: { model: expected }, client_context: { excel_book_id: "first" } });
+    const autoCalls = () => calls.filter(({ path }) => path === `${base}/auto-apply`);
+    events.send(0, runStarted("r1"), toolCompleted("r1", resultId, true));
+    await waitFor(() => expect(calls.some(({ path }) => path === `${base}/results/${resultId}`)).toBe(true));
+    await act(async () => {
+      events.send(0, { type: "run_completed", run_id: "r1" });
+      events.close(0);
+    });
+    expect(autoCalls()).toHaveLength(0);
+
+    const result = {
+      id: resultId, book_id: outcome === "wrong workbook" ? "second" : "first", sheet: "Summary",
+      columns: ["Amount"], rows: [[20]], total: 1, chart: null, filter_action: "filter",
+      filter_description: "Amount > 10",
+    };
+    await act(async () => resolvePreview(outcome === "failed"
+      ? jsonResponse({ error: { code: "not_found", message: "미리보기가 만료되었습니다." } }, 404)
+      : jsonResponse(result)));
+    if (outcome === "valid") {
+      expect(await screen.findByRole("button", { name: "필터 변경 완료" })).toBeDisabled();
+      expect(autoCalls().map(({ body }) => body)).toEqual([
+        { book_id: "first", result_id: resultId, session_id: "s1", run_id: "r1" },
+      ]);
+    } else {
+      expect(await screen.findByText(outcome === "failed"
+        ? "미리보기가 만료되었습니다." : "선택한 통합 문서의 결과를 찾을 수 없습니다.")).toBeVisible();
+      expect(autoCalls()).toHaveLength(0);
+    }
   });
 });
