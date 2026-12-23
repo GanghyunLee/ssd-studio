@@ -1,5 +1,5 @@
 import { Download, FilePenLine, GitCompareArrows, PanelsTopLeft } from "lucide-react";
-import { useEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Group,
   Panel,
@@ -14,6 +14,7 @@ import { useUpdates } from "../../state/updates";
 import type { PlanViewHost } from "../agent/AgentPlanView";
 import { AgentSidebar } from "../agent/AgentSidebar";
 import { ReviewTargetProvider } from "../agent/reviewTarget";
+import { ExcelWorkspace } from "../excel/ExcelWorkspace";
 import { WorkspaceFileEditor, type WorkspaceFileTabs } from "../files/WorkspaceFileEditor";
 import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
 import { BrowserPreview } from "../preview/BrowserPreview";
@@ -53,7 +54,16 @@ export function AppShell() {
   const { projects, workspaces } = useProjects();
   const updates = useUpdates();
   const [studio, setStudio] = useState<StudioTab>("ssd");
+  const previousStudio = useRef(studio);
+  useLayoutEffect(() => {
+    // A newly visible file editor can focus its tab during the same render.
+    if (previousStudio.current !== studio) {
+      document.getElementById(`ss-studio-tab-${studio}`)?.focus({ preventScroll: true });
+      previousStudio.current = studio;
+    }
+  }, [studio]);
   const excel = studio === "excel";
+  const [excelAgentHost, setExcelAgentHost] = useState<HTMLElement | null>(null);
   const scope = activeProject && activeWorkspace && activeWorkspace.project_id === activeProject.id
     ? JSON.stringify([activeProject.id, activeWorkspace.id])
     : null;
@@ -67,7 +77,7 @@ export function AppShell() {
   const browserOpen = opened?.view === "browser" && opened.scope === scope;
   const fileOpen = opened?.view === "file" && opened.scope === scope && currentFiles !== undefined;
   if (opened && !reviewOpen && !browserOpen && !fileOpen) setOpened(null);
-  const covered = excel || reviewOpen || browserOpen || fileOpen;
+  const covered = reviewOpen || browserOpen || fileOpen;
 
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
@@ -245,9 +255,9 @@ export function AppShell() {
                 <div id="ss-studio-panel-ssd" role="tabpanel" aria-labelledby="ss-studio-tab-ssd"
                   className="ss-centre-pane" ref={setCentrePane} hidden={excel} inert={excel} data-review-open={reviewOpen || undefined}
                   data-preview-open={browserOpen || undefined} data-editor-open={fileOpen || undefined}>
-                  <TerminalWorkspace covered={covered} />
+                  <TerminalWorkspace covered={excel || covered} />
                   {[...files].map(([editorScope, tabs]) => (
-                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={fileOpen && editorScope === scope}
+                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={!excel && fileOpen && editorScope === scope}
                       onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal}
                       onSaved={() => setFileSaveVersions((previous) =>
                         new Map(previous).set(editorScope, (previous.get(editorScope) ?? 0) + 1))} />
@@ -270,8 +280,9 @@ export function AppShell() {
                   )}
                 </div>
                 <div id="ss-studio-panel-excel" role="tabpanel" aria-labelledby="ss-studio-tab-excel"
-                  className="ss-excel-placeholder" hidden={!excel} inert={!excel} tabIndex={0}>
-                  <p>Excel 작업 화면을 준비 중입니다.</p>
+                  className="ss-centre-pane" hidden={!excel} inert={!excel}>
+                  <ExcelWorkspace workspace={scope ? activeWorkspace : null} active={excel}
+                    agentHost={excelAgentHost} agentVisible={!collapsed.right} />
                 </div>
               </Panel>
               <Separator className="ss-separator ss-separator--vertical" />
@@ -295,10 +306,8 @@ export function AppShell() {
                       visible={!excel && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
                       onOpen={openFile} />} />
                 </div>
-                <aside className="ss-excel-placeholder" aria-label="Excel 에이전트"
-                  hidden={!excel || collapsed.right} inert={!excel || collapsed.right}>
-                  <p>Excel 에이전트를 준비 중입니다.</p>
-                </aside>
+                <aside className="ss-agent__body" aria-label="Excel 에이전트" ref={setExcelAgentHost}
+                  hidden={!excel || collapsed.right} inert={!excel || collapsed.right} />
               </Panel>
             </Group>
           </div>

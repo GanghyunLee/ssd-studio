@@ -1,0 +1,184 @@
+import { act, screen, waitFor, within } from "@testing-library/react";
+import userEvent from "@testing-library/user-event";
+import { describe, expect, it, vi } from "vitest";
+import { projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { AppShell } from "../layout/AppShell";
+
+vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
+vi.mock("@xterm/addon-fit", () => import("../../test/fakeXterm"));
+vi.mock("@xterm/addon-web-links", () => import("../../test/fakeXterm"));
+
+const base = "/api/studio/excel";
+const excelAgent = "/excel-agent/w1/local/api";
+const books = [{ id: "first", name: "Pilot.xlsx" }, { id: "second", name: "Other.xlsx" }];
+const local = { id: "local", kind: "local", label: "Local", available: true };
+const routes = {
+  "GET /api/studio/projects": [projectFixture()],
+  "GET /api/studio/projects/p1/workspaces": [workspaceFixture(), workspaceFixture({
+    id: "w2", kind: "worktree", branch: "pilot", is_main: false,
+  })],
+  [`GET ${base}/books`]: books,
+  "GET /api/studio/agent/providers": { providers: [local], config_path: "" },
+};
+
+async function openExcel(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+  await user.click(screen.getByRole("button", { name: "열린 통합 문서 새로 고침" }));
+  const book = screen.getByRole("combobox", { name: "통합 문서" });
+  await within(book).findByRole("option", { name: "Pilot.xlsx" });
+  expect(book).toHaveValue("");
+  await user.selectOptions(book, "first");
+  return book;
+}
+
+describe("Excel Studio", () => {
+  it("inspects sheet headers without model requests even when a provider is available", async () => {
+    const user = userEvent.setup();
+    const inspect = vi.fn()
+      .mockReturnValueOnce({
+        id: "sheets", book_id: "first", sheet: null, columns: ["시트"], rows: [["Summary"]], total: 1, chart: null,
+      })
+      .mockReturnValueOnce({
+        id: "headers", book_id: "first", sheet: "Summary", columns: ["열"], rows: [["Amount"]], total: 1, chart: null,
+      });
+    const { calls } = renderStudio(<AppShell />, { routes: { ...routes, [`POST ${base}/inspect`]: inspect } });
+    expect(calls.some(({ path }) => path === `${base}/books`)).toBe(false);
+    const book = await openExcel(user);
+    expect(screen.getByRole("combobox", { name: "에이전트 제공자" })).toHaveValue("");
+    expect(screen.getByText(/시트명·열 이름은 모델에 전달/)).toBeVisible();
+    expect(calls.filter(({ path }) => path === `${base}/books`)).toHaveLength(1);
+
+    await user.click(screen.getByRole("button", { name: "시트 확인" }));
+    await screen.findByRole("option", { name: "Summary" });
+    await user.selectOptions(screen.getByRole("combobox", { name: "시트" }), "Summary");
+    await user.click(screen.getByRole("button", { name: "열 확인" }));
+    expect(await screen.findByRole("cell", { name: "Amount" })).toBeVisible();
+    expect(calls.filter(({ path }) => path === `${base}/inspect`).map(({ body }) => body)).toEqual([
+      { book_id: "first" }, { book_id: "first", sheet: "Summary" },
+    ]);
+    expect(calls.some(({ path }) => path.startsWith("/excel-agent/"))).toBe(false);
+
+    await user.selectOptions(book, "second");
+    expect(screen.queryByRole("cell", { name: "Amount" })).toBeNull();
+    expect(screen.queryByRole("combobox", { name: "시트" })).toBeNull();
+  });
+
+  it("keeps per-run results, reference selection and confirmed changes scoped to the workbook", { timeout: 20_000 }, async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+    const encoder = new TextEncoder();
+    let controller!: ReadableStreamDefaultController<Uint8Array>;
+    const send = (event: object) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    let resolveIntermediate!: (result: object) => void;
+    const intermediate = new Promise<object>((resolve) => { resolveIntermediate = resolve; });
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/agent/providers": { providers: [
+        { id: "claude", kind: "claude", label: "Claude", available: true },
+        local,
+      ], config_path: "" },
+      [`GET ${excelAgent}/runtime`]: { catalog: {
+        provider: "local", label: "Local", auth_methods: [], permission_modes: [], efforts: [],
+        defaults: { model: "qwen3:8b", effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
+        models: [{ id: "qwen3:8b", label: "qwen3:8b", available: true, efforts: [], supports_fast: false }],
+      } },
+      [`GET ${excelAgent}/sessions`]: { sessions: [] },
+      [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+      [`POST ${excelAgent}/sessions/s1/messages`]: () => new Response(
+        new ReadableStream<Uint8Array>({ start: (value) => { controller = value; } }),
+        { headers: { "Content-Type": "text/event-stream" } },
+      ),
+      [`GET ${base}/results/result1`]: {
+        id: "result1", book_id: "first", sheet: "Summary", columns: ["Amount"], rows: [[20]],
+        total: 24, chart: null, filter_action: "filter", filter_description: "Amount > 10", can_reference: true,
+      },
+      [`GET ${base}/results/intermediate`]: () => intermediate,
+      [`GET ${base}/results/result2`]: {
+        id: "result2", book_id: "first", sheet: "Summary", columns: ["Group", "Amount"],
+        rows: [["A", 20]], total: 1, chart: "bar", can_reference: true,
+      },
+      [`POST ${base}/filter`]: { applied: true },
+    } });
+    const book = await openExcel(user);
+    expect(screen.queryByRole("option", { name: "Claude" })).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "local");
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    composer.focus();
+    expect(composer).toHaveFocus();
+    await user.keyboard("Show Amount above 10");
+    expect(composer).toHaveValue("Show Amount above 10");
+    await user.click(screen.getByRole("button", { name: "보내기" }));
+    const messageCalls = () => calls.filter(({ path }) => path === `${excelAgent}/sessions/s1/messages`);
+    await waitFor(() => expect(messageCalls()).toHaveLength(1));
+    expect(messageCalls()[0]?.body).toMatchObject({ client_context: { excel_book_id: "first" } });
+    act(() => send({ type: "run_started", run_id: "r1", session_id: "s1" }));
+    await waitFor(() => expect(book).toBeDisabled());
+    await user.click(screen.getByRole("button", { name: "pilot worktree" }));
+    expect(screen.getByText("이전 Workspace의 Excel 작업이 진행 중입니다.")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "main" }));
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    act(() => {
+      send({ type: "tool_call_completed", run_id: "r1", call_id: "c0", tool_name: "excel_plan",
+        content: JSON.stringify({ result_id: "intermediate" }), is_error: false });
+      send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: "excel_plan",
+        content: JSON.stringify({ result_id: "result1" }), is_error: false });
+      send({ type: "run_completed", run_id: "r1" });
+    });
+    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    expect(await screen.findByRole("cell", { name: "20" })).toBeVisible();
+    await act(() => resolveIntermediate({
+      id: "intermediate", book_id: "first", sheet: null, columns: ["Sheet"], rows: [["Stale"]],
+      total: 1, chart: null,
+    }));
+    const tabs = within(screen.getByRole("tablist", { name: "Excel 실행 결과" }));
+    const first = tabs.getByRole("tab", { name: "결과 1 · Summary" });
+    expect(tabs.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.queryByRole("cell", { name: "Stale" })).toBeNull();
+    expect(calls.some(({ path }) => path === `${base}/filter`)).toBe(false);
+    await user.click(screen.getByRole("button", { name: "필터 적용" }));
+    expect(await screen.findByRole("button", { name: "필터 변경 완료" })).toBeDisabled();
+    expect(calls.find(({ path }) => path === `${base}/filter`)?.body).toEqual({ book_id: "first", result_id: "result1" });
+    expect(screen.getByText("표시된 1행 사용")).toBeVisible();
+    await user.click(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ }));
+    expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).toBeChecked();
+    composer.focus();
+    await user.keyboard("Chart these rows{Enter}");
+    await waitFor(() => expect(messageCalls()).toHaveLength(2));
+    expect(messageCalls()[1]?.body).toMatchObject({
+      client_context: { excel_book_id: "first", excel_source_id: "result1" },
+    });
+    act(() => {
+      send({ type: "run_started", run_id: "r2", session_id: "s1" });
+      send({ type: "tool_call_completed", run_id: "r2", call_id: "c2", tool_name: "excel_plan",
+        content: JSON.stringify({ result_id: "result2" }), is_error: false });
+      send({ type: "run_completed", run_id: "r2" });
+    });
+    const second = await tabs.findByRole("tab", { name: "결과 2 · Summary", selected: true });
+    expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).not.toBeChecked();
+    await user.click(screen.getByRole("tab", { name: "차트" }));
+    expect(screen.getByRole("tab", { name: "차트", selected: true })).toBeVisible();
+    second.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(first).toHaveFocus();
+    expect(first).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("button", { name: "필터 변경 완료" })).toBeDisabled();
+    await user.click(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ }));
+    first.focus();
+    await user.keyboard("{End}");
+    expect(second).toHaveFocus();
+    expect(screen.getByRole("tab", { name: "차트", selected: true })).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).not.toBeChecked();
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    expect(tabs.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getByRole("tab", { name: "차트", selected: true })).toBeVisible();
+    second.focus();
+    await user.keyboard("{Delete}");
+    expect(first).toHaveFocus();
+    expect(tabs.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("cell", { name: "20" })).toBeVisible();
+    await user.selectOptions(book, "second");
+    expect(screen.queryByRole("cell", { name: "20" })).toBeNull();
+  });
+});

@@ -1,0 +1,355 @@
+from __future__ import annotations
+
+import asyncio
+import json
+from collections.abc import AsyncIterator
+from typing import Any
+
+import httpx
+import pytest
+from agent_core import InMemorySessionStore
+from agent_core.testing import text_response, tool_call_response
+
+from ssd_studio.agent import excel as agent_excel
+from ssd_studio.agent import mount
+from ssd_studio.services.excel import ExcelService
+
+from .conftest import FakeBuilds, Studio, World, parse_sse, running_studio
+
+API = "/api/studio/excel"
+BOOK = "selected-book"
+OTHER = "other-book"
+SHEET = "Sheet1"
+PRIVATE_LABEL = "private-category"
+PRIVATE_VALUE = 918273645
+
+
+class ExcelPort:
+    def __init__(self) -> None:
+        self.calls: list[tuple[object, ...]] = []
+
+    def books(self) -> list[dict[str, str]]:
+        self.calls.append(("books",))
+        return [{"id": BOOK, "name": "Selected"}, {"id": OTHER, "name": "Other"}]
+
+    def sheets(self, book_id: str) -> list[str]:
+        self.calls.append(("sheets", book_id))
+        return [SHEET]
+
+    def headers(self, book_id: str, sheet: str) -> list[object]:
+        self.calls.append(("headers", book_id, sheet))
+        return ["Category", "Value"]
+
+    def read(self, book_id: str, sheet: str) -> list[list[object]]:
+        self.calls.append(("read", book_id, sheet))
+        return [["Category", "Value"], [PRIVATE_LABEL, PRIVATE_VALUE]]
+
+    def sheet_identity(self, book_id: str, sheet: str) -> object:
+        return (book_id, sheet)
+
+    def filter(
+        self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
+    ) -> None:
+        assert expected_sheet == self.sheet_identity(book_id, sheet)
+        self.calls.append(("filter", book_id, sheet, criteria))
+
+    def insert(
+        self,
+        book_id: str,
+        sheet: str,
+        kind: str,
+        labels: list[str],
+        values: list[float],
+        *,
+        expected_sheet: object,
+    ) -> None:
+        assert expected_sheet == self.sheet_identity(book_id, sheet)
+        self.calls.append(("insert", book_id, sheet, kind, labels, values))
+
+    def close(self) -> None:
+        self.calls.append(("close",))
+
+
+@pytest.fixture
+def excel_port(monkeypatch: pytest.MonkeyPatch, builds: FakeBuilds) -> ExcelPort:
+    port = ExcelPort()
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", "1")
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "1")
+    monkeypatch.setattr(mount, "ExcelService", lambda: ExcelService(lambda: port))
+
+    def build(settings: Any, *, profile: Any, sessions: Any = None) -> Any:
+        assert settings.interactive_tools == ["none"]
+        return builds(settings, profile=profile, sessions=sessions or InMemorySessionStore())
+
+    monkeypatch.setattr(agent_excel, "build_agent_service", build)
+    return port
+
+
+@pytest.fixture
+async def excel_studio(world: World, excel_port: ExcelPort) -> AsyncIterator[Studio]:
+    async with running_studio(world) as running:
+        yield running
+
+
+def excel_base(studio: Studio) -> str:
+    return f"/excel-agent/{studio.world.workspace_id}/mock"
+
+
+async def session(client: httpx.AsyncClient, studio: Studio) -> str:
+    response = await client.post(f"{excel_base(studio)}/api/sessions")
+    assert response.status_code == 201, response.text
+    return response.json()["id"]
+
+
+async def run_plan(
+    studio: Studio, session_id: str, *, selected: str | None, source_id: str | None = None
+) -> tuple[dict[str, Any], str]:
+    path = f"{excel_base(studio)}/api/sessions/{session_id}/messages"
+    body: dict[str, Any] = {"content": "Preview the data", "client_context": {}}
+    if selected is not None:
+        body["client_context"]["excel_book_id"] = selected
+    if source_id is not None:
+        body["client_context"]["excel_source_id"] = source_id
+
+    call = studio.stream(path, body)
+    await asyncio.wait_for(call.start(), 10)
+    assert call.status == 200, call.text
+    (completed,) = [
+        event for event in parse_sse(call.text) if event["type"] == "tool_call_completed"
+    ]
+    assert completed["tool_name"] == "excel_plan"
+    return completed, call.text
+
+
+async def test_excel_rest_requires_authentication_and_only_inspects_metadata(
+    excel_studio: Studio, excel_port: ExcelPort
+) -> None:
+    async with excel_studio.client(login=False) as client:
+        assert (await client.get(f"{API}/books")).status_code == 401
+        assert (await client.get(f"{API}/results/unknown")).status_code == 401
+        denied = await client.post(f"{excel_base(excel_studio)}/api/sessions")
+        assert (denied.status_code, excel_port.calls) == (401, [])
+    async with excel_studio.client() as client:
+        books = await client.get(f"{API}/books")
+        assert books.json() == [
+            {"id": BOOK, "name": "Selected"},
+            {"id": OTHER, "name": "Other"},
+        ]
+        sheets = await client.post(f"{API}/inspect", json={"book_id": BOOK})
+        assert sheets.status_code == 200, sheets.text
+        assert sheets.json()["rows"] == [[SHEET]]
+        columns = await client.post(f"{API}/inspect", json={"book_id": OTHER, "sheet": SHEET})
+        assert columns.status_code == 200, columns.text
+        assert columns.json()["rows"] == [["Category"], ["Value"]]
+        assert excel_port.calls == [("books",), ("sheets", BOOK), ("headers", OTHER, SHEET)]
+
+
+async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
+    excel_studio: Studio, excel_port: ExcelPort, builds: FakeBuilds
+) -> None:
+    builds.script = lambda: [
+        tool_call_response(
+            "excel_plan",
+            {"action": "chart", "sheet": SHEET, "chart": "bar", "columns": ["Category", "Value"]},
+            "chart-call",
+        ),
+        text_response("Preview ready."),
+    ]
+    async with excel_studio.client() as client:
+        session_id = await session(client, excel_studio)
+        completed, stream = await run_plan(excel_studio, session_id, selected=BOOK)
+        assert completed["is_error"] is False
+        summary = json.loads(completed["content"])
+        result_id = summary["result_id"]
+        assert summary == {"result_id": result_id, "preview": "chart"}
+        assert PRIVATE_LABEL not in stream
+        assert str(PRIVATE_VALUE) not in stream
+        assert excel_port.calls == [("read", BOOK, SHEET)]
+
+        response = await client.get(f"{API}/results/{result_id}")
+        assert response.status_code == 200, response.text
+        result = response.json()
+        assert result["rows"] == [[PRIVATE_LABEL, PRIVATE_VALUE]]
+        assert result["book_id"] == BOOK
+        assert result["chart"] == "bar"
+
+        stale = await client.post(f"{API}/insert", json={"book_id": OTHER, "result_id": result_id})
+        assert stale.status_code == 409, stale.text
+        assert excel_port.calls == [("read", BOOK, SHEET)]
+        body = {"book_id": BOOK, "result_id": result_id}
+        inserted = await client.post(f"{API}/insert", json=body)
+        assert inserted.json() == {"inserted": True}
+        assert excel_port.calls[-1] == (
+            "insert",
+            BOOK,
+            SHEET,
+            "bar",
+            [PRIVATE_LABEL],
+            [PRIVATE_VALUE],
+        )
+        assert (await client.post(f"{API}/insert", json=body)).status_code == 409
+
+        stored = await client.get(f"{excel_base(excel_studio)}/api/sessions/{session_id}")
+        assert PRIVATE_LABEL not in stored.text
+        assert str(PRIVATE_VALUE) not in stored.text
+
+    (llm,) = builds.llms
+    first, second = llm.requests
+    assert {tool.name for tool in first.tools} == {"excel_plan"}
+    assert {tool.name for tool in second.tools} == {"excel_plan"}
+    messages = repr(second.messages)
+    assert result_id in messages
+    assert PRIVATE_LABEL not in messages
+    assert str(PRIVATE_VALUE) not in messages
+
+
+async def test_excel_followup_has_only_the_selected_projection(
+    excel_studio: Studio, excel_port: ExcelPort, builds: FakeBuilds
+) -> None:
+    builds.script = lambda: [
+        tool_call_response(
+            "excel_plan", {"action": "query", "sheet": SHEET, "columns": ["Value"]}, "project"
+        ),
+        text_response("Preview ready."),
+        tool_call_response("excel_plan", {"action": "columns", "sheet": SHEET}, "list"),
+        text_response("Columns ready."),
+        tool_call_response(
+            "excel_plan",
+            {"action": "query", "sheet": SHEET, "aggregate": "sum", "measure": "Value"},
+            "sum",
+        ),
+        text_response("Total ready."),
+    ]
+    async with excel_studio.client() as client:
+        sid = await session(client, excel_studio)
+        first, _ = await run_plan(excel_studio, sid, selected=BOOK)
+        source_id = json.loads(first["content"])["result_id"]
+        columns, _ = await run_plan(excel_studio, sid, selected=BOOK, source_id=source_id)
+        assert json.loads(columns["content"])["names"] == ["Value"]
+        total, stream = await run_plan(excel_studio, sid, selected=BOOK, source_id=source_id)
+        result_id = json.loads(total["content"])["result_id"]
+        result = (await client.get(f"{API}/results/{result_id}")).json()
+        assert result["rows"] == [[PRIVATE_VALUE]]
+        assert result["can_reference"]
+        assert str(PRIVATE_VALUE) not in stream
+        assert excel_port.calls == [("read", BOOK, SHEET)]
+
+
+async def test_excel_filter_uses_workbook_from_current_run(
+    excel_studio: Studio, excel_port: ExcelPort, builds: FakeBuilds
+) -> None:
+    tool = tool_call_response(
+        "excel_plan",
+        {
+            "action": "filter",
+            "sheet": SHEET,
+            "conditions": [{"column": "Value", "op": "gt", "value": 0}],
+        },
+        "filter-call",
+    )
+    builds.script = lambda: [
+        tool,
+        text_response("First."),
+        tool,
+        text_response("Second."),
+        tool,
+        text_response("Third."),
+    ]
+    async with excel_studio.client() as client:
+        session_id = await session(client, excel_studio)
+        first, _ = await run_plan(excel_studio, session_id, selected=BOOK)
+        second, _ = await run_plan(excel_studio, session_id, selected=OTHER)
+        without_book, _ = await run_plan(excel_studio, session_id, selected=None)
+        assert not first["is_error"] and not second["is_error"]
+        assert without_book["is_error"]
+        assert excel_port.calls == [("read", BOOK, SHEET), ("read", OTHER, SHEET)]
+
+        preview_id = json.loads(second["content"])["result_id"]
+        preview = (await client.get(f"{API}/results/{preview_id}")).json()
+        assert preview["filter_action"] == "filter"
+        assert preview["book_id"] == OTHER
+        response = await client.post(
+            f"{API}/filter", json={"book_id": OTHER, "result_id": preview_id}
+        )
+        assert response.status_code == 200, response.text
+        assert response.json() == {"applied": True}
+        assert excel_port.calls[-1] == ("filter", OTHER, SHEET, {2: ">0"})
+
+
+async def test_excel_policy_denies_authenticated_requests_before_build_or_port_use(
+    world: World, excel_port: ExcelPort, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "0")
+    async with running_studio(world) as studio, studio.client() as client:
+        response = await client.get(f"{API}/books")
+        assert response.status_code == 503, response.text
+        response = await client.post(f"{excel_base(studio)}/api/sessions")
+        assert response.status_code == 503, response.text
+        assert excel_port.calls == []
+        assert builds.llms == []
+
+
+async def test_excel_local_wire_exposes_only_preview(world: World, excel_port: ExcelPort) -> None:
+    from .test_delegation import PROVIDERS, _call, _completion, _model_server, _wire_tools
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Any:
+        if messages[-1]["role"] == "tool":
+            return _completion(model, {"content": "Ready"})
+        return _call(model, "excel_plan", {"action": "query", "sheet": SHEET})
+
+    async with (
+        _model_server(world, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/excel-agent/{world.workspace_id}/local/api"
+        sid = (await client.post(f"{base}/sessions")).raise_for_status().json()["id"]
+        call = studio.stream(
+            f"{base}/sessions/{sid}/messages",
+            {
+                "content": "Show data",
+                "options": {"model": "selected-model"},
+                "client_context": {"excel_book_id": BOOK},
+                "tool_approvals": True,
+                "user_input": True,
+            },
+        )
+        await asyncio.wait_for(call.start(), 10)
+        assert call.events[-1]["type"] == "run_completed", call.text
+        assert excel_port.calls == [("read", BOOK, SHEET)]
+        assert len(requests) == 2
+        for request in requests:
+            assert set(_wire_tools(request)) == {"excel_plan"}
+            assert PRIVATE_LABEL not in repr(request)
+            assert str(PRIVATE_VALUE) not in repr(request)
+
+
+async def test_excel_codex_requires_isolation_and_explicit_sol(
+    world: World, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    # Construct the runtime but never connect to a CLI, even on an unexpected model.
+    from unittest.mock import AsyncMock
+
+    monkeypatch.setattr("agent_codex.find_system_cli", lambda: world.data_dir)
+    monkeypatch.setattr(agent_excel, "find_isolated_system_cli", lambda: None)
+    connect = AsyncMock(side_effect=AssertionError("No real CLI"))
+    monkeypatch.setattr(agent_excel.CodexRuntime, "catalog", AsyncMock(return_value=None))
+    monkeypatch.setattr(agent_excel.CodexRuntime, "run", connect)
+    providers = "providers:\n  - {id: codex, kind: codex}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/excel-agent/{world.workspace_id}/codex/api/sessions"
+        assert (await client.post(base)).status_code == 503
+        monkeypatch.setattr(agent_excel, "find_isolated_system_cli", lambda: world.data_dir)
+        sid = (await client.post(base)).raise_for_status().json()["id"]
+        for options in ({}, {"model": "other"}):
+            response = await client.post(
+                f"{base}/{sid}/messages",
+                json={
+                    "content": "data",
+                    "options": options,
+                    "client_context": {"excel_book_id": BOOK},
+                },
+            )
+            assert response.status_code in (400, 422), response.text
+        connect.assert_not_called()
+        assert not excel_port.calls

@@ -37,6 +37,7 @@ export default defineConfig({
     proxy: {
       "/api": backendProxy,
       "/agent": backendProxy,
+      "/excel-agent": backendProxy,
       "/_studio": backendProxy,
     },
   },

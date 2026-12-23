@@ -298,15 +298,6 @@
   min-height: 0;
 }
 
-.ss-excel-placeholder {
-  display: grid;
-  height: 100%;
-  place-items: center;
-  padding: var(--ss-space-3);
-  color: var(--ss-text-muted);
-  font-size: var(--ss-text-sm);
-}
-
 /* 계획을 읽는 동안 터미널의 크기와 세션을 유지한다. */
 .ss-centre-pane:has(> .ss-plan-view:not([hidden])) > .ss-terminals {
   visibility: hidden;

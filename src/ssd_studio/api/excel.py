@@ -1,0 +1,48 @@
+"""Excel 결과는 대화나 모델 응답과 별도로 전송한다."""
+
+from fastapi import APIRouter
+from pydantic import BaseModel, ConfigDict, Field
+
+from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelService
+
+
+class _Selection(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    book_id: str = Field(min_length=1, max_length=128)
+
+
+class Inspect(_Selection):
+    sheet: str | None = Field(default=None, min_length=1, max_length=255)
+
+
+class ApplyResult(_Selection):
+    result_id: str = Field(min_length=1, max_length=128)
+
+
+def excel_router(service: ExcelService) -> APIRouter:
+    router = APIRouter(prefix="/api/studio/excel")
+
+    @router.get("/books")
+    async def books() -> list[dict[str, str]]:
+        return await service.books()
+
+    @router.post("/inspect")
+    async def inspect(body: Inspect) -> ExcelResult:
+        plan = ExcelPlan(action="sheets" if body.sheet is None else "columns", sheet=body.sheet)
+        return await service.plan(body.book_id, plan)
+
+    @router.get("/results/{result_id}")
+    async def result(result_id: str) -> ExcelResult:
+        return await service.result(result_id)
+
+    @router.post("/insert")
+    async def insert(body: ApplyResult) -> dict[str, bool]:
+        await service.apply(body.book_id, body.result_id, insert=True)
+        return {"inserted": True}
+
+    @router.post("/filter")
+    async def apply_filter(body: ApplyResult) -> dict[str, bool]:
+        await service.apply(body.book_id, body.result_id, insert=False)
+        return {"applied": True}
+
+    return router

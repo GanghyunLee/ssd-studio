@@ -1,0 +1,444 @@
+from __future__ import annotations
+
+import threading
+from collections.abc import AsyncIterator
+
+import pytest
+from pydantic import ValidationError
+
+from ssd_studio.errors import (
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+    UnavailableError,
+)
+from ssd_studio.services.excel import (
+    MAX_POINTS,
+    MAX_RESULTS,
+    MAX_ROWS,
+    Condition,
+    ExcelPlan,
+    ExcelService,
+)
+
+BOOK = "book-1"
+SHEET = "Sales"
+
+
+class FakeExcel:
+    def __init__(self) -> None:
+        self.data: list[list[object]] = [
+            ["Region", "Value", "Label"],
+            ["East", 4, "Alpha"],
+            ["West", -2, "alphabet"],
+            ["East", 10, "Beta"],
+            ["West", None, "Alpha"],
+            [None, None, None],
+        ]
+        self.calls: list[tuple[object, ...]] = []
+        self.thread_ids: set[int] = set()
+        self.fail_insert = False
+        self.identity = object()
+
+    def record(self, *call: object) -> None:
+        self.thread_ids.add(threading.get_ident())
+        self.calls.append(call)
+
+    def books(self) -> list[dict[str, str]]:
+        self.record("books")
+        return [{"id": BOOK, "name": "Workbook"}]
+
+    def sheets(self, book_id: str) -> list[str]:
+        self.record("sheets", book_id)
+        return [SHEET]
+
+    def headers(self, book_id: str, sheet: str) -> list[object]:
+        self.record("headers", book_id, sheet)
+        return self.data[0][:]
+
+    def read(self, book_id: str, sheet: str) -> list[list[object]]:
+        self.record("read", book_id, sheet)
+        return [row[:] for row in self.data]
+
+    def sheet_identity(self, book_id: str, sheet: str) -> object:
+        return self.identity
+
+    def filter(
+        self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
+    ) -> None:
+        assert expected_sheet is self.identity
+        self.record("filter", book_id, sheet, criteria)
+
+    def insert(
+        self,
+        book_id: str,
+        sheet: str,
+        kind: str,
+        labels: list[str],
+        values: list[float],
+        *,
+        expected_sheet: object,
+    ) -> None:
+        assert expected_sheet is self.identity
+        self.record("insert", book_id, sheet, kind, labels, values)
+        if self.fail_insert:
+            raise RuntimeError("fake Excel failure")
+
+    def close(self) -> None:
+        self.record("close")
+
+
+@pytest.fixture
+async def excel(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[ExcelService, FakeExcel]]:
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", "1")
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "1")
+    fake = FakeExcel()
+    service = ExcelService(lambda: fake)
+    try:
+        yield service, fake
+    finally:
+        await service.aclose()
+        if fake.calls:
+            assert fake.calls[-1] == ("close",)
+            assert len(fake.thread_ids) == 1
+            assert threading.get_ident() not in fake.thread_ids
+
+
+@pytest.mark.parametrize(("automation", "export"), [("0", "1"), ("1", "0"), ("0", "0")])
+async def test_policy_prevents_opening_port(
+    monkeypatch: pytest.MonkeyPatch, automation: str, export: str
+) -> None:
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", automation)
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", export)
+
+    def forbidden() -> FakeExcel:
+        pytest.fail("The port factory must not run while policy is disabled")
+
+    service = ExcelService(forbidden)
+    try:
+        with pytest.raises(UnavailableError):
+            await service.books()
+        with pytest.raises(UnavailableError):
+            await service.plan(BOOK, ExcelPlan(action="sheets"))
+    finally:
+        await service.aclose()
+
+
+async def test_book_and_column_metadata_do_not_read_rows(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+
+    assert await service.books() == [{"id": BOOK, "name": "Workbook"}]
+    sheets = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    columns = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
+    assert sheets.rows == [[SHEET]]
+    assert sheets.sheet is None
+    assert columns.rows == [["Region"], ["Value"], ["Label"]]
+    assert columns.book_id == BOOK
+    assert fake.calls == [("books",), ("sheets", BOOK), ("headers", BOOK, SHEET)]
+
+
+async def test_query_combines_conditions_and_preserves_projection_order(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, _ = excel
+    query = ExcelPlan(
+        action="query",
+        sheet=SHEET,
+        columns=["Value", "Region"],
+        conditions=[
+            Condition(column="Label", op="contains", value="ALPHA"),
+            Condition(column="Value", op="gte", value=-2),
+        ],
+    )
+    result = await service.plan(BOOK, query)
+    assert result.columns == ["Value", "Region"]
+    assert result.rows == [[4, "East"], [-2, "West"]]
+    assert result.total == 2
+
+
+async def test_result_cap_preserves_total_and_cache_returns_defensive_copies(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [["Value"], *[[index] for index in range(MAX_ROWS + 1)]]
+    result = await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET))
+
+    assert result.total == MAX_ROWS + 1
+    assert len(result.rows) == MAX_ROWS
+    result.rows[0][0] = "changed"
+    cached = await service.result(result.id)
+    assert cached.rows[0] == [0]
+    cached.rows.clear()
+    assert len((await service.result(result.id)).rows) == MAX_ROWS
+
+
+async def test_oldest_result_is_evicted(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, _ = excel
+    plan = ExcelPlan(action="sheets")
+    first = await service.plan(BOOK, plan)
+    for _ in range(MAX_RESULTS - 1):
+        await service.plan(BOOK, plan)
+    latest = await service.plan(BOOK, plan)
+
+    with pytest.raises(NotFoundError):
+        await service.result(first.id)
+    assert (await service.result(latest.id)).id == latest.id
+
+
+@pytest.mark.parametrize(
+    ("aggregate", "expected"),
+    [("count", [2, 2]), ("sum", [14, -2]), ("avg", [7, -2]), ("min", [4, -2]), ("max", [10, -2])],
+)
+async def test_aggregates_group_and_skip_empty_measures(
+    excel: tuple[ExcelService, FakeExcel], aggregate: str, expected: list[int]
+) -> None:
+    service, _ = excel
+    plan = ExcelPlan.model_validate(
+        {
+            "action": "query",
+            "sheet": SHEET,
+            "group_by": "Region",
+            "aggregate": aggregate,
+            "measure": None if aggregate == "count" else "Value",
+        }
+    )
+    result = await service.plan(BOOK, plan)
+    assert result.rows == [["East", expected[0]], ["West", expected[1]]]
+
+
+async def test_invalid_headers_and_unknown_columns(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, fake = excel
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Unknown"]))
+
+    fake.data[0] = ["Region", "Value", " Value "]
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"conditions": [{"column": "Label", "op": "gt", "value": "text"}]},
+        {"conditions": [{"column": "Label", "op": "contains", "value": ""}]},
+        {"conditions": [{"column": "Value", "op": "eq", "value": True}]},
+        {"conditions": [{"column": "Value", "op": "eq", "value": float("inf")}]},
+        {"columns": ["Value", "Value"]},
+        {"chart": "bar"},
+        {"measure": "Value"},
+        {"workbook": "another-book"},
+    ],
+)
+def test_malformed_plans_are_rejected(overrides: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ExcelPlan.model_validate({"action": "query", "sheet": SHEET, **overrides})
+
+
+@pytest.mark.parametrize("invalid_row", [["", 4], [None, 4], ["Region", "4"], ["Region", True]])
+async def test_chart_rejects_invalid_categories_and_values(
+    excel: tuple[ExcelService, FakeExcel], invalid_row: list[object]
+) -> None:
+    service, fake = excel
+    fake.data = [["Region", "Value"], invalid_row]
+    plan = ExcelPlan(action="chart", chart="bar", sheet=SHEET, columns=["Region", "Value"])
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, plan)
+    assert not any(call[0] == "insert" for call in fake.calls)
+
+
+@pytest.mark.parametrize("size", [0, MAX_POINTS + 1])
+async def test_chart_rejects_empty_or_oversized_data(
+    excel: tuple[ExcelService, FakeExcel], size: int
+) -> None:
+    service, fake = excel
+    fake.data = [["Region", "Value"], *[[f"Region {i}", i] for i in range(size)]]
+    plan = ExcelPlan(action="chart", chart="line", sheet=SHEET, columns=["Region", "Value"])
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, plan)
+
+
+async def test_insert_checks_target_and_headers_then_prevents_replay(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    plan = ExcelPlan(
+        action="chart",
+        chart="line",
+        sheet=SHEET,
+        group_by="Region",
+        aggregate="sum",
+        measure="Value",
+    )
+    result = await service.plan(BOOK, plan)
+    assert result.rows == [["East", 14], ["West", -2]]
+    with pytest.raises(ConflictError):
+        await service.apply("wrong-book", result.id, insert=True)
+    with pytest.raises(InvalidRequestError):
+        await service.apply(BOOK, result.id, insert=False)
+    fake.data[0][0] = "Moved"
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, result.id, insert=True)
+    assert not any(call[0] == "insert" for call in fake.calls)
+
+    fake.data[0][0] = "Region"
+    await service.apply(BOOK, result.id, insert=True)
+    assert fake.calls[-1] == ("insert", BOOK, SHEET, "line", ["East", "West"], [14.0, -2.0])
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, result.id, insert=True)
+    assert (await service.result(result.id)).rows == result.rows
+
+
+async def test_failed_insert_cannot_be_replayed(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, fake = excel
+    plan = ExcelPlan(action="chart", chart="bar", sheet=SHEET, group_by="Region", aggregate="count")
+    result = await service.plan(BOOK, plan)
+    fake.fail_insert = True
+    with pytest.raises(UnavailableError, match="fake Excel failure"):
+        await service.apply(BOOK, result.id, insert=True)
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, result.id, insert=True)
+    assert sum(call[0] == "insert" for call in fake.calls) == 1
+
+
+async def test_filter_previews_are_read_only_until_apply(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    condition = Condition(column="Label", op="contains", value="~*?")
+    preview = await service.plan(
+        BOOK, ExcelPlan(action="filter", sheet=SHEET, conditions=[condition])
+    )
+    assert preview.filter_action == "filter"
+    assert not any(call[0] == "filter" for call in fake.calls)
+
+    await service.apply(BOOK, preview.id, insert=False)
+    assert fake.calls[-1] == ("filter", BOOK, SHEET, {3: "=*~~~*~?*"})
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, preview.id, insert=False)
+    assert (await service.result(preview.id)).rows == preview.rows
+
+    clear = await service.plan(BOOK, ExcelPlan(action="clear_filter", sheet=SHEET))
+    assert clear.filter_action == "clear_filter"
+    await service.apply(BOOK, clear.id, insert=False)
+    assert fake.calls[-1] == ("filter", BOOK, SHEET, {})
+
+
+async def test_followup_uses_only_displayed_rows_and_columns(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [
+        ["Category", "Value", "Omitted"],
+        *[[f"item {index}", index, "hidden"] for index in range(MAX_ROWS + 1)],
+    ]
+    source = await service.plan(
+        BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Category", "Value"])
+    )
+    assert source.can_reference
+    assert source.total == MAX_ROWS + 1
+    assert len(source.rows) == MAX_ROWS
+    calls_before_followup = fake.calls[:]
+    fake.data = [["Other"], ["changed after preview"]]
+
+    aggregate = await service.plan(
+        BOOK, ExcelPlan(action="query", sheet=SHEET, aggregate="count"), source_id=source.id
+    )
+    assert aggregate.rows == [[MAX_ROWS]]
+    metadata = await service.plan(
+        BOOK, ExcelPlan(action="columns", sheet=SHEET), source_id=source.id
+    )
+    assert metadata.rows == [["Category"], ["Value"]]
+    assert not metadata.can_reference
+    sheets = await service.plan(BOOK, ExcelPlan(action="sheets"), source_id=source.id)
+    assert sheets.rows == [[SHEET]]
+    assert not sheets.can_reference
+    with pytest.raises(InvalidRequestError):
+        await service.plan(
+            BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Omitted"]), source_id=source.id
+        )
+    assert fake.calls == calls_before_followup
+
+
+async def test_applied_filter_can_feed_a_chart_on_the_original_sheet(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    source = await service.plan(
+        BOOK,
+        ExcelPlan(
+            action="filter",
+            sheet=SHEET,
+            conditions=[Condition(column="Value", op="gt", value=0)],
+        ),
+    )
+    assert source.can_reference
+    await service.apply(BOOK, source.id, insert=False)
+    fake.data[1:] = [["New", 125, "Different"]]
+    calls_before_followup = fake.calls[:]
+
+    chart = await service.plan(
+        BOOK,
+        ExcelPlan(action="chart", chart="bar", sheet=SHEET, columns=["Label", "Value"]),
+        source_id=source.id,
+    )
+    assert chart.rows == [["Alpha", 4], ["Beta", 10]]
+    assert chart.can_reference
+    followup = await service.plan(
+        BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Label"]), source_id=chart.id
+    )
+    assert followup.rows == [["Alpha"], ["Beta"]]
+    assert fake.calls == calls_before_followup
+    await service.apply(BOOK, chart.id, insert=True)
+    assert fake.calls[-1] == ("insert", BOOK, SHEET, "bar", ["Alpha", "Beta"], [4.0, 10.0])
+
+
+async def test_followup_rejects_wrong_targets_filters_and_unusable_sources(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    query = ExcelPlan(action="query", sheet=SHEET)
+    source = await service.plan(BOOK, query)
+    metadata = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    assert not metadata.can_reference
+    calls_before_followup = fake.calls[:]
+
+    with pytest.raises(ConflictError):
+        await service.plan("different-book", query, source_id=source.id)
+    with pytest.raises(NotFoundError):
+        await service.plan(BOOK, query, source_id="expired")
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, query, source_id=metadata.id)
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, ExcelPlan(action="query", sheet="OtherSheet"), source_id=source.id)
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, ExcelPlan(action="clear_filter", sheet=SHEET), source_id=source.id)
+    with pytest.raises(InvalidRequestError):
+        await service.plan(
+            BOOK,
+            ExcelPlan(
+                action="filter",
+                sheet=SHEET,
+                conditions=[Condition(column="Value", op="gt", value=0)],
+            ),
+            source_id=source.id,
+        )
+    assert fake.calls == calls_before_followup
+
+    fake.identity = object()
+    with pytest.raises(ConflictError):
+        await service.plan(BOOK, query, source_id=source.id)
+    assert fake.calls == calls_before_followup
+
+
+async def test_grouping_keeps_booleans_distinct_from_numeric_values(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [["Category"], [True], [1], [1.0], [False], [0]]
+    grouped = await service.plan(
+        BOOK, ExcelPlan(action="query", sheet=SHEET, group_by="Category", aggregate="count")
+    )
+    assert grouped.rows == [[True, 1], [1, 2], [False, 1], [0, 1]]
+    assert [type(row[0]) for row in grouped.rows] == [bool, int, bool, int]

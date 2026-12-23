@@ -80,9 +80,9 @@ def create_app(
     app.include_router(create_studio_router(services), prefix=API_PREFIX, dependencies=guard)
 
     def work_active() -> bool:
-        hub = getattr(app.state, "agent_hub", None)
-        return any(terminal.status == "running" for terminal in services.terminals.list()) or (
+        return any(terminal.status == "running" for terminal in services.terminals.list()) or any(
             hub is not None and hub.has_active_work
+            for hub in (getattr(app.state, key, None) for key in ("agent_hub", "excel_hub"))
         )
 
     app.include_router(

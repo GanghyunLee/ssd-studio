@@ -53,6 +53,7 @@ export function runOptionsStorageKey(providerId: string): string {
 }
 
 export interface AgentChatProps {
+  excel?: { bookId: string; sourceId?: string; onResult: (resultId: string, runId: string) => void };
   workspace: Workspace;
   provider: AgentProvider;
   /**
@@ -295,6 +296,7 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
  * chat-ui `ChatPanel` bound to one conversation. The workspace and provider determine its API mount.
  */
 export function AgentChat({
+  excel,
   workspace,
   provider,
   runtimeBusy = false,
@@ -318,10 +320,14 @@ export function AgentChat({
   pickerFocus,
   onPickerOpenChange,
 }: AgentChatProps) {
-  const activeTerminal = selectedTerminal?.vm_id == null ? selectedTerminal : null;
+  const activeTerminal = !excel && selectedTerminal?.vm_id == null ? selectedTerminal : null;
+  const baseUrl = excel
+    ? `/excel-agent/${encodeURIComponent(workspace.id)}/${encodeURIComponent(provider.id)}`
+    : agentBaseUrl(workspace.id, provider.id);
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";
+  const isExcel = Boolean(excel);
   const planHost = isCodex ? null : workspacePlanHost;
   const [preview, setPreview] = useState<PlanViewState | null>(null);
   const [child, setChild] = useState<{
@@ -408,7 +414,7 @@ export function AgentChat({
   }, [fetchOverride, session]);
   const client = useMemo<AgentClient>(() => {
     const { compact, ...base } = createHttpAgentClient({
-      baseUrl: agentBaseUrl(workspace.id, provider.id),
+      baseUrl,
       fetch: fetchAgent,
     });
     const publish = (status: AgentActivity) => {
@@ -444,7 +450,10 @@ export function AgentChat({
         return trackStream(base.sendMessage(id, input, signal), signal, publish);
       },
     };
-    if (compact) {
+    // Excel conversations belong to the current workbook. No history picker
+    // or compact operation that could reopen a different workbook's context.
+    if (isExcel) delete client.listSessions;
+    if (!isExcel && compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     }
     const resumeRun = base.resumeRun;
@@ -453,7 +462,7 @@ export function AgentChat({
         trackStream(resumeRun(id, runId, input, signal), signal, publish);
     }
     const listSessions = base.listSessions;
-    if (listSessions) {
+    if (!isExcel && listSessions) {
       client.listSessions = async (signal) => {
         const list = await listSessions(signal);
         if (!signal?.aborted && Array.isArray(list?.sessions)) onSessionListRef.current?.(list.sessions);
@@ -461,9 +470,9 @@ export function AgentChat({
       };
     }
     return client;
-  }, [fetchAgent, workspace.id, provider.id]);
+  }, [fetchAgent, baseUrl, isExcel]);
 
-  const storageKey = runOptionsStorageKey(provider.id);
+  const storageKey = runOptionsStorageKey(excel ? `excel.${provider.id}` : provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
   const { reload, selection, setOptions } = runtime;
 
@@ -532,14 +541,18 @@ export function AgentChat({
       ...(targetGroup && { target_group: targetGroup }),
     };
   });
-  const showLocalDelegation = !targetGroup && isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
+  const showLocalDelegation = !excel && !targetGroup && isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
   const getClientContext = useCallback(() => {
+    if (excel) return {
+      excel_book_id: excel.bookId,
+      ...(excel.sourceId && { excel_source_id: excel.sourceId }),
+    };
     if (targetGroup) requireSavedGroup(workspace.id, targetGroup);
     setAllowLocalDelegation(false);
     return showLocalDelegation && allowLocalDelegation
       ? { ...context.current, allow_local_delegation: true }
       : context.current;
-  }, [showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id]);
+  }, [excel, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id]);
   useEffect(() => {
     setAllowLocalDelegation(false);
   }, [showLocalDelegation, sessionId]);
@@ -549,7 +562,7 @@ export function AgentChat({
   // added a worktree, so the project's workspaces are re-read after such tool calls.
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
-  const draft = useReviewDraft(workspace, provider, sessionId, active && !child && !preview, panelKey, onDraftChange);
+  const draft = useReviewDraft(workspace, provider, sessionId, !excel && active && !child && !preview, panelKey, onDraftChange);
   const { setReady: setDraftReady } = draft;
   const handleComposerReady = useCallback((ready: boolean) => {
     setDraftReady(ready);
@@ -629,6 +642,18 @@ export function AgentChat({
           }
           return;
         case "tool_call_completed":
+          if (excel) {
+            if (event.tool_name === "excel_plan" && !event.is_error) {
+              try {
+                const payload: unknown = JSON.parse(event.content);
+                if (payload && typeof payload === "object" && "result_id" in payload &&
+                  typeof payload.result_id === "string") excel.onResult(payload.result_id, event.run_id);
+              } catch {
+                notify.info("Excel 결과를 읽지 못했습니다. 요청 범위를 좁혀 주세요.");
+              }
+            }
+            return;
+          }
           onToolCompleted(event, currentRun.current?.session ?? null);
           if (READ_ONLY_TOOL.test(event.tool_name)) return;
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
@@ -638,7 +663,7 @@ export function AgentChat({
           return;
       }
     },
-    [reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
+    [excel, notify, reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -681,8 +706,8 @@ export function AgentChat({
         steering={runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
-        allowImagePaste
-        composerDraft={draft.composerDraft}
+        allowImagePaste={!excel}
+        composerDraft={excel ? undefined : draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
         onSessionChange={onSessionChange}
@@ -692,16 +717,23 @@ export function AgentChat({
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
         titleIcon={provider.kind === "claude" || provider.kind === "codex" ? <ProviderIcon kind={provider.kind} /> : undefined}
-        placeholder="에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"
+        placeholder={excel ? "예: 지역별 매출 합계를 막대 차트로 보여 줘" :
+          "에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"}
         theme={resolvedTheme}
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
         modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
         getRunOptions={isCodex
-          ? () => ({ ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" })
+          ? () => {
+            if (excel && (runtime.status !== "ready" ||
+              !runtime.catalog?.models.some((m) => m.id === "gpt-6.2-sol" && m.available !== false))) {
+              throw new Error("Codex에서 gpt-6.2-sol을 확인한 뒤 다시 시도하세요.");
+            }
+            return { ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" };
+          }
           : runtime.requestOptions}
         getClientContext={getClientContext}
-        composerToolbar={
+        composerToolbar={!excel &&
           <>
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
@@ -733,7 +765,7 @@ export function AgentChat({
             ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
             : null,
         )}
-        getToolCallActions={getToolCallActions}
+        getToolCallActions={excel ? undefined : getToolCallActions}
         reloadHistoryOnCancel={provider.kind === "local" || provider.kind === "claude" || isCodex}
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}

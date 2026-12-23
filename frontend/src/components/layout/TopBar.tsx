@@ -53,7 +53,6 @@ export function TopBar({
     }
     event.preventDefault();
     onSelectStudio(next);
-    event.currentTarget.ownerDocument.getElementById(`ss-studio-tab-${next}`)?.focus();
   }
 
   return (

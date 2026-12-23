@@ -1,0 +1,437 @@
+import { Bot, ChartColumn, FileSpreadsheet, RefreshCw, ShieldCheck, X } from "lucide-react";
+import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { createPortal } from "react-dom";
+import type { AgentProvider, Workspace } from "../../api";
+import type { ExcelBook, ExcelResultRecord } from "../../api/studio";
+import { isBusy, type AgentActivity } from "../../state/agentActivity";
+import { useAgentProviders } from "../../state/catalog";
+import { useStudioDeps } from "../../state/StudioContext";
+import { AgentChat } from "../agent/AgentChat";
+import { Button } from "../ui/Button";
+import { EmptyState, InlineError } from "../ui/Feedback";
+import { ExcelResults } from "./ExcelResults";
+import "./ExcelWorkspace.css";
+
+function errorText(error: unknown) {
+  return error instanceof Error ? error.message : "요청에 실패했습니다.";
+}
+
+interface ExcelWorkspaceProps {
+  workspace: Workspace | null;
+  active: boolean;
+  agentHost: HTMLElement | null;
+  agentVisible: boolean;
+}
+
+export function ExcelWorkspace({
+  workspace, active, agentHost, agentVisible,
+}: ExcelWorkspaceProps) {
+  const { api } = useStudioDeps();
+  const catalog = useAgentProviders();
+  const providers = (catalog.data?.providers ?? []).filter(
+    ({ kind, available }) => available && ["codex", "local", "openai"].includes(kind),
+  );
+  const [books, setBooks] = useState<ExcelBook[] | null>(null);
+  const [bookId, setBookId] = useState("");
+  const [providerId, setProviderId] = useState("");
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const [busy, setBusy] = useState(false);
+  const [pinnedWorkspace, setPinnedWorkspace] = useState<Workspace | null>(null);
+  const busyRef = useRef(false);
+  const book = books?.find(({ id }) => id === bookId);
+  const provider = providers.find(({ id }) => id === providerId);
+  const chatWorkspace = pinnedWorkspace ?? workspace;
+  const reportBusy = useCallback((value: boolean, runningWorkspace: Workspace) => {
+    busyRef.current = value;
+    setBusy(value);
+    setPinnedWorkspace(value ? runningWorkspace : null);
+  }, []);
+
+  async function refresh() {
+    if (loading || busy) return;
+    setLoading(true);
+    setError(null);
+    try {
+      const next = await api.listExcelBooks();
+      if (busyRef.current) return;
+      setBooks(next);
+      setBookId((selected) => next.some(({ id }) => id === selected) ? selected : "");
+    } catch (failure) {
+      setError(errorText(failure));
+    } finally {
+      setLoading(false);
+    }
+  }
+
+  return (
+    <div className="ss-excel">
+      <div className="ss-excel__controls">
+        <label className="ss-excel__book">
+          <FileSpreadsheet size={16} aria-hidden />
+          통합 문서
+          <select className="ss-select" value={bookId} disabled={loading || busy || !books?.length}
+            onChange={(event) => setBookId(event.target.value)}>
+            <option value="">통합 문서 선택</option>
+            {books?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
+          </select>
+        </label>
+        <Button aria-label="열린 통합 문서 새로 고침" icon={<RefreshCw size={14} aria-hidden />}
+          busy={loading} disabled={busy} onClick={() => void refresh()}>
+          {books ? "새로 고침" : "열린 문서 찾기"}
+        </Button>
+      </div>
+      <div className="ss-excel__notice">
+        <ShieldCheck size={16} aria-hidden />
+        <p>자동화와 데이터 반출이 허용된 문서만 열어 두세요. 목록에 열린 문서명이 표시됩니다.
+          프롬프트와 시트명·열 이름은 모델에 전달될 수 있습니다. 데이터 행과 차트 값은 Studio에 표시됩니다.</p>
+      </div>
+      {agentHost && createPortal(
+        <div className="ss-agent__bar">
+          <Bot className="ss-agent__bar-icon" size={16} aria-hidden />
+          <h2 className="ss-agent__title">Excel 에이전트</h2>
+          <select className="ss-select ss-excel__provider" aria-label="에이전트 제공자"
+            value={provider?.id ?? ""} disabled={busy}
+            onChange={(event) => setProviderId(event.target.value)}>
+            <option value="">모델 없이 확인</option>
+            {providers.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
+          </select>
+        </div>, agentHost,
+      )}
+      {error && <InlineError error={error} />}
+      {!book && <EmptyState icon={<FileSpreadsheet size={22} aria-hidden />}
+        title={books?.length === 0 ? "연결 가능한 통합 문서가 없습니다" : "열린 통합 문서를 선택하세요"}
+        description={books?.length ? "위 목록에서 작업할 문서를 선택하세요. 창을 바꿔도 대상은 유지됩니다."
+          : "Windows 데스크톱 Excel에서 문서를 연 다음 위에서 열린 문서를 찾으세요."} />}
+      {pinnedWorkspace && pinnedWorkspace.id !== workspace?.id && (
+        <p role="status">이전 Workspace의 Excel 작업이 진행 중입니다.</p>
+      )}
+      {book && !provider && <ExcelInspection key={book.id} book={book} busy={busy} />}
+      {chatWorkspace && book && provider && agentHost ? (
+        <ExcelConversation key={JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id, provider.id])}
+          workspace={chatWorkspace} book={book} provider={provider} active={active && agentVisible}
+          agentHost={agentHost} onBusyChange={reportBusy} />
+      ) : agentHost && createPortal(
+        <EmptyState compact icon={<Bot size={20} aria-hidden />}
+          title={provider ? "대화 준비" : "모델 없이 확인 중"}
+          description={provider ? "Workspace와 통합 문서를 선택하세요."
+            : "가운데에서 시트와 열을 확인할 수 있습니다. 프롬프트를 사용하려면 위에서 제공자를 선택하세요."} />,
+        agentHost,
+      )}
+    </div>
+  );
+}
+
+function ExcelInspection({ book, busy }: { book: ExcelBook; busy: boolean }) {
+  const { api } = useStudioDeps();
+  const [sheets, setSheets] = useState<string[] | null>(null);
+  const [sheet, setSheet] = useState("");
+  const [result, setResult] = useState<ExcelResultRecord | null>(null);
+  const [loading, setLoading] = useState(false);
+  const [error, setError] = useState<string | null>(null);
+  const request = useRef<AbortController | null>(null);
+  useEffect(() => () => request.current?.abort(), []);
+
+  async function inspect(target?: string) {
+    if (loading || busy) return;
+    const controller = new AbortController();
+    request.current = controller;
+    setLoading(true);
+    setError(null);
+    setResult(null);
+    if (target === undefined) {
+      setSheet("");
+      setSheets(null);
+    }
+    try {
+      const next = await api.inspectExcelBook(book.id, target, controller.signal);
+      if (controller.signal.aborted) return;
+      if (next.book_id !== book.id || (target !== undefined && next.sheet !== target)) {
+        setError("선택한 통합 문서의 결과를 찾을 수 없습니다.");
+        return;
+      }
+      if (target === undefined) {
+        setSheets(next.rows.flatMap(([name]) => typeof name === "string" ? [name] : []));
+      } else {
+        setResult(next);
+      }
+    } catch (failure) {
+      if (!controller.signal.aborted) setError(errorText(failure));
+    } finally {
+      if (!controller.signal.aborted) setLoading(false);
+    }
+  }
+
+  return (
+    <section className="ss-excel__inspection" aria-label="모델 없이 통합 문서 확인">
+      <div className="ss-excel__controls">
+        <Button size="sm" disabled={loading || busy} onClick={() => void inspect()}>시트 확인</Button>
+        {sheets !== null && (
+          <>
+            <label>
+              시트
+              <select className="ss-select" value={sheet} disabled={loading || busy || !sheets.length}
+                onChange={(event) => { setSheet(event.target.value); setResult(null); setError(null); }}>
+                <option value="">시트 선택</option>
+                {sheets.map((name) => <option key={name}>{name}</option>)}
+              </select>
+            </label>
+            <Button size="sm" disabled={loading || busy || !sheet} onClick={() => void inspect(sheet)}>열 확인</Button>
+          </>
+        )}
+      </div>
+      {error && <InlineError error={error} />}
+      {loading && <p role="status">확인 중…</p>}
+      {sheets?.length === 0 && <p role="status">확인할 시트가 없습니다.</p>}
+      <ExcelResults result={result} onInsert={() => {}} inserted={false} inserting={false} />
+    </section>
+  );
+}
+
+interface ResultTab {
+  runId: string;
+  number: number;
+  latest: number;
+  pending: boolean;
+  result?: ExcelResultRecord;
+  error?: string;
+  applied?: boolean;
+}
+
+const resultTabLimit = 16;
+
+function resultLabel(tab: ResultTab) {
+  return tab.result?.sheet ? `결과 ${tab.number} · ${tab.result.sheet}` : `결과 ${tab.number}`;
+}
+
+function ExcelConversation({
+  workspace, book, provider, active, agentHost, onBusyChange,
+}: {
+  workspace: Workspace;
+  book: ExcelBook;
+  provider: AgentProvider;
+  active: boolean;
+  agentHost: HTMLElement;
+  onBusyChange: (busy: boolean, workspace: Workspace) => void;
+}) {
+  const { api } = useStudioDeps();
+  const [sessionId, setSessionId] = useState<string | undefined>();
+  const id = useId();
+  const [history, setHistory] = useState<{ tabs: ResultTab[]; latestNumber: number; selected: string; sourceId?: string }>({
+    tabs: [], latestNumber: 0, selected: "",
+  });
+  const [runningRun, setRunningRun] = useState(false);
+  const [inserting, setInserting] = useState<string | null>(null);
+  const requests = useRef(new Set<AbortController>());
+  const eventNumber = useRef(0);
+  const closedRun = useRef<string | null>(null);
+  const mounted = useRef(false);
+  const initialWorkspace = useRef(workspace);
+  const running = useRef(false);
+  const mutating = useRef(false);
+
+  useEffect(() => {
+    mounted.current = true;
+    return () => {
+      mounted.current = false;
+      for (const request of requests.current) request.abort();
+      requests.current.clear();
+      onBusyChange(false, initialWorkspace.current);
+    };
+  }, [onBusyChange]);
+
+  const onActivity = useCallback((activity: AgentActivity) => {
+    running.current = isBusy(activity);
+    setRunningRun(running.current);
+    if (!running.current) closedRun.current = null;
+    onBusyChange(running.current || mutating.current, initialWorkspace.current);
+  }, [onBusyChange]);
+
+  const getResult = useCallback((resultId: string, runId: string) => {
+    if (closedRun.current === runId) return;
+    const revision = ++eventNumber.current;
+    const controller = new AbortController();
+    requests.current.add(controller);
+    setHistory((current) => {
+      if (current.tabs.some((tab) => tab.runId === runId)) {
+        return { ...current, tabs: current.tabs.map((tab) => tab.runId === runId
+          ? { ...tab, latest: revision, pending: true, error: undefined }
+          : tab) };
+      }
+      const number = current.latestNumber + 1;
+      const tab = { runId, number, latest: revision, pending: true };
+      return { tabs: [...current.tabs, tab].slice(-resultTabLimit), latestNumber: number, selected: runId };
+    });
+
+    void (async () => {
+      let result: ExcelResultRecord | undefined;
+      let error: string | undefined;
+      try {
+        const response = await api.getExcelResult(resultId, controller.signal);
+        if (response.id !== resultId || response.book_id !== book.id) {
+          throw new Error("선택한 통합 문서의 결과를 찾을 수 없습니다.");
+        }
+        result = response;
+      } catch (failure) {
+        error = errorText(failure);
+      } finally {
+        requests.current.delete(controller);
+      }
+      if (controller.signal.aborted) return;
+      setHistory((current) => {
+        const previous = current.tabs.find((tab) => tab.runId === runId);
+        if (!previous || revision !== previous.latest) return current;
+        const replaced = result?.id !== previous.result?.id;
+        const next = { ...previous, result, error, pending: false,
+          applied: replaced ? false : previous.applied };
+        return {
+          ...current,
+          sourceId: replaced && current.selected === runId ? undefined : current.sourceId,
+          tabs: current.tabs.map((tab) => tab === previous ? next : tab),
+        };
+      });
+    })();
+  }, [api, book.id]);
+
+  const selected = history.tabs.find((tab) => tab.runId === history.selected);
+  const tabId = (tab: ResultTab) => `${id}-tab-${tab.number}`;
+  const panelId = (tab: ResultTab) => `${id}-panel-${tab.number}`;
+  const selectedId = selected ? tabId(selected) : null;
+  useEffect(() => {
+    if (selectedId) document.getElementById(selectedId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [selectedId, active]);
+
+  function selectResult(tab: ResultTab) {
+    setHistory((current) => current.selected !== tab.runId && current.tabs.some((item) => item.runId === tab.runId)
+      ? { ...current, selected: tab.runId, sourceId: undefined } : current);
+  }
+
+  function closeResult(tab: ResultTab) {
+    if (running.current && history.tabs.at(-1) === tab) closedRun.current = tab.runId;
+    const index = history.tabs.indexOf(tab);
+    const next = selected !== tab ? selected : history.tabs[index + 1] ?? history.tabs[index - 1];
+    setHistory((current) => ({
+      ...current,
+      tabs: current.tabs.filter((item) => item.runId !== tab.runId),
+      selected: current.selected === tab.runId ? next?.runId ?? "" : current.selected,
+      sourceId: current.selected === tab.runId ? undefined : current.sourceId,
+    }));
+    if (next) document.getElementById(tabId(next))?.focus();
+    else agentHost.querySelector("textarea")?.focus();
+  }
+
+  function onResultKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    const { tabs } = history;
+    let next: ResultTab;
+    switch (event.key) {
+      case "ArrowLeft": next = tabs[(index + tabs.length - 1) % tabs.length]!; break;
+      case "ArrowRight": next = tabs[(index + 1) % tabs.length]!; break;
+      case "Home": next = tabs[0]!; break;
+      case "End": next = tabs[tabs.length - 1]!; break;
+      case "Delete":
+        event.preventDefault();
+        closeResult(tabs[index]!);
+        return;
+      default: return;
+    }
+    event.preventDefault();
+    selectResult(next);
+    document.getElementById(tabId(next))?.focus();
+  }
+
+  async function applyResult(tab: ResultTab) {
+    const { result } = tab;
+    if (!result || tab.applied || tab.pending || running.current || mutating.current || selected !== tab) return;
+    mutating.current = true;
+    setInserting(result.id);
+    onBusyChange(true, initialWorkspace.current);
+    let error: string | undefined;
+    try {
+      if (result.filter_action) await api.applyExcelFilter(book.id, result.id);
+      else await api.insertExcelChart(book.id, result.id);
+    } catch (failure) {
+      error = errorText(failure);
+    } finally {
+      mutating.current = false;
+      setInserting(null);
+      if (mounted.current) {
+        setHistory((current) => ({
+          ...current,
+          tabs: current.tabs.map((item) => item.result?.id === result.id ? { ...item, applied: !error, error } : item),
+        }));
+        onBusyChange(running.current, initialWorkspace.current);
+      }
+    }
+  }
+
+  return (
+    <>
+      {!history.tabs.length && <EmptyState icon={<ChartColumn size={22} aria-hidden />}
+        title="표와 차트 미리보기"
+        description="오른쪽 에이전트에 시트 탐색, 조건 조회, 필터 또는 차트를 요청하세요." />}
+      {selected && (
+        <div className="ss-excel__result-navigation">
+          <div role="tablist" aria-label="Excel 실행 결과" className="ss-excel__result-tabs">
+            {history.tabs.map((tab, index) => (
+              <button key={tab.runId} type="button" role="tab" id={tabId(tab)} aria-controls={panelId(tab)}
+                aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1}
+                onClick={() => selectResult(tab)} onKeyDown={(event) => onResultKeyDown(event, index)}>
+                {resultLabel(tab)}
+              </button>
+            ))}
+          </div>
+          <Button size="sm" aria-label={`${resultLabel(selected)} 탭 닫기`}
+            icon={<X size={14} aria-hidden />} onClick={() => closeResult(selected)}>닫기</Button>
+        </div>
+      )}
+      {history.tabs.map((tab) => {
+        const { result, applied = false } = tab;
+        const inactive = tab !== selected;
+        const blocked = inserting !== null || runningRun || tab.pending;
+        return (
+          <section key={tab.runId} id={panelId(tab)} role="tabpanel" aria-labelledby={tabId(tab)}
+            className="ss-excel__result-panel" hidden={inactive} inert={inactive}>
+            {tab.error && <InlineError error={tab.error} />}
+            {tab.pending && <p role="status">결과 불러오는 중…</p>}
+            {result?.can_reference && (
+              <label className="ss-excel__source">
+                <input type="checkbox" checked={history.sourceId === result.id} disabled={blocked}
+                  onChange={(event) => {
+                    const checked = event.target.checked;
+                    setHistory((current) => current.selected === tab.runId &&
+                      current.tabs.find((item) => item.runId === tab.runId)?.result?.id === result.id
+                      ? { ...current, sourceId: checked ? result.id : undefined }
+                      : current);
+                  }} />
+                이 표에서 이어서 조회
+                <span className="ss-excel__policy">표시된 {result.rows.length.toLocaleString("ko-KR")}행 사용</span>
+              </label>
+            )}
+            {result?.filter_action && (
+              <div className="ss-excel__filter">
+                <p>{result.filter_description}</p>
+                {result.filter_action === "filter" && (
+                  <p className="ss-excel__policy">
+                    기존 필터를 교체합니다. 숫자를 텍스트로 저장한 셀 등은 Excel에서 적용한 결과가 미리보기와 다를 수 있습니다.
+                  </p>
+                )}
+                <Button size="sm" disabled={blocked || applied} onClick={() => void applyResult(tab)}>
+                  {applied ? "필터 변경 완료" : result.filter_action === "filter" ? "필터 적용" : "필터 해제"}
+                </Button>
+              </div>
+            )}
+            <ExcelResults result={result ?? null} onInsert={() => void applyResult(tab)}
+              disabled={blocked} inserting={inserting !== null && inserting === result?.id} inserted={applied} />
+          </section>
+        );
+      })}
+      {createPortal(
+        <AgentChat workspace={workspace} provider={provider} active={active}
+          sessionId={sessionId} onSessionChange={(id) => setSessionId(id ?? undefined)}
+          activeTerminal={null} onActivity={onActivity}
+          excel={{ bookId: book.id, sourceId: history.sourceId, onResult: getResult }} />,
+        agentHost,
+      )}
+    </>
+  );
+}

@@ -1,0 +1,124 @@
+.ss-excel,
+.ss-excel__inspection {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-3);
+}
+
+.ss-excel {
+  height: 100%;
+  min-height: 0;
+  padding: var(--ss-space-4);
+  overflow: auto;
+}
+
+.ss-excel > * {
+  flex-shrink: 0;
+}
+
+.ss-excel__notice,
+.ss-excel__policy {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+  line-height: 1.55;
+}
+
+.ss-excel__notice {
+  display: flex;
+  align-items: flex-start;
+  gap: var(--ss-space-2);
+  padding-bottom: var(--ss-space-3);
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.ss-excel__notice svg,
+.ss-excel__book svg,
+.ss-excel .ss-empty__icon {
+  flex: none;
+  color: var(--ss-accent);
+}
+
+.ss-excel__controls,
+.ss-excel__filter,
+.ss-excel__controls label {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: var(--ss-space-2);
+}
+
+.ss-excel__controls label {
+  min-width: 0;
+  flex-wrap: nowrap;
+  white-space: nowrap;
+  font-weight: 600;
+}
+
+.ss-excel__book {
+  flex: 1 1 210px;
+}
+
+.ss-excel__controls select {
+  min-width: 0;
+  flex: 1;
+  font-weight: 400;
+}
+
+.ss-excel__provider {
+  max-width: 55%;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-excel__filter {
+  padding: var(--ss-space-3);
+  border: 1px solid var(--ss-accent-border);
+  background: var(--ss-accent-soft);
+  border-radius: var(--ss-radius);
+  overflow-wrap: anywhere;
+}
+
+.ss-excel__result-navigation,
+.ss-excel__source {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+}
+
+.ss-excel__result-tabs {
+  display: flex;
+  flex: 1;
+  gap: var(--ss-space-1);
+  overflow-x: auto;
+  padding: 3px;
+}
+
+.ss-excel__result-tabs button {
+  flex: none;
+  background: var(--ss-surface);
+  max-width: 16rem;
+  padding: var(--ss-space-1) var(--ss-space-2);
+  overflow: hidden;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-sm);
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+  text-overflow: ellipsis;
+  white-space: nowrap;
+}
+
+.ss-excel__result-tabs button[aria-selected="true"] {
+  border-color: var(--ss-accent-border);
+  background: var(--ss-accent-soft);
+  color: var(--ss-text);
+}
+
+.ss-excel__result-panel {
+  display: flex;
+  flex-direction: column;
+  gap: var(--ss-space-2);
+}
+
+.ss-excel__source {
+  flex-wrap: wrap;
+  font-size: var(--ss-text-sm);
+}

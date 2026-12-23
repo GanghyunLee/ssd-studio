@@ -236,7 +236,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
   - Windows: URL을 그대로 `webbrowser.open`(ShellExecute)에 넘긴다. URL은 브라우저 명령줄에 남지만 다른 사용자의 프로세스 명령줄은 관리자만 읽을 수 있다.
   - POSIX: ps나 `/proc/<pid>/cmdline`으로 다른 사용자가 볼 수 없게 URL을 인수로 넘기지 않는다. 0700 임시 디렉터리에 0600 HTML 파일을 만들어 그 `file://` 경로만 넘기고, 그 파일이 부트스트랩 주소로 이동시킨다. 파일은 120초 뒤나 종료 시 지운다.
 - Windows 내장 창은 데이터 디렉터리의 전용 WebView2 프로필(`webview2/`)에서 같은 부트스트랩을 수행한다. 레이아웃과 선택 등 로컬 UI 설정은 이 프로필에 저장한다. 내장 창에 전달하는 부트스트랩 토큰은 첫 사용 즉시 무효화하고 주소를 콘솔·접속 로그·오류에 표시하지 않는다. 브라우저 대체 경로는 별도의 기존 브라우저 부트스트랩 주소를 사용한다. 최상위 탐색은 Studio origin으로 제한하고, Python 브리지와 WebView2의 웹 메시지 및 호스트 객체를 비활성화한다.
-- `/api/**`, `/agent/**`와 모든 WebSocket은 쿠키, `Host`, `Origin`을 검증한다. 다른 웹사이트가 로컬 터미널에 접속하는 것을 막기 위함이다.
+- `/api/**`, `/agent/**`, `/excel-agent/**`와 모든 WebSocket은 쿠키, `Host`, `Origin`을 검증한다. 개발 서버도 같은 경로를 프록시한다. 다른 웹사이트가 로컬 터미널에 접속하는 것을 막기 위함이다.
 - 개발 모드(`--dev`)에서는 Vite(5173) origin을 추가로 허용한다.
 - `sds`는 실행 중인 서버의 `127.0.0.1:<port>` REST API에 별도 `Authorization: Bearer <token>`을 보낸다. 브라우저 사용자가 설정에서 발급하거나 폐기한다. 서버 메모리에 조회 토큰 하나를 두고 재발급·폐기·재시작 시 이전 토큰을 무효화한다. 발급 응답에서만 토큰과 실제 API 포트를 돌려준다. CLI에는 `SDS_TOKEN` 환경 변수 또는 숨김 입력으로 전달한다. Studio가 만드는 터미널·실행 프로세스의 환경에서 `SDS_TOKEN`을 제거한다.
 - 조회 토큰은 `GET /api/studio/projects`, `GET /api/studio/terminals`, `GET /api/studio/environments`, `GET /api/studio/environments/{id}/disks`에만 허용한다. 기존 Host·Origin·Fetch Metadata 검사를 같이 적용한다. Authorization 헤더가 있으면 브라우저 쿠키로 권한을 올리지 않는다. 산출물 관리·실행·배포, 허용 디스크 변경, 승인 응답, 토큰 관리, 터미널 출력과 WebSocket은 기존 사용자 세션이 필요하다. 에이전트 `artifact_run`의 승인·원격 접속 판정은 7.5를 따른다.
@@ -1297,3 +1297,82 @@ AppShell의 상단 탭은 SSD Studio(초기값)와 Excel Studio(실험 중)를 �
 Studio별로 마운트를 유지한다. 숨은 화면은 포커스를 받지 않고 전환만으로 실행을 취소하거나
 SSD의 편집기·미리보기·검토·파일 탭·대화 상태를 초기화하지 않는다. SSD 전용 버튼과
 터미널 환경은 SSD에서만 표시한다. Excel 작업에는 SSD 셸이나 파일 도구를 연결하지 않는다.
+
+### 11.1 Excel Studio 실험 계약
+
+Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는 한 COM
+어댑터를 쓴다. Windows에서 pywin32로 이미 실행 중인 Excel만 연결한다. 전용 STA 작업자
+하나가 COM 객체를 소유하며 열린 통합 문서의 객체 동일성과 불투명 id를 매핑한다.
+파일명·경로·활성 창으로 재결합하지 않는다. 닫히거나 교체되면 실패한다. 새로 열기·저장·
+종료·매크로·임의 수식은 제공하지 않는다.
+
+서버 시작 환경의 SSD_STUDIO_EXCEL_AUTOMATION=1 및 SSD_STUDIO_EXCEL_EXPORT=1은
+각각 자동화와 Studio 데이터 반출에 대한 운영자 허용이다. 기본은 둘 다 꺼짐이다.
+목록도 문서명을 반출하므로 둘 다 허용된 환경에서만 사용한다. 별도 DRM 우회나 자동 판별은
+없으며 승인된 문서만 열린 환경에서 사용한다. 모델은 프롬프트 및 시트명·헤더 등 메타데이터만
+받고 데이터 행과 차트 값은 Studio에만 보낸다. 모델로 메타데이터 전달도 승인된 경우만 쓴다.
+
+인증된 /api/studio/excel 아래 GET /books → [{id,name}], POST /insert
+{book_id,result_id} → {inserted:true}. 모델에는 선택된 통합 문서 안의 시트·열 탐색,
+조회·필터 적용/해제·차트 계획만 제공한다. 서비스는 UsedRange 첫 행을 헤더로 읽고,
+열 이름과 조건(비교, 포함), 집계(count/sum/avg/min/max), 막대/선 유형을 검증·실행한다.
+결과 {id,book_id,sheet,columns,rows,total,chart}에서 chart는 null 또는 "bar"/"line"이며
+차트 데이터는 두 열(범주와 값)이다. 삽입은 사용자가 현재 미리보기 id로 요청한 경우에만
+원래 통합 문서·시트에 수행한다. 결과 캐시는 메모리에서 개수를 제한한다.
+
+내부 services/excel_com.py의 ExcelCom은 같은 작업자에서 동기적으로 books() → list[dict[str,str]]
+(id,name), sheets(book_id) → list[str], read(book_id,sheet) → list[list[object]] (헤더 포함),
+filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 번호에서 Excel 기준
+문자열로의 매핑, 빈 매핑이면 해제), insert(book_id,sheet,kind,labels,values),
+close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
+
+headers(book_id,sheet) → list[object]는 열 탐색용으로 헤더만 읽는다. 전체 조회 상한은
+헤더 포함 10만 셀이다. ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, disabled를
+받아 표·차트 보기와 명시적 삽입 버튼을 제공한다.
+
+### 11.2 Excel 에이전트와 결과 전송
+
+/agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
+AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. Codex는 격리된 동적 도구를
+지원하는 CLI에서만 고정 Sol을 쓴다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
+Claude의 기본 도구는 이 경계에서 제외할 수 없어 제공하지 않는다. 실행 시작 시
+client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
+excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 중 하나다.
+tool_call_completed.content의 JSON에 result_id와 요약만 넣는다. Studio는 인증된
+GET /api/studio/excel/results/{result_id}로 해당 표를 가져온다. filter/clear_filter는
+결과의 filter_action("filter" | "clear_filter" | null) 및 filter_description(string)으로
+미리보기를 표시하고, 사용자가 POST /api/studio/excel/filter {book_id,result_id}로
+확인하면 {applied:true}를 반환한다. 필터 적용 전 헤더를 다시 확인한다. 삽입·필터는
+서버에 남은 해당 결과로만 한 번 실행한다.
+
+### 11.3 승인 환경의 모델 없는 사전 확인
+
+POST /api/studio/excel/inspect {book_id,sheet?}는 시트를 생략하면 시트 목록, 지정하면
+해당 시트의 열 목록을 ExcelResult로 반환한다. 이 경로는 모델을 호출하지 않는다.
+두 정책은 목록과 동일하게 검사한다. DRM 환경에서 자동화와 헤더 반출 허용 여부를
+모델 연동과 분리하여 확인하는 용도다.
+
+### 11.4 변경 대상 확인
+
+표시 중인 통합 문서·워크시트만 지원한다. 동일 이름 문서는 창 번호로 구분한다.
+ExcelCom.sheet_identity(book_id,sheet)는 현재 시트의 IUnknown 참조를 반환한다. 필터·차트
+미리보기는 이 참조를 STA에 보관하고, filter·insert의 keyword-only expected_sheet 인자로
+전달한다. COM 어댑터는 변경할 객체의 동일성을 확인한다. 같은 이름으로 다시 만든 시트에는
+변경을 적용하지 않는다.
+
+### 11.5 결과 탭과 이전 표 참조
+
+같은 Workspace·통합 문서·제공자의 대화에서 실행마다 최신 결과를 별도 탭에 누적한다.
+같은 run_id 안의 중간 탐색 결과는 해당 탭에서 최종 결과로 교체한다. 현재 탭의 표/차트 보기,
+적용 완료 여부를 독립적으로 유지하고 닫을 수 있다. 메모리에 최근 16개 탭까지 유지한다.
+기본 입력은 열린 통합 문서다. 사용자가 선택한 표의 '이 표에서 이어서 조회'를 켜면
+메시지 전송 시 client_context.excel_source_id에 그 결과 id를 고정한다. 탭을 바꾸면
+참조를 해제한다. 모델은 id를 선택하거나 변경하지 못한다. 서버는 원래 통합 문서 id와
+일치하는 캐시된 조회·필터·차트 결과의 표시된 행만 새 입력으로 사용한다. 전체 건수가 더
+많으면 표시된 행 수를 알린다. 만료된 결과는 원본으로 대체하지 않는다.
+
+ExcelResult.can_reference는 이전 표 입력 지원 여부다. 참조 중 sheets는 원래 시트명,
+columns는 결과의 열 이름을 제공하며, query·chart는 이 표에만 적용된다.
+참조 모드에서 필터 변경은 허용하지 않는다. 파생 차트도 첫 원본 시트에만 명시적으로
+삽입한다. 서버는 표와 탐색용 메타데이터를 분리해 각각 최근 16개를 메모리에 둔다.
+문서 변경을 실행한 결과도 읽기 전용으로 남긴다. Studio를 종료하면 모두 비운다.

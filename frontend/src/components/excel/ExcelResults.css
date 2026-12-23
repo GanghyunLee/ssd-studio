@@ -1,0 +1,187 @@
+﻿.excel-results {
+  min-width: 0;
+  overflow: hidden;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius-lg);
+  background: var(--ss-bg-raised);
+  color: var(--ss-text);
+}
+
+.excel-results-header,
+.excel-results-summary,
+.excel-result-tabs {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-3);
+}
+
+.excel-results-header {
+  justify-content: space-between;
+  flex-wrap: wrap;
+  padding: var(--ss-space-3) var(--ss-space-4);
+}
+
+.excel-results-summary {
+  min-width: 0;
+  flex-wrap: wrap;
+}
+
+.excel-results-summary strong {
+  overflow-wrap: anywhere;
+}
+
+.excel-results-summary span,
+.excel-result-note,
+.excel-result-chart figcaption span {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+  font-variant-numeric: tabular-nums;
+}
+
+.excel-result-tabs {
+  padding-inline: var(--ss-space-4);
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.excel-result-tabs button,
+.excel-result-insert {
+  min-height: var(--ss-control-h);
+  padding: var(--ss-space-1) var(--ss-space-3);
+  font: inherit;
+  cursor: pointer;
+}
+
+.excel-result-tabs button {
+  border: 0;
+  border-bottom: 2px solid transparent;
+  background: transparent;
+  color: var(--ss-text-muted);
+}
+
+.excel-result-tabs button[aria-selected="true"] {
+  border-bottom-color: var(--ss-accent);
+  color: var(--ss-accent-strong);
+}
+
+.excel-result-tabs button:hover {
+  background: var(--ss-surface-hover);
+}
+
+.excel-result-insert {
+  border: 1px solid var(--ss-accent-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent-strong);
+}
+
+.excel-result-insert:hover:enabled {
+  background: var(--ss-surface-hover);
+}
+
+.excel-result-insert:disabled {
+  border-color: var(--ss-border);
+  background: var(--ss-surface);
+  color: var(--ss-text-muted);
+  cursor: default;
+}
+
+.excel-results :is(button, [tabindex="0"]):focus-visible {
+  outline: 2px solid var(--ss-focus);
+  outline-offset: -2px;
+}
+
+.excel-result-note {
+  margin: 0;
+  padding: var(--ss-space-2) var(--ss-space-4);
+}
+
+.excel-result-scroll {
+  max-width: 100%;
+  overflow: auto;
+}
+
+.excel-result-table {
+  max-height: 24rem;
+}
+
+.excel-result-table table {
+  width: 100%;
+  border-spacing: 0;
+  text-align: left;
+}
+
+.excel-result-table :is(th, td) {
+  min-width: 4.5rem;
+  max-width: 24rem;
+  border-right: 1px solid var(--ss-border);
+  border-bottom: 1px solid var(--ss-border);
+  padding: var(--ss-space-1) var(--ss-space-3);
+  overflow-wrap: anywhere;
+}
+
+.excel-result-table th {
+  position: sticky;
+  top: 0;
+  background: var(--ss-surface);
+}
+
+.excel-result-table tr:nth-child(even) {
+  background: var(--ss-surface);
+}
+
+.excel-result-number {
+  font-variant-numeric: tabular-nums;
+  text-align: right;
+}
+
+.excel-result-chart {
+  margin: 0;
+  padding: var(--ss-space-3) var(--ss-space-4);
+}
+
+.excel-result-chart figcaption {
+  display: flex;
+  justify-content: space-between;
+  flex-wrap: wrap;
+  gap: var(--ss-space-2);
+  margin-bottom: var(--ss-space-2);
+  font-weight: 600;
+}
+
+.excel-result-chart svg {
+  display: block;
+  width: 100%;
+  height: 258px;
+  background: var(--ss-bg);
+  border-radius: var(--ss-radius);
+}
+
+.excel-result-chart text {
+  fill: var(--ss-text-muted);
+  font-size: var(--ss-text-xs);
+}
+
+.excel-result-gridline {
+  stroke: var(--ss-border-strong);
+  stroke-dasharray: 3 4;
+}
+
+.excel-result-zero {
+  stroke: var(--ss-text-muted);
+}
+
+.excel-result-line {
+  fill: none;
+  stroke: var(--ss-accent);
+  stroke-width: 2;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.excel-result-point :is(rect, circle) {
+  fill: var(--ss-accent);
+}
+
+.excel-result-point[data-negative="true"] rect {
+  fill: var(--ss-loc-local);
+}

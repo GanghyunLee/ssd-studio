@@ -8,6 +8,9 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 **현재 단계: MVP.** 프로젝트·Worktree 관리, 공유 터미널(PowerShell, CMD, Git Bash, WSL2, SSH), 실행 파일(CLI 산출물) 실행, 에이전트 연동이 동작한다.
 0.0.2부터 Codex SDK 채팅, Worktree 변경분 검토, 로컬 개발 서버 미리보기를 지원한다. Windows 내장 창, `sds` 조회 CLI와 [격리된 QEMU 가상 머신](#격리된-qemu-가상-머신)도 제공한다. [SSD 동결건조](#ssd-동결건조)로 NVMe 관리 명령 응답을 저장하고 재현할 수 있다.
 
+**Excel Studio는 실험 중이다.** Windows에서 사용자가 이미 열어 둔 통합 문서를 대상으로 한다.
+자동화와 데이터 반출은 기본적으로 꺼져 있다. [활성화 방법과 사내 DRM 검증 절차](docs/excel-studio.md)를 먼저 확인한다.
+
 ## Windows 테스트판 다운로드
 
 Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 `win-x64.zip`을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 서버 준비가 끝나면 콘솔 창 없이 Studio가 내장 창에 열린다. Python, Node.js, uv 없이 실행할 수 있다.

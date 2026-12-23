@@ -20,14 +20,17 @@ from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ssd_studio.agent.excel import ExcelHub
 from ssd_studio.agent.gateway_budget import GatewayBudget, GatewayBudgetReader
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
 from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
 from ssd_studio.api.errors import error_response
+from ssd_studio.api.excel import excel_router
 from ssd_studio.errors import InvalidRequestError, StudioError
 from ssd_studio.services import StudioServices
 from ssd_studio.services.environments import EnvironmentService
+from ssd_studio.services.excel import ExcelService
 
 logger = logging.getLogger(__name__)
 
@@ -230,6 +233,17 @@ def install_agent(
     # 하위 앱도 요청마다 같은 검사를 하지만, 인증되지 않은 요청이 Runtime 생성을 일으키지 않게
     # 디스패처 앞에서 먼저 막는다.
     app.mount(MOUNT_PATH, auth.protect(AgentDispatcher(hub)), name="agent")
+    excel = ExcelService()
+    excel_hub = ExcelHub(
+        services,
+        data_dir=data_dir,
+        authenticator=StudioAuthenticator(auth),
+        providers=providers,
+        excel=excel,
+    )
+    app.include_router(excel_router(excel), dependencies=[Depends(auth.require_session)])
+    app.mount("/excel-agent", auth.protect(AgentDispatcher(excel_hub)), name="excel-agent")
+    app.state.excel_hub = excel_hub
 
     outer = app.router.lifespan_context
 
@@ -239,7 +253,11 @@ def install_agent(
             try:
                 yield
             finally:
-                await hub.aclose()
+                try:
+                    await excel_hub.aclose()
+                    await excel.aclose()
+                finally:
+                    await hub.aclose()
 
     app.router.lifespan_context = lifespan
     app.state.agent_hub = hub

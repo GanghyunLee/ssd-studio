@@ -1,0 +1,433 @@
+"""Excel 계획 검증, 조회와 명시적 문서 변경. COM과 결과 캐시는 한 STA에서만 쓴다."""
+
+from __future__ import annotations
+
+import asyncio
+import math
+import os
+from collections import OrderedDict
+from collections.abc import Callable
+from concurrent.futures import ThreadPoolExecutor
+from dataclasses import dataclass
+from typing import Annotated, Literal, Protocol, Self
+from uuid import uuid4
+
+from pydantic import BaseModel, ConfigDict, Field, model_validator
+
+from ssd_studio.errors import (
+    ConflictError,
+    InvalidRequestError,
+    NotFoundError,
+    StudioError,
+    UnavailableError,
+)
+from ssd_studio.services.excel_com import ExcelCom
+
+type Cell = str | float | int | bool | None
+type Name = Annotated[str, Field(min_length=1, max_length=255)]
+type Chart = Literal["bar", "line"]
+MAX_ROWS = 500
+MAX_POINTS = 100
+MAX_RESULTS = 16
+
+
+class ExcelPort(Protocol):
+    def books(self) -> list[dict[str, str]]: ...
+    def sheets(self, book_id: str) -> list[str]: ...
+    def sheet_identity(self, book_id: str, sheet: str) -> object: ...
+    def headers(self, book_id: str, sheet: str) -> list[object]: ...
+    def read(self, book_id: str, sheet: str) -> list[list[object]]: ...
+    def filter(
+        self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
+    ) -> None: ...
+    def insert(
+        self,
+        book_id: str,
+        sheet: str,
+        kind: str,
+        labels: list[str],
+        values: list[float],
+        *,
+        expected_sheet: object,
+    ) -> None: ...
+    def close(self) -> None: ...
+
+
+class Condition(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
+    column: Name
+    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "contains"]
+    value: Annotated[str, Field(max_length=240)] | float | int
+
+    @model_validator(mode="after")
+    def validate_operand(self) -> Self:
+        if self.op == "contains" and (not isinstance(self.value, str) or not self.value):
+            raise ValueError("contains needs nonempty text")
+        if self.op in {"gt", "gte", "lt", "lte"} and isinstance(self.value, str):
+            raise ValueError("Ordering requires a number")
+        return self
+
+    def matches(self, value: Cell) -> bool:
+        if isinstance(self.value, str):
+            text = "" if value is None else str(value).casefold()
+            needle = self.value.casefold()
+            if self.op == "contains":
+                return needle in text
+            return (text == needle) == (self.op == "eq")
+        if not isinstance(value, (float, int)) or isinstance(value, bool):
+            return self.op == "ne"
+        return {
+            "eq": value == self.value,
+            "ne": value != self.value,
+            "gt": value > self.value,
+            "gte": value >= self.value,
+            "lt": value < self.value,
+            "lte": value <= self.value,
+        }[self.op]
+
+    def criterion(self) -> str:
+        value = str(self.value).replace("~", "~~").replace("*", "~*").replace("?", "~?")
+        if self.op == "contains":
+            return f"=*{value}*"
+        return {"eq": "=", "ne": "<>", "gt": ">", "gte": ">=", "lt": "<", "lte": "<="}[
+            self.op
+        ] + value
+
+
+class ExcelPlan(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    action: Literal["sheets", "columns", "query", "filter", "clear_filter", "chart"]
+    sheet: Name | None = None
+    columns: list[Name] = Field(default_factory=list, max_length=64)
+    conditions: list[Condition] = Field(default_factory=list, max_length=12)
+    group_by: Name | None = None
+    measure: Name | None = None
+    aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
+    chart: Chart | None = None
+
+    @model_validator(mode="after")
+    def validate_plan(self) -> Self:
+        if (self.action == "sheets") != (self.sheet is None):
+            raise ValueError("Specify a sheet except when listing sheets")
+        if (self.action == "chart") != (self.chart is not None):
+            raise ValueError("Only chart requests require chart type")
+        if self.action not in {"query", "chart"} and (
+            self.columns or self.group_by or self.measure or self.aggregate
+        ):
+            raise ValueError("Projection and aggregation require query or chart")
+        if self.action in {"sheets", "columns", "clear_filter"} and self.conditions:
+            raise ValueError("Unexpected conditions")
+        if self.action == "filter":
+            if not self.conditions or len({c.column for c in self.conditions}) != len(
+                self.conditions
+            ):
+                raise ValueError("Filter requires one condition per filtered column")
+            if any(len(c.criterion()) > 255 for c in self.conditions):
+                raise ValueError("Excel filter criterion too long")
+        if self.aggregate:
+            if self.columns or (self.aggregate != "count") != bool(self.measure):
+                raise ValueError("Omit columns. Supply measure except for row count")
+            if self.chart and not self.group_by:
+                raise ValueError("Group chart values by a category")
+        elif self.group_by or self.measure or (self.chart and len(self.columns) != 2):
+            raise ValueError("For raw charts supply columns [category, numeric value]")
+        if len(set(self.columns)) != len(self.columns):
+            raise ValueError("Duplicate projection")
+        return self
+
+
+class ExcelResult(BaseModel):
+    id: str = Field(default_factory=lambda: uuid4().hex)
+    book_id: str
+    sheet: str | None
+    columns: list[str]
+    rows: list[list[Cell]]
+    total: int
+    can_reference: bool = False
+    chart: Chart | None = None
+    filter_action: Literal["filter", "clear_filter"] | None = None
+    filter_description: str = ""
+
+
+@dataclass
+class _Preview:
+    result: ExcelResult
+    headers: list[str]
+    criteria: dict[int, str] | None = None
+    sheet_identity: object | None = None
+    consumed: bool = False
+
+
+def _cell(value: object) -> Cell:
+    if value is None or isinstance(value, (str, bool, int)):
+        return value
+    if isinstance(value, float) and math.isfinite(value):
+        return value
+    raise InvalidRequestError("지원하지 않는 셀 값이 있습니다.")
+
+
+def _headers(raw: list[object]) -> list[str]:
+    names = [str(item).strip() if item is not None else "" for item in raw]
+    if not names or len(names) > 256 or any(not name or len(name) > 255 for name in names):
+        raise InvalidRequestError(
+            "첫 행에 빈칸 없이 열 이름을 지정하세요 (최대 256열, 이름 255자)."
+        )
+    if len(set(names)) != len(names):
+        raise InvalidRequestError("첫 행에 중복된 열 이름이 있습니다.")
+    return names
+
+
+def _number(value: Cell) -> float:
+    if isinstance(value, bool) or not isinstance(value, (int, float)) or not math.isfinite(value):
+        raise InvalidRequestError("값 열에 숫자가 아닌 셀이 있습니다.")
+    return float(value)
+
+
+def _project(
+    plan: ExcelPlan, names: list[str], data: list[list[Cell]]
+) -> tuple[list[str], list[list[Cell]]]:
+    if not plan.aggregate:
+        columns = plan.columns or names
+        indices = [names.index(name) for name in columns]
+        return columns, [[row[i] for i in indices] for row in data]
+
+    category = names.index(plan.group_by) if plan.group_by else None
+    measure = names.index(plan.measure) if plan.measure else None
+    # Python treats boolean True and numeric 1 as the same key. Excel does not.
+    groups: dict[tuple[bool, Cell], list[float]] = {}
+    if category is None:
+        groups[False, None] = []
+    for row in data:
+        key = row[category] if category is not None else None
+        values = groups.setdefault((isinstance(key, bool), key), [])
+        if measure is None:
+            values.append(1)
+        elif row[measure] is not None:
+            values.append(_number(row[measure]))
+    rows: list[list[Cell]] = []
+    for (_, key), values in groups.items():
+        value: Cell = None
+        if plan.aggregate == "count":
+            value = len(values)
+        elif values:
+            if plan.aggregate == "min":
+                value = min(values)
+            elif plan.aggregate == "max":
+                value = max(values)
+            else:
+                value = _number(sum(values))
+                if plan.aggregate == "avg":
+                    value /= len(values)
+        rows.append([key, value] if plan.group_by else [value])
+    label = f"{plan.aggregate}({plan.measure or '*'})"
+    if label == plan.group_by or len(label) > 255:
+        label = plan.aggregate if plan.group_by != plan.aggregate else f"{plan.aggregate} 결과"
+    return ([plan.group_by, label] if plan.group_by else [label]), rows
+
+
+def _preview(
+    port: ExcelPort, book_id: str, plan: ExcelPlan, previous: ExcelResult | None
+) -> _Preview:
+    sheet = plan.sheet
+    if sheet is None:
+        sheets = [previous.sheet] if previous else port.sheets(book_id)
+        return _Preview(
+            ExcelResult(
+                book_id=book_id,
+                sheet=None,
+                columns=["시트"],
+                rows=[[name] for name in sheets[:MAX_ROWS]],
+                total=len(sheets),
+            ),
+            [],
+        )
+    if plan.action == "columns":
+        headers = previous.columns if previous else _headers(port.headers(book_id, sheet))
+        return _Preview(
+            ExcelResult(
+                book_id=book_id,
+                sheet=sheet,
+                columns=["열"],
+                rows=[[name] for name in headers],
+                total=len(headers),
+            ),
+            headers,
+        )
+    if previous:
+        headers = previous.columns
+        sources = previous.rows
+    else:
+        raw = port.read(book_id, sheet)
+        if not raw:
+            raise InvalidRequestError("데이터가 없습니다.")
+        headers = _headers(raw[0])
+        sources = raw[1:]
+    requested = [*plan.columns, plan.group_by, plan.measure, *(c.column for c in plan.conditions)]
+    if any(name and name not in headers for name in requested):
+        raise InvalidRequestError("열 이름을 확인하세요.")
+    checks = [(headers.index(c.column), c) for c in plan.conditions]
+    data: list[list[Cell]] = []
+    for source in sources:
+        if len(source) != len(headers):
+            raise InvalidRequestError("행의 열 수가 다릅니다.")
+        row = [_cell(item) for item in source]
+        if (previous or any(v is not None for v in row)) and all(
+            c.matches(row[i]) for i, c in checks
+        ):
+            data.append(row)
+    columns, rows = _project(plan, headers, data)
+    if plan.chart:
+        if not 1 <= len(rows) <= MAX_POINTS:
+            raise InvalidRequestError(
+                "차트에는 1~100개 항목이 필요합니다. 조건이나 집계를 조정하세요."
+            )
+        for row in rows:
+            _number(row[1])
+            if row[0] is None or not str(row[0]).strip():
+                raise InvalidRequestError("차트 범주에 빈 셀이 있습니다.")
+    visible = rows[: min(MAX_ROWS, 10000 // len(columns))]
+    if sum(len(v) for r in visible for v in r if isinstance(v, str)) > 500_000:
+        raise InvalidRequestError("표시할 텍스트가 너무 많습니다. 열이나 조건을 좁혀 주세요.")
+    result = ExcelResult(
+        book_id=book_id,
+        sheet=sheet,
+        columns=columns,
+        rows=visible,
+        total=len(rows),
+        chart=plan.chart,
+        can_reference=True,
+    )
+    if plan.action in ("filter", "clear_filter"):
+        result.filter_action = plan.action
+        result.filter_description = (
+            " · ".join(f"{c.column} {c.criterion()}" for _, c in checks) or "전체 필터 해제"
+        )
+        return _Preview(result, headers, {i + 1: c.criterion() for i, c in checks})
+    return _Preview(result, headers)
+
+
+class ExcelService:
+    def __init__(self, factory: Callable[[], ExcelPort] = ExcelCom):
+        self._automation = os.getenv("SSD_STUDIO_EXCEL_AUTOMATION") == "1"
+        self._export = os.getenv("SSD_STUDIO_EXCEL_EXPORT") == "1"
+        self._factory = factory
+        self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="excel-sta")
+        self._port: ExcelPort | None = None
+        self._results: OrderedDict[str, _Preview] = OrderedDict()
+        # Intermediate sheets/columns probes should not displace data tabs.
+        self._metadata: OrderedDict[str, _Preview] = OrderedDict()
+
+    def check_policy(self) -> None:
+        if not self._automation:
+            raise UnavailableError(
+                "Excel 자동화가 꺼져 있습니다. SSD_STUDIO_EXCEL_AUTOMATION 설정을 확인하세요."
+            )
+        if not self._export:
+            raise UnavailableError(
+                "Studio 데이터 반출이 꺼져 있습니다. SSD_STUDIO_EXCEL_EXPORT 설정을 확인하세요."
+            )
+
+    async def _call[T](self, operation: Callable[[ExcelPort], T]) -> T:
+        self.check_policy()
+
+        def execute() -> T:
+            try:
+                if self._port is None:
+                    self._port = self._factory()
+                return operation(self._port)
+            except StudioError as error:
+                # Keep worker frames containing COM references on their owning STA.
+                failure = error.with_traceback(None)
+            except RuntimeError as error:
+                failure = UnavailableError(str(error))
+            raise failure
+
+        return await asyncio.get_running_loop().run_in_executor(self._worker, execute)
+
+    async def books(self) -> list[dict[str, str]]:
+        return await self._call(lambda port: port.books())
+
+    async def plan(
+        self, book_id: str, plan: ExcelPlan, *, source_id: str | None = None
+    ) -> ExcelResult:
+        def run(port: ExcelPort) -> ExcelResult:
+            previous = self._get(source_id) if source_id is not None else None
+            pin = plan.sheet if plan.action not in ("columns", "sheets") else None
+            if previous:
+                if previous.result.book_id != book_id:
+                    raise ConflictError("다른 통합 문서의 결과입니다.")
+                if not previous.result.can_reference or plan.action in ("filter", "clear_filter"):
+                    raise InvalidRequestError("이전 표에서는 조회와 차트만 지원합니다.")
+                pin = previous.result.sheet
+                if plan.sheet and plan.sheet != pin:
+                    raise InvalidRequestError("참조 중인 표의 시트만 지정할 수 있습니다.")
+            identity = port.sheet_identity(book_id, pin) if pin else None
+            if previous and identity != previous.sheet_identity:
+                raise ConflictError("참조한 시트가 교체됐습니다.")
+            preview = _preview(port, book_id, plan, previous.result if previous else None)
+            if previous:
+                preview.headers = previous.headers
+            if pin:
+                if identity != port.sheet_identity(book_id, pin):
+                    raise ConflictError("조회 도중 시트가 교체됐습니다. 다시 요청하세요.")
+                preview.sheet_identity = identity
+            cache = self._results if preview.result.can_reference else self._metadata
+            cache[preview.result.id] = preview
+            if len(cache) > MAX_RESULTS:
+                cache.popitem(last=False)
+            return preview.result.model_copy(deep=True)
+
+        return await self._call(run)
+
+    def _get(self, result_id: str) -> _Preview:
+        cache = self._metadata if result_id in self._metadata else self._results
+        preview = cache.get(result_id)
+        if preview is None:
+            raise NotFoundError("결과가 만료됐습니다. 다시 요청하세요.")
+        cache.move_to_end(result_id)
+        return preview
+
+    async def result(self, result_id: str) -> ExcelResult:
+        return await self._call(lambda _: self._get(result_id).result.model_copy(deep=True))
+
+    async def apply(self, book_id: str, result_id: str, *, insert: bool) -> None:
+        def commit(port: ExcelPort) -> None:
+            preview = self._get(result_id)
+            result = preview.result
+            sheet = result.sheet
+            if not sheet or result.book_id != book_id:
+                raise ConflictError("선택한 통합 문서의 결과가 아닙니다.")
+            if not (result.chart if insert else result.filter_action):
+                raise InvalidRequestError("요청한 작업을 지원하지 않는 결과입니다.")
+            if preview.consumed:
+                raise ConflictError("이미 실행을 요청한 결과입니다. Excel에서 확인하세요.")
+            if _headers(port.headers(book_id, sheet)) != preview.headers:
+                raise ConflictError("열이 변경됐습니다. 다시 요청하세요.")
+            # COM 실패는 일부 변경이 이미 반영됐을 수도 있어 재전송하지 않는다.
+            preview.consumed = True
+            if insert and result.chart:
+                port.insert(
+                    book_id,
+                    sheet,
+                    result.chart,
+                    [str(r[0]) for r in result.rows],
+                    [_number(r[1]) for r in result.rows],
+                    expected_sheet=preview.sheet_identity,
+                )
+            elif preview.criteria is not None:
+                port.filter(book_id, sheet, preview.criteria, expected_sheet=preview.sheet_identity)
+
+        await self._call(commit)
+
+    async def aclose(self) -> None:
+        def release() -> None:
+            self._results.clear()
+            self._metadata.clear()
+            if self._port is not None:
+                self._port.close()
+                self._port = None
+
+        try:
+            await asyncio.get_running_loop().run_in_executor(self._worker, release)
+        finally:
+            self._worker.shutdown(wait=False)

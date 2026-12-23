@@ -60,6 +60,27 @@ export const STUDIO_API_BASE = "/api/studio";
 
 const seg = encodeURIComponent;
 
+export interface ExcelBook {
+  id: string;
+  name: string;
+}
+
+export interface ExcelResult {
+  id: string;
+  book_id: string;
+  sheet: string | null;
+  columns: string[];
+  rows: (string | number | boolean | null)[][];
+  total: number;
+  chart: "bar" | "line" | null;
+}
+
+export type ExcelResultRecord = ExcelResult & {
+  can_reference?: boolean;
+  filter_action?: "filter" | "clear_filter" | null;
+  filter_description?: string;
+};
+
 function vmTargetInput(target: VmTarget) {
   return { environment_id: target.id, target_version: target.target_version };
 }
@@ -90,6 +111,16 @@ export function createStudioApi(http: HttpClient) {
     prepareUpdate: (version: string) => http.post<PreparedUpdate>("/updates/prepare", { version }),
     applyUpdate: (version: string, confirmStop: boolean) =>
       http.post<null>("/updates/apply", { version, confirm_stop: confirmStop }),
+
+    listExcelBooks: () => http.get<ExcelBook[]>("/excel/books"),
+    getExcelResult: (id: string, signal?: AbortSignal) =>
+      http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { signal }),
+    inspectExcelBook: (bookId: string, sheet?: string, signal?: AbortSignal) =>
+      http.post<ExcelResultRecord>("/excel/inspect", { book_id: bookId, sheet }, { signal }),
+    insertExcelChart: (bookId: string, resultId: string) =>
+      http.post<{ inserted: true }>("/excel/insert", { book_id: bookId, result_id: resultId }),
+    applyExcelFilter: (bookId: string, resultId: string) =>
+      http.post<{ applied: true }>("/excel/filter", { book_id: bookId, result_id: resultId }),
 
     // Projects and workspaces
     listProjects: (signal?: AbortSignal) => http.get<Project[]>("/projects", { signal }),
