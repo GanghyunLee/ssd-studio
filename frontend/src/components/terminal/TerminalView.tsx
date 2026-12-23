@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { Unplug } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Terminal } from "../../api";
 import { TerminalSocket, type TerminalConnectionState } from "../../api/terminalSocket";
 import type { ResolvedTheme } from "../../state/preferences";
@@ -63,11 +63,14 @@ export function TerminalView(props: TerminalViewProps) {
   const { terminal, querySocketUrl, active, focusRequest, fontSize, theme } = props;
   const { api, createSocket, session } = useStudioDeps();
   const containerRef = useRef<HTMLDivElement>(null);
+  const passwordRef = useRef<HTMLInputElement>(null);
+  const hadPassword = useRef(false);
   const xtermRef = useRef<XTerm | null>(null);
   const fitRef = useRef<(() => void) | null>(null);
   const socketRef = useRef<TerminalSocket | null>(null);
   const callbacks = useRef(props);
   const [connection, setConnection] = useState<TerminalConnectionState>("connecting");
+  const attempt = !querySocketUrl && connection === "open" ? terminal.ssh_password_attempt : null;
   const [rejected, setRejected] = useState<string | null>(null);
   const rejectedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   const initial = useRef({ fontSize, theme });
@@ -168,6 +171,7 @@ export function TerminalView(props: TerminalViewProps) {
     // the program asked for them. Not so for replies to queries in the replayed scrollback: those
     // were answered long ago. Only rejections of what the user typed or pasted are explained.
     const dataSubscription = xterm.onData((data) => {
+      if (passwordRef.current) return;
       if (isTerminalReply(data)) {
         if (replay.dropsReplies()) return;
       } else {
@@ -238,14 +242,59 @@ export function TerminalView(props: TerminalViewProps) {
   }, [active]);
 
   useEffect(() => {
-    if (active && focusRequest > 0) xtermRef.current?.focus();
+    if (active && focusRequest > 0) (passwordRef.current ?? xtermRef.current)?.focus();
     // Only a request for this terminal moves focus (not its activation: arrow keys in the tab
     // list show a terminal while focus stays on the tabs).
   }, [focusRequest]);
 
+  useLayoutEffect(() => {
+    const input = passwordRef.current;
+    const focused = document.activeElement;
+    if (active && (focused === document.body || focused === xtermRef.current?.textarea)) {
+      if (input) input.focus();
+      else if (hadPassword.current) xtermRef.current?.focus();
+    }
+    hadPassword.current = !!input;
+  }, [attempt, active]);
+
   return (
     <div className="ss-terminal-view" data-theme={theme}>
-      <div ref={containerRef} className="ss-terminal-view__xterm" />
+      <div ref={containerRef} className="ss-terminal-view__xterm"
+        onFocus={() => passwordRef.current?.focus()} />
+      {attempt && (
+        <label className="ss-terminal-password" key={attempt}>
+          SSH 비밀번호 ({attempt}/5)
+          <input
+            ref={passwordRef}
+            className="ss-input"
+            type="password"
+            lang="en"
+            autoCapitalize="off"
+            autoComplete="off"
+            spellCheck={false}
+            placeholder="입력 후 Enter"
+            maxLength={4096}
+            onKeyDown={(event) => {
+              const field = event.currentTarget;
+              if (event.nativeEvent.isComposing || field.readOnly) return;
+              if (event.key === "Enter") {
+                event.preventDefault();
+                if (socketRef.current?.submitSshPassword(attempt, field.value)) {
+                  field.value = "";
+                  field.readOnly = true;
+                }
+              } else if (event.ctrlKey && event.key.toLowerCase() === "c" &&
+                field.selectionStart === field.selectionEnd) {
+                event.preventDefault();
+                field.value = "";
+                socketRef.current?.sendInput("\x03");
+              } else {
+                preferEnglishKey(event);
+              }
+            }}
+          />
+        </label>
+      )}
       {active && connection === "reconnecting" && (
         <div className="ss-terminal-view__connection" role="status">
           <Unplug size={13} aria-hidden />
@@ -262,4 +311,18 @@ export function TerminalView(props: TerminalViewProps) {
       )}
     </div>
   );
+}
+
+// Some IMEs still intercept the first letter in a native password field. Handle only
+// physical letter keys before composition starts. Pasted passwords are never rewritten.
+function preferEnglishKey(event: KeyboardEvent<HTMLInputElement>) {
+  if (event.key !== "Process" || !/^Key[A-Z]$/.test(event.code) ||
+      event.ctrlKey || event.altKey || event.metaKey) return;
+  event.preventDefault();
+  const input = event.currentTarget;
+  const upper = event.shiftKey !== event.getModifierState("CapsLock");
+  const letter = event.code.slice(3);
+  if (input.value.length < input.maxLength || input.selectionStart !== input.selectionEnd) {
+    input.setRangeText(upper ? letter : letter.toLowerCase(), input.selectionStart!, input.selectionEnd!, "end");
+  }
 }

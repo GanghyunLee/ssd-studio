@@ -1766,6 +1766,9 @@ def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[
         for tool in tools:
             if tool.name.startswith(("terminal_", "artifact_")):
                 tool.defer_loading = True  # pyright: ignore[reportAttributeAccessIssue]
+            elif tool.name == "exec_command":
+                # Local LLM의 기본 도구는 컨텍스트에서 빠지면 ToolSearch로 복구할 수 없다.
+                tool.prioritize_context = True  # pyright: ignore[reportAttributeAccessIssue]
     return tools
 
 

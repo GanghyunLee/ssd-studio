@@ -40,7 +40,7 @@ OPENAI = OpenAIProvider.model_validate(
 
 def test_prompts_are_packaged_with_the_module() -> None:
     prompts = resources.files("ssd_studio.agent").joinpath("prompts")
-    for name in ("domain", "claude", "codex", "loop", "workflow"):
+    for name in ("domain", "claude", "codex", "loop", "local", "workflow"):
         assert prompts.joinpath(f"{name}.md").is_file()
     assert load_prompt("domain").startswith("# SSD Studio")
 
@@ -99,12 +99,13 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     ]
     system = studio.split("## System\n", 1)[1].split("## Doing tasks\n", 1)[0]
     assert capabilities_section() in system
-    assert load_prompt(kind if kind in ("claude", "codex") else "loop") in system
+    assert load_prompt("loop" if kind == "openai" else kind) in system
     assert ("delegate_task" in system) == (kind in ("claude", "codex", "local"))
     assert ("ToolSearch" in system) == (kind == "local")
+    assert (load_prompt("local") in system) == (kind == "local")
     if kind == "local":
-        assert "If `ToolSearch` is available" in system
-        assert "If available, use `delegate_task` without `target` for same-model" in system
+        assert "select:terminal_list,terminal_open" in system
+        assert "`delegate_task` without `target` uses this model" in system
         assert "investigation, review, or fixture QA" in system
     doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
     assert doing_tasks.count("### Context management") == 1

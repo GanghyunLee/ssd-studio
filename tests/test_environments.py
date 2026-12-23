@@ -172,12 +172,13 @@ def test_ssh_launch_specs(environments: EnvironmentService) -> None:
     )
     env, spec = environments.terminal_launch(f"ssh:{host.id}", "ignored")
     assert env.id == f"ssh:{host.id}"
-    assert spec.argv == [ssh, "-tt", "-p", "2200", "-i", "key file", "-l", "me", "--", "lab"]
+    interactive = [ssh, "-tt", "-o", "NumberOfPasswordPrompts=5"]
+    assert spec.argv == [*interactive, "-p", "2200", "-i", "key file", "-l", "me", "--", "lab"]
     assert spec.cwd is None and spec.shell_family == "posix"
 
     plain = environments.create_ssh_host(SshHostSpec(name="p", host="alias"))
     _, spec = environments.terminal_launch(f"ssh:{plain.id}", None)
-    assert spec.argv == [ssh, "-tt", "--", "alias"]  # 기본 포트는 넘기지 않는다(ssh_config 존중)
+    assert spec.argv == [*interactive, "--", "alias"]  # 기본 포트는 넘기지 않는다(ssh_config 존중)
 
     exec_spec = environments.exec_launch(f"ssh:{host.id}", "ls -la", "/srv/my dir")
     assert exec_spec.argv[:5] == [ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15"]

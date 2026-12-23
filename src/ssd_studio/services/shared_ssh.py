@@ -3,7 +3,7 @@
 from __future__ import annotations
 
 import asyncio
-from collections.abc import AsyncIterator, Awaitable, Callable
+from collections.abc import AsyncIterator, Awaitable, Callable, Sequence
 from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -13,6 +13,8 @@ from ssd_studio.models import SshHost
 
 if TYPE_CHECKING:
     import asyncssh
+
+MAX_PASSWORD_ATTEMPTS = 5
 
 
 class SharedSshHost:
@@ -46,13 +48,47 @@ class SharedSshHost:
     @asynccontextmanager
     async def shell(
         self,
-        password: Callable[[], Awaitable[str]],
+        password: Callable[[int], Awaitable[str]],
         size: tuple[int, int],
         *,
         on_target: Callable[[SshHost], None],
     ) -> AsyncIterator[asyncssh.SSHClientProcess[bytes]]:
         import asyncssh
 
+        class LoginClient(asyncssh.SSHClient):
+            attempts = 0
+            # Stop if the server rejects keyboard-interactive without asking for a password.
+            keyboard_started_at = -1
+
+            async def password_auth_requested(self) -> str | None:
+                if self.attempts >= MAX_PASSWORD_ATTEMPTS:
+                    return None
+                self.attempts += 1
+                return await password(self.attempts)
+
+            def kbdint_auth_requested(self) -> str | None:
+                if (
+                    self.attempts >= MAX_PASSWORD_ATTEMPTS
+                    or self.keyboard_started_at == self.attempts
+                ):
+                    return None
+                self.keyboard_started_at = self.attempts
+                return ""
+
+            async def kbdint_challenge_received(
+                self, name: str, instructions: str, lang: str, prompts: Sequence[tuple[str, bool]]
+            ) -> list[str] | None:
+                if not prompts:
+                    return []
+                if len(prompts) != 1 or prompts[0][1]:
+                    return None
+                prompt = prompts[0][0].lower()
+                if "password" not in prompt and "passcode" not in prompt:
+                    return None
+                answer = await self.password_auth_requested()
+                return [answer] if answer is not None else None
+
+        client = LoginClient()
         owner = asyncio.current_task()
         assert owner is not None and self.host.user
         if self._closed:
@@ -74,7 +110,7 @@ class SharedSshHost:
                     known_hosts=[str(path) for path in known_hosts],
                     client_keys=[target.identity_file] if target.identity_file else (),
                     agent_forwarding=False,
-                    password=password,
+                    client_factory=lambda: client,
                     preferred_auth="publickey,keyboard-interactive,password",
                     login_timeout=120,
                     keepalive_interval=15,
@@ -101,6 +137,11 @@ class SharedSshHost:
                 "~/.ssh/known_hosts를 확인하세요."
             ) from exc
         except asyncssh.PermissionDenied as exc:
+            if client.attempts >= MAX_PASSWORD_ATTEMPTS:
+                raise UnavailableError(
+                    f"SSH 인증에 {MAX_PASSWORD_ATTEMPTS}회 실패했습니다. "
+                    "사용자와 인증 방식을 확인하세요."
+                ) from exc
             raise UnavailableError(
                 "SSH 인증에 실패했습니다. 사용자와 인증 방식을 확인하세요."
             ) from exc

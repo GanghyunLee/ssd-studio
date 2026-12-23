@@ -19,7 +19,7 @@ from functools import partial
 from typing import Annotated, Any, Literal
 
 from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, ConfigDict, Field, TypeAdapter, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, TypeAdapter, ValidationError
 
 from ssd_studio.errors import ConflictError, NotFoundError, StudioError
 from ssd_studio.models import Terminal
@@ -89,14 +89,21 @@ class _InputMessage(_Request):
     data: str
 
 
+class _PasswordMessage(_Request):
+    type: Literal["ssh_password"]
+    attempt: int = Field(strict=True, ge=1)
+    data: SecretStr = Field(max_length=4096)
+
+
 class _ResizeMessage(_Request):
     type: Literal["resize"]
     cols: Cols
     rows: Rows
 
 
-_client_message = TypeAdapter[_InputMessage | _ResizeMessage](
-    Annotated[_InputMessage | _ResizeMessage, Field(discriminator="type")]
+_ClientMessage = _InputMessage | _PasswordMessage | _ResizeMessage
+_client_message = TypeAdapter[_ClientMessage](
+    Annotated[_ClientMessage, Field(discriminator="type")]
 )
 
 
@@ -174,6 +181,7 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
             subscription,
             partial(terminals.write_user_input, terminal_id),
             partial(terminals.resize, terminal_id),
+            submit_password=partial(terminals.submit_ssh_password, terminal_id),
         )
         await connection.run()
 
@@ -208,12 +216,15 @@ class _Connection:
         write_input: Callable[[str], Awaitable[None]],
         resize: Callable[[int, int], None],
         finish: Callable[[], bool] | None = None,
+        *,
+        submit_password: Callable[[int, str], None] | None = None,
     ) -> None:
         self._websocket = websocket
         self._subscription = subscription
         self._write_input = write_input
         self._resize = resize
         self._finish = finish
+        self._submit_password = submit_password
         # 두 루프가 모두 보낸다(출력/상태, input_rejected). 프레임이 섞이지 않게 직렬화한다.
         self._send_lock = asyncio.Lock()
 
@@ -290,6 +301,10 @@ class _Connection:
             try:
                 if isinstance(parsed, _InputMessage):
                     await self._write_input(parsed.data)
+                elif isinstance(parsed, _PasswordMessage):
+                    if self._submit_password is None:
+                        return WS_CLOSE_INVALID_MESSAGE, "invalid message"
+                    self._submit_password(parsed.attempt, parsed.data.get_secret_value())
                 else:
                     self._resize(parsed.cols, parsed.rows)
             except ConflictError as exc:
@@ -298,3 +313,5 @@ class _Connection:
                     await self._send({"type": "input_rejected", "reason": exc.code})
             except NotFoundError:
                 return 1000, "terminal closed"  # 터미널이 방금 닫혔다
+            finally:
+                del parsed, text, message

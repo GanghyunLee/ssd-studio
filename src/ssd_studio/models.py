@@ -192,6 +192,7 @@ class Terminal(_Model):
     require_disk_inventory: bool = False
     host_changed: bool = False
     ssh_start_error: str | None = None
+    ssh_password_attempt: int | None = None
     vm_id: str | None = None
     artifact_id: str | None = None
     command: str | None = None

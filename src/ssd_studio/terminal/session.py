@@ -489,6 +489,8 @@ class TerminalSession:
         )
 
     def start(self) -> None:
+        if isinstance(self._proc, SshPtyProcess):
+            self._proc.on_change = self._emit_state
         self._pump.start()
 
     # ---- 조회 ----
@@ -517,6 +519,7 @@ class TerminalSession:
             require_disk_inventory=self._require_disk_inventory,
             host_changed=self.host_changed,
             ssh_start_error=ssh.start_error if ssh else None,
+            ssh_password_attempt=ssh.password_attempt if ssh else None,
             vm_id=self.vm_id,
             artifact_id=self.artifact_id,
             command=self._command_line,
@@ -1139,6 +1142,12 @@ class TerminalSession:
                     await self._output_activity.wait()
             except TimeoutError:
                 pass
+
+    def submit_ssh_password(self, attempt: int, data: str) -> None:
+        self._require_running()
+        if not isinstance(self._proc, SshPtyProcess):
+            raise ConflictError("SSH 비밀번호 입력 요청이 없습니다.", code="ssh_password_expired")
+        self._proc.submit_password(attempt, data)
 
     async def write_user_input(self, data: str) -> None:
         if not data:

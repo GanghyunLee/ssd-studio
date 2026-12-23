@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import { Terminal as FakeXTerm } from "../../test/fakeXterm";
@@ -161,6 +161,49 @@ describe("TerminalView session check", () => {
 describe("TerminalWorkspace focus", () => {
   beforeEach(() => {
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
+  });
+
+  it("uses an English password field for each SSH challenge and restores normal IME input", async () => {
+    const user = userEvent.setup();
+    const environment = environmentFixture({ id: "ssh:a", kind: "ssh", location: "remote", shared_login: true });
+    const terminal = terminalFixture({ title: "login", environment });
+    renderStudio(<TerminalWorkspace />, { routes: {
+      "GET /api/studio/projects": [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
+      "GET /api/studio/environments": [environment],
+      "GET /api/studio/terminals": [terminal],
+    } });
+    await user.click(await screen.findByRole("tab", { name: /login/ }));
+    const socket = terminalSocket(terminal.id);
+    const xterm = FakeXTerm.last();
+    act(() => socket.open());
+    const challenge = (ssh_password_attempt: number | null) => act(() => {
+      socket.receive({ type: "state", terminal: { ...terminal, ssh_password_attempt } });
+    });
+    challenge(1);
+    const first = screen.getByLabelText("SSH 비밀번호 (1/5)");
+    expect(first).toHaveFocus();
+    expect(first).toHaveAttribute("type", "password");
+    expect(first).toHaveAttribute("lang", "en");
+    fireEvent.keyDown(first, { key: "Process", code: "KeyG" });
+    fireEvent.keyDown(first, { key: "Process", code: "KeyK", shiftKey: true });
+    await user.keyboard("{Enter}{Enter}");
+    expect(first).toHaveValue("");
+    challenge(2);
+    const next = screen.getByLabelText("SSH 비밀번호 (2/5)");
+    expect(next).toHaveFocus();
+    expect(next).toHaveValue("");
+    await user.paste("붙여넣기");
+    await user.keyboard("{Enter}");
+    expect(socket.sentMessages().filter((message) => (message as { type: string }).type === "ssh_password")).toEqual([
+      { type: "ssh_password", attempt: 1, data: "gK" },
+      { type: "ssh_password", attempt: 2, data: "붙여넣기" },
+    ]);
+    expect(sentInput(socket)).toEqual([]);
+    challenge(null);
+    expect(xterm.textarea).toHaveFocus();
+    xterm.emitData("한글");
+    expect(sentInput(socket)).toEqual(["한글"]);
   });
 
   it("keeps one live SSH socket and xterm while a command prints across view and host switches", async () => {

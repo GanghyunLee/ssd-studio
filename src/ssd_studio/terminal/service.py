@@ -452,6 +452,9 @@ class TerminalService:
             raise InvalidRequestError("lines는 1 이상이어야 한다", code="invalid_lines")
         return self._session(terminal_id).read_output(min(lines, MAX_READ_LINES))
 
+    def submit_ssh_password(self, terminal_id: str, attempt: int, data: str) -> None:
+        self._session(terminal_id).submit_ssh_password(attempt, data)
+
     async def write_user_input(self, terminal_id: str, data: str) -> None:
         """사용자 키 입력. 에이전트가 제어 중이면 `ConflictError(code="agent_in_control")`."""
         await self._session(terminal_id).write_user_input(data)

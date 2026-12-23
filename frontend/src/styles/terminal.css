@@ -443,6 +443,29 @@
   background-color: transparent !important;
 }
 
+.ss-terminal-password {
+  position: absolute;
+  bottom: 12px;
+  left: 12px;
+  z-index: 2;
+  display: flex;
+  align-items: center;
+  gap: 10px;
+  max-width: calc(100% - 24px);
+  padding: 8px 12px;
+  border: 1px solid var(--ss-border-strong);
+  border-radius: 8px;
+  background: var(--ss-bg-raised);
+  color: var(--ss-text);
+  font-size: var(--ss-text-sm);
+  white-space: nowrap;
+}
+
+.ss-terminal-password input {
+  width: 15rem;
+  min-width: 0;
+}
+
 .ss-terminal-view__connection,
 .ss-terminal-view__rejected {
   position: absolute;

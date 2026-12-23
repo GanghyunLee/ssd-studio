@@ -745,19 +745,17 @@ describe("AgentChat", () => {
     await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "확인{Enter}");
     await waitFor(() => expect(calls.some((call) => call.path.endsWith("/messages"))).toBe(true));
     act(() => stream.send({ type: "run_started", run_id: "r1", session_id: "s1" }));
-    await user.click(await screen.findByRole("button", { name: /Haiku/ }));
-    const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
-    await user.click(picker.getByText("권한", { selector: "summary span" }));
-    await user.click(picker.getByRole("radio", { name: "모두 허용" }));
+    const permissions = within(await screen.findByRole("radiogroup", { name: "권한" }));
+    await user.click(permissions.getByRole("radio", { name: "모두 허용" }));
     const changes = () => calls.filter((call) => call.path === path).map((call) => call.body);
     await waitFor(() => expect(changes()).toEqual([{ mode: "acceptEdits" }]));
     act(() => stream.send({ type: "permission_mode_changed", run_id: "r1", mode: "acceptEdits" }));
-    await user.click(picker.getByRole("radio", { name: "일반" }));
+    await user.click(permissions.getByRole("radio", { name: "일반" }));
     await waitFor(() => expect(changes()).toEqual([{ mode: "acceptEdits" }, { mode: "default" }]));
     status = 409;
-    await user.click(picker.getByRole("radio", { name: "모두 허용" }));
+    await user.click(permissions.getByRole("radio", { name: "모두 허용" }));
     await screen.findByText(/Claude 권한 변경을 확인하지 못해/);
-    expect(picker.getByRole("radio", { name: "일반" })).toBeChecked();
+    expect(permissions.getByRole("radio", { name: "일반" })).toBeChecked();
     act(() => stream.send({ type: "run_completed", run_id: "r1" }));
   });
 
@@ -1056,12 +1054,13 @@ describe("AgentChat", () => {
     await user.click(await screen.findByRole("button", { name: /GPT-6.2-Sol/ }));
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
     await user.click(picker.getByRole("radio", { name: "높음" }));
-    await user.click(picker.getByText("권한", { selector: "summary span" }));
-    const permissions = within(picker.getByRole("radiogroup", { name: "권한" }));
-    expect(permissions.getAllByRole("radio").map((item) => item.textContent)).toEqual(["일반", "모두 허용", "계획"]);
+    expect(picker.queryByRole("radiogroup", { name: "권한" })).not.toBeInTheDocument();
     expect(picker.queryByRole("radiogroup", { name: "계정" })).not.toBeInTheDocument();
-    await user.click(permissions.getByRole("radio", { name: "계획" }));
     await user.keyboard("{Escape}");
+    const permissions = within(screen.getByRole("radiogroup", { name: "권한" }));
+    expect(permissions.getByRole("radio", { name: "일반" })).toBeChecked();
+    expect(permissions.getByRole("radio", { name: "모두 허용" })).toBeEnabled();
+    await user.click(permissions.getByRole("radio", { name: "계획" }));
 
     const log = within(screen.getByRole("log", { name: "대화 내용" }));
     expect(log.getByText("이전 요청")).toBeVisible();

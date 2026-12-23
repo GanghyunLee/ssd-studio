@@ -35,7 +35,7 @@ from ssd_studio.models import (
 )
 from ssd_studio.services._proc import ProtectedEnv, run_quiet
 from ssd_studio.services.events import EventBus
-from ssd_studio.services.shared_ssh import SharedSshHost
+from ssd_studio.services.shared_ssh import MAX_PASSWORD_ATTEMPTS, SharedSshHost
 from ssd_studio.services.shell import (
     is_windows_path,
     quote_cmd,
@@ -561,7 +561,15 @@ class EnvironmentService:
 
     def _openssh_terminal(self, host: SshHost) -> tuple[Environment, LaunchSpec]:
         ssh = self._require_ssh()
-        argv = [ssh, "-tt", *_ssh_options(host), "--", host.host]
+        argv = [
+            ssh,
+            "-tt",
+            "-o",
+            f"NumberOfPasswordPrompts={MAX_PASSWORD_ATTEMPTS}",
+            *_ssh_options(host),
+            "--",
+            host.host,
+        ]
         environment = _ssh_environment(host, ssh).model_copy(update={"shared_login": False})
         return environment, LaunchSpec(argv, shell_family=host.remote_shell)
 

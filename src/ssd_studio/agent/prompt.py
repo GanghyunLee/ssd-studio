@@ -45,11 +45,6 @@ _UNAVAILABLE_HEADER = (
     "If asked, say they are unavailable."
 )
 
-_LOCAL_TOOL_SEARCH = (
-    "If `ToolSearch` is available, find missing tools. Use `select:<name>` for exact matches. "
-    "Call tools once loaded."
-)
-
 
 @cache
 def load_prompt(name: str) -> str:
@@ -86,9 +81,9 @@ def system_prompt(
         )
     if kind == "local":
         delegation = (
-            "If available, use `delegate_task` without `target` for same-model read-only "
-            "investigation, review, or fixture QA. Use fewer than ten subagents by default. "
-            "Require tool evidence for test passes. Never delegate to frontier models."
+            "`delegate_task` without `target` uses this model for read-only investigation, "
+            "review, or fixture QA. Default to <10 agents. Require tool evidence for passes. "
+            "Never delegate to frontier models."
         )
     if kind in ("claude", "codex", "local") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
@@ -112,8 +107,7 @@ def system_prompt(
         load_prompt("domain"),
         capabilities_section(features),
         f"### Delegation\n\n{delegation}" if delegation else "",
-        load_prompt(kind if kind in ("codex", "claude") else "loop"),
-        _LOCAL_TOOL_SEARCH if kind == "local" else "",
+        load_prompt("loop" if kind == "openai" else kind),
         MEMORY_INSTRUCTIONS if kind == "local" else "",
         load_prompt("workflow"),
     )

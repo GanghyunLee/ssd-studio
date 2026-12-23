@@ -680,6 +680,122 @@ describe("AgentSidebar", () => {
     expect(stream.state.cancelled).toBe(false);
   });
 
+  it.each([false, true])("reloads the local catalog in an open session (old default retained: %s)", async (keepOld) => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const key = "ssd-studio.run-options.local";
+    const stream = eventStream();
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/local": "saved" }));
+    window.localStorage.setItem(key, JSON.stringify({ model: "old", thinking: true, permission_mode: "plan" }));
+    let changed = false;
+    const { calls } = renderStudio(<><AgentSidebar hidden={false} /><ReloadProviders /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          providers: [{ kind: "local", id: "local", label: "Lab", available: true }],
+        },
+        ...agentRoutes("w1", {
+          [`GET ${base}/runtime`]: () => jsonResponse({ catalog: {
+            provider: "local", auth_methods: [], efforts: [],
+            model_discovery: [{ endpoint: "lab", stale: false, error: null }],
+            permission_modes: [{ id: "plan", label: "계획", available: true }],
+            models: (changed ? ["new", "other", ...(keepOld ? ["old"] : [])] : ["old"]).map((id) => ({
+              id, label: id, available: true, efforts: [], thinking: false,
+            })),
+            defaults: { model: changed ? "new" : "old" },
+          } }),
+          [`GET ${base}/sessions/saved`]: { id: "saved", messages: [{ role: "user", id: "msg", content: "이전 대화" }] },
+          [`POST ${base}/sessions/saved/messages`]: () => stream.response(),
+        }, "local"),
+      },
+    });
+    await screen.findByRole("button", { name: /Lab · old/ });
+    await within(screen.getByRole("log", { name: "대화 내용" })).findByText("이전 대화");
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await user.type(input, "초안");
+    changed = true;
+    await user.click(screen.getByRole("button", { name: "reload providers" }));
+    const chip = await screen.findByRole("button", { name: "Lab · new" });
+    expect(input).toHaveValue("초안");
+    expect(screen.getByRole("radio", { name: "계획" })).toBeChecked();
+    expect(JSON.parse(window.localStorage.getItem(key)!)).toEqual({ permission_mode: "plan" });
+    await user.click(chip);
+    const picker = within(screen.getByRole("dialog", { name: "모델 설정" }));
+    expect(!!picker.queryByRole("radio", { name: "old" })).toBe(keepOld);
+    await user.click(picker.getByRole("radio", { name: "other" }));
+    await user.keyboard("{Escape}");
+    await user.click(input);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls.find((call) => call.path === `${base}/sessions/saved/messages`)?.body)
+      .toMatchObject({ content: "초안", options: { model: "other", permission_mode: "plan" } }));
+    act(() => stream.send({ type: "run_started", run_id: "run", session_id: "saved" }));
+    await screen.findByRole("button", { name: "중지" });
+    changed = false;
+    await user.click(screen.getByRole("button", { name: "reload providers" }));
+    expect(screen.getByRole("button", { name: "Lab · other" })).toBeVisible();
+    expect(stream.state.cancelled).toBe(false);
+    act(() => {
+      stream.send({ type: "run_completed", run_id: "run" });
+      stream.close();
+    });
+    expect(await screen.findByRole("button", { name: "Lab · old" })).toBeVisible();
+  });
+
+  it("refreshes models from the header without replacing history or the draft", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const session = `${base}/sessions/kept`;
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/local": "kept" }));
+    const status = { endpoint: "lab", stale: false, error: null };
+    const model = (id: string) => ({ id, label: id, available: true, efforts: [] });
+    let refreshed = false;
+    const { calls } = renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          providers: [{ kind: "local", id: "local", label: "Lab", available: true }],
+        },
+        ...agentRoutes("w1", {
+          [`GET ${base}/runtime`]: () => jsonResponse({ catalog: {
+            provider: "local", label: "Lab", auth_methods: [], permission_modes: [], efforts: [],
+            defaults: { model: "first" }, model_discovery: [status],
+            models: refreshed ? [model("first"), model("next")] : [model("first")],
+          } }),
+          [`POST ${base}/runtime/models/refresh`]: () => {
+            refreshed = true;
+            return jsonResponse({ status, models: [model("first"), model("next")] });
+          },
+          [`GET ${session}`]: { id: "kept", messages: [
+            { role: "user", id: "u", content: "기존 질문" },
+            { role: "assistant", id: "a", content: "기존 답변", tool_calls: [] },
+          ] },
+        }, "local"),
+      },
+    });
+    const log = within(await screen.findByRole("log", { name: "대화 내용" }));
+    await log.findByText("기존 답변");
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await user.type(input, "후속 질문");
+    await user.click(await screen.findByRole("button", { name: "Lab · first" }));
+    const dialog = within(screen.getByRole("dialog", { name: "모델 설정" }));
+    const refresh = dialog.getByRole("button", { name: "모델 목록 새로고침" });
+    const close = dialog.getByRole("button", { name: "닫기" });
+    expect(refresh.nextElementSibling).toBe(close);
+    expect(refresh.textContent + close.textContent).toBe("");
+    expect(dialog.queryByRole("radio", { name: "next" })).toBeNull();
+    await user.click(refresh);
+    await user.click(await dialog.findByRole("radio", { name: "next" }));
+    await user.click(close);
+    expect(screen.getByRole("button", { name: "Lab · next" })).toHaveFocus();
+    expect(log.getByText("기존 질문")).toBeVisible();
+    expect(log.getByText("기존 답변")).toBeVisible();
+    expect(input).toHaveValue("후속 질문");
+    expect(calls.filter((call) => call.path === session)).toHaveLength(1);
+    expect(calls.some((call) => call.method === "POST" && call.path === `${base}/sessions`)).toBe(false);
+  });
+
   it("keeps the shown panel while providers.yaml cannot be read", async () => {
     const user = userEvent.setup();
     const gemma: AgentProvider = {

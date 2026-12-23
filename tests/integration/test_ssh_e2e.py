@@ -86,7 +86,15 @@ async def test_launch_specs_are_the_products_with_only_the_isolating_config_adde
         assert ssh is not None and ssh.lower().endswith(r"\system32\openssh\ssh.exe")
     target = ["-p", str(studio.server.port), "-i", str(studio.keys.client_path), "-l", "tester"]
     terminal, exec_ = studio.launches
-    assert terminal.product == [ssh, "-tt", *target, "--", "127.0.0.1"]
+    assert terminal.product == [
+        ssh,
+        "-tt",
+        "-o",
+        "NumberOfPasswordPrompts=5",
+        *target,
+        "--",
+        "127.0.0.1",
+    ]
     assert exec_.product == [
         ssh, "-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-T", *target, "--", "127.0.0.1",
         "true",

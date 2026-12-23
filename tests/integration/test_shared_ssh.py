@@ -186,8 +186,21 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 with pytest.raises(UnavailableError) as pending_exec:
                     await services.exec.run(target, "sha256sum")
                 assert pending_exec.value.code == "ssh_login_required"
-                await services.terminals.write_user_input(tid, PASSWORD + "\r")
+                attempts = 5 if saved_host == "rig-alias" else 1
+                assert current["ssh_password_attempt"] == 1
+                for attempt in range(1, attempts):
+                    services.terminals.submit_ssh_password(tid, attempt, "wrong entry")
+                    while services.terminals.get(tid).ssh_password_attempt != attempt + 1:
+                        assert services.terminals.get(tid).status == "running"
+                        await services.terminals.wait_for_output(tid, 1)
+                    with pytest.raises(ConflictError):
+                        services.terminals.submit_ssh_password(tid, attempt, "stale entry")
+                services.terminals.submit_ssh_password(tid, attempts, PASSWORD)
                 assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
+                assert services.terminals.get(tid).ssh_password_attempt is None
+                with pytest.raises(ConflictError):
+                    services.terminals.submit_ssh_password(tid, attempts, "late entry")
+                assert "wrong entry" not in services.terminals.read_output(tid)
                 assert not services.terminals.agent_state(tid).disk_allowlist_enabled
                 while "prompt>" not in services.terminals.read_output(tid):
                     await services.terminals.wait_for_output(tid, 1)
@@ -244,7 +257,7 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 environment, reopened = await envs.user_terminal_launch(target, None)
                 assert environment.label == "renamed"
                 assert reopened.shared_ssh is original.shared_ssh
-                assert len(connections) == 1 and authentications == ["tester"]
+                assert len(connections) == 1 and authentications == ["tester"] * attempts
                 assert PASSWORD not in services.terminals.read_output(tid)
         finally:
             await services.aclose()
@@ -334,8 +347,13 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
             with pytest.raises(ConflictError, match="로그인 중"):
                 await terminals.send_agent_input(tid, "agent input\r")
             if failure == "wrong_password":
-                await terminals.write_user_input(tid, "invalid password\r")
+                for attempt in range(1, 6):
+                    while terminals.get(tid).ssh_password_attempt != attempt:
+                        assert not opening.done()
+                        await terminals.wait_for_output(tid, 1)
+                    await terminals.write_user_input(tid, "invalid password\r")
                 assert "failed" in await opening
+                assert "5회" in (terminals.get(tid).ssh_start_error or "")
                 assert "invalid password" not in terminals.read_output(tid)
                 assert not connections
                 return

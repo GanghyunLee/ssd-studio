@@ -204,6 +204,50 @@ providers:
             await asyncio.wait_for(task, 10)
 
 
+async def test_local_model_change_keeps_session_and_replays_previous_turn(world: World) -> None:
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        return _completion(model, {"content": f"Reply from {model}"})
+
+    async with (
+        _model_server(world, model_id="default-model", reply=reply) as first,
+        _model_server(
+            world, config_name="next.yaml", default_model="selected-model", reply=reply
+        ) as second,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        session = await new_session(client, base)
+        path = f"{base}/api/sessions/{session}"
+        for model, content in (
+            ("default-model", "Earlier question"),
+            ("selected-model", "Follow-up"),
+        ):
+            if model == "selected-model":
+                (world.data_dir / "next.yaml").replace(world.data_dir / "local.yaml")
+            runtime = (await client.get(f"{base}/api/runtime")).raise_for_status().json()
+            assert runtime["catalog"]["defaults"]["model"] == model
+            call = studio.stream(
+                f"{path}/messages", {"content": content, "options": {"model": model}}
+            )
+            await asyncio.wait_for(call.start(), 10)
+            assert call.events[-1]["type"] == "run_completed", call.text
+        history = (await client.get(path)).raise_for_status().json()
+        assert history["id"] == session
+        assert [message["content"] for message in history["messages"]] == [
+            "Earlier question",
+            "Reply from default-model",
+            "Follow-up",
+            "Reply from selected-model",
+        ]
+        assert len(first) == len(second) == 1
+        assert [message["content"] for message in second[0]["messages"][-3:]] == [
+            "Earlier question",
+            "Reply from default-model",
+            "Follow-up",
+        ]
+
+
 @pytest.mark.parametrize("permission_mode", ["default", "plan"])
 async def test_local_tool_search_limits_visibility_to_the_next_request_and_current_session(
     world: World, permission_mode: str
@@ -383,6 +427,49 @@ async def test_local_search_keeps_requested_command_in_small_context_and_checks_
     assert {"ToolSearch", "terminal_run"} <= _wire_tools(discovered).keys()
     assert json.loads(discovered["messages"][-1]["content"]) == {"tools": ["terminal_run"]}
     assert "requires user approval" in refused["messages"][-1]["content"]
+
+
+async def test_local_upload_survives_ssh_tool_search_in_small_context(world: World) -> None:
+    query = "select:terminal_list,terminal_open"
+    args = {"environment_id": "ssh:lab", "stdin_file": "bin/probe", "command": "cat > probe"}
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["role"] == "user":
+            return _call(model, "ToolSearch", {"query": query})
+        if last.get("tool_call_id") == "ToolSearch-call":
+            return _call(model, "exec_command", args)
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(world, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        path = f"{base}/api/sessions/{await new_session(client, base)}"
+        stream = studio.stream(
+            path + "/messages",
+            {
+                "content": "Send bin/probe to lab.",
+                "options": {"model": "selected-model"},
+                "tool_approvals": True,
+            },
+        )
+        task = stream.start()
+        approval = await _wait_for_approval(stream, tool_name="exec_command")
+        await _answer_approval(client, path, approval)
+        await asyncio.wait_for(task, 10)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+
+    initial, discovered, _ = requests
+    system = initial["messages"][0]["content"]
+    assert query in system and "`stdin_file`" in system and "`terminal_read`" in system
+    assert {"fs_glob", "exec_command"} <= _wire_tools(initial).keys()
+    tools = _wire_tools(discovered)
+    assert {"terminal_open", "terminal_list", "exec_command"} <= tools.keys()
+    assert "stdin_file" in tools["exec_command"]["parameters"]["properties"]
+    assert world.exec.calls[0]["stdin_file"] == (world.workspace_path, "bin/probe")
 
 
 async def test_local_chat_applies_instructions_and_loads_selected_skills(

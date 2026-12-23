@@ -18,7 +18,7 @@ import {
   type UseRuntimeOptionsResult,
 } from "@agent-loom/chat-ui";
 import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Terminal, Workspace } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
@@ -60,6 +60,8 @@ export interface AgentChatProps {
    * its approval requests go on while the user looks at another conversation.
    */
   active: boolean;
+  /** A run in any conversation on this workspace/provider keeps the old runtime alive. */
+  runtimeBusy?: boolean;
   panelKey?: string;
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
@@ -228,24 +230,53 @@ function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean 
   return RUN_OPTION_FIELDS.every((field) => (a[field] ?? null) === (b[field] ?? null));
 }
 
+function PermissionModes({ runtime, onChange }: {
+  runtime: UseRuntimeOptionsResult;
+  onChange: (patch: Partial<RunOptions>) => void;
+}) {
+  const name = useId();
+  const modes = runtime.catalog?.permission_modes;
+  if (!modes?.length) return null;
+  const selected = runtime.options.permission_mode;
+  const current = modes.find((mode) => mode.id === selected);
+  return (
+    <div className="ss-agent-permissions" role="radiogroup" aria-label="권한">
+      <span>권한</span>
+      {modes.map((mode) => (
+        <label key={mode.id} title={mode.detail || mode.description}>
+          <input type="radio" name={name} value={mode.id} checked={selected === mode.id}
+            disabled={!mode.available} onChange={() => onChange({ permission_mode: mode.id })} />
+          <span>{mode.label}</span>
+        </label>
+      ))}
+      {selected && !current?.available && <span role="status">{current?.detail || "권한을 다시 선택하세요"}</span>}
+    </div>
+  );
+}
+
 /**
  * Model picker. With provider tabs it always shows (loading, failed and option-less states
  * included). Without them: its loading/failed chip, or nothing when the provider takes no options.
  */
 function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl | null): ReactNode {
+  // Permissions have their own always-visible controls in the composer.
+  const catalog = runtime.catalog && { ...runtime.catalog, permission_modes: [] };
+  const options = { ...runtime.options, permission_mode: null };
   if (picker) {
     return (
       <RuntimePicker
-        catalog={runtime.catalog}
+        catalog={catalog}
         status={runtime.status}
         error={runtime.error}
-        onRetry={runtime.refresh}
-        options={runtime.options}
+        onRetry={runtime.reload}
+        onRefresh={runtime.refresh}
+        refreshing={runtime.refreshing}
+        options={options}
         onChange={runtime.setOptions}
         // Opening re-reads the options (login state), but not while the first load is in flight
         // (a panel shown by a provider switch opens as it mounts) nor after a failure: there the
         // dialog shows why, with its own retry.
-        onOpen={runtime.status === "ready" || runtime.status === "unsupported" ? runtime.refresh : undefined}
+        onOpen={runtime.status === "ready" || runtime.status === "unsupported" ? runtime.reload : undefined}
         providers={picker.providers}
         open={picker.open}
         onOpenChange={picker.onOpenChange}
@@ -256,10 +287,12 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
   if (runtime.status === "ready" && runtime.catalog) {
     return (
       <RuntimePicker
-        catalog={runtime.catalog}
-        options={runtime.options}
+        catalog={catalog}
+        options={options}
         onChange={runtime.setOptions}
-        onOpen={runtime.refresh}
+        onOpen={runtime.reload}
+        onRefresh={runtime.refresh}
+        refreshing={runtime.refreshing}
       />
     );
   }
@@ -291,6 +324,7 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
 export function AgentChat({
   workspace,
   provider,
+  runtimeBusy = false,
   active,
   panelKey,
   onDraftChange,
@@ -457,14 +491,42 @@ export function AgentChat({
 
   const storageKey = runOptionsStorageKey(provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
-  const { refresh, selection, setOptions } = runtime;
+  const { reload, selection, setOptions } = runtime;
+
+  // Settings reloads the provider list even when only YAML contents changed. Model discovery
+  // refreshes existing IDs only. A full runtime read also picks up added/removed IDs and defaults.
+  const loadedProvider = useRef<AgentProvider | null>(provider);
+  useEffect(() => {
+    if (provider.kind !== "local") return;
+    if (!active || (runtime.refreshing && runtime.catalog?.model_discovery?.length)) {
+      loadedProvider.current = null;
+    } else if (loadedProvider.current !== provider && !runtimeBusy && !runtime.refreshing) {
+      loadedProvider.current = provider;
+      reload();
+    }
+  }, [provider, active, runtimeBusy, runtime.refreshing, runtime.catalog?.model_discovery?.length, reload]);
+
+  const lastCatalog = useRef(runtime.catalog);
+  useLayoutEffect(() => {
+    const next = runtime.catalog;
+    if (provider.kind !== "local" || !active || !next || next === lastCatalog.current) return;
+    const previous = lastCatalog.current;
+    lastCatalog.current = next;
+    const oldDefault = previous?.defaults.model;
+    const removed = selection.model && !next.models.some((model) => model.id === selection.model);
+    const followedDefault = oldDefault && oldDefault !== next.defaults.model &&
+      (!selection.model || selection.model === oldDefault);
+    if (removed || followedDefault) {
+      setOptions({ model: undefined, effort: undefined, thinking: undefined, fast: undefined });
+    }
+  }, [active, provider.kind, runtime.catalog, selection, setOptions]);
 
   // Coming back to the window picks up login and provider setting changes (the visible panel).
   useEffect(() => {
     if (!active) return undefined;
-    window.addEventListener("focus", refresh);
-    return () => window.removeEventListener("focus", refresh);
-  }, [active, refresh]);
+    window.addEventListener("focus", reload);
+    return () => window.removeEventListener("focus", reload);
+  }, [active, reload]);
 
   // Another panel of the same provider may have changed the model while this one was hidden.
   const selectionRef = useRef(selection);
@@ -666,6 +728,7 @@ export function AgentChat({
         getClientContext={getClientContext}
         composerToolbar={
           <>
+            <PermissionModes runtime={runtime} onChange={changeOptions} />
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
               onChange={setTargetGroup} disabled={!composerReady} />

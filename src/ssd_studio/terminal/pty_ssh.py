@@ -9,8 +9,9 @@ from collections.abc import Callable
 from contextlib import nullcontext
 from typing import TYPE_CHECKING
 
-from ssd_studio.errors import UnavailableError
+from ssd_studio.errors import ConflictError, UnavailableError
 from ssd_studio.models import LaunchSpec, SshHost
+from ssd_studio.services.shared_ssh import MAX_PASSWORD_ATTEMPTS
 from ssd_studio.terminal.pty import WriteGate
 
 if TYPE_CHECKING:
@@ -38,7 +39,9 @@ class SshPtyProcess:
         self.start_error: str | None = None
         self._answer: asyncio.Future[str] | None = None
         self._line: list[str] = []
-        self._task = self._loop.create_task(self._run(spec, on_change))
+        self.password_attempt: int | None = None
+        self.on_change = on_change
+        self._task = self._loop.create_task(self._run(spec))
         self._task.add_done_callback(self._finish)
 
     def _finish(self, task: asyncio.Task[None]) -> None:
@@ -81,16 +84,32 @@ class SshPtyProcess:
             return "timed out"
         return self.login_state()
 
-    async def _password(self) -> str:
+    def submit_password(self, attempt: int, data: str) -> None:
+        if attempt != self.password_attempt or not self._answer or self._answer.done():
+            raise ConflictError(
+                "SSH 비밀번호 입력 요청이 만료되었습니다.", code="ssh_password_expired"
+            )
+        self._answer.set_result(data)
+
+    async def _password(self, attempt: int) -> str:
         self._answer = self._loop.create_future()
+        self.password_attempt = attempt
         try:
-            await self._output.put(f"{self.destination} 비밀번호: ".encode())
+            self.on_change()
+            retry = (
+                f"\r\nSSH 인증 실패. 다시 입력하세요 ({attempt}/{MAX_PASSWORD_ATTEMPTS}).\r\n"
+                if attempt > 1
+                else ""
+            )
+            await self._output.put(f"{retry}{self.destination} 비밀번호: ".encode())
             return await self._answer
         finally:
             self._line.clear()
             self._answer = None
+            self.password_attempt = None
+            self.on_change()
 
-    async def _run(self, spec: LaunchSpec, on_change: Callable[[], None]) -> None:
+    async def _run(self, spec: LaunchSpec) -> None:
         host = spec.shared_ssh
         assert host
         shell = spec.ssh_command is None
@@ -98,7 +117,7 @@ class SshPtyProcess:
 
         def set_target(target: SshHost) -> None:
             self.destination = "".join(char for char in target.destination if char.isprintable())
-            on_change()
+            self.on_change()
 
         channel = (
             host.shell(self._password, self._size, on_target=set_target)

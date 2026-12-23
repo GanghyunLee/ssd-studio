@@ -293,7 +293,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 | 방향 | 메시지 |
 |---|---|
-| C→S | `{type:"input", data}` , `{type:"resize", cols, rows}` |
+| C→S | `{type:"input", data}`, `{type:"resize", cols, rows}`, 공유 SSH 로그인 전용 `{type:"ssh_password", attempt, data}` |
 | S→C | `{type:"output", data}` (접속 직후 버퍼 재생 포함), `{type:"state", terminal: Terminal}`, `{type:"input_rejected", reason}` |
 
 `Terminal.state_version`은 세션 상태가 바뀔 때마다 오른다. 목록과 동작의 REST 응답이 WebSocket보다 늦게 도착하면 UI는 같은 터미널의 최신 버전을 유지한다.
@@ -325,6 +325,8 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - PTY: Windows는 ConPTY(pywinpty), POSIX는 pty. 백엔드는 `PtyBackend` 프로토콜 뒤에 둔다. QEMU 시리얼은 같은 터미널 세션에 파이프 기반 `PtyProcess`를 연결한다(5.5).
 - Windows에서 ConPTY가 시작한 셸은 이미 실행 중이므로 `ProcessTree(pid, suspended=False)`로 Job에 연결한다. 터미널을 닫을 때 `taskkill`이 목록을 얻은 뒤 만들어진 자식까지 Job을 닫아 정리한다. Job 할당 전 실행된 자식과 할당이 제한된 환경을 위해 기존 트리 종료도 유지한다. 일시 중지로 시작하는 일반 명령과 VM 시리얼은 기존대로 Job에 연결한 뒤 실행을 재개한다.
 - 기본 SSH는 시스템 `ssh` 클라이언트를 PTY 안에서 실행한다. 비밀번호·패스프레이즈는 사용자가 터미널에 직접 입력하며 SSD Studio는 저장하지 않는다.
+- 대화형 SSH 셸의 비밀번호 입력은 최초 포함 최대 5회다. 기본 OpenSSH에는 `NumberOfPasswordPrompts=5`를 준다. 공유 SSH에서는 같은 연결에서 password와 단일 비밀번호 keyboard-interactive 요청을 합산한다. 서버가 먼저 거절·종료하거나 로그인 제한 시간이 지나면 재접속하지 않는다.
+- 공유 SSH의 `Terminal.ssh_password_attempt`는 입력 요청 중인 회차(1~5), 그 외에는 null이다. 터미널은 영문 입력을 기본으로 하는 마스킹된 비밀번호 입력란을 사용한다. `TerminalService.submit_ssh_password(terminal_id, attempt, data)`는 현재 대기 중인 회차에만 한 번 전달하고, 늦거나 중복된 제출은 `ssh_password_expired`로 거절한다. 셸에 쓰지 않는다. 로그인 후 일반 터미널의 한글 입력은 그대로다.
 - SSH 호스트의 `shared_login`(기본 false, Environment에도 표시)을 켜면 OpenSSH의 유효 설정으로 주소·포트·사용자를 정한 뒤 직접 연결한다. 호스트 키를 확인한 직접 연결에 비밀번호 인증과 단일 비밀번호를 요구하는 keyboard-interactive 인증을 지원한다. 호환되지 않는 SSH 설정이면 터미널 종료 화면에 원인을 표시하며, `POST /terminals`의 `openssh: true`로 해당 탭을 기본 OpenSSH 방식으로 열 수 있다. 인증 입력은 셸 입력과 별도로 받아 제어권을 바꾸지 않는다. 에이전트 입력은 인증에 사용할 수 없으며 입력을 저장하거나 출력하지 않는다. terminal_list는 공유 로그인 대기·셸 시작·종료를 구분한다.
 - 사용자가 **+** 또는 가상 머신 화면에서, 혹은 에이전트가 `terminal_open`으로 SSH 터미널을 열면 기존 저장 호스트도 자동 모드를 사용한다. OpenSSH의 유효 설정(`ssh -G`)으로 직접 접속할 주소·포트·계정을 결정한다. 그 값 외에는 OpenSSH 기본 설정과 같고 `known_hosts`에 서버가 등록되어 있으면 AsyncSSH로 셸·비대화형 명령·읽기 전용 디스크 조회·사용자 VM·파일 전송과 배포 채널을 한 연결에서 연다. 자동 모드는 키와 사용자 입력 비밀번호를 지원한다. 점프 호스트 등 별도 접속 설정이나 호스트 키 확인이 필요한 접속은 기본 OpenSSH를 사용한다. SSH 호스트 편집에서 `openssh_only`를 지정하면 자동 선택을 끌 수 있다. VM 상태 응답의 `error_code`가 `ssh_login_required` 또는 `ssh_public_key`이면 가상 머신 화면에서 같은 대상의 SSH 탭을 열거나 기존 공유 SSH 탭으로 이동할 수 있다.
 - **+** 메뉴의 SSH 항목은 등록된 접속 대상을 표시한다. 직접 연결의 유효 설정을 확인하면 해당 터미널의 `environment.detail`에 `계정명@주소`를 표시하고 기본 포트가 아니면 포트도 덧붙인다. 비밀번호 프롬프트와 연결 완료 메시지에도 같은 대상을 표시한다.
@@ -540,7 +542,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - 화면에서 고칠 수 있는 것은 이 디렉터리의 파일뿐이다. `providers.yaml`의 `local` 항목은 화면에 "providers.yaml에서 관리"로 읽기 전용으로 보인다. 기본 `providers.yaml`의 안내 주석(새로 만들 때만)은 설정 화면에서도 Local LLM을 추가할 수 있다고 알린다.
 - SSD Studio의 시스템 지시는 영어로 작성하고, 사용자에게는 사용자의 언어로 답한다. 주 에이전트의 시스템 프롬프트는 다음 순서로 구성한다.
   - Claude는 Claude Code preset 뒤에, Local/OpenAI는 agent-loom 기본 Agent Prompt 뒤에 SSD Studio 지시를 붙인다.
-  - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md` 또는 `loop.md`)를 넣는다.
+  - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md`, `local.md`, OpenAI 호환은 `loop.md`)를 넣는다.
+  - Local LLM 주 채팅의 `local.md`는 도구 검색과 호출을 분리하고, SSH 작업 요청 시 Workspace 파일 확인, 등록된 환경과 터미널 선택, 사용자 로그인 대기, `exec_command.stdin_file` 전송과 검증, 대화형 실행과 sudo 인증 후 결과 확인을 안내한다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 별도 컨텍스트가 유용하고 허용된 도구가 있으면 대량의 원문을 읽기 전에 위임하고, 작은 작업이나 위임할 수 없는 경우에는 먼저 검색해 필요한 부분만 읽는다. 커밋 전 읽기 전용 리뷰는 위임하거나 주 에이전트가 직접 수행한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
 - 구현되지 않은 기능(VM 전원·그래픽 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
@@ -550,6 +553,9 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 - 작업 단위는 Workspace·Provider 안의 개별 대화다. 채팅 헤더의 `새 대화` 또는 `/clear`로 같은 Worktree와 Provider에서 별도 대화를 열 수 있고, 헤더 작업 메뉴에서 현재 프로젝트의 새 Worktree도 열 수 있다. 새 대화는 첫 메시지를 보낼 때 서버 세션을 만든다. API와 세션 DB는 Workspace·Provider 단위로 유지하며 동시 실행은 세션 ID 단위로 제어한다.
 - 대화마다 채팅과 스트림이 따로 있다. 숨은 패널도 실행과 승인·질문·계획 대기를 유지한다. 승인·응답·중지는 해당 세션으로만 보낸다. 각 대화에는 별도 입력 초안이 있고, 모델 설정은 기존대로 Provider별로 저장한다. 같은 Worktree에서 연 대화는 작업 폴더와 터미널 목록을 공유한다. 로컬 서버가 실제로 동시에 추론할 수 있는 요청 수는 서버 설정과 자원에 달려 있다.
+- Local LLM 설정 저장으로 Provider 목록이 갱신되거나 숨은 대화로 돌아오면 패널을 유지한 채 `GET /api/runtime`으로 모델 목록과 기본값을 다시 읽는다. 같은 Workspace와 Provider에서 실행 중이면 종료 후 반영한다. 창에 돌아오거나 모델 설정을 열 때도 전체 목록을 확인한다. 삭제한 모델이나 변경 전 기본 모델을 쓰던 대화는 새 기본 모델을 따르고, 여전히 유효한 별도 선택과 권한은 유지한다.
+- 모델 설정 창 우측 상단에는 모델 목록 새로고침과 닫기 아이콘을 순서대로 둔다. 새로고침은 활성 Provider의 모델 정보를 갱신하고 창을 유지한다. 새로고침과 모델 선택은 대화 ID, 이전 메시지, 입력 초안과 진행 중인 Run을 유지한다.
+- 권한 모드가 있는 Provider는 채팅 입력창 도구 모음에 선택지를 항상 표시한다. 모델 설정 팝업에는 권한을 중복 표시하지 않는다. 권한 변경의 적용 시점과 승인 정책은 기존 규칙을 따른다.
 - `AgentChat`은 메시지와 요약 스트림의 상태를 `agentActivity`에 보고한다. 요청 대기가 하나라도 있으면 응답 대기, 그 밖의 진행 중인 스트림은 실행 중이다. `run_completed`만 완료이며 `run_failed`와 예기치 않은 스트림 종료는 실패, `run_cancelled`와 사용자 중지는 취소다. 프로젝트 트리와 모델 설정에는 진행 중인 작업만 표시한다.
 - 헤더 작업 메뉴에는 대화별로 프로젝트·브랜치 또는 Workspace, Provider, 최근 요청과 실행 상태를 표시한다. 현재 Workspace에서 열었던 유휴 대화와 작성 중인 초안도 선택할 수 있다. 새 대화는 첫 메시지를 보내거나 초안을 입력하면 메뉴에 나타난다. 저장된 대화의 제목은 대화 기록 목록에서 읽고, 제목이 없으면 세션 ID를 표시한다. 대화 기록에서 같은 세션 ID를 고르면 기존 패널을 다시 연다. 화면을 연 동안 종료 상태와 초안을 메모리에 보관하고, 유휴 패널이 보관 한도(4개)로 해제돼도 해당 대화나 초안으로 돌아갈 수 있다. 대화가 삭제되거나 Workspace가 제거되거나 유휴 Provider가 삭제되면 해당 작업 항목을 지운다. Workspace·Provider를 다시 고르면 마지막으로 본 대화가 열리며 기존에 저장된 세션 ID도 읽는다.
 - Codex와 Claude는 에이전트와 대화의 헤더, 작업 메뉴, 모델 선택에서 브랜드 아이콘을 표시한다. 아이콘은 로컬 에셋으로 제공하며, 이름과 실행 상태도 텍스트로 표시한다. chat-ui의 `ChatPanel.titleIcon`과 `RuntimeProviderGroup.icon`·`RuntimeProviderChoice.icon`은 호스트에서 선택적으로 전달하는 장식 이미지다. [Codex 앱 아이콘 출처](https://github.com/errhythm/ccswap/blob/main/docs/provider-logos.md), [Anthropic 미디어 자료](https://www.anthropic.com/press-kit)
@@ -714,7 +720,7 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - `kind: local` 주 채팅은 agent-loom의 읽기 전용 `ToolSearch`를 쓴다. 파일 도구, `exec_command`, `delegate_task`는 처음부터 제공하고, `terminal_*`, `artifact_*`, 스킬·메모리 도구는 검색 뒤에 스키마를 제공한다. 위임 자식의 제한된 도구 목록은 그대로다. Claude Code와 Codex의 검색은 각 하네스에 맡기며 `kind: openai`의 노출 방식도 유지한다.
 - 입력은 `query`와 선택 사항인 `max_results`(1~5, 기본 5)다. `select:terminal_list,terminal_read`는 정확한 이름을 순서대로 선택한다. 일반 검색은 이름·설명·입력 필드를 비교하며 `+terminal output`처럼 `+`를 붙인 단어는 이름에 있어야 한다.
 - 검색은 현재 정책과 계획 모드에서 허용한 도구만 대상으로 한다. 결과에는 이름만 담고 **다음 모델 요청**부터 예산 안에서 스키마를 싣는다. 같은 응답에서 미리 호출할 수 없다. 로딩 상태는 대화별로 저장하며 권한과 스키마를 다시 확인한다. 실제 실행은 6.1의 승인·명령 정책을 그대로 거친다. 검색 완료만으로 Workspace를 다시 읽지 않는다.
-- 모델의 컨텍스트가 작으면 기본 도구도 빠질 수 있다. 검색 직후에는 방금 고른 도구를 우선 담는다. 선택한 도구가 모두 들어가지 않으면 모델에 전달하는 검색 결과의 `unavailable_tools`에 빠진 이름을 적는다. 필요한 도구 하나만 다시 선택할 수 있다.
+- 모델의 컨텍스트가 작으면 기본 도구도 빠질 수 있다. Local LLM 주 채팅에서는 검색으로 다시 불러올 수 없는 비대화형 실행·파일 전송 도구 `exec_command`에 `prioritize_context`를 지정해 우선 유지한다. 검색 직후에는 방금 고른 도구를 우선 담는다. 선택한 도구가 모두 들어가지 않으면 모델에 전달하는 검색 결과의 `unavailable_tools`에 빠진 이름을 적는다. 필요한 도구 하나만 다시 선택할 수 있다.
 
 참고한 구현은 [pi의 지연 도구 활성화](https://github.com/earendil-works/pi/blob/main/packages/coding-agent/src/extensions/tool-search/tool.ts), [OpenCode의 기본 도구와 검색 대상 분리](https://github.com/anomalyco/opencode/blob/dev/packages/core/src/codemode/catalog.ts), [Orca의 Workspace·에이전트별 필터](https://github.com/stablyai/orca/blob/main/src/main/mcp-servers/mcp-host-list-launch.ts)다.
 

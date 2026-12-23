@@ -255,6 +255,14 @@ def test_ws_unknown_terminal_closes_with_4404(api: Api) -> None:
     assert closed.value.code == 4404
 
 
+def test_ws_never_writes_stale_ssh_password_to_shell(api: Api) -> None:
+    with connect(api, api.create()["id"]) as reader:
+        reader.send(type="ssh_password", attempt=1, data="stale secret")
+        reader.until(lambda: bool(reader.others))
+        assert reader.others == [{"type": "input_rejected", "reason": "ssh_password_expired"}]
+        assert "stale secret" not in reader.text
+
+
 def test_ws_input_output_round_trip_and_replay(api: Api) -> None:
     shell = api.shell
     terminal_id = api.create()["id"]

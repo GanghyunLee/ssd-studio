@@ -506,6 +506,8 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
               <AgentChat
                 workspace={workspace}
                 provider={currentProvider(panel)}
+                runtimeBusy={panel.provider.kind === "local" && [...activity.values()].some((run) =>
+                  run.workspaceId === workspace.id && run.providerId === panel.provider.id && isBusy(run.status))}
                 active={shown}
                 panelKey={panel.key}
                 onDraftChange={reportDraft}

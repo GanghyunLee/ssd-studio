@@ -767,12 +767,15 @@ it("selects entire controller groups, counts shared namespaces once and resets w
     { ...physicalDisk, id: "e".repeat(64), path: "/dev/nvme0n2", controllers: controllers.slice(1) },
     { ...blockedDisk, controllers: [{ id: "f".repeat(64), path: "/dev/nvme2" }] },
   ];
+  let status: VmStatus = { ...stopped, machines: [diskMachine] };
   const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
     routes: {
       "GET /api/studio/vms/targets": targets,
-      "GET /api/studio/vms/status": { ...stopped, machines: [diskMachine] },
+      "GET /api/studio/vms/status": () => status,
       "GET /api/studio/vms/physical-disks": { disks },
-      "POST /api/studio/vms/machines/start": { ...running, machines: [diskMachine], physical_disks: disks.slice(0, 2), machine_id: diskMachine.machine_id, image: null },
+      "POST /api/studio/vms/machines/start": () => (status = {
+        ...status, state: "running", vm_id: "vm1", physical_disks: disks.slice(0, 2), machine_id: diskMachine.machine_id,
+      }),
     },
   });
   await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
