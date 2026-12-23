@@ -143,6 +143,7 @@ class FakeTerminals:
         self.cleared: list[tuple[str, str]] = []
         self._prompt_unknown: set[str] = set()
         self._activity: dict[str, int] = {}
+        self._input_versions: dict[str, int] = {}
         self.before_write: Callable[[str], None] | None = None
         """입력 직전(쓰기 락을 얻기 전 대기 중)에 일어나는 일. 대기 중 상태 변화를 흉내낸다."""
 
@@ -155,6 +156,7 @@ class FakeTerminals:
             self._activity.get(terminal_id, 0),
             self.get(terminal_id).require_disk_inventory,
             disk_allowlist_enabled=self.get(terminal_id).disk_allowlist_enabled,
+            input_version=self._input_versions.get(terminal_id, 0),
         )
 
     def _before_write(self, terminal_id: str, guard: WriteGuard | None) -> None:
@@ -163,6 +165,7 @@ class FakeTerminals:
             self.before_write(terminal_id)
         if guard is not None and not guard(self.agent_state(terminal_id)):
             raise ConflictError("입력 직전 상태가 바뀌었다", code="approval_stale")
+        self._input_versions[terminal_id] = self._input_versions.get(terminal_id, 0) + 1
 
     def _user_acted(self, terminal_id: str) -> None:
         self._activity[terminal_id] = self._activity.get(terminal_id, 0) + 1

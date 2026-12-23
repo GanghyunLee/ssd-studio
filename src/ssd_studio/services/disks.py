@@ -519,6 +519,20 @@ class _Binding:
     min_version: int  # 별칭 대응에 쓸 수 있는 최소 목록 버전
     identities: dict[str, Identity | None]  # None: 아직 모름(다음 성공한 조회에서 기록)
     confirmed: frozenset[str]  # 선택할 때 성공 목록에서 식별한 장치 이름
+    cleared: tuple[int, str] | None = None  # 지정이 해제된 조회 버전과 사유
+
+
+@dataclass(frozen=True)
+class DesignationCheck:
+    """승인 생략을 위해 확인한 목록 버전 또는 승인 카드에 표시할 사유."""
+
+    inventory_version: int | None = None
+    reason: str | None = None
+    cleared: bool = False
+
+
+_UNIDENTIFIED = "새 디스크 목록에서 대상 장치의 식별값을 확인할 수 없음"
+_DEVICE_CHANGED = "새 디스크 목록에서 대상 장치가 바뀐 것을 확인함"
 
 
 def _failure(result: ExecResult, *, ssh: bool) -> str | None:
@@ -852,6 +866,50 @@ class DiskService:
             return binding.confirmed
         return frozenset()
 
+    async def recheck_designation(
+        self,
+        environment_id: str,
+        terminal_id: str,
+        designation_version: int,
+        targets: tuple[str, ...],
+    ) -> DesignationCheck:
+        """목록을 재조회하고 모든 대상이 같은 장치를 가리키는지 확인한다."""
+        machine = machine_of(environment_id)
+        binding = self._bindings.get(terminal_id)
+        if binding is None or binding.version != designation_version or binding.machine != machine:
+            return DesignationCheck(reason="허용 디스크의 기존 식별 기록을 확인할 수 없음")
+        if machine in self._interactive:
+            return DesignationCheck(reason="대화형 SSH 디스크 조회가 진행 중임")
+        previous = self._index(machine, binding.gitbash)
+        before = {target: previous.identity(target) if previous else None for target in targets}
+        try:
+            async with asyncio.timeout(QUERY_TIMEOUT):
+                inventory = await self.inventory(environment_id, refresh=True)
+        except TimeoutError:
+            return DesignationCheck(
+                reason=f"디스크 목록 재조회가 {QUERY_TIMEOUT:g}초 안에 끝나지 않음"
+            )
+        except StudioError as exc:
+            return DesignationCheck(reason=f"디스크 목록 재조회 실패: {exc.message}")
+        if inventory.error:
+            return DesignationCheck(reason=inventory.error)
+        if (cleared := binding.cleared) is not None and cleared[0] == inventory.version:
+            return DesignationCheck(reason=cleared[1], cleared=True)
+        if (
+            self.aliases_allowed(terminal_id, designation_version, require_inventory=True)
+            != inventory.version
+        ):
+            return DesignationCheck(reason="재조회한 디스크 목록 또는 허용 디스크 지정이 바뀜")
+        current = self._index(machine, binding.gitbash)
+        assert current is not None
+        after = {target: current.identity(target) for target in targets}
+        if any(old and after[target] and old != after[target] for target, old in before.items()):
+            self._clear_changed(terminal_id, binding, inventory.version, _DEVICE_CHANGED)
+            return DesignationCheck(reason=_DEVICE_CHANGED, cleared=True)
+        if not all(before.values()) or not all(after.values()):
+            return DesignationCheck(reason=_UNIDENTIFIED)
+        return DesignationCheck(inventory_version=inventory.version)
+
     def aliases_allowed(
         self, terminal_id: str, designation_version: int, *, require_inventory: bool = False
     ) -> int | None:
@@ -886,8 +944,16 @@ class DiskService:
                 del self._bindings[terminal_id]
                 continue
             found = {name: index.identity(name) for name in binding.identities}
-            if any(old not in (None, found[n]) for n, old in binding.identities.items()):
-                del self._bindings[terminal_id]
-                self._terminals.clear_test_devices(terminal_id, "device_changed")
+            changed = [n for n, old in binding.identities.items() if old not in (None, found[n])]
+            if changed:
+                reason = _DEVICE_CHANGED if any(found[n] for n in changed) else _UNIDENTIFIED
+                self._clear_changed(terminal_id, binding, self._versions[machine], reason)
             else:
                 binding.identities = {n: old or found[n] for n, old in binding.identities.items()}
+
+    def _clear_changed(
+        self, terminal_id: str, binding: _Binding, version: int, reason: str
+    ) -> None:
+        del self._bindings[terminal_id]
+        if self._terminals.clear_test_devices(terminal_id, "device_changed"):
+            binding.cleared = (version, reason)

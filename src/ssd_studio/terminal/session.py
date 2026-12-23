@@ -126,6 +126,8 @@ class AgentState:
     require_disk_inventory: bool = False
     environment_unknown: bool = False
     disk_allowlist_enabled: bool = False
+    input_version: int = 0
+    """PTY 쓰기 시도 버전. 에이전트 입력 뒤 같은 프롬프트로 돌아와도 바뀐다."""
 
 
 WriteGuard = Callable[[AgentState], bool]
@@ -455,6 +457,7 @@ class TerminalSession:
         # 포함) 안에 있을 수 있다. 허용 디스크 지정은 이 값이 거짓일 때만 적용한다.
         self._prompt_unknown = artifact_id is not None
         self._user_activity_count = 0  # 사용자 입력·제어권 회수 횟수
+        self._input_version = 0
         self._integration_scope = integration_scope
         self._integration_started = asyncio.Event()
         self._prompt_id: int | None = None
@@ -532,7 +535,8 @@ class TerminalSession:
         )
 
     def mark_host_changed(self) -> bool:
-        self.host_changed = True
+        with self._state_lock:
+            self.host_changed = True
         cleared = self.clear_test_devices()
         if not cleared:
             self._emit_state()
@@ -553,7 +557,8 @@ class TerminalSession:
             user_activity=self._user_activity_count,
             disk_allowlist_enabled=self._disk_allowlist_enabled,
             require_disk_inventory=self._require_disk_inventory,
-            environment_unknown=self._environment_unknown,
+            environment_unknown=self._environment_unknown or self.host_changed,
+            input_version=self._input_version,
         )
 
     def _artifact_rerun(self) -> Literal["same_tab", "new_tab"] | None:
@@ -1085,6 +1090,9 @@ class TerminalSession:
             except OSError:
                 logger.debug("터미널 %s 쓰기 실패(종료 중)", self.id)
                 return False
+            finally:
+                with self._state_lock:
+                    self._input_version += 1
             if written < len(payload):  # gate가 거짓이라 멈췄다
                 if self._status != "running" or (
                     agent_turn is not None and agent_turn != self._takeovers

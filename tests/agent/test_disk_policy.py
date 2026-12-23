@@ -4,7 +4,9 @@
 
 from __future__ import annotations
 
+import asyncio
 import json
+from dataclasses import replace
 from pathlib import Path
 from typing import Any
 
@@ -173,6 +175,187 @@ async def test_failed_refresh_keeps_the_last_good_list(bench: World) -> None:
     # 별칭 대응은 쓰지 않는다(문자열 규칙만).
     _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdb1", "bypass")
     assert channel.requests[0][1]["허용 디스크"] == "적용 안 함: 현재 디스크 목록을 확인할 수 없음"
+
+
+@pytest.fixture
+def checked_devices(bench: World) -> World:
+    bench.services.disks.set_test_devices(
+        BENCH, ["/dev/sdb"], version=0, disks_version=1, require_disk_inventory=True
+    )
+    return bench
+
+
+@pytest.mark.parametrize("tool", ["terminal_run", "terminal_send_input", "artifact_run"])
+async def test_shared_write_rechecks_the_same_device_without_asking(
+    checked_devices: World, tool: str
+) -> None:
+    world = checked_devices
+    command = "wipefs -a /dev/sdb /dev/sdb1"
+    arguments = {"terminal_id": BENCH}
+    if tool == "artifact_run":
+        from ssd_studio.services.artifacts import ArtifactSpec
+
+        world.services.artifacts.create(
+            world.project.id,
+            ArtifactSpec(name="wipe", kind="command", command=command, environment_id="wsl:Ubuntu"),
+        )
+        arguments.update(name="wipe", mode="terminal")
+    else:
+        arguments["command" if tool == "terminal_run" else "text"] = command
+    channel = RecordingChannel(False)
+    output = await execute(world, tool, arguments, channel, "bypass")
+    assert not output.is_error, output.content
+    assert channel.requests == []
+    assert [call["environment_id"] for call in world.exec.calls] == ["wsl:Ubuntu"]
+    if tool == "terminal_send_input":
+        assert world.terminals.inputs == [(BENCH, command + "\r")]
+    else:
+        assert ran(world) == [command]
+
+
+@pytest.mark.parametrize(
+    ("result", "reason", "cleared"),
+    [
+        (ok(SATA.replace("2219E5F1A2B3", "different-serial")), "장치가 바뀐", True),
+        (
+            ok(SATA.replace('"2219E5F1A2B3"', "null").replace('"0x500a0751e5f1a2b3"', "null")),
+            "식별값을 확인할 수 없음",
+            True,
+        ),
+        (
+            ExecResult(exit_code=1, stdout="", stderr="connection lost", duration_ms=1),
+            "connection lost",
+            False,
+        ),
+        (
+            ExecResult(exit_code=None, stdout="", stderr="", duration_ms=1, timed_out=True),
+            "초 안에 끝나지",
+            False,
+        ),
+    ],
+)
+async def test_fresh_disk_check_failure_requires_approval(
+    checked_devices: World, result: ExecResult, reason: str, cleared: bool
+) -> None:
+    world = checked_devices
+    world.exec.result = result
+    output, channel = await run_in(world, BENCH, "wipefs -a /dev/sdb", "bypass", answer=False)
+    assert output.is_error
+    assert reason in channel.requests[0][1]["허용 디스크"]
+    assert ran(world) == []
+    assert len(world.exec.calls) == 1
+    assert world.terminals.cleared == ([(BENCH, "device_changed")] if cleared else [])
+
+
+async def test_fresh_system_disk_check_preserves_warning(checked_devices: World) -> None:
+    world = checked_devices
+    world.exec.result = ok(SATA.replace(r"/mnt/test\040ssd", "/boot"))
+    output, channel = await run_in(world, BENCH, "wipefs -a /dev/sdb", "bypass", answer=False)
+    assert output.is_error and ran(world) == []
+    assert channel.requests[0][1]["시스템 디스크"] == ["/dev/sdb: /boot ← /dev/sdb1"]
+
+
+@pytest.mark.parametrize("change", ["inventory", "agent_input", "system_inventory"])
+async def test_recheck_cannot_be_replaced_after_the_decision(
+    checked_devices: World, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    world = checked_devices
+    original = world.terminals.run_command
+    if change == "system_inventory":
+        world.exec.result = ok(SATA.replace(r"/mnt/test\040ssd", "/boot"))
+
+    async def run_command(terminal_id: str, command: str, **kwargs: Any) -> Any:
+        if change == "agent_input":
+            await original(terminal_id, "pwd")
+        else:
+            await world.services.disks.inventory("wsl:Ubuntu", refresh=True)
+        return await original(terminal_id, command, **kwargs)
+
+    monkeypatch.setattr(world.terminals, "run_command", run_command)
+    output, channel = await run_in(world, BENCH, "wipefs -a /dev/sdb", "bypass")
+    assert output.is_error and "Nothing was typed" in output.content
+    assert ran(world) == (["pwd"] if change == "agent_input" else [])
+    assert bool(channel.requests) is (change == "system_inventory")
+
+
+async def test_read_and_already_asked_calls_skip_the_disk_query(checked_devices: World) -> None:
+    world = checked_devices
+    for command, mode, asks in [
+        ("wipefs /dev/sdb", "bypass", False),
+        ("wipefs -a /dev/sdb /dev/sda", "bypass", True),
+        ("wipefs -a /dev/sdb", "ask", True),
+    ]:
+        _, channel = await run_in(world, BENCH, command, mode, answer=False)
+        assert bool(channel.requests) is asks
+    assert world.exec.calls == []
+
+
+@pytest.mark.parametrize("change", ["user_input", "agent_command", "allowlist", "ssh_settings"])
+async def test_change_during_disk_recheck_prevents_the_write(
+    checked_devices: World, monkeypatch: pytest.MonkeyPatch, change: str
+) -> None:
+    world = checked_devices
+    disks, terminals = world.services.disks, world.terminals
+    terminal_id = BENCH
+    if change == "ssh_settings":
+        terminal_id = "ssh-bench"
+        environment_id = "ssh:lab"
+        terminals.add(terminal_id, environment_id, workspace_id=world.workspace_id)
+        monkeypatch.setattr(
+            world.services.environments, "ssh_shared_launch", lambda *_: None, raising=False
+        )
+        inventory = await disks.inventory(environment_id)
+        disks.set_test_devices(
+            terminal_id,
+            ["/dev/sdb"],
+            version=0,
+            disks_version=inventory.version,
+            require_disk_inventory=True,
+        )
+
+    started, resume = asyncio.Event(), asyncio.Event()
+    original = world.exec.run
+
+    async def run(*args: Any, **kwargs: Any) -> ExecResult:
+        started.set()
+        await resume.wait()
+        return await original(*args, **kwargs)
+
+    monkeypatch.setattr(world.exec, "run", run)
+    async with asyncio.timeout(3), asyncio.TaskGroup() as tasks:
+        pending = tasks.create_task(run_in(world, terminal_id, "wipefs -a /dev/sdb", "bypass"))
+        await started.wait()
+        if change == "user_input":
+            terminals.type_user(terminal_id, "echo changed")
+        elif change == "agent_command":
+            await terminals.run_command(terminal_id, "pwd")
+        elif change == "allowlist":
+            disks.set_test_devices(terminal_id, [], version=1, disk_allowlist_enabled=False)
+        else:
+            disks.forget(terminals.get(terminal_id).environment.id)
+            terminals.clear_test_devices(terminal_id, "host_changed")
+        resume.set()
+        output, channel = await pending
+    assert output.is_error and "Nothing was run" in output.content
+    assert channel.requests == []
+    assert ran(world) == (["pwd"] if change == "agent_command" else [])
+
+
+async def test_unknown_ssh_environment_requires_approval_without_a_query(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    world.terminals.add(BENCH, "ssh:lab", workspace_id=world.workspace_id)
+    world.terminals.set_test_devices(BENCH, ["/dev/sdb"], require_disk_inventory=True)
+    agent_state = world.terminals.agent_state
+    monkeypatch.setattr(
+        world.terminals,
+        "agent_state",
+        lambda terminal_id: replace(agent_state(terminal_id), environment_unknown=True),
+    )
+    output, channel = await run_in(world, BENCH, "wipefs -a /dev/sdb", "bypass", answer=False)
+    assert output.is_error and ran(world) == []
+    assert "실행 환경" in channel.requests[0][1]["허용 디스크"]
+    assert world.exec.calls == []
 
 
 async def test_exact_path_needs_a_current_verified_list_unless_check_is_off(bench: World) -> None:

@@ -222,6 +222,41 @@ async def test_unknown_environment_is_not_found(bench: Bench) -> None:
     assert bench.service.index_for("nope") is None
 
 
+async def test_designation_recheck_uses_the_noninteractive_ssh_query(bench: Bench) -> None:
+    environment_id = "ssh:lab"
+    bench.terminals.add("t1", environment_id)
+    inventory = await bench.service.inventory(environment_id)
+    bench.service.set_test_devices("t1", ["/dev/sdb"], version=0, disks_version=inventory.version)
+    check = await bench.service.recheck_designation(environment_id, "t1", 1, ("/dev/sdb1",))
+    assert check.reason is None and check.inventory_version == inventory.version + 1
+    assert bench.exec.calls == [(environment_id, LINUX_COMMAND, QUERY_TIMEOUT)] * 2
+
+
+async def test_designation_recheck_rejects_cached_inventory_during_interactive_ssh_query(
+    bench: Bench,
+) -> None:
+    environment_id = "ssh:lab"
+    bench.terminals.add("t1", environment_id)
+    inventory = await bench.service.inventory(environment_id)
+    bench.service.set_test_devices("t1", ["/dev/sdb"], version=0, disks_version=inventory.version)
+    bench.service._interactive.add(environment_id)
+    check = await bench.service.recheck_designation(environment_id, "t1", 1, ("/dev/sdb",))
+    assert check.reason and "대화형 SSH" in check.reason
+    assert check.inventory_version is None
+    assert len(bench.exec.calls) == 1
+
+
+async def test_designation_recheck_detects_a_retargeted_alias(bench: Bench) -> None:
+    bench.terminals.add("t1", "bash")
+    inventory = await bench.service.inventory("bash")
+    bench.service.set_test_devices("t1", ["/dev/sdb"], version=0, disks_version=inventory.version)
+    bench.exec.output = ok(SATA.replace(f"{CT_BY_ID}\t/dev/sdb", f"{CT_BY_ID}\t/dev/sda"))
+    check = await bench.service.recheck_designation("bash", "t1", 1, ("/dev/sdb1", CT_BY_ID))
+    assert check.reason and "장치가 바뀐" in check.reason
+    assert check.inventory_version is None and check.cleared
+    assert bench.terminals.cleared == [("t1", "device_changed")]
+
+
 async def test_concurrent_requests_share_one_query(bench: Bench) -> None:
     bench.exec.gate = asyncio.Event()
     tasks = [

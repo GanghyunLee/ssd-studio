@@ -8,7 +8,7 @@
   실행할 글을 알 수 없거나 분류에 실패하면 판정 불가(`?`) op를 더한다.
   `force`(모두 허용 모드에서도 묻기)는 기본적으로 확인된 시스템 디스크 대상에만 적용한다.
   허용 디스크를 켠 셸에서는 지정으로 대상을 확인할 수 없을 때도 묻는다(`command_policy.decide`).
-  Tool은 디스크 목록을 새로 조회하지 않는다.
+  목록 확인을 켠 공유 터미널에서 지정으로 쓰기 승인을 생략하기 전에는 목록을 새로 조회한다.
 - 다른 호스트로 넘어가는 명령(`ssh` 등, `Hop.kind == "remote"`)은 묻지 않고 실행하지 않는다.
   대화형 컨테이너·VM 셸로 들어가는 명령은 실행하되, 입력하기 전에 그 터미널의 지정을 지운다.
 
@@ -24,9 +24,8 @@
 입력을 붙여 분류한다. 제어 입력 때문에 셸이 실행할 글을 알 수 없거나 `terminal_run`이 남은 글 뒤에
 이어질 수 있으면 판정 불가 op를 더한다. 셸 종류를 모르면 모든 셸 문법으로 검사해 op를 합친다.
 
-`approval()`은 이벤트 루프에서 동기로 불린다. 서비스의 동기 조회만 쓰고 프로세스 실행이나 네트워크
-호출을 하지 않는다(실행 환경 탐지는 Hub가 미리 끝내 둔다). 산출물 조회는 서비스가 프로젝트 경로의
-존재를 확인하므로 파일 시스템 stat이 한 번 일어난다.
+`approval()`은 캐시로 판정한다. 공통 게이트는 `approval_async()`를 호출하며 쓰기 승인 생략에
+필요한 디스크 재조회만 기다린다.
 """
 
 from __future__ import annotations
@@ -197,11 +196,13 @@ class _TestDevices:
     """명령이 실행될 터미널의 허용 디스크."""
 
     terminal_id: str
+    environment_id: str
     devices: tuple[str, ...]
     version: int
     """지정 버전. 바꾸거나 지울 때마다 오른다. 실행 직전 재판정이 비교한다."""
     user_activity: int
     """판정 때 사용자 조작 횟수. 입력 직전 확인(`_write_guard`)이 비교한다."""
+    input_version: int
     blocked: str | None = None
     """지정을 이 호출에 적용하지 않는 까닭(사용자가 마지막으로 조작함, 줄이 깨끗하지 않음,
     프롬프트로 돌아왔는지 모름)."""
@@ -237,6 +238,7 @@ class _CommandCall:
     """명령이 도는 기계의 캐시된 디스크 목록 색인."""
     aliases: int | None = None
     """지정에 목록의 별칭 대응을 쓸 수 있으면 판정 때 목록 버전(docs 7.4). 입력 직전에 비교한다."""
+    check_input: bool = False
 
     @property
     def designated(self) -> tuple[str, ...] | None:
@@ -291,6 +293,8 @@ def _designation_note(call: _CommandCall, decision: CommandDecision) -> str | No
     system = sorted(decision.covered & decision.system)
     if system:
         note += f" — 지정에 포함되지만 시스템 디스크라 묻는다({', '.join(system)})"
+    elif not decision.force and devices.require_inventory:
+        note += " — 승인 생략 전 디스크 목록 재조회 필요"
     elif not decision.force:
         note += " — 모든 대상이 지정에 포함됨(모두 허용 모드에서는 묻지 않음)"
     return note
@@ -606,6 +610,8 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
         blocked: str | None = None
         if terminal.status != "running":
             blocked = "터미널이 끝났음"
+        elif terminal.host_changed:
+            blocked = "터미널을 연 뒤 SSH 접속 설정이 바뀌어 실행 환경을 확인할 수 없음"
         elif terminal.controller == "user":
             blocked = "사용자가 마지막으로 이 터미널을 조작했음(다른 호스트·컨테이너 안일 수 있음)"
         elif state.prompt_unknown:
@@ -622,9 +628,11 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
                 blocked = "목록에서 식별 확인한 허용 디스크가 없음"
         return _TestDevices(
             terminal.id,
+            terminal.environment.id,
             devices,
             state.version,
             state.user_activity,
+            state.input_version,
             blocked,
             state.require_disk_inventory,
         )
@@ -705,6 +713,13 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
 
 
 @dataclass(frozen=True)
+class _DiskApproval:
+    user_activity: int
+    input_version: int
+    inventory_version: int | None
+
+
+@dataclass(frozen=True)
 class _Approved:
     """승인한 호출의 판정. 실행을 시작할 때 다시 판정한 결과와 비교한다.
 
@@ -719,6 +734,7 @@ class _Approved:
     """승인 때 "모두 허용" 모드에서도 묻는 판정이었는가."""
     guard: tuple[object, ...] | None = None
     """파괴적 판정이 기댄 허용 디스크 설정 버전(`_CommandCall.guard`)."""
+    disk_check: _DiskApproval | None = None
 
 
 _REMOTE_HOP_BLOCKED = "다른 호스트로 접속하는 명령이라 장치 이름이 이 기계의 것이라고 볼 수 없음"
@@ -732,6 +748,10 @@ _STALE_APPROVAL = (
     "now needs a confirmation or warning it was not approved with (for example the user or "
     "another call typed into the terminal, the artifact was edited, or the user changed the "
     "terminal's allowed disks or inventory check). Call the tool again to get a fresh approval."
+)
+_STALE_DISK_CHECK = (
+    "Nothing was run: the command, terminal or its allowed disk settings changed while "
+    "the disk inventory was being checked. Call the tool again to get a fresh approval."
 )
 
 
@@ -821,10 +841,75 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         call = self._scoped_call(args, ctx)
         if call.refusal is not None:
             return None
+        return self._record_approval(ctx, *self._judge(call))
+
+    async def approval_async(
+        self, args: InputT, ctx: ToolContext, *, bypass: bool
+    ) -> ToolApprovalRequest | None:
+        call = self._scoped_call(args, ctx)
+        if call.refusal is not None:
+            return None
         call, risk, decision = self._judge(call)
+        devices = call.test_devices
+        if (
+            devices is None
+            or not devices.require_inventory
+            or not decision.designation_used
+            or decision.force
+            or decision.refuse
+        ):
+            return self._record_approval(ctx, call, risk, decision)
+        if not bypass:
+            request = self._record_approval(ctx, call, risk, decision)
+            assert request is not None
+            return request.model_copy(update={"bypass_pending": False})
+
+        check = await self._scope.services.disks.recheck_designation(
+            devices.environment_id, devices.terminal_id, devices.version, risk.targets
+        )
+        current = self._scoped_call(args, ctx)
+        updated = current.test_devices
+        if (
+            current.refusal is not None
+            or current.text != call.text
+            or current.where != call.where
+            or updated is None
+            or updated.environment_id != devices.environment_id
+            or updated.version != devices.version + int(check.cleared)
+            or updated.user_activity != devices.user_activity
+            or updated.input_version != devices.input_version
+            or not updated.require_inventory
+        ):
+            raise ToolError(_STALE_DISK_CHECK)
+
+        reason = check.reason
+        if reason is None and (
+            check.inventory_version is None or current.aliases != check.inventory_version
+        ):
+            reason = "판정에 필요한 디스크 목록을 확인할 수 없음"
+        if reason is not None:
+            current = replace(current, test_devices=replace(updated, blocked=reason))
+        current, current_risk, current_decision = self._judge(current)
+        if current_risk != risk:
+            raise ToolError(_STALE_DISK_CHECK)
+        disk_check = _DiskApproval(
+            updated.user_activity,
+            updated.input_version,
+            check.inventory_version if reason is None else None,
+        )
+        return self._record_approval(ctx, current, current_risk, current_decision, disk_check)
+
+    def _record_approval(
+        self,
+        ctx: ToolContext,
+        call: _CommandCall,
+        risk: CommandRisk,
+        decision: CommandDecision,
+        disk_check: _DiskApproval | None = None,
+    ) -> ToolApprovalRequest | None:
         approved = self._approved
         approved[(ctx.run_id, ctx.call_id)] = _Approved(
-            call.text, frozenset(risk.ops), call.where, decision.force, call.guard(risk)
+            call.text, frozenset(risk.ops), call.where, decision.force, call.guard(risk), disk_check
         )
         approved.move_to_end((ctx.run_id, ctx.call_id))
         while len(approved) > _MAX_APPROVED:
@@ -855,7 +940,7 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         조회) 입력하지 않는다.
         """
         devices = call.test_devices
-        if not decision.designation_used or devices is None:
+        if devices is None or not (decision.designation_used or call.check_input):
             return None
         version, activity, listed = devices.version, devices.user_activity, call.aliases
         disks = self._scope.services.disks
@@ -864,6 +949,7 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
             return (
                 state.version == version
                 and state.user_activity == activity
+                and (not call.check_input or state.input_version == devices.input_version)
                 and not state.prompt_unknown
                 and not state.environment_unknown
                 and (
@@ -913,6 +999,21 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
                 len(risk.ops),
             )
             raise ToolError(_STALE_APPROVAL)
+        if (checked := approved.disk_check) is not None:
+            devices = call.test_devices
+            if (
+                devices is None
+                or devices.user_activity != checked.user_activity
+                or devices.input_version != checked.input_version
+                or (
+                    checked.inventory_version is not None
+                    and call.aliases != checked.inventory_version
+                )
+            ):
+                raise ToolError(_STALE_APPROVAL)
+            call = replace(call, check_input=True, aliases=checked.inventory_version)
+            if approved.force:
+                decision = replace(decision, designation_used=False)
         return call, decision
 
 
