@@ -29,6 +29,7 @@ import { EmptyState, InlineError } from "../ui/Feedback";
 import { MenuButton } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
 import { AgentChat } from "./AgentChat";
+import { AgentPanelHeader } from "./AgentPanelHeader";
 import type { PlanViewHost } from "./AgentPlanView";
 import { ProviderIcon } from "./ProviderIcon";
 
@@ -472,29 +473,21 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
 
   return (
     <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
-      <div className="ss-agent__bar">
-        <ProviderIcon kind={provider?.kind} size={15} className="ss-agent__bar-icon" />
-        <h2 ref={titleRef} className="ss-agent__title" tabIndex={-1}>에이전트</h2>
+      <AgentPanelHeader kind={provider?.kind} titleRef={titleRef} scopeTitle={activeWorkspace?.path}
+        scope={activeWorkspace ? `${activeProject?.name} · ${workspaceLabel(activeWorkspace)}` : undefined}>
         <AgentTasks
           items={tasks}
           idleConversations={idleConversations}
           onShow={showPanel}
           onCreate={canCreate && provider ? () => setCreating({ project: activeProject, provider }) : undefined}
         />
-      </div>
+      </AgentPanelHeader>
       {creating && (
         <CreateWorktreeDialog
           project={creating.project}
           onCreated={(workspace) => showPanel(workspace, creating.provider)}
           onClose={() => setCreating(null)}
         />
-      )}
-      {activeWorkspace && (
-        <p className="ss-agent__scope" title={activeWorkspace.path}>
-          <span className="ss-truncate">
-            {activeProject?.name} · {workspaceLabel(activeWorkspace)}
-          </span>
-        </p>
       )}
       <div className="ss-agent__body">
         {placeholder}

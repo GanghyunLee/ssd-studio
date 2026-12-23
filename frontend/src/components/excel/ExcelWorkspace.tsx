@@ -1,12 +1,16 @@
+import { normalizeRunOptions, RuntimePicker, type RuntimePickerFocus, type RuntimeProviderSwitch } from "@agent-loom/chat-ui";
 import { Bot, ChartColumn, FileSpreadsheet, RefreshCw, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
 import type { ExcelBook, ExcelResultRecord, ExcelUndoInfo } from "../../api/studio";
-import { isBusy, type AgentActivity } from "../../state/agentActivity";
+import { isBusy, type AgentActivity, type AgentActivitySnapshot } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat } from "../agent/AgentChat";
+import { AgentPanelHeader } from "../agent/AgentPanelHeader";
+import { providerGroups } from "../agent/AgentSidebar";
+import { useShell } from "../layout/shellContext";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -23,6 +27,8 @@ const excelActionLabels = {
   clear_filter: "필터 해제",
   chart: "차트 삽입",
 } as const;
+const noActivity: AgentActivitySnapshot = new Map();
+const noPreferredProviders = {};
 
 function ExcelChangeDetails({ book, sheet, action, details }: {
   book: string;
@@ -62,14 +68,17 @@ export function ExcelWorkspace({
   workspace, active, agentHost, agentVisible,
 }: ExcelWorkspaceProps) {
   const { api } = useStudioDeps();
+  const { openSettings } = useShell();
   const catalog = useAgentProviders();
   const providers = (catalog.data?.providers ?? []).filter(
-    ({ kind, available }) => available && (supportsExcelAutoApproval(kind) || kind === "openai"),
+    ({ kind }) => supportsExcelAutoApproval(kind) || kind === "openai",
   );
   const [books, setBooks] = useState<ExcelBook[] | null>(null);
   const [bookId, setBookId] = useState("");
   const [selectedHeader, setSelectedHeader] = useState<SelectedHeader | null>(null);
   const [providerId, setProviderId] = useState("");
+  const [pickerFocus, setPickerFocus] = useState<RuntimePickerFocus | null>(null);
+  const [agentBody, setAgentBody] = useState<HTMLDivElement | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
@@ -85,13 +94,38 @@ export function ExcelWorkspace({
   const book = books?.find(({ id }) => id === bookId);
   const header = selectedHeader?.bookId === book?.id ? selectedHeader : null;
   const undo = undoStatus?.bookId === bookId ? undoStatus.value : null;
-  const provider = providers.find(({ id }) => id === providerId);
+  const provider = providers.find(({ id, available }) => id === providerId && (available || busy));
   const chatWorkspace = pinnedWorkspace ?? workspace;
+  const pickerOpen = active && agentVisible && pickerFocus !== null;
+  const providerSwitch: RuntimeProviderSwitch = {
+    groups: providerGroups(providers.map((entry) => (busy || undoing) && entry.id !== providerId
+      ? { ...entry, available: false, reason: "Excel 작업이 끝난 뒤에 변경할 수 있습니다." }
+      : entry), {
+      workspaceId: chatWorkspace?.id ?? "",
+      activity: noActivity,
+      preferredByKind: noPreferredProviders,
+      onManageLocal: () => openSettings("providers"),
+    }),
+    selected: provider?.id ?? "",
+    onSelect: (next, source) => {
+      if (busyRef.current || undoing || !providers.some(({ id, available }) => id === next && available)) return;
+      setProviderId(next);
+      setPickerFocus(source === "list" ? "provider-row" : "provider");
+    },
+  };
   const reportBusy = useCallback((value: boolean, runningWorkspace: Workspace) => {
     busyRef.current = value;
     setBusy(value);
     setPinnedWorkspace(value ? runningWorkspace : null);
   }, []);
+
+  function onPickerOpenChange(open: boolean) {
+    setPickerFocus((current) => open ? current ?? (provider ? "model" : "provider") : null);
+  }
+
+  useEffect(() => {
+    if (!active || !agentVisible || !book || !chatWorkspace) setPickerFocus(null);
+  }, [active, agentVisible, book, chatWorkspace]);
 
   useLayoutEffect(() => {
     currentBookId.current = bookId;
@@ -184,6 +218,12 @@ export function ExcelWorkspace({
           busy={loading} disabled={busy || undoing} onClick={() => void refresh()}>
           {books ? "새로 고침" : "열린 문서 찾기"}
         </Button>
+        {book && provider && (
+          <Button variant="ghost" disabled={busy || undoing} onClick={() => {
+            setProviderId("");
+            setPickerFocus(null);
+          }}>모델 없이 확인</Button>
+        )}
       </div>
       {header && (
         <div className="ss-excel__header-selection">
@@ -218,16 +258,20 @@ export function ExcelWorkspace({
           첫 데이터 행이 헤더로 감지될 수 있으니 헤더가 없으면 ‘모델 없이 확인’에서 ‘헤더 없음’을 선택해 고정하세요.</p>
       </div>
       {agentHost && createPortal(
-        <div className="ss-agent__bar">
-          <Bot className="ss-agent__bar-icon" size={16} aria-hidden />
-          <h2 className="ss-agent__title">Excel 에이전트</h2>
-          <select className="ss-select ss-excel__provider" aria-label="에이전트 제공자"
-            value={provider?.id ?? ""} disabled={busy || undoing}
-            onChange={(event) => setProviderId(event.target.value)}>
-            <option value="">모델 없이 확인</option>
-            {providers.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-          </select>
-        </div>, agentHost,
+        <>
+          <AgentPanelHeader kind={provider?.kind} scope={book?.name} scopeTitle={book?.name} />
+          <div className="ss-agent__body" ref={setAgentBody}>
+            {book && chatWorkspace ? !provider && (
+              <EmptyState compact icon={<Bot size={20} aria-hidden />} title="대화에 사용할 모델을 선택하세요">
+                <RuntimePicker catalog={null} status="unsupported" options={normalizeRunOptions(null)} onChange={() => {}}
+                  providers={providerSwitch} open={pickerOpen} focusOnOpen={pickerFocus ?? undefined}
+                  onOpenChange={onPickerOpenChange} />
+              </EmptyState>
+            ) : (
+              <EmptyState compact icon={<Bot size={20} aria-hidden />} title="Workspace와 통합 문서를 선택하세요" />
+            )}
+          </div>
+        </>, agentHost,
       )}
       {error && <InlineError error={new Error(error)} />}
       {!book && <EmptyState icon={<FileSpreadsheet size={22} aria-hidden />}
@@ -239,20 +283,16 @@ export function ExcelWorkspace({
       )}
       {book && !provider && <ExcelInspection key={book.id} book={book} busy={busy || undoing}
         selectedHeaderId={header?.id} onSelectHeader={setSelectedHeader} />}
-      {chatWorkspace && book && provider && agentHost ? (
+      {chatWorkspace && book && provider && agentBody && (
         <ExcelConversation key={JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id, provider.id])}
           workspace={chatWorkspace} book={book} provider={provider} active={active && agentVisible}
           studioVisible={active}
-          agentHost={agentHost} onBusyChange={reportBusy} updatingBook={undoing}
+          agentHost={agentBody} onBusyChange={reportBusy} updatingBook={undoing}
+          providerSwitch={providerSwitch} pickerOpen={pickerOpen} pickerFocus={pickerFocus ?? undefined}
+          onPickerOpenChange={onPickerOpenChange}
           headerId={header?.id} onResetHeader={() => setSelectedHeader(null)}
           lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
           refreshUndo={refreshUndo} updateUndo={updateUndo} />
-      ) : agentHost && createPortal(
-        <EmptyState compact icon={<Bot size={20} aria-hidden />}
-          title={provider ? "대화 준비" : "모델 없이 확인 중"}
-          description={provider ? "Workspace와 통합 문서를 선택하세요."
-            : "가운데에서 시트와 열을 확인할 수 있습니다. 프롬프트를 사용하려면 위에서 제공자를 선택하세요."} />,
-        agentHost,
       )}
     </div>
   );
@@ -399,7 +439,7 @@ function resultLabel(tab: ResultTab) {
 
 function ExcelConversation({
   workspace, book, provider, active, studioVisible, agentHost, onBusyChange, updatingBook, headerId, onResetHeader,
-  lastUndoneId, refreshUndo, updateUndo,
+  lastUndoneId, refreshUndo, updateUndo, providerSwitch, pickerOpen, pickerFocus, onPickerOpenChange,
 }: {
   workspace: Workspace;
   book: ExcelBook;
@@ -414,6 +454,10 @@ function ExcelConversation({
   lastUndoneId?: string;
   refreshUndo: (bookId: string) => Promise<ExcelUndoInfo | null>;
   updateUndo: (bookId: string, latest: ExcelUndoInfo | null) => void;
+  providerSwitch: RuntimeProviderSwitch;
+  pickerOpen: boolean;
+  pickerFocus?: RuntimePickerFocus;
+  onPickerOpenChange: (open: boolean) => void;
 }) {
   const { api } = useStudioDeps();
   const [sessionId, setSessionId] = useState<string | undefined>();
@@ -730,6 +774,8 @@ function ExcelConversation({
         <AgentChat workspace={workspace} provider={provider} active={active}
           sessionId={sessionId} onSessionChange={changeSession}
           activeTerminal={null} onActivity={onActivity}
+          providerSwitch={providerSwitch} pickerOpen={pickerOpen} pickerFocus={pickerFocus}
+          onPickerOpenChange={onPickerOpenChange}
           excel={{ bookId: book.id, sourceId: history.sourceId, headerId,
             permission, onResult: getResult, onAutoApprove: autoApprove }} />,
         agentHost,

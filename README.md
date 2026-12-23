@@ -11,7 +11,7 @@ SSD 소프트웨어 개발, 빌드, 테스트를 한 화면에서 하는 스토�
 **[DB Studio](docs/db-studio.md)**에서 프로젝트 없이도 MySQL·Oracle 스키마를 탐색하고 SQL을 검토한 뒤 읽기 전용으로 조회할 수 있다. Windows ZIP에 두 드라이버가 포함된다.
 
 **Excel Studio는 실험 중이다.** Windows에서 사용자가 이미 열어 둔 통합 문서를 대상으로 한다.
-자동화와 데이터 반출은 기본적으로 꺼져 있다. [활성화 방법과 사내 DRM 검증 절차](docs/excel-studio.md)를 먼저 확인한다.
+Excel 탭에서 **열린 문서 찾기**를 눌러 연결한다. [사용 방법과 사내 DRM 검증 절차](docs/excel-studio.md)를 참고한다.
 
 ## Windows 테스트판 다운로드
 

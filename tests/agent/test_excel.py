@@ -110,8 +110,8 @@ class ExcelPort:
 @pytest.fixture
 def excel_port(monkeypatch: pytest.MonkeyPatch, builds: FakeBuilds) -> ExcelPort:
     port = ExcelPort()
-    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", "1")
-    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "1")
+    monkeypatch.delenv("SSD_STUDIO_EXCEL_AUTOMATION", raising=False)
+    monkeypatch.delenv("SSD_STUDIO_EXCEL_EXPORT", raising=False)
     monkeypatch.setattr(mount, "ExcelService", lambda: ExcelService(lambda: port))
 
     def build(settings: Any, *, profile: Any, sessions: Any = None) -> Any:

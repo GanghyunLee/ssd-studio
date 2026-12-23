@@ -413,8 +413,8 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
 
 class ExcelService:
     def __init__(self, factory: Callable[[], ExcelPort] = ExcelCom):
-        self._automation = os.getenv("SSD_STUDIO_EXCEL_AUTOMATION") == "1"
-        self._export = os.getenv("SSD_STUDIO_EXCEL_EXPORT") == "1"
+        self._automation = os.getenv("SSD_STUDIO_EXCEL_AUTOMATION", "1") == "1"
+        self._export = os.getenv("SSD_STUDIO_EXCEL_EXPORT", "1") == "1"
         self._factory = factory
         self._worker = ThreadPoolExecutor(max_workers=1, thread_name_prefix="excel-sta")
         self._port: ExcelPort | None = None
@@ -426,11 +426,12 @@ class ExcelService:
     def check_policy(self) -> None:
         if not self._automation:
             raise UnavailableError(
-                "Excel 자동화가 꺼져 있습니다. SSD_STUDIO_EXCEL_AUTOMATION 설정을 확인하세요."
+                "서버 시작 설정에서 Excel 자동화가 차단되어 있습니다 (SSD_STUDIO_EXCEL_AUTOMATION)."
             )
         if not self._export:
             raise UnavailableError(
-                "Studio 데이터 반출이 꺼져 있습니다. SSD_STUDIO_EXCEL_EXPORT 설정을 확인하세요."
+                "서버 시작 설정에서 Studio로 Excel 데이터를 가져오는 기능이 차단되어 있습니다 "
+                "(SSD_STUDIO_EXCEL_EXPORT)."
             )
 
     async def _call[T](self, operation: Callable[[ExcelPort], T]) -> T:

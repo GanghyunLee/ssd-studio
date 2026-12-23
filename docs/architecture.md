@@ -1307,10 +1307,12 @@ Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는
 파일명·경로·활성 창으로 재결합하지 않는다. 닫히거나 교체되면 실패한다. 새로 열기·저장·
 종료·매크로·임의 수식은 제공하지 않는다.
 
-서버 시작 환경의 SSD_STUDIO_EXCEL_AUTOMATION=1 및 SSD_STUDIO_EXCEL_EXPORT=1은
-각각 자동화와 Studio 데이터 반출에 대한 운영자 허용이다. 기본은 둘 다 꺼짐이다.
-목록도 문서명을 반출하므로 둘 다 허용된 환경에서만 사용한다. 별도 DRM 우회나 자동 판별은
-없으며 승인된 문서만 열린 환경에서 사용한다. 모델은 프롬프트 및 시트명·헤더 등 메타데이터만
+Excel 자동화와 Studio 데이터 반출은 기본 허용이다. Excel 탭에서 사용자가 **열린 문서 찾기**를
+눌렀을 때 통합 문서 목록을 조회한다. 서버 시작 환경에 `SSD_STUDIO_EXCEL_AUTOMATION`,
+`SSD_STUDIO_EXCEL_EXPORT`를 지정하면 해당 권한은 값이 정확히 `1`일 때만 허용한다.
+두 권한 중 하나라도 차단되면 문서 목록을 포함한 Excel API와 Excel 에이전트 요청을 거절한다.
+목록도 문서명을 가져오므로 자동화와 반출이 허용된 문서만 열린 환경에서 사용한다. DRM 적용 여부는
+운영 환경에서 확인한다. 모델은 프롬프트 및 시트명·헤더 등 메타데이터만
 받고 데이터 행과 차트 값은 Studio에만 보낸다. 모델로 메타데이터 전달도 승인된 경우만 쓴다.
 
 인증된 /api/studio/excel 아래 GET /books → [{id,name}], POST /insert
@@ -1332,6 +1334,11 @@ headers(book_id,sheet,*,header_row=None) → ExcelLayout은 열 탐색에 필요
 받아 표·차트 보기와 명시적 삽입 버튼을 제공한다.
 
 ### 11.2 Excel 에이전트와 결과 전송
+
+오른쪽 Excel 에이전트는 SSD Studio와 같은 패널 헤더, AgentChat 및 RuntimePicker를 사용한다.
+문서와 Workspace를 선택한 후 모델 선택기에서 제공자를 고른다. 모델 없이 시트와 열을 확인하는
+동작은 Excel 중앙 패널에 있다. Excel 전용 대화는 통합 문서에 연결되며 SSD의 터미널 및
+Workspace 변경 도구와 분리된다.
 
 /agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
 AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. Codex는 격리된 동적 도구를

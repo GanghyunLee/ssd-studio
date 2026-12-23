@@ -131,8 +131,8 @@ class FakeExcel:
 
 @pytest.fixture
 async def excel(monkeypatch: pytest.MonkeyPatch) -> AsyncIterator[tuple[ExcelService, FakeExcel]]:
-    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", "1")
-    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "1")
+    monkeypatch.delenv("SSD_STUDIO_EXCEL_AUTOMATION", raising=False)
+    monkeypatch.delenv("SSD_STUDIO_EXCEL_EXPORT", raising=False)
     fake = FakeExcel()
     service = ExcelService(lambda: fake)
     try:

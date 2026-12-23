@@ -68,11 +68,6 @@
   width: 8rem;
 }
 
-.ss-excel__provider {
-  max-width: 55%;
-  font-size: var(--ss-text-sm);
-}
-
 .ss-excel__filter {
   padding: var(--ss-space-3);
   border: 1px solid var(--ss-accent-border);
