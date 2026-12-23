@@ -1314,19 +1314,19 @@ Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는
 
 인증된 /api/studio/excel 아래 GET /books → [{id,name}], POST /insert
 {book_id,result_id} → {inserted:true,undo:UndoInfo}. 모델에는 선택된 통합 문서 안의 시트·열 탐색,
-조회·필터 적용/해제·차트 계획만 제공한다. 서비스는 UsedRange 첫 행을 헤더로 읽고,
-열 이름과 조건(비교, 포함), 집계(count/sum/avg/min/max), 막대/선 유형을 검증·실행한다.
+조회·필터 적용/해제·차트 계획만 제공한다. 서비스는 §11.8에 따라 헤더와 원본 열 주소를
+확인하고 조건(비교, 포함), 집계(count/sum/avg/min/max), 막대/선 유형을 검증·실행한다.
 결과 {id,book_id,sheet,columns,rows,total,chart}에서 chart는 null 또는 "bar"/"line"이며
 차트 데이터는 두 열(범주와 값)이다. 삽입은 사용자가 현재 미리보기 id로 요청한 경우에만
 원래 통합 문서·시트에 수행한다. 결과 캐시는 메모리에서 개수를 제한한다.
 
 내부 services/excel_com.py의 ExcelCom은 같은 작업자에서 동기적으로 books() → list[dict[str,str]]
-(id,name), sheets(book_id) → list[str], read(book_id,sheet) → list[list[object]] (헤더 포함),
+(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None) → ExcelGrid,
 filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 번호에서 Excel 기준
 문자열로의 매핑, 빈 매핑이면 해제), insert(book_id,sheet,kind,labels,values),
 close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
 
-headers(book_id,sheet) → list[object]는 열 탐색용으로 헤더만 읽는다. 전체 조회 상한은
+headers(book_id,sheet,*,header_row=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다. 전체 조회 상한은
 헤더 포함 10만 셀이다. ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled를
 받아 표·차트 보기와 명시적 삽입 버튼을 제공한다.
 
@@ -1347,7 +1347,7 @@ GET /api/studio/excel/results/{result_id}로 해당 표를 가져온다. filter/
 
 ### 11.3 승인 환경의 모델 없는 사전 확인
 
-POST /api/studio/excel/inspect {book_id,sheet?}는 시트를 생략하면 시트 목록, 지정하면
+POST /api/studio/excel/inspect {book_id,sheet?,header_row?}는 시트를 생략하면 시트 목록, 지정하면
 해당 시트의 열 목록을 ExcelResult로 반환한다. 이 경로는 모델을 호출하지 않는다.
 두 정책은 목록과 동일하게 검사한다. DRM 환경에서 자동화와 헤더 반출 허용 여부를
 모델 연동과 분리하여 확인하는 용도다.
@@ -1436,3 +1436,48 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   인증·취소·메시지 추가를 유지하기 위해 agent-loom 내부의 ClientQuery와 런타임의
   세션 매핑을 사용한다. 이 의존성이 변경되면 모의 SDK 테스트로 도구·모델과 두 번째
   요청의 기록 전달을 다시 확인한다.
+
+### 11.8 Excel 원본 열 주소와 헤더
+
+- 열 주소는 원본 워크시트의 절대 열 A~XFD다. 대소문자를 구분하지 않고 서비스가
+  검증·변환한다. 이름은 앞뒤 공백을 제거한 헤더를 그대로 비교한다. ID, OS, FW, SN,
+  AA 등 주소 형태여도 이름 인자를 주소로 해석하지 않는다. 없는 이름, 중복 이름,
+  잘못된 주소·역방향 범위·중복 선택·모호한 구조는 추측하지 않고 오류로 반환한다.
+- excel_plan의 query와 비집계 chart는 range 문자열("A:Z", "B,D,F", "B:F,H")과
+  columns 배열을 함께 받을 수 있다. 범위 뒤에 columns를 이어 붙인다. 배열 원소와
+  group_by, measure는 이름 문자열 또는 {"address":"D"}다. conditions 항목은
+  column(이름)과 address(단일 주소) 중 정확히 하나를 쓴다. 조건은 출력 밖의 열에도
+  적용할 수 있다. 범위는 실제 원본 열과 겹치는 부분만 선택한다. 이전 표는 원본 주소를
+  유지하며 표시된 열만 사용한다. 집계값에는 원본 주소가 없고 이름으로 참조한다.
+- header_row는 생략 시 자동, 양수는 실제 헤더 행 번호, 0은 헤더 없음이다. sheets,
+  이전 표 참조에서는 지정하지 않는다. inspect 요청도 sheet와 함께 header_row를 받는다.
+  자동 탐색은 사용 범위 첫 32행 안에서 빈 행을 건너뛰고 명확한 헤더를 찾는다.
+  제목과 헤더를 구별하기 어려우면 행 번호를 요청한다. 헤더가 없으면 첫 데이터 행도
+  보존하고 주소로만 조회한다. 헤더 없는 범위에 Excel 필터를 적용하지 않는다.
+  빈 이름은 주소로만, 중복 이름은 주소로 구분한다. 중간 빈 열이 있어도 뒤 열은 밀리지
+  않는다. 단일 직사각형 범위, 256열과 전체 읽기 10만 셀 제한을 유지한다.
+- ExcelResult.header_row는 감지된 원본 행 번호(0은 헤더 없음, null은 시트 목록)다.
+  조회 결과의 column_addresses는 출력 순서대로 원본 열 문자 또는 null을 담는다.
+  columns 탐색 결과의 columns는 ["열 이름","주소"], 각 행은 [이름,주소 또는 null]이다.
+  에이전트에는 names와 같은 순서의 addresses, header_row만 탐색 메타데이터로 추가한다.
+  셀 행은 보내지 않는다. UI는 열 주소와 헤더 행을 표시한다.
+- services/excel_com.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
+  headers:tuple[str,...])은 고정된 원본 범위와 헤더다. top,left,bottom은 UsedRange의
+  실제 시작 행·시작 열·마지막 행이며 너비는 len(headers)다. ExcelGrid(layout:ExcelLayout,
+  rows:list[list[object]])의 rows는 헤더 아래의 데이터만 담는다. ExcelPort.headers와
+  read는 keyword-only header_row:int|None=None을 받아 각각 ExcelLayout과 ExcelGrid를
+  반환한다. headers는 필요한 행만 읽는다. 쓰기 전 서비스에서 원본 범위와 헤더를 재확인한다.
+  filter와 insert는 keyword-only expected_layout:ExcelLayout과 expected_sheet를 받아
+  COM에서 대상 구조를 다시 확인한다. 필터 범위는 감지한 헤더 행부터 bottom까지이며
+  필터 필드 번호는 left부터 1로 센다. 이전 표에서 만든 차트도 첫 원본 구조를 기준으로 한다.
+
+임의의 데이터 행을 모델이 헤더로 지정해 읽지 못하게 한다. 양수 header_row를 직접
+지정하려면 **모델 없이 확인**에서 열을 살펴본 뒤 사용자가 **이 헤더 사용**을 선택한다.
+그 통합 문서에서 선택 중인 헤더 탐색 결과 id를 client_context.excel_header_id에만
+담아 전송한다. 원본 요청에서만 사용한다. 다른 문서로 전환하거나 새 대화를 열거나 사용자가 해제하면
+비운다. 이전 표는 기존 결과의 구조를 따른다. 이 선택은 헤더가 없는 표에도 쓸 수 있다.
+
+ExcelService.plan(...,header_id: str | None = None)은 선택한 원본 헤더 결과의 통합 문서,
+시트, 시트 동일성과 레이아웃을 검증한다. sheets는 해당 시트만 반환하고 다른 계획에는
+선택한 행을 적용한다. 결과 만료·대상 불일치·구조 변경 시 중단한다. ExcelTool은
+UI 선택 없이 임의의 양수 header_row를 전달하지 못한다. 자동 감지와 0은 허용한다.

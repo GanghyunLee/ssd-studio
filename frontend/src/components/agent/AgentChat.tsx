@@ -63,6 +63,7 @@ export interface AgentChatProps {
   excel?: {
     bookId: string;
     sourceId?: string;
+    headerId?: string;
     permission: ExcelPermission;
     onResult: (resultId: string, runId: string) => void;
     onAutoApprove: (approval: ExcelAutoApproval) => void;
@@ -604,7 +605,8 @@ export function AgentChat({
   const getClientContext = useCallback(() => {
     if (excel) return {
       excel_book_id: excel.bookId,
-      ...(excel.sourceId && { excel_source_id: excel.sourceId }),
+      ...(excel.sourceId ? { excel_source_id: excel.sourceId }
+        : excel.headerId ? { excel_header_id: excel.headerId } : {}),
     };
     if (targetGroup) requireSavedGroup(workspace.id, targetGroup);
     setAllowLocalDelegation(false);

@@ -44,7 +44,9 @@ class ExcelTool(Tool[ExcelPlan]):
     description = (
         "Preview sheets, columns, query, filter, clear_filter or chart. Give exact sheet except "
         "for sheets. Conditions are AND, numeric for ordering, one per column for Excel filters. "
-        "For queries select columns or omit for all. For bar/line chart select two columns "
+        "Project range (A:Z or B,D) then columns. Strings are exact names, {address:'D'} "
+        "is an absolute worksheet column. Conditions use column OR address. "
+        "header_row: omit for auto, 0 for no header. For bar/line chart select two columns "
         "[category, number]. For aggregation omit columns and give aggregate, group_by "
         "(required for charts), and numeric measure (omit for count). Max 100 chart points. "
         "Set insert_chart only for an explicit request to insert a chart into Excel."
@@ -64,9 +66,18 @@ class ExcelTool(Tool[ExcelPlan]):
         source_id = ctx.run_client_context.get("excel_source_id")
         if source_id is not None and not isinstance(source_id, str):
             raise ToolError("참조할 결과를 다시 선택하세요.")
+        header_id = ctx.run_client_context.get("excel_header_id")
+        if header_id is not None and (not isinstance(header_id, str) or not header_id):
+            raise ToolError("참조할 헤더를 다시 선택하세요.")
+        if args.header_row and not header_id:
+            raise ToolError(
+                "특정 행은 '모델 없이 확인'에서 열을 확인한 뒤 '이 헤더 사용'을 선택하세요."
+            )
         run = ExcelRun(ctx.session_id, ctx.run_id) if self.supports_auto_apply else None
         try:
-            result = await self.service.plan(book_id, args, source_id=source_id, run=run)
+            result = await self.service.plan(
+                book_id, args, source_id=source_id, header_id=header_id, run=run
+            )
         except StudioError as exc:
             raise ToolError(exc.message) from None
         summary: dict[str, object] = {
@@ -80,14 +91,23 @@ class ExcelTool(Tool[ExcelPlan]):
             # Keep JSON parseable under the agent tool output cap. The Studio table
             # still gets the separate, unabridged metadata response.
             names: list[str] = []
+            addresses: list[str | None] = []
             remaining = 12_000
             for row in result.rows:
                 name = str(row[0])
                 remaining -= len(json.dumps(name, ensure_ascii=False)) + 2
+                if args.action == "columns":
+                    address = str(row[1]) if row[1] is not None else None
+                    remaining -= len(json.dumps(address)) + 2
+                    if remaining >= 0:
+                        addresses.append(address)
                 if remaining < 0:
                     break
                 names.append(name)
             summary["names"] = names
+            if args.action == "columns":
+                summary["addresses"] = addresses
+                summary["header_row"] = result.header_row
             if len(names) < result.total:
                 summary["truncated"] = True
         return json.dumps(summary, ensure_ascii=False)

@@ -116,9 +116,16 @@ function Chart({ kind, columns, points }: {
 function ResultView({ result, onInsert, inserting, inserted, undone, disabled }: Omit<Props, "result"> & { result: ExcelResult }) {
   const id = useId();
   const points = getChartPoints(result);
+  const chartLabels = points ? result.columns.map((name, index) => {
+    const address = result.column_addresses?.[index];
+    if (!name) return address ? `${address}열` : "이름 없음";
+    return address && result.columns[0] === result.columns[1] ? `${name}(${address}열)` : name;
+  }) : [];
   const [tab, setTab] = useState<View>(points ? "chart" : "table");
   const view = points ? tab : "table";
   const total = count.format(result.total);
+  const header = result.header_row == null ? null
+    : result.header_row === 0 ? "헤더 없음" : `헤더 ${count.format(result.header_row)}행`;
   const tableLimit = Math.max(1, Math.min(1000, Math.floor(20_000 / Math.max(1, result.columns.length))));
   const rows = result.rows.slice(0, tableLimit);
   const tabs: View[] = points ? ["table", "chart"] : ["table"];
@@ -144,6 +151,7 @@ function ResultView({ result, onInsert, inserting, inserted, undone, disabled }:
         <div className="excel-results-summary">
           <strong>{result.sheet || "조회 결과"}</strong>
           <span>전체 {total}행</span>
+          {header && <span>{header}</span>}
         </div>
         {points && (
           <button type="button" className="excel-result-insert" onClick={onInsert} disabled={disabled || inserting || inserted || undone}>
@@ -164,13 +172,21 @@ function ResultView({ result, onInsert, inserting, inserted, undone, disabled }:
         {rows.length < result.total && (
           <p className="excel-result-note">전체 {total}행 중 처음 {count.format(rows.length)}행 표시</p>
         )}
-        {rows.length === 0 ? (
-          <p className="excel-result-note">표시할 행이 없습니다.</p>
-        ) : (
+        {rows.length === 0 && <p className="excel-result-note">표시할 행이 없습니다.</p>}
+        {result.columns.length > 0 && (
           <div className="excel-result-scroll excel-result-table" role="region" tabIndex={0} aria-label="결과 표 스크롤 영역">
             <table aria-label={result.sheet ? `${result.sheet} 결과 표` : "결과 표"}>
               <thead>
-                <tr>{result.columns.map((column, index) => <th key={index} scope="col">{column}</th>)}</tr>
+                <tr>{result.columns.map((column, index) => {
+                  const address = result.column_addresses?.[index];
+                  return (
+                    <th key={index} scope="col">
+                      {address && <span className="excel-result-address" title={`원본 열 ${address}`}>{address}</span>}
+                      {address && column && " "}
+                      {column || (!address && "이름 없음")}
+                    </th>
+                  );
+                })}</tr>
               </thead>
               <tbody>
                 {rows.map((row, index) => (
@@ -190,7 +206,7 @@ function ResultView({ result, onInsert, inserting, inserted, undone, disabled }:
       </div>
       {result.chart && points && (
         <div id={`${id}-chart`} role="tabpanel" aria-labelledby={`${id}-chart-tab`} hidden={view !== "chart"}>
-          <Chart kind={result.chart} columns={result.columns} points={points} />
+          <Chart kind={result.chart} columns={chartLabels} points={points} />
         </div>
       )}
     </section>

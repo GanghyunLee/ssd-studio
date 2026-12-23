@@ -21,11 +21,23 @@ from ssd_studio.errors import (
     StudioError,
     UnavailableError,
 )
-from ssd_studio.services.excel_com import ExcelCom
+from ssd_studio.services.excel_columns import (
+    Address,
+    Column,
+    ColumnAddress,
+    ColumnRef,
+    ProjectionRange,
+    column_letter,
+    column_number,
+    project_indices,
+    resolve,
+)
+from ssd_studio.services.excel_com import ExcelCom, ExcelGrid, ExcelLayout
 
 type Cell = str | float | int | bool | None
 type Name = Annotated[str, Field(min_length=1, max_length=255)]
 type Chart = Literal["bar", "line"]
+type HeaderRow = Annotated[int, Field(strict=True, ge=0, le=1_048_576)]
 MAX_ROWS = 500
 MAX_POINTS = 100
 MAX_RESULTS = 16
@@ -36,10 +48,18 @@ class ExcelPort(Protocol):
     def books(self) -> list[dict[str, str]]: ...
     def sheets(self, book_id: str) -> list[str]: ...
     def sheet_identity(self, book_id: str, sheet: str) -> object: ...
-    def headers(self, book_id: str, sheet: str) -> list[object]: ...
-    def read(self, book_id: str, sheet: str) -> list[list[object]]: ...
+    def headers(
+        self, book_id: str, sheet: str, *, header_row: int | None = None
+    ) -> ExcelLayout: ...
+    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid: ...
     def filter(
-        self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
+        self,
+        book_id: str,
+        sheet: str,
+        criteria: dict[int, str],
+        *,
+        expected_sheet: object,
+        expected_layout: ExcelLayout,
     ) -> object: ...
     def insert(
         self,
@@ -50,6 +70,7 @@ class ExcelPort(Protocol):
         values: list[float],
         *,
         expected_sheet: object,
+        expected_layout: ExcelLayout,
     ) -> object: ...
     def undo(self, book_id: str, sheet: str, change: object, *, expected_sheet: object) -> None: ...
     def close(self) -> None: ...
@@ -57,17 +78,27 @@ class ExcelPort(Protocol):
 
 class Condition(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
-    column: Name
+    column: Name | None = None
+    address: Address | None = None
     op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "contains"]
     value: Annotated[str, Field(max_length=240)] | float | int
 
     @model_validator(mode="after")
     def validate_operand(self) -> Self:
+        if (self.column is None) == (self.address is None):
+            raise ValueError("Specify exactly one column name or address")
         if self.op == "contains" and (not isinstance(self.value, str) or not self.value):
             raise ValueError("contains needs nonempty text")
         if self.op in {"gt", "gte", "lt", "lte"} and isinstance(self.value, str):
             raise ValueError("Ordering requires a number")
         return self
+
+    @property
+    def ref(self) -> ColumnRef:
+        if self.address is not None:
+            return ColumnAddress(address=self.address)
+        assert self.column is not None
+        return self.column
 
     def matches(self, value: Cell) -> bool:
         if isinstance(self.value, str):
@@ -100,10 +131,12 @@ class ExcelPlan(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     action: Literal["sheets", "columns", "query", "filter", "clear_filter", "chart"]
     sheet: Name | None = None
-    columns: list[Name] = Field(default_factory=list, max_length=64)
+    header_row: HeaderRow | None = None
+    range: ProjectionRange | None = None
+    columns: list[ColumnRef] = Field(default_factory=list, max_length=64)
     conditions: list[Condition] = Field(default_factory=list, max_length=12)
-    group_by: Name | None = None
-    measure: Name | None = None
+    group_by: ColumnRef | None = None
+    measure: ColumnRef | None = None
     aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
     chart: Chart | None = None
     insert_chart: bool = False
@@ -112,29 +145,36 @@ class ExcelPlan(BaseModel):
     def validate_plan(self) -> Self:
         if (self.action == "sheets") != (self.sheet is None):
             raise ValueError("Specify a sheet except when listing sheets")
+        if self.action == "sheets" and self.header_row is not None:
+            raise ValueError("Listing sheets does not use a header row")
+        if self.header_row == 0 and self.action in ("filter", "clear_filter"):
+            raise ValueError("Excel filters require a header row")
         if (self.action == "chart") != (self.chart is not None):
             raise ValueError("Only chart requests require chart type")
         if self.insert_chart and self.action != "chart":
             raise ValueError("insert_chart requires a chart")
         if self.action not in {"query", "chart"} and (
-            self.columns or self.group_by or self.measure or self.aggregate
+            self.range or self.columns or self.group_by or self.measure or self.aggregate
         ):
             raise ValueError("Projection and aggregation require query or chart")
         if self.action in {"sheets", "columns", "clear_filter"} and self.conditions:
             raise ValueError("Unexpected conditions")
         if self.action == "filter":
-            if not self.conditions or len({c.column for c in self.conditions}) != len(
-                self.conditions
-            ):
+            targets = {(c.column, c.address) for c in self.conditions}
+            if not targets or len(targets) != len(self.conditions):
                 raise ValueError("Filter requires one condition per filtered column")
             if any(len(c.criterion()) > 255 for c in self.conditions):
                 raise ValueError("Excel filter criterion too long")
         if self.aggregate:
-            if self.columns or (self.aggregate != "count") != bool(self.measure):
+            if self.range or self.columns or (self.aggregate != "count") != bool(self.measure):
                 raise ValueError("Omit columns. Supply measure except for row count")
             if self.chart and not self.group_by:
                 raise ValueError("Group chart values by a category")
-        elif self.group_by or self.measure or (self.chart and len(self.columns) != 2):
+        elif (
+            self.group_by
+            or self.measure
+            or (self.chart and not self.range and len(self.columns) != 2)
+        ):
             raise ValueError("For raw charts supply columns [category, numeric value]")
         if len(set(self.columns)) != len(self.columns):
             raise ValueError("Duplicate projection")
@@ -156,6 +196,8 @@ class ExcelResult(BaseModel):
     book_id: str
     sheet: str | None
     columns: list[str]
+    column_addresses: list[str | None] = Field(default_factory=list)
+    header_row: int | None = None
     rows: list[list[Cell]]
     total: int
     can_reference: bool = False
@@ -183,11 +225,12 @@ class _Change:
 @dataclass
 class _Preview:
     result: ExcelResult
-    headers: list[str]
+    layout: ExcelLayout | None
     criteria: dict[int, str] | None = None
     sheet_identity: object | None = None
     consumed: bool = False
     auto_run: ExcelRun | None = None
+    is_sheet_header: bool = False
 
 
 def _cell(value: object) -> Cell:
@@ -198,15 +241,10 @@ def _cell(value: object) -> Cell:
     raise InvalidRequestError("지원하지 않는 셀 값이 있습니다.")
 
 
-def _headers(raw: list[object]) -> list[str]:
-    names = [str(item).strip() if item is not None else "" for item in raw]
-    if not names or len(names) > 256 or any(not name or len(name) > 255 for name in names):
-        raise InvalidRequestError(
-            "첫 행에 빈칸 없이 열 이름을 지정하세요 (최대 256열, 이름 255자)."
-        )
-    if len(set(names)) != len(names):
-        raise InvalidRequestError("첫 행에 중복된 열 이름이 있습니다.")
-    return names
+def _columns(layout: ExcelLayout) -> list[Column]:
+    if not 1 <= len(layout.headers) <= 256 or any(len(name) > 255 for name in layout.headers):
+        raise InvalidRequestError("최대 256열, 헤더 이름은 255자까지 지원합니다.")
+    return [Column(name, column_letter(layout.left + i)) for i, name in enumerate(layout.headers)]
 
 
 def _number(value: Cell) -> float:
@@ -216,15 +254,16 @@ def _number(value: Cell) -> float:
 
 
 def _project(
-    plan: ExcelPlan, names: list[str], data: list[list[Cell]]
-) -> tuple[list[str], list[list[Cell]]]:
+    plan: ExcelPlan, columns: list[Column], data: list[list[Cell]]
+) -> tuple[list[Column], list[list[Cell]]]:
     if not plan.aggregate:
-        columns = plan.columns or names
-        indices = [names.index(name) for name in columns]
-        return columns, [[row[i] for i in indices] for row in data]
+        indices = project_indices(columns, plan.range, plan.columns)
+        if plan.chart and len(indices) != 2:
+            raise InvalidRequestError("차트에는 범주와 숫자 열 두 개를 선택하세요.")
+        return [columns[i] for i in indices], [[row[i] for i in indices] for row in data]
 
-    category = names.index(plan.group_by) if plan.group_by else None
-    measure = names.index(plan.measure) if plan.measure else None
+    category = resolve(columns, plan.group_by) if plan.group_by else None
+    measure = resolve(columns, plan.measure) if plan.measure else None
     # Python treats boolean True and numeric 1 as the same key. Excel does not.
     groups: dict[tuple[bool, Cell], list[float]] = {}
     if category is None:
@@ -251,18 +290,21 @@ def _project(
                 if plan.aggregate == "avg":
                     value /= len(values)
         rows.append([key, value] if plan.group_by else [value])
-    label = f"{plan.aggregate}({plan.measure or '*'})"
-    if label == plan.group_by or len(label) > 255:
-        label = plan.aggregate if plan.group_by != plan.aggregate else f"{plan.aggregate} 결과"
-    return ([plan.group_by, label] if plan.group_by else [label]), rows
+    operand = plan.measure.address if isinstance(plan.measure, ColumnAddress) else plan.measure
+    label = f"{plan.aggregate}({operand or '*'})"
+    projected = [columns[category]] if category is not None else []
+    if len(label) > 255 or (projected and projected[0].name == label):
+        label = plan.aggregate
+        if projected and projected[0].name == label:
+            label += " 결과"
+    projected.append(Column(label, None))
+    return projected, rows
 
 
-def _preview(
-    port: ExcelPort, book_id: str, plan: ExcelPlan, previous: ExcelResult | None
-) -> _Preview:
+def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview | None) -> _Preview:
     sheet = plan.sheet
     if sheet is None:
-        sheets = [previous.sheet] if previous else port.sheets(book_id)
+        sheets = [previous.result.sheet] if previous else port.sheets(book_id)
         return _Preview(
             ExcelResult(
                 book_id=book_id,
@@ -271,43 +313,66 @@ def _preview(
                 rows=[[name] for name in sheets[:MAX_ROWS]],
                 total=len(sheets),
             ),
-            [],
+            None,
         )
+    if previous:
+        layout = previous.layout
+        assert layout is not None
+        fields = [
+            Column(name, address)
+            for name, address in zip(
+                previous.result.columns, previous.result.column_addresses, strict=True
+            )
+        ]
+        sources = previous.result.rows
+    elif plan.action == "columns":
+        layout = port.headers(book_id, sheet, header_row=plan.header_row)
+        fields = _columns(layout)
+        sources = []
+    else:
+        grid = port.read(book_id, sheet, header_row=plan.header_row)
+        layout = grid.layout
+        fields = _columns(layout)
+        sources = grid.rows
+        if any(len(row) != len(fields) for row in sources):
+            raise InvalidRequestError("행의 열 수가 다릅니다.")
+        # Formatting alone can extend UsedRange. Trim only empty edges, keeping
+        # the worksheet addresses of all data columns and any interior gaps.
+        occupied = [
+            i
+            for i, field in enumerate(fields)
+            if field.name or any(row[i] not in (None, "") for row in sources)
+        ]
+        if not occupied:
+            raise InvalidRequestError("데이터가 없습니다.")
+        start, stop = occupied[0], occupied[-1] + 1
+        if start or stop != len(fields):
+            fields = fields[start:stop]
+            sources = [row[start:stop] for row in sources]
+
     if plan.action == "columns":
-        headers = previous.columns if previous else _headers(port.headers(book_id, sheet))
         return _Preview(
             ExcelResult(
                 book_id=book_id,
                 sheet=sheet,
-                columns=["열"],
-                rows=[[name] for name in headers],
-                total=len(headers),
+                header_row=layout.header_row,
+                columns=["열 이름", "주소"],
+                rows=[[field.name, field.address] for field in fields],
+                total=len(fields),
             ),
-            headers,
+            layout,
         )
-    if previous:
-        headers = previous.columns
-        sources = previous.rows
-    else:
-        raw = port.read(book_id, sheet)
-        if not raw:
-            raise InvalidRequestError("데이터가 없습니다.")
-        headers = _headers(raw[0])
-        sources = raw[1:]
-    requested = [*plan.columns, plan.group_by, plan.measure, *(c.column for c in plan.conditions)]
-    if any(name and name not in headers for name in requested):
-        raise InvalidRequestError("열 이름을 확인하세요.")
-    checks = [(headers.index(c.column), c) for c in plan.conditions]
+    checks = [(resolve(fields, c.ref), c) for c in plan.conditions]
+    if plan.action == "filter" and len({i for i, _ in checks}) != len(checks):
+        raise InvalidRequestError("필터는 같은 열에 하나의 조건만 지정할 수 있습니다.")
     data: list[list[Cell]] = []
     for source in sources:
-        if len(source) != len(headers):
-            raise InvalidRequestError("행의 열 수가 다릅니다.")
         row = [_cell(item) for item in source]
         if (previous or any(v is not None for v in row)) and all(
             c.matches(row[i]) for i, c in checks
         ):
             data.append(row)
-    columns, rows = _project(plan, headers, data)
+    columns, rows = _project(plan, fields, data)
     if plan.chart:
         if not 1 <= len(rows) <= MAX_POINTS:
             raise InvalidRequestError(
@@ -323,7 +388,9 @@ def _preview(
     result = ExcelResult(
         book_id=book_id,
         sheet=sheet,
-        columns=columns,
+        columns=[field.name for field in columns],
+        column_addresses=[field.address for field in columns],
+        header_row=layout.header_row,
         rows=visible,
         total=len(rows),
         chart=plan.chart,
@@ -331,11 +398,17 @@ def _preview(
     )
     if plan.action in ("filter", "clear_filter"):
         result.filter_action = plan.action
-        result.filter_description = (
-            " · ".join(f"{c.column} {c.criterion()}" for _, c in checks) or "전체 필터 해제"
-        )
-        return _Preview(result, headers, {i + 1: c.criterion() for i, c in checks})
-    return _Preview(result, headers)
+        criteria: dict[int, str] = {}
+        descriptions = []
+        for i, condition in checks:
+            field = fields[i]
+            assert field.address is not None
+            criterion = condition.criterion()
+            criteria[column_number(field.address) - layout.left + 1] = criterion
+            descriptions.append(f"[{field.address}] {field.name} {criterion}")
+        result.filter_description = " · ".join(descriptions) or "전체 필터 해제"
+        return _Preview(result, layout, criteria)
+    return _Preview(result, layout)
 
 
 class ExcelService:
@@ -386,6 +459,7 @@ class ExcelService:
         plan: ExcelPlan,
         *,
         source_id: str | None = None,
+        header_id: str | None = None,
         run: ExcelRun | None = None,
     ) -> ExcelResult:
         def prepare(port: ExcelPort) -> ExcelResult:
@@ -395,9 +469,33 @@ class ExcelService:
                 for cached in self._results.values():
                     if cached.auto_run and cached.auto_run.session_id == run.session_id:
                         cached.auto_run = None
+            if header_id is not None and source_id is not None:
+                raise InvalidRequestError("이전 표와 원본 헤더를 동시에 선택할 수 없습니다.")
             previous = self._get(source_id) if source_id is not None else None
-            pin = plan.sheet if plan.action not in ("columns", "sheets") else None
+            header = self._get(header_id) if header_id is not None else None
+            pin = plan.sheet
+            effective = plan
+            if header:
+                pin = header.result.sheet
+                if (
+                    not header.is_sheet_header
+                    or not pin
+                    or not header.layout
+                    or header.result.book_id != book_id
+                ):
+                    raise ConflictError("선택한 통합 문서의 원본 헤더를 다시 확인하세요.")
+                if plan.sheet is not None and plan.sheet != pin:
+                    raise InvalidRequestError("선택한 헤더의 시트만 지정할 수 있습니다.")
+                row = header.layout.header_row
+                if plan.header_row is not None and plan.header_row != row:
+                    raise InvalidRequestError("선택한 헤더의 행 번호와 다릅니다.")
+                if not row and plan.action in ("filter", "clear_filter"):
+                    raise InvalidRequestError("헤더가 없는 표에는 Excel 필터를 적용할 수 없습니다.")
+                if plan.sheet is not None:
+                    effective = plan.model_copy(update={"header_row": row})
             if previous:
+                if plan.header_row is not None:
+                    raise InvalidRequestError("이전 표의 헤더 행을 변경할 수 없습니다.")
                 if previous.result.book_id != book_id:
                     raise ConflictError("다른 통합 문서의 결과입니다.")
                 if not previous.result.can_reference or plan.action in ("filter", "clear_filter"):
@@ -406,11 +504,22 @@ class ExcelService:
                 if plan.sheet and plan.sheet != pin:
                     raise InvalidRequestError("참조 중인 표의 시트만 지정할 수 있습니다.")
             identity = port.sheet_identity(book_id, pin) if pin else None
-            if previous and identity != previous.sheet_identity:
+            origin = previous or header
+            if origin and identity != origin.sheet_identity:
                 raise ConflictError("참조한 시트가 교체됐습니다.")
-            preview = _preview(port, book_id, plan, previous.result if previous else None)
-            if previous:
-                preview.headers = previous.headers
+            if (
+                header
+                and header.layout
+                and pin
+                and plan.action != "columns"
+                and port.headers(book_id, pin, header_row=header.layout.header_row) != header.layout
+            ):
+                raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
+            # For a sheet listing both kinds of source pin the list to one sheet.
+            preview = _preview(port, book_id, effective, origin if not plan.sheet else previous)
+            if header and plan.sheet and preview.layout != header.layout:
+                raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
+            preview.is_sheet_header = plan.action == "columns" and not previous
             if pin:
                 if identity != port.sheet_identity(book_id, pin):
                     raise ConflictError("조회 도중 시트가 교체됐습니다. 다시 요청하세요.")
@@ -459,8 +568,12 @@ class ExcelService:
                 raise InvalidRequestError("요청한 작업을 지원하지 않는 결과입니다.")
             if preview.consumed:
                 raise ConflictError("이미 실행을 요청한 결과입니다. Excel에서 확인하세요.")
-            if _headers(port.headers(book_id, sheet)) != preview.headers:
-                raise ConflictError("열이 변경됐습니다. 다시 요청하세요.")
+            layout = preview.layout
+            if (
+                layout is None
+                or port.headers(book_id, sheet, header_row=layout.header_row) != layout
+            ):
+                raise ConflictError("범위 또는 열이 변경됐습니다. 다시 요청하세요.")
             # COM 실패는 일부 변경이 이미 반영됐을 수도 있어 재전송하지 않는다.
             preview.consumed = True
             if result.chart:
@@ -471,10 +584,15 @@ class ExcelService:
                     [str(r[0]) for r in result.rows],
                     [_number(r[1]) for r in result.rows],
                     expected_sheet=preview.sheet_identity,
+                    expected_layout=layout,
                 )
             elif preview.criteria is not None:
                 change = port.filter(
-                    book_id, sheet, preview.criteria, expected_sheet=preview.sheet_identity
+                    book_id,
+                    sheet,
+                    preview.criteria,
+                    expected_sheet=preview.sheet_identity,
+                    expected_layout=layout,
                 )
             else:
                 raise InvalidRequestError("필터 조건이 없는 결과입니다.")

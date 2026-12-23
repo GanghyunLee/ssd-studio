@@ -51,6 +51,13 @@ interface ExcelWorkspaceProps {
   agentVisible: boolean;
 }
 
+interface SelectedHeader {
+  bookId: string;
+  id: string;
+  sheet: string;
+  row: number;
+}
+
 export function ExcelWorkspace({
   workspace, active, agentHost, agentVisible,
 }: ExcelWorkspaceProps) {
@@ -61,6 +68,7 @@ export function ExcelWorkspace({
   );
   const [books, setBooks] = useState<ExcelBook[] | null>(null);
   const [bookId, setBookId] = useState("");
+  const [selectedHeader, setSelectedHeader] = useState<SelectedHeader | null>(null);
   const [providerId, setProviderId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
@@ -75,6 +83,7 @@ export function ExcelWorkspace({
   const [pinnedWorkspace, setPinnedWorkspace] = useState<Workspace | null>(null);
   const busyRef = useRef(false);
   const book = books?.find(({ id }) => id === bookId);
+  const header = selectedHeader?.bookId === book?.id ? selectedHeader : null;
   const undo = undoStatus?.bookId === bookId ? undoStatus.value : null;
   const provider = providers.find(({ id }) => id === providerId);
   const chatWorkspace = pinnedWorkspace ?? workspace;
@@ -146,6 +155,7 @@ export function ExcelWorkspace({
       if (busyRef.current) return;
       setBooks(next);
       setBookId((selected) => next.some(({ id }) => id === selected) ? selected : "");
+      setSelectedHeader((selected) => selected && next.some(({ id }) => id === selected.bookId) ? selected : null);
       if (bookId && next.some(({ id }) => id === bookId)) void refreshUndo(bookId);
     } catch (failure) {
       setError(errorText(failure));
@@ -161,7 +171,11 @@ export function ExcelWorkspace({
           <FileSpreadsheet size={16} aria-hidden />
           통합 문서
           <select className="ss-select" value={bookId} disabled={loading || busy || undoing || !books?.length}
-            onChange={(event) => { setBookId(event.target.value); setUndoError(null); }}>
+            onChange={(event) => {
+              setBookId(event.target.value);
+              setSelectedHeader(null);
+              setUndoError(null);
+            }}>
             <option value="">통합 문서 선택</option>
             {books?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select>
@@ -171,6 +185,12 @@ export function ExcelWorkspace({
           {books ? "새로 고침" : "열린 문서 찾기"}
         </Button>
       </div>
+      {header && (
+        <div className="ss-excel__header-selection">
+          <span>선택한 헤더 · {header.sheet} · {header.row === 0 ? "헤더 없음" : `헤더 ${header.row.toLocaleString("ko-KR")}행`}</span>
+          <Button size="sm" disabled={busy || undoing} onClick={() => setSelectedHeader(null)}>헤더 선택 해제</Button>
+        </div>
+      )}
       {book && undo && (
         <div className="ss-excel__undo">
           <span>{book.name} · {undo.sheet} · {excelActionLabels[undo.action]}</span>
@@ -194,8 +214,8 @@ export function ExcelWorkspace({
       )}
       <div className="ss-excel__notice">
         <ShieldCheck size={16} aria-hidden />
-        <p>자동화와 데이터 반출이 허용된 문서만 열어 두세요. 목록에 열린 문서명이 표시됩니다.
-          프롬프트와 시트명·열 이름은 모델에 전달될 수 있습니다. 데이터 행과 차트 값은 Studio에 표시됩니다.</p>
+        <p>자동화와 반출이 허용된 문서만 열어 두세요. 프롬프트와 시트명·열 이름은 모델에 전달될 수 있습니다.
+          첫 데이터 행이 헤더로 감지될 수 있으니 헤더가 없으면 ‘모델 없이 확인’에서 ‘헤더 없음’을 선택해 고정하세요.</p>
       </div>
       {agentHost && createPortal(
         <div className="ss-agent__bar">
@@ -217,12 +237,14 @@ export function ExcelWorkspace({
       {pinnedWorkspace && pinnedWorkspace.id !== workspace?.id && (
         <p role="status">이전 Workspace의 Excel 작업이 진행 중입니다.</p>
       )}
-      {book && !provider && <ExcelInspection key={book.id} book={book} busy={busy || undoing} />}
+      {book && !provider && <ExcelInspection key={book.id} book={book} busy={busy || undoing}
+        selectedHeaderId={header?.id} onSelectHeader={setSelectedHeader} />}
       {chatWorkspace && book && provider && agentHost ? (
         <ExcelConversation key={JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id, provider.id])}
           workspace={chatWorkspace} book={book} provider={provider} active={active && agentVisible}
           studioVisible={active}
           agentHost={agentHost} onBusyChange={reportBusy} updatingBook={undoing}
+          headerId={header?.id} onResetHeader={() => setSelectedHeader(null)}
           lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
           refreshUndo={refreshUndo} updateUndo={updateUndo} />
       ) : agentHost && createPortal(
@@ -236,18 +258,31 @@ export function ExcelWorkspace({
   );
 }
 
-function ExcelInspection({ book, busy }: { book: ExcelBook; busy: boolean }) {
+function ExcelInspection({ book, busy, selectedHeaderId, onSelectHeader }: {
+  book: ExcelBook;
+  busy: boolean;
+  selectedHeaderId?: string;
+  onSelectHeader: (header: SelectedHeader) => void;
+}) {
   const { api } = useStudioDeps();
   const [sheets, setSheets] = useState<string[] | null>(null);
   const [sheet, setSheet] = useState("");
+  const [headerMode, setHeaderMode] = useState<"auto" | "none" | "absolute">("auto");
+  const [headerInput, setHeaderInput] = useState("");
   const [result, setResult] = useState<ExcelResultRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
+  const rowHintId = useId();
+  const rowNumber = Number(headerInput);
+  const validRow = /^\d+$/.test(headerInput) && rowNumber >= 1 && rowNumber <= 1_048_576;
+  const previewHeader = result?.sheet && result.header_row != null
+    ? { bookId: book.id, id: result.id, sheet: result.sheet, row: result.header_row }
+    : null;
 
   async function inspect(target?: string) {
-    if (loading || busy) return;
+    if (loading || busy || (target !== undefined && headerMode === "absolute" && !validRow)) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
@@ -256,9 +291,12 @@ function ExcelInspection({ book, busy }: { book: ExcelBook; busy: boolean }) {
     if (target === undefined) {
       setSheet("");
       setSheets(null);
+      setHeaderMode("auto");
+      setHeaderInput("");
     }
     try {
-      const next = await api.inspectExcelBook(book.id, target, controller.signal);
+      const headerRow = target === undefined || headerMode === "auto" ? undefined : headerMode === "none" ? 0 : rowNumber;
+      const next = await api.inspectExcelBook(book.id, { sheet: target, headerRow, signal: controller.signal });
       if (controller.signal.aborted) return;
       if (next.book_id !== book.id || (target !== undefined && next.sheet !== target)) {
         setError("선택한 통합 문서의 결과를 찾을 수 없습니다.");
@@ -285,16 +323,54 @@ function ExcelInspection({ book, busy }: { book: ExcelBook; busy: boolean }) {
             <label>
               시트
               <select className="ss-select" value={sheet} disabled={loading || busy || !sheets.length}
-                onChange={(event) => { setSheet(event.target.value); setResult(null); setError(null); }}>
+                onChange={(event) => {
+                  setSheet(event.target.value);
+                  setHeaderMode("auto");
+                  setHeaderInput("");
+                  setResult(null);
+                  setError(null);
+                }}>
                 <option value="">시트 선택</option>
                 {sheets.map((name) => <option key={name}>{name}</option>)}
               </select>
             </label>
-            <Button size="sm" disabled={loading || busy || !sheet} onClick={() => void inspect(sheet)}>열 확인</Button>
+            <label>
+              헤더 방식
+              <select className="ss-select" value={headerMode} disabled={loading || busy || !sheet}
+                onChange={(event) => {
+                  const mode = event.target.value;
+                  setHeaderMode(mode === "none" || mode === "absolute" ? mode : "auto");
+                  setResult(null);
+                  setError(null);
+                }}>
+                <option value="auto">자동 감지</option>
+                <option value="none">헤더 없음</option>
+                <option value="absolute">행 번호 지정</option>
+              </select>
+            </label>
+            {headerMode === "absolute" && (
+              <label>
+                헤더 행 번호
+                <input className="ss-input ss-excel__header-row" type="text" inputMode="numeric" pattern="[0-9]+"
+                  value={headerInput} disabled={loading || busy} aria-invalid={headerInput !== "" && !validRow}
+                  aria-describedby={rowHintId} onChange={(event) => {
+                    setHeaderInput(event.target.value);
+                    setResult(null);
+                    setError(null);
+                  }} />
+              </label>
+            )}
+            <Button size="sm" disabled={loading || busy || !sheet || (headerMode === "absolute" && !validRow)}
+              onClick={() => void inspect(sheet)}>열 확인</Button>
+            {previewHeader && (
+              <Button size="sm" disabled={loading || busy || selectedHeaderId === previewHeader.id}
+                onClick={() => onSelectHeader(previewHeader)}>이 헤더 사용</Button>
+            )}
           </>
         )}
       </div>
-      {error && <InlineError error={error} />}
+      {headerMode === "absolute" && <p id={rowHintId} className="ss-excel__policy">워크시트 행 번호 1~1,048,576을 입력하세요.</p>}
+      {error && <InlineError error={new Error(error)} />}
       {loading && <p role="status">확인 중…</p>}
       {sheets?.length === 0 && <p role="status">확인할 시트가 없습니다.</p>}
       <ExcelResults result={result} onInsert={() => {}} inserted={false} inserting={false} />
@@ -322,7 +398,8 @@ function resultLabel(tab: ResultTab) {
 }
 
 function ExcelConversation({
-  workspace, book, provider, active, studioVisible, agentHost, onBusyChange, updatingBook, lastUndoneId, refreshUndo, updateUndo,
+  workspace, book, provider, active, studioVisible, agentHost, onBusyChange, updatingBook, headerId, onResetHeader,
+  lastUndoneId, refreshUndo, updateUndo,
 }: {
   workspace: Workspace;
   book: ExcelBook;
@@ -332,6 +409,8 @@ function ExcelConversation({
   agentHost: HTMLElement;
   onBusyChange: (busy: boolean, workspace: Workspace) => void;
   updatingBook: boolean;
+  headerId?: string;
+  onResetHeader: () => void;
   lastUndoneId?: string;
   refreshUndo: (bookId: string) => Promise<ExcelUndoInfo | null>;
   updateUndo: (bookId: string, latest: ExcelUndoInfo | null) => void;
@@ -363,6 +442,7 @@ function ExcelConversation({
     if (!next || (previous && previous !== next)) {
       setPermission("manual");
       setHistory((current) => ({ ...current, sourceId: undefined }));
+      onResetHeader();
     }
     currentSession.current = next ?? undefined;
     setSessionId(next ?? undefined);
@@ -622,6 +702,7 @@ function ExcelConversation({
                   }} />
                 이 표에서 이어서 조회
                 <span className="ss-excel__policy">표시된 {result.rows.length.toLocaleString("ko-KR")}행 사용</span>
+                {headerId && history.sourceId === result.id && <span className="ss-excel__policy">원본 헤더 선택은 잠시 제외</span>}
               </label>
             )}
             {result?.filter_action && (
@@ -649,7 +730,8 @@ function ExcelConversation({
         <AgentChat workspace={workspace} provider={provider} active={active}
           sessionId={sessionId} onSessionChange={changeSession}
           activeTerminal={null} onActivity={onActivity}
-          excel={{ bookId: book.id, sourceId: history.sourceId, permission, onResult: getResult, onAutoApprove: autoApprove }} />,
+          excel={{ bookId: book.id, sourceId: history.sourceId, headerId,
+            permission, onResult: getResult, onAutoApprove: autoApprove }} />,
         agentHost,
       )}
     </>

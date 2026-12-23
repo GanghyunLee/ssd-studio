@@ -125,6 +125,17 @@
   background: var(--ss-surface);
 }
 
+.excel-result-address {
+  display: inline-block;
+  margin-inline-end: var(--ss-space-1);
+  padding: 0 var(--ss-space-1);
+  border-radius: var(--ss-radius-sm);
+  background: var(--ss-bg-raised);
+  color: var(--ss-text-muted);
+  font: 600 var(--ss-text-sm) var(--ss-font-mono);
+  white-space: nowrap;
+}
+
 .excel-result-table tr:nth-child(even) {
   background: var(--ss-surface);
 }

@@ -13,6 +13,27 @@ const result: ExcelResult = {
 };
 
 describe("ExcelResults", () => {
+  it("labels duplicate and blank headers by absolute column, including when the query matches no rows", () => {
+    render(<ExcelResults result={{
+      ...result, chart: null, header_row: 12, column_addresses: ["C", "D", "AA", null],
+      columns: ["ID", "", "ID", "합계"], rows: [], total: 0,
+    }} onInsert={vi.fn()} inserting={false} inserted={false} />);
+    expect(screen.getByText("헤더 12행")).toBeVisible();
+    expect(screen.getByText("표시할 행이 없습니다.")).toBeVisible();
+    const headers = within(screen.getByRole("table")).getAllByRole("columnheader");
+    expect(headers.map((header) => header.textContent)).toEqual(["C ID", "D", "AA ID", "합계"]);
+    expect(within(headers[1]!).getByTitle("원본 열 D")).toBeVisible();
+  });
+
+  it("distinguishes unnamed or duplicate chart columns by their original addresses", () => {
+    const data = { ...result, columns: ["", ""], header_row: 0, column_addresses: ["F", "AA"] };
+    const { rerender } = render(<ExcelResults result={data} onInsert={vi.fn()} inserting={false} inserted={false} />);
+    expect(screen.getByRole("img", { name: "F열별 AA열 막대 차트" })).toBeVisible();
+    rerender(<ExcelResults result={{ ...data, header_row: 4, columns: ["수량", "수량"] }}
+      onInsert={vi.fn()} inserting={false} inserted={false} />);
+    expect(screen.getByRole("img", { name: "수량(F열)별 수량(AA열) 막대 차트" })).toBeVisible();
+  });
+
   it("shows a new chart automatically and switches to its data with the keyboard", () => {
     const { rerender } = render(<ExcelResults result={result} onInsert={vi.fn()} inserting={false} inserted={false} />);
     const chartTab = screen.getByRole("tab", { name: "차트" });

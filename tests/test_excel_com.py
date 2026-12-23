@@ -7,6 +7,11 @@ from unittest.mock import MagicMock, Mock, PropertyMock
 import pytest
 
 from ssd_studio.services import excel_com
+from ssd_studio.services.excel import Condition, ExcelPlan, ExcelService
+from ssd_studio.services.excel_columns import MAX_COLUMN, column_letter, column_number
+from ssd_studio.services.excel_com import ExcelGrid, ExcelLayout
+
+LAYOUT = ExcelLayout(1, 1, 10, 1, ("Name", "Price"))
 
 
 def test_native_window_discovery_and_sta(monkeypatch: pytest.MonkeyPatch) -> None:
@@ -114,7 +119,7 @@ def test_hidden_sheets_cannot_be_read_or_modified(windows: Mock, visibility: int
     with pytest.raises(RuntimeError, match="시트를 찾을"):
         client.headers(key, "Data")
     with pytest.raises(RuntimeError, match="시트를 찾을"):
-        client.filter(key, "Data", {}, expected_sheet=original)
+        client.filter(key, "Data", {}, expected_layout=LAYOUT, expected_sheet=original)
     ws.ShowAllData.assert_not_called()
 
 
@@ -124,9 +129,11 @@ def test_same_name_replacement_rejected_before_any_changes(windows: Mock) -> Non
     replacement = Mock(Name="Data", Visible=-1, key=object())
     windows.applications.return_value[0].Workbooks[0].Worksheets = [replacement]
     with pytest.raises(RuntimeError, match="시트가 변경"):
-        client.filter(key, "Data", {1: "=a"}, expected_sheet=original)
+        client.filter(key, "Data", {1: "=a"}, expected_layout=LAYOUT, expected_sheet=original)
     with pytest.raises(RuntimeError, match="시트가 변경"):
-        client.insert(key, "Data", "bar", ["a"], [1], expected_sheet=original)
+        client.insert(
+            key, "Data", "bar", ["a"], [1], expected_layout=LAYOUT, expected_sheet=original
+        )
     replacement.ShowAllData.assert_not_called()
     replacement.ChartObjects.assert_not_called()
 
@@ -135,21 +142,150 @@ def test_header_only_and_cell_limit(windows: Mock) -> None:
     ws = Mock()
     client, key = setup_sheet(windows, ws)
     used = ws.UsedRange
+    used.Row, used.Column, used.Areas.Count = 1, 1, 1
     used.Rows.Count = 50001
     used.Columns.Count = 2
     used.Rows.Item.return_value.Value2 = (("Year", "Price"),)
     del used.Value2
-    assert client.headers(key, "Data") == ["Year", "Price"]
+    assert client.headers(key, "Data") == ExcelLayout(1, 1, 50001, 1, ("Year", "Price"))
     used.Rows.Item.assert_called_once_with(1)
     with pytest.raises(RuntimeError, match="10만"):
         client.read(key, "Data")
     used.Rows.Count = 50000
-    used.Value2 = (("Year", "Price"), (2025, 1))
-    assert client.read(key, "Data") == [["Year", "Price"], [2025, 1]]
+    used.Value2 = (("Year", "Price"),) + ((2025, 1),) * 49999
+    assert len(client.read(key, "Data").rows) == 49999
     used.Rows.Count = used.Columns.Count = 1
     used.Rows.Item.return_value.Value2 = used.Value2 = "Title"
-    assert client.headers(key, "Data") == ["Title"]
-    assert client.read(key, "Data") == [["Title"]]
+    assert client.headers(key, "Data") == ExcelLayout(1, 1, 1, 1, ("Title",))
+    assert client.read(key, "Data").rows == []
+
+
+def _grid(*data: tuple[object, ...]) -> Mock:
+    ws = Mock()
+    used = ws.UsedRange
+    used.Row, used.Column = 4, 3
+    used.Areas.Count = 1
+    used.Rows.Count, used.Columns.Count = len(data), len(data[0])
+    used.Value2 = data
+    used.Rows.Item.side_effect = lambda i: SimpleNamespace(Value2=(data[i - 1],))
+    used.Cells.Item.return_value.MergeCells = False
+    return ws
+
+
+def test_column_letters_round_trip_across_entire_worksheet() -> None:
+    assert [column_letter(i) for i in (1, 26, 27, 702, 703, MAX_COLUMN)] == [
+        "A",
+        "Z",
+        "AA",
+        "ZZ",
+        "AAA",
+        "XFD",
+    ]
+    for index in range(1, MAX_COLUMN + 1):
+        assert column_number(column_letter(index)) == index
+
+
+@pytest.mark.parametrize("with_padding", [True, False])
+async def test_model_aa_in_a_to_z_with_empty_first_row_and_column(
+    windows: Mock, monkeypatch: pytest.MonkeyPatch, with_padding: bool
+) -> None:
+    # UsedRange may include formatted blanks at A1 or start at the real B2.
+    headers = ("ID", None, "Model", *[f"Field {i}" for i in range(5, 28)])
+    data: list[tuple[object, ...]] = [
+        headers,
+        (101, None, "AA", *range(5, 28)),
+        (102, None, "AAB", *range(5, 28)),
+    ]
+    if with_padding:
+        data = [(None,) * 27, *((None, *row) for row in data)]
+    ws = _grid(*data)
+    ws.UsedRange.Row = ws.UsedRange.Column = 1 if with_padding else 2
+    client, key = setup_sheet(windows, ws)
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", "1")
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "1")
+    service = ExcelService(lambda: client)
+    try:
+        result = await service.plan(
+            key,
+            ExcelPlan(
+                action="query",
+                sheet="Data",
+                range="A:Z",
+                conditions=[Condition(column="Model", op="eq", value="AA")],
+            ),
+        )
+        assert result.header_row == 2
+        assert result.column_addresses == [chr(i) for i in range(ord("B"), ord("Z") + 1)]
+        assert result.rows == [[101, None, "AA", *range(5, 27)]]
+        assert result.columns == ["ID", "", "Model", *[f"Field {i}" for i in range(5, 27)]]
+        ws.UsedRange.AutoFilter.assert_not_called()
+    finally:
+        await service.aclose()
+
+
+@pytest.mark.parametrize("merged", [True, False])
+def test_auto_header_preserves_positions_and_skips_title(windows: Mock, merged: bool) -> None:
+    empty = (None, "  ", None)
+    title = ("Sales", None, None)
+    source = [empty, title] if merged else [empty, title, empty]
+    ws = _grid(*source, (" Name ", None, "Name"), ("West", 1, 2))
+    ws.UsedRange.Cells.Item.return_value.MergeCells = merged
+    client, key = setup_sheet(windows, ws)
+    header = 4 + len(source)
+    layout = ExcelLayout(4, 3, header + 1, header, ("Name", "", "Name"))
+    assert client.headers(key, "Data") == layout
+    assert ws.UsedRange.Rows.Item.call_count == len(source) + 1
+    assert client.read(key, "Data") == ExcelGrid(layout, [["West", 1, 2]])
+
+
+def test_ambiguous_singleton_and_explicit_absolute_header(windows: Mock) -> None:
+    ws = _grid(("Title", None), ("private", "values"), ("A", 1))
+    client, key = setup_sheet(windows, ws)
+    for operation in (client.headers, client.read):
+        with pytest.raises(RuntimeError, match="header_row") as exc:
+            operation(key, "Data")
+        assert "private" not in str(exc.value)
+        with pytest.raises(RuntimeError, match="벗어났습니다"):
+            operation(key, "Data", header_row=2)
+    ws.UsedRange.Rows.Item.reset_mock()
+    assert client.headers(key, "Data", header_row=5).headers == ("private", "values")
+    ws.UsedRange.Rows.Item.assert_called_once_with(2)
+    assert client.read(key, "Data", header_row=5).rows == [["A", 1]]
+
+
+def test_single_used_column_after_empty_column(windows: Mock) -> None:
+    ws = _grid((None, "Value"), (None, 5))
+    client, key = setup_sheet(windows, ws)
+    assert client.headers(key, "Data") == ExcelLayout(4, 3, 5, 4, ("", "Value"))
+
+
+def test_headerless_never_discloses_or_discards_first_row(windows: Mock) -> None:
+    ws = _grid(("private", 42), ("next", 1))
+    client, key = setup_sheet(windows, ws)
+    layout = ExcelLayout(4, 3, 5, 0, ("", ""))
+    assert client.headers(key, "Data", header_row=0) == layout
+    ws.UsedRange.Rows.Item.assert_not_called()
+    assert client.read(key, "Data", header_row=0) == ExcelGrid(
+        layout, [["private", 42], ["next", 1]]
+    )
+    with pytest.raises(RuntimeError, match="header_row"):
+        client.headers(key, "Data")
+    with pytest.raises(RuntimeError, match="헤더가 없는"):
+        client.filter(key, "Data", {1: "=x"}, expected_sheet=ws.key, expected_layout=layout)
+    ws.UsedRange.AutoFilter.assert_not_called()
+
+
+def test_auto_scan_limit_and_width_checked_before_read(windows: Mock) -> None:
+    ws = _grid(*([(None, None)] * 32), ("Name", "Price"))
+    client, key = setup_sheet(windows, ws)
+    with pytest.raises(RuntimeError, match="header_row"):
+        client.headers(key, "Data")
+    assert ws.UsedRange.Rows.Item.call_count == 32
+    assert client.headers(key, "Data", header_row=36).header_row == 36
+    ws.UsedRange.Columns.Count = 257
+    del ws.UsedRange.Value2
+    with pytest.raises(RuntimeError, match="256"):
+        client.read(key, "Data")
 
 
 def filter_sheet() -> Mock:
@@ -161,7 +297,8 @@ def filter_sheet() -> Mock:
     type(ws).FilterMode = PropertyMock(side_effect=lambda: ws.AutoFilterMode and bool(items))
 
     def area(address: str) -> Mock:
-        result = Mock(Address=address)
+        result = Mock(Address=address, Row=1, Column=1)
+        result.Rows.Count = 10
         result.Columns.Count = 2
         result.Areas.Count = 1
         result.Rows.Item.return_value.Value2 = (("Name", "Price"),)
@@ -187,15 +324,56 @@ def filter_sheet() -> Mock:
     return ws
 
 
+def test_filter_uses_actual_header_bounds_and_relative_field(windows: Mock) -> None:
+    ws = filter_sheet()
+    area = ws.UsedRange
+    area.Address = "$C$5:$D$6"
+    ws.UsedRange = _grid(("Title", None), ("Name", "Price"), ("X", 1)).UsedRange
+    ws.Cells.Item.side_effect = lambda r, c: (r, c)
+    ws.Range.side_effect = None
+    ws.Range.return_value = area
+    client, key = setup_sheet(windows, ws)
+    layout = client.headers(key, "Data", header_row=5)
+    change = client.filter(key, "Data", {2: ">0"}, expected_sheet=ws.key, expected_layout=layout)
+    ws.Range.assert_any_call((5, 3), (6, 4))
+    area.AutoFilter.assert_called_once_with(2, ">0")
+    client.undo(key, "Data", change, expected_sheet=ws.key)
+    assert not ws.AutoFilterMode
+
+
+@pytest.mark.parametrize("change", ["left", "bottom", "labels"])
+def test_writes_recheck_original_layout(windows: Mock, change: str) -> None:
+    ws = filter_sheet()
+    client, key = setup_sheet(windows, ws)
+    if change == "left":
+        ws.UsedRange.Column = 3
+    elif change == "bottom":
+        ws.UsedRange.Rows.Count = 9
+    else:
+        ws.UsedRange.Rows.Item.return_value.Value2 = (("Other", "Price"),)
+    with pytest.raises(RuntimeError, match="변경"):
+        client.filter(key, "Data", {2: ">0"}, expected_sheet=ws.key, expected_layout=LAYOUT)
+    with pytest.raises(RuntimeError, match="변경"):
+        client.insert(
+            key, "Data", "line", ["a"], [1], expected_sheet=ws.key, expected_layout=LAYOUT
+        )
+    ws.UsedRange.AutoFilter.assert_not_called()
+    ws.ChartObjects.assert_not_called()
+
+
 def test_filter_checks_before_changes(windows: Mock) -> None:
     ws = filter_sheet()
     client, key = setup_sheet(windows, ws)
     with pytest.raises(RuntimeError):
-        client.filter(key, "Data", {1: "=a", 3: ">3"}, expected_sheet=ws.key)
+        client.filter(
+            key, "Data", {1: "=a", 3: ">3"}, expected_layout=LAYOUT, expected_sheet=ws.key
+        )
     ws.UsedRange.AutoFilter.assert_not_called()
-    first = client.filter(key, "Data", {1: "=a", 2: ">3"}, expected_sheet=ws.key)
+    first = client.filter(
+        key, "Data", {1: "=a", 2: ">3"}, expected_layout=LAYOUT, expected_sheet=ws.key
+    )
     assert ws.AutoFilter.Filters.Item(2).Criteria1 == ">3"
-    second = client.filter(key, "Data", {}, expected_sheet=ws.key)
+    second = client.filter(key, "Data", {}, expected_layout=LAYOUT, expected_sheet=ws.key)
     assert ws.AutoFilterMode and not ws.FilterMode
     client.undo(key, "Data", second, expected_sheet=ws.key)
     assert ws.AutoFilter.Filters.Item(1).Criteria1 == "=a"
@@ -211,10 +389,12 @@ def test_existing_filter_partial_rollback_and_user_edits(windows: Mock) -> None:
     original.AutoFilter(2, ">2", 1, "<8")
     client, key = setup_sheet(windows, ws)
     with pytest.raises(RuntimeError, match="이전 조건"):
-        client.filter(key, "Data", {1: "=b", 2: "=fail"}, expected_sheet=ws.key)
+        client.filter(
+            key, "Data", {1: "=b", 2: "=fail"}, expected_layout=LAYOUT, expected_sheet=ws.key
+        )
     assert ws.AutoFilter.Range is original
     assert ws.AutoFilter.Filters.Item(2).Criteria2 == "<8"
-    change = client.filter(key, "Data", {1: "=x"}, expected_sheet=ws.key)
+    change = client.filter(key, "Data", {1: "=x"}, expected_layout=LAYOUT, expected_sheet=ws.key)
     ws.UsedRange.AutoFilter(1, "=manually changed")
     with pytest.raises(RuntimeError, match="필터가 변경"):
         client.undo(key, "Data", change, expected_sheet=ws.key)
@@ -232,7 +412,7 @@ def test_failed_filter_recovery_reports_uncertain_state(windows: Mock) -> None:
     original.AutoFilter.side_effect = RuntimeError("private path")
     client, key = setup_sheet(windows, ws)
     with pytest.raises(RuntimeError, match="Excel에서 확인") as error:
-        client.filter(key, "Data", {1: "=fail"}, expected_sheet=ws.key)
+        client.filter(key, "Data", {1: "=fail"}, expected_layout=LAYOUT, expected_sheet=ws.key)
     assert "private" not in str(error.value)
 
 
@@ -241,7 +421,7 @@ def test_refuse_filter_undo_when_original_range_headers_changed(windows: Mock) -
     original = ws.Range("$A$1:$B$5")
     original.AutoFilter(1, "=a")
     client, key = setup_sheet(windows, ws)
-    change = client.filter(key, "Data", {1: "=x"}, expected_sheet=ws.key)
+    change = client.filter(key, "Data", {1: "=x"}, expected_layout=LAYOUT, expected_sheet=ws.key)
     original.Rows.Item.return_value.Value2 = (("Changed", "Header"),)
     with pytest.raises(RuntimeError, match="열이 변경"):
         client.undo(key, "Data", change, expected_sheet=ws.key)
@@ -254,7 +434,7 @@ def test_table_sheet_does_not_reset_any_existing_filter(windows: Mock) -> None:
     ws.ListObjects.Count = 1
     client, key = setup_sheet(windows, ws)
     with pytest.raises(RuntimeError, match="Excel 표"):
-        client.filter(key, "Data", {}, expected_sheet=ws.key)
+        client.filter(key, "Data", {}, expected_layout=LAYOUT, expected_sheet=ws.key)
     assert ws.FilterMode and ws.AutoFilter.Filters.Item(1).Criteria1 == "=existing"
 
 
@@ -264,7 +444,7 @@ def test_unsupported_filter_rejected_without_reset(windows: Mock, op: int) -> No
     ws.UsedRange.AutoFilter(1, "=x", op)
     client, key = setup_sheet(windows, ws)
     with pytest.raises(RuntimeError, match="기본 비교"):
-        client.filter(key, "Data", {}, expected_sheet=ws.key)
+        client.filter(key, "Data", {}, expected_layout=LAYOUT, expected_sheet=ws.key)
     assert ws.AutoFilterMode and ws.AutoFilter.Filters.Item(1).Operator == op
 
 
@@ -276,14 +456,16 @@ def test_read_only_or_autosave_blocks_mutation_and_undo(
 ) -> None:
     ws = filter_sheet()
     client, key = setup_sheet(windows, ws)
-    change = client.filter(key, "Data", {1: "=a"}, expected_sheet=ws.key)
+    change = client.filter(key, "Data", {1: "=a"}, expected_layout=LAYOUT, expected_sheet=ws.key)
     setattr(ws.Parent, attribute, value)
     with pytest.raises(RuntimeError):
         client.undo(key, "Data", change, expected_sheet=ws.key)
     with pytest.raises(RuntimeError):
-        client.filter(key, "Data", {}, expected_sheet=ws.key)
+        client.filter(key, "Data", {}, expected_layout=LAYOUT, expected_sheet=ws.key)
     with pytest.raises(RuntimeError):
-        client.insert(key, "Data", "line", ["a"], [1], expected_sheet=ws.key)
+        client.insert(
+            key, "Data", "line", ["a"], [1], expected_layout=LAYOUT, expected_sheet=ws.key
+        )
     assert ws.FilterMode
     ws.ChartObjects.assert_not_called()
 
@@ -293,26 +475,29 @@ def test_only_genuinely_missing_autosave_property_allowed(windows: Mock) -> None
     client, key = setup_sheet(windows, ws)
     del ws.Parent.AutoSaveOn
     with pytest.raises(RuntimeError, match="상태"):
-        client.filter(key, "Data", {1: "=a"}, expected_sheet=ws.key)
+        client.filter(key, "Data", {1: "=a"}, expected_layout=LAYOUT, expected_sheet=ws.key)
     assert not ws.AutoFilterMode
 
     class UnknownName(RuntimeError):
         hresult = -2147352570
 
     ws.Parent._oleobj_.GetIDsOfNames.side_effect = UnknownName()
-    client.filter(key, "Data", {1: "=a"}, expected_sheet=ws.key)
+    client.filter(key, "Data", {1: "=a"}, expected_layout=LAYOUT, expected_sheet=ws.key)
     assert ws.FilterMode
 
 
 @pytest.mark.parametrize(("kind", "code"), [("bar", 51), ("line", 4)])
 def test_insert_only_uses_literal_arrays(windows: Mock, kind: str, code: int) -> None:
     ws = Mock()
-    ws.UsedRange = SimpleNamespace(Left=0, Width=120, Top=10)
+    ws.UsedRange = filter_sheet().UsedRange
+    ws.UsedRange.Left, ws.UsedRange.Width, ws.UsedRange.Top = 0, 120, 10
     shape = ws.ChartObjects.return_value.Add.return_value
     series = shape.Chart.SeriesCollection.return_value
     series.Count = 1
     client, key = setup_sheet(windows, ws)
-    client.insert(key, "Data", kind, ["=1+1", "+foo"], [1, 2], expected_sheet=ws.key)
+    client.insert(
+        key, "Data", kind, ["=1+1", "+foo"], [1, 2], expected_layout=LAYOUT, expected_sheet=ws.key
+    )
     item = series.NewSeries.return_value
     assert shape.Chart.ChartType == code
     assert item.XValues == ("=1+1", "+foo")
@@ -321,7 +506,7 @@ def test_insert_only_uses_literal_arrays(windows: Mock, kind: str, code: int) ->
     ws.Cells.assert_not_called()
     series.NewSeries.side_effect = Exception("sensitive path")
     with pytest.raises(RuntimeError, match="Excel") as exc:
-        client.insert(key, "Data", kind, ["a"], [2], expected_sheet=ws.key)
+        client.insert(key, "Data", kind, ["a"], [2], expected_layout=LAYOUT, expected_sheet=ws.key)
     assert "sensitive" not in str(exc.value)
     assert exc.value.__context__ is None
     shape.Delete.assert_called_once_with()
@@ -329,13 +514,16 @@ def test_insert_only_uses_literal_arrays(windows: Mock, kind: str, code: int) ->
 
 def test_undo_chart_only_matches_unmodified_original(windows: Mock) -> None:
     ws = MagicMock()
-    ws.UsedRange = SimpleNamespace(Left=0, Width=120, Top=10)
+    ws.UsedRange = filter_sheet().UsedRange
+    ws.UsedRange.Left, ws.UsedRange.Width, ws.UsedRange.Top = 0, 120, 10
     shape = ws.ChartObjects.return_value.Add.return_value
     shape.Chart.SeriesCollection.return_value.Count = 1
     shape.Chart.HasTitle = True
     shape.Chart.ChartTitle.Text = "Revenue"
     client, key = setup_sheet(windows, ws)
-    change = client.insert(key, "Data", "line", ["a"], [1], expected_sheet=ws.key)
+    change = client.insert(
+        key, "Data", "line", ["a"], [1], expected_layout=LAYOUT, expected_sheet=ws.key
+    )
     other = Mock(Name=shape.Name)
     ws.ChartObjects.return_value.__iter__.return_value = [other]
     with pytest.raises(RuntimeError, match="대상"):

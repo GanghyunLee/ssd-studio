@@ -73,6 +73,8 @@ export interface ExcelResult {
   rows: (string | number | boolean | null)[][];
   total: number;
   chart: "bar" | "line" | null;
+  column_addresses?: (string | null)[];
+  header_row?: number | null;
 }
 
 export type ExcelResultRecord = ExcelResult & {
@@ -127,8 +129,11 @@ export function createStudioApi(http: HttpClient) {
     listExcelBooks: () => http.get<ExcelBook[]>("/excel/books"),
     getExcelResult: (id: string, signal?: AbortSignal) =>
       http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { signal }),
-    inspectExcelBook: (bookId: string, sheet?: string, signal?: AbortSignal) =>
-      http.post<ExcelResultRecord>("/excel/inspect", { book_id: bookId, sheet }, { signal }),
+    inspectExcelBook: (bookId: string, options: { sheet?: string; headerRow?: number; signal?: AbortSignal } = {}) =>
+      http.post<ExcelResultRecord>("/excel/inspect", {
+        book_id: bookId,
+        ...(options.sheet !== undefined && { sheet: options.sheet, header_row: options.headerRow }),
+      }, { signal: options.signal }),
     insertExcelChart: (bookId: string, resultId: string) =>
       http.post<{ inserted: true } & ExcelUndoStatus>("/excel/insert", { book_id: bookId, result_id: resultId }),
     applyExcelFilter: (bookId: string, resultId: string) =>

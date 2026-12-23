@@ -16,6 +16,103 @@ class _ExcelError(RuntimeError):
     pass
 
 
+@dataclass(frozen=True)
+class ExcelLayout:
+    top: int
+    left: int
+    bottom: int
+    header_row: int
+    headers: tuple[str, ...]
+
+
+@dataclass(frozen=True)
+class ExcelGrid:
+    layout: ExcelLayout
+    rows: list[list[object]]
+
+
+def _matrix(value: Any) -> list[list[object]]:
+    # Excel returns a scalar for exactly one cell, otherwise a 2-D SAFEARRAY.
+    return [list(row) for row in value] if isinstance(value, tuple) else [[value]]
+
+
+def _labels(row: list[object]) -> tuple[str, ...]:
+    return tuple("" if cell is None else str(cell).strip() for cell in row)
+
+
+def _layout(used: Any, header_row: int | None, *, read_data: bool = False) -> ExcelGrid:
+    top, left = int(used.Row), int(used.Column)
+    height, width = int(used.Rows.Count), int(used.Columns.Count)
+    bottom = top + height - 1
+    if used.Areas.Count != 1 or not 1 <= width <= 256:
+        raise _ExcelError("한 개의 직사각형 범위와 최대 256열만 지원합니다.")
+    if header_row is not None and header_row != 0 and not top <= header_row <= bottom:
+        raise _ExcelError("헤더 행 번호가 사용 범위를 벗어났습니다.")
+    if read_data and height * width > 100_000:
+        raise _ExcelError("조회 범위는 헤더 포함 10만 셀 이하여야 합니다.")
+    values = _matrix(used.Value2) if read_data else None
+    if values is not None and (len(values) != height or any(len(r) != width for r in values)):
+        raise _ExcelError("사용 범위의 셀을 모두 읽을 수 없습니다.")
+
+    def row_at(index: int) -> list[object]:
+        if values is not None:
+            return values[index]
+        row = _matrix(used.Rows.Item(index + 1).Value2)[0]
+        if len(row) != width:
+            raise _ExcelError("헤더 행을 읽을 수 없습니다.")
+        return row
+
+    if header_row == 0:
+        labels = ("",) * width
+    elif header_row is None:
+        index, labels = _detect_header(used, row_at, min(height, 32))
+        header_row = top + index
+    else:
+        labels = _labels(row_at(header_row - top))
+    if any(len(label) > 255 for label in labels):
+        raise _ExcelError("열 이름은 255자 이하여야 합니다.")
+    layout = ExcelLayout(top, left, bottom, header_row, labels)
+    start = header_row - top + 1 if header_row else 0
+    return ExcelGrid(layout, values[start:] if values else [])
+
+
+def _detect_header(
+    used: Any, row_at: Callable[[int], list[object]], limit: int
+) -> tuple[int, tuple[str, ...]]:
+    # Never skip an ordinary one-cell header in favour of a wider data row.
+    # A merged title or blank separator is needed before advancing past text.
+    candidate: tuple[int, tuple[str, ...], int] | None = None
+    for index in range(limit):
+        row = row_at(index)
+        labels = _labels(row)
+        filled = [i for i, label in enumerate(labels) if label]
+        if not filled:
+            continue
+        if candidate:
+            first, names, column = candidate
+            merged = used.Cells.Item(first + 1, column + 1).MergeCells is True
+            if not merged and filled == [column]:
+                return first, names
+            if (not merged and first + 1 == index) or len(filled) < 2:
+                break
+        if any(not isinstance(row[i], str) for i in filled):
+            break
+        if len(filled) >= 2 or len(row) == 1:
+            return index, labels
+        candidate = index, labels, filled[0]
+    raise _ExcelError(
+        "헤더를 자동으로 확인할 수 없습니다. 실제 헤더 행 번호(header_row)를 지정하거나 "
+        "헤더가 없으면 0을 지정하세요."
+    )
+
+
+def _verified_range(ws: Any, expected: ExcelLayout) -> Any:
+    used = ws.UsedRange
+    if _layout(used, expected.header_row).layout != expected:
+        raise _ExcelError("사용 범위 또는 헤더가 변경됐습니다. 다시 요청하세요.")
+    return used
+
+
 def _check_writable(ws: Any) -> None:
     book = ws.Parent
     if book.ReadOnly is not False:
@@ -296,31 +393,39 @@ class ExcelCom:
         return ws
 
     @_guard
-    def headers(self, book_id: str, sheet: str) -> list[object]:
-        first = self._sheet(book_id, sheet).UsedRange.Rows.Item(1)
-        data = first.Value2
-        return list(data[0]) if isinstance(data, tuple) else [data]
+    def headers(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelLayout:
+        return _layout(self._sheet(book_id, sheet).UsedRange, header_row).layout
 
     @_guard
-    def read(self, book_id: str, sheet: str) -> list[list[object]]:
+    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
         used = self._sheet(book_id, sheet).UsedRange
-        if used.Rows.Count * used.Columns.Count > 100_000:
-            raise _ExcelError("조회 범위는 헤더 포함 10만 셀 이하여야 합니다.")
-        data = used.Value2
-        return [list(row) for row in data] if isinstance(data, tuple) else [[data]]
+        return _layout(used, header_row, read_data=True)
 
     @_guard
     def filter(
-        self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
+        self,
+        book_id: str,
+        sheet: str,
+        criteria: dict[int, str],
+        *,
+        expected_sheet: object,
+        expected_layout: ExcelLayout,
     ) -> object:
         ws = self._target(book_id, sheet, expected_sheet)
         _check_writable(ws)
-        used = ws.UsedRange
-        width = used.Columns.Count
-        if width > 256 or any(not 1 <= field <= width for field in criteria):
+        if not expected_layout.header_row:
+            raise _ExcelError("헤더가 없는 범위에는 필터를 적용할 수 없습니다.")
+        width = len(expected_layout.headers)
+        if any(not 1 <= field <= width for field in criteria):
             raise _ExcelError("필터 열이 범위를 벗어났습니다.")
         before = _filter_state(ws)
+        used = _verified_range(ws, expected_layout)
         if criteria:
+            if expected_layout.header_row != expected_layout.top:
+                used = ws.Range(
+                    ws.Cells.Item(expected_layout.header_row, expected_layout.left),
+                    ws.Cells.Item(expected_layout.bottom, expected_layout.left + width - 1),
+                )
             target = _FilterState(
                 used.Address,
                 used.Rows.Item(1).Value2,
@@ -344,6 +449,7 @@ class ExcelCom:
         values: list[float],
         *,
         expected_sheet: object,
+        expected_layout: ExcelLayout,
     ) -> object:
         types = {"bar": 51, "line": 4}  # xlColumnClustered, xlLine
         if (
@@ -354,7 +460,7 @@ class ExcelCom:
         ):
             raise _ExcelError("차트 데이터를 확인하세요.")
         ws = self._target(book_id, sheet, expected_sheet)
-        used = ws.UsedRange
+        used = _verified_range(ws, expected_layout)
         _check_writable(ws)
         try:
             shape = ws.ChartObjects().Add(used.Left + used.Width + 12, used.Top, 480, 300)

@@ -21,6 +21,7 @@ from ssd_studio.services.excel import (
     ExcelRun,
     ExcelService,
 )
+from ssd_studio.services.excel_com import ExcelGrid, ExcelLayout
 
 BOOK = "book-1"
 OTHER_BOOK = "book-2"
@@ -43,6 +44,9 @@ class FakeExcel:
         self.undo_error: Exception | None = None
         self.identity = object()
         self.changes: list[object] = []
+        self.top = 1
+        self.left = 1
+        self.header_row = 1
 
     def record(self, *call: object) -> None:
         self.thread_ids.add(threading.get_ident())
@@ -56,21 +60,38 @@ class FakeExcel:
         self.record("sheets", book_id)
         return [SHEET]
 
-    def headers(self, book_id: str, sheet: str) -> list[object]:
-        self.record("headers", book_id, sheet)
-        return self.data[0][:]
+    def layout(self, header_row: int | None) -> ExcelLayout:
+        row = self.header_row if header_row is None else header_row
+        index = row - self.top if row else 0
+        headers = tuple(
+            str(value).strip() if row and value is not None else "" for value in self.data[index]
+        )
+        return ExcelLayout(self.top, self.left, self.top + len(self.data) - 1, row, headers)
 
-    def read(self, book_id: str, sheet: str) -> list[list[object]]:
+    def headers(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelLayout:
+        self.record("headers", book_id, sheet)
+        return self.layout(header_row)
+
+    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
         self.record("read", book_id, sheet)
-        return [row[:] for row in self.data]
+        layout = self.layout(header_row)
+        start = layout.header_row - layout.top + 1 if layout.header_row else 0
+        return ExcelGrid(layout, [row[:] for row in self.data[start:]])
 
     def sheet_identity(self, book_id: str, sheet: str) -> object:
         return self.identity
 
     def filter(
-        self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
+        self,
+        book_id: str,
+        sheet: str,
+        criteria: dict[int, str],
+        *,
+        expected_sheet: object,
+        expected_layout: ExcelLayout,
     ) -> object:
         assert expected_sheet is self.identity
+        assert expected_layout == self.layout(expected_layout.header_row)
         self.record("filter", book_id, sheet, criteria)
         return self.change()
 
@@ -83,8 +104,10 @@ class FakeExcel:
         values: list[float],
         *,
         expected_sheet: object,
+        expected_layout: ExcelLayout,
     ) -> object:
         assert expected_sheet is self.identity
+        assert expected_layout == self.layout(expected_layout.header_row)
         self.record("insert", book_id, sheet, kind, labels, values)
         if self.fail_insert:
             raise RuntimeError("fake Excel failure")
@@ -156,7 +179,8 @@ async def test_book_and_column_metadata_do_not_read_rows(
     columns = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
     assert sheets.rows == [[SHEET]]
     assert sheets.sheet is None
-    assert columns.rows == [["Region"], ["Value"], ["Label"]]
+    assert columns.rows == [["Region", "A"], ["Value", "B"], ["Label", "C"]]
+    assert columns.header_row == 1
     assert columns.book_id == BOOK
     assert fake.calls == [("books",), ("sheets", BOOK), ("headers", BOOK, SHEET)]
 
@@ -230,14 +254,28 @@ async def test_aggregates_group_and_skip_empty_measures(
     assert result.rows == [["East", expected[0]], ["West", expected[1]]]
 
 
-async def test_invalid_headers_and_unknown_columns(excel: tuple[ExcelService, FakeExcel]) -> None:
+async def test_duplicate_and_empty_headers_require_address_selection(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
     service, fake = excel
     with pytest.raises(InvalidRequestError):
         await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Unknown"]))
 
-    fake.data[0] = ["Region", "Value", " Value "]
+    fake.data[0] = ["Duplicate", "", " Duplicate "]
+    metadata = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
+    assert metadata.rows == [["Duplicate", "A"], ["", "B"], ["Duplicate", "C"]]
     with pytest.raises(InvalidRequestError):
-        await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
+        await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Duplicate"]))
+    query = ExcelPlan.model_validate(
+        {
+            "action": "query",
+            "sheet": SHEET,
+            "columns": [{"address": "B"}, {"address": "C"}],
+        }
+    )
+    result = await service.plan(BOOK, query)
+    assert result.column_addresses == ["B", "C"]
+    assert result.rows[0] == [4, "Alpha"]
 
 
 @pytest.mark.parametrize(
@@ -384,7 +422,7 @@ async def test_followup_uses_only_displayed_rows_and_columns(
     metadata = await service.plan(
         BOOK, ExcelPlan(action="columns", sheet=SHEET), source_id=source.id
     )
-    assert metadata.rows == [["Category"], ["Value"]]
+    assert metadata.rows == [["Category", "A"], ["Value", "B"]]
     assert not metadata.can_reference
     sheets = await service.plan(BOOK, ExcelPlan(action="sheets"), source_id=source.id)
     assert sheets.rows == [[SHEET]]
@@ -410,7 +448,7 @@ async def test_applied_filter_can_feed_a_chart_on_the_original_sheet(
     )
     assert source.can_reference
     await service.apply(BOOK, source.id, insert=False)
-    fake.data[1:] = [["New", 125, "Different"]]
+    fake.data[1:] = [["New", 125, "Different"] for _ in fake.data[1:]]
     calls_before_followup = fake.calls[:]
 
     chart = await service.plan(
@@ -636,7 +674,7 @@ async def test_auto_apply_chart_is_explicit_and_uses_undo(
         await service.auto_apply(BOOK, chart.id, run)
     assert not fake.changes
     request = ExcelPlan(
-        action="chart", sheet=SHEET, columns=chart.columns, chart="line", insert_chart=True
+        action="chart", sheet=SHEET, columns=[*chart.columns], chart="line", insert_chart=True
     )
     proposed = await service.plan(BOOK, request, run=run, source_id=chart.id)
     assert not fake.changes
@@ -646,3 +684,315 @@ async def test_auto_apply_chart_is_explicit_and_uses_undo(
     assert await service.latest_undo(BOOK) == info
     assert await service.undo(BOOK, info.undo_id) is None
     assert fake.calls[-1][0] == "undo"
+
+
+async def test_named_model_after_a_through_z_and_name_that_looks_like_an_address(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [["AA", *[f"Field {n}" for n in range(2, 27)], "Model"], list(range(1, 28))]
+    plan = ExcelPlan.model_validate(
+        {
+            "action": "query",
+            "sheet": SHEET,
+            "range": "a:z",
+            "columns": ["Model"],
+        }
+    )
+    result = await service.plan(BOOK, plan)
+    assert result.column_addresses == [*[chr(code) for code in range(ord("A"), ord("Z") + 1)], "AA"]
+    assert result.rows == [list(range(1, 28))]
+    query = ExcelPlan.model_validate(
+        {
+            "action": "query",
+            "sheet": SHEET,
+            "columns": ["AA", {"address": "aA"}],
+        }
+    )
+    distinct = await service.plan(BOOK, query)
+    assert distinct.columns == ["AA", "Model"]
+    assert distinct.column_addresses == ["A", "AA"]
+    assert distinct.rows == [[1, 27]]
+    chart = await service.plan(
+        BOOK,
+        ExcelPlan.model_validate(
+            {
+                "action": "chart",
+                "chart": "bar",
+                "sheet": SHEET,
+                "range": "A",
+                "columns": ["Model"],
+            }
+        ),
+    )
+    assert chart.chart == "bar"
+    assert chart.column_addresses == ["A", "AA"]
+    assert chart.rows == [[1, 27]]
+
+
+async def test_range_and_names_mix_with_offset_and_address_conditions(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.top = 5
+    fake.left = 4
+    fake.header_row = 6
+    fake.data = [
+        ["Report", None, None, None, None, None],
+        ["D1", "E1", "", "G1", "H1", "Model"],
+        ["d", "e", "f", "g", "h", "m"],
+        ["d", "e", "skip", "g", "h", "m"],
+    ]
+    plan = ExcelPlan.model_validate(
+        {
+            "action": "query",
+            "sheet": SHEET,
+            "range": "B:E,H",
+            "columns": ["Model", {"address": "g"}],
+            "header_row": 6,
+            "conditions": [{"address": "f", "op": "eq", "value": "f"}],
+        }
+    )
+    result = await service.plan(BOOK, plan)
+    assert result.header_row == 6
+    assert result.column_addresses == ["D", "E", "H", "I", "G"]
+    assert result.rows == [["d", "e", "h", "m", "g"]]
+
+
+async def test_aggregates_and_followup_use_absolute_original_addresses(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.left = 4
+    original = await service.plan(
+        BOOK, ExcelPlan.model_validate({"action": "query", "sheet": SHEET, "range": "D:E"})
+    )
+    assert original.column_addresses == ["D", "E"]
+    calls = fake.calls[:]
+    fake.data[1][1] = 999
+    summary = await service.plan(
+        BOOK,
+        ExcelPlan.model_validate(
+            {
+                "action": "query",
+                "sheet": SHEET,
+                "group_by": {"address": "d"},
+                "aggregate": "sum",
+                "measure": {"address": "e"},
+                "conditions": [{"address": "E", "op": "gte", "value": 0}],
+            }
+        ),
+        source_id=original.id,
+    )
+    assert summary.rows == [["East", 14]]
+    assert summary.column_addresses == ["D", None]
+    assert summary.header_row == 1
+    metadata = await service.plan(
+        BOOK, ExcelPlan(action="columns", sheet=SHEET), source_id=summary.id
+    )
+    aggregate_name = summary.columns[1]
+    assert metadata.rows == [["Region", "D"], [aggregate_name, None]]
+    aggregate_values = await service.plan(
+        BOOK, ExcelPlan(action="query", sheet=SHEET, columns=[aggregate_name]), source_id=summary.id
+    )
+    assert aggregate_values.rows == [[14]]
+    assert aggregate_values.column_addresses == [None]
+    with pytest.raises(InvalidRequestError):
+        await service.plan(
+            BOOK,
+            ExcelPlan.model_validate({"action": "query", "sheet": SHEET, "range": "F"}),
+            source_id=original.id,
+        )
+    with pytest.raises(InvalidRequestError):
+        await service.plan(
+            BOOK,
+            ExcelPlan.model_validate({"action": "query", "sheet": SHEET, "header_row": 1}),
+            source_id=original.id,
+        )
+    assert fake.calls == calls
+
+
+async def test_headerless_data_keeps_first_row_and_cannot_be_filtered(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.top = 10
+    fake.left = 24
+    fake.data = [[5, 7], [8, 9]]
+    plan = ExcelPlan.model_validate(
+        {"action": "query", "sheet": SHEET, "range": "X:Y", "header_row": 0}
+    )
+    result = await service.plan(BOOK, plan)
+    assert result.header_row == 0
+    assert result.column_addresses == ["X", "Y"]
+    assert result.rows == [[5, 7], [8, 9]]
+    with pytest.raises((InvalidRequestError, ValidationError)):
+        await service.plan(
+            BOOK,
+            ExcelPlan.model_validate(
+                {
+                    "action": "filter",
+                    "sheet": SHEET,
+                    "header_row": 0,
+                    "conditions": [{"address": "X", "op": "gt", "value": 0}],
+                }
+            ),
+        )
+    assert all(call[0] != "filter" for call in fake.calls)
+
+
+@pytest.mark.parametrize(
+    "overrides",
+    [
+        {"range": "XFE"},
+        {"range": "D:B"},
+        {"range": "B,,C"},
+        {"range": "A1"},
+        {"range": "Sheet1!A:B"},
+        {"range": "A:A,A"},
+        {"range": "A:B", "columns": ["Value"]},
+        {"columns": [{"address": "A:B"}]},
+        {"conditions": [{"column": "Value", "address": "B", "op": "eq", "value": 4}]},
+        {"conditions": [{"op": "eq", "value": 4}]},
+        {"header_row": -1},
+        {"header_row": True},
+        {"action": "sheets", "sheet": None, "header_row": 1},
+    ],
+)
+async def test_invalid_addresses_ranges_and_header_rows_are_rejected(
+    excel: tuple[ExcelService, FakeExcel],
+    overrides: dict[str, object],
+) -> None:
+    service, _ = excel
+    with pytest.raises((InvalidRequestError, ValidationError)):
+        await service.plan(
+            BOOK, ExcelPlan.model_validate({"action": "query", "sheet": SHEET, **overrides})
+        )
+
+
+@pytest.mark.parametrize("insert", [False, True], ids=["filter", "insert"])
+@pytest.mark.parametrize("changed_field", ["left", "bottom"])
+async def test_mutations_require_the_same_source_offsets(
+    excel: tuple[ExcelService, FakeExcel],
+    insert: bool,
+    changed_field: str,
+) -> None:
+    service, fake = excel
+    fake.top = 4
+    fake.left = 4
+    fake.header_row = 4
+    if insert:
+        plan = ExcelPlan.model_validate(
+            {
+                "action": "chart",
+                "sheet": SHEET,
+                "chart": "bar",
+                "group_by": {"address": "d"},
+                "aggregate": "count",
+            }
+        )
+    else:
+        plan = ExcelPlan.model_validate(
+            {
+                "action": "filter",
+                "sheet": SHEET,
+                "conditions": [{"address": "E", "op": "gt", "value": 0}],
+            }
+        )
+    preview = await service.plan(BOOK, plan)
+    if changed_field == "left":
+        fake.left += 1
+    else:
+        fake.data.append(["East", 15, "Added"])
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, preview.id, insert=insert)
+    assert all(call[0] not in {"filter", "insert"} for call in fake.calls)
+
+    if changed_field == "left":
+        fake.left -= 1
+    else:
+        fake.data.pop()
+    await service.apply(BOOK, preview.id, insert=insert)
+    if not insert:
+        assert fake.calls[-1] == ("filter", BOOK, SHEET, {2: ">0"})
+
+
+async def test_pinned_header_applies_to_raw_query_and_scopes_sheet_list(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.header_row = 1
+    fake.data = [["Title", "Unselected"], ["Part", "Cost"], ["P100", 12]]
+    selected = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET, header_row=2))
+    assert selected.header_row == 2
+    preview = await service.plan(
+        BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Cost"]), header_id=selected.id
+    )
+    assert preview.header_row == 2
+    assert preview.rows == [[12]]
+    assert preview.column_addresses == ["B"]
+    sheets = await service.plan(BOOK, ExcelPlan(action="sheets"), header_id=selected.id)
+    assert sheets.rows == [[SHEET]]
+    assert not any(call[0] == "sheets" for call in fake.calls)
+
+
+@pytest.mark.parametrize("header_row", [0, 2])
+async def test_pinned_header_requires_the_confirmed_row(
+    excel: tuple[ExcelService, FakeExcel],
+    header_row: int,
+) -> None:
+    service, fake = excel
+    selected = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET, header_row=1))
+    read_count = fake.calls.count(("read", BOOK, SHEET))
+    with pytest.raises((InvalidRequestError, ConflictError)):
+        await service.plan(
+            BOOK,
+            ExcelPlan(action="query", sheet=SHEET, header_row=header_row),
+            header_id=selected.id,
+        )
+    assert fake.calls.count(("read", BOOK, SHEET)) == read_count
+
+
+@pytest.mark.parametrize("change", ["sheet", "offset", "name", "book", "other_sheet"])
+async def test_pinned_header_rejects_stale_target_or_layout(
+    excel: tuple[ExcelService, FakeExcel],
+    change: str,
+) -> None:
+    service, fake = excel
+    selected = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET, header_row=1))
+    book = BOOK
+    sheet = SHEET
+    if change == "sheet":
+        fake.identity = object()
+    elif change == "offset":
+        fake.left += 1
+    elif change == "name":
+        fake.data[0][0] = "Changed"
+    elif change == "book":
+        book = OTHER_BOOK
+    else:
+        sheet = "OtherSheet"
+    with pytest.raises((InvalidRequestError, ConflictError)):
+        await service.plan(book, ExcelPlan(action="query", sheet=sheet), header_id=selected.id)
+    assert all(call[0] != "read" for call in fake.calls)
+
+
+async def test_only_current_original_column_metadata_can_pin_a_header(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, _ = excel
+    query = ExcelPlan(action="query", sheet=SHEET)
+    original_metadata = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
+    original_query = await service.plan(BOOK, query)
+    sheet_list = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    derived_metadata = await service.plan(
+        BOOK, ExcelPlan(action="columns", sheet=SHEET), source_id=original_query.id
+    )
+    for result_id in (original_query.id, sheet_list.id, derived_metadata.id):
+        with pytest.raises((InvalidRequestError, ConflictError, NotFoundError)):
+            await service.plan(BOOK, query, header_id=result_id)
+
+    for _ in range(MAX_RESULTS):
+        await service.plan(BOOK, ExcelPlan(action="sheets"))
+    with pytest.raises(NotFoundError):
+        await service.plan(BOOK, query, header_id=original_metadata.id)

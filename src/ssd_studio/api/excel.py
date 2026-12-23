@@ -1,9 +1,16 @@
 """Excel 결과는 대화나 모델 응답과 별도로 전송한다."""
 
 from fastapi import APIRouter, Query
-from pydantic import BaseModel, ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field, model_validator
 
-from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelRun, ExcelService, UndoInfo
+from ssd_studio.services.excel import (
+    ExcelPlan,
+    ExcelResult,
+    ExcelRun,
+    ExcelService,
+    HeaderRow,
+    UndoInfo,
+)
 
 
 class _Selection(BaseModel):
@@ -13,6 +20,13 @@ class _Selection(BaseModel):
 
 class Inspect(_Selection):
     sheet: str | None = Field(default=None, min_length=1, max_length=255)
+    header_row: HeaderRow | None = None
+
+    @model_validator(mode="after")
+    def check_sheet(self) -> "Inspect":
+        if self.header_row is not None and self.sheet is None:
+            raise ValueError("Specify a sheet when selecting a header row")
+        return self
 
 
 class ApplyResult(_Selection):
@@ -37,7 +51,11 @@ def excel_router(service: ExcelService) -> APIRouter:
 
     @router.post("/inspect")
     async def inspect(body: Inspect) -> ExcelResult:
-        plan = ExcelPlan(action="sheets" if body.sheet is None else "columns", sheet=body.sheet)
+        plan = ExcelPlan(
+            action="sheets" if body.sheet is None else "columns",
+            sheet=body.sheet,
+            header_row=body.header_row,
+        )
         return await service.plan(body.book_id, plan)
 
     @router.get("/results/{result_id}")
