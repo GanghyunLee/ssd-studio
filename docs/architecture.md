@@ -1313,7 +1313,7 @@ Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는
 받고 데이터 행과 차트 값은 Studio에만 보낸다. 모델로 메타데이터 전달도 승인된 경우만 쓴다.
 
 인증된 /api/studio/excel 아래 GET /books → [{id,name}], POST /insert
-{book_id,result_id} → {inserted:true}. 모델에는 선택된 통합 문서 안의 시트·열 탐색,
+{book_id,result_id} → {inserted:true,undo:UndoInfo}. 모델에는 선택된 통합 문서 안의 시트·열 탐색,
 조회·필터 적용/해제·차트 계획만 제공한다. 서비스는 UsedRange 첫 행을 헤더로 읽고,
 열 이름과 조건(비교, 포함), 집계(count/sum/avg/min/max), 막대/선 유형을 검증·실행한다.
 결과 {id,book_id,sheet,columns,rows,total,chart}에서 chart는 null 또는 "bar"/"line"이며
@@ -1327,7 +1327,7 @@ filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 �
 close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
 
 headers(book_id,sheet) → list[object]는 열 탐색용으로 헤더만 읽는다. 전체 조회 상한은
-헤더 포함 10만 셀이다. ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, disabled를
+헤더 포함 10만 셀이다. ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled를
 받아 표·차트 보기와 명시적 삽입 버튼을 제공한다.
 
 ### 11.2 Excel 에이전트와 결과 전송
@@ -1342,7 +1342,7 @@ tool_call_completed.content의 JSON에 result_id와 요약만 넣는다. Studio�
 GET /api/studio/excel/results/{result_id}로 해당 표를 가져온다. filter/clear_filter는
 결과의 filter_action("filter" | "clear_filter" | null) 및 filter_description(string)으로
 미리보기를 표시하고, 사용자가 POST /api/studio/excel/filter {book_id,result_id}로
-확인하면 {applied:true}를 반환한다. 필터 적용 전 헤더를 다시 확인한다. 삽입·필터는
+확인하면 {applied:true,undo:UndoInfo}를 반환한다. 필터 적용 전 헤더를 다시 확인한다. 삽입·필터는
 서버에 남은 해당 결과로만 한 번 실행한다.
 
 ### 11.3 승인 환경의 모델 없는 사전 확인
@@ -1376,3 +1376,32 @@ columns는 결과의 열 이름을 제공하며, query·chart는 이 표에만 �
 참조 모드에서 필터 변경은 허용하지 않는다. 파생 차트도 첫 원본 시트에만 명시적으로
 삽입한다. 서버는 표와 탐색용 메타데이터를 분리해 각각 최근 16개를 메모리에 둔다.
 문서 변경을 실행한 결과도 읽기 전용으로 남긴다. Studio를 종료하면 모두 비운다.
+
+### 11.6 Excel 문서 변경과 되돌리기
+
+Excel 에이전트의 시스템 프롬프트는 전용 prompts/excel.md에서 읽는다. 모델은 excel_plan으로
+조회와 미리보기만 요청한다. 저장·다른 이름으로 저장·문서 열기/닫기·실제 변경·되돌리기는
+도구로 제공하지 않는다. Studio는 문서를 저장하거나 Excel의 저장 여부, 자동 저장, 경고
+설정을 변경하지 않는다. 사용자가 Excel에서 직접 저장한다. 문서 변경과 되돌리기는 읽기
+전용 또는 Excel AutoSaveOn이 켜져 있으면 거절한다. 해당 속성이 없는 구버전은 지원하되
+판독 오류는 중단한다. 외부 이벤트 처리기나 DRM의 자체 저장은 통제할 수 없다.
+
+모델이 필터 적용·해제나 차트 삽입을 제안하면 UI는 미리보기에서 해당 결과 하나에 대해
+대상 문서·시트·동작과 저장 주의를 보여 주고 사용자 승인을 받는다. 대화에서의 허락이나
+모델이 만든 인자로 승인할 수 없다. 모델이 접근할 수 없는
+인증된 기존 /api/studio/excel/insert 및 /filter의 본문은 유지한다. 성공 시 기존 응답에
+undo 필드를 더한다. 승인 창은 Studio UI가 제공하며 인증된 클라이언트의 변경 요청 자체를
+승인으로 취급한다. GET /api/studio/excel/undo?book_id=... → {undo: UndoInfo | null},
+POST /api/studio/excel/undo {book_id,undo_id} → {undo: UndoInfo | null}. UndoInfo는
+{undo_id,book_id,sheet,action,result_id}이고 action은 filter, clear_filter, chart다.
+통합 문서별 가장 최근 작업부터 역순으로 되돌린다. 서버의 STA 메모리에 전체 최대 16건을
+결과 탭과 별도로 유지한다. 잘못된 문서·순서·중복 요청, 닫힘·시트 교체, 적용 뒤 충돌을
+거부한다. 탭을 닫아도 선택한 통합 문서의 마지막 변경은 되돌릴 수 있다. 실행한 결과 id는
+되돌린 뒤에도 재사용하지 않는다. 서버를 재시작하면 기록이 사라진다.
+
+ExcelPort.filter와 insert는 변경 성공 시 STA 전용 복구 정보(object)를 반환한다.
+ExcelPort.undo(book_id, sheet, change: object, *, expected_sheet: object) → None은
+같은 통합 문서와 시트에서 적용 직후 상태를 대조해 자신이 삽입한 차트만 삭제하거나 이전
+AutoFilter 범위와 조건을 복구한다. 안전하게 복원할 수 없는 필터는 변경 전에 거절한다.
+Excel의 전역 Undo, 저장·재열기, 셀 덮어쓰기는 사용하지 않는다. 변경 도중 오류 시 가능한
+범위에서 직전 상태 복원을 시도하고 실패하면 사용자가 Excel을 확인하도록 알린다.

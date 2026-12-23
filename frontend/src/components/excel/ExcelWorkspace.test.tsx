@@ -1,7 +1,7 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { jsonResponse, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
 import { AppShell } from "../layout/AppShell";
 
 vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
@@ -18,6 +18,7 @@ const routes = {
     id: "w2", kind: "worktree", branch: "pilot", is_main: false,
   })],
   [`GET ${base}/books`]: books,
+  [`GET ${base}/undo`]: { undo: null },
   "GET /api/studio/agent/providers": { providers: [local], config_path: "" },
 };
 
@@ -71,6 +72,27 @@ describe("Excel Studio", () => {
     const send = (event: object) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
     let resolveIntermediate!: (result: object) => void;
     const intermediate = new Promise<object>((resolve) => { resolveIntermediate = resolve; });
+    const undoFilter = { undo_id: "undo1", book_id: "first", sheet: "Summary", action: "filter", result_id: "result1" };
+    const newerUndo = { ...undoFilter, undo_id: "undo2", sheet: "Other sheet", action: "chart", result_id: "elsewhere" };
+    const earlierUndo = { ...undoFilter, undo_id: "undo0", sheet: "Archive", action: "clear_filter", result_id: "previous" };
+    let latestUndo: object | null = null;
+    const undoRequest = vi.fn()
+      .mockImplementationOnce(() => {
+        latestUndo = newerUndo;
+        return jsonResponse({ error: { code: "excel_undo_conflict", message: "되돌리기 기록이 변경되었습니다." } }, 409);
+      })
+      .mockImplementationOnce(() => {
+        latestUndo = undoFilter;
+        return { undo: latestUndo };
+      })
+      .mockImplementationOnce(() => {
+        latestUndo = earlierUndo;
+        return { undo: latestUndo };
+      })
+      .mockImplementationOnce(() => {
+        latestUndo = null;
+        return { undo: latestUndo };
+      });
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
       "GET /api/studio/agent/providers": { providers: [
@@ -97,7 +119,13 @@ describe("Excel Studio", () => {
         id: "result2", book_id: "first", sheet: "Summary", columns: ["Group", "Amount"],
         rows: [["A", 20]], total: 1, chart: "bar", can_reference: true,
       },
-      [`POST ${base}/filter`]: { applied: true },
+      [`POST ${base}/filter`]: () => {
+        latestUndo = undoFilter;
+        return { applied: true, undo: latestUndo };
+      },
+      [`POST ${base}/insert`]: () => jsonResponse({ error: { code: "unavailable", message: "읽기 전용 문서입니다." } }, 503),
+      [`GET ${base}/undo`]: () => ({ undo: latestUndo }),
+      [`POST ${base}/undo`]: undoRequest,
     } });
     const book = await openExcel(user);
     expect(screen.queryByRole("option", { name: "Claude" })).toBeNull();
@@ -137,6 +165,14 @@ describe("Excel Studio", () => {
     expect(screen.queryByRole("cell", { name: "Stale" })).toBeNull();
     expect(calls.some(({ path }) => path === `${base}/filter`)).toBe(false);
     await user.click(screen.getByRole("button", { name: "필터 적용" }));
+    const filterDialog = within(screen.getByRole("dialog", { name: "Excel 변경 승인" }));
+    expect(filterDialog.getByRole("button", { name: "취소" })).toHaveFocus();
+    expect(filterDialog.getByText("Pilot.xlsx")).toBeVisible();
+    expect(filterDialog.getByText("Summary")).toBeVisible();
+    expect(filterDialog.getByText("Amount > 10")).toBeVisible();
+    expect(filterDialog.getByText(/Studio는 변경 사항을 저장하지 않습니다/)).toHaveTextContent("Excel 자동 저장이 켜져 있으면");
+    expect(calls.some(({ path }) => path === `${base}/filter`)).toBe(false);
+    await user.click(filterDialog.getByRole("button", { name: "승인 후 필터 적용" }));
     expect(await screen.findByRole("button", { name: "필터 변경 완료" })).toBeDisabled();
     expect(calls.find(({ path }) => path === `${base}/filter`)?.body).toEqual({ book_id: "first", result_id: "result1" });
     expect(screen.getByText("표시된 1행 사용")).toBeVisible();
@@ -158,6 +194,16 @@ describe("Excel Studio", () => {
     expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).not.toBeChecked();
     await user.click(screen.getByRole("tab", { name: "차트" }));
     expect(screen.getByRole("tab", { name: "차트", selected: true })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Excel에 차트 삽입" }));
+    const chartDialog = within(screen.getByRole("dialog", { name: "Excel 변경 승인" }));
+    expect(chartDialog.getByText("막대 차트")).toBeVisible();
+    expect(chartDialog.getByRole("button", { name: "승인 후 차트 삽입" })).toBeVisible();
+    await user.click(chartDialog.getByRole("button", { name: "취소" }));
+    expect(calls.some(({ path }) => path === `${base}/insert`)).toBe(false);
+    await user.click(screen.getByRole("button", { name: "Excel에 차트 삽입" }));
+    await user.click(screen.getByRole("button", { name: "승인 후 차트 삽입" }));
+    expect(await screen.findByText(/읽기 전용 문서입니다.*새 미리보기/)).toBeVisible();
+    expect(screen.getByRole("button", { name: "Excel에 차트 삽입" })).toBeDisabled();
     second.focus();
     await user.keyboard("{ArrowLeft}");
     expect(first).toHaveFocus();
@@ -178,6 +224,37 @@ describe("Excel Studio", () => {
     expect(first).toHaveFocus();
     expect(tabs.getAllByRole("tab")).toHaveLength(1);
     expect(screen.getByRole("cell", { name: "20" })).toBeVisible();
+    async function openUndo() {
+      await user.click(await screen.findByRole("button", { name: "최근 변경 되돌리기" }));
+      return within(screen.getByRole("dialog", { name: "Excel 변경 되돌리기 확인" }));
+    }
+    const staleUndo = await openUndo();
+    expect(staleUndo.getByText("필터 적용 되돌리기")).toBeVisible();
+    expect(staleUndo.getByText("Pilot.xlsx")).toBeVisible();
+    expect(undoRequest).not.toHaveBeenCalled();
+    await user.click(staleUndo.getByRole("button", { name: "되돌리기" }));
+    expect(await screen.findByText("되돌리기 기록이 변경되었습니다.")).toBeVisible();
+    await screen.findByText("Pilot.xlsx · Other sheet · 차트 삽입");
+    const latest = await openUndo();
+    expect(latest.getByText("Other sheet")).toBeVisible();
+    expect(latest.getByText("차트 삽입 되돌리기")).toBeVisible();
+    expect(latest.getByText(/직접 적용한 서식/)).toBeVisible();
+    await user.click(latest.getByRole("button", { name: "되돌리기" }));
+    await screen.findByText("Pilot.xlsx · Summary · 필터 적용");
+    const older = await openUndo();
+    await user.click(older.getByRole("button", { name: "되돌리기" }));
+    expect(await screen.findByRole("button", { name: "되돌리기 완료" })).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: /결과 1.*탭 닫기/ }));
+    expect(screen.queryByRole("tablist", { name: "Excel 실행 결과" })).toBeNull();
+    await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "");
+    const earliest = await openUndo();
+    expect(earliest.getByText("필터 해제 되돌리기")).toBeVisible();
+    await user.click(earliest.getByRole("button", { name: "되돌리기" }));
+    await waitFor(() => expect(screen.queryByRole("button", { name: "최근 변경 되돌리기" })).toBeNull());
+    expect(calls.filter(({ method, path }) => method === "POST" && path === `${base}/undo`).map(({ body }) => body))
+      .toEqual(["undo1", "undo2", "undo1", "undo0"].map((undo_id) => ({ book_id: "first", undo_id })));
+    expect(calls.filter(({ method, path }) => method === "GET" && path === `${base}/undo`)
+      .some(({ search }) => search === "?book_id=first")).toBe(true);
     await user.selectOptions(book, "second");
     expect(screen.queryByRole("cell", { name: "20" })).toBeNull();
   });

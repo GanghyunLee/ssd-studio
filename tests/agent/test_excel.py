@@ -12,7 +12,8 @@ from agent_core.testing import text_response, tool_call_response
 
 from ssd_studio.agent import excel as agent_excel
 from ssd_studio.agent import mount
-from ssd_studio.services.excel import ExcelService
+from ssd_studio.agent.prompt import load_prompt
+from ssd_studio.services.excel import ExcelPlan, ExcelService
 
 from .conftest import FakeBuilds, Studio, World, parse_sse, running_studio
 
@@ -24,9 +25,19 @@ PRIVATE_LABEL = "private-category"
 PRIVATE_VALUE = 918273645
 
 
+def test_excel_prompt_examples_are_valid_preview_plans() -> None:
+    prompt = load_prompt("excel")
+    assert prompt == agent_excel.PROMPT
+    plans = [
+        ExcelPlan.model_validate_json(line) for line in prompt.splitlines() if line.startswith("{")
+    ]
+    assert {"query", "filter", "chart"} <= {plan.action for plan in plans}
+
+
 class ExcelPort:
     def __init__(self) -> None:
         self.calls: list[tuple[object, ...]] = []
+        self.changes: list[object] = []
 
     def books(self) -> list[dict[str, str]]:
         self.calls.append(("books",))
@@ -49,9 +60,10 @@ class ExcelPort:
 
     def filter(
         self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
-    ) -> None:
+    ) -> object:
         assert expected_sheet == self.sheet_identity(book_id, sheet)
         self.calls.append(("filter", book_id, sheet, criteria))
+        return self.change()
 
     def insert(
         self,
@@ -62,9 +74,19 @@ class ExcelPort:
         values: list[float],
         *,
         expected_sheet: object,
-    ) -> None:
+    ) -> object:
         assert expected_sheet == self.sheet_identity(book_id, sheet)
         self.calls.append(("insert", book_id, sheet, kind, labels, values))
+        return self.change()
+
+    def change(self) -> object:
+        token = object()
+        self.changes.append(token)
+        return token
+
+    def undo(self, book_id: str, sheet: str, change: object, *, expected_sheet: object) -> None:
+        assert expected_sheet == self.sheet_identity(book_id, sheet)
+        self.calls.append(("undo", book_id, sheet, change))
 
     def close(self) -> None:
         self.calls.append(("close",))
@@ -127,6 +149,10 @@ async def test_excel_rest_requires_authentication_and_only_inspects_metadata(
     async with excel_studio.client(login=False) as client:
         assert (await client.get(f"{API}/books")).status_code == 401
         assert (await client.get(f"{API}/results/unknown")).status_code == 401
+        response = await client.get(f"{API}/undo", params={"book_id": BOOK})
+        assert response.status_code == 401
+        response = await client.post(f"{API}/undo", json={"book_id": BOOK, "undo_id": "unknown"})
+        assert response.status_code == 401
         denied = await client.post(f"{excel_base(excel_studio)}/api/sessions")
         assert (denied.status_code, excel_port.calls) == (401, [])
     async with excel_studio.client() as client:
@@ -172,13 +198,27 @@ async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
         assert result["rows"] == [[PRIVATE_LABEL, PRIVATE_VALUE]]
         assert result["book_id"] == BOOK
         assert result["chart"] == "bar"
+        before = await client.get(f"{API}/undo", params={"book_id": BOOK})
+        assert before.json() == {"undo": None}
 
         stale = await client.post(f"{API}/insert", json={"book_id": OTHER, "result_id": result_id})
         assert stale.status_code == 409, stale.text
         assert excel_port.calls == [("read", BOOK, SHEET)]
         body = {"book_id": BOOK, "result_id": result_id}
         inserted = await client.post(f"{API}/insert", json=body)
-        assert inserted.json() == {"inserted": True}
+        assert inserted.status_code == 200, inserted.text
+        undo = inserted.json()["undo"]
+        undo_id = undo["undo_id"]
+        assert inserted.json() == {
+            "inserted": True,
+            "undo": {
+                "book_id": BOOK,
+                "sheet": SHEET,
+                "action": "chart",
+                "result_id": result_id,
+                "undo_id": undo_id,
+            },
+        }
         assert excel_port.calls[-1] == (
             "insert",
             BOOK,
@@ -187,6 +227,17 @@ async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
             [PRIVATE_LABEL],
             [PRIVATE_VALUE],
         )
+        assert (await client.post(f"{API}/insert", json=body)).status_code == 409
+        latest = await client.get(f"{API}/undo", params={"book_id": BOOK})
+        assert latest.json() == {"undo": undo}
+        wrong_book = await client.post(f"{API}/undo", json={"book_id": OTHER, "undo_id": undo_id})
+        assert wrong_book.status_code == 409
+        assert all(call[0] != "undo" for call in excel_port.calls)
+        undo_body = {"book_id": BOOK, "undo_id": undo_id}
+        restored = await client.post(f"{API}/undo", json=undo_body)
+        assert restored.json() == {"undo": None}
+        assert excel_port.calls[-1] == ("undo", BOOK, SHEET, excel_port.changes[0])
+        assert (await client.post(f"{API}/undo", json=undo_body)).status_code == 409
         assert (await client.post(f"{API}/insert", json=body)).status_code == 409
 
         stored = await client.get(f"{excel_base(excel_studio)}/api/sessions/{session_id}")
@@ -272,8 +323,26 @@ async def test_excel_filter_uses_workbook_from_current_run(
             f"{API}/filter", json={"book_id": OTHER, "result_id": preview_id}
         )
         assert response.status_code == 200, response.text
-        assert response.json() == {"applied": True}
+        assert response.json()["applied"] is True
+        other_change = response.json()["undo"]
+        assert other_change["action"] == "filter"
+        assert other_change["book_id"] == OTHER
         assert excel_port.calls[-1] == ("filter", OTHER, SHEET, {2: ">0"})
+        first_preview = json.loads(first["content"])["result_id"]
+        response = await client.post(
+            f"{API}/filter", json={"book_id": BOOK, "result_id": first_preview}
+        )
+        assert response.status_code == 200, response.text
+        first_change = response.json()["undo"]
+        assert first_change["book_id"] == BOOK
+        latest = await client.get(f"{API}/undo", params={"book_id": OTHER})
+        assert latest.json() == {"undo": other_change}
+        restored = await client.post(
+            f"{API}/undo", json={"book_id": OTHER, "undo_id": other_change["undo_id"]}
+        )
+        assert restored.json() == {"undo": None}
+        latest = await client.get(f"{API}/undo", params={"book_id": BOOK})
+        assert latest.json() == {"undo": first_change}
 
 
 async def test_excel_policy_denies_authenticated_requests_before_build_or_port_use(
@@ -282,6 +351,10 @@ async def test_excel_policy_denies_authenticated_requests_before_build_or_port_u
     monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "0")
     async with running_studio(world) as studio, studio.client() as client:
         response = await client.get(f"{API}/books")
+        assert response.status_code == 503, response.text
+        response = await client.get(f"{API}/undo", params={"book_id": BOOK})
+        assert response.status_code == 503, response.text
+        response = await client.post(f"{API}/undo", json={"book_id": BOOK, "undo_id": "blocked"})
         assert response.status_code == 503, response.text
         response = await client.post(f"{excel_base(studio)}/api/sessions")
         assert response.status_code == 503, response.text
@@ -320,6 +393,13 @@ async def test_excel_local_wire_exposes_only_preview(world: World, excel_port: E
         assert len(requests) == 2
         for request in requests:
             assert set(_wire_tools(request)) == {"excel_plan"}
+            system_messages = [
+                message["content"] for message in request["messages"] if message["role"] == "system"
+            ]
+            assert any(agent_excel.PROMPT.strip() in content for content in system_messages)
+            assert all(
+                load_prompt("domain").strip()[:200] not in content for content in system_messages
+            )
             assert PRIVATE_LABEL not in repr(request)
             assert str(PRIVATE_VALUE) not in repr(request)
 

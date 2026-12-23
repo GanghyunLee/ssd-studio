@@ -22,6 +22,7 @@ from ssd_studio.services.excel import (
 )
 
 BOOK = "book-1"
+OTHER_BOOK = "book-2"
 SHEET = "Sales"
 
 
@@ -38,7 +39,9 @@ class FakeExcel:
         self.calls: list[tuple[object, ...]] = []
         self.thread_ids: set[int] = set()
         self.fail_insert = False
+        self.undo_error: Exception | None = None
         self.identity = object()
+        self.changes: list[object] = []
 
     def record(self, *call: object) -> None:
         self.thread_ids.add(threading.get_ident())
@@ -65,9 +68,10 @@ class FakeExcel:
 
     def filter(
         self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
-    ) -> None:
+    ) -> object:
         assert expected_sheet is self.identity
         self.record("filter", book_id, sheet, criteria)
+        return self.change()
 
     def insert(
         self,
@@ -78,11 +82,24 @@ class FakeExcel:
         values: list[float],
         *,
         expected_sheet: object,
-    ) -> None:
+    ) -> object:
         assert expected_sheet is self.identity
         self.record("insert", book_id, sheet, kind, labels, values)
         if self.fail_insert:
             raise RuntimeError("fake Excel failure")
+        return self.change()
+
+    def change(self) -> object:
+        token = object()
+        self.changes.append(token)
+        return token
+
+    def undo(self, book_id: str, sheet: str, change: object, *, expected_sheet: object) -> None:
+        self.record("undo", book_id, sheet, change, expected_sheet)
+        if expected_sheet is not self.identity:
+            raise ConflictError("fake worksheet identity changed")
+        if self.undo_error is not None:
+            raise self.undo_error
 
     def close(self) -> None:
         self.record("close")
@@ -120,6 +137,10 @@ async def test_policy_prevents_opening_port(
             await service.books()
         with pytest.raises(UnavailableError):
             await service.plan(BOOK, ExcelPlan(action="sheets"))
+        with pytest.raises(UnavailableError):
+            await service.latest_undo(BOOK)
+        with pytest.raises(UnavailableError):
+            await service.undo(BOOK, "blocked")
     finally:
         await service.aclose()
 
@@ -229,6 +250,15 @@ async def test_invalid_headers_and_unknown_columns(excel: tuple[ExcelService, Fa
         {"chart": "bar"},
         {"measure": "Value"},
         {"workbook": "another-book"},
+        {"book_id": "another-book"},
+        {"action": "save"},
+        {"action": "undo"},
+        {"action": "insert"},
+        {
+            "action": "filter",
+            "approved": True,
+            "conditions": [{"column": "Value", "op": "gt", "value": 10}],
+        },
     ],
 )
 def test_malformed_plans_are_rejected(overrides: dict[str, object]) -> None:
@@ -297,6 +327,7 @@ async def test_failed_insert_cannot_be_replayed(excel: tuple[ExcelService, FakeE
     fake.fail_insert = True
     with pytest.raises(UnavailableError, match="fake Excel failure"):
         await service.apply(BOOK, result.id, insert=True)
+    assert await service.latest_undo(BOOK) is None
     with pytest.raises(ConflictError):
         await service.apply(BOOK, result.id, insert=True)
     assert sum(call[0] == "insert" for call in fake.calls) == 1
@@ -442,3 +473,111 @@ async def test_grouping_keeps_booleans_distinct_from_numeric_values(
     )
     assert grouped.rows == [[True, 1], [1, 2], [False, 1], [0, 1]]
     assert [type(row[0]) for row in grouped.rows] == [bool, int, bool, int]
+
+
+async def test_undo_is_single_use_and_lifo_per_workbook(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    filter_plan = ExcelPlan(
+        action="filter",
+        sheet=SHEET,
+        conditions=[Condition(column="Value", op="gt", value=0)],
+    )
+    chart_plan = ExcelPlan(
+        action="chart", chart="bar", sheet=SHEET, group_by="Region", aggregate="count"
+    )
+    preview = await service.plan(BOOK, filter_plan)
+    other = await service.plan(OTHER_BOOK, ExcelPlan(action="clear_filter", sheet=SHEET))
+    chart = await service.plan(BOOK, chart_plan)
+    assert await service.latest_undo(BOOK) is None
+    assert await service.latest_undo(OTHER_BOOK) is None
+
+    first = await service.apply(BOOK, preview.id, insert=False)
+    other_change = await service.apply(OTHER_BOOK, other.id, insert=False)
+    latest = await service.apply(BOOK, chart.id, insert=True)
+    assert (first.book_id, first.sheet, first.action, first.result_id) == (
+        BOOK,
+        SHEET,
+        "filter",
+        preview.id,
+    )
+    assert other_change.action == "clear_filter"
+    assert latest.action == "chart"
+    assert await service.latest_undo(BOOK) == latest
+    assert await service.latest_undo(OTHER_BOOK) == other_change
+
+    for book_id, undo_id in (
+        (BOOK, first.undo_id),
+        (BOOK, other_change.undo_id),
+        (BOOK, "missing"),
+    ):
+        with pytest.raises(ConflictError):
+            await service.undo(book_id, undo_id)
+    assert all(call[0] != "undo" for call in fake.calls)
+
+    assert await service.undo(BOOK, latest.undo_id) == first
+    assert fake.calls[-1] == ("undo", BOOK, SHEET, fake.changes[2], fake.identity)
+    with pytest.raises(ConflictError):
+        await service.undo(BOOK, latest.undo_id)
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, chart.id, insert=True)
+    assert (await service.result(chart.id)).rows == chart.rows
+
+    assert await service.undo(BOOK, first.undo_id) is None
+    assert fake.calls[-1] == ("undo", BOOK, SHEET, fake.changes[0], fake.identity)
+    assert await service.latest_undo(OTHER_BOOK) == other_change
+    assert await service.undo(OTHER_BOOK, other_change.undo_id) is None
+    assert fake.calls[-1] == ("undo", OTHER_BOOK, SHEET, fake.changes[1], fake.identity)
+
+
+async def test_undo_survives_result_eviction(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, fake = excel
+    preview = await service.plan(BOOK, ExcelPlan(action="clear_filter", sheet=SHEET))
+    change = await service.apply(BOOK, preview.id, insert=False)
+    for _ in range(MAX_RESULTS):
+        await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET))
+
+    with pytest.raises(NotFoundError):
+        await service.result(preview.id)
+    assert await service.latest_undo(BOOK) == change
+    assert await service.undo(BOOK, change.undo_id) is None
+    assert fake.calls[-1] == ("undo", BOOK, SHEET, fake.changes[0], fake.identity)
+
+
+async def test_undo_history_keeps_only_sixteen_changes_globally(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, _ = excel
+    plan = ExcelPlan(action="clear_filter", sheet=SHEET)
+    preview = await service.plan(OTHER_BOOK, plan)
+    oldest = await service.apply(OTHER_BOOK, preview.id, insert=False)
+    for _ in range(16):
+        preview = await service.plan(BOOK, plan)
+        await service.apply(BOOK, preview.id, insert=False)
+
+    assert await service.latest_undo(OTHER_BOOK) is None
+    with pytest.raises(ConflictError):
+        await service.undo(OTHER_BOOK, oldest.undo_id)
+    assert await service.latest_undo(BOOK) is not None
+
+
+async def test_undo_rejects_replaced_sheet_and_reports_port_errors(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    preview = await service.plan(BOOK, ExcelPlan(action="clear_filter", sheet=SHEET))
+    change = await service.apply(BOOK, preview.id, insert=False)
+    pinned_sheet = fake.identity
+    fake.identity = object()
+
+    with pytest.raises(ConflictError):
+        await service.undo(BOOK, change.undo_id)
+
+    second = await service.plan(BOOK, ExcelPlan(action="clear_filter", sheet=SHEET))
+    second_change = await service.apply(BOOK, second.id, insert=False)
+    fake.undo_error = RuntimeError("fake Excel restore failure")
+    with pytest.raises(UnavailableError, match="fake Excel restore failure"):
+        await service.undo(BOOK, second_change.undo_id)
+    assert fake.calls[-1] == ("undo", BOOK, SHEET, fake.changes[1], fake.identity)
+    assert fake.calls[-1][-1] is not pinned_sheet

@@ -29,6 +29,7 @@ type Chart = Literal["bar", "line"]
 MAX_ROWS = 500
 MAX_POINTS = 100
 MAX_RESULTS = 16
+MAX_CHANGES = 16
 
 
 class ExcelPort(Protocol):
@@ -39,7 +40,7 @@ class ExcelPort(Protocol):
     def read(self, book_id: str, sheet: str) -> list[list[object]]: ...
     def filter(
         self, book_id: str, sheet: str, criteria: dict[int, str], *, expected_sheet: object
-    ) -> None: ...
+    ) -> object: ...
     def insert(
         self,
         book_id: str,
@@ -49,7 +50,8 @@ class ExcelPort(Protocol):
         values: list[float],
         *,
         expected_sheet: object,
-    ) -> None: ...
+    ) -> object: ...
+    def undo(self, book_id: str, sheet: str, change: object, *, expected_sheet: object) -> None: ...
     def close(self) -> None: ...
 
 
@@ -147,6 +149,22 @@ class ExcelResult(BaseModel):
     chart: Chart | None = None
     filter_action: Literal["filter", "clear_filter"] | None = None
     filter_description: str = ""
+
+
+class UndoInfo(BaseModel):
+    model_config = ConfigDict(frozen=True)
+    undo_id: str = Field(default_factory=lambda: uuid4().hex)
+    book_id: str
+    sheet: str
+    action: Literal["filter", "clear_filter", "chart"]
+    result_id: str
+
+
+@dataclass(eq=False)
+class _Change:
+    info: UndoInfo
+    sheet_identity: object
+    change: object
 
 
 @dataclass
@@ -316,6 +334,7 @@ class ExcelService:
         self._results: OrderedDict[str, _Preview] = OrderedDict()
         # Intermediate sheets/columns probes should not displace data tabs.
         self._metadata: OrderedDict[str, _Preview] = OrderedDict()
+        self._changes: list[_Change] = []
 
     def check_policy(self) -> None:
         if not self._automation:
@@ -390,14 +409,15 @@ class ExcelService:
     async def result(self, result_id: str) -> ExcelResult:
         return await self._call(lambda _: self._get(result_id).result.model_copy(deep=True))
 
-    async def apply(self, book_id: str, result_id: str, *, insert: bool) -> None:
-        def commit(port: ExcelPort) -> None:
+    async def apply(self, book_id: str, result_id: str, *, insert: bool) -> UndoInfo:
+        def commit(port: ExcelPort) -> UndoInfo:
             preview = self._get(result_id)
             result = preview.result
             sheet = result.sheet
             if not sheet or result.book_id != book_id:
                 raise ConflictError("선택한 통합 문서의 결과가 아닙니다.")
-            if not (result.chart if insert else result.filter_action):
+            action = "chart" if insert else result.filter_action
+            if action is None or (insert and result.chart is None):
                 raise InvalidRequestError("요청한 작업을 지원하지 않는 결과입니다.")
             if preview.consumed:
                 raise ConflictError("이미 실행을 요청한 결과입니다. Excel에서 확인하세요.")
@@ -406,7 +426,7 @@ class ExcelService:
             # COM 실패는 일부 변경이 이미 반영됐을 수도 있어 재전송하지 않는다.
             preview.consumed = True
             if insert and result.chart:
-                port.insert(
+                change = port.insert(
                     book_id,
                     sheet,
                     result.chart,
@@ -414,15 +434,47 @@ class ExcelService:
                     [_number(r[1]) for r in result.rows],
                     expected_sheet=preview.sheet_identity,
                 )
-            elif preview.criteria is not None:
-                port.filter(book_id, sheet, preview.criteria, expected_sheet=preview.sheet_identity)
+            elif not insert and preview.criteria is not None:
+                change = port.filter(
+                    book_id, sheet, preview.criteria, expected_sheet=preview.sheet_identity
+                )
+            else:
+                raise InvalidRequestError("필터 조건이 없는 결과입니다.")
+            info = UndoInfo(book_id=book_id, sheet=sheet, action=action, result_id=result_id)
+            self._changes.append(_Change(info, preview.sheet_identity, change))
+            if len(self._changes) > MAX_CHANGES:
+                self._changes.pop(0)
+            return info
 
-        await self._call(commit)
+        return await self._call(commit)
+
+    def _latest_change(self, book_id: str) -> _Change | None:
+        return next((c for c in reversed(self._changes) if c.info.book_id == book_id), None)
+
+    async def latest_undo(self, book_id: str) -> UndoInfo | None:
+        def latest(_: ExcelPort) -> UndoInfo | None:
+            entry = self._latest_change(book_id)
+            return entry.info if entry else None
+
+        return await self._call(latest)
+
+    async def undo(self, book_id: str, undo_id: str) -> UndoInfo | None:
+        def restore(port: ExcelPort) -> UndoInfo | None:
+            entry = self._latest_change(book_id)
+            if entry is None or entry.info.undo_id != undo_id:
+                raise ConflictError("이 통합 문서의 마지막 변경을 다시 확인하세요.")
+            port.undo(book_id, entry.info.sheet, entry.change, expected_sheet=entry.sheet_identity)
+            self._changes.remove(entry)
+            previous = self._latest_change(book_id)
+            return previous.info if previous else None
+
+        return await self._call(restore)
 
     async def aclose(self) -> None:
         def release() -> None:
             self._results.clear()
             self._metadata.clear()
+            self._changes.clear()
             if self._port is not None:
                 self._port.close()
                 self._port = None

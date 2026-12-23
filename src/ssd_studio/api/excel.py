@@ -1,9 +1,9 @@
 """Excel 결과는 대화나 모델 응답과 별도로 전송한다."""
 
-from fastapi import APIRouter
+from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field
 
-from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelService
+from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelService, UndoInfo
 
 
 class _Selection(BaseModel):
@@ -17,6 +17,10 @@ class Inspect(_Selection):
 
 class ApplyResult(_Selection):
     result_id: str = Field(min_length=1, max_length=128)
+
+
+class UndoRequest(_Selection):
+    undo_id: str = Field(min_length=1, max_length=128)
 
 
 def excel_router(service: ExcelService) -> APIRouter:
@@ -36,13 +40,23 @@ def excel_router(service: ExcelService) -> APIRouter:
         return await service.result(result_id)
 
     @router.post("/insert")
-    async def insert(body: ApplyResult) -> dict[str, bool]:
-        await service.apply(body.book_id, body.result_id, insert=True)
-        return {"inserted": True}
+    async def insert(body: ApplyResult) -> dict[str, bool | UndoInfo]:
+        info = await service.apply(body.book_id, body.result_id, insert=True)
+        return {"inserted": True, "undo": info}
 
     @router.post("/filter")
-    async def apply_filter(body: ApplyResult) -> dict[str, bool]:
-        await service.apply(body.book_id, body.result_id, insert=False)
-        return {"applied": True}
+    async def apply_filter(body: ApplyResult) -> dict[str, bool | UndoInfo]:
+        info = await service.apply(body.book_id, body.result_id, insert=False)
+        return {"applied": True, "undo": info}
+
+    @router.get("/undo")
+    async def latest_undo(
+        book_id: str = Query(min_length=1, max_length=128),
+    ) -> dict[str, UndoInfo | None]:
+        return {"undo": await service.latest_undo(book_id)}
+
+    @router.post("/undo")
+    async def undo(body: UndoRequest) -> dict[str, UndoInfo | None]:
+        return {"undo": await service.undo(body.book_id, body.undo_id)}
 
     return router

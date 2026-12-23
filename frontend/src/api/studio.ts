@@ -81,6 +81,18 @@ export type ExcelResultRecord = ExcelResult & {
   filter_description?: string;
 };
 
+export interface ExcelUndoInfo {
+  undo_id: string;
+  book_id: string;
+  sheet: string;
+  action: "filter" | "clear_filter" | "chart";
+  result_id: string;
+}
+
+interface ExcelUndoStatus {
+  undo: ExcelUndoInfo | null;
+}
+
 function vmTargetInput(target: VmTarget) {
   return { environment_id: target.id, target_version: target.target_version };
 }
@@ -118,9 +130,13 @@ export function createStudioApi(http: HttpClient) {
     inspectExcelBook: (bookId: string, sheet?: string, signal?: AbortSignal) =>
       http.post<ExcelResultRecord>("/excel/inspect", { book_id: bookId, sheet }, { signal }),
     insertExcelChart: (bookId: string, resultId: string) =>
-      http.post<{ inserted: true }>("/excel/insert", { book_id: bookId, result_id: resultId }),
+      http.post<{ inserted: true } & ExcelUndoStatus>("/excel/insert", { book_id: bookId, result_id: resultId }),
     applyExcelFilter: (bookId: string, resultId: string) =>
-      http.post<{ applied: true }>("/excel/filter", { book_id: bookId, result_id: resultId }),
+      http.post<{ applied: true } & ExcelUndoStatus>("/excel/filter", { book_id: bookId, result_id: resultId }),
+    getExcelUndo: (bookId: string, signal?: AbortSignal) =>
+      http.get<ExcelUndoStatus>("/excel/undo", { query: { book_id: bookId }, signal }),
+    undoExcelChange: (bookId: string, undoId: string) =>
+      http.post<ExcelUndoStatus>("/excel/undo", { book_id: bookId, undo_id: undoId }),
 
     // Projects and workspaces
     listProjects: (signal?: AbortSignal) => http.get<Project[]>("/projects", { signal }),

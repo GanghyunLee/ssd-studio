@@ -12,6 +12,7 @@ interface Props {
   onInsert: () => void;
   inserting: boolean;
   inserted: boolean;
+  undone?: boolean;
   disabled?: boolean;
 }
 
@@ -112,7 +113,7 @@ function Chart({ kind, columns, points }: {
   );
 }
 
-function ResultView({ result, onInsert, inserting, inserted, disabled }: Omit<Props, "result"> & { result: ExcelResult }) {
+function ResultView({ result, onInsert, inserting, inserted, undone, disabled }: Omit<Props, "result"> & { result: ExcelResult }) {
   const id = useId();
   const points = getChartPoints(result);
   const [tab, setTab] = useState<View>(points ? "chart" : "table");
@@ -145,8 +146,8 @@ function ResultView({ result, onInsert, inserting, inserted, disabled }: Omit<Pr
           <span>전체 {total}행</span>
         </div>
         {points && (
-          <button type="button" className="excel-result-insert" onClick={onInsert} disabled={disabled || inserting || inserted}>
-            {inserted ? "Excel에 삽입됨" : inserting ? "삽입 중…" : "Excel에 차트 삽입"}
+          <button type="button" className="excel-result-insert" onClick={onInsert} disabled={disabled || inserting || inserted || undone}>
+            {undone ? "되돌리기 완료" : inserted ? "Excel에 삽입됨" : inserting ? "삽입 중…" : "Excel에 차트 삽입"}
           </button>
         )}
       </header>

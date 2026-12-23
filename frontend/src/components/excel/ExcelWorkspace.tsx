@@ -1,19 +1,46 @@
 import { Bot, ChartColumn, FileSpreadsheet, RefreshCw, ShieldCheck, X } from "lucide-react";
-import { useCallback, useEffect, useId, useRef, useState, type KeyboardEvent } from "react";
+import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
-import type { ExcelBook, ExcelResultRecord } from "../../api/studio";
+import type { ExcelBook, ExcelResultRecord, ExcelUndoInfo } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat } from "../agent/AgentChat";
 import { Button } from "../ui/Button";
+import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { ExcelResults } from "./ExcelResults";
 import "./ExcelWorkspace.css";
 
 function errorText(error: unknown) {
   return error instanceof Error ? error.message : "요청에 실패했습니다.";
+}
+
+const excelActionLabels = {
+  filter: "필터 적용",
+  clear_filter: "필터 해제",
+  chart: "차트 삽입",
+} as const;
+
+function ExcelChangeDetails({ book, sheet, action, details }: {
+  book: string;
+  sheet: string;
+  action: string;
+  details?: string;
+}) {
+  return (
+    <>
+      <dl className="ss-excel__change-details">
+        <dt>통합 문서</dt><dd>{book}</dd>
+        <dt>시트</dt><dd>{sheet}</dd>
+        <dt>작업</dt><dd>{action}</dd>
+        {details && <><dt>미리보기</dt><dd>{details}</dd></>}
+      </dl>
+      <p>Studio는 변경 사항을 저장하지 않습니다. 작업을 확인한 뒤 필요한 경우 Excel에서 직접 저장하세요.
+        Excel 자동 저장이 켜져 있으면 변경과 되돌리기가 차단됩니다.</p>
+    </>
+  );
 }
 
 interface ExcelWorkspaceProps {
@@ -37,9 +64,17 @@ export function ExcelWorkspace({
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
+  const [undoing, setUndoing] = useState(false);
+  const [undoDialog, setUndoDialog] = useState<ExcelUndoInfo | null>(null);
+  const [lastUndone, setLastUndone] = useState<ExcelUndoInfo | null>(null);
+  const [undoError, setUndoError] = useState<{ bookId: string; message: string } | null>(null);
+  const [undoStatus, setUndoStatus] = useState<{ bookId: string; value: ExcelUndoInfo | null; error?: string } | null>(null);
+  const undoRequest = useRef<AbortController | null>(null);
+  const currentBookId = useRef(bookId);
   const [pinnedWorkspace, setPinnedWorkspace] = useState<Workspace | null>(null);
   const busyRef = useRef(false);
   const book = books?.find(({ id }) => id === bookId);
+  const undo = undoStatus?.bookId === bookId ? undoStatus.value : null;
   const provider = providers.find(({ id }) => id === providerId);
   const chatWorkspace = pinnedWorkspace ?? workspace;
   const reportBusy = useCallback((value: boolean, runningWorkspace: Workspace) => {
@@ -48,8 +83,61 @@ export function ExcelWorkspace({
     setPinnedWorkspace(value ? runningWorkspace : null);
   }, []);
 
+  useLayoutEffect(() => {
+    currentBookId.current = bookId;
+  }, [bookId]);
+
+  const refreshUndo = useCallback(async (targetBookId: string) => {
+    if (currentBookId.current !== targetBookId) return null;
+    undoRequest.current?.abort();
+    const controller = new AbortController();
+    undoRequest.current = controller;
+    setUndoStatus(null);
+    try {
+      const { undo: latest } = await api.getExcelUndo(targetBookId, controller.signal);
+      if (controller.signal.aborted || currentBookId.current !== targetBookId) return null;
+      const value = latest?.book_id === targetBookId ? latest : null;
+      setUndoStatus({ bookId: targetBookId, value });
+      return value;
+    } catch (failure) {
+      if (!controller.signal.aborted && currentBookId.current === targetBookId) {
+        setUndoStatus({ bookId: targetBookId, value: null, error: errorText(failure) });
+      }
+      return null;
+    }
+  }, [api]);
+
+  const updateUndo = useCallback((targetBookId: string, latest: ExcelUndoInfo | null) => {
+    if (currentBookId.current !== targetBookId) return;
+    undoRequest.current?.abort();
+    setUndoStatus({ bookId: targetBookId, value: latest?.book_id === targetBookId ? latest : null });
+    setUndoError((current) => current?.bookId === targetBookId ? null : current);
+  }, []);
+
+  useEffect(() => {
+    if (!bookId || !active) return;
+    void refreshUndo(bookId);
+    return () => undoRequest.current?.abort();
+  }, [active, bookId, refreshUndo]);
+
+  async function undoChange(target: ExcelUndoInfo) {
+    if (undoing || busyRef.current || target.book_id !== bookId || target.undo_id !== undo?.undo_id) return;
+    setUndoing(true);
+    setUndoError(null);
+    try {
+      const { undo: next } = await api.undoExcelChange(bookId, target.undo_id);
+      updateUndo(bookId, next);
+      setLastUndone(target);
+    } catch (failure) {
+      setUndoError({ bookId, message: errorText(failure) });
+      await refreshUndo(bookId);
+    } finally {
+      setUndoing(false);
+    }
+  }
+
   async function refresh() {
-    if (loading || busy) return;
+    if (loading || busy || undoing) return;
     setLoading(true);
     setError(null);
     try {
@@ -57,6 +145,7 @@ export function ExcelWorkspace({
       if (busyRef.current) return;
       setBooks(next);
       setBookId((selected) => next.some(({ id }) => id === selected) ? selected : "");
+      if (bookId && next.some(({ id }) => id === bookId)) void refreshUndo(bookId);
     } catch (failure) {
       setError(errorText(failure));
     } finally {
@@ -70,17 +159,38 @@ export function ExcelWorkspace({
         <label className="ss-excel__book">
           <FileSpreadsheet size={16} aria-hidden />
           통합 문서
-          <select className="ss-select" value={bookId} disabled={loading || busy || !books?.length}
-            onChange={(event) => setBookId(event.target.value)}>
+          <select className="ss-select" value={bookId} disabled={loading || busy || undoing || !books?.length}
+            onChange={(event) => { setBookId(event.target.value); setUndoError(null); }}>
             <option value="">통합 문서 선택</option>
             {books?.map(({ id, name }) => <option key={id} value={id}>{name}</option>)}
           </select>
         </label>
         <Button aria-label="열린 통합 문서 새로 고침" icon={<RefreshCw size={14} aria-hidden />}
-          busy={loading} disabled={busy} onClick={() => void refresh()}>
+          busy={loading} disabled={busy || undoing} onClick={() => void refresh()}>
           {books ? "새로 고침" : "열린 문서 찾기"}
         </Button>
       </div>
+      {book && undo && (
+        <div className="ss-excel__undo">
+          <span>{book.name} · {undo.sheet} · {excelActionLabels[undo.action]}</span>
+          <Button size="sm" disabled={busy || undoing} onClick={() => setUndoDialog(undo)}>최근 변경 되돌리기</Button>
+        </div>
+      )}
+      {undoError?.bookId === bookId && <InlineError error={new Error(undoError.message)} />}
+      {book && undoStatus?.bookId === bookId && undoStatus.error && (
+        <div className="ss-excel__undo">
+          <InlineError error={new Error(undoStatus.error)} />
+          <Button size="sm" disabled={busy || undoing} onClick={() => void refreshUndo(book.id)}>되돌리기 기록 다시 확인</Button>
+        </div>
+      )}
+      {active && book && undoDialog && undoDialog.undo_id === undo?.undo_id && (
+        <ConfirmDialog tone="danger" title="Excel 변경 되돌리기 확인" confirmLabel="되돌리기"
+          message={<ExcelChangeDetails book={book.name} sheet={undoDialog.sheet}
+            action={`${excelActionLabels[undoDialog.action]} 되돌리기`} />}
+          onConfirm={() => undoChange(undoDialog)} onClose={() => setUndoDialog(null)}>
+          {undoDialog.action === "chart" && <p>차트에 직접 적용한 서식도 차트와 함께 제거될 수 있습니다.</p>}
+        </ConfirmDialog>
+      )}
       <div className="ss-excel__notice">
         <ShieldCheck size={16} aria-hidden />
         <p>자동화와 데이터 반출이 허용된 문서만 열어 두세요. 목록에 열린 문서명이 표시됩니다.
@@ -91,7 +201,7 @@ export function ExcelWorkspace({
           <Bot className="ss-agent__bar-icon" size={16} aria-hidden />
           <h2 className="ss-agent__title">Excel 에이전트</h2>
           <select className="ss-select ss-excel__provider" aria-label="에이전트 제공자"
-            value={provider?.id ?? ""} disabled={busy}
+            value={provider?.id ?? ""} disabled={busy || undoing}
             onChange={(event) => setProviderId(event.target.value)}>
             <option value="">모델 없이 확인</option>
             {providers.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
@@ -106,11 +216,13 @@ export function ExcelWorkspace({
       {pinnedWorkspace && pinnedWorkspace.id !== workspace?.id && (
         <p role="status">이전 Workspace의 Excel 작업이 진행 중입니다.</p>
       )}
-      {book && !provider && <ExcelInspection key={book.id} book={book} busy={busy} />}
+      {book && !provider && <ExcelInspection key={book.id} book={book} busy={busy || undoing} />}
       {chatWorkspace && book && provider && agentHost ? (
         <ExcelConversation key={JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id, provider.id])}
           workspace={chatWorkspace} book={book} provider={provider} active={active && agentVisible}
-          agentHost={agentHost} onBusyChange={reportBusy} />
+          agentHost={agentHost} onBusyChange={reportBusy} updatingBook={undoing}
+          lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
+          refreshUndo={refreshUndo} updateUndo={updateUndo} />
       ) : agentHost && createPortal(
         <EmptyState compact icon={<Bot size={20} aria-hidden />}
           title={provider ? "대화 준비" : "모델 없이 확인 중"}
@@ -196,6 +308,7 @@ interface ResultTab {
   result?: ExcelResultRecord;
   error?: string;
   applied?: boolean;
+  undone?: boolean;
 }
 
 const resultTabLimit = 16;
@@ -205,7 +318,7 @@ function resultLabel(tab: ResultTab) {
 }
 
 function ExcelConversation({
-  workspace, book, provider, active, agentHost, onBusyChange,
+  workspace, book, provider, active, agentHost, onBusyChange, updatingBook, lastUndoneId, refreshUndo, updateUndo,
 }: {
   workspace: Workspace;
   book: ExcelBook;
@@ -213,6 +326,10 @@ function ExcelConversation({
   active: boolean;
   agentHost: HTMLElement;
   onBusyChange: (busy: boolean, workspace: Workspace) => void;
+  updatingBook: boolean;
+  lastUndoneId?: string;
+  refreshUndo: (bookId: string) => Promise<ExcelUndoInfo | null>;
+  updateUndo: (bookId: string, latest: ExcelUndoInfo | null) => void;
 }) {
   const { api } = useStudioDeps();
   const [sessionId, setSessionId] = useState<string | undefined>();
@@ -222,6 +339,7 @@ function ExcelConversation({
   });
   const [runningRun, setRunningRun] = useState(false);
   const [inserting, setInserting] = useState<string | null>(null);
+  const [confirming, setConfirming] = useState<{ runId: string; result: ExcelResultRecord } | null>(null);
   const requests = useRef(new Set<AbortController>());
   const eventNumber = useRef(0);
   const closedRun = useRef<string | null>(null);
@@ -283,7 +401,7 @@ function ExcelConversation({
         if (!previous || revision !== previous.latest) return current;
         const replaced = result?.id !== previous.result?.id;
         const next = { ...previous, result, error, pending: false,
-          applied: replaced ? false : previous.applied };
+          applied: replaced ? false : previous.applied, undone: replaced ? false : previous.undone };
         return {
           ...current,
           sourceId: replaced && current.selected === runId ? undefined : current.sourceId,
@@ -300,6 +418,13 @@ function ExcelConversation({
   useEffect(() => {
     if (selectedId) document.getElementById(selectedId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [selectedId, active]);
+  useEffect(() => {
+    if (!lastUndoneId) return;
+    setHistory((current) => ({
+      ...current,
+      tabs: current.tabs.map((tab) => tab.result?.id === lastUndoneId ? { ...tab, applied: true, undone: true } : tab),
+    }));
+  }, [lastUndoneId]);
 
   function selectResult(tab: ResultTab) {
     setHistory((current) => current.selected !== tab.runId && current.tabs.some((item) => item.runId === tab.runId)
@@ -339,33 +464,55 @@ function ExcelConversation({
     document.getElementById(tabId(next))?.focus();
   }
 
-  async function applyResult(tab: ResultTab) {
+  function confirmResult(tab: ResultTab) {
+    if (tab.result?.sheet && !tab.applied && !tab.pending && !tab.error && !running.current && !mutating.current && !updatingBook) {
+      setConfirming({ runId: tab.runId, result: tab.result });
+    }
+  }
+
+  async function applyResult() {
+    const tab = selected;
+    if (!tab || !confirming || tab.runId !== confirming.runId || tab.result?.id !== confirming.result.id) return;
     const { result } = tab;
-    if (!result || tab.applied || tab.pending || running.current || mutating.current || selected !== tab) return;
+    if (!result.sheet || tab.applied || tab.pending || tab.error || running.current || mutating.current || updatingBook) return;
     mutating.current = true;
     setInserting(result.id);
     onBusyChange(true, initialWorkspace.current);
     let error: string | undefined;
+    let applied = false;
     try {
-      if (result.filter_action) await api.applyExcelFilter(book.id, result.id);
-      else await api.insertExcelChart(book.id, result.id);
+      const response = result.filter_action ? await api.applyExcelFilter(book.id, result.id)
+        : await api.insertExcelChart(book.id, result.id);
+      updateUndo(book.id, response.undo);
+      applied = true;
     } catch (failure) {
-      error = errorText(failure);
+      const latest = await refreshUndo(book.id);
+      applied = latest?.result_id === result.id;
+      if (!applied) error = `${errorText(failure)} Excel 상태를 확인한 후 새 미리보기를 요청하세요.`;
     } finally {
       mutating.current = false;
       setInserting(null);
       if (mounted.current) {
         setHistory((current) => ({
           ...current,
-          tabs: current.tabs.map((item) => item.result?.id === result.id ? { ...item, applied: !error, error } : item),
+          tabs: current.tabs.map((item) => item.result?.id === result.id ? { ...item, applied, error } : item),
         }));
         onBusyChange(running.current, initialWorkspace.current);
       }
     }
   }
 
+  const approvedResult = confirming?.result;
+  const approvedAction = approvedResult && excelActionLabels[approvedResult.filter_action ?? "chart"];
   return (
     <>
+      {approvedResult?.sheet && approvedAction && (
+        <ConfirmDialog tone="danger" title="Excel 변경 승인" confirmLabel={`승인 후 ${approvedAction}`}
+          message={<ExcelChangeDetails book={book.name} sheet={approvedResult.sheet} action={approvedAction}
+            details={approvedResult.filter_action ? approvedResult.filter_description
+              : approvedResult.chart === "bar" ? "막대 차트" : "선 차트"} />}
+          onConfirm={applyResult} onClose={() => setConfirming(null)} />
+      )}
       {!history.tabs.length && <EmptyState icon={<ChartColumn size={22} aria-hidden />}
         title="표와 차트 미리보기"
         description="오른쪽 에이전트에 시트 탐색, 조건 조회, 필터 또는 차트를 요청하세요." />}
@@ -385,13 +532,13 @@ function ExcelConversation({
         </div>
       )}
       {history.tabs.map((tab) => {
-        const { result, applied = false } = tab;
+        const { result, applied = false, undone = false } = tab;
         const inactive = tab !== selected;
-        const blocked = inserting !== null || runningRun || tab.pending;
+        const blocked = inserting !== null || runningRun || tab.pending || updatingBook;
         return (
           <section key={tab.runId} id={panelId(tab)} role="tabpanel" aria-labelledby={tabId(tab)}
             className="ss-excel__result-panel" hidden={inactive} inert={inactive}>
-            {tab.error && <InlineError error={tab.error} />}
+            {tab.error && <InlineError error={new Error(tab.error)} />}
             {tab.pending && <p role="status">결과 불러오는 중…</p>}
             {result?.can_reference && (
               <label className="ss-excel__source">
@@ -415,13 +562,14 @@ function ExcelConversation({
                     기존 필터를 교체합니다. 숫자를 텍스트로 저장한 셀 등은 Excel에서 적용한 결과가 미리보기와 다를 수 있습니다.
                   </p>
                 )}
-                <Button size="sm" disabled={blocked || applied} onClick={() => void applyResult(tab)}>
-                  {applied ? "필터 변경 완료" : result.filter_action === "filter" ? "필터 적용" : "필터 해제"}
+                <Button size="sm" disabled={blocked || applied || !!tab.error || !result.sheet} onClick={() => confirmResult(tab)}>
+                  {undone ? "되돌리기 완료" : applied ? "필터 변경 완료" : excelActionLabels[result.filter_action]}
                 </Button>
               </div>
             )}
-            <ExcelResults result={result ?? null} onInsert={() => void applyResult(tab)}
-              disabled={blocked} inserting={inserting !== null && inserting === result?.id} inserted={applied} />
+            <ExcelResults result={result ?? null} onInsert={() => confirmResult(tab)}
+              disabled={blocked || !!tab.error || !result?.sheet} inserting={inserting !== null && inserting === result?.id}
+              inserted={applied} undone={undone} />
           </section>
         );
       })}
