@@ -598,6 +598,7 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 
 - 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
 - 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
+- Loop Provider는 중첩 스키마 참조를 처리하지 못하는 서버와 호환되도록 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣는다(agent-loom 12.9).
 - 계획 승인 뒤 이어 갈 모드는 그 Provider가 노출한 모드에서 `plan`을 뺀 것이다. Claude는 `default`·`acceptEdits`, Local·OpenAI 호환은 `default`·`bypassPermissions`이고 표시는 둘 다 "일반"·"모두 허용"이다.
 - 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
 - `onPlanRequestChange`로 전송 중·실패와 처리 결과를 중앙에 반영한다. 중앙에 **계속 계획 요청됨** 상태의 요청 카드가 열려 있고 같은 실행에서 다른 대기 계획이 오면 새 계획으로 전환한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 **크게 보기**로 초점이 돌아간다. 해당 버튼을 쓸 수 없으면 에이전트 제목으로, 패널이 접혀 있으면 패널 열기 버튼으로 돌아간다. 대화 변경 시 초점이 중앙 화면에 있으면 같은 대체 위치로 돌려준다.
@@ -637,7 +638,7 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
   - 숨은 패널이 다시 보일 때 저장된 선택과 지금 선택을 필드마다 비교해 다르면 저장된 선택으로 맞춘다. 비교·복원 필드는 `model`, `effort`, `permission_mode`, `auth`, `fast`, `thinking`이다.
   - 저장된 `thinking`이 `true`·`false`가 아니면 고르지 않은 것으로 보고 모델의 처음 상태를 쓴다.
 - Local YAML의 `server_type: ollama`에서는 agent-loom이 도구가 있는 요청에만 `tool_choice: auto`를 보낸다. `supports_tools: false`는 도구 자체를 끄므로 도구가 필요한 모델에는 생략한다. 서버가 선택 필드를 명시적으로 거부하면 도구 목록은 유지하고 해당 필드만 제외한다(agent-loom 16.7.4).
-- Local 요청의 HTTP 400·422 원인은 `local_first_output` 로그의 `rejection_hint`에서 확인한다. 서버가 언급한 항목을 고정된 분류로만 남기며 응답 원문은 기록하지 않는다.
+- 첫 출력 전 Local 요청이 HTTP 400·422로 거절되면 채팅에 HTTP 상태와 확인된 거절 분류를 표시한다. 고정 분류는 `local_first_output` 로그의 `rejection_hint`에서도 확인할 수 있다. HTTP 404는 API 주소와 모델 ID 확인을 안내한다. 서버 응답 원문은 표시하거나 기록하지 않는다.
 - Local YAML `reasoning`(agent-loom 13.8): 최상위에 두면 모든 모델의 기본값이고, 모델 항목에 두면 그 모델은 최상위 값을 통째로 대체한다.
   - 추론 모델에는 `reasoning: {selectable: true}`를 넣어 모델 선택에서 켜고 끌 수 있게 한다. 서버에서 자동으로 알아내지 않는다.
   - 컨텍스트가 작은 모델은 추론이 출력 한도를 다 쓰기 쉽다. 그대로 켜 두면 답 없이 끝나고 "출력 한도에 걸려 답을 끝내지 못했어요"가 보이기 쉽다. Ollama에서 `qwen3:8b`는 기본으로 추론한다.

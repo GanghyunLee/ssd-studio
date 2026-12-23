@@ -13,6 +13,7 @@ from typing import Any, cast
 
 import agent_claude
 import httpx
+import httpx2
 import pytest
 from agent_claude import AccountStatus, CliAccountProbe, CliStatus, CliVerifier
 from agent_claude import _client as claude_client
@@ -1153,6 +1154,108 @@ async def test_codex_provider_opens_a_session_through_agent_loom(world: World) -
         response = await client.get(f"{base}/api/sessions/{session_id}")
         assert response.status_code == 200, response.text
         assert response.json()["messages"] == []
+
+
+@pytest.mark.parametrize(
+    ("base_path", "api_path", "status", "expected"),
+    [
+        ("/v1", "/v1", 200, "run_completed"),
+        ("", "", 200, "run_completed"),
+        ("/ollama/v1/", "/ollama/v1", 200, "run_completed"),
+        ("/api", "/v1", 404, "Check the API base URL"),
+        ("/v1", "/v1", 400, "HTTP 400, tools_unsupported"),
+        ("/v1", "/v1", 404, "Check the API base URL and model ID"),
+    ],
+)
+async def test_mounted_ollama_uses_the_chat_api_and_reports_rejections(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    base_path: str,
+    api_path: str,
+    status: int,
+    expected: str,
+) -> None:
+    model = "configured-model:latest"
+    requests: list[str] = []
+    private_detail = "prompt echoed by the model server"
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        path = request.url.path
+        requests.append(path)
+        if path == f"{api_path}/models":
+            return httpx2.Response(200, json={"data": [{"id": model}]})
+        if path == f"{api_path.removesuffix('/v1')}/api/ps":
+            return httpx2.Response(200, json={"models": []})
+        if path != f"{api_path}/chat/completions":
+            return httpx2.Response(404)
+        body = json.loads(request.content)
+        assert body["model"] == model
+        assert body["tools"] and body["tool_choice"] == "auto"
+        schemas = {
+            tool["function"]["name"]: tool["function"]["parameters"] for tool in body["tools"]
+        }
+        questions = schemas["AskUserQuestion"]
+        if "$defs" in questions:
+            return httpx2.Response(400, json={"error": "JSON schema conversion failed"})
+        question = questions["properties"]["questions"]["items"]
+        assert question["properties"]["options"]["items"]["type"] == "object"
+        assert "TodoWrite" in schemas
+        if status != 200:
+            reason = "model does not support tools" if status == 400 else "model not found"
+            return httpx2.Response(
+                status,
+                json={"error": {"message": f"{private_detail}: {reason}"}},
+            )
+        return httpx2.Response(
+            200,
+            json={"model": model, "choices": [{"message": {"content": "연결됨"}}]},
+        )
+
+    monkeypatch.setattr(
+        "agent_openai.provider.create_http_client",
+        lambda *args, **kwargs: httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+    )
+    world.data_dir.mkdir(parents=True, exist_ok=True)
+    (world.data_dir / "ollama.yaml").write_text(
+        f"providers:\n  ollama:\n    base_url: http://mock.test:11434{base_path}\n"
+        f"    server_type: ollama\n    models: [{model}]\n",
+        encoding="utf-8",
+    )
+    providers = "providers:\n  - {id: ollama, kind: local, config: ollama.yaml}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/ollama"
+        runtime = await client.get(f"{base}/api/runtime")
+        assert runtime.status_code == 200, runtime.text
+        catalog = runtime.json()["catalog"]
+        if base_path == "/api":
+            assert requests == ["/api/models"]
+            assert not catalog["models"][0]["available"]
+            assert expected in catalog["model_discovery"][0]["error"]
+            return
+        assert catalog["models"][0]["available"]
+        session_id = await new_session(client, base)
+        call = studio.stream(
+            f"{base}/api/sessions/{session_id}/messages",
+            {
+                "content": "연결 확인",
+                "options": {"model": model},
+                "tool_approvals": True,
+                "user_input": True,
+            },
+        )
+        await call.start()
+
+    assert f"{api_path}/models" in requests
+    assert requests.count(f"{api_path}/chat/completions") == 1
+    terminal = call.events[-1]
+    if status == 200:
+        assert terminal["type"] == expected
+        assert "연결됨" in call.text
+    else:
+        assert terminal["type"] == "run_failed"
+        assert terminal["error"]["code"] == "llm_bad_request"
+        assert expected in terminal["error"]["message"]
+        assert private_detail not in call.text
 
 
 async def test_claude_provider_is_built_by_agent_loom_in_the_workspace(
