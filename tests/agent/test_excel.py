@@ -11,7 +11,7 @@ from agent_core import InMemorySessionStore
 from agent_core.testing import text_response, tool_call_response
 
 from ssd_studio.agent import excel as agent_excel
-from ssd_studio.agent import mount
+from ssd_studio.agent import mount, planner
 from ssd_studio.agent.prompt import load_prompt
 from ssd_studio.services.excel import ExcelPlan, ExcelService
 from ssd_studio.services.excel_com import ExcelGrid, ExcelLayout
@@ -118,7 +118,7 @@ def excel_port(monkeypatch: pytest.MonkeyPatch, builds: FakeBuilds) -> ExcelPort
         assert settings.interactive_tools == ["none"]
         return builds(settings, profile=profile, sessions=sessions or InMemorySessionStore())
 
-    monkeypatch.setattr(agent_excel, "build_agent_service", build)
+    monkeypatch.setattr(planner, "build_agent_service", build)
     return port
 
 
@@ -539,15 +539,15 @@ async def test_excel_codex_requires_isolation_and_explicit_sol(
     from unittest.mock import AsyncMock
 
     monkeypatch.setattr("agent_codex.find_system_cli", lambda: world.data_dir)
-    monkeypatch.setattr(agent_excel, "find_isolated_system_cli", lambda: None)
+    monkeypatch.setattr(planner, "find_isolated_system_cli", lambda: None)
     connect = AsyncMock(side_effect=AssertionError("No real CLI"))
-    monkeypatch.setattr(agent_excel.CodexRuntime, "catalog", AsyncMock(return_value=None))
-    monkeypatch.setattr(agent_excel.CodexRuntime, "run", connect)
+    monkeypatch.setattr(planner.CodexRuntime, "catalog", AsyncMock(return_value=None))
+    monkeypatch.setattr(planner.CodexRuntime, "run", connect)
     providers = "providers:\n  - {id: codex, kind: codex}\n"
     async with running_studio(world, providers) as studio, studio.client() as client:
         base = f"/excel-agent/{world.workspace_id}/codex/api/sessions"
         assert (await client.post(base)).status_code == 503
-        monkeypatch.setattr(agent_excel, "find_isolated_system_cli", lambda: world.data_dir)
+        monkeypatch.setattr(planner, "find_isolated_system_cli", lambda: world.data_dir)
         sid = (await client.post(base)).raise_for_status().json()["id"]
         for options in ({}, {"model": "other"}):
             response = await client.post(

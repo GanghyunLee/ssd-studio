@@ -108,37 +108,88 @@ describe("AppShell", () => {
   it("switches studios by keyboard and preserves the SSD workspace and files tab", async () => {
     const user = userEvent.setup();
     selectMain();
-    renderStudio(<AppShell />, { routes });
+    renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/db/sources": [{ id: "db1", name: "검증 DB", engine: "mysql", tls: true }],
+    } });
 
     const workspace = await screen.findByRole("button", { name: /^main/, current: true });
     const ssd = screen.getByRole("tab", { name: "SSD Studio" });
+    const db = screen.getByRole("tab", { name: "DB Studio" });
     const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
+    expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([ssd, db, excel]);
     const ssdPanel = screen.getByRole("tabpanel", { name: "SSD Studio" });
     const files = screen.getByRole("tab", { name: "파일" });
     await user.click(files);
     ssd.focus();
     await user.keyboard("{ArrowRight}");
 
-    expect(excel).toHaveFocus();
-    expect(excel).toHaveAttribute("aria-selected", "true");
+    expect(db).toHaveFocus();
+    expect(db).toHaveAttribute("aria-selected", "true");
     expect(ssd).toHaveAttribute("tabindex", "-1");
     expect(ssdPanel).toHaveAttribute("inert");
     expect(ssdPanel).toHaveAttribute("hidden");
-    expect(screen.getByRole("tabpanel", { name: "Excel Studio 실험 중" })).toBeVisible();
-    expect(screen.getByRole("complementary", { name: "Excel 에이전트" })).toBeVisible();
+    const dbPanel = screen.getByRole("tabpanel", { name: "DB Studio" });
+    const dbSidebar = screen.getByRole("complementary", { name: "DB 에이전트" });
+    expect(dbPanel).toBeVisible();
+    expect(dbSidebar).toBeVisible();
     expect(screen.queryByRole("complementary", { name: "에이전트" })).toBeNull();
     expect(screen.queryByRole("tab", { name: "파일" })).toBeNull();
     expect(screen.queryByRole("button", { name: "브라우저 미리보기" })).toBeNull();
     expect(screen.queryByLabelText("활성 터미널의 실행 대상")).toBeNull();
     expect(screen.getByRole("button", { name: /^main/, current: true })).toBe(workspace);
 
+    await within(dbPanel).findByRole("option", { name: /검증 DB/ });
+    await user.selectOptions(within(dbPanel).getByRole("combobox", { name: "데이터 소스" }), "db1");
+    const sql = within(dbPanel).getByRole("textbox", { name: "SQL" });
+    sql.focus();
+    await user.keyboard("SELECT 1");
+    expect(sql).toHaveValue("SELECT 1");
+    db.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(excel).toHaveFocus();
+    expect(excel).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("tabpanel", { name: "Excel Studio 실험 중" })).toBeVisible();
+    expect(screen.getByRole("complementary", { name: "Excel 에이전트" })).toBeVisible();
+    expect(dbPanel).toHaveAttribute("inert");
+    expect(dbPanel).toHaveAttribute("hidden");
+    expect(dbSidebar).toHaveAttribute("inert");
+    expect(dbSidebar).toHaveAttribute("hidden");
+    await user.keyboard("{ArrowLeft}");
+    expect(db).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "DB Studio" })).toBe(dbPanel);
+    expect(screen.getByRole("complementary", { name: "DB 에이전트" })).toBe(dbSidebar);
+    expect(within(dbPanel).getByRole("textbox", { name: "SQL" })).toBe(sql);
+    expect(sql).toHaveValue("SELECT 1");
     await user.keyboard("{Home}");
     expect(ssd).toHaveFocus();
     expect(screen.getByRole("tabpanel", { name: "SSD Studio" })).toBe(ssdPanel);
     expect(screen.getByRole("tab", { name: "파일", selected: true })).toBe(files);
     expect(screen.getByRole("button", { name: "브라우저 미리보기" })).toBeVisible();
+    await user.keyboard("{ArrowLeft}");
+    expect(excel).toHaveFocus();
+    await user.keyboard("{Home}{End}");
+    expect(excel).toHaveFocus();
     await user.click(excel);
     expect(excel).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("opens DB Studio without a project or Workspace", async () => {
+    const user = userEvent.setup();
+    renderStudio(<AppShell />, { routes: {
+      "GET /api/studio/projects": [],
+      "GET /api/studio/db/sources": [{ id: "db1", name: "독립 DB", engine: "oracle", tls: true }],
+    } });
+    await user.click(screen.getByRole("tab", { name: "DB Studio" }));
+    const dbPanel = screen.getByRole("tabpanel", { name: "DB Studio" });
+    expect(dbPanel).toBeVisible();
+    await within(dbPanel).findByRole("option", { name: /독립 DB/ });
+    await user.selectOptions(within(dbPanel).getByRole("combobox", { name: "데이터 소스" }), "db1");
+    expect(within(dbPanel).getByRole("textbox", { name: "SQL" })).toBeEnabled();
+    expect(within(dbPanel).getByRole("button", { name: "문서 연결" })).toBeDisabled();
+    expect(screen.getByRole("complementary", { name: "DB 에이전트" })).toBeVisible();
+    expect(screen.queryByRole("navigation", { name: "현재 위치" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "파일" })).toBeNull();
   });
 
   it.each([false, true])("adds an SSH host from an open terminal with an existing host: %s", async (withHost) => {

@@ -8,12 +8,13 @@ import { EnvironmentBadge } from "../terminal/environment";
 import { workspaceLabel } from "../projects/workspaceLabel";
 import { BrandMark } from "./BrandMark";
 
-export type StudioTab = "ssd" | "excel";
-
 const studios = [
   { id: "ssd", label: "SSD Studio" },
+  { id: "db", label: "DB Studio" },
   { id: "excel", label: "Excel Studio" },
 ] as const;
+
+export type StudioTab = (typeof studios)[number]["id"];
 
 export interface TopBarProps {
   studio: StudioTab;
@@ -36,23 +37,26 @@ export function TopBar({
   const events = useEventsConnection();
 
   function onStudioKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    let next: StudioTab;
+    const index = studios.findIndex(({ id }) => id === studio);
+    let next: number;
     switch (event.key) {
       case "ArrowLeft":
+        next = (index + studios.length - 1) % studios.length;
+        break;
       case "ArrowRight":
-        next = studio === "ssd" ? "excel" : "ssd";
+        next = (index + 1) % studios.length;
         break;
       case "Home":
-        next = "ssd";
+        next = 0;
         break;
       case "End":
-        next = "excel";
+        next = studios.length - 1;
         break;
       default:
         return;
     }
     event.preventDefault();
-    onSelectStudio(next);
+    onSelectStudio(studios[next]!.id);
   }
 
   return (
@@ -84,8 +88,8 @@ export function TopBar({
         aria-pressed={!leftCollapsed}
         onClick={onToggleLeft}
       />
-      <nav className="ss-breadcrumb" aria-label="현재 위치">
-        {activeProject && activeWorkspace ? (
+      {activeProject && activeWorkspace ? (
+        <nav className="ss-breadcrumb" aria-label="현재 위치">
           <ol>
             <li className="ss-breadcrumb__project ss-truncate" title={activeProject.path}>
               {activeProject.name}
@@ -99,10 +103,12 @@ export function TopBar({
               {activeWorkspace.kind === "worktree" && <span className="ss-breadcrumb__kind">worktree</span>}
             </li>
           </ol>
-        ) : (
+        </nav>
+      ) : studio !== "db" && (
+        <nav className="ss-breadcrumb" aria-label="현재 위치">
           <span className="ss-breadcrumb__empty">Workspace를 선택하세요</span>
-        )}
-      </nav>
+        </nav>
+      )}
       {workspaceAction}
       <div className="ss-topbar__spacer" />
       {updateAction}

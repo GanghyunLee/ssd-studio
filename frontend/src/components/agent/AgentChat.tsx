@@ -46,6 +46,18 @@ import { useReviewDraft } from "./reviewTarget";
 /** Tools that cannot change the repository. */
 const READ_ONLY_TOOL =
   /(^|__)(terminal_list|terminal_read|artifact_list|artifact_propose|Read|Grep|Glob|LS|WebFetch|WebSearch|ToolSearch|tool_search|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
+
+function dbToolDraftId(event: Extract<AgentEvent, { type: "tool_call_completed" }>): string | undefined {
+  if (event.is_error || !/(^|__)db_plan$/.test(event.tool_name)) return undefined;
+  try {
+    const payload: unknown = JSON.parse(event.content);
+    if (payload && typeof payload === "object" && "draft_id" in payload &&
+      typeof payload.draft_id === "string" && payload.draft_id) return payload.draft_id;
+  } catch {
+    return undefined;
+  }
+  return undefined;
+}
 /** Delay before re-reading the project's workspaces after a tool call outside `READ_ONLY_TOOL` completes. */
 export const WORKSPACE_RELOAD_DELAY_MS = 500;
 
@@ -60,6 +72,12 @@ export function runOptionsStorageKey(providerId: string): string {
 }
 
 export interface AgentChatProps {
+  db?: {
+    sourceId: string;
+    markdown: string[];
+    canSend: () => boolean;
+    onDraft: (draftId: string) => void;
+  };
   excel?: {
     bookId: string;
     sourceId?: string;
@@ -310,6 +328,7 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
  * chat-ui `ChatPanel` bound to one conversation. The workspace and provider determine its API mount.
  */
 export function AgentChat({
+  db,
   excel,
   workspace,
   provider,
@@ -334,18 +353,20 @@ export function AgentChat({
   pickerFocus,
   onPickerOpenChange,
 }: AgentChatProps) {
-  const activeTerminal = !excel && selectedTerminal?.vm_id == null ? selectedTerminal : null;
-  const baseUrl = excel
-    ? `/excel-agent/${encodeURIComponent(workspace.id)}/${encodeURIComponent(provider.id)}`
+  const isDb = Boolean(db);
+  const isExcel = Boolean(excel);
+  const isolated = isDb || isExcel;
+  const activeTerminal = !isolated && selectedTerminal?.vm_id == null ? selectedTerminal : null;
+  const baseUrl = isolated
+    ? `/${isDb ? "db" : "excel"}-agent/${encodeURIComponent(workspace.id)}/${encodeURIComponent(provider.id)}`
     : agentBaseUrl(workspace.id, provider.id);
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";
-  const isExcel = Boolean(excel);
-  const pinnedExcelModel = isExcel
+  const pinnedModel = isolated
     ? provider.kind === "claude" ? "claude-haiku-5-5" : isCodex ? "gpt-6.2-sol" : undefined
     : undefined;
-  const planHost = isCodex ? null : workspacePlanHost;
+  const planHost = isCodex || isDb ? null : workspacePlanHost;
   const [preview, setPreview] = useState<PlanViewState | null>(null);
   const [child, setChild] = useState<{
     id: string;
@@ -412,7 +433,7 @@ export function AgentChat({
   const currentRun = useRef<{
     session: string;
     id?: string;
-    excelCalls?: Set<string>;
+    isolatedCalls?: Set<string>;
     confirmedMode?: string;
     requestedMode?: string;
     changes: Promise<void>;
@@ -470,7 +491,7 @@ export function AgentChat({
         // Keep an implicit choice unset so rollback follows the provider's default.
         currentRun.current = {
           session: id, confirmedMode: input.options?.permission_mode ?? undefined, changes: Promise.resolve(),
-          ...(isExcel && { excelCalls: new Set<string>() }),
+          ...(isolated && { isolatedCalls: new Set<string>() }),
         };
         const approval = excelApproval.current;
         excelApproval.current = null;
@@ -486,11 +507,15 @@ export function AgentChat({
         return trackStream(stream, signal, publish);
       },
     };
-    // Excel conversations belong to the current workbook. No history picker
-    // or compact operation that could reopen a different workbook's context.
-    if (isExcel) delete client.listSessions;
+    // Isolated conversations are bound to the workbook or source selected by the workspace.
+    if (isolated) delete client.listSessions;
+    if (isDb) {
+      delete client.steer;
+      delete client.decideToolApproval;
+      delete client.respondToUserInput;
+    }
     const getRuntime = base.getRuntime;
-    if (isExcel && getRuntime) {
+    if (isolated && getRuntime) {
       client.getRuntime = async (signal) => {
         const info = await getRuntime(signal);
         const { catalog } = info;
@@ -499,30 +524,30 @@ export function AgentChat({
           ...info,
           catalog: {
             ...catalog,
-            models: pinnedExcelModel ? catalog.models.filter((model) => model.id === pinnedExcelModel) : catalog.models,
-            ...(pinnedExcelModel && { model_discovery: [] }),
+            models: pinnedModel ? catalog.models.filter((model) => model.id === pinnedModel) : catalog.models,
+            ...(pinnedModel && { model_discovery: [] }),
             permission_modes: [],
             defaults: {
               ...catalog.defaults,
-              ...(pinnedExcelModel && { model: pinnedExcelModel }),
+              ...(pinnedModel && { model: pinnedModel }),
               permission_mode: null,
             },
           },
         };
       };
     }
-    if (!isExcel && compact) {
+    if (!isolated && compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     }
     const resumeRun = base.resumeRun;
     if (resumeRun) {
       client.resumeRun = (id, runId, input, signal) => {
-        if (isExcel) currentRun.current = { session: id, id: runId, excelCalls: new Set(), changes: Promise.resolve() };
+        if (isolated) currentRun.current = { session: id, id: runId, isolatedCalls: new Set(), changes: Promise.resolve() };
         return trackStream(resumeRun(id, runId, input, signal), signal, publish);
       };
     }
     const listSessions = base.listSessions;
-    if (!isExcel && listSessions) {
+    if (!isolated && listSessions) {
       client.listSessions = async (signal) => {
         const list = await listSessions(signal);
         if (!signal?.aborted && Array.isArray(list?.sessions)) onSessionListRef.current?.(list.sessions);
@@ -530,9 +555,9 @@ export function AgentChat({
       };
     }
     return client;
-  }, [fetchAgent, baseUrl, isExcel, pinnedExcelModel]);
+  }, [fetchAgent, baseUrl, isolated, isDb, pinnedModel]);
 
-  const storageKey = runOptionsStorageKey(excel ? `excel.${provider.id}` : provider.id);
+  const storageKey = runOptionsStorageKey(isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
   const { reload, selection, setOptions } = runtime;
 
@@ -601,8 +626,12 @@ export function AgentChat({
       ...(targetGroup && { target_group: targetGroup }),
     };
   });
-  const showLocalDelegation = !excel && !targetGroup && isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
+  const showLocalDelegation = !isolated && !targetGroup && isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
   const getClientContext = useCallback(() => {
+    if (db) return {
+      db_source_id: db.sourceId,
+      ...(db.markdown.length > 0 && { db_markdown: [...db.markdown] }),
+    };
     if (excel) return {
       excel_book_id: excel.bookId,
       ...(excel.sourceId ? { excel_source_id: excel.sourceId }
@@ -613,7 +642,7 @@ export function AgentChat({
     return showLocalDelegation && allowLocalDelegation
       ? { ...context.current, allow_local_delegation: true }
       : context.current;
-  }, [excel, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id]);
+  }, [db, excel, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id]);
   useEffect(() => {
     setAllowLocalDelegation(false);
   }, [showLocalDelegation, sessionId]);
@@ -623,7 +652,7 @@ export function AgentChat({
   // added a worktree, so the project's workspaces are re-read after such tool calls.
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
-  const draft = useReviewDraft(workspace, provider, sessionId, !excel && active && !child && !preview, panelKey, onDraftChange);
+  const draft = useReviewDraft(workspace, provider, sessionId, !isolated && active && !child && !preview, panelKey, onDraftChange);
   const { setReady: setDraftReady } = draft;
   const handleComposerReady = useCallback((ready: boolean) => {
     setDraftReady(ready);
@@ -635,7 +664,7 @@ export function AgentChat({
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
   const applyPermissionMode = useCallback((mode: string) => {
     const run = currentRun.current;
-    if (provider.kind !== "claude" || !run) return;
+    if (isolated || provider.kind !== "claude" || !run) return;
     if (mode === "plan" || run.confirmedMode === "plan") {
       run.requestedMode = undefined;
       notify.info("계획 모드 전환은 다음 요청부터 적용됩니다.");
@@ -662,7 +691,7 @@ export function AgentChat({
         if (run.requestedMode === mode) run.requestedMode = undefined;
       }
     });
-  }, [provider.kind, provider.id, workspace.id, fetchAgent, notify, setOptions]);
+  }, [isolated, provider.kind, provider.id, workspace.id, fetchAgent, notify, setOptions]);
 
   function changeOptions(patch: Partial<RunOptions>) {
     setOptions(patch);
@@ -679,7 +708,7 @@ export function AgentChat({
     (event: AgentEvent) => {
       switch (event.type) {
         case "run_started":
-          if (excel && (currentRun.current?.session !== event.session_id ||
+          if (isolated && (currentRun.current?.session !== event.session_id ||
             (currentRun.current.id && currentRun.current.id !== event.run_id))) return;
           if (currentRun.current?.session !== event.session_id) {
             currentRun.current = {
@@ -688,7 +717,7 @@ export function AgentChat({
             };
           } else {
             currentRun.current.id = event.run_id;
-            if (excel) currentRun.current.excelCalls ??= new Set();
+            if (isolated) currentRun.current.isolatedCalls ??= new Set();
             if (currentRun.current.requestedMode) applyPermissionMode(currentRun.current.requestedMode);
           }
           return;
@@ -706,12 +735,17 @@ export function AgentChat({
           }
           return;
         case "tool_call_completed":
-          if (excel) {
+          if (isolated) {
             const run = currentRun.current;
-            if (run?.id !== event.run_id || !run.excelCalls || run.excelCalls.has(event.call_id)) return;
-            run.excelCalls.add(event.call_id);
-            const result = excelToolResult(event);
-            if (result) excel.onResult(result.resultId, event.run_id);
+            if (run?.id !== event.run_id || !run.isolatedCalls || run.isolatedCalls.has(event.call_id)) return;
+            run.isolatedCalls.add(event.call_id);
+            if (db) {
+              const draftId = dbToolDraftId(event);
+              if (draftId) db.onDraft(draftId);
+            } else if (excel) {
+              const result = excelToolResult(event);
+              if (result) excel.onResult(result.resultId, event.run_id);
+            }
             return;
           }
           onToolCompleted(event, currentRun.current?.session ?? null);
@@ -723,7 +757,7 @@ export function AgentChat({
           return;
       }
     },
-    [excel, notify, reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
+    [db, excel, isolated, reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -763,11 +797,11 @@ export function AgentChat({
         reconnect={isCodex}
         requestPopups
         showTodos={false}
-        steering={runtime.steering}
+        steering={isDb ? undefined : runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
-        allowImagePaste={!excel}
-        composerDraft={excel ? undefined : draft.composerDraft}
+        allowImagePaste={!isolated}
+        composerDraft={isolated ? undefined : draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
         onSessionChange={onSessionChange}
@@ -777,21 +811,22 @@ export function AgentChat({
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
         titleIcon={provider.kind === "claude" || provider.kind === "codex" ? <ProviderIcon kind={provider.kind} /> : undefined}
-        placeholder={excel ? "예: 지역별 매출 합계를 막대 차트로 보여 줘" :
+        placeholder={db ? "예를 들어 월별 매출 합계를 조회하는 SQL을 작성해 줘" : excel ? "예: 지역별 매출 합계를 막대 차트로 보여 줘" :
           "에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"}
         theme={resolvedTheme}
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
         modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
-        getRunOptions={excel ? () => {
+        getRunOptions={isolated ? () => {
           excelApproval.current = null;
-          if (pinnedExcelModel && (runtime.status !== "ready" ||
-            !runtime.catalog?.models.some((item) => item.id === pinnedExcelModel && item.available !== false))) {
-            throw new Error(`${provider.label}에서 ${pinnedExcelModel}을 확인한 뒤 다시 시도하세요.`);
+          if (db && !db.canSend()) throw new Error("SQL 검토 또는 실행이 끝난 뒤 다시 시도하세요.");
+          if (pinnedModel && (runtime.status !== "ready" ||
+            !runtime.catalog?.models.some((item) => item.id === pinnedModel && item.available !== false))) {
+            throw new Error(`${provider.label}에서 ${pinnedModel}을 확인한 뒤 다시 시도하세요.`);
           }
           const options = { ...(runtime.requestOptions() ?? runtime.options), permission_mode: null };
-          if (pinnedExcelModel) options.model = pinnedExcelModel;
-          if (excel.permission === "auto" && supportsExcelAutoApproval(provider.kind)) {
+          if (pinnedModel) options.model = pinnedModel;
+          if (excel?.permission === "auto" && supportsExcelAutoApproval(provider.kind)) {
             excelApproval.current = { bookId: excel.bookId, sessionId, approve: excel.onAutoApprove };
           }
           return options;
@@ -799,7 +834,7 @@ export function AgentChat({
           ? () => ({ ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" })
           : runtime.requestOptions}
         getClientContext={getClientContext}
-        composerToolbar={!excel &&
+        composerToolbar={!isolated &&
           <>
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
@@ -831,7 +866,7 @@ export function AgentChat({
             ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
             : null,
         )}
-        getToolCallActions={excel ? undefined : getToolCallActions}
+        getToolCallActions={isolated ? undefined : getToolCallActions}
         reloadHistoryOnCancel={provider.kind === "local" || provider.kind === "claude" || isCodex}
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}

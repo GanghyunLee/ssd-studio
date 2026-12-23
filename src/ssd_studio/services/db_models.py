@@ -1,0 +1,91 @@
+"""DB connection input is kept separate from public source metadata."""
+
+import re
+import ssl
+from dataclasses import dataclass, field
+from ipaddress import IPv6Address
+from typing import Literal, Self
+
+from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
+
+DbEngine = Literal["mysql", "oracle"]
+
+
+class DbSourceInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    engine: DbEngine
+    host: str = Field(min_length=1, max_length=253, repr=False)
+    port: int = Field(ge=1, le=65535, strict=True)
+    database: str = Field(min_length=1, max_length=255, repr=False)
+    username: str = Field(min_length=1, max_length=255, repr=False)
+    password: SecretStr = Field(max_length=4096, repr=False)
+    tls: bool = Field(default=True, strict=True)
+
+    @field_validator("name", "username", "database")
+    @classmethod
+    def _nonempty(cls, value: str) -> str:
+        if not value.strip() or not value.isprintable():
+            raise ValueError("이름과 접속 정보를 확인하세요.")
+        return value.strip()
+
+    @field_validator("host")
+    @classmethod
+    def _host(cls, value: str) -> str:
+        # Used as an HTTP CONNECT authority and as a separate driver parameter.
+        if ":" in value and "%" not in value:
+            try:
+                return str(IPv6Address(value))
+            except ValueError:
+                raise ValueError("호스트 이름 또는 IP 주소를 입력하세요.") from None
+        if not re.fullmatch(r"[a-zA-Z0-9_][a-zA-Z0-9_.-]*", value):
+            raise ValueError("호스트 이름 또는 IP 주소를 입력하세요.")
+        return value
+
+    @model_validator(mode="after")
+    def _service_name(self) -> Self:
+        if self.engine == "oracle" and not re.fullmatch(r"[\w.$#-]+", self.database):
+            raise ValueError("Oracle 서비스 이름을 입력하세요.")
+        return self
+
+
+@dataclass(frozen=True, slots=True)
+class DbNetwork:
+    proxy: str | None = field(repr=False)
+    ssl_context: ssl.SSLContext
+
+
+class DbColumn(BaseModel):
+    name: str
+    type: str
+
+
+class DbSchema(BaseModel):
+    engine: DbEngine
+    tables: list[str] = Field(default_factory=list)
+    columns: list[DbColumn] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class DbGrid(BaseModel):
+    columns: list[str]
+    rows: list[list[str | None]]
+    truncated: bool = False
+
+
+class DbResult(DbGrid):
+    plan: DbGrid | None = None
+    plan_error: str | None = None
+
+
+class DbRelation(BaseModel):
+    table: str
+    column: str
+    referenced_table: str
+    referenced_column: str
+
+
+class DbRelations(BaseModel):
+    relations: list[DbRelation]
+    truncated: bool = False

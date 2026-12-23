@@ -1,0 +1,346 @@
+import socket
+import ssl
+from unittest.mock import MagicMock, call, patch
+
+import pytest
+from pydantic import SecretStr, ValidationError
+
+from ssd_studio.errors import InvalidRequestError, UnavailableError
+from ssd_studio.services import db_driver as driver
+from ssd_studio.services.db_models import DbEngine, DbNetwork, DbSourceInput
+
+
+def source(engine: DbEngine = "mysql", tls: bool = True) -> DbSourceInput:
+    return DbSourceInput(
+        name="Sample",
+        engine=engine,
+        username="readonly",
+        password=SecretStr("password1"),
+        host="db.example",
+        port=3306 if engine == "mysql" else 1521,
+        database="orders",
+        tls=tls,
+    )
+
+
+def network(proxy: str | None = None) -> DbNetwork:
+    return DbNetwork(proxy, ssl.SSLContext(ssl.PROTOCOL_TLS_CLIENT))
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT c.name, COUNT(*) AS n FROM customers c "
+        "JOIN orders o ON c.id = o.customer_id WHERE o.amount > 100 AND c.name LIKE 'Kim%' "
+        "GROUP BY c.name HAVING COUNT(*) > 1 ORDER BY n DESC",
+        "WITH f AS (SELECT * FROM orders WHERE status IN ('A', 'B')) SELECT * FROM f",
+        "SELECT * FROM orders WHERE created_at > DATE '2025-01-01';",
+        "SELECT id FROM orders WHERE name = 'O''Brien'",
+        "SELECT * FROM orders WHERE amount BETWEEN 1 AND 2 LIMIT 10000",
+    ],
+)
+def test_select_dialect_and_limit(engine: DbEngine, sql: str) -> None:
+    checked = driver.validate_sql(engine, sql)
+    assert checked.endswith("LIMIT 1001" if engine == "mysql" else "FETCH FIRST 1001 ROWS ONLY")
+    assert driver.validate_sql(engine, checked) == checked
+    assert "1001" not in driver.validate_sql(engine, "SELECT * FROM orders LIMIT 3")
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT FROM t",
+        "UPDATE t SET n = 1",
+        "SELECT * FROM t; DELETE FROM t",
+        "WITH x AS (DELETE FROM t RETURNING *) SELECT * FROM x",
+        "SELECT * FROM a JOIN other.b ON a.id=b.id",
+        "SELECT other.t.name FROM t",
+        "SELECT * FROM t@link",
+        "SELECT * FROM t FOR UPDATE",
+        "SELECT * FROM t LOCK IN SHARE MODE",
+        "SELECT * INTO OUTFILE 'out' FROM t",
+        "SELECT * FROM t /*! INTO DUMPFILE 'out' */",
+        "SELECT NEXTVAL FROM seq",
+        "SELECT seq.nextval FROM dual",
+        "SELECT @var := 1",
+        "SELECT LOAD_FILE('hidden')",
+        "SELECT * FROM t WHERE GET_LOCK('x', 5) = 1",
+        "SELECT my_pkg.work() FROM dual",
+        "SELECT * FROM (SELECT custom_fn() FROM t) q",
+        "SELECT * FROM t WHERE id IN (SELECT id FROM other.t)",
+        "SELECT * FROM x FETCH FIRST 10 PERCENT ROWS ONLY",
+    ],
+)
+def test_invalid_sql_is_blocked_before_opening(engine: DbEngine, sql: str) -> None:
+    with patch.object(driver, "_connect") as connect, pytest.raises(InvalidRequestError):
+        driver.execute_query(source(engine), network(), sql)
+    connect.assert_not_called()
+
+
+def test_source_input_redaction_and_host_validation() -> None:
+    assert "password1" not in repr(source())
+    assert "secret" not in repr(network("http://u:secret@proxy.example"))
+    with pytest.raises(ValidationError):
+        DbSourceInput.model_validate({**source().model_dump(), "host": "db\r\nheader: malicious"})
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_bounded_execution_and_read_only_transaction(engine: DbEngine) -> None:
+    checked = driver.validate_sql(engine, "SELECT id, name FROM orders")
+    with patch.object(driver, "_connect") as connect:
+        connection = connect.return_value
+        cursor = connection.cursor.return_value
+        cursor.fetchmany.return_value = [("ORDERS", "ID"), ("ORDERS", "NAME")]
+        cursor.description = [("id",), ("name",)]
+        cursor.__iter__.return_value = [(1, None), (2, "A" * 6000)] + [(3, "name")] * 999
+        result = driver.execute_query(source(engine), network(), checked)
+    assert result.truncated and len(result.rows) == 1000
+    assert result.rows[0] == ["1", None]
+    assert result.rows[1] == ["2", "A" * 4096]
+    read_only = "START TRANSACTION READ ONLY" if engine == "mysql" else "SET TRANSACTION READ ONLY"
+    assert call(read_only) in cursor.execute.call_args_list[:-1]
+    assert cursor.execute.call_args_list[-1] == call(checked)
+    connection.rollback.assert_called_once()
+    connection.close.assert_called_once()
+    cursor.close.assert_called_once()
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_schema_uses_bound_name_and_errors_hide_driver_details(engine: DbEngine) -> None:
+    table = "a' or '1'='1"
+    with patch.object(driver, "_connect") as connect:
+        conn = connect.return_value
+        cursor = conn.cursor.return_value
+        cursor.fetchmany.return_value = [("id", "NUMBER")]
+        schema = driver.inspect_schema(source(engine), network(), table)
+        assert schema.columns[0].name == "id"
+        sql, params = cursor.execute.call_args.args
+        assert table not in sql and params == (table,)
+        cursor.execute.side_effect = RuntimeError("password1")
+        with pytest.raises(UnavailableError) as error:
+            driver.test_connection(source(engine), network())
+        assert "password1" not in str(error.value)
+        assert conn.rollback.call_count == conn.close.call_count == 2
+
+
+def test_mysql_connect_via_http_proxy_preserves_coalesced_greeting() -> None:
+    client, proxy = socket.socketpair()
+    with client, proxy, patch.object(driver.socket, "create_connection", return_value=client):
+        client.settimeout(2)
+        proxy.settimeout(2)
+        proxy.sendall(b"HTTP/1.1 200 Tunnel\r\nHeader: ok\r\n\r\ngreeting")
+        settings = network("http://user:pass@proxy.example:8080")
+        with patch.object(driver.pymysql, "connect") as connect:
+            driver.test_connection(source(), settings)
+            assert connect.call_args.kwargs["ssl"] is settings.ssl_context
+            assert connect.call_args.kwargs["local_infile"] is False
+            connect.return_value.connect.assert_called_once_with(sock=client)
+        request = proxy.recv(512)
+        assert request.startswith(b"CONNECT db.example:3306 HTTP/1.1\r\n")
+        assert b"Proxy-Authorization: Basic" in request
+        assert client.recv(8) == b"greeting"
+
+
+def test_mysql_tls_is_required_before_authentication() -> None:
+    settings = network()
+    with patch.object(driver.pymysql.connections.Connection, "connect"):
+        conn = driver._connect(source(), settings)
+        assert conn.ctx is settings.ssl_context
+        assert conn.ssl and conn._ssl_required
+
+
+def test_oracle_thin_tcps_and_proxy() -> None:
+    settings = network("http://proxy.example:8080")
+    with patch.object(driver.oracledb, "connect") as connect:
+        driver.test_connection(source("oracle"), settings)
+        kwargs = connect.call_args.kwargs
+        assert kwargs["ssl_context"] is settings.ssl_context and kwargs["ssl_server_dn_match"]
+        assert kwargs["protocol"] == "tcps"
+        assert kwargs["https_proxy"] == "proxy.example" and kwargs["https_proxy_port"] == 8080
+        assert kwargs["service_name"] == "orders"
+        assert connect.return_value.call_timeout > 0
+
+
+@pytest.mark.parametrize(
+    ("config", "proxy"),
+    [
+        (source(), "https://proxy.example"),
+        (source("oracle", False), "http://proxy.example"),
+        (source("oracle"), "http://user:pass@proxy.example"),
+    ],
+)
+def test_unsupported_proxy_never_falls_back_to_direct(config: DbSourceInput, proxy: str) -> None:
+    connect = MagicMock()
+    with (
+        patch.object(driver.pymysql, "connect", connect),
+        patch.object(driver.oracledb, "connect", connect),
+        pytest.raises(InvalidRequestError),
+    ):
+        driver.test_connection(config, network(proxy))
+    connect.assert_not_called()
+
+
+def test_real_oracle_parameters_accept_direct_and_proxied_thin_connections() -> None:
+    for proxy in (None, "http://proxy.example:8080"):
+        with patch.object(driver.oracledb, "connect") as connect:
+            driver.test_connection(source("oracle"), network(proxy))
+        params = driver.oracledb.ConnectParams(**connect.call_args.kwargs)
+        descriptor = params.get_connect_string()
+        assert descriptor and "(PROTOCOL=tcps)" in descriptor
+        assert ("HTTPS_PROXY=" in descriptor) == bool(proxy)
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_relations_restrict_references_to_same_schema(engine: DbEngine) -> None:
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.fetchmany.return_value = [("orders", "customer_id", "customers", "id")] * 1001
+        result = driver.inspect_relations(source(engine), network())
+        sql = cursor.execute.call_args.args[0]
+        if engine == "mysql":
+            assert (
+                "TABLE_SCHEMA = DATABASE()" in sql and "REFERENCED_TABLE_SCHEMA = DATABASE()" in sql
+            )
+        else:
+            assert "f.R_OWNER = USER" in sql and "p.POSITION = c.POSITION" in sql
+        assert result.truncated and len(result.relations) == 1000
+        assert result.relations[0].model_dump() == {
+            "table": "orders",
+            "column": "customer_id",
+            "referenced_table": "customers",
+            "referenced_column": "id",
+        }
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_plan_uses_just_approved_query_on_same_connection(engine: DbEngine) -> None:
+    sql = driver.validate_sql(engine, "SELECT id FROM orders")
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.description = [("id",)]
+        cursor.fetchmany.return_value = [("ORDERS", "ID")]
+        main_rows = iter([(12,)])
+        plan_rows = (
+            iter([("SCAN",)])
+            if engine == "mysql"
+            else iter([("other text",), ("| Id | Operation |",), ("|  0 | SELECT STATEMENT |",)])
+        )
+        cursor.__iter__.side_effect = lambda: (
+            main_rows if cursor.execute.call_args == call(sql) else plan_rows
+        )
+        result = driver.execute_query(source(engine), network(), sql, include_plan=True)
+        connect.assert_called_once()
+        assert cursor.execute.call_args_list[-2] == call(sql)
+        plan_sql = cursor.execute.call_args.args[0]
+        assert result.rows == [["12"]] and result.plan and not result.plan_error
+        if engine == "mysql":
+            assert plan_sql == "EXPLAIN " + sql and result.plan.rows == [["SCAN"]]
+        else:
+            assert "SYS.DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL," in plan_sql
+            assert result.plan.rows == [["|  0 | SELECT STATEMENT |"]]
+
+
+@pytest.mark.parametrize("diagnostics_as_data", [True, False])
+def test_oracle_plan_denied_preserves_results_and_redacts_diagnostics(
+    diagnostics_as_data: bool,
+) -> None:
+    sql = driver.validate_sql("oracle", "SELECT id FROM orders")
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.description = [("id",)]
+        cursor.fetchmany.return_value = [("ORDERS", "ID")]
+        cursor.__iter__.side_effect = [iter([(12,)]), iter([("ORA-xxxxx password1",)])]
+        if not diagnostics_as_data:
+            cursor.execute.side_effect = [None, None, None, Exception("ORA-xxxxx password1")]
+        result = driver.execute_query(source("oracle"), network(), sql, include_plan=True)
+        assert result.rows == [["12"]] and result.plan is None and result.plan_error
+        assert "password1" not in result.model_dump_json()
+        connect.return_value.rollback.assert_called_once()
+
+
+_ORACLE_COLUMNS = [
+    ("ORDERS", "ID"),
+    ("ORDERS", "CUSTOMER_ID"),
+    ("ORDERS", "AMOUNT"),
+    ("CUSTOMERS", "ID"),
+    ("CUSTOMERS", "NAME"),
+    ("Customers", "Display Name"),
+]
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT c.name, SUM(o.amount) AS total FROM orders o JOIN customers c "
+        "ON c.id = o.customer_id WHERE o.amount > 10 GROUP BY c.name "
+        "HAVING COUNT(*) > 1 ORDER BY total DESC",
+        "SELECT * FROM orders WHERE customer_id IN (SELECT id FROM customers)",
+        "WITH f AS (SELECT o.* FROM orders o) SELECT f.amount FROM f",
+        'SELECT c."Display Name" FROM "Customers" c',
+        "SELECT orders.id FROM orders",
+        "SELECT * FROM orders JOIN customers USING (id)",
+        "SELECT a.identifier FROM (SELECT c.id AS identifier FROM customers c) a",
+    ],
+)
+def test_oracle_resolves_each_scope_before_execution(sql: str) -> None:
+    checked = driver.validate_sql("oracle", sql)
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.description = [("id",)]
+        cursor.fetchmany.return_value = _ORACLE_COLUMNS
+        driver.execute_query(source("oracle"), network(), checked)
+        calls = cursor.execute.call_args_list
+        assert calls[0] == call("SET TRANSACTION READ ONLY")
+        assert calls[-1] == call(checked)
+        statement, names = calls[-2].args
+        assert "SYS.USER_TABLES" in statement and "SYS.USER_TAB_COLUMNS" in statement
+        assert ":1" in statement and set(names) <= {table for table, _ in _ORACLE_COLUMNS}
+        assert "CURRENT_SCHEMA" in statement
+
+
+@pytest.mark.parametrize(
+    "sql",
+    [
+        "SELECT no_arg FROM orders",
+        "SELECT pkg.no_arg FROM orders",
+        "SELECT * FROM orders WHERE no_arg = 1",
+        "SELECT * FROM orders HAVING no_arg > 0",
+        "SELECT id AS no_arg FROM orders WHERE no_arg = 1",
+        "SELECT id AS no_arg FROM orders ORDER BY no_arg + 1",
+        "SELECT id FROM orders ORDER BY no_arg",
+        "SELECT c.amount FROM orders o JOIN customers c ON o.customer_id = c.id",
+        "SELECT * FROM orders o JOIN customers c ON c.id = no_arg",
+        "SELECT * FROM orders JOIN customers USING (amount)",
+        "SELECT * FROM orders a JOIN orders b ON c.name = 'x' JOIN customers c ON c.id = a.id",
+        "SELECT * FROM unverified_synonym",
+        "SELECT * FROM orders WHERE customer_id IN (SELECT amount FROM customers)",
+        "WITH f AS (SELECT id FROM orders) SELECT amount FROM f",
+        "SELECT x.no_arg FROM (SELECT id FROM orders) x",
+        'SELECT "id" FROM orders',
+        "SELECT no_arg",
+    ],
+)
+def test_oracle_never_submits_unresolved_names(sql: str) -> None:
+    checked = driver.validate_sql("oracle", sql)
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.fetchmany.return_value = _ORACLE_COLUMNS
+        with pytest.raises(InvalidRequestError):
+            driver.execute_query(source("oracle"), network(), checked)
+        assert call(checked) not in cursor.execute.call_args_list
+        connect.return_value.rollback.assert_called_once()
+
+
+def test_oracle_dual_is_only_for_constants() -> None:
+    checked = driver.validate_sql("oracle", "SELECT 42 AS answer FROM dual")
+    assert "FROM SYS.DUAL" in checked
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.description = [("answer",)]
+        driver.execute_query(source("oracle"), network(), checked)
+        assert cursor.execute.call_args_list == [call("SET TRANSACTION READ ONLY"), call(checked)]
+    for sql in ("SELECT no_arg FROM dual", "SELECT * FROM SYS.DUAL"):
+        with pytest.raises(InvalidRequestError):
+            driver.validate_sql("oracle", sql)

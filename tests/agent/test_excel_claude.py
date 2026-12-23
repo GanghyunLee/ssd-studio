@@ -20,12 +20,12 @@ from agent_core import (
 )
 
 from ssd_studio.agent.excel import PROMPT, ExcelTool
-from ssd_studio.agent.excel_claude import EXCEL_CLAUDE_MODEL, _client, excel_claude_runtime
 from ssd_studio.agent.hub import provider_settings
+from ssd_studio.agent.planner_claude import PLANNER_CLAUDE_MODEL, _client, planner_claude_runtime
 from ssd_studio.agent.providers import ClaudeProvider
 from ssd_studio.agent.tools import policy_for
 
-MODEL = EXCEL_CLAUDE_MODEL
+MODEL = PLANNER_CLAUDE_MODEL
 TOOL = "mcp__host__excel_plan"
 
 
@@ -37,7 +37,9 @@ async def runtime(
         ClaudeProvider(id="claude", kind="claude"), "Claude", str(tmp_path)
     )
     tools = [ExcelTool(Mock())]
-    instance = excel_claude_runtime(settings, ToolRegistry(tools), policy_for(tools), PROMPT)
+    instance = planner_claude_runtime(
+        settings, ToolRegistry(tools), policy_for(tools), PROMPT, "excel_plan"
+    )
     catalog = RuntimeCatalog(
         provider="claude",
         label="Claude",
@@ -137,7 +139,7 @@ async def test_unverified_model_never_sends_text(
         mcp_servers={"host": sdk.create_sdk_mcp_server("host")},
     )
     with pytest.raises(LLMError):
-        await _client(options, PROMPT).query("never send")
+        await _client(options, PROMPT, "excel_plan").query("never send")
     send.assert_not_called()
 
 
@@ -149,15 +151,15 @@ def test_wrong_model_or_unexpected_tool_configuration_is_rejected() -> None:
         mcp_servers={"host": sdk.create_sdk_mcp_server("host")},
     )
     with pytest.raises(LLMError):
-        _client(options, PROMPT)
+        _client(options, PROMPT, "excel_plan")
     options.model = MODEL
     options.allowed_tools.append("Read")
     with pytest.raises(LLMError):
-        _client(options, PROMPT)
+        _client(options, PROMPT, "excel_plan")
     options.allowed_tools = [TOOL]
     options.mcp_servers = {
         "host": sdk.create_sdk_mcp_server("host"),
         "other": sdk.create_sdk_mcp_server("other"),
     }
     with pytest.raises(LLMError):
-        _client(options, PROMPT)
+        _client(options, PROMPT, "excel_plan")

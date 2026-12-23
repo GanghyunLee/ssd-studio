@@ -14,6 +14,7 @@ import { useUpdates } from "../../state/updates";
 import type { PlanViewHost } from "../agent/AgentPlanView";
 import { AgentSidebar } from "../agent/AgentSidebar";
 import { ReviewTargetProvider } from "../agent/reviewTarget";
+import { DbWorkspace } from "../db/DbWorkspace";
 import { ExcelWorkspace } from "../excel/ExcelWorkspace";
 import { WorkspaceFileEditor, type WorkspaceFileTabs } from "../files/WorkspaceFileEditor";
 import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
@@ -62,7 +63,10 @@ export function AppShell() {
       previousStudio.current = studio;
     }
   }, [studio]);
+  const ssd = studio === "ssd";
+  const db = studio === "db";
   const excel = studio === "excel";
+  const [dbAgentHost, setDbAgentHost] = useState<HTMLElement | null>(null);
   const [excelAgentHost, setExcelAgentHost] = useState<HTMLElement | null>(null);
   const scope = activeProject && activeWorkspace && activeWorkspace.project_id === activeProject.id
     ? JSON.stringify([activeProject.id, activeWorkspace.id])
@@ -182,7 +186,7 @@ export function AppShell() {
             onSelectStudio={setStudio}
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
-            rightPanelLabel={excel || rightTab === "agent" ? "에이전트" : "파일"}
+            rightPanelLabel={!ssd || rightTab === "agent" ? "에이전트" : "파일"}
             onToggleLeft={() => toggle(leftRef)}
             onToggleRight={() => toggle(rightRef)}
             agentToggleRef={agentToggle}
@@ -191,7 +195,7 @@ export function AppShell() {
                 v{updates.update.version} 업데이트
               </Button>
             )}
-            workspaceAction={!excel && scope && <>
+            workspaceAction={ssd && scope && <>
               {reviewScope && (
                 <Button
                   ref={reviewToggle}
@@ -253,11 +257,11 @@ export function AppShell() {
               <Separator className="ss-separator ss-separator--vertical" />
               <Panel id="centre" className="ss-column ss-column--centre" minSize={360}>
                 <div id="ss-studio-panel-ssd" role="tabpanel" aria-labelledby="ss-studio-tab-ssd"
-                  className="ss-centre-pane" ref={setCentrePane} hidden={excel} inert={excel} data-review-open={reviewOpen || undefined}
+                  className="ss-centre-pane" ref={setCentrePane} hidden={!ssd} inert={!ssd} data-review-open={reviewOpen || undefined}
                   data-preview-open={browserOpen || undefined} data-editor-open={fileOpen || undefined}>
-                  <TerminalWorkspace covered={excel || covered} />
+                  <TerminalWorkspace covered={!ssd || covered} />
                   {[...files].map(([editorScope, tabs]) => (
-                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={!excel && fileOpen && editorScope === scope}
+                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={ssd && fileOpen && editorScope === scope}
                       onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal}
                       onSaved={() => setFileSaveVersions((previous) =>
                         new Map(previous).set(editorScope, (previous.get(editorScope) ?? 0) + 1))} />
@@ -279,6 +283,11 @@ export function AppShell() {
                     />
                   )}
                 </div>
+                <div id="ss-studio-panel-db" role="tabpanel" aria-labelledby="ss-studio-tab-db"
+                  className="ss-centre-pane" hidden={!db} inert={!db}>
+                  <DbWorkspace workspace={scope ? activeWorkspace : null} active={db}
+                    agentHost={dbAgentHost} agentVisible={!collapsed.right} />
+                </div>
                 <div id="ss-studio-panel-excel" role="tabpanel" aria-labelledby="ss-studio-tab-excel"
                   className="ss-centre-pane" hidden={!excel} inert={!excel}>
                   <ExcelWorkspace workspace={scope ? activeWorkspace : null} active={excel}
@@ -298,14 +307,16 @@ export function AppShell() {
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={track("right", rightRef)}
               >
-                <div className="ss-studio-sidebar" hidden={excel} inert={excel}>
+                <div className="ss-studio-sidebar" hidden={!ssd} inert={!ssd}>
                   <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
-                    agent={<AgentSidebar hidden={excel || collapsed.right || rightTab !== "agent"} planHost={planHost} />}
+                    agent={<AgentSidebar hidden={!ssd || collapsed.right || rightTab !== "agent"} planHost={planHost} />}
                     files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
                       isGit={reviewScope !== null} savedVersion={(scope && fileSaveVersions.get(scope)) || 0}
-                      visible={!excel && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
+                      visible={ssd && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
                       onOpen={openFile} />} />
                 </div>
+                <aside className="ss-agent__body" aria-label="DB 에이전트" ref={setDbAgentHost}
+                  hidden={!db || collapsed.right} inert={!db || collapsed.right} />
                 <aside className="ss-agent__body" aria-label="Excel 에이전트" ref={setExcelAgentHost}
                   hidden={!excel || collapsed.right} inert={!excel || collapsed.right} />
               </Panel>

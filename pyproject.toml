@@ -22,6 +22,9 @@ dependencies = [
     "pywin32>=308; sys_platform == 'win32'",
     "pywinpty>=2.0.14; sys_platform == 'win32'",
     "wasmtime>=40",
+    "pymysql>=1.2.4",
+    "oracledb>=26.2.0",
+    "sqlglot>=30.41.0",
 ]
 
 [project.scripts]

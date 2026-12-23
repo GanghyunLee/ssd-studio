@@ -1292,11 +1292,11 @@ Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받
 
 ## 11. Studio 전환
 
-AppShell의 상단 탭은 SSD Studio(초기값)와 Excel Studio(실험 중)를 전환한다.
+AppShell의 상단 탭은 SSD Studio(초기값), DB Studio, Excel Studio(실험 중) 순서다.
 프로젝트·Workspace 선택, 패널 너비와 접힘, 설정은 공유한다. 가운데 화면과 오른쪽 작업은
 Studio별로 마운트를 유지한다. 숨은 화면은 포커스를 받지 않고 전환만으로 실행을 취소하거나
 SSD의 편집기·미리보기·검토·파일 탭·대화 상태를 초기화하지 않는다. SSD 전용 버튼과
-터미널 환경은 SSD에서만 표시한다. Excel 작업에는 SSD 셸이나 파일 도구를 연결하지 않는다.
+터미널 환경은 SSD에서만 표시한다. DB와 Excel 작업에는 SSD 셸이나 파일 도구를 연결하지 않는다.
 
 ### 11.1 Excel Studio 실험 계약
 
@@ -1481,3 +1481,85 @@ ExcelService.plan(...,header_id: str | None = None)은 선택한 원본 헤더 �
 시트, 시트 동일성과 레이아웃을 검증한다. sheets는 해당 시트만 반환하고 다른 계획에는
 선택한 행을 적용한다. 결과 만료·대상 불일치·구조 변경 시 중단한다. ExcelTool은
 UI 선택 없이 임의의 양수 header_row를 전달하지 못한다. 자동 감지와 0은 허용한다.
+
+## 12. DB Studio
+
+공통 프로젝트 선택과 AgentChat을 재사용한다. 프로젝트가 없으면 DB 전용 Workspace id
+`_standalone`으로 동작하며 파일 접근은 없다. Windows ZIP에는 PyMySQL과 python-oracledb
+Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 포함하지 않는다.
+
+### 12.1 서비스와 인증된 REST
+
+인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 소스 등록 정보와
+비밀번호는 서버 메모리에만 둔다. 소스 id는 임의 발급하고 재사용·재지정하지 않는다.
+등록·검사 요청 SourceInput은 {name,engine:"mysql"|"oracle",host,port,database,username,
+password,tls:boolean}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
+Source는 {id,name,engine,tls}다. 오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
+
+- GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
+  POST /test SourceInput → {ok:true}. POST /schema {source_id,table?} → Schema.
+  Schema는 {engine,tables:string[],columns:{name:string,type:string}[],truncated:boolean}.
+  table을 주면 해당 테이블 열을, 생략하면 현재 스키마 테이블 목록을 돌려준다.
+- POST /drafts {source_id,sql} 및 GET /drafts/{id} → Draft {id,source_id,sql}.
+  사용자 입력과 모델 제안 모두 서버에서 한 문장의 제한된 SELECT로 검증한다. 같은 소스의
+  조인·필터·집계는 허용하고 다른 스키마, DB 링크, 잠금, 파일, 임의 함수, 쓰기는 거부한다.
+  확인할 SQL과 실행할 SQL은 동일하다. 편집하면 새 초안을 발급한다.
+- POST /execute {source_id,draft_id,confirmed:true} → Result {columns:string[],
+  rows:(string|null)[][],truncated:boolean}. 사용자가 소스와 SQL을 확인한 후에만 호출한다.
+  서버 메모리의 해당 소스 초안을 한 번 소비하고 새 읽기 전용 트랜잭션에서 실행한 뒤
+  롤백·닫는다. 조회 전용 계정을 사용한다. 최대 1,000행, 잘림을 알린다. UI가 표시한
+  결과를 수식 실행 방지 처리한 UTF-8 CSV로 저장한다. 실행 계획과 ERD는 §12.4를 따른다.
+
+services/db_driver.py의 동기 함수 test_connection(source,network), inspect_schema(source,
+network,table: str | None) → DbSchema, execute_query(source,network,sql) → DbResult와
+validate_sql(engine,sql) → str을 사용한다. services/db_models.py의 DbSourceInput(password는
+SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSLContext)를
+공유한다. 네트워크 정책은 조합 계층에서 연결마다 agent-network의 Studio 설정과 시스템
+프록시·NO_PROXY·인증서 설정을 해석해 주입한다. TLS는 기본 사용하며 호스트 검증을 유지한다.
+프록시는 HTTP CONNECT를 사용하고 지원하지 않는 조합은 직접 연결로 우회하지 않는다.
+
+### 12.2 격리된 DB 에이전트
+
+/db-agent/{workspace_id}/{provider_id}/api는 Excel과 같은 격리·모델 확인·메모리 대화 정책을
+쓴다. client_context.db_source_id와 선택적 db_markdown(Workspace 상대 .md 경로 배열)을
+전송 시 고정하고 실행 중 소스 변경을 잠근다. 연결한 Markdown은 WorkspaceFilesService로만
+읽고 참고 자료로 취급한다. Workspace별로 최대 4개, 합계 8,000자다.
+모델에는 db_plan(action: schema | draft, table?, sql?) 하나만
+제공하고 소스 지정·실행·파일·셸·웹 도구를 주지 않는다. schema는 스키마와 연결한 문서,
+draft는 {draft_id}를 반환한다. UI는 tool_call_completed에서 draft_id를 받아 현재 소스와
+일치하는 초안을 불러온다. 모델에는 접속 정보·비밀과 결과 행을 보내지 않는다.
+
+### 12.3 네트워크 설정
+
+DB Studio의 환경 설정은 chat-ui NetworkSettingsButton과 인증된 agent-server의
+GET/PUT /api/settings/network를 사용한다. 설정은 agent-loom 기본 network.json을 공유하며
+프록시 비밀은 반환하지 않는다. 시스템 모드가 기본이고 수동 프록시·제외 목록·직접 연결,
+시스템 CA 및 추가 PEM을 선택할 수 있다. DB는 새 연결마다 다시 읽는다. TLS에는 HTTPS,
+일반 연결에는 HTTP 경로를 우선하며 하나만 있으면 해당 프록시를 쓴다. 프록시 제외는
+실제 호스트와 포트를 기준으로 판정한다. 새 DB 에이전트의 Claude·Local·OpenAI 호환 런타임에도
+적용한다. 기존 런타임에 반영하려면 재시작한다. Codex CLI는 실행 환경의 설정을 따른다.
+
+### 12.4 실행 계획과 관계도
+
+기본 조회와 별개로 사용자는 확인 시 실행 계획도 요청할 수 있다. POST /execute 본문에
+include_plan:boolean(기본 false)을 더한다. Result.plan은 {columns:string[],rows:(string|null)[][],
+truncated:boolean} 또는 null, plan_error는 안전한 오류 메시지 또는 null이다. 같은 연결에서
+승인된 SELECT의 MySQL EXPLAIN 또는 Oracle 직전 커서 DBMS_XPLAN.DISPLAY_CURSOR만 조회한다.
+Oracle PLAN_TABLE에는 쓰지 않는다. 권한 부족 등 계획 조회 실패는 결과 표를 지우지 않는다.
+POST /relations {source_id}는 같은 스키마의 외래 키를
+{relations:[{table,column,referenced_table,referenced_column}],truncated:boolean}로 반환한다.
+UI는 선택한 테이블을 중심으로 연결된 테이블과 열을 표시한다. DB 에이전트에는 두 동작을 제공하지 않는다.
+드라이버의 execute_query(..., *, include_plan=False)는 DbResult, inspect_relations(source,
+network)는 DbRelations를 반환한다. DbResult는 DbGrid를 확장하며 plan은 DbGrid | None이다.
+
+### 12.5 Oracle 식별자와 결과 수명
+
+Oracle은 인수가 없는 함수도 열처럼 해석할 수 있다. 실행 직전 같은 연결에서 SYS.USER_TABLES와
+SYS.USER_TAB_COLUMNS로 원본 테이블 및 열을 대조한다. 열이나 별칭으로 확인할 수 없는 참조는
+거절한다. DUAL은 Oracle의 상수 조회를 위한 예외로 한정한다. 데이터베이스 자체 권한은
+조회 대상에 맞게 최소화한다. 프로젝트가 바뀌더라도 진행 중인 작업은 원래 소스에서 끝내고
+편집기와 결과 표는 소스가 바뀔 때 초기화한다. 대화와 문서 선택은 Workspace별로 분리한다.
+
+DbService는 연결 테스트·메타데이터·쿼리 작업이 진행 중이면 업데이트 전 실행 확인에 포함한다.
+이미 사용 중인 소스를 다른 창에서 삭제하려 하면 409로 거절한다. 클라이언트 연결이 끊겨도
+드라이버가 종료될 때까지 사용 표시와 동시 연결 제한을 유지한다.

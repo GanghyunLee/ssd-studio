@@ -82,7 +82,9 @@ def create_app(
     def work_active() -> bool:
         return any(terminal.status == "running" for terminal in services.terminals.list()) or any(
             hub is not None and hub.has_active_work
-            for hub in (getattr(app.state, key, None) for key in ("agent_hub", "excel_hub"))
+            for hub in (
+                getattr(app.state, key, None) for key in ("agent_hub", "excel_hub", "db_hub")
+            )
         )
 
     app.include_router(

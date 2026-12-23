@@ -95,6 +95,52 @@ interface ExcelUndoStatus {
   undo: ExcelUndoInfo | null;
 }
 
+export type DbEngine = "mysql" | "oracle";
+
+export interface DbSource {
+  id: string;
+  name: string;
+  engine: DbEngine;
+  tls: boolean;
+}
+
+export interface DbSourceInput extends Omit<DbSource, "id"> {
+  host: string;
+  port: number;
+  database: string;
+  username: string;
+  password: string;
+}
+
+export interface DbSchema {
+  engine: DbEngine;
+  tables: string[];
+  columns: { name: string; type: string }[];
+  truncated: boolean;
+}
+
+export interface DbRelations {
+  relations: { table: string; column: string; referenced_table: string; referenced_column: string }[];
+  truncated: boolean;
+}
+
+export interface DbDraft {
+  id: string;
+  source_id: string;
+  sql: string;
+}
+
+export interface DbGrid {
+  columns: string[];
+  rows: (string | null)[][];
+  truncated: boolean;
+}
+
+export interface DbResult extends DbGrid {
+  plan?: DbGrid | null;
+  plan_error?: string | null;
+}
+
 function vmTargetInput(target: VmTarget) {
   return { environment_id: target.id, target_version: target.target_version };
 }
@@ -146,6 +192,22 @@ export function createStudioApi(http: HttpClient) {
       http.get<ExcelUndoStatus>("/excel/undo", { query: { book_id: bookId }, signal }),
     undoExcelChange: (bookId: string, undoId: string) =>
       http.post<ExcelUndoStatus>("/excel/undo", { book_id: bookId, undo_id: undoId }),
+
+    listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
+    testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
+    createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
+    deleteDbSource: (id: string) => http.delete(`/db/sources/${seg(id)}`),
+    inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal) =>
+      http.post<DbSchema>("/db/schema", { source_id: sourceId, table }, { signal }),
+    inspectDbRelations: (sourceId: string, signal?: AbortSignal) =>
+      http.post<DbRelations>("/db/relations", { source_id: sourceId }, { signal }),
+    createDbDraft: (sourceId: string, sql: string, signal?: AbortSignal) =>
+      http.post<DbDraft>("/db/drafts", { source_id: sourceId, sql }, { signal }),
+    getDbDraft: (id: string, signal?: AbortSignal) => http.get<DbDraft>(`/db/drafts/${seg(id)}`, { signal }),
+    executeDbDraft: (sourceId: string, draftId: string, includePlan = false) =>
+      http.post<DbResult>("/db/execute", {
+        source_id: sourceId, draft_id: draftId, confirmed: true, ...(includePlan && { include_plan: true }),
+      }),
 
     // Projects and workspaces
     listProjects: (signal?: AbortSignal) => http.get<Project[]>("/projects", { signal }),

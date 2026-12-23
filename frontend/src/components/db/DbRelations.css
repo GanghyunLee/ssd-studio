@@ -1,0 +1,37 @@
+.ss-db-erd {
+  display: grid;
+  gap: var(--ss-space-3);
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.ss-db-erd li {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr) auto minmax(0, 1fr);
+  align-items: center;
+  gap: var(--ss-space-2);
+  color: var(--ss-accent-strong);
+}
+
+.ss-db-erd li > div {
+  overflow-wrap: anywhere;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  color: var(--ss-text);
+}
+
+.ss-db-erd li > div:first-child {
+  border-color: var(--ss-accent-border);
+  background: var(--ss-accent-soft);
+}
+
+.ss-db-erd strong, .ss-db-erd code {
+  display: block;
+  padding: var(--ss-space-2) var(--ss-space-3);
+}
+
+.ss-db-erd code {
+  border-top: 1px solid var(--ss-border);
+  font-family: var(--ss-font-mono);
+}

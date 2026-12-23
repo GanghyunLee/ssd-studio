@@ -445,6 +445,9 @@ class AgentHub:
         for slot in idle[:excess]:
             self._close(slot)
 
+    async def _resolve_workspace(self, workspace_id: str) -> tuple[Project, Workspace]:
+        return await self._services.projects.resolve_workspace(workspace_id)
+
     async def _serve(
         self,
         slot: AgentApp,
@@ -457,7 +460,7 @@ class AgentHub:
             "에이전트를 시작하지 못했다. 서버 로그를 확인한다.", code="provider_unavailable"
         )
         try:
-            project, workspace = await self._services.projects.resolve_workspace(workspace_id)
+            project, workspace = await self._resolve_workspace(workspace_id)
             reason = await self.providers.unavailable_reason(entry)
             if reason is not None or entry.config is None:
                 failure = UnavailableError(reason or "설정 오류.", code="provider_unavailable")

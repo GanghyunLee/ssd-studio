@@ -9,26 +9,33 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterable
-from contextlib import asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager
 from pathlib import Path
 from typing import Any, Protocol
 
-from agent_core import Principal
+from agent_core import InvalidInputError, Principal
+from agent_network import NetworkConfigurationError, NetworkSettings, default_settings_path
 from agent_server.auth import AccessDeniedError, AuthenticationError
+from agent_server.network import network_settings_router
 from fastapi import APIRouter, Depends, FastAPI, Request, Response
 from pydantic import BaseModel, ConfigDict, Field
 from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
+from ssd_studio.agent.db import DbHub
+from ssd_studio.agent.db_network import db_network
+from ssd_studio.agent.db_network import settings as network_settings
 from ssd_studio.agent.excel import ExcelHub
 from ssd_studio.agent.gateway_budget import GatewayBudget, GatewayBudgetReader
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
 from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
+from ssd_studio.api.db import db_router
 from ssd_studio.api.errors import error_response
 from ssd_studio.api.excel import excel_router
 from ssd_studio.errors import InvalidRequestError, StudioError
 from ssd_studio.services import StudioServices
+from ssd_studio.services.db import DbService
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.excel import ExcelService
 
@@ -245,19 +252,46 @@ def install_agent(
     app.mount("/excel-agent", auth.protect(AgentDispatcher(excel_hub)), name="excel-agent")
     app.state.excel_hub = excel_hub
 
+    db = DbService(db_network)
+    db_hub = DbHub(
+        services,
+        data_dir=data_dir,
+        authenticator=StudioAuthenticator(auth),
+        providers=providers,
+        db=db,
+    )
+    app.include_router(db_router(db), dependencies=[Depends(auth.require_session)])
+    app.mount("/db-agent", auth.protect(AgentDispatcher(db_hub)), name="db-agent")
+    app.state.db_hub = db_hub
+
+    # Settings remain accessible before any provider or database is selected.
+    try:
+        active_network = network_settings()
+    except NetworkConfigurationError:
+        active_network = NetworkSettings()
+    app.include_router(
+        network_settings_router(
+            default_settings_path(), NetworkSettings(), active_network, StudioAuthenticator(auth)
+        ),
+        dependencies=[Depends(auth.require_session)],
+    )
+
+    @app.exception_handler(InvalidInputError)
+    @app.exception_handler(NetworkConfigurationError)
+    async def invalid_network(request: Request, exc: Exception) -> Response:
+        return error_response(422, "invalid_network", "프록시 주소와 인증서 경로를 확인하세요.")
+
     outer = app.router.lifespan_context
 
     @asynccontextmanager
     async def lifespan(current: FastAPI) -> AsyncIterator[None]:
-        async with outer(current):
-            try:
-                yield
-            finally:
-                try:
-                    await excel_hub.aclose()
-                    await excel.aclose()
-                finally:
-                    await hub.aclose()
+        async with outer(current), AsyncExitStack() as cleanup:
+            cleanup.push_async_callback(hub.aclose)
+            cleanup.push_async_callback(excel.aclose)
+            cleanup.push_async_callback(excel_hub.aclose)
+            cleanup.push_async_callback(db.aclose)
+            cleanup.push_async_callback(db_hub.aclose)
+            yield
 
     app.router.lifespan_context = lifespan
     app.state.agent_hub = hub

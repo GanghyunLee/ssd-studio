@@ -1,0 +1,261 @@
+"""Small SELECT dialect. Only the checked, regenerated statement is approved."""
+
+import re
+from collections.abc import Callable
+
+import sqlglot
+from sqlglot import exp
+from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
+from sqlglot.optimizer.scope import Scope, traverse_scope
+
+from ssd_studio.errors import InvalidRequestError
+from ssd_studio.services.db_models import DbEngine
+
+MAX_ROWS = 1_000
+# Prefer a short, explicit grammar over categorizing every vendor extension.
+# Anonymous functions, commands, INTO, parameters, locks and hints are absent.
+_ALLOWED = frozenset(
+    [
+        "select",
+        "distinct",
+        "from",
+        "table",
+        "tablealias",
+        "join",
+        "where",
+        "group",
+        "having",
+        "order",
+        "ordered",
+        "limit",
+        "offset",
+        "fetch",
+        "limitoptions",
+        "subquery",
+        "exists",
+        "with",
+        "cte",
+        "identifier",
+        "column",
+        "star",
+        "alias",
+        "literal",
+        "null",
+        "boolean",
+        "paren",
+        "and",
+        "or",
+        "not",
+        "eq",
+        "neq",
+        "gt",
+        "gte",
+        "lt",
+        "lte",
+        "is",
+        "in",
+        "like",
+        "between",
+        "add",
+        "sub",
+        "mul",
+        "div",
+        "neg",
+        "count",
+        "avg",
+        "sum",
+        "min",
+        "max",
+        "round",
+        "abs",
+        "lower",
+        "upper",
+        "coalesce",
+        "case",
+        "if",
+        "cast",
+        "datatype",
+        "datestrtodate",
+        "strtodate",
+    ]
+)
+
+
+def _invalid() -> InvalidRequestError:
+    return InvalidRequestError(
+        "현재 스키마의 단일 SELECT만 지원합니다. 주석, 잠금, 변경, 외부 참조, "
+        "지원하지 않는 함수나 구문을 제거하세요.",
+        code="db_sql_invalid",
+    )
+
+
+def _parse(engine: DbEngine, sql: str) -> exp.Select:
+    if not re.match(r"(?i)^(select|with)\b", sql) or any(
+        mark in sql for mark in (";", "/*", "--", "#", "\\", "\x00")
+    ):
+        raise _invalid()
+    statements = sqlglot.parse(sql, read=engine)
+    if len(statements) != 1 or not isinstance(query := statements[0], exp.Select):
+        raise _invalid()
+    for node in query.walk():
+        if node.key not in _ALLOWED or node.comments:
+            raise _invalid()
+        if isinstance(node, exp.Select) and not node.expressions:
+            raise _invalid()
+        if (
+            isinstance(node, (exp.Table, exp.Column))
+            and (node.db or node.catalog)
+            and not (
+                engine == "oracle"
+                and isinstance(node, exp.Table)
+                and not node.catalog
+                and node.db == "SYS"
+                and node.name == "DUAL"
+            )
+        ):
+            raise _invalid()
+        if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
+            raise _invalid()
+        if isinstance(node, exp.Identifier) and (
+            not re.fullmatch(r"[\w$ ]+", node.name) or node.name.upper() in ("NEXTVAL", "CURRVAL")
+        ):
+            raise _invalid()
+        if isinstance(node, exp.LimitOptions) and (
+            node.args.get("percent") or node.args.get("with_ties")
+        ):
+            raise _invalid()
+        if isinstance(node, exp.Offset) and not (
+            isinstance(node.expression, exp.Literal) and node.expression.is_int
+        ):
+            raise _invalid()
+        if isinstance(node, exp.With) and node.args.get("recursive"):
+            raise _invalid()
+        if isinstance(node, exp.DataType) and node.this != exp.DataType.Type.DATE:
+            raise _invalid()
+    return query
+
+
+def _oracle_dual(query: exp.Select) -> None:
+    """A single constant SELECT may use Oracle's own DUAL, never a local synonym."""
+    for table in query.find_all(exp.Table):
+        if table.name.upper() == "DUAL":
+            if (
+                not isinstance(table.parent, exp.From)
+                or table.parent.parent is not query
+                or query.args.get("joins")
+                or query.args.get("with_")
+                or query.find(exp.Column, exp.Star, exp.Subquery)
+                or any(
+                    not isinstance(projection.unalias(), exp.Literal)
+                    for projection in query.expressions
+                )
+            ):
+                raise _invalid()
+            table.set("db", exp.to_identifier("SYS"))
+            table.set("this", exp.to_identifier("DUAL"))
+
+
+def _oracle_scope(
+    scope: Scope,
+    tables: dict[str, set[str]],
+    outputs: dict[Scope, set[str]],
+) -> set[str]:
+    """Only verified source columns and bare ORDER BY projection aliases resolve."""
+    select = scope.expression
+    if not isinstance(select, exp.Select) or scope.outer_columns:
+        raise _invalid()
+    sources: dict[str, set[str]] = {}
+    for alias, (_, source) in scope.selected_sources.items():
+        if isinstance(source, Scope):
+            sources[alias] = outputs[source]
+        elif source.db == "SYS" and source.name == "DUAL":
+            sources[alias] = set()
+        elif source.name in tables:
+            sources[alias] = tables[source.name]
+        else:
+            raise _invalid()
+    # Reject unusual source structures instead of trusting a partially resolved scope.
+    joins = select.args.get("joins") or []
+    if len(sources) != int(bool(select.args.get("from_"))) + len(joins):
+        raise _invalid()
+    source_columns = list(sources.values())
+    for index, join_node in enumerate(joins, start=1):
+        for name in join_node.args.get("using") or ():
+            if name.name not in source_columns[index] or not any(
+                name.name in columns for columns in source_columns[:index]
+            ):
+                raise _invalid()
+    aliases = {item.alias for item in select.expressions if item.alias}
+    for column in scope.find_all(exp.Column):
+        if (
+            not column.table
+            and column.name in aliases
+            and isinstance(column.parent, exp.Ordered)
+            and column.parent.parent is select.args.get("order")
+        ):
+            continue
+        visible = sources
+        join = column.find_ancestor(exp.Join, exp.Select)
+        if isinstance(join, exp.Join):
+            visible = dict(list(sources.items())[: joins.index(join) + 2])
+        if column.table:
+            if column.table not in visible or (
+                not column.is_star and column.name not in visible[column.table]
+            ):
+                raise _invalid()
+        elif not any(column.name in names for names in visible.values()):
+            raise _invalid()
+    # A derived table exposes its projected names, never every column of its inputs.
+    names = set(aliases)
+    for item in select.expressions:
+        if isinstance(item, exp.Star):
+            for columns in sources.values():
+                names.update(columns)
+        elif isinstance(item, exp.Column):
+            if item.is_star:
+                names.update(sources[item.table])
+            else:
+                names.add(item.name)
+    return names
+
+
+def check_oracle_references(sql: str, load: Callable[[list[str]], dict[str, set[str]]]) -> None:
+    """Reject unknown names that Oracle might interpret as parameterless functions."""
+    query = normalize_identifiers(_parse("oracle", sql), dialect="oracle")
+    scopes = traverse_scope(query)
+    names = {
+        source.name
+        for scope in scopes
+        for _, source in scope.selected_sources.values()
+        if isinstance(source, exp.Table) and not source.db
+    }
+    if len(names) > 64 or len(scopes) != len(list(query.find_all(exp.Select))):
+        raise _invalid()
+    tables = load(sorted(names)) if names else {}
+    outputs: dict[Scope, set[str]] = {}
+    for scope in scopes:
+        outputs[scope] = _oracle_scope(scope, tables, outputs)
+
+
+def validate_sql(engine: DbEngine, sql: str) -> str:
+    """Return the exact statement to display and run, including the overflow probe."""
+    if len(sql) > 16_384:
+        raise _invalid()
+    try:
+        query = _parse(engine, sql.strip().removesuffix(";").strip())
+        if engine == "oracle":
+            _oracle_dual(query)
+        limit = query.args.get("limit")
+        count = limit and (limit.args.get("count") or limit.expression)
+        if limit and not (isinstance(count, exp.Literal) and count.is_int):
+            raise _invalid()
+        if not count or int(count.this) > MAX_ROWS + 1:
+            query = query.limit(MAX_ROWS + 1)
+        rendered = query.sql(dialect=engine, unsupported_level=sqlglot.ErrorLevel.RAISE)
+        # Dialect generators can rewrite expressions. Recheck the actual bytes
+        # to be submitted, including generated identifiers and function calls.
+        _parse(engine, rendered)
+        return rendered
+    except Exception:
+        # Parser errors can include the whole input and dialect-specific excerpts.
+        raise _invalid() from None

@@ -1,26 +1,19 @@
 """Workbook-scoped plans with no shell, file, web or write tools."""
 
-import asyncio
 import json
 from pathlib import Path
 from typing import ClassVar
 
-from agent_codex import CodexRuntime, find_isolated_system_cli
 from agent_core import (
-    AgentService,
-    InMemorySessionStore,
     Tool,
     ToolContext,
     ToolError,
-    ToolRegistry,
 )
-from agent_openai import LocalLLMRuntime, load_local_llm_config
-from agent_server.app import create_app
 from agent_server.auth import Authenticator
-from agent_server.composition import ComposedService, WebToolProfile, build_agent_service
 from fastapi import FastAPI
 
-from ssd_studio.agent.hub import AgentHub, LocalTargets, provider_settings
+from ssd_studio.agent.hub import LocalTargets
+from ssd_studio.agent.planner import PlannerHub
 from ssd_studio.agent.prompt import load_prompt
 from ssd_studio.agent.providers import (
     ClaudeProvider,
@@ -28,10 +21,8 @@ from ssd_studio.agent.providers import (
     LocalProvider,
     ProviderCatalog,
     ProviderConfig,
-    ProviderEntry,
 )
-from ssd_studio.agent.tools import policy_for
-from ssd_studio.errors import StudioError, UnavailableError
+from ssd_studio.errors import StudioError
 from ssd_studio.models import Project, Workspace
 from ssd_studio.services import StudioServices
 from ssd_studio.services.excel import ExcelPlan, ExcelRun, ExcelService
@@ -113,7 +104,7 @@ class ExcelTool(Tool[ExcelPlan]):
         return json.dumps(summary, ensure_ascii=False)
 
 
-class ExcelHub(AgentHub):
+class ExcelHub(PlannerHub):
     """Separate app cache and volatile sessions, sharing provider configuration."""
 
     def __init__(
@@ -130,9 +121,6 @@ class ExcelHub(AgentHub):
         )
         self.excel = excel
 
-    def _delegation_targets(self, parent: ProviderConfig | None) -> tuple[ProviderEntry, ...]:
-        return ()
-
     async def _build(
         self,
         config: ProviderConfig,
@@ -143,74 +131,5 @@ class ExcelHub(AgentHub):
     ) -> FastAPI:
         self.excel.check_policy()
         supports_auto_apply = isinstance(config, (ClaudeProvider, CodexProvider, LocalProvider))
-        tools = [ExcelTool(self.excel, supports_auto_apply=supports_auto_apply)]
-        registry = ToolRegistry(tools)
-        policy = policy_for(tools)
-        settings = provider_settings(config, label, workspace.path, self.providers.path).model_copy(
-            update={
-                "system_prompt": PROMPT,
-                "interactive_tools": ["none"],
-                "tool_permission_modes": ["default"],
-            }
-        )
-        limits = settings.run_limits()
-        required_model = None
-        if isinstance(config, ClaudeProvider):
-            from ssd_studio.agent.excel_claude import EXCEL_CLAUDE_MODEL, excel_claude_runtime
-
-            required_model = EXCEL_CLAUDE_MODEL
-            settings = settings.model_copy(
-                update={
-                    "claude_model": required_model,
-                    "claude_permission_mode": "default",
-                    "claude_permission_modes": ["default"],
-                    "claude_setting_sources": [],
-                }
-            )
-            runtime = excel_claude_runtime(settings, registry, policy, PROMPT)
-        elif isinstance(config, CodexProvider):
-            required_model = settings.codex_model
-            cli = await asyncio.to_thread(find_isolated_system_cli)
-            if cli is None:
-                raise UnavailableError("도구 격리를 지원하는 Codex CLI가 필요합니다.")
-            runtime = CodexRuntime(
-                cwd=Path(workspace.path),
-                cli_path=cli,
-                system_cli_only=True,
-                isolated_read_only=True,
-                model=settings.codex_model,
-                tools=registry,
-                tool_policy=policy,
-                context_providers=(),
-                system_prompt=PROMPT,
-                limits=limits,
-            )
-        elif isinstance(config, LocalProvider):
-            self.providers.protect_local_keys(config.config)
-            runtime = LocalLLMRuntime(
-                load_local_llm_config(config.config),
-                tools=registry,
-                tool_policy=policy,
-                system_prompt=PROMPT,
-                limits=limits,
-                network=settings.network,
-                enable_interactive=False,
-                permission_modes=["default"],
-            )
-        else:
-            runtime = None
-        # Each provider with automatic approval needs an isolated tool registry.
-        if runtime is not None:
-            service = AgentService(
-                runtime=runtime,
-                sessions=InMemorySessionStore(),
-                limits=limits,
-                required_request_model=required_model,
-            )
-            composed = ComposedService(service, limits, runtime.aclose)
-        else:
-            profile = WebToolProfile(tools=registry, tool_policy=policy, context_providers=())
-            composed = build_agent_service(settings, profile=profile)
-        app = create_app(composed, self._authenticator, settings)
-        app.state.has_active_runs = composed.service.has_active_runs
-        return app
+        tool = ExcelTool(self.excel, supports_auto_apply=supports_auto_apply)
+        return await self._planner_app(config, label, workspace.path, tool, PROMPT)

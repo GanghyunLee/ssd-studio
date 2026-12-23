@@ -22,6 +22,23 @@ for source in ("vm_host.py", "vm_linux.py", "vm_win11.py", "vm_win_storage.py", 
     datas.append((str(ROOT / "src/ssd_studio/services" / source), "ssd_studio/services"))
 datas += copy_metadata("openai-codex")
 
+db_imports = [
+    "pymysql",
+    # python-oracledb loads these from its compiled extensions. The driver also imports
+    # its thick_impl extension at import time, but Studio never initializes Oracle Client.
+    "oracledb",
+    "oracledb.arrow_impl",
+    "oracledb.thin_impl",
+    "certifi",
+    "cryptography.hazmat.primitives.ciphers.aead",
+    "cryptography.hazmat.primitives.ciphers.algorithms",
+    "cryptography.hazmat.primitives.ciphers.modes",
+    "cryptography.hazmat.primitives.kdf.pbkdf2",
+    # SQLGlot loads its dialects by name on first use.
+    "sqlglot.dialects.mysql",
+    "sqlglot.dialects.oracle",
+]
+
 binaries = collect_dynamic_libs("wasmtime")
 # pywinpty: 확장 모듈이 링크하는 DLL 외에 실행 중에 띄우는 OpenConsole.exe·winpty-agent.exe도 넣는다.
 _, winpty_dir = get_package_paths("winpty")
@@ -36,7 +53,7 @@ a = Analysis(
     datas=datas,
     # uvicorn이 문자열로 고르는 프로토콜 구현은 pyinstaller-hooks-contrib의 hook이 모두 넣는다.
     # AsyncSSH가 Windows SSPI를 초기화할 때 pywin32가 동적으로 불러온다.
-    hiddenimports=["win32timezone"],
+    hiddenimports=["win32timezone", *db_imports],
     hookspath=[],
     hooksconfig={},
     runtime_hooks=[],
@@ -46,6 +63,12 @@ a = Analysis(
 )
 if not any(name == "win32timezone" for name, *_ in a.pure):
     raise SystemExit("Windows SSH 인증에 필요한 win32timezone 모듈이 번들에 없습니다.")
+if not any(Path(name).name.startswith("thin_impl.") for name, *_ in a.binaries):
+    raise SystemExit("Oracle Thin 연결에 필요한 thin_impl 모듈이 번들에 없습니다.")
+bundled_modules = {name for name, *_ in a.pure}
+for required in ("pymysql", "oracledb", "sqlglot.dialects.mysql", "sqlglot.dialects.oracle"):
+    if required not in bundled_modules:
+        raise SystemExit(f"DB Studio에 필요한 {required} 모듈이 번들에 없습니다.")
 
 pyz = PYZ(a.pure)
 
