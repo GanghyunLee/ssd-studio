@@ -1,5 +1,5 @@
 import { NetworkSettingsButton } from "@agent-loom/chat-ui";
-import { Bot, Database, FileCode2, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, Database, FileCode2, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
@@ -13,6 +13,7 @@ import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { DbMarkdown } from "./DbMarkdown";
+import { DbProfilesDialog } from "./DbProfilesDialog";
 import { DbResultTable } from "./DbResultTable";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog } from "./DbSourceDialog";
@@ -55,7 +56,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [sourceId, setSourceId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [registering, setRegistering] = useState(false);
+  const [dialog, setDialog] = useState<"register" | "profiles" | null>(null);
   const [removing, setRemoving] = useState<DbSource | null>(null);
   const [pinned, setPinned] = useState<DbSelection | null>(null);
   const lockedRef = useRef(false);
@@ -68,7 +69,19 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const selectableProviders = provider && !providers.some(({ id }) => id === provider.id) ? [...providers, provider] : providers;
   const source = sources.find(({ id }) => id === sourceId);
   const locked = pinned !== null;
-  const changingSource = loading || registering || removing !== null;
+  const changingSource = loading || dialog !== null || removing !== null;
+
+  function invalidateProfile(profileId: string) {
+    setSources((current) => current.filter((item) => item.profile_id !== profileId));
+    if (source?.profile_id === profileId) setSourceId("");
+  }
+
+  function selectCreated(created: DbSource) {
+    if (created.profile_id) invalidateProfile(created.profile_id);
+    setSources((current) => [...current, created]);
+    setSourceId(created.id);
+    setDialog(null);
+  }
 
   const reportLock = useCallback((target: DbSelection | null) => {
     lockedRef.current = target !== null;
@@ -121,16 +134,16 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
             icon={<RefreshCw size={14} aria-hidden />} onClick={() => void refresh()} />
           <Button size="sm" aria-label="선택한 소스 제거" disabled={!source || locked || changingSource}
             icon={<Trash2 size={14} aria-hidden />} onClick={() => { if (!lockedRef.current && source) setRemoving(source); }} />
-          <Button size="sm" variant="primary" icon={<Plus size={14} aria-hidden />} disabled={locked || changingSource}
-            onClick={() => { if (!lockedRef.current) setRegistering(true); }}>소스 등록</Button>
+          <Button size="sm" icon={<Plus size={14} aria-hidden />} disabled={locked || changingSource}
+            onClick={() => { if (!lockedRef.current) setDialog("register"); }}>소스 등록</Button>
+          <Button size="sm" variant="primary" icon={<Plug size={14} aria-hidden />} disabled={locked || changingSource}
+            onClick={() => { if (!lockedRef.current) setDialog("profiles"); }}>연결 프로필</Button>
           {active && <NetworkSettingsButton fetch={fetch} theme={resolvedTheme} restartTarget="앱" />}
         </div>
       </header>
-      {active && registering && <DbSourceDialog onClose={() => setRegistering(false)} onCreated={(created) => {
-        setSources((current) => [...current, created]);
-        setSourceId(created.id);
-        setRegistering(false);
-      }} />}
+      {active && dialog === "register" && <DbSourceDialog onClose={() => setDialog(null)} onCreated={selectCreated} />}
+      {active && dialog === "profiles" && <DbProfilesDialog sources={sources} initialId={source?.profile_id ?? null}
+        onClose={() => setDialog(null)} onConnected={selectCreated} onInvalidate={invalidateProfile} />}
       {active && removing && <ConfirmDialog tone="danger" title="데이터 소스 제거" confirmLabel="소스 제거"
         message={<p>{sourceLabel(removing, sources)} 연결을 등록 목록에서 제거할까요?</p>}
         onClose={() => setRemoving(null)} onConfirm={async () => {
@@ -160,7 +173,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         !loading && <EmptyState icon={<Database size={23} aria-hidden />}
           title={sources.length ? "데이터 소스를 선택하세요" : "조회할 데이터베이스를 연결하세요"}
           description={sources.length ? "소스를 선택하면 테이블을 탐색하고 SQL을 검토할 수 있습니다."
-            : "MySQL 또는 Oracle 서버를 조회 전용 계정으로 등록하세요."} />}
+            : "연결 프로필을 열어 MySQL 또는 Oracle에 연결하거나 이번 세션에만 소스를 등록하세요."} />}
       {agentHost && (!source || !provider) && createPortal(
         <EmptyState compact icon={<Bot size={20} aria-hidden />}
           title={provider ? "데이터 소스를 선택하세요" : "모델 없이 조회 중"}
@@ -171,7 +184,8 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   );
 }
 
-type QueryOperation = "preview" | "draft" | "execute";
+type DraftOperation = "draft" | "review" | "preview";
+type QueryOperation = DraftOperation | "execute";
 
 function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, sourceChanging,
   reportLock, markdown, onMarkdownChange,
@@ -191,9 +205,9 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   const { api } = useStudioDeps();
   const [sql, setSql] = useState("");
   const [draft, setDraft] = useState<DbDraft | null>(null);
-  const [confirming, setConfirming] = useState(false);
+  const [confirmation, setConfirmation] = useState<{ draft: DbDraft; table?: string } | null>(null);
   const [includePlan, setIncludePlan] = useState(false);
-  const [result, setResult] = useState<DbResult | null>(null);
+  const [result, setResult] = useState<{ data: DbResult; table: string | undefined } | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [running, setRunning] = useState(false);
   const [operation, setOperation] = useState<QueryOperation | null>(null);
@@ -201,7 +215,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   const currentOperation = useRef<QueryOperation | null>(null);
   const request = useRef<AbortController | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const locked = running || operation !== null || sourceChanging;
+  const locked = running || operation !== null || sourceChanging || confirmation !== null;
   const key = workspaceKey(workspace);
   useEffect(() => () => request.current?.abort(), []);
 
@@ -217,25 +231,37 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
     reportLock(agentRunning.current || next !== null ? { workspace, provider } : null);
   }, [reportLock, workspace, provider]);
 
-  async function loadDraft(kind: "draft" | "preview", input: string) {
-    if (kind === "draft" && (currentOperation.current === "execute" || currentOperation.current === "preview")) return;
+  async function loadDraft(kind: DraftOperation, input: string) {
+    if (confirmation || sourceChanging || (kind !== "draft" && agentRunning.current)) return;
+    if (currentOperation.current && !(kind === "draft" && currentOperation.current === "draft")) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     setError(null);
-    setConfirming(false);
-    setDraft(null);
+    if (kind !== "preview") setDraft(null);
+    setIncludePlan(false);
     updateOperation(kind);
     try {
       const next = kind === "draft" ? await api.getDbDraft(input, controller.signal)
-        : await api.createDbDraft(source.id, input, controller.signal);
+        : kind === "preview" ? await api.createDbPreview(source.id, input, controller.signal)
+          : await api.createDbDraft(source.id, input, controller.signal);
       if (controller.signal.aborted) return;
       if (next.source_id !== source.id || (kind === "draft" && next.id !== input)) {
         throw new Error("선택한 소스의 SQL 초안을 찾을 수 없습니다.");
       }
-      setSql(next.sql);
-      setDraft(next);
-      setConfirming(kind === "preview");
+      if (kind === "preview") {
+        // A profile may have been changed in another window while the draft was in flight.
+        const sources = await api.listDbSources(controller.signal);
+        if (controller.signal.aborted) return;
+        if (!sources.some(({ id }) => id === source.id)) {
+          throw new Error("DB 소스를 찾을 수 없습니다. 소스 목록을 새로 고치세요.");
+        }
+        setConfirmation({ draft: next, table: input });
+      } else {
+        setSql(next.sql);
+        setDraft(next);
+        if (kind === "review") setConfirmation({ draft: next });
+      }
     } catch (failure) {
       if (!controller.signal.aborted) setError(failure);
     } finally {
@@ -243,23 +269,29 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
     }
   }
 
-  function preview() {
-    if (agentRunning.current || currentOperation.current || !sql.trim() || sourceChanging) return;
-    setIncludePlan(false);
-    if (draft && draft.sql === sql) setConfirming(true);
-    else void loadDraft("preview", sql);
+  function review() {
+    if (agentRunning.current || currentOperation.current || !sql.trim() || sourceChanging || confirmation) return;
+    if (draft && draft.sql === sql) {
+      setIncludePlan(false);
+      setConfirmation({ draft });
+    } else void loadDraft("review", sql);
   }
 
   async function execute() {
-    if (!confirming || !draft || draft.source_id !== source.id || sql !== draft.sql || agentRunning.current ||
+    if (!confirmation || confirmation.draft.source_id !== source.id || agentRunning.current ||
       currentOperation.current || sourceChanging) return;
-    setDraft(null);
-    setConfirming(false);
+    const { draft: approved, table } = confirmation;
+    if (table === undefined) {
+      if (approved !== draft || sql !== approved.sql) return;
+      setDraft(null);
+    }
+    setConfirmation(null);
     setResult(null);
     setError(null);
     updateOperation("execute");
     try {
-      setResult(await api.executeDbDraft(source.id, draft.id, includePlan));
+      const data = await api.executeDbDraft(source.id, approved.id, includePlan);
+      setResult({ data, table });
     } catch (failure) {
       setError(failure);
     } finally {
@@ -271,7 +303,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
     <>
       <div className="ss-db__body">
         <aside className="ss-db__inspector" aria-label="데이터베이스 탐색">
-          <DbSchemaPanel sourceId={source.id} locked={locked} />
+          <DbSchemaPanel sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)} />
           <DbMarkdown key={key} workspace={workspace === standalone ? null : workspace} paths={markdown} locked={locked} active={active}
             onChange={onMarkdownChange} />
         </aside>
@@ -282,7 +314,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
               <span className="ss-db__readonly"><ShieldCheck size={14} aria-hidden /> 읽기 전용</span>
             </header>
             <textarea className="ss-textarea ss-db__sql" aria-label="SQL" spellCheck={false} maxLength={16000}
-              placeholder="SELECT …" value={sql} readOnly={locked || confirming}
+              placeholder="SELECT …" value={sql} readOnly={locked}
               onChange={(event) => {
                 setSql(event.target.value);
                 setDraft(null);
@@ -291,29 +323,31 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
             <div className="ss-db__editor-footer">
               <span className="ss-db__hint" role="status">
                 {operation === "execute" ? "조회 실행 중…" : operation === "draft" ? "에이전트 초안 불러오는 중…"
+                  : operation === "preview" ? "미리보기 SQL 검증 중…"
                   : draft ? "검증된 SQL 초안" : "한 문장의 SELECT를 검토하고 실행합니다."}
               </span>
-              <Button variant="primary" busy={operation === "preview"} disabled={locked || !sql.trim()}
-                onClick={preview}>실행 검토</Button>
+              <Button variant="primary" busy={operation === "review"} disabled={locked || !sql.trim()}
+                onClick={review}>실행 검토</Button>
             </div>
           </section>
           {error !== null && <InlineError error={error} />}
-          {result && <DbResultTable result={result} />}
+          {result?.table && <p className="ss-db__hint ss-db__confirmation-source">{result.table} 미리보기 · 최대 50행</p>}
+          {result && <DbResultTable result={result.data} />}
         </div>
       </div>
-      {active && confirming && draft && <Dialog title="SQL 실행 확인" size="lg" onClose={() => setConfirming(false)}
+      {active && confirmation && <Dialog title="SQL 실행 확인" size="lg" onClose={() => setConfirmation(null)}
         initialFocusRef={cancel} footer={<>
-          <Button ref={cancel} variant="ghost" onClick={() => setConfirming(false)}>취소</Button>
+          <Button ref={cancel} variant="ghost" onClick={() => setConfirmation(null)}>취소</Button>
           <Button variant="primary" onClick={() => void execute()}>조회 실행</Button>
         </>}>
         <p className="ss-db__confirmation-source"><strong>데이터 소스</strong> {label}</p>
-        <pre className="ss-db__confirmation-sql">{draft.sql}</pre>
+        <pre className="ss-db__confirmation-sql">{confirmation.draft.sql}</pre>
         <label className="ss-db__plan-option"><input type="checkbox" checked={includePlan}
           onChange={(event) => setIncludePlan(event.target.checked)} /> 실행 계획도 조회</label>
       </Dialog>}
       {agentHost && provider && createPortal(<DbConversation key={JSON.stringify([key, provider.id])} workspace={workspace} provider={provider}
         active={agentActive} onActivity={onActivity} db={{ sourceId: source.id, markdown,
-          canSend: () => !currentOperation.current && !confirming && !sourceChanging,
+          canSend: () => !currentOperation.current && !confirmation && !sourceChanging,
           onDraft: (id) => void loadDraft("draft", id),
         }} />, agentHost)}
     </>

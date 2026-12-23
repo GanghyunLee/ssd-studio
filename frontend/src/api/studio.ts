@@ -99,16 +99,26 @@ export type DbEngine = "mysql" | "oracle";
 
 export interface DbSource {
   id: string;
+  profile_id: string | null;
   name: string;
   engine: DbEngine;
   tls: boolean;
 }
 
-export interface DbSourceInput extends Omit<DbSource, "id"> {
+export interface DbProfileInput extends Omit<DbSource, "id" | "profile_id"> {
   host: string;
   port: number;
   database: string;
   username: string;
+}
+
+export interface DbProfile extends DbProfileInput {
+  id: string;
+  revision: number;
+  credential_status: "empty" | "saved" | "unavailable";
+}
+
+export interface DbSourceInput extends DbProfileInput {
   password: string;
 }
 
@@ -160,6 +170,7 @@ export function createStudioApi(http: HttpClient) {
     `${projectPath(projectId)}/artifacts/${seg(artifactId)}`;
   const terminalPath = (terminalId: string) => `/terminals/${seg(terminalId)}`;
   const profilePath = (id: string) => `/ssd-profiles/${seg(id)}`;
+  const dbProfilePath = (id: string) => `/db/profiles/${seg(id)}`;
 
   return {
     bootstrap: (signal?: AbortSignal) => http.get<Bootstrap>("/bootstrap", { signal }),
@@ -193,12 +204,23 @@ export function createStudioApi(http: HttpClient) {
     undoExcelChange: (bookId: string, undoId: string) =>
       http.post<ExcelUndoStatus>("/excel/undo", { book_id: bookId, undo_id: undoId }),
 
+    listDbProfiles: (signal?: AbortSignal) => http.get<DbProfile[]>("/db/profiles", { signal }),
+    createDbProfile: (input: DbProfileInput) => http.post<DbProfile>("/db/profiles", input),
+    updateDbProfile: ({ id, revision }: DbProfile, input: DbProfileInput) =>
+      http.put<DbProfile>(dbProfilePath(id), input, { query: { revision } }),
+    deleteDbProfile: ({ id, revision }: DbProfile) => http.delete(dbProfilePath(id), { query: { revision } }),
+    connectDbProfile: ({ id, revision }: DbProfile, password?: string, savePassword = false) =>
+      http.post<DbSource>(`${dbProfilePath(id)}/connect`, { revision, password, ...(savePassword && { save_password: true }) }),
+    deleteDbCredential: ({ id, revision }: DbProfile) =>
+      http.delete(`${dbProfilePath(id)}/credential`, { query: { revision } }),
     listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
     testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
     createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
     deleteDbSource: (id: string) => http.delete(`/db/sources/${seg(id)}`),
-    inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal) =>
-      http.post<DbSchema>("/db/schema", { source_id: sourceId, table }, { signal }),
+    inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal, search?: string) =>
+      http.post<DbSchema>("/db/schema", { source_id: sourceId, table, search }, { signal }),
+    createDbPreview: (sourceId: string, table: string, signal?: AbortSignal) =>
+      http.post<DbDraft>("/db/preview", { source_id: sourceId, table }, { signal }),
     inspectDbRelations: (sourceId: string, signal?: AbortSignal) =>
       http.post<DbRelations>("/db/relations", { source_id: sourceId }, { signal }),
     createDbDraft: (sourceId: string, sql: string, signal?: AbortSignal) =>

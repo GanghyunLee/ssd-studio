@@ -125,6 +125,89 @@ def test_schema_uses_bound_name_and_errors_hide_driver_details(engine: DbEngine)
         assert conn.rollback.call_count == conn.close.call_count == 2
 
 
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_table_search_filters_before_limiting_and_binds_literal_text(engine: DbEngine) -> None:
+    catalog = [f"item{i:04}" for i in range(1001)] + ["salesABC2026", "sales%_2026"]
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        bind = "%s" if engine == "mysql" else ":1"
+        limit = "LIMIT 1001" if engine == "mysql" else "FETCH FIRST 1001 ROWS ONLY"
+        predicate = f"INSTR(LOWER(TABLE_NAME), LOWER({bind})) > 0"
+
+        def fetch(count: int) -> list[tuple[str]]:
+            sql, params = cursor.execute.call_args.args
+            names = catalog
+            if predicate in sql:
+                names = [name for name in names if params[0].lower() in name.lower()]
+            return [(name,) for name in names[:count]]
+
+        cursor.fetchmany.side_effect = fetch
+        for blank in (None, ""):
+            default = driver.inspect_schema(source(engine), network(), search=blank)
+            assert default.tables == catalog[:1000] and default.truncated
+            assert "INSTR" not in cursor.execute.call_args.args[0]
+
+        found = driver.inspect_schema(source(engine), network(), search="LeS%_")
+        sql, params = cursor.execute.call_args.args
+        assert params == ("LeS%_",) and params[0] not in sql
+        assert sql.endswith(f"AND {predicate} ORDER BY TABLE_NAME {limit}")
+        assert found.tables == ["sales%_2026"] and not found.truncated
+        assert driver.inspect_schema(source(engine), network(), search="item").truncated
+        missing = driver.inspect_schema(source(engine), network(), search="unknown")
+        assert not missing.tables and not missing.truncated
+
+
+@pytest.mark.parametrize(
+    ("engine", "expected"),
+    [
+        ("mysql", "SELECT * FROM `Order Items` LIMIT 50"),
+        ("oracle", 'SELECT * FROM "Order Items" FETCH FIRST 50 ROWS ONLY'),
+    ],
+)
+def test_preview_only_reads_catalog_and_builds_valid_sql(engine: DbEngine, expected: str) -> None:
+    with patch.object(driver, "_connect") as connect:
+        connection = connect.return_value
+        cursor = connection.cursor.return_value
+        cursor.__iter__.return_value = [("ORDER ITEMS",), ("Order Items",)]
+        preview = driver.preview_sql(source(engine), network(), "Order Items")
+        assert preview == expected and driver.validate_sql(engine, preview) == expected
+        reads = [c for c in cursor.execute.call_args_list if c.args[0].startswith("SELECT")]
+        assert len(reads) == 1
+        sql, params = reads[0].args
+        assert "Order Items" not in sql and params == ("Order Items",)
+        if engine == "mysql":
+            assert "information_schema.TABLES" in sql
+            assert "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s" in sql
+        else:
+            assert "SYS.USER_TABLES" in sql and "TABLE_NAME = :1" in sql
+            assert "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') = USER" in sql
+        connection.rollback.assert_called_once()
+        connection.close.assert_called_once()
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+@pytest.mark.parametrize("rows", [[], [("ORDERS",)]])
+def test_preview_requires_exact_match(engine: DbEngine, rows: list[tuple[str]]) -> None:
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.__iter__.return_value = rows
+        with pytest.raises(InvalidRequestError):
+            driver.preview_sql(source(engine), network(), "orders")
+        assert cursor.execute.call_args.args[1] == ("orders",)
+
+
+@pytest.mark.parametrize(("engine", "quote"), [("mysql", "`"), ("oracle", '"')])
+def test_preview_escapes_quotes_and_keeps_sql_restrictions(engine: DbEngine, quote: str) -> None:
+    table = f"x{quote}y"
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.__iter__.return_value = [(table,)]
+        sql = driver.preview_sql(source(engine), network(), table)
+        assert f"{quote}x{quote}{quote}y{quote}" in sql
+        with pytest.raises(InvalidRequestError):
+            driver.validate_sql(engine, sql)
+
+
 def test_mysql_connect_via_http_proxy_preserves_coalesced_greeting() -> None:
     client, proxy = socket.socketpair()
     with client, proxy, patch.object(driver.socket, "create_connection", return_value=client):

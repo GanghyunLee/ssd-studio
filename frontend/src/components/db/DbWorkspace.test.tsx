@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { useAgentProviders } from "../../state/catalog";
-import { renderStudio, workspaceFixture } from "../../test/harness";
+import { jsonResponse, renderStudio, workspaceFixture } from "../../test/harness";
 import { DbWorkspace } from "./DbWorkspace";
 
 const base = "/api/studio/db";
@@ -23,12 +23,27 @@ function DbHarness({ project = false }: { project?: boolean }) {
   </>;
 }
 
-async function selectSource(user: ReturnType<typeof userEvent.setup>) {
+async function selectSource(user: ReturnType<typeof userEvent.setup>, id = first.id) {
   const source = screen.getByRole("combobox", { name: "데이터 소스" });
   await within(source).findByRole("option", { name: "Sales · MySQL" });
-  await user.selectOptions(source, first.id);
+  await user.selectOptions(source, id);
   return source;
 }
+
+async function selectPreviewTable(user: ReturnType<typeof userEvent.setup>) {
+  await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
+  await user.selectOptions(await screen.findByRole("combobox", { name: "테이블" }), "ORDERS");
+  return screen.getByRole("button", { name: "50행 미리보기" });
+}
+
+const previewRoutes = {
+  [`GET ${base}/sources`]: [first, second],
+  [`POST ${base}/schema`]: ({ body }: { body: { source_id: string; table?: string } }) => ({
+    engine: body.source_id === first.id ? "mysql" : "oracle",
+    tables: body.table ? [] : ["ORDERS"], columns: [], truncated: false,
+  }),
+  [`POST ${base}/execute`]: { columns: ["amount"], rows: [["42"]], truncated: false },
+};
 
 describe("DB Studio", () => {
   it("tests and registers a TLS source with the engine port and no Workspace", async () => {
@@ -94,6 +109,7 @@ describe("DB Studio", () => {
     expect(within(updated).getByText("SELECT 2")).toBeVisible();
     await user.click(within(updated).getByRole("checkbox", { name: "실행 계획도 조회" }));
     await user.click(within(updated).getByRole("button", { name: "조회 실행" }));
+    expect(screen.getByRole("button", { name: "연결 프로필" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
     expect(screen.getByText(/이전 Workspace의 연결을 유지/)).toBeVisible();
     act(() => finish());
@@ -107,6 +123,96 @@ describe("DB Studio", () => {
     expect(calls.filter(({ path }) => path === `${base}/execute`).map(({ body }) => body)).toEqual([
       { source_id: first.id, draft_id: "draft2", confirmed: true, include_plan: true },
     ]);
+  });
+
+  it.each([
+    { source: first, label: "Sales · MySQL", sql: "SELECT * FROM `ORDERS` LIMIT 50" },
+    { source: second, label: "Orders · Oracle", sql: 'SELECT * FROM "ORDERS" FETCH FIRST 50 ROWS ONLY' },
+  ])("reviews the server's 50-row preview for $label before executing its draft", async ({ source, label, sql }) => {
+    const user = userEvent.setup();
+    let finish!: () => void;
+    const pending = new Promise<void>((resolve) => { finish = resolve; });
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/preview`]: async () => {
+        await pending;
+        return { id: "preview", source_id: source.id, sql };
+      },
+    } });
+    const picker = await selectSource(user, source.id);
+    const editor = screen.getByRole("textbox", { name: "SQL" });
+    await user.type(editor, "select 1");
+    const preview = await selectPreviewTable(user);
+    await user.click(preview);
+    expect(picker).toBeDisabled();
+    expect(preview).toBeDisabled();
+    expect(calls.find(({ path }) => path === `${base}/preview`)?.body).toEqual({ source_id: source.id, table: "ORDERS" });
+    act(() => finish());
+    const dialog = await screen.findByRole("dialog", { name: "SQL 실행 확인" });
+    expect(dialog).toHaveTextContent(label);
+    expect(within(dialog).getByText(sql)).toBeVisible();
+    expect(calls.some(({ path }) => path === `${base}/execute` || path === `${base}/drafts`)).toBe(false);
+    await user.click(within(dialog).getByRole("button", { name: "조회 실행" }));
+    expect(await screen.findByRole("cell", { name: "42" })).toBeVisible();
+    expect(screen.getByText(/ORDERS 미리보기/)).toBeVisible();
+    expect(editor).toHaveValue("select 1");
+    expect(calls.filter(({ path }) => path === `${base}/execute`).map(({ body }) => body)).toEqual([
+      { source_id: source.id, draft_id: "preview", confirmed: true },
+    ]);
+  });
+
+  it("keeps the previous result and editor draft when a preview is cancelled or fails", async () => {
+    const user = userEvent.setup();
+    let fail = false;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/drafts`]: ({ body }: { body: { sql: string } }) => ({ id: body.sql, source_id: first.id, sql: body.sql }),
+      [`POST ${base}/preview`]: () => fail ? jsonResponse({ error: { code: "not_found", message: "테이블 없음" } }, 404)
+        : { id: "preview", source_id: first.id, sql: "SELECT * FROM `ORDERS` LIMIT 50" },
+    } });
+    await selectSource(user);
+    const editor = screen.getByRole("textbox", { name: "SQL" });
+    const review = screen.getByRole("button", { name: "실행 검토" });
+    await user.type(editor, "SELECT 42");
+    await user.click(review);
+    await user.click(await screen.findByRole("button", { name: "조회 실행" }));
+    expect(await screen.findByRole("cell", { name: "42" })).toBeVisible();
+    await user.clear(editor);
+    await user.type(editor, "SELECT 12");
+    await user.click(review);
+    await user.click(await screen.findByRole("button", { name: "취소" }));
+    const preview = await selectPreviewTable(user);
+    await user.click(preview);
+    await user.click(await screen.findByRole("button", { name: "취소" }));
+    fail = true;
+    await user.click(preview);
+    expect(await screen.findByRole("alert")).toHaveTextContent("테이블 없음");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(editor).toHaveValue("SELECT 12");
+    expect(screen.getByRole("cell", { name: "42" })).toBeVisible();
+    await user.click(review);
+    expect(await screen.findByRole("dialog")).toHaveTextContent("SELECT 12");
+    expect(calls.filter(({ path }) => path === `${base}/drafts`)).toHaveLength(2);
+    expect(calls.filter(({ path }) => path === `${base}/execute`)).toHaveLength(1);
+  });
+
+  it.each(["mismatched", "removed"])("discards a preview when its source is %s", async (scenario) => {
+    const user = userEvent.setup();
+    let removed = false;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`GET ${base}/sources`]: () => removed ? [second] : [first, second],
+      [`POST ${base}/preview`]: () => {
+        removed = scenario === "removed";
+        return { id: "stale", source_id: removed ? first.id : second.id, sql: "SELECT 50" };
+      },
+    } });
+    const picker = await selectSource(user);
+    await user.click(await selectPreviewTable(user));
+    expect(await screen.findByRole("alert")).toBeVisible();
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(picker).toBeEnabled();
+    expect(calls.some(({ path }) => path === `${base}/execute`)).toBe(false);
   });
 
   it("pins the source, workspace and model for agent drafting and accepts only that source's draft", async () => {
@@ -152,6 +258,7 @@ describe("DB Studio", () => {
       options: { model: "gpt-6.2-sol" }, client_context: { db_source_id: first.id, db_markdown: ["schema.md"] },
     }));
     expect(source).toBeDisabled();
+    expect(screen.getByRole("button", { name: "연결 프로필" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "schema.md 연결 해제" })).toBeDisabled();
     providerAvailable = false;
     await user.click(screen.getByRole("button", { name: "제공자 목록 새로 고침" }));

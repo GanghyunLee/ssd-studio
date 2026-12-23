@@ -7,8 +7,10 @@ import threading
 from pathlib import Path
 
 import pytest
+from pydantic import ValidationError
 
 from ssd_studio.models import SshHost
+from ssd_studio.services.db_models import DbProfile, DbProfileInput
 from ssd_studio.services.paths import HOME_ENV, make_private_dir, resolve_data_dir
 from ssd_studio.services.state import StateStore, StoredProject, StudioState
 
@@ -40,6 +42,49 @@ def test_snapshot_is_a_copy(tmp_path: Path) -> None:
     snapshot = store.snapshot()
     snapshot.projects.clear()
     assert len(store.snapshot().projects) == 1
+
+
+def test_db_profiles_round_trip_from_legacy_state(tmp_path: Path) -> None:
+    path = tmp_path / "studio.json"
+    project = {"id": "a", "name": "a", "path": "/p/a"}
+    path.write_text(json.dumps({"version": 1, "projects": [project]}), encoding="utf-8")
+    store = StateStore(path)
+    assert store.snapshot().db_profiles == []
+    profile = DbProfile(
+        id="sales",
+        revision=1,
+        name=" Sales ",
+        engine="oracle",
+        host="db.example",
+        port=1521,
+        database="sales.example",
+        username="readonly",
+    )
+    store.update(lambda s: s.db_profiles.append(profile))
+    saved = json.loads(path.read_text(encoding="utf-8"))
+    assert saved["projects"] == [project]
+    assert saved["db_profiles"] == [profile.model_dump()]
+    assert "password" not in saved["db_profiles"][0]
+    assert profile.name == "Sales" and profile.tls is True
+    assert StateStore(path).snapshot().db_profiles == [profile]
+
+
+def test_db_profile_rejects_password_without_echoing_it() -> None:
+    fields = DbProfileInput(
+        name="Sales",
+        engine="mysql",
+        host="db.example",
+        port=3306,
+        database="sales",
+        username="readonly",
+    ).model_dump()
+    fields["password"] = "never-write-this"
+    with pytest.raises(ValidationError) as error:
+        DbProfileInput.model_validate(fields)
+    assert fields["password"] not in str(error.value)
+    with pytest.raises(ValidationError) as error:
+        DbProfile.model_validate({**fields, "id": "sales", "revision": 1})
+    assert fields["password"] not in str(error.value)
 
 
 def test_failed_update_changes_nothing(tmp_path: Path) -> None:

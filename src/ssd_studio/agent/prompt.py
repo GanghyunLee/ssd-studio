@@ -53,6 +53,12 @@ def load_prompt(name: str) -> str:
     return path.read_text(encoding="utf-8").strip()
 
 
+def db_system_prompt(kind: ProviderKind) -> str:
+    """DB planners share SQL rules but expose the tool through different adapters."""
+    adapter = "local" if kind == "openai" else kind
+    return f"{load_prompt('db')}\n\n{load_prompt(f'db_{adapter}')}"
+
+
 def capabilities_section(features: Mapping[str, bool] = FEATURES) -> str:
     """아직 없는 기능 목록. 모두 구현됐으면 빈 문자열."""
     missing = [text for key, text in _UNAVAILABLE.items() if not features.get(key, False)]

@@ -21,6 +21,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ssd_studio.models import Artifact, ReviewCommentCreate, SshHost
+from ssd_studio.services.db_models import DbProfile
 
 _LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -49,6 +50,7 @@ class StudioState(BaseModel):
     version: int = SCHEMA_VERSION
     projects: list[StoredProject] = []
     ssh_hosts: list[SshHost] = []
+    db_profiles: list[DbProfile] = []
     artifacts: list[Artifact] = []
     review_comments: list[StoredReviewComment] = []
 
@@ -56,6 +58,7 @@ class StudioState(BaseModel):
 _ITEM_MODELS: dict[str, type[BaseModel]] = {
     "projects": StoredProject,
     "ssh_hosts": SshHost,
+    "db_profiles": DbProfile,
     "artifacts": Artifact,
     "review_comments": StoredReviewComment,
 }

@@ -13,7 +13,7 @@ from pydantic import BaseModel, ConfigDict, Field
 from ssd_studio.agent import db_network
 from ssd_studio.agent.hub import LocalTargets
 from ssd_studio.agent.planner import PlannerHub
-from ssd_studio.agent.prompt import load_prompt
+from ssd_studio.agent.prompt import db_system_prompt
 from ssd_studio.agent.providers import ProviderCatalog, ProviderConfig
 from ssd_studio.errors import StudioError
 from ssd_studio.models import Project, Workspace
@@ -137,5 +137,5 @@ class DbHub(PlannerHub):
         tool = DbTool(self._db, self._services.workspace_files, workspace)
         network = await asyncio.to_thread(db_network.settings)
         return await self._planner_app(
-            config, label, str(self._cwd), tool, load_prompt("db"), network=network
+            config, label, str(self._cwd), tool, db_system_prompt(config.kind), network=network
         )

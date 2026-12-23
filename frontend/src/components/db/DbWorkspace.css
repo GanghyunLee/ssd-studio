@@ -32,6 +32,28 @@
   background: var(--ss-bg-raised);
 }
 
+.ss-db__toolbar-actions {
+  flex-wrap: wrap;
+}
+
+.ss-db-profiles {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ss-space-3);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-db-profiles .ss-db__toolbar-actions {
+  justify-content: space-between;
+}
+
+.ss-db-profiles .ss-select,
+.ss-db-profiles .ss-db__hint {
+  flex: 1;
+  min-width: 0;
+  overflow-wrap: anywhere;
+}
+
 .ss-db__source {
   flex: 1 1 220px;
   min-width: 0;
@@ -186,6 +208,21 @@
   max-width: 48ch;
   white-space: pre-wrap;
   overflow-wrap: anywhere;
+}
+
+.ss-db__column-name {
+  display: flex;
+  gap: var(--ss-space-1);
+  align-items: center;
+  justify-content: space-between;
+}
+
+.ss-db__column-name button {
+  flex-shrink: 0;
+}
+
+.ss-db__columns td {
+  vertical-align: middle;
 }
 
 .ss-db__result-table th,

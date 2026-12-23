@@ -147,23 +147,35 @@ def test_connection(source: DbSourceInput, network: DbNetwork) -> None:
             raise UnavailableError("DB 연결을 확인할 수 없습니다.")
 
 
-def inspect_schema(source: DbSourceInput, network: DbNetwork, table: str | None = None) -> DbSchema:
+_MYSQL_TABLES = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
+_ORACLE_TABLES = (
+    "SELECT TABLE_NAME FROM SYS.USER_TABLES WHERE SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') = USER"
+)
+
+
+def inspect_schema(
+    source: DbSourceInput,
+    network: DbNetwork,
+    table: str | None = None,
+    search: str | None = None,
+) -> DbSchema:
     with _cursor(source, network) as cursor:
-        if source.engine == "mysql":
-            if table is None:
-                cursor.execute(
-                    "SELECT TABLE_NAME FROM information_schema.TABLES "
-                    "WHERE TABLE_SCHEMA = DATABASE() ORDER BY TABLE_NAME LIMIT 1001"
-                )
-            else:
-                cursor.execute(
-                    "SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "
-                    "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
-                    "ORDER BY ORDINAL_POSITION LIMIT 1001",
-                    (table,),
-                )
-        elif table is None:
-            cursor.execute("SELECT TABLE_NAME FROM SYS.USER_TABLES ORDER BY TABLE_NAME")
+        if table is None:
+            mysql = source.engine == "mysql"
+            sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
+            if search:
+                bind = "%s" if mysql else ":1"
+                sql += f" AND INSTR(LOWER(TABLE_NAME), LOWER({bind})) > 0"
+            sql += " ORDER BY TABLE_NAME"
+            sql += " LIMIT 1001" if mysql else " FETCH FIRST 1001 ROWS ONLY"
+            cursor.execute(sql, (search,) if search else None)
+        elif source.engine == "mysql":
+            cursor.execute(
+                "SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "
+                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
+                "ORDER BY ORDINAL_POSITION LIMIT 1001",
+                (table,),
+            )
         else:
             cursor.execute(
                 "SELECT COLUMN_NAME, DATA_TYPE FROM SYS.USER_TAB_COLUMNS "
@@ -178,6 +190,24 @@ def inspect_schema(source: DbSourceInput, network: DbNetwork, table: str | None 
             else:
                 schema.columns.append(DbColumn(name=row[0], type=row[1]))
         return schema
+
+
+def preview_sql(source: DbSourceInput, network: DbNetwork, table: str) -> str:
+    """Resolve the exact catalog name without fetching any rows from the chosen table."""
+    mysql = source.engine == "mysql"
+    with _cursor(source, network) as cursor:
+        sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
+        sql += " AND TABLE_NAME = %s" if mysql else " AND TABLE_NAME = :1"
+        cursor.execute(sql, (table,))
+        # Catalog equality can be case-insensitive depending on the database collation.
+        if not any(row[0] == table for row in cursor):
+            raise InvalidRequestError(
+                "현재 스키마에서 테이블을 찾을 수 없습니다. 목록을 새로 고치세요."
+            )
+    quote = "`" if mysql else '"'
+    identifier = table.replace(quote, quote * 2)
+    limit = "LIMIT 50" if mysql else "FETCH FIRST 50 ROWS ONLY"
+    return f"SELECT * FROM {quote}{identifier}{quote} {limit}"
 
 
 def inspect_relations(source: DbSourceInput, network: DbNetwork) -> DbRelations:

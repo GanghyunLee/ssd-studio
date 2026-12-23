@@ -252,7 +252,7 @@ def install_agent(
     app.mount("/excel-agent", auth.protect(AgentDispatcher(excel_hub)), name="excel-agent")
     app.state.excel_hub = excel_hub
 
-    db = DbService(db_network)
+    db = DbService(db_network, services.state)
     db_hub = DbHub(
         services,
         data_dir=data_dir,

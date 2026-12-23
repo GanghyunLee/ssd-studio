@@ -134,7 +134,7 @@ Agent Tool ───────────┘            (StudioServices)
 
 | 서비스 | 책임 |
 |---|---|
-| `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물) |
+| `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 연결 프로필) |
 | `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
@@ -162,7 +162,7 @@ Agent Tool ───────────┘            (StudioServices)
 데이터 디렉터리: Windows `%LOCALAPPDATA%\SSDStudio`, 그 외 `~/.local/share/ssd-studio`. `SSD_STUDIO_HOME`으로 재정의한다. POSIX에서는 0700으로 만들고, 이미 있으면 그룹·기타 권한을 뺀다. Windows는 상속 ACL을 그대로 쓴다.
 
 ```
-<data>/studio.json                         프로젝트, SSH 호스트, 산출물, 검토 코멘트
+<data>/studio.json                         프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 연결 프로필
 <data>/ssd-profiles.sqlite3                SSD 관리 명령 프로파일과 수집 응답
 <data>/providers.yaml                      Provider 설정 (사용자 편집)
 <data>/local-llms/<id>.yaml                설정 화면에서 추가한 Local LLM (agent-loom Local LLM YAML, 6)
@@ -1498,16 +1498,31 @@ Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 �
 
 ### 12.1 서비스와 인증된 REST
 
-인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 소스 등록 정보와
-비밀번호는 서버 메모리에만 둔다. 소스 id는 임의 발급하고 재사용·재지정하지 않는다.
+인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 활성 소스는 서버
+메모리에만 둔다. 비밀번호 저장은 §12.6의 명시적 선택만 허용한다. 소스 id는 임의 발급하고
+재사용·재지정하지 않는다.
 등록·검사 요청 SourceInput은 {name,engine:"mysql"|"oracle",host,port,database,username,
 password,tls:boolean}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
-Source는 {id,name,engine,tls}다. 오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
+Source는 {id,name,engine,tls,profile_id:string|null}이다. 세션 전용 등록은 profile_id가
+null이다. 오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
+
+- ProfileInput은 SourceInput에서 password를 제외한 필드만 허용한다. Profile은 여기에
+  영속 id와 revision(1부터 시작하는 정수), 응답 전용 credential_status("empty" | "saved" |
+  "unavailable")를 더한다. GET /profiles → Profile[],
+  POST /profiles ProfileInput → Profile, PUT /profiles/{id}?revision=N ProfileInput → Profile,
+  DELETE /profiles/{id}?revision=N → 204. 저장과 편집에는 DB 연결이 필요 없다.
+  POST /profiles/{id}/connect {revision,password?,save_password?:boolean} → Source는 연결
+  테스트 성공 후에만 새 소스를 발급한다. password를 생략하면 저장된 비밀번호를 사용한다.
+  새 비밀번호를 입력하고 save_password를 true로 지정할 때만 저장·교체한다(기본 false).
+  DELETE /profiles/{id}/credential?revision=N → 204는 저장된 비밀번호만 지운다.
+  이전 버전으로 변경·연결을 시도하면 409, 삭제된 프로필은 404다.
+  프로필은 프로젝트와 무관하며 관리 API는 인증된 사용자에게만 제공한다.
 
 - GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
-  POST /test SourceInput → {ok:true}. POST /schema {source_id,table?} → Schema.
+  POST /test SourceInput → {ok:true}. POST /schema {source_id,table?,search?} → Schema.
   Schema는 {engine,tables:string[],columns:{name:string,type:string}[],truncated:boolean}.
   table을 주면 해당 테이블 열을, 생략하면 현재 스키마 테이블 목록을 돌려준다.
+  search는 테이블 목록에만 사용한다. POST /preview {source_id,table} → Draft는 §12.7을 따른다.
 - POST /drafts {source_id,sql} 및 GET /drafts/{id} → Draft {id,source_id,sql}.
   사용자 입력과 모델 제안 모두 서버에서 한 문장의 제한된 SELECT로 검증한다. 같은 소스의
   조인·필터·집계는 허용하고 다른 스키마, DB 링크, 잠금, 파일, 임의 함수, 쓰기는 거부한다.
@@ -1519,7 +1534,7 @@ Source는 {id,name,engine,tls}다. 오류에는 접속 정보나 드라이버 �
   결과를 수식 실행 방지 처리한 UTF-8 CSV로 저장한다. 실행 계획과 ERD는 §12.4를 따른다.
 
 services/db_driver.py의 동기 함수 test_connection(source,network), inspect_schema(source,
-network,table: str | None) → DbSchema, execute_query(source,network,sql) → DbResult와
+network,table: str | None,search: str | None = None) → DbSchema, execute_query(source,network,sql) → DbResult와
 validate_sql(engine,sql) → str을 사용한다. services/db_models.py의 DbSourceInput(password는
 SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSLContext)를
 공유한다. 네트워크 정책은 조합 계층에서 연결마다 agent-network의 Studio 설정과 시스템
@@ -1536,6 +1551,10 @@ SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSL
 제공하고 소스 지정·실행·파일·셸·웹 도구를 주지 않는다. schema는 스키마와 연결한 문서,
 draft는 {draft_id}를 반환한다. UI는 tool_call_completed에서 draft_id를 받아 현재 소스와
 일치하는 초안을 불러온다. 모델에는 접속 정보·비밀과 결과 행을 보내지 않는다.
+
+DbHub는 db_system_prompt(kind)로 영문 DB 전용 공통 지침과 선택된 제공자의 도구 사용법만
+조합한다. Claude는 mcp__host__db_plan, Codex는 동적 도구 db_plan, Local LLM과 OpenAI 호환
+런타임은 db_plan의 함수 인자를 안내한다. 일반 Studio의 개발·파일·셸·위임 지침은 넣지 않는다.
 
 ### 12.3 네트워크 설정
 
@@ -1571,3 +1590,39 @@ SYS.USER_TAB_COLUMNS로 원본 테이블 및 열을 대조한다. 열이나 별�
 DbService는 연결 테스트·메타데이터·쿼리 작업이 진행 중이면 업데이트 전 실행 확인에 포함한다.
 이미 사용 중인 소스를 다른 창에서 삭제하려 하면 409로 거절한다. 클라이언트 연결이 끊겨도
 드라이버가 종료될 때까지 사용 표시와 동시 연결 제한을 유지한다.
+
+### 12.6 연결 프로필 수명
+
+DbService(network, state)는 공유 StateStore의 studio.json에 db_profiles 목록을 저장한다.
+필드가 없으면 빈 목록으로 읽는다. 비밀번호 필드가 없는 DbProfileInput의 검증과 TLS 기본값을
+DbProfile과 DbSourceInput이 공유한다. 프로필 정보는 에이전트 도구나 모델 컨텍스트에 넣지 않는다.
+프로필 이름과 활성 소스 이름은 각각 대소문자를 구분하지 않고 중복을 거절한다.
+
+프로필별 활성 소스는 최대 하나다. 프로필 값 변경(이름 포함) 시 revision을 올린다.
+변경·삭제가 저장된 뒤에만 해당 소스와 미실행 초안을 제거한다. 저장 실패 시 모두 유지한다.
+재연결도 성공한 뒤에만 이전 소스와 초안을 교체한다. 소스만 제거하면 프로필은 남는다.
+사용 중인 소스의 무효화는 409로 거절한다. 연결 검사 후 프로필 버전과 기존 소스 상태를,
+SQL 검증 후 원래 소스의 유효성을 다시 확인해 도중에 무효화된 결과를 등록하지 않는다.
+
+저장한 비밀번호는 Windows 자격 증명 관리자에서 현재 사용자와 PC 범위로 관리한다.
+데이터 디렉터리, 프로필 id와 버전, 접속 설정에 귀속시킨다. studio.json과 브라우저에는
+저장하지 않는다. 프로필 변경·삭제 시 이전 자격 증명도 제거한다. 저장소를 사용할 수 없으면
+저장·재사용을 허용하지 않으며 직접 입력한 비밀번호로 세션 연결은 가능하다. 저장한 비밀번호를
+지워도 현재 활성 소스는 유지된다. 비밀번호를 반환하는 API는 제공하지 않는다.
+
+### 12.7 테이블 검색과 50행 미리보기
+
+DbService.schema(source_id, table, search=None)는 table과 search를 함께 받지 않는다.
+search(최대 256자)를 생략하거나 빈 문자열로 보내면 기본 목록이다. 드라이버는 현재 스키마에서
+바인딩한 검색어로 대소문자를 구분하지 않고 이름 일부를 찾는다. %와 _도 문자 그대로 비교한다.
+조건 적용 후 이름순 최대 1,000개와 truncated를 반환한다. UI는 검색어·소스 변경 시 이전
+응답을 무시한다. 열 목록과 관계도는 선택한 테이블에 맞춘다. 열 이름 복사는 브라우저에서 처리한다.
+
+DbService.preview(source_id, table)는 db_driver.preview_sql(source, network, table)로
+현재 스키마에 정확히 일치하는 테이블 이름을 확인한다. 테이블 이름을 인용한 SELECT *에
+MySQL은 LIMIT 50, Oracle은 FETCH FIRST 50 ROWS ONLY를 붙이고 정렬은 지정하지 않는다.
+기존 SQL 검증을 거쳐 해당 소스의 일회용 Draft를 발급한다. 이때는 메타데이터만 조회한다.
+소스가 무효화되면 초안을 발급하지 않는다. Oracle 조회 범위와 기존 식별자 제한을 유지한다.
+UI는 소스가 바뀐 뒤 이전 초안을 열지 않는다. 확인창에 소스와 실제 SQL을 표시하고 사용자가
+승인할 때만 /execute로 실행한다. 취소·초안 실패 시 편집 중인 SQL과 결과를 유지한다.
+검색과 미리보기는 인증된 REST로만 제공하며 에이전트 도구 계약은 변경하지 않는다.

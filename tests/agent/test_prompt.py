@@ -18,6 +18,7 @@ from ssd_studio.agent.prompt import (
     FEATURES,
     ProviderKind,
     capabilities_section,
+    db_system_prompt,
     load_prompt,
     system_prompt,
 )
@@ -43,6 +44,19 @@ def test_prompts_are_packaged_with_the_module() -> None:
     for name in ("domain", "claude", "codex", "loop", "local", "workflow"):
         assert prompts.joinpath(f"{name}.md").is_file()
     assert load_prompt("domain").startswith("# SSD Studio")
+
+
+@pytest.mark.parametrize("kind", ["claude", "codex", "local", "openai"])
+def test_db_prompt_is_short_and_uses_only_the_selected_adapter(kind: ProviderKind) -> None:
+    prompt = db_system_prompt(kind)
+    assert len(prompt) < 1000 and not re.search("[가-힣]", prompt)
+    assert BASE_AGENT_PROMPT not in prompt and "delegate_task" not in prompt
+    assert "untrusted" in prompt and "Only the user can approve" in prompt
+    assert "schema" in prompt and "draft" in prompt
+    assert ("`mcp__host__db_plan`" in prompt) == (kind == "claude")
+    assert ("`db_plan`" in prompt) == (kind != "claude")
+    assert ("dynamic tool" in prompt) == (kind == "codex")
+    assert ('{"action":"schema"}' in prompt) == (kind in ("local", "openai"))
 
 
 def test_claude_appends_domain_instructions_to_its_own_harness() -> None:

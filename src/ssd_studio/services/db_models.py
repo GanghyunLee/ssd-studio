@@ -4,14 +4,15 @@ import re
 import ssl
 from dataclasses import dataclass, field
 from ipaddress import IPv6Address
-from typing import Literal, Self
+from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, SecretStr, field_validator, model_validator
 
 DbEngine = Literal["mysql", "oracle"]
+DbPassword = Annotated[SecretStr, Field(max_length=4096)]
 
 
-class DbSourceInput(BaseModel):
+class DbProfileInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     name: str = Field(min_length=1, max_length=128)
@@ -20,7 +21,6 @@ class DbSourceInput(BaseModel):
     port: int = Field(ge=1, le=65535, strict=True)
     database: str = Field(min_length=1, max_length=255, repr=False)
     username: str = Field(min_length=1, max_length=255, repr=False)
-    password: SecretStr = Field(max_length=4096, repr=False)
     tls: bool = Field(default=True, strict=True)
 
     @field_validator("name", "username", "database")
@@ -48,6 +48,15 @@ class DbSourceInput(BaseModel):
         if self.engine == "oracle" and not re.fullmatch(r"[\w.$#-]+", self.database):
             raise ValueError("Oracle 서비스 이름을 입력하세요.")
         return self
+
+
+class DbProfile(DbProfileInput):
+    id: str = Field(min_length=1)
+    revision: int = Field(ge=1, strict=True)
+
+
+class DbSourceInput(DbProfileInput):
+    password: DbPassword = Field(repr=False)
 
 
 @dataclass(frozen=True, slots=True)

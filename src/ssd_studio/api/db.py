@@ -1,10 +1,24 @@
 """Authenticated DB Studio controls. Execution is only available here."""
 
-from fastapi import APIRouter, Response
+from fastapi import APIRouter, Query, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
-from ssd_studio.services.db import DbDraft, DbService, DbSource
-from ssd_studio.services.db_models import DbRelations, DbResult, DbSchema, DbSourceInput
+from ssd_studio.services.db import DbDraft, DbProfileView, DbService, DbSource
+from ssd_studio.services.db_models import (
+    DbPassword,
+    DbProfileInput,
+    DbRelations,
+    DbResult,
+    DbSchema,
+    DbSourceInput,
+)
+
+
+class _Connect(BaseModel):
+    model_config = ConfigDict(extra="forbid", hide_input_in_errors=True)
+    revision: int = Field(ge=1, strict=True)
+    password: DbPassword | None = Field(default=None, repr=False)
+    save_password: StrictBool = False
 
 
 class _Target(BaseModel):
@@ -14,6 +28,11 @@ class _Target(BaseModel):
 
 class _Schema(_Target):
     table: str | None = Field(default=None, min_length=1, max_length=256)
+    search: str | None = Field(default=None, max_length=256)
+
+
+class _Preview(_Target):
+    table: str = Field(min_length=1, max_length=256)
 
 
 class _Draft(_Target):
@@ -28,6 +47,37 @@ class _Execution(_Target):
 
 def db_router(db: DbService) -> APIRouter:
     router = APIRouter(prefix="/api/studio/db")
+
+    @router.get("/profiles")
+    async def profiles(response: Response) -> list[DbProfileView]:
+        response.headers["Cache-Control"] = "no-store"
+        return db.list_profiles()
+
+    @router.post("/profiles")
+    async def create_profile(body: DbProfileInput) -> DbProfileView:
+        return db.create_profile(body)
+
+    @router.put("/profiles/{profile_id}")
+    async def update_profile(
+        profile_id: str, body: DbProfileInput, revision: int = Query(ge=1)
+    ) -> DbProfileView:
+        return db.update_profile(profile_id, revision, body)
+
+    @router.delete("/profiles/{profile_id}", status_code=204)
+    async def delete_profile(profile_id: str, revision: int = Query(ge=1)) -> Response:
+        db.delete_profile(profile_id, revision)
+        return Response(status_code=204)
+
+    @router.post("/profiles/{profile_id}/connect")
+    async def connect_profile(profile_id: str, body: _Connect) -> DbSource:
+        return await db.connect_profile(
+            profile_id, body.revision, body.password, save_password=body.save_password
+        )
+
+    @router.delete("/profiles/{profile_id}/credential", status_code=204)
+    async def forget_password(profile_id: str, revision: int = Query(ge=1)) -> Response:
+        db.forget_password(profile_id, revision)
+        return Response(status_code=204)
 
     @router.get("/sources")
     async def sources() -> list[DbSource]:
@@ -49,7 +99,11 @@ def db_router(db: DbService) -> APIRouter:
 
     @router.post("/schema")
     async def schema(body: _Schema) -> DbSchema:
-        return await db.schema(body.source_id, body.table)
+        return await db.schema(body.source_id, body.table, body.search)
+
+    @router.post("/preview")
+    async def preview(body: _Preview) -> DbDraft:
+        return await db.preview(body.source_id, body.table)
 
     @router.post("/relations")
     async def relations(body: _Target) -> DbRelations:
