@@ -14,7 +14,7 @@ import sys
 import tempfile
 import time
 import uuid
-from contextlib import ExitStack, contextmanager
+from contextlib import ExitStack, contextmanager, suppress
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -52,6 +52,7 @@ QEMU = "qemu-system-x86_64"
 SSD_QEMU = "qemu-system-x86_64-ssd"
 QEMU_IMG = "qemu-img"
 _BLOCK_CLASS = Path("/sys/class/block")
+_NVME_CLASS = Path("/sys/class/nvme")
 _BLOCK_NUMBERS = Path("/sys/dev/block")
 _SYS_DEVICES = Path("/sys/devices")
 _DEVICES = Path("/dev")
@@ -74,6 +75,11 @@ _BOOT_PARTITION_TYPES = {
 def _physical_set(index):
     # 5-8 are reserved for VFIO, its guard and pflash.
     return 4 if index == 0 else 8 + index
+
+
+def _physical_paths(disks):
+    # Only the first len(disks) fdsets back guest drives. The rest hold O_EXCL.
+    return [*disks, *(p for disk in disks for p in disk.get("alternate_paths", []))]
 
 
 # Linux UAPI (linux/fs.h), for x86-64: _IOR(0x12, 128, __u64).
@@ -227,9 +233,9 @@ def _scan_physical_use():
         return {}, {}, "", _UNKNOWN_USE
 
 
-def _disk_label(device, label):
+def _sysfs_label(device, label):
     try:
-        return (device / "device" / label).read_text(errors="replace").strip()[:256]
+        return (device / label).read_text(errors="replace").strip()[:256]
     except OSError:
         return ""
 
@@ -279,7 +285,7 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
     if (
         "DEVTYPE=disk" not in settings
         or f"DEVNAME={entry.name}" not in settings
-        or _disk_label(device, "type") in ("4", "5")
+        or _sysfs_label(device / "device", "type") in ("4", "5")
     ):
         return None
     number, sequence, size, inode, filesystem = "", 0, 0, 0, 0
@@ -319,10 +325,11 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
         reason = reason or _UNKNOWN_USE
 
     labels = _udev_disk_labels(number) if number else {}
-    model = _disk_label(device, "model") or labels.get("E:ID_MODEL", "")
-    serial = _disk_label(device, "serial") or labels.get("E:ID_SERIAL_SHORT", "")
+    model = _sysfs_label(device / "device", "model") or labels.get("E:ID_MODEL", "")
+    serial = _sysfs_label(device / "device", "serial") or labels.get("E:ID_SERIAL_SHORT", "")
     owners = []
     namespace = None
+    wwid = ""
     if re.fullmatch(r"nvme\d+n\d+", entry.name):
         try:
             owners = [str(_DEVICES / name) for name in _namespace_controllers(device)]
@@ -331,6 +338,9 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
             if not nqn or nsid < 1:
                 raise ValueError
             namespace = (nqn, nsid)
+            # Required only when reconciling multiple block paths.
+            with suppress(OSError):
+                wwid = (device / "wwid").read_text().strip()
         except (OSError, ValueError):
             reason = reason or "NVMe 컨트롤러, 서브시스템 또는 NSID를 확인할 수 없습니다."
     identity = json.dumps(
@@ -346,6 +356,7 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
             serial,
             owners,
             namespace,
+            wwid,
         ]
     )
     disk = {
@@ -358,6 +369,7 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
     if owners:
         disk["owners"] = owners
         disk["namespace"] = namespace
+        disk["wwid"] = wwid
     if not reason:
         try:
             if int((device / "diskseq").read_text()) != sequence:
@@ -367,6 +379,114 @@ def _disk_snapshot(entry, used, partitions, boot_id, scan_error):
     if reason:
         disk["blocked_reason"] = reason
     return disk, sequence
+
+
+def _subsystem_paths(subsystem):
+    paths: dict[int, set[Path]] = {}
+    try:
+        for member in subsystem.iterdir():
+            # Native multipath exposes the block device on the subsystem itself.
+            if re.fullmatch(r"nvme\d+n\d+", member.name):
+                nsid = int((member / "nsid").read_text())
+                paths.setdefault(nsid, set()).add(member)
+                continue
+            if not re.fullmatch(r"nvme\d+", member.name):
+                continue
+            controller = member.resolve(strict=True)
+            for node in controller.iterdir():
+                if re.fullmatch(r"nvme\d+n\d+", node.name):
+                    nsid = int((node / "nsid").read_text())
+                    paths.setdefault(nsid, set()).add(node)
+    except (OSError, ValueError, RuntimeError):
+        return {}
+    return paths
+
+
+def _direct_nvme_paths():
+    # Independently enumerate direct paths, including peers absent from class/block.
+    subsystems = {}
+    try:
+        for subsystem in (_SYS_DEVICES / "virtual" / "nvme-subsystem").iterdir():
+            if re.fullmatch(r"nvme-subsys\d+", subsystem.name):
+                nqn = (subsystem / "subsysnqn").read_text().strip()
+                # Never fold paths across two kernel subsystems reporting the same NQN.
+                subsystems[nqn] = {} if nqn in subsystems else _subsystem_paths(subsystem)
+    except OSError:
+        return {}
+    return subsystems
+
+
+def _namespace_path_error(paths, expected):
+    # Even a single visible block device can have a missing peer.
+    if not expected or len({p.parent for p in expected}) != len(paths):
+        return "서브시스템의 컨트롤러별 경로를 확인할 수 없습니다."
+    if len(paths) > 1:
+        if not all(re.fullmatch(r"nvme\d+", p.parent.name) for p in expected):
+            return "서브시스템과 컨트롤러의 블록 경로가 혼재합니다."
+        if not all(d["wwid"] for d in paths):
+            return "WWID를 확인할 수 없습니다."
+        if len({(d["wwid"], d["size"], d["serial"], d["model"]) for d in paths}) != 1:
+            return "WWID, 크기, 일련번호 또는 모델이 서로 다릅니다."
+    try:
+        if {(_BLOCK_CLASS / Path(d["path"]).name).resolve(strict=True) for d in paths} == expected:
+            return None
+    except (OSError, RuntimeError):
+        pass
+    return "서브시스템 경로와 블록 장치 목록이 다릅니다."
+
+
+def _check_controller_members(owner, disks):
+    # Check the original paths before folding shared namespaces into one disk.
+    try:
+        controller_name = Path(owner).name
+        expected = set()
+        for parent in {
+            (_BLOCK_CLASS / Path(d["path"]).name).resolve(strict=True).parent for d in disks
+        }:
+            for p in parent.iterdir():
+                if re.fullmatch(
+                    r"nvme\d+n\d+", p.name
+                ) and controller_name in _namespace_controllers(p):
+                    expected.add(p.name)
+        complete = expected == {Path(d["path"]).name for d in disks}
+    except (ValueError, OSError):
+        complete = False
+    if not complete:
+        for d in disks:
+            d.setdefault("blocked_reason", "컨트롤러의 모든 네임스페이스를 확인할 수 없습니다.")
+
+
+def unmapped_controllers(disks):
+    # Display only. A controller character device cannot back a QEMU block drive.
+    mapped = {c["path"] for disk in disks for c in disk.get("controllers", [])}
+    try:
+        controllers = sorted(_NVME_CLASS.iterdir())
+    except OSError:
+        return []
+    result = []
+    for controller in controllers:
+        path = str(_DEVICES / controller.name)
+        if path in mapped or not re.fullmatch(r"nvme\d+", controller.name):
+            continue
+        reason = "네임스페이스의 블록 장치를 확인할 수 없습니다."
+        try:
+            if not any(
+                re.fullmatch(r"nvme\d+(?:c\d+)?n\d+", node.name) for node in controller.iterdir()
+            ):
+                reason = "호스트에 공개된 네임스페이스가 없어 블록 디스크로 연결할 수 없습니다."
+        except FileNotFoundError:
+            continue
+        except OSError:
+            pass
+        result.append(
+            {
+                "path": path,
+                "model": _sysfs_label(controller, "model"),
+                "serial": _sysfs_label(controller, "serial"),
+                "blocked_reason": reason,
+            }
+        )
+    return result
 
 
 def physical_disks():
@@ -383,38 +503,45 @@ def physical_disks():
         if snapshot is not None:
             disk = snapshot[0]
             result.append(disk)
-            # Without native multipath, distinct nodes may alias the same storage.
             if namespace := disk.pop("namespace", None):
                 namespaces.setdefault(namespace, []).append(disk)
-            for owner in disk.pop("owners", []):
+            for owner in disk.get("owners", []):
                 groups.setdefault(owner, []).append(disk)
-    for aliases in namespaces.values():
-        if len(aliases) > 1:
-            for disk in aliases:
-                disk.setdefault(
-                    "blocked_reason", "같은 NVMe 네임스페이스에 여러 블록 장치가 있습니다."
-                )
     for owner, disks in groups.items():
-        # Bind selection to the complete set, including siblings missing from class/block.
-        try:
-            controller_name = Path(owner).name
-            expected = set()
-            for parent in {
-                (_BLOCK_CLASS / Path(d["path"]).name).resolve(strict=True).parent for d in disks
-            }:
-                for p in parent.iterdir():
-                    if re.fullmatch(
-                        r"nvme\d+n\d+", p.name
-                    ) and controller_name in _namespace_controllers(p):
-                        expected.add(p.name)
-            complete = expected == {Path(d["path"]).name for d in disks}
-        except (ValueError, OSError):
-            complete = False
-        token = hashlib.sha256(json.dumps([owner, [d["id"] for d in disks]]).encode()).hexdigest()
+        _check_controller_members(owner, disks)
+
+    direct = _direct_nvme_paths() if namespaces else {}
+    folded = set()
+    for (nqn, nsid), paths in namespaces.items():
+        expected = direct.get(nqn, {}).get(nsid, set())
+        if error := _namespace_path_error(paths, expected):
+            reason = f"NSID {nsid} · {error}"
+            if len(paths) > 1 or len(expected) > 1:
+                reason = f"NSID {nsid}에 여러 블록 경로가 있습니다. {error}"
+            for disk in paths:
+                disk.setdefault("blocked_reason", reason)
+            continue
+        if len(paths) == 1:
+            continue
+        primary, *others = paths
+        primary["alternate_paths"] = [{"id": d["id"], "path": d["path"]} for d in others]
+        for d in others:
+            folded.add(d["id"])
+            primary["owners"].extend(d["owners"])
+            if d.get("blocked_reason"):
+                primary.setdefault("blocked_reason", f"{d['path']} · {d['blocked_reason']}")
+
+    result = [d for d in result if d["id"] not in folded]
+    groups.clear()
+    for disk in result:
+        disk.pop("wwid", None)
+        for owner in disk.pop("owners", []):
+            groups.setdefault(owner, []).append(disk)
+    for owner, disks in groups.items():
+        members = [[d["id"], *[p["id"] for p in d.get("alternate_paths", [])]] for d in disks]
+        token = hashlib.sha256(json.dumps([owner, members]).encode()).hexdigest()
         for d in disks:
             d.setdefault("controllers", []).append({"id": token, "path": owner})
-            if not complete:
-                d.setdefault("blocked_reason", "컨트롤러의 모든 네임스페이스를 확인할 수 없습니다.")
     return result
 
 
@@ -1006,20 +1133,17 @@ def launch(image, config, caps, physical_disk_id, folder, record, secure=None):
             _raw_guard(stack, fds, args)
             disks = resolve_physical_disks(physical_disk_id)
             filenames = []
-            scan = _scan_physical_use() if len(disks) > 1 else None
-            for i, disk in enumerate(disks):
-                fd = stack.enter_context(_claim_physical(disk, scan))
+            paths = _physical_paths(disks)
+            scan = _scan_physical_use() if len(paths) > 1 else None
+            for i, path in enumerate(paths):
+                fd = stack.enter_context(_claim_physical(path, scan))
                 number = _physical_set(i)
-                filename = f"/dev/fdset/{number}"
-                filenames.append(filename)
                 fds.append(fd)
-                args.extend(
-                    [
-                        "-add-fd",
-                        f"fd={fd},set={number},opaque={disk['id']}",
-                        *physical_options(config, filename, i),
-                    ]
-                )
+                args.extend(["-add-fd", f"fd={fd},set={number},opaque={path['id']}"])
+                if i < len(disks):
+                    filename = f"/dev/fdset/{number}"
+                    filenames.append(filename)
+                    args.extend(physical_options(config, filename, i))
             if (len(disks) > 1 or disks[0].get("controllers")) and resolve_physical_disks(
                 physical_disk_id
             ) != disks:
@@ -1119,13 +1243,13 @@ def mounted_iso(stream, record):
     disk = record.get("physical_disk")
     if disk is not None:
         physical = record.get("physical_disks", [disk])
-        expected = [(_physical_set(i), d["id"]) for i, d in enumerate(physical)]
+        expected = [(_physical_set(i), d["id"]) for i, d in enumerate(_physical_paths(physical))]
         if (
             not physical
             or physical[0] != disk
             or physical_tags != expected
             or record.get("physical_filenames", [record.get("physical_filename")])
-            != [f"/dev/fdset/{n}" for n, _ in expected]
+            != [f"/dev/fdset/{_physical_set(i)}" for i in range(len(physical))]
         ):
             raise ValueError("실행 중인 실제 디스크 식별자가 다릅니다.")
     elif physical_tags or record.get("physical_disks"):

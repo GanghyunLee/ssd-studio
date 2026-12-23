@@ -134,13 +134,14 @@ class VmTarget(BaseModel):
     platform: VmPlatform
 
 
-class VmDiskController(BaseModel):
+class VmDiskPath(BaseModel):
     id: PhysicalDiskId
     path: str
 
 
 class VmPhysicalDisk(BaseModel):
-    controllers: list[VmDiskController] = Field(default_factory=list, exclude_if=lambda v: not v)
+    controllers: list[VmDiskPath] = Field(default_factory=list, exclude_if=lambda v: not v)
+    alternate_paths: list[VmDiskPath] = Field(default_factory=list, exclude_if=lambda v: not v)
     id: PhysicalDiskId
     path: str = Field(min_length=1)
     model: str
@@ -149,8 +150,18 @@ class VmPhysicalDisk(BaseModel):
     blocked_reason: str | None = None
 
 
+class VmUnmappedController(BaseModel):
+    path: str = Field(min_length=1)
+    model: str
+    serial: str
+    blocked_reason: str = Field(min_length=1)
+
+
 class VmPhysicalDisks(BaseModel):
     disks: list[VmPhysicalDisk]
+    unmapped_controllers: list[VmUnmappedController] = Field(
+        default_factory=list, exclude_if=lambda v: not v
+    )
 
 
 class VmNamespace(BaseModel):

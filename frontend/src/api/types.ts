@@ -305,12 +305,18 @@ export interface VmIsoUpload {
 
 export interface VmPhysicalDisk {
   controllers?: { id: string; path: string }[];
+  alternate_paths?: { id: string; path: string }[];
   id: string;
   path: string;
   model: string;
   serial: string;
   size: number;
   blocked_reason?: string | null;
+}
+
+export interface VmPhysicalDisks {
+  disks: VmPhysicalDisk[];
+  unmapped_controllers?: { path: string; model: string; serial: string; blocked_reason: string }[];
 }
 
 export interface VmNvmeController {

@@ -62,6 +62,7 @@ elif TYPE_CHECKING:
         publish_iso,
         relay,
         staging_file,
+        unmapped_controllers,
         write_json,
     )
 
@@ -1002,7 +1003,10 @@ def control(action, value):
         ):
             raise Conflict("WSL에서는 실제 디스크를 연결할 수 없습니다.")
         if action == "physical_disks":
-            return {"disks": physical_disks()}
+            disks = physical_disks()
+            if sys.platform == "linux":
+                return {"disks": disks, "unmapped_controllers": unmapped_controllers(disks)}
+            return {"disks": disks}
         if value.get("confirmed") is not True:
             raise Conflict("실제 디스크에 쓰는 작업을 확인하세요.")
     with runtime_file("control.lock") as control_lock:

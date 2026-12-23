@@ -67,6 +67,7 @@ def host(tmp_path, monkeypatch):
         _FSTAB=tmp_path / "fstab",
         _PROC=proc,
         _BLOCK_CLASS=sys_devices,
+        _NVME_CLASS=tmp_path / "sys/class/nvme",
         _BLOCK_NUMBERS=BlockNumbers(),
         _SYS_DEVICES=sys_devices,
         _UDEV=tmp_path / "missing-udev",
@@ -181,6 +182,38 @@ def test_inventory_uses_block_source_for_btrfs_and_rejects_unknown_boot_disk(hos
     assert all("확인" in disk["blocked_reason"] for disk in vm["physical_disks"]())
 
 
+def test_controller_without_namespaces_is_display_only(host, monkeypatch):
+    from ssd_studio.services import vm_host
+
+    vm, _ = host
+    controller = vm["_NVME_CLASS"] / "nvme4"
+    controller.mkdir(parents=True)
+    (controller / "model").write_text("Lab SSD\n")
+    (controller / "serial").write_text("SN4\n")
+    (controller.parent / "nvme4n1").mkdir()
+    vm["_BLOCK_CLASS"] = controller.parent.parent / "block"
+    vm["_BLOCK_CLASS"].mkdir()
+    monkeypatch.setattr(vm_host, "sys", SimpleNamespace(platform="linux"))
+    monkeypatch.setattr(
+        vm_host, "os", SimpleNamespace(uname=lambda: SimpleNamespace(release="6.8"))
+    )
+    for name in ("physical_disks", "unmapped_controllers"):
+        monkeypatch.setattr(vm_host, name, vm[name], raising=False)
+    inventory = vm_host.control("physical_disks", "")
+    assert inventory is not None
+    assert inventory["disks"] == []
+    (item,) = inventory["unmapped_controllers"]
+    assert item["path"] == str(vm["_DEVICES"] / "nvme4")
+    assert item["model"] == "Lab SSD" and item["serial"] == "SN4"
+    assert "네임스페이스가 없어" in item["blocked_reason"]
+    assert "id" not in item
+
+    (controller / "nvme0c4n1").mkdir()
+    (unresolved,) = vm["unmapped_controllers"]([])
+    assert "확인할 수 없" in unresolved["blocked_reason"]
+    assert vm["unmapped_controllers"]([{"controllers": [{"path": item["path"]}]}]) == []
+
+
 def test_only_multipath_whole_nvme_qualifies_under_virtual_sysfs(host):
     vm, add = host
     namespace, _ = add("virtual/nvme-subsystem/nvme-subsys0/nvme0n1", 16)
@@ -196,6 +229,10 @@ def test_only_multipath_whole_nvme_qualifies_under_virtual_sysfs(host):
     (namespace.parent / "nvme9/nvme0c9n1").mkdir(parents=True)
     shared, _ = vm["_disk_snapshot"](namespace, {}, {}, "boot-id", None)
     assert [Path(p).name for p in shared["owners"]] == ["nvme7", "nvme9"]
+    vm["_BLOCK_CLASS"] = namespace.parent
+    (disk,) = vm["physical_disks"]()
+    assert "blocked_reason" not in disk
+    assert [Path(c["path"]).name for c in disk["controllers"]] == ["nvme7", "nvme9"]
 
 
 @pytest.mark.parametrize(
@@ -310,13 +347,24 @@ def test_running_disk_requires_matching_fdset_and_record(host):
         vm["mounted_iso"](None, {**record, "physical_disk": {"id": "b" * 64}})
     with pytest.raises(ValueError, match="실제 디스크"):
         vm["mounted_iso"](None, {"machine_id": "system-vm"})
+    record["physical_disk"]["alternate_paths"] = [{"id": "b" * 64, "path": "/dev/nvme7n1"}]
+    with pytest.raises(ValueError, match="실제 디스크"):
+        vm["mounted_iso"](None, record)
+    vm["command"].return_value.append({"fdset-id": 9, "fds": [{"opaque": "b" * 64}]})
+    assert vm["mounted_iso"](None, record) is None
 
 
 @pytest.mark.parametrize("verified", [True, False])
-def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(host, verified):
+@pytest.mark.parametrize("shared", [True, False])
+def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(
+    host, verified, shared
+):
     vm, _ = host
     disk_id = "a" * 64
-    selected = {"id": disk_id, "path": "/dev/sdb"}
+    selected: dict = {"id": disk_id, "path": "/dev/sdb"}
+    alternate = {"id": "b" * 64, "path": "/dev/nvme7n1"}
+    if shared:
+        selected.update(path="/dev/nvme3n1", alternate_paths=[alternate], controllers=[{}])
     guard = Mock(fileno=lambda: 51)
     proc = Mock(poll=lambda: None)
     popen = Mock(return_value=proc)
@@ -332,8 +380,9 @@ def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(ho
         guest_options=Mock(return_value=[]),
         drives=Mock(return_value=([50], [])),
         _raw_guard=Mock(),
+        _scan_physical_use=Mock(return_value=({}, {}, "boot-id", None)),
         resolve_physical_disks=Mock(return_value=[selected]),
-        _claim_physical=Mock(return_value=nullcontext(52)),
+        _claim_physical=Mock(side_effect=[nullcontext(52), nullcontext(53)]),
         physical_options=Mock(return_value=["-S"]),
         monitor=Mock(return_value=nullcontext("qmp")),
         command=Mock(),
@@ -356,7 +405,14 @@ def test_launch_passes_claimed_fd_and_releases_disk_after_failed_verification(ho
 
     assert f"fd=52,set=4,opaque={disk_id}" in popen.call_args.args[0]
     assert "-S" in popen.call_args.args[0]
-    assert popen.call_args.kwargs["pass_fds"] == (50, 52, 51)
+    vm["physical_options"].assert_called_once_with(args[1], "/dev/fdset/4", 0)
+    if shared:
+        assert vm["resolve_physical_disks"].call_count == 2
+        assert vm["_claim_physical"].call_args.args[0] == alternate
+        assert f"fd=53,set=9,opaque={alternate['id']}" in popen.call_args.args[0]
+        assert popen.call_args.kwargs["pass_fds"] == (50, 52, 53, 51)
+    else:
+        assert popen.call_args.kwargs["pass_fds"] == (50, 52, 51)
     resume.assert_called_once_with(
         "qmp",
         {
@@ -484,8 +540,18 @@ def test_namespace_group_tokens_cover_all_members_and_invalidate_on_change(host,
     from ssd_studio.services import vm_host
 
     vm, add = host
+    subsystem = "virtual/nvme-subsystem/nvme-subsys0"
     location, _ = add("nvme7/nvme7n1", 16)
     second_path, _ = add("nvme7/nvme7n2", 32)
+    link = vm["_SYS_DEVICES"] / subsystem / "nvme7"
+    link.mkdir(parents=True)
+    (link.parent / "subsysnqn").write_text("nqn.lab")
+    resolve = Path.resolve
+    monkeypatch.setattr(
+        Path,
+        "resolve",
+        lambda p, strict=False: location.parent if p == link else resolve(p, strict=strict),
+    )
     (location.parent / "subsysnqn").write_text("nqn.lab")
     (location / "nsid").write_text("1")
     (second_path / "nsid").write_text("2")
@@ -517,3 +583,109 @@ def test_namespace_group_tokens_cover_all_members_and_invalidate_on_change(host,
     add("nvme7/nvme7n3", 48)
     with pytest.raises(vm_host.Conflict):
         vm_host.resolve_physical_disks(token)
+
+
+@pytest.fixture
+def multi_controller(host, monkeypatch):
+    from ssd_studio.services import vm_host
+
+    vm, add = host
+    root = vm["_SYS_DEVICES"]
+    subsystem = root / "virtual/nvme-subsystem/nvme-subsys0"
+    subsystem.mkdir(parents=True)
+    (subsystem / "subsysnqn").write_text("nqn.lab")
+    entries = {}
+    links = {}
+    for index, (ctrl, nsid) in enumerate([(3, 1), (3, 2), (7, 1), (7, 2), (7, 3)]):
+        name = f"nvme{ctrl}n{nsid}"
+        path, _ = add(f"nvme{ctrl}/{name}", 16 + index)
+        entries[name] = path
+        (path.parent / "subsysnqn").write_text("nqn.lab")
+        (path / "nsid").write_text(str(nsid))
+        (path / "wwid").write_text(f"eui.{nsid:016x}")
+        (path / "device").mkdir()
+        (path / "device/serial").write_text("SHARED")
+        link = subsystem / path.parent.name
+        link.mkdir(exist_ok=True)
+        links[link] = path.parent
+
+    class BlockClass:
+        def iterdir(self):
+            return entries.values()
+
+        def __truediv__(self, name):
+            return entries[name]
+
+    # Model sysfs links even on Windows hosts without symlink privileges.
+    resolve = Path.resolve
+    monkeypatch.setattr(
+        Path, "resolve", lambda p, strict=False: links.get(p) or resolve(p, strict=strict)
+    )
+    vm["_BLOCK_CLASS"] = BlockClass()
+    monkeypatch.setattr(vm_host, "physical_disks", vm["physical_disks"], raising=False)
+    return vm, entries, links
+
+
+def test_shared_paths_are_bound_to_both_selections_and_attached_once(multi_controller):
+    from ssd_studio.services import vm_host
+    from ssd_studio.services.vms import VmPhysicalDisks
+
+    vm, entries, _ = multi_controller
+    disks = vm["physical_disks"]()
+    first, second, private = disks
+    assert VmPhysicalDisks(disks=disks).disks[0].alternate_paths[0].path.endswith("nvme7n1")
+    assert [Path(d["path"]).name for d in disks] == ["nvme3n1", "nvme3n2", "nvme7n3"]
+    assert [Path(d["path"]).name for d in vm["_physical_paths"](disks)] == [
+        "nvme3n1",
+        "nvme3n2",
+        "nvme7n3",
+        "nvme7n1",
+        "nvme7n2",
+    ]
+    a, b = [c["id"] for c in first["controllers"]]
+    assert vm_host.resolve_physical_disks(a) == [first, second]
+    assert vm_host.resolve_physical_disks(b) == [first, second, private]
+    assert vm_host.resolve_physical_disks([a, b]) == disks
+    (entries["nvme7n2"] / "diskseq").write_text("42")
+    for token in (a, b):
+        with pytest.raises(vm_host.Conflict):
+            vm_host.resolve_physical_disks(token)
+
+
+def test_missing_peer_with_unreadable_nsid_blocks_single_visible_path(multi_controller):
+    from ssd_studio.services import vm_host
+
+    vm, entries, _ = multi_controller
+    (entries.pop("nvme7n1") / "nsid").unlink()
+    del entries["nvme7n2"]
+    disk = vm["physical_disks"]()[0]
+    with pytest.raises(vm_host.Conflict):
+        vm_host.resolve_physical_disks(disk["controllers"][0]["id"])
+
+
+@pytest.mark.parametrize(
+    "failure", ["mounted", "wwid", "missing_wwid", "size", "subsystem", "missing_path"]
+)
+def test_unsafe_or_ambiguous_paths_block_both_controllers(multi_controller, failure):
+    from ssd_studio.services import vm_host
+
+    vm, entries, links = multi_controller
+    alternate = entries["nvme7n1"]
+    if failure == "mounted":
+        vm["_MOUNTS"].write_text("6 1 8:18 / / rw - ext4 none rw\n")
+    elif failure == "subsystem":
+        links.clear()
+    elif failure == "missing_path":
+        del entries["nvme7n1"]
+        del entries["nvme7n2"]
+    elif failure == "missing_wwid":
+        (alternate / "wwid").unlink()
+    else:
+        (alternate / failure).write_text("999")
+    disks = vm["physical_disks"]()
+    assert ("시스템" if failure == "mounted" else "여러 블록") in disks[0]["blocked_reason"]
+    tokens = {c["id"] for disk in disks for c in disk["controllers"]}
+    assert len(tokens) == 2
+    for token in tokens:
+        with pytest.raises(vm_host.Conflict):
+            vm_host.resolve_physical_disks(token)

@@ -445,6 +445,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         <p key={disk.id} className="ss-vm-disk-summary">
           <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · {disk.controllers?.length ? <>{disk.controllers.map((c) => c.path).join(", ")} → </> : null}
           <code>{disk.path}</code> · {[describeDisk(disk), formatSize(disk.size)].filter(Boolean).join(" · ")}
+          {!!disk.alternate_paths?.length && <> · 함께 잠근 경로 {disk.alternate_paths.map((p) => p.path).join(", ")}</>}
           {" · "}게스트 일련번호 <code>SSD-STUDIO-DATA{index ? `-${index + 1}` : ""}</code>
         </p>
       ))}

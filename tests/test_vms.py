@@ -490,6 +490,10 @@ def test_physical_disk_ssh_selection_and_start(vm_api) -> None:
     run.return_value = reply({"disks": [PHYSICAL]})
     assert client.get(url, params=target).json() == {"disks": [PHYSICAL]}
     assert _host_action(run.await_args.args[0]) == ["physical_disks", "", False]
+    controller = dict(path="/dev/nvme4", model="SSD", serial="SN4", blocked_reason="No namespace")
+    inventory = {"disks": [], "unmapped_controllers": [controller]}
+    run.return_value = reply(inventory)
+    assert client.get(url, params=target).json() == inventory
     payload = {"machine_id": MACHINE_ID, "physical_disk_id": PHYSICAL["id"], "confirmed": True}
     run.return_value = reply(
         {**RUNNING, "image": None, "machine_id": MACHINE_ID, "physical_disk": PHYSICAL}

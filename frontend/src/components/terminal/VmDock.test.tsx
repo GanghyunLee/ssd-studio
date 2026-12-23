@@ -759,12 +759,37 @@ it.each([null, "승인된 Microsoft 키 등록 VARS를 설치하세요."])("chec
   }));
 });
 
-it("selects entire controller groups, counts shared namespaces once and resets write consent", async () => {
+it("shows a controller without a block disk and enables selection after a namespace appears", async () => {
+  const user = userEvent.setup();
+  const path = "/dev/nvme4";
+  let ready = false;
+  renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+    routes: {
+      "GET /api/studio/vms/targets": targets,
+      "GET /api/studio/vms/status": { ...stopped, machines: [diskMachine] },
+      "GET /api/studio/vms/physical-disks": () => ready
+        ? { disks: [{ ...physicalDisk, path: path + "n1", controllers: [{ path, id: "c".repeat(64) }] }] }
+        : { disks: [], unmapped_controllers: [{ path, model: "Lab SSD", serial: "SN4", blocked_reason: "공개된 네임스페이스가 없습니다." }] },
+    },
+  });
+  await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), "ssh:lab");
+  await user.click(await screen.findByRole("button", { name: /실제 디스크 연결 후 시작/ }));
+  const dialog = within(screen.getByRole("dialog"));
+  expect(await dialog.findByRole("checkbox", { name: /nvme4.*Lab SSD.*SN4.*네임스페이스가 없습니다/ })).toBeDisabled();
+  expect(dialog.queryByText("연결할 수 있는 실제 디스크가 없습니다.")).toBeNull();
+  expect(dialog.getByRole("button", { name: "연결하고 시작" })).toBeDisabled();
+  ready = true;
+  await user.click(dialog.getByRole("button", { name: "디스크 목록 새로고침" }));
+  expect(await dialog.findByRole("checkbox", { name: /nvme4.*네임스페이스 1개/ })).toBeEnabled();
+  expect(dialog.queryByText(/SN4/)).toBeNull();
+});
+
+it.each([false, true])("includes every namespace from one controller and deduplicates shared disks (also select peer: %s)", async (selectPeer) => {
   const user = userEvent.setup();
   const controllers = ["c", "d"].map((id, index) => ({ id: id.repeat(64), path: "/dev/nvme" + index }));
   const disks = [
-    { ...physicalDisk, path: "/dev/nvme0n1", controllers },
-    { ...physicalDisk, id: "e".repeat(64), path: "/dev/nvme0n2", controllers: controllers.slice(1) },
+    { ...physicalDisk, path: "/dev/nvme0n1", controllers, alternate_paths: [{ id: "9".repeat(64), path: "/dev/nvme1n1" }] },
+    { ...physicalDisk, id: "e".repeat(64), path: "/dev/nvme1n2", controllers: controllers.slice(1) },
     { ...blockedDisk, controllers: [{ id: "f".repeat(64), path: "/dev/nvme2" }] },
   ];
   let status: VmStatus = { ...stopped, machines: [diskMachine] };
@@ -782,18 +807,26 @@ it("selects entire controller groups, counts shared namespaces once and resets w
   await user.click(await screen.findByRole("button", { name: /실제 디스크 연결 후 시작/ }));
   const dialog = within(screen.getByRole("dialog"));
   expect(await dialog.findByRole("checkbox", { name: /nvme2/ })).toBeDisabled();
-  await user.click(dialog.getByRole("checkbox", { name: /^\/dev\/nvme0 / }));
-  const consent = dialog.getByRole("checkbox", { name: /쓰기를 허용/ });
-  await user.click(consent);
+  expect(dialog.getAllByText(/함께 잠글 경로 \/dev\/nvme1n1/)).toHaveLength(2);
   await user.click(dialog.getByRole("checkbox", { name: /^\/dev\/nvme1 / }));
-  expect(consent).not.toBeChecked();
-  expect(dialog.getByText(/연결할 블록 디스크 2개/)).toBeVisible();
+  expect(dialog.getByRole("checkbox", { name: /^\/dev\/nvme1 .*네임스페이스 2개/ })).toBeChecked();
+  expect(dialog.getByText(/1개 선택 · 연결할 블록 디스크 2개/)).toBeVisible();
+  const consent = dialog.getByRole("checkbox", { name: /쓰기를 허용/ });
+  if (selectPeer) {
+    await user.click(consent);
+    await user.click(dialog.getByRole("checkbox", { name: /^\/dev\/nvme0 / }));
+    expect(consent).not.toBeChecked();
+    expect(dialog.getByText(/2개 선택 · 연결할 블록 디스크 2개/)).toBeVisible();
+  }
   await user.click(consent);
   await user.click(dialog.getByRole("button", { name: "연결하고 시작" }));
   expect(calls.find(({ path }) => path.endsWith("/machines/start"))?.body).toMatchObject({
-    physical_disk_ids: controllers.map((c) => c.id), confirmed: true,
+    physical_disk_ids: selectPeer ? [controllers[1]!.id, controllers[0]!.id] : [controllers[1]!.id],
+    confirmed: true,
   });
-  expect(await screen.findAllByText(/연결된 실제 디스크/)).toHaveLength(2);
+  const attached = await screen.findAllByText(/연결된 실제 디스크/);
+  expect(attached).toHaveLength(2);
+  expect(attached[0]).toHaveTextContent("함께 잠근 경로 /dev/nvme1n1");
 });
 
 it("requires all controllers of a shared subsystem and posts controller IDs only", async () => {

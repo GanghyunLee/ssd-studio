@@ -35,8 +35,8 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const [attempt, setAttempt] = useState(0);
   const inventory = useResource(String(attempt), async (signal) => {
     try {
-      if (nvme) return { ...await api.listVmNvmeControllers(target, signal), disks: [] };
-      return { multi: true, controllers: [], disks: (await api.listVmPhysicalDisks(target, signal)).disks };
+      if (nvme) return { ...await api.listVmNvmeControllers(target, signal), disks: [], unmapped_controllers: [] };
+      return { multi: true, controllers: [], ...await api.listVmPhysicalDisks(target, signal) };
     } catch (caught) {
       if (!signal.aborted && caught instanceof ApiError && caught.code === "environment_changed") onTargetChanged();
       throw caught;
@@ -49,6 +49,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const [starting, setStarting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const disks = inventory.data?.disks ?? [];
+  const unmapped = inventory.data?.unmapped_controllers ?? [];
   const choices = diskChoices(disks);
   const controllers = inventory.data?.controllers ?? [];
   const limit = nvme ? (inventory.data?.multi ? 16 : 1) : 64;
@@ -107,9 +108,9 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
     >
       <form id={formId} className="ss-vm-form" onSubmit={(event) => void submit(event)}>
         {nvme ? <p>선택한 PCIe 컨트롤러 전체와 하위 네임스페이스를 이번 실행에 할당합니다. 같은 NVMe 서브시스템의 컨트롤러는 모두 선택하세요. VM 종료와 복구 확인 전까지 호스트에서 사용하거나 분리하지 마세요.</p> : <>
-        <p>이번 실행에만 블록 디스크로 연결합니다. NVMe 컨트롤러를 선택하면 하위 네임스페이스를 모두 포함하며 공유 디스크는 한 번만 연결합니다. 실제 NVMe 관리 명령은 전달되지 않습니다.</p>
+        <p>이번 실행에만 블록 디스크로 연결합니다. 실제 NVMe 관리 명령은 전달되지 않습니다.</p>
         {machine.guest === "windows-10" && target.platform === "linux" && (
-          <p><strong>실제 NVMe 구성을 시험하려면</strong> 이 창을 닫고 VM에서 ‘NVMe PCIe 직접 연결 후 시작’을 선택하세요.</p>
+          <p><strong>실제 NVMe 구성을 시험하려면</strong> 이 창을 닫고 VM에서 ‘NVMe PCIe 직접 연결 후 시작’을 선택하세요. 직접 연결에도 컨트롤러마다 활성 네임스페이스가 하나 이상 필요합니다.</p>
         )}
         <p>{target.platform === "windows"
           ? "실행 호스트에서 미리 오프라인으로 둔 디스크와 관리자 권한이 필요합니다."
@@ -121,6 +122,13 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
           <InlineError title={`${device}를 조회하지 못했습니다`} error={inventory.error} onRetry={refresh} />
         ) : (
           <>
+            {!nvme && unmapped.map((item) => (
+              <label key={item.path} className="ss-vm-disk-summary">
+                <input type="checkbox" disabled />
+                {" "}<strong>{item.path}</strong> · {describeDisk(item) || "모델·일련번호 미확인"}
+                <br /><strong>선택 불가 · {item.blocked_reason}</strong>
+              </label>
+            ))}
             {nvme ? <>
               {!controllers.length && <p>NVMe 컨트롤러가 없습니다.</p>}
               {limit === 1 && controllers.length > 1 && <p>여러 컨트롤러를 연결하려면 호스트 VFIO 서비스를 업데이트하세요.</p>}
@@ -152,7 +160,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
                 <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!valid || starting} />
                 이번 실행에 선택한 컨트롤러 전체의 직접 연결과 쓰기를 허용합니다
               </label>
-            </> : disks.length === 0 ? <p>연결할 수 있는 실제 디스크가 없습니다.</p> : (
+            </> : disks.length === 0 ? (!unmapped.length && <p>연결할 수 있는 실제 디스크가 없습니다.</p>) : (
               <>
                 {choices.map(({ id, path, members }) => {
                   const blocked = members.find((d) => d.blocked_reason);
@@ -165,7 +173,9 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
                       {grouped && <>
                         <br />네임스페이스 {members.length}개
                         <span className="ss-vm-namespaces">{members.map((d) =>
-                          <span key={d.id}>{d.path} · {formatSize(d.size)}{d.controllers!.length > 1 && " · 공유"}</span>)}</span>
+                          <span key={d.id}>{d.path} · {formatSize(d.size)}{d.controllers!.length > 1 && " · 공유"}
+                            {!!d.alternate_paths?.length && <> · 함께 잠글 경로 {d.alternate_paths.map((p) => p.path).join(", ")}</>}
+                          </span>)}</span>
                       </>}
                       {blocked && <><br /><strong>선택 불가 · {blocked.path} · {blocked.blocked_reason}</strong></>}
                     </label>

@@ -43,7 +43,7 @@ import type {
   VmMachineInput,
   VmMachineSettings,
   VmNvmeController,
-  VmPhysicalDisk,
+  VmPhysicalDisks,
   VmPowerAction,
   VmStatus,
   VmTarget,
@@ -182,7 +182,7 @@ export function createStudioApi(http: HttpClient) {
     listVmNvmeControllers: (target: VmTarget, signal?: AbortSignal) =>
       http.get<{ multi?: boolean; controllers: VmNvmeController[] }>("/vms/nvme-controllers", { query: vmTargetInput(target), signal }),
     listVmPhysicalDisks: (target: VmTarget, signal?: AbortSignal) =>
-      http.get<{ disks: VmPhysicalDisk[] }>("/vms/physical-disks", { query: vmTargetInput(target), signal }),
+      http.get<VmPhysicalDisks>("/vms/physical-disks", { query: vmTargetInput(target), signal }),
     startVm: (target: VmTarget, image: string) =>
       http.post<VmStatus>("/vms/start", {
         environment_id: target.id, image, target_version: target.target_version,
