@@ -118,6 +118,12 @@ describe("AppShell", () => {
     const db = screen.getByRole("tab", { name: "DB Studio" });
     const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
     expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([ssd, db, excel]);
+    function expectStudioIcons() {
+      expect(ssd.querySelector("svg.ss-brand-mark")).toBeVisible();
+      expect(db.querySelector("svg.lucide-database")).toBeVisible();
+      expect(excel.querySelector("svg.lucide-file-spreadsheet")).toBeVisible();
+    }
+    expectStudioIcons();
     const ssdPanel = screen.getByRole("tabpanel", { name: "SSD Studio" });
     const files = screen.getByRole("tab", { name: "파일" });
     await user.click(files);
@@ -126,6 +132,7 @@ describe("AppShell", () => {
 
     expect(db).toHaveFocus();
     expect(db).toHaveAttribute("aria-selected", "true");
+    expectStudioIcons();
     expect(ssd).toHaveAttribute("tabindex", "-1");
     expect(ssdPanel).toHaveAttribute("inert");
     expect(ssdPanel).toHaveAttribute("hidden");
@@ -149,6 +156,7 @@ describe("AppShell", () => {
     await user.keyboard("{ArrowRight}");
     expect(excel).toHaveFocus();
     expect(excel).toHaveAttribute("aria-selected", "true");
+    expectStudioIcons();
     expect(screen.getByRole("tabpanel", { name: "Excel Studio 실험 중" })).toBeVisible();
     expect(screen.getByRole("complementary", { name: "Excel 에이전트" })).toBeVisible();
     expect(dbPanel).toHaveAttribute("inert");

@@ -1,4 +1,4 @@
-import { ChevronRight, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
+import { ChevronRight, Database, FileSpreadsheet, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
@@ -9,9 +9,9 @@ import { workspaceLabel } from "../projects/workspaceLabel";
 import { BrandMark } from "./BrandMark";
 
 const studios = [
-  { id: "ssd", label: "SSD Studio" },
-  { id: "db", label: "DB Studio" },
-  { id: "excel", label: "Excel Studio" },
+  { id: "ssd", label: "SSD Studio", icon: <BrandMark size={17} /> },
+  { id: "db", label: "DB Studio", icon: <Database size={14} aria-hidden /> },
+  { id: "excel", label: "Excel Studio", icon: <FileSpreadsheet size={14} aria-hidden /> },
 ] as const;
 
 export type StudioTab = (typeof studios)[number]["id"];
@@ -61,26 +61,24 @@ export function TopBar({
 
   return (
     <header className="ss-topbar">
-      <div className="ss-topbar__brand">
-        <BrandMark />
-        <div className="ss-studio-tabs" role="tablist" aria-label="스튜디오">
-          {studios.map(({ id, label }) => (
-            <button
-              key={id}
-              type="button"
-              role="tab"
-              id={`ss-studio-tab-${id}`}
-              aria-controls={`ss-studio-panel-${id}`}
-              aria-selected={studio === id}
-              tabIndex={studio === id ? 0 : -1}
-              onClick={() => onSelectStudio(id)}
-              onKeyDown={onStudioKeyDown}
-            >
-              {label}
-              {id === "excel" && <>{" "}<span className="ss-studio-tabs__experimental">실험 중</span></>}
-            </button>
-          ))}
-        </div>
+      <div className="ss-studio-tabs" role="tablist" aria-label="스튜디오">
+        {studios.map(({ id, label, icon }) => (
+          <button
+            key={id}
+            type="button"
+            role="tab"
+            id={`ss-studio-tab-${id}`}
+            aria-controls={`ss-studio-panel-${id}`}
+            aria-selected={studio === id}
+            tabIndex={studio === id ? 0 : -1}
+            onClick={() => onSelectStudio(id)}
+            onKeyDown={onStudioKeyDown}
+          >
+            {icon}
+            {label}
+            {id === "excel" && <>{" "}<span className="ss-studio-tabs__experimental">실험 중</span></>}
+          </button>
+        ))}
       </div>
       <IconButton
         label={leftCollapsed ? "프로젝트 패널 열기" : "프로젝트 패널 닫기"}

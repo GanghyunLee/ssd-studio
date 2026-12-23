@@ -24,15 +24,6 @@
   background: var(--ss-bg);
 }
 
-.ss-topbar__brand {
-  display: flex;
-  flex: none;
-  align-items: center;
-  gap: 7px;
-  margin-right: var(--ss-space-1);
-  color: var(--ss-text);
-}
-
 .ss-brand-mark {
   flex: none;
   color: var(--ss-text);
@@ -40,14 +31,16 @@
 
 .ss-studio-tabs {
   display: flex;
+  flex: none;
   gap: 2px;
+  margin-right: var(--ss-space-1);
 }
 
 .ss-studio-tabs button {
   display: inline-flex;
   align-items: center;
-  gap: 5px;
-  padding: 4px 8px;
+  gap: 4px;
+  padding: 4px 7px;
   border: 1px solid transparent;
   background: transparent;
   border-radius: var(--ss-radius-sm);
@@ -65,6 +58,15 @@
   border-color: var(--ss-border-strong);
   background: var(--ss-surface);
   color: var(--ss-text);
+}
+
+.ss-studio-tabs button > svg {
+  flex: none;
+  color: inherit;
+}
+
+.ss-studio-tabs button[aria-selected="true"] > svg {
+  color: var(--ss-accent);
 }
 
 .ss-studio-tabs__experimental {
