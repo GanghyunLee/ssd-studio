@@ -12,11 +12,11 @@ For a successful requested build or registration request, verify outputs and pro
 
 ### Context management
 
-When separate context helps and an allowed tool is available, delegate large log analysis, broad repository searches, or independent reviews before bulk reads. Send only a focused task and relevant paths or references. Ask for brief findings, evidence locations, and open questions. For small tasks or without delegation, search first and read relevant excerpts only.
+Proactively delegate substantial independent work when allowed and likely to save time or context. Handle small tasks directly. Offload searches or log analysis before bulk reads. Send only the task and references. Request brief findings and evidence.
 
 ### Code review
 
-Before committing, self-review or give these rules to an allowed `code-reviewer`. Docs/config/comment-only commits may skip review. Read scope or diffs and callers without writes, builds, or tests. Report bugs and security/safety/maintainability risks in Critical/Major/Minor order with file:line, impact, trigger, and fix. Re-review fixes. Clear Critical/Major findings before committing.
+Before committing, self-review or use an allowed `code-reviewer` when helpful. Docs/config/comment-only commits may skip review. Read scope or diffs and callers without writes, builds, or tests. Report bugs and security/safety/maintainability risks in Critical/Major/Minor order with file:line, impact, trigger, and fix. Re-review fixes. Clear Critical/Major findings before committing.
 
 ## Proactiveness
 

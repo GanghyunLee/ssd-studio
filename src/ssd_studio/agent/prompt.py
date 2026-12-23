@@ -76,13 +76,13 @@ def system_prompt(
     delegation = ""
     if kind == "codex" and codex_delegation_available:
         delegation = (
-            "Use `delegate_task` without `target` for a Studio-managed read-only Codex session. "
-            "Pass workspace paths as references. Never copy chat history, logs, or tool output."
+            "Use `delegate_task` without `target` for read-only Studio Codex investigation or "
+            "review. Reference workspace paths. Never copy chat history, logs, or tool output."
         )
     if kind == "local":
         delegation = (
             "`delegate_task` without `target` uses this model for read-only investigation, "
-            "review, or fixture QA. Default to <10 agents. Require tool evidence for passes. "
+            "review, or fixture QA. Require tool evidence for passes. "
             "Never delegate to frontier models."
         )
     if kind in ("claude", "codex", "local") and local_targets:

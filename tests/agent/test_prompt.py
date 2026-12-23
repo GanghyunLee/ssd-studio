@@ -52,7 +52,8 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     assert prompt.startswith(load_prompt("domain"))
     assert "act on this local PC only" in prompt and "mcp__host__terminal_run" in prompt
     assert "fs_*" not in prompt
-    assert "native Claude subagents" in prompt
+    assert "Prefer native Claude subagents for delegation" in prompt
+    assert "Delegate sparingly" not in prompt
     assert "delegate_task" not in prompt
 
     named = system_prompt("claude", local_targets={"local": "Lab"})
@@ -67,7 +68,7 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert prompt.startswith(load_prompt("domain"))
     assert "exact registered names" in prompt and "native shell is disabled" in prompt
     assert "In plan mode, use only read-only inspection tools" in prompt
-    assert "Use `delegate_task` without `target` for a Studio-managed read-only Codex" in prompt
+    assert "Use `delegate_task` without `target` for read-only Studio Codex" in prompt
     assert "mcp__host__" not in prompt and "Lab" in prompt
     assert "user enabled Local LLM delegation for this message" in prompt
     assert "Registered Local LLMs" not in system_prompt("codex")
@@ -75,7 +76,7 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
 
     named_only = system_prompt("codex", local_targets={"local": "Lab"})
     assert "Delegation requires a named Local LLM target" in named_only
-    assert "Studio-managed read-only Codex" not in named_only
+    assert "read-only Studio Codex" not in named_only
 
 
 @pytest.mark.parametrize("kind", ["local", "openai"])
@@ -107,13 +108,13 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
         assert "select:terminal_list,terminal_open" in system
         assert "`delegate_task` without `target` uses this model" in system
         assert "investigation, review, or fixture QA" in system
+        assert "Default to <10 agents" not in system
     doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
     assert doing_tasks.count("### Context management") == 1
-    assert (
-        "delegate large log analysis, broad repository searches, or independent reviews"
-        in doing_tasks
-    )
-    assert "search first and read relevant excerpts only" in doing_tasks
+    assert "Proactively delegate substantial independent work" in doing_tasks
+    assert "when allowed and likely to save time or context" in doing_tasks
+    assert "Offload searches or log analysis before bulk reads" in doing_tasks
+    assert "Handle small tasks directly" in doing_tasks
     assert "### Code review" in doing_tasks and "`code-reviewer`" in doing_tasks
     assert studio.endswith(load_prompt("workflow"))
 
