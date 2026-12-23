@@ -21,7 +21,7 @@ from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import NoInput, TerminalListTool, TerminalOpenInput, TerminalOpenTool
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.app import create_app
-from ssd_studio.errors import ConflictError
+from ssd_studio.errors import ConflictError, UnavailableError
 from ssd_studio.services import create_services
 from ssd_studio.services import environments as environments_module
 from ssd_studio.services.disks import LINUX_COMMAND
@@ -89,13 +89,14 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
             await process.stdin.read()
         elif process.command == LINUX_COMMAND:
             process.stdout.write(b'@@lsblk\n{"blockdevices":[]}\n@@end\n')
-        elif process.command.startswith("sh -c ") and "SSD_DEPLOY_" in process.command:
+        elif process.command == "sha256sum":
             assert process.get_terminal_type() is None
-            args = shlex.split(process.command)
-            assert await process.stdin.read() == payload
-            assert args[6] == hashlib.sha256(payload).hexdigest()
-            assert args[8:] == ["./file.bin", "no", "no"]
-            process.stdout.write(f"\n{args[7]}:verified\n".encode())
+            data = await process.stdin.read()
+            process.stdout.write(hashlib.sha256(data).hexdigest().encode())
+        elif process.command == "mkdir /protected/test":
+            process.stderr.write(b"mkdir: Permission denied\n")
+            process.exit(1)
+            return
         elif process.command.startswith("exec python3 -I"):
             assert await process.stdin.read() == _helper()
             request = shlex.split(process.command)[-1]
@@ -182,6 +183,9 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                     (await client.get(vm_route, params=vm_params)).raise_for_status().json()
                 )
                 assert vm_pending["error_code"] == "ssh_login_required"
+                with pytest.raises(UnavailableError) as pending_exec:
+                    await services.exec.run(target, "sha256sum")
+                assert pending_exec.value.code == "ssh_login_required"
                 await services.terminals.write_user_input(tid, PASSWORD + "\r")
                 assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
                 assert not services.terminals.agent_state(tid).disk_allowlist_enabled
@@ -217,15 +221,14 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 assert controllers.raise_for_status().json() == {"controllers": []}
                 assert vm_actions == ["status", "create", "nvme_controllers"]
                 (tmp_path / "source.bin").write_bytes(payload)
-                result = await services.deployments.upload(
-                    str(tmp_path),
-                    target,
-                    "source.bin",
-                    "~/file.bin",
-                    overwrite=False,
-                    executable=False,
+                result = await services.exec.run(
+                    target, "sha256sum", stdin_file=(str(tmp_path), "source.bin")
                 )
-                assert result == (len(payload), hashlib.sha256(payload).hexdigest())
+                assert (
+                    result.exit_code == 0 and result.stdout == hashlib.sha256(payload).hexdigest()
+                )
+                denied = await services.exec.run(target, "mkdir /protected/test")
+                assert denied.exit_code == 1 and denied.stderr == "mkdir: Permission denied\n"
                 original = envs.ssh_shared_launch(target, LINUX_COMMAND)
                 assert original is not None
                 envs.update_ssh_host(

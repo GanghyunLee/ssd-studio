@@ -1,7 +1,7 @@
 """비대화형 명령 실행. stdout/stderr/exit code를 분리해 수집한다 (docs 5.3).
 
 명령이 끝나면 남은 자손 프로세스도 정리한다. 오래 도는 백그라운드 작업은 터미널을 쓴다.
-SSH는 ssh 클라이언트만 종료하므로 원격 쪽 프로세스는 남을 수 있다.
+SSH는 해당 채널이나 로컬 ssh 클라이언트만 종료하므로 원격 쪽 프로세스는 남을 수 있다.
 """
 
 from __future__ import annotations
@@ -13,6 +13,7 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
+from pathlib import Path
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 if TYPE_CHECKING:
@@ -22,6 +23,7 @@ from ssd_studio.errors import InvalidRequestError, UnavailableError
 from ssd_studio.models import ExecResult, LaunchSpec
 from ssd_studio.services._proc import TREE_SPAWN_FLAGS, ProcessTree, child_env, decode_output
 from ssd_studio.services.environments import EnvironmentService
+from ssd_studio.services.workspace_files import open_workspace_binary
 
 DEFAULT_TIMEOUT = 120.0
 MAX_TIMEOUT = 3600.0
@@ -99,10 +101,15 @@ class ExecService:
         command: str,
         *,
         cwd: str | None = None,
+        stdin_file: tuple[str, str] | None = None,
         timeout: float = DEFAULT_TIMEOUT,  # noqa: ASYNC109 - 하위 프로세스 수명 한도
     ) -> ExecResult:
         spec = self._environments.exec_launch(environment_id, command, cwd)
-        return await self.run_spec(spec, timeout=timeout)
+        if stdin_file is None:
+            return await self.run_spec(spec, timeout=timeout)
+        workspace, relative_path = stdin_file
+        with open_workspace_binary(Path(workspace), relative_path) as source:
+            return await self.run_spec(spec, timeout=timeout, stdin=source)
 
     async def run_spec(
         self,

@@ -124,6 +124,7 @@ class Environment(_Model):
     location: Location
     detail: str = ""
     available: bool = True
+    connection_version: str | None = None
     shared_login: bool = False
     openssh_only: bool = False
 

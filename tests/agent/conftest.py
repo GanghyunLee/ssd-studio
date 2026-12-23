@@ -370,11 +370,14 @@ class FakeExec:
         command: str,
         *,
         cwd: str | None = None,
+        stdin_file: tuple[str, str] | None = None,
         timeout: float = 120.0,  # noqa: ASYNC109
     ) -> ExecResult:
         self.calls.append(
             {"environment_id": environment_id, "command": command, "cwd": cwd, "timeout": timeout}
         )
+        if stdin_file is not None:
+            self.calls[-1]["stdin_file"] = stdin_file
         return self.result
 
     async def aclose(self) -> None:

@@ -27,7 +27,14 @@ from agent_core import ToolContext, ToolError
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
-from ssd_studio.agent.tools import SshUploadInput, SshUploadTool
+from ssd_studio.agent.tools import (
+    ArtifactRunInput,
+    ArtifactRunTool,
+    ExecCommandInput,
+    ExecCommandTool,
+    NoInput,
+    TerminalListTool,
+)
 from ssd_studio.errors import ConflictError
 from ssd_studio.models import Terminal
 from ssd_studio.services import deployments
@@ -148,7 +155,7 @@ async def test_remote_exit_status_ends_the_terminal(studio: SshStudio) -> None:
 
 
 @pytest.mark.parametrize("ssh_password", ["private upload test password"], indirect=True)
-async def test_password_login_reused_for_agent_upload_and_deploy(
+async def test_password_login_reused_for_exec_stdin_capture_and_deploy(
     studio: SshStudio, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, ssh_password: str
 ) -> None:
     services = studio.services
@@ -165,49 +172,74 @@ async def test_password_login_reused_for_agent_upload_and_deploy(
     project = services.projects.register(str(work))
     workspace = workspace_id_for(project.path)
     scope = WorkspaceScope(services, project.id, workspace, str(work), TerminalInputs())
-    tool = SshUploadTool(scope)
+    tool = ExecCommandTool(scope)
     ctx = ToolContext(run_id="r", session_id="s", call_id="c", principal=STUDIO_PRINCIPAL)
-    name = "배포 파일 ' $(echo no).bin"
-    target = studio.server.home / name
     data = b"a\x00b" * 100000
     source = work / "app.bin"
     source.write_bytes(data)
-    args = SshUploadInput(
-        environment_id=studio.environment_id,
-        source=source.name,
-        destination=f"~/{name}",
-        executable=True,
-    )
+    target = studio.server.home / "ssd test" / "app.bin"
+    mkdir = ExecCommandInput(environment_id=studio.environment_id, command="mkdir 'ssd test'")
 
-    async def send(request: SshUploadInput) -> str:
-        approval = tool.approval(request, ctx)
-        assert approval and approval.details["원격 파일"] == request.destination
+    async def execute(request: ExecCommandInput) -> str:
+        assert tool.approval(request, ctx)
         return await tool.run(request, ctx)
 
     with pytest.raises(ToolError, match="로그인"):
-        await send(args)
+        await execute(mkdir)
     terminal = await services.terminals.create(studio.environment_id, workspace_id=workspace)
     await studio.wait_screen(terminal.id, "비밀번호")
     await services.terminals.write_user_input(terminal.id, ssh_password + "\r")
     assert "authenticated" in await services.terminals.wait_for_ssh_login(terminal.id)
     (connection,) = studio.server.connections
-    result = await send(args)
+    listing = await TerminalListTool(scope).run(NoInput(), ctx)
+    assert f"environment_id={studio.environment_id}" in listing and "authenticated" in listing
+    assert "Exit code: 0" in await execute(mkdir)
+    assert target.parent.is_dir()
+    transfer = ExecCommandInput(
+        environment_id=studio.environment_id,
+        stdin_file=source.name,
+        cwd="~/ssd test",
+        command="set -C && cat > app.bin && sha256sum app.bin",
+    )
+    for invalid in ("../outside", "/outside", ".git/config", "C:/outside", "."):
+        with pytest.raises(ToolError):
+            await execute(transfer.model_copy(update={"stdin_file": invalid}))
+    assert not target.exists()
+    result = await execute(transfer)
     assert hashlib.sha256(data).hexdigest() in result
     assert target.read_bytes() == data
     assert ssh_password not in result
     source.write_bytes(b"new")
-    with pytest.raises(ToolError, match="대상 경로"):
-        await send(args)
+    assert "Exit code: 0" not in await execute(transfer)
     assert target.read_bytes() == data
-    replace = args.model_copy(update={"overwrite": True})
-    with monkeypatch.context() as patch:
-        patch.setattr(deployments, "_hash_source", lambda _: "0" * 64)
-        with pytest.raises(ToolError, match="SHA-256"):
-            await send(replace)
-    assert target.read_bytes() == data
-    await send(replace)
-    assert target.read_bytes() == b"new"
-    assert not list(studio.server.home.glob(".ssd-studio-*"))
+
+    smoke = b'#!/bin/sh\necho "smoke $1"\n'
+    source.write_bytes(smoke)
+    script = transfer.model_copy(update={"command": "set -C && cat > smoke && sha256sum smoke"})
+    assert hashlib.sha256(smoke).hexdigest() in await execute(script)
+    run = ExecCommandInput(
+        environment_id=studio.environment_id,
+        cwd="~/ssd test",
+        command="chmod u+x smoke && ./smoke --version",
+    )
+    output = await execute(run)
+    assert "Exit code: 0" in output and "stdout:\nsmoke --version" in output
+
+    services.artifacts.create(
+        project.id,
+        ArtifactSpec(
+            name="check",
+            kind="command",
+            command="test -s app.bin && echo verified",
+            environment_id=studio.environment_id,
+            cwd="~/ssd test",
+        ),
+    )
+    capture = ArtifactRunTool(scope)
+    check = ArtifactRunInput(name="check")
+    assert capture.approval(check, ctx)
+    output = await capture.run(check, ctx)
+    assert "Exit code: 0" in output and "stdout:\nverified" in output
 
     source.write_bytes(b"#!/bin/sh\necho deployed > result.txt\nexit 7\n")
     artifact = services.artifacts.create(
@@ -234,6 +266,16 @@ async def test_password_login_reused_for_agent_upload_and_deploy(
     assert studio.server.sessions[-1].term_type and not studio.server.sessions[-2].term_type
     assert studio.server.connections == {connection} and not studio.launches
     assert ssh_password not in services.terminals.read_output(terminal.id)
+
+    assert tool.approval(transfer, ctx)
+    assert capture.approval(check, ctx)
+    envs.update_ssh_host(
+        studio.host.id, SshHostSpec(name="changed", host="127.0.0.1", user="other")
+    )
+    with pytest.raises(ToolError, match="changed after"):
+        await tool.run(transfer, ctx)
+    with pytest.raises(ToolError, match="changed after"):
+        await capture.run(check, ctx)
 
 
 # ---- 산출물 터미널 (docs 9.3) ----
@@ -484,6 +526,16 @@ async def test_exec_command_text_arrives_unmangled(studio: SshStudio) -> None:
     )
     # 서버가 받은 명령 문자열이 제품이 넘긴 것과 한 글자도 다르지 않다.
     assert studio.server.sessions[-1].command == command
+
+
+async def test_exec_stdin_with_openssh_key(studio: SshStudio, tmp_path: Path) -> None:
+    data = bytes(range(256)) * 1024
+    (tmp_path / "source.bin").write_bytes(data)
+    result = await studio.services.exec.run(
+        studio.environment_id, "cat > copy.bin", stdin_file=(str(tmp_path), "source.bin")
+    )
+    assert result.exit_code == 0 and studio.launches
+    assert (studio.server.home / "copy.bin").read_bytes() == data
 
 
 async def test_exec_runs_in_the_remote_cwd(studio: SshStudio) -> None:

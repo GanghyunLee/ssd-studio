@@ -25,7 +25,6 @@ from ssd_studio.services.artifacts import MAX_TERMINAL_TITLE, ArtifactService
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.exec import ExecService
 from ssd_studio.services.shell import join_command, quote_posix_path
-from ssd_studio.services.workspace_files import open_workspace_binary
 
 if TYPE_CHECKING:
     from ssd_studio.terminal.service import TerminalService
@@ -49,22 +48,7 @@ if [ "$actual" != "$expected *-" ]; then
     printf '\n%s:integrity\n' "$marker"
     exit 1
 fi
-if [ "$#" -gt 4 ]; then
-    program=$5
-    if [ "$6" = yes ]; then chmod u+x -- "$stage/file" || exit 1; fi
-    if [ "$7" = yes ]; then
-        if [ -L "$program" ] || { [ -e "$program" ] && [ ! -f "$program" ]; }; then
-            printf '\n%s:exists\n' "$marker"
-            exit 1
-        fi
-        mv -fT -- "$stage/file" "$program" || exit 1
-    elif ! ln -T -- "$stage/file" "$program"; then
-        if [ -e "$program" ] || [ -L "$program" ]; then printf '\n%s:exists\n' "$marker"; fi
-        exit 1
-    fi
-else
-    keep=yes
-fi
+keep=yes
 printf '\n%s:verified\n' "$marker"
 """
 
@@ -140,43 +124,6 @@ class DeploymentService:
         self._environments = environments
         self._exec = executor
         self._terminals = terminals
-
-    async def upload(
-        self,
-        workspace_path: str,
-        environment_id: str,
-        source: str,
-        destination: str,
-        *,
-        overwrite: bool,
-        executable: bool,
-    ) -> tuple[int, str]:
-        """Publish a single verified workspace file without starting a remote program."""
-        if not environment_id.startswith("ssh:"):
-            raise InvalidRequestError("등록된 SSH 환경이 필요합니다.")
-        path = await self._target_path(environment_id, destination)
-        nonce = secrets.token_hex(16)
-        target = DeploymentTarget(path, f"./.ssd-studio-{nonce}", f"SSD_DEPLOY_{nonce}")
-        host_id = environment_id.removeprefix("ssh:")
-        host = self._environments.get_ssh_host(host_id)
-        with open_workspace_binary(Path(workspace_path), source) as stream:
-            size = os.fstat(stream.fileno()).st_size
-            checksum = await asyncio.to_thread(_hash_source, stream)
-            if host != self._environments.get_ssh_host(host_id):
-                raise InvalidRequestError("SSH 호스트 설정이 변경되어 전송하지 않았습니다.")
-            command = target.command(
-                _UPLOAD,
-                checksum,
-                target.marker,
-                target.program,
-                "yes" if executable else "no",
-                "yes" if overwrite else "no",
-            )
-            _, spec = self._environments.deployment_launch(environment_id, command)
-            result = await self._exec.run_spec(spec, stdin=stream, timeout=900)
-        if result.exit_code != 0 or f"{target.marker}:verified" not in result.stdout.splitlines():
-            raise UnavailableError(_transfer_error(result, True, target.marker))
-        return size, checksum
 
     async def deploy(
         self,
@@ -330,8 +277,6 @@ def _hash_source(stream: BufferedReader) -> str:
 
 
 def _transfer_error(result: ExecResult, ssh: bool, marker: str) -> str:
-    if f"{marker}:exists" in result.stdout.splitlines():
-        return "대상 경로에 파일이 있습니다. 새 경로를 쓰거나 일반 파일의 교체를 요청하세요."
     if f"{marker}:integrity" in result.stdout.splitlines():
         return "전송된 파일의 SHA-256이 소스와 일치하지 않습니다."
     if result.timed_out:

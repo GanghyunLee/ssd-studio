@@ -95,6 +95,8 @@ export function pinPrefill(
   if (!nonEmptyString(command) || command.includes(REDACTED)) return null;
 
   if (isExec) {
+    // A saved command has no input file. Replaying it could truncate the destination.
+    if (args.stdin_file != null) return null;
     const environmentId = args.environment_id;
     if (!nonEmptyString(environmentId)) return null;
     return {

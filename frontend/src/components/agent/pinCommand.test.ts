@@ -37,6 +37,12 @@ describe("pinPrefill", () => {
     expect(pinPrefill(call("exec_command", { ...exec, cwd: null }), WINDOWS)).toMatchObject({ cwd: "" });
   });
 
+  it("cannot pin a command that depends on a workspace file as stdin", () => {
+    const transfer = { ...exec, command: "cat > app", stdin_file: "build/app" };
+    expect(pinPrefill(call("exec_command", transfer), WINDOWS)).toBeNull();
+    expect(pinPrefill(call("exec_command", { ...exec, stdin_file: null }), WINDOWS)).not.toBeNull();
+  });
+
   it.each([
     ["Bash", WINDOWS, "gitbash"],
     ["Bash", LINUX, "bash"],

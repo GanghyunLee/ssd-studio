@@ -37,7 +37,6 @@ from ssd_studio.agent.tools import (
     CAP_ARTIFACT_READ,
     CAP_ARTIFACT_RUN,
     CAP_EXEC,
-    CAP_SSH_UPLOAD,
     CAP_TERMINAL_CONTROL,
     CAP_TERMINAL_READ,
     ArtifactListTool,
@@ -47,7 +46,6 @@ from ssd_studio.agent.tools import (
     ExecCommandInput,
     ExecCommandTool,
     NoInput,
-    SshUploadInput,
     TerminalListTool,
     TerminalOpenInput,
     TerminalOpenTool,
@@ -74,7 +72,6 @@ APPROVAL_TOOLS = {
     "terminal_run",
     "terminal_send_input",
     "exec_command",
-    "ssh_upload",
     "artifact_run",
 }
 
@@ -105,7 +102,6 @@ def test_registered_tools_and_capabilities(world: Any) -> None:
         "terminal_run",
         "terminal_send_input",
         "exec_command",
-        "ssh_upload",
         "artifact_list",
         "artifact_propose",
         "artifact_run",
@@ -115,7 +111,6 @@ def test_registered_tools_and_capabilities(world: Any) -> None:
         CAP_TERMINAL_READ,
         CAP_TERMINAL_CONTROL,
         CAP_EXEC,
-        CAP_SSH_UPLOAD,
         CAP_ARTIFACT_READ,
         CAP_ARTIFACT_PROPOSE,
         CAP_ARTIFACT_RUN,
@@ -182,7 +177,6 @@ def test_only_read_tools_run_without_approval(world: Any, ws: str, tool_ctx: Too
         "terminal_run": TerminalRunInput(terminal_id="t1", command="dir"),
         "terminal_send_input": TerminalSendInputInput(terminal_id="t1", text="y"),
         "exec_command": ExecCommandInput(environment_id="powershell", command="dir"),
-        "ssh_upload": SshUploadInput(environment_id="ssh:lab", source="bin", destination="~/bin"),
         "artifact_list": NoInput(),
         "artifact_propose": ArtifactProposalInput(
             name="fwtool", path="fwtool.exe", environment_id="powershell"
@@ -201,6 +195,7 @@ def test_descriptions_carry_the_required_guidance(world: Any) -> None:
     described = {tool.name: tool.description for tool in studio_tools(world.scope)}
     assert "Never type passwords" in described["terminal_send_input"]
     assert "key authentication" in described["exec_command"]
+    assert "shared login" in described["exec_command"]
     for tool in studio_tools(world.scope):
         assert tool.description.isascii()
         for prop in tool.spec().input_schema.get("properties", {}).values():
@@ -218,7 +213,7 @@ async def test_terminal_list_shows_only_reachable_terminals(
         "Terminals of this workspace (2):",
         '- id=t1 | "build" | PowerShell [local] | running | controller=none',
         '- id=free | "lab shell" | lab1 [remote: root@10.0.0.5] | running | controller=none'
-        " | SSH separate logins | last disk inventory: not checked"
+        " | environment_id=ssh:lab | SSH separate logins | last disk inventory: not checked"
         " | last VM status check: not checked",
     ]
     assert "secret" not in text
@@ -555,22 +550,23 @@ async def execute(
     return await executor.execute(call, ctx, gate=ToolApprovalGate(approvals=channel, mode=mode))
 
 
-async def test_ssh_upload_checks_scope_and_approval(world: Any, tool_ctx: ToolContext) -> None:
-    args = {"source": "out/app", "destination": "~/app", "environment_id": "ssh:lab"}
+async def test_exec_stdin_file_is_part_of_approval(world: Any, tool_ctx: ToolContext) -> None:
+    args = {"stdin_file": "out/app", "command": "cat > app", "environment_id": "ssh:lab"}
     channel = RecordingChannel(answer=False)
-    denied = await execute(world, "ssh_upload", args, channel, "ask")
+    denied = await execute(world, "exec_command", args, channel, "ask")
     assert denied.is_error and "did not approve" in denied.content
-    assert channel.requests[0][1]["Workspace 파일"] == "out/app"
-    assert channel.requests[0][1]["기존 파일 교체"] == "아니요"
-    tool = tools_module.SshUploadTool(world.scope)
-    approved = SshUploadInput.model_validate(args)
+    assert channel.requests[0][1]["표준 입력 (Workspace 파일)"] == "out/app"
+    tool = ExecCommandTool(world.scope)
+    approved = ExecCommandInput.model_validate(args)
     assert tool.approval(approved, tool_ctx)
-    with pytest.raises(ToolError, match="target changed"):
-        await tool.run(approved.model_copy(update={"overwrite": True}), tool_ctx)
-    for source in ("../outside", "/outside", ".git/config", "C:/outside", "."):
-        refused = await execute(world, "ssh_upload", {**args, "source": source}, channel, "bypass")
-        assert refused.is_error
-    assert len(channel.requests) == 1
+    with pytest.raises(ToolError, match="changed after"):
+        await tool.run(approved.model_copy(update={"stdin_file": "other"}), tool_ctx)
+    with pytest.raises(ToolError, match="changed after"):
+        await tool.run(approved, tool_ctx)
+    assert not world.exec.calls
+    result = await execute(world, "exec_command", args, channel, "bypass")
+    assert not result.is_error
+    assert world.exec.calls[0]["stdin_file"] == (world.scope.workspace_path, "out/app")
 
 
 async def test_bypass_with_allowlist_asks_for_unlisted_devices(world: Any, ws: str) -> None:
@@ -699,7 +695,7 @@ async def test_exec_command_over_ssh_does_not_use_the_local_workspace_path(
     assert world.exec.calls[0]["cwd"] is None
     assert text.splitlines() == [
         "Target: lab1 [remote: root@10.0.0.5], cwd=(login directory)",
-        "Timed out after 120s; no exit code. Only the local ssh client was stopped; the command "
+        "Timed out after 120s; no exit code. The SSH channel or client was closed, but the command "
         "may still be running on the remote host. Check from a shared terminal logged in to that "
         "host (for example with ps) before running it again.",
         "Output truncated.",

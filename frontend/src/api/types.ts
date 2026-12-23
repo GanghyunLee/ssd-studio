@@ -129,6 +129,7 @@ export interface Environment {
   location: Location;
   detail: string;
   available: boolean;
+  connection_version?: string | null;
   shared_login?: boolean;
   openssh_only?: boolean;
 }

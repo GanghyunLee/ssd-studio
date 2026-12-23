@@ -170,7 +170,6 @@ STUDIO_COMMAND_TOOLS = {
     "terminal_run",
     "terminal_send_input",
     "exec_command",
-    "ssh_upload",
     "artifact_run",
 }
 

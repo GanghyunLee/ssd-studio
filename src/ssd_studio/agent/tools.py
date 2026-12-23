@@ -64,7 +64,6 @@ from ssd_studio.models import (
     Environment,
     ExecResult,
     ShellFamily,
-    SshHost,
     Terminal,
 )
 from ssd_studio.safety import CommandRisk, DeviceOp
@@ -78,7 +77,6 @@ logger = logging.getLogger(__name__)
 CAP_TERMINAL_READ = "studio.terminal.read"
 CAP_TERMINAL_CONTROL = "studio.terminal.control"
 CAP_EXEC = "studio.exec"
-CAP_SSH_UPLOAD = "studio.ssh.upload"
 CAP_ARTIFACT_READ = "studio.artifact.read"
 CAP_ARTIFACT_PROPOSE = "studio.artifact.propose"
 CAP_ARTIFACT_RUN = "studio.artifact.run"
@@ -530,7 +528,7 @@ _EXEC_TIMEOUT_NOTES = {
         "distribution (for example with ps) before running it again."
     ),
     "remote": (
-        "Only the local ssh client was stopped; the command may still be running on the remote "
+        "The SSH channel or client was closed, but the command may still be running on the remote "
         "host. Check from a shared terminal logged in to that host (for example with ps) before "
         "running it again."
     ),
@@ -876,6 +874,8 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         if decision.refuse:
             raise ToolError(remote_hop_message(decision.refuse))
         if approved is None:
+            if isinstance(args, ExecCommandInput) and args.stdin_file is not None:
+                raise ToolError(_STALE_APPROVAL)
             approved = _Approved(call.text, frozenset(), call.where, guard=call.guard(risk))
         if (
             call.text != approved.text
@@ -930,6 +930,8 @@ class TerminalListTool(_StudioTool[NoInput]):
                 f"{target_label(terminal.environment)} | {status} | "
                 f"controller={terminal.controller}"
             )
+            if terminal.environment.kind == "ssh":
+                line += f" | environment_id={one_line(terminal.environment.id, 256)}"
             if terminal.cwd:
                 line += f" | started in {one_line(terminal.cwd, 160)}"
             if terminal.sudo_prompt:
@@ -1276,19 +1278,22 @@ class TerminalSendInputTool(_CommandTool[TerminalSendInputInput]):
 
 
 class ExecCommandInput(BaseModel):
-    environment_id: str = Field(
-        description='Execution environment id from the runtime context, e.g. "powershell", '
-        '"wsl:Ubuntu" or "ssh:<host id>".'
-    )
+    environment_id: str = Field(description="Environment id from context or terminal_list.")
     command: str = Field(
         min_length=1,
         max_length=8000,
-        description="Command line in the syntax of that environment's shell.",
+        description="Command in the target shell's syntax.",
     )
     cwd: str | None = Field(
         default=None,
-        description="Working directory as a path valid in that environment. Defaults to the "
-        "workspace directory for local and WSL environments and to the login directory over SSH.",
+        description="Target directory. Defaults to workspace or SSH login directory.",
+    )
+    stdin_file: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4096,
+        description="Stream a workspace file as binary stdin, e.g. out/app for 'set -C && cat > "
+        "~/app' over SSH. Never send secrets. Verify checksums before execution.",
     )
     timeout_seconds: TimeoutSeconds = None
 
@@ -1296,12 +1301,9 @@ class ExecCommandInput(BaseModel):
 class ExecCommandTool(_CommandTool[ExecCommandInput]):
     name = "exec_command"
     description = (
-        "Run a non-interactive command in an execution environment and return stdout, stderr "
-        "and the exit code separately. The command gets no terminal and no stdin, and the user "
-        "does not see it in their terminals. At the deadline the local process is stopped. SSH "
-        "environments only work with key authentication; for password-authenticated hosts, or "
-        "for anything interactive or that the user should watch, use a shared terminal "
-        "(terminal_run). The result states the execution target."
+        "Run without a terminal. Returns target, stdout, stderr and exit code. SSH uses a fresh "
+        "channel on the shared login or OpenSSH key authentication. Use terminal_run for "
+        "existing shell state, sudo or visible work."
     )
     input_model = ExecCommandInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_EXEC})
@@ -1316,12 +1318,19 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
             "작업 디렉터리": cwd or "(환경 기본 위치)",
             "명령": args.command,
         }
+        if args.stdin_file is not None:
+            details["표준 입력 (Workspace 파일)"] = args.stdin_file
         family = self._environment_family(args.environment_id)
         return _CommandCall(
             details,
             args.command,
             family,
-            where=(args.environment_id, cwd),
+            where=(
+                args.environment_id,
+                cwd,
+                args.stdin_file,
+                environment.connection_version if environment else None,
+            ),
             disks=self._disks(args.environment_id),
         )
 
@@ -1333,7 +1342,13 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
             timeout = _command_wait(args.timeout_seconds, environment)
             cwd = args.cwd or self._default_cwd(environment)
             result = await services.exec.run(
-                args.environment_id, args.command, cwd=cwd, timeout=timeout
+                args.environment_id,
+                args.command,
+                cwd=cwd,
+                timeout=timeout,
+                stdin_file=(self._scope.workspace_path, args.stdin_file)
+                if args.stdin_file is not None
+                else None,
             )
         except StudioError as exc:
             raise _tool_error(exc) from exc
@@ -1342,93 +1357,6 @@ class ExecCommandTool(_CommandTool[ExecCommandInput]):
 
 
 # --- 산출물 ---
-
-
-class SshUploadInput(BaseModel):
-    model_config = ConfigDict(extra="forbid", frozen=True)
-
-    environment_id: str = Field(pattern=r"^ssh:.+", description="Registered SSH environment id.")
-    source: str = Field(
-        min_length=1,
-        max_length=4096,
-        description="Regular local workspace file, relative path using /, e.g. build/test.bin.",
-    )
-    destination: str = Field(
-        min_length=1,
-        max_length=4096,
-        description="Full POSIX remote file path under / or ~/ in an existing directory.",
-    )
-    overwrite: bool = Field(
-        default=False, strict=True, description="Replace an existing regular file."
-    )
-    executable: bool = Field(
-        default=False, strict=True, description="Give the owner execute permission."
-    )
-
-
-class SshUploadTool(_StudioTool[SshUploadInput]):
-    name = "ssh_upload"
-    description = (
-        "Upload a workspace file to a registered POSIX SSH host without running it. "
-        "Reuses the Studio shared login, including password sessions. Prefer this over scp "
-        "or rsync. Verifies SHA-256. For directories, archive first. Never send secrets. "
-        "Run tests separately with terminal_run."
-    )
-    input_model = SshUploadInput
-    timeout: ClassVar[float | None] = _COMMAND_TOOL_TIMEOUT
-    capabilities: ClassVar[frozenset[str]] = frozenset({CAP_SSH_UPLOAD})
-
-    def __init__(self, scope: WorkspaceScope) -> None:
-        super().__init__(scope)
-        self._uploads: OrderedDict[tuple[str, str], tuple[SshUploadInput, SshHost]] = OrderedDict()
-
-    def _host(self, args: SshUploadInput) -> SshHost:
-        return self._scope.services.environments.get_ssh_host(
-            args.environment_id.removeprefix("ssh:")
-        )
-
-    def approval(self, args: SshUploadInput, ctx: ToolContext) -> ToolApprovalRequest | None:
-        key = (ctx.run_id, ctx.call_id)
-        self._uploads.pop(key, None)
-        try:
-            host = self._host(args)
-        except StudioError:
-            return None
-        self._uploads[key] = (args, host)
-        while len(self._uploads) > _MAX_APPROVED:
-            self._uploads.popitem(last=False)
-        return ToolApprovalRequest(
-            details={
-                "작업": "SSH 파일 전송",
-                "대상": f"{host.name} · {host.destination}",
-                "Workspace 파일": args.source,
-                "원격 파일": args.destination,
-                "기존 파일 교체": "예" if args.overwrite else "아니요",
-                "실행 권한": "소유자" if args.executable else "없음",
-            }
-        )
-
-    async def run(self, args: SshUploadInput, ctx: ToolContext) -> str:
-        approved = self._uploads.pop((ctx.run_id, ctx.call_id), None)
-        try:
-            if approved != (args, self._host(args)):
-                raise ToolError(
-                    "Upload target changed or approval expired. Request approval again."
-                )
-            size, digest = await self._scope.services.deployments.upload(
-                self._scope.workspace_path,
-                args.environment_id,
-                args.source,
-                args.destination,
-                overwrite=args.overwrite,
-                executable=args.executable,
-            )
-        except StudioError as exc:
-            raise _tool_error(exc) from exc
-        return (
-            f"Uploaded {size} bytes to {args.environment_id} {args.destination}. "
-            f"SHA-256 verified: {digest}. No program was started."
-        )
 
 
 class ArtifactListTool(_StudioTool[NoInput]):
@@ -1629,7 +1557,14 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
             command,
             family,
             unknown_line=left_over[0] if left_over else None,
-            where=(artifact.environment_id, cwd, args.mode, args.terminal_id, line),
+            where=(
+                artifact.environment_id,
+                cwd,
+                args.mode,
+                args.terminal_id,
+                line,
+                environment.connection_version if environment else None,
+            ),
             terminal_id=terminal_id,
             test_devices=test_devices,
             disks=self._disks(artifact.environment_id),
@@ -1706,7 +1641,8 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
             # 새 SSH 터미널은 로그인 프롬프트부터 나오므로 명령이 비밀번호 입력으로 들어간다.
             raise ToolError(
                 "This artifact runs on an SSH host. Pass terminal_id of a terminal that is "
-                'already logged in to that host, or use mode "capture" (key authentication only).'
+                'already logged in to that host, or use mode "capture" with a shared login '
+                "or OpenSSH key authentication."
             )
         return await self._scope.services.terminals.create(
             artifact.environment_id,
@@ -1725,14 +1661,13 @@ def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[
         TerminalRunTool(scope),
         TerminalSendInputTool(scope),
         ExecCommandTool(scope),
-        SshUploadTool(scope),
         ArtifactListTool(scope),
         ArtifactProposeTool(scope),
         ArtifactRunTool(scope),
     ]
     if defer_loading:
         for tool in tools:
-            if tool.name.startswith(("terminal_", "artifact_")) or tool.name == "ssh_upload":
+            if tool.name.startswith(("terminal_", "artifact_")):
                 tool.defer_loading = True  # pyright: ignore[reportAttributeAccessIssue]
     return tools
 

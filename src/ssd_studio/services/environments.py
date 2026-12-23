@@ -9,6 +9,8 @@ from __future__ import annotations
 import asyncio
 import base64
 import glob
+import hashlib
+import json
 import logging
 import os
 import re
@@ -570,6 +572,9 @@ class EnvironmentService:
             if host.remote_shell == "cmd":
                 command = _single_cmd_line(command)
             remote = _with_remote_cwd(host.remote_shell, command, cwd)
+            shared = self.ssh_shared_launch(environment_id, remote)
+            if shared is not None:
+                return shared
             argv = [
                 self._require_ssh(),
                 "-o",
@@ -716,6 +721,9 @@ def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
         location="remote",
         detail=detail if ssh else f"{detail} (ssh 클라이언트 없음)",
         available=ssh is not None,
+        connection_version=hashlib.sha256(
+            json.dumps(_ssh_connection_settings(host), sort_keys=True).encode()
+        ).hexdigest(),
         shared_login=host.shared_login,
         openssh_only=host.openssh_only,
     )
