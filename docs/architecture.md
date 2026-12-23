@@ -1547,14 +1547,27 @@ SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSL
 쓴다. client_context.db_source_id와 선택적 db_markdown(Workspace 상대 .md 경로 배열)을
 전송 시 고정하고 실행 중 소스 변경을 잠근다. 연결한 Markdown은 WorkspaceFilesService로만
 읽고 참고 자료로 취급한다. Workspace별로 최대 4개, 합계 8,000자다.
-모델에는 db_plan(action: schema | draft, table?, sql?) 하나만
-제공하고 소스 지정·실행·파일·셸·웹 도구를 주지 않는다. schema는 스키마와 연결한 문서,
-draft는 {draft_id}를 반환한다. UI는 tool_call_completed에서 draft_id를 받아 현재 소스와
-일치하는 초안을 불러온다. 모델에는 접속 정보·비밀과 결과 행을 보내지 않는다.
+모델에는 db_plan(action: schema | relations | draft, table?, search?, sql?) 하나만 제공한다.
+요청 시작 시 고정한 db_source_id만 사용하며 소스 지정·실행·파일·셸·웹 도구를 주지 않는다.
+아래 조합 외의 인자는 거절한다. 메타데이터 응답은 JSON으로 최대 15,000자이며 일부를
+생략하면 truncated를 true로 표시한다.
+
+- schema는 기본 테이블 목록과 연결한 Markdown을 반환한다. search를 주면 §12.7의 전체
+  스키마 검색을 사용하고, table을 주면 정확한 이름으로 열을 조회한다. 둘은 함께 쓸 수 없다.
+- relations는 table이 필수다. 같은 스키마에서 해당 테이블이 참조하거나 해당 테이블을
+  참조하는 외래 키를 {relations:[{constraint_name,table,referenced_table,
+  columns:[{column,referenced_column}]}],truncated:boolean}로 반환한다. table이 참조하는
+  쪽이고 referenced_table이 참조 대상이다. 제약 조건마다 선언 순서대로 열 쌍을 묶고
+  DB 행 한도나 응답 길이를 넘는 제약 조건은 통째로 생략한다.
+- draft는 읽기 전용 SELECT 한 문장을 sql로 받아 검증 후 {draft_id}를 반환한다.
+  UI는 tool_call_completed에서 draft_id를 받아 현재 소스와 일치하는 초안을 불러온다.
+  실행은 §12.1의 사용자 승인이 필요하다. 모델에는 접속 정보·비밀과 결과 행을 보내지 않는다.
 
 DbHub는 db_system_prompt(kind)로 영문 DB 전용 공통 지침과 선택된 제공자의 도구 사용법만
 조합한다. Claude는 mcp__host__db_plan, Codex는 동적 도구 db_plan, Local LLM과 OpenAI 호환
 런타임은 db_plan의 함수 인자를 안내한다. 일반 Studio의 개발·파일·셸·위임 지침은 넣지 않는다.
+이름 일부로 검색하고 정확한 이름으로 열을 확인한 뒤 JOIN에 필요한 외래 키를 조회한다.
+복합 키는 모든 열 쌍을 사용하고, 관계를 확인할 수 없거나 후보가 여러 개면 사용자에게 묻는다.
 
 ### 12.3 네트워크 설정
 
@@ -1575,9 +1588,15 @@ truncated:boolean} 또는 null, plan_error는 안전한 오류 메시지 또는 
 Oracle PLAN_TABLE에는 쓰지 않는다. 권한 부족 등 계획 조회 실패는 결과 표를 지우지 않는다.
 POST /relations {source_id}는 같은 스키마의 외래 키를
 {relations:[{table,column,referenced_table,referenced_column}],truncated:boolean}로 반환한다.
-UI는 선택한 테이블을 중심으로 연결된 테이블과 열을 표시한다. DB 에이전트에는 두 동작을 제공하지 않는다.
-드라이버의 execute_query(..., *, include_plan=False)는 DbResult, inspect_relations(source,
-network)는 DbRelations를 반환한다. DbResult는 DbGrid를 확장하며 plan은 DbGrid | None이다.
+UI는 선택한 테이블을 중심으로 연결된 테이블과 열을 표시한다. 실행 계획은 UI에서만 요청한다.
+드라이버의 execute_query(..., *, include_plan=False)는 DbResult를 반환한다.
+DbResult는 DbGrid를 확장하며 plan은 DbGrid | None이다.
+
+DbService.relations(source_id, table=None)와 inspect_relations(source, network, table=None)는
+DbRelations를 반환한다. REST는 table 없이 기존 열 쌍 목록을 받는다. 에이전트가 table을 주면
+양쪽 테이블 이름에 조건을 바인딩한 뒤 제약 조건과 열 순서로 정렬해 최대 1,000쌍을 읽는다.
+한 쌍을 추가로 확인해 마지막 제약 조건이 잘리면 그 제약 조건 전체를 제외한다.
+그룹화에 쓰는 제약 조건 이름은 내부적으로만 전달하고 REST 응답에는 넣지 않는다.
 
 ### 12.5 Oracle 식별자와 결과 수명
 
@@ -1625,4 +1644,4 @@ MySQL은 LIMIT 50, Oracle은 FETCH FIRST 50 ROWS ONLY를 붙이고 정렬은 지
 소스가 무효화되면 초안을 발급하지 않는다. Oracle 조회 범위와 기존 식별자 제한을 유지한다.
 UI는 소스가 바뀐 뒤 이전 초안을 열지 않는다. 확인창에 소스와 실제 SQL을 표시하고 사용자가
 승인할 때만 /execute로 실행한다. 취소·초안 실패 시 편집 중인 SQL과 결과를 유지한다.
-검색과 미리보기는 인증된 REST로만 제공하며 에이전트 도구 계약은 변경하지 않는다.
+검색은 §12.2의 에이전트도 사용한다. 미리보기는 인증된 REST로만 제공한다.

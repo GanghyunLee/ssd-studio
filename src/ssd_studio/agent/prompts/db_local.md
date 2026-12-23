@@ -1,5 +1,7 @@
-Call only `db_plan`. Use these argument shapes with actual names and SQL.
+Call only `db_plan`. Use actual names and SQL.
 {"action":"schema"}
-{"action":"schema","table":"orders"}
-{"action":"draft","sql":"SELECT COUNT(*) FROM orders"}
-Wait for each tool result. Stop calling tools once you receive `draft_id`.
+{"action":"schema","search":"order_"}
+{"action":"schema","table":"ORDER_ITEMS"}
+{"action":"relations","table":"ORDER_ITEMS"}
+{"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}
+Wait for each result. Stop at `draft_id`.

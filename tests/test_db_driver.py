@@ -279,7 +279,7 @@ def test_real_oracle_parameters_accept_direct_and_proxied_thin_connections() -> 
 def test_relations_restrict_references_to_same_schema(engine: DbEngine) -> None:
     with patch.object(driver, "_connect") as connect:
         cursor = connect.return_value.cursor.return_value
-        cursor.fetchmany.return_value = [("orders", "customer_id", "customers", "id")] * 1001
+        cursor.fetchmany.return_value = [("orders", "customer_id", "customers", "id", "fk")] * 1001
         result = driver.inspect_relations(source(engine), network())
         sql = cursor.execute.call_args.args[0]
         if engine == "mysql":
@@ -295,6 +295,51 @@ def test_relations_restrict_references_to_same_schema(engine: DbEngine) -> None:
             "referenced_table": "customers",
             "referenced_column": "id",
         }
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_relations_bind_both_directions_before_order_and_limit(engine: DbEngine) -> None:
+    table = "order_'items"
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.fetchmany.return_value = []
+        result = driver.inspect_relations(source(engine), network(), table)
+        assert result.relations == [] and not result.truncated
+        sql, params = cursor.execute.call_args.args
+        assert params == (table, table) and table not in sql
+        if engine == "mysql":
+            assert "TABLE_SCHEMA = DATABASE() AND REFERENCED_TABLE_SCHEMA = DATABASE()" in sql
+            assert sql.endswith(
+                "AND (TABLE_NAME = %s OR REFERENCED_TABLE_NAME = %s) "
+                "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT 1001"
+            )
+        else:
+            assert "f.R_OWNER = USER" in sql and "p.POSITION = c.POSITION" in sql
+            assert sql.endswith(
+                "AND (c.TABLE_NAME = :1 OR p.TABLE_NAME = :2) "
+                "ORDER BY c.TABLE_NAME, c.CONSTRAINT_NAME, c.POSITION FETCH FIRST 1001 ROWS ONLY"
+            )
+        cursor.fetchmany.assert_called_once_with(1001)
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+@pytest.mark.parametrize("leading", [998, 999, 1000])
+def test_filtered_relations_only_drop_an_unfinished_key(engine: DbEngine, leading: int) -> None:
+    rows = [("items", f"ref{i}", "orders", "id", f"fk{i:04}") for i in range(leading)]
+    rows.extend(
+        [
+            ("items", "store", "orders", "store_id", "fk_order"),
+            ("items", "number", "orders", "id", "fk_order"),
+        ]
+    )
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.fetchmany.return_value = rows[:1001]
+        result = driver.inspect_relations(source(engine), network(), "items")
+        assert result.truncated == (leading > 998)
+        assert len(result.relations) == (999 if leading == 999 else 1000)
+        columns = [r.column for r in result.relations if r.constraint_name == "fk_order"]
+        assert columns == (["store", "number"] if leading == 998 else [])
 
 
 @pytest.mark.parametrize("engine", ["mysql", "oracle"])

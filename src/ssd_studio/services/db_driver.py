@@ -210,33 +210,51 @@ def preview_sql(source: DbSourceInput, network: DbNetwork, table: str) -> str:
     return f"SELECT * FROM {quote}{identifier}{quote} {limit}"
 
 
-def inspect_relations(source: DbSourceInput, network: DbNetwork) -> DbRelations:
+def inspect_relations(
+    source: DbSourceInput, network: DbNetwork, table: str | None = None
+) -> DbRelations:
     with _cursor(source, network) as cursor:
         if source.engine == "mysql":
-            cursor.execute(
-                "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME "
+            sql = (
+                "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, "
+                "CONSTRAINT_NAME "
                 "FROM information_schema.KEY_COLUMN_USAGE WHERE TABLE_SCHEMA = DATABASE() "
-                "AND REFERENCED_TABLE_SCHEMA = DATABASE() "
-                "ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT 1001"
+                "AND REFERENCED_TABLE_SCHEMA = DATABASE()"
             )
+            if table is not None:
+                sql += " AND (TABLE_NAME = %s OR REFERENCED_TABLE_NAME = %s)"
+            sql += f" ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT {MAX_ROWS + 1}"
         else:
             # Position, not column name, pairs the members of composite keys.
-            cursor.execute(
-                "SELECT c.TABLE_NAME, c.COLUMN_NAME, p.TABLE_NAME, p.COLUMN_NAME "
+            sql = (
+                "SELECT c.TABLE_NAME, c.COLUMN_NAME, p.TABLE_NAME AS REFERENCED_TABLE_NAME, "
+                "p.COLUMN_NAME AS REFERENCED_COLUMN_NAME, c.CONSTRAINT_NAME "
                 "FROM SYS.USER_CONSTRAINTS f JOIN SYS.USER_CONS_COLUMNS c "
                 "ON c.CONSTRAINT_NAME = f.CONSTRAINT_NAME JOIN SYS.USER_CONS_COLUMNS p "
                 "ON p.CONSTRAINT_NAME = f.R_CONSTRAINT_NAME AND p.POSITION = c.POSITION "
-                "WHERE f.CONSTRAINT_TYPE = 'R' AND f.R_OWNER = USER "
-                "ORDER BY c.TABLE_NAME, c.CONSTRAINT_NAME, c.POSITION"
+                "WHERE f.CONSTRAINT_TYPE = 'R' AND f.R_OWNER = USER"
             )
-        records = cursor.fetchmany(MAX_ROWS + 1)
-        return DbRelations(
-            relations=[
-                DbRelation(table=t, column=c, referenced_table=rt, referenced_column=rc)
-                for t, c, rt, rc in records[:MAX_ROWS]
-            ],
-            truncated=len(records) > MAX_ROWS,
-        )
+            if table is not None:
+                sql += " AND (c.TABLE_NAME = :1 OR p.TABLE_NAME = :2)"
+            sql += (
+                " ORDER BY c.TABLE_NAME, c.CONSTRAINT_NAME, c.POSITION"
+                f" FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+            )
+        cursor.execute(sql, (table, table) if table is not None else None)
+        relations = [
+            DbRelation(
+                table=t, column=c, referenced_table=rt, referenced_column=rc, constraint_name=name
+            )
+            for t, c, rt, rc, name in cursor.fetchmany(MAX_ROWS + 1)
+        ]
+        truncated = len(relations) > MAX_ROWS
+        if truncated:
+            overflow = relations.pop()
+            # The ERD keeps its flat row limit. A JOIN must never use part of a key.
+            if table is not None:
+                while relations and relations[-1].constraint_key == overflow.constraint_key:
+                    relations.pop()
+        return DbRelations(relations=relations, truncated=truncated)
 
 
 def _cell(value: Any) -> str | None:

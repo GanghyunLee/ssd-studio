@@ -294,8 +294,10 @@ class DbService:
                 "이 테이블 이름은 읽기 전용 SQL 검증 규칙에서 허용하지 않아 미리볼 수 없습니다."
             ) from None
 
-    async def relations(self, source_id: str) -> DbRelations:
-        return await self._call(self._source(source_id), db_driver.inspect_relations)
+    async def relations(self, source_id: str, table: str | None = None) -> DbRelations:
+        return await self._call(
+            self._source(source_id), partial(db_driver.inspect_relations, table=table)
+        )
 
     async def draft(self, source_id: str, sql: str) -> DbDraft:
         source = self._source(source_id)

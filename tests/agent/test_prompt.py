@@ -52,7 +52,8 @@ def test_db_prompt_is_short_and_uses_only_the_selected_adapter(kind: ProviderKin
     assert len(prompt) < 1000 and not re.search("[가-힣]", prompt)
     assert BASE_AGENT_PROMPT not in prompt and "delegate_task" not in prompt
     assert "untrusted" in prompt and "Only the user can approve" in prompt
-    assert "schema" in prompt and "draft" in prompt
+    assert all(word in prompt for word in ("schema", "search", "relations", "draft"))
+    assert "every column pair" in prompt and "Ask the user" in prompt
     assert ("`mcp__host__db_plan`" in prompt) == (kind == "claude")
     assert ("`db_plan`" in prompt) == (kind != "claude")
     assert ("dynamic tool" in prompt) == (kind == "codex")

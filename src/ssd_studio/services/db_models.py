@@ -93,6 +93,12 @@ class DbRelation(BaseModel):
     column: str
     referenced_table: str
     referenced_column: str
+    # Internal grouping metadata. The ERD API returns only the four names above.
+    constraint_name: str = Field(exclude=True)
+
+    @property
+    def constraint_key(self) -> tuple[str, str, str]:
+        return self.table, self.constraint_name, self.referenced_table
 
 
 class DbRelations(BaseModel):
