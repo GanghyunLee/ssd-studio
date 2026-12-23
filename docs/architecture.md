@@ -179,7 +179,7 @@ Environment { id, kind, label, location, detail, available }
 SshHost     { id, name, host, port, user, identity_file?, shared_login?: boolean, remote_shell: "posix"|"powershell"|"cmd" }
 Terminal    { id, title, environment: Environment, workspace_id?, cwd?, status: "running"|"exited",
               exit_code?, created_at, controller: "none"|"user"|"agent", agent_command?,
-              test_devices: string[], test_devices_version: int, require_disk_inventory: bool (7.4),
+              test_devices: string[], test_devices_version: int, require_disk_inventory: bool, disk_allowlist_enabled: bool (7.4),
               artifact_id?, command?, shell_command?, artifact_run?, artifact_rerun?, artifact_ready,
               state_version: int }
             artifact_id가 있으면 전용 산출물 터미널이다(9.3). shell_command는 5.2의 추적 상태다.
@@ -264,7 +264,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | DELETE | `/terminals/{id}` | 세션 종료 |
 | POST | `/terminals/{id}/takeover` | 사용자가 에이전트로부터 제어권 회수 `{interrupt: bool}` |
 | POST | `/terminals/{id}/rerun` | 같은 산출물 터미널에서 최초 실행에 사용한 명령을 다시 실행 → `Terminal`. 셸의 프롬프트 복귀가 확인된 탭만 받는다. 준비되지 않았으면 409 `terminal_busy`, 같은 탭 실행을 지원하지 않으면 409 `rerun_unsupported` |
-| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int, disks_version?: int, require_disk_inventory?: bool}` → `Terminal`. 허용 디스크 목록 전체와 선택적으로 목록 확인 설정을 바꾼다. 새 셸은 목록 확인이 켜진다. `version`은 화면이 본 `test_devices_version`이다. `disks_version`은 화면의 조회 버전이고, 최신 성공 목록과 다르면 409 `disks_changed`다. 접속 설정 변경 전에 연 SSH 터미널은 409 `environment_changed`, 산출물 터미널은 409 `not_shell_terminal`이다. |
+| PUT | `/terminals/{id}/test-devices` | `{devices: string[], version: int, disks_version?: int, require_disk_inventory?: bool, disk_allowlist_enabled?: bool}` → `Terminal`. 허용 디스크 목록 전체와 선택적으로 목록 확인 설정을 바꾼다. 새 셸은 허용 디스크와 디스크 목록 확인이 모두 꺼져 있다. require_disk_inventory를 생략하면 해당 셸의 설정을 유지한다. PUT에서 disk_allowlist_enabled를 생략하면 기존 지정 요청과 호환되도록 켠다. `version`은 화면이 본 `test_devices_version`이다. `disks_version`은 화면의 조회 버전이고, 최신 성공 목록과 다르면 409 `disks_changed`다. 접속 설정 변경 전에 연 SSH 터미널은 409 `environment_changed`, 산출물 터미널은 409 `not_shell_terminal`이다. |
 | GET | `/terminals/{id}/output` | `?lines=` → `{text}` (ANSI 제거) |
 | GET | `/projects/{id}/artifacts` | `Artifact[]` |
 | POST | `/projects/{id}/artifacts` | `{name, kind?, path?, command?, environment_id, args?, cwd?, description?}` → `Artifact`. 검증은 9.1 |
@@ -563,7 +563,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 
   | Provider | 표시 | 권한 모드 | 게이트 | 일반 요청 | `force` 요청 |
   |---|---|---|---|---|---|
-  | Local LLM·OpenAI 호환 | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
+  | Local LLM·OpenAI 호환·Codex | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
   | | 모두 허용 | `bypassPermissions` | `bypass` | 묻지 않고 실행 | 묻는다 |
   | | 계획 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
   | Claude | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
@@ -581,7 +581,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
   | `줄에 남은 입력` | 그 터미널에 에이전트가 보낸 글이 남아 있을 때 끝 400자(7.6) |
   | `경고` | op가 있을 때. 장치 도구 op가 있으면 "저장 장치의 데이터를 지우거나 바꿀 수 있습니다. 대상 장치를 확인하세요.", 판정 불가(`?`) op뿐이면 "이 명령이 저장 장치에 쓰는지 확인할 수 없습니다. 쓰기 대상을 확인하세요." |
   | `사유` | op마다 "사유 (대상: …)", 대상이 없으면 "(대상 모름)", 일부만 알면 ", 그 밖에 모르는 대상"을 붙인다. 허용 디스크 지정을 적용할 수 있으면 대상마다 `[허용 디스크]` 또는 `[지정 안 됨]`을 붙인다. 장치 도구 op가 앞, 판정 불가 사유가 뒤 |
-  | `허용 디스크` | 공유 셸의 op가 있을 때: `지정: …`(모두 포함이면 "— 모든 대상이 지정에 포함됨(모두 허용 모드에서는 묻지 않음)"), `지정 없음`, `적용 안 함: <까닭>`. 대화형 컨테이너·VM 진입이면 판정과 무관하게 "실행하면 이 터미널의 허용 디스크 지정을 지운다" |
+  | `허용 디스크` | 허용 디스크를 켠 공유 셸의 op가 있을 때: `지정: …`(모두 포함이면 "— 모든 대상이 지정에 포함됨(모두 허용 모드에서는 묻지 않음)"), `지정 없음`, `적용 안 함: <까닭>`. 대화형 컨테이너·VM 진입이면 판정과 무관하게 "실행하면 이 터미널의 허용 디스크 지정을 지운다" |
 
 - 실행 직전 재판정: 승인을 요청할 때 (분류한 문자열, op 집합, 실행 대상, `force`, 파괴적이면 허용 디스크 설정 버전)을 Tool 인스턴스에 호출별로 기록한다(최근 256개). 실행을 시작할 때(터미널 제어를 얻거나 프로세스를 띄우기 전) 같은 값을 다시 만들어 비교하고, 다음 중 하나면 실행하지 않고 다시 호출해 새 승인을 받으라는 오류를 모델에 돌려준다.
   - 명령 줄이나 실행 대상(실행 환경, 작업 디렉터리, 터미널, 그 터미널에 남은 입력, 산출물 실행 방식)이 바뀜
@@ -595,11 +595,15 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 
 ### 6.2 질문·계획·할 일
 
-agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, agent-loom `docs/architecture.md` 12장)와 응답 카드를 그대로 쓴다.
+agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, agent-loom `docs/architecture.md` 12장)를 쓴다. Studio는 `ChatPanel`의 `requestPopups`를 켠다.
+
+- 도구 승인과 질문은 대화 스크롤과 독립된 입력창 위 팝업으로 표시한다. 터미널과 권한 설정은 계속 쓸 수 있다. 숨은 대화는 기존 응답 대기 표시를 유지하고 해당 대화로 돌아올 때 팝업이 보인다. 여러 요청은 전환할 수 있다. 접기와 Esc는 응답을 전송하지 않는다. 처리·만료·취소 시 대기 팝업에서 제외한다.
+- 질문은 한 페이지에 하나씩 표시한다. 이전·다음으로 이동하거나 팝업을 접어도 선택, 기타 입력과 메모를 보존한다. 마지막 답변까지 작성한 뒤 한 번에 제출한다. 전체 건너뛰기는 질문 묶음 전체에 적용한다. 계획 검토와 처리된 질문 기록은 기존 표시를 유지한다.
 
 - 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
 - 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
 - Loop Provider는 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣고 질문 길이 한도를 1999자로 표시한다. 중첩 스키마와 길이 한도를 처리하는 로컬 서버의 문법 생성기와 호환하기 위해서다(agent-loom 12.9).
+- Claude의 일반과 모두 허용 사이에서 직접 권한을 바꾸면 현재 대화의 실행 중인 Run에도 즉시 적용한다. 실행 중인 세션·Run ID로 agent-loom의 `POST /api/sessions/{session_id}/runs/{run_id}/permission-mode`에 `{mode}`를 보낸다. SDK 확인 후 일반 Studio 승인 대기는 모두 허용에서 해제하고 자체 셸 승인 대기는 명령 정책이 다시 허용한 경우만 해제한다. 강제 승인과 질문은 그대로 둔다. 적용 실패는 화면에 알린다. 계획 모드 종료는 계획 승인으로만 가능하다.
 - 계획 승인 뒤 이어 갈 모드는 그 Provider가 노출한 모드에서 `plan`을 뺀 것이다. Claude는 `default`·`acceptEdits`, Local·OpenAI 호환은 `default`·`bypassPermissions`이고 표시는 둘 다 "일반"·"모두 허용"이다.
 - 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
 - `onPlanRequestChange`로 전송 중·실패와 처리 결과를 중앙에 반영한다. 중앙에 **계속 계획 요청됨** 상태의 요청 카드가 열려 있고 같은 실행에서 다른 대기 계획이 오면 새 계획으로 전환한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 **크게 보기**로 초점이 돌아간다. 해당 버튼을 쓸 수 없으면 에이전트 제목으로, 패널이 접혀 있으면 패널 열기 버튼으로 돌아간다. 대화 변경 시 초점이 중앙 화면에 있으면 같은 대체 위치로 돌려준다.
@@ -705,8 +709,9 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 ### 7.1 허용 디스크와 목록 확인
 
-- 사용자는 로컬·WSL·SSH 셸마다 허용 디스크를 지정한다. 새 셸은 허용 목록이 비어 있고 목록 확인이 켜져 있다. 이전 `studio.json`의 실행 환경 역할 필드는 읽을 때 무시한다.
-- 목록 확인이 켜져 있으면 현재 성공 목록에서 장치 식별값을 확인해 선택한 대상만 승인 생략에 쓴다. 조회 중·미조회·실패 및 식별값 없이 고른 대상은 `모두 허용`에서도 승인한다. 경로를 직접 입력한 항목은 목록에서 다시 선택해야 확인된다.
+- 사용자는 로컬·WSL·SSH 셸마다 허용 디스크를 지정한다. 새 셸은 허용 디스크가 꺼져 있다(`disk_allowlist_enabled=false`). 모두 허용 모드에서는 장치 작업 대상이 캐시에서 시스템 디스크로 확인될 때만 추가 승인을 받는다. 대상 불명, 판정 불가, 목록 미조회만으로 묻지 않는다. 이전 `studio.json`의 실행 환경 역할 필드는 읽을 때 무시한다.
+- 허용 디스크를 켜면 아래 제한이 추가된다. 끄면 지정과 목록 확인 설정은 세션에 남지만 승인 판정에는 쓰지 않는다. 지정 자동 해제는 기능을 끄지 않는다.
+- 허용 디스크 사용 중 목록 확인이 켜져 있으면 현재 성공 목록에서 장치 식별값을 확인해 선택한 대상만 승인 생략에 쓴다. 조회 중·미조회·실패 및 식별값 없이 고른 대상은 `모두 허용`에서도 승인한다. 경로를 직접 입력한 항목은 목록에서 다시 선택해야 확인된다.
 - 목록 확인을 끄면 사용자가 직접 지정한 경로도 기존의 문자열 및 별칭 규칙으로 판정할 수 있다. 시스템 디스크가 확인된 경우와 대상이 불명확하거나 허용되지 않은 경우는 승인한다. 목록 확인과 허용 목록은 셸의 수명 동안만 유지하며 같은 버전으로 수정한다.
 
 ### 7.2 명령 분류기 (`ssd_studio.safety`)
@@ -843,8 +848,8 @@ def system_disk(target: str, disks: DiskIndex | None) -> str | None   # 시스�
 
 ### 7.4 터미널별 허용 디스크
 
-- 사용자는 하단 도크의 **허용 디스크** 화면에서 활성 셸의 목록을 바꾼다. 목록 확인은 새 셸에서 기본으로 켜진다. 목록과 설정은 터미널 세션에 저장하며 브라우저 WebSocket이 재접속해도 유지한다. 새 셸에는 이전 목록을 넘기지 않는다.
-- `PUT /terminals/{id}/test-devices`에서 `devices`와 `version`을 보낸다. 설정을 바꿀 때는 `require_disk_inventory`를 함께 보내고, 성공한 목록에서 새 항목을 고를 때는 화면이 본 `disks_version`을 함께 보낸다. 지정·해제·설정 변경은 같은 버전을 올린다. 오래된 터미널 버전(`test_devices_changed`)이나 조회 버전(`disks_changed`)은 409다.
+- 사용자는 하단 도크의 **허용 디스크** 화면에서 활성 셸의 목록을 바꾼다. 새 셸에서 허용 디스크를 처음 켜도 **디스크 목록 확인**은 꺼져 있다(`require_disk_inventory=false`). 사용자가 직접 켠 설정은 같은 셸에서 허용 디스크를 껐다 켜도 유지한다. 목록과 설정은 터미널 세션에 저장하며 브라우저 WebSocket이 재접속해도 유지한다. 새 셸에는 이전 목록을 넘기지 않는다.
+- `PUT /terminals/{id}/test-devices`에서 `devices`와 `version`을 보낸다. 설정을 바꿀 때는 `disk_allowlist_enabled` 또는 `require_disk_inventory`를 함께 보내고, 성공한 목록에서 새 항목을 고를 때는 화면이 본 `disks_version`을 함께 보낸다. 지정·해제·설정 변경은 같은 버전을 올린다. 오래된 터미널 버전(`test_devices_changed`)이나 조회 버전(`disks_changed`)은 409다.
 - 앞뒤 공백을 제거하고 중복을 없앤다. 빈 값, 제어 문자, 256자 초과는 `invalid_test_device`, 32개 초과는 `too_many_test_devices`로 거부한다. 산출물 터미널은 `not_shell_terminal`, 접속 설정을 바꾸기 전에 연 SSH 셸은 `environment_changed`, 종료된 터미널은 `terminal_exited`로 거부한다.
 - 각 허용 장치에 대해 모델과 일련번호 또는 WWN·UniqueId로 식별 정보를 기록한다. 파티션·하위 장치는 아래 디스크 전부를 사용한다. 컨트롤러는 자체 식별 정보를 사용한다. 조회 성공 목록을 보고 추가한 이름에 식별 정보가 있으면 목록 확인용으로 기록한다. 목록 확인을 끄고 경로를 직접 입력한 기존 항목을 확인된 항목으로 바꾸려면 목록에서 다시 선택한다.
 - 직접 입력한 새 경로의 식별 정보는 다음 조회에서 채운다. 직전 설정에서 남긴 이름의 기록은 이어받는다. 삭제와 스위치 변경은 기록을 유지한다. 별칭 대응에는 성공한 현재 목록이 필요하다. 목록 확인을 켰다면 조회 진행 중에도 승인을 생략하지 않는다.
@@ -863,7 +868,7 @@ class CommandDecision:
     force: bool                    # "모두 허용"에서도 묻는다
     clear_designation: bool        # 대화형 container hop. 실행하면 그 터미널의 지정을 지운다
     covered: frozenset[str]        # 허용 목록에 포함된 대상(카드 표시용)
-    designation_applies: bool      # designated가 None이 아님(카드 표시용)
+    designation_applies: bool      # 적용 가능한 지정이 있음(카드 표시용)
     clear_reason: Literal["container_hop", "remote_hop"] = "container_hop"  # 지울 때 이벤트 사유
     designation_used: bool = False # op가 있는데 지정 덕에 force가 아님. 쓰기 직전 확인을 건다
     system: frozenset[str] = frozenset()   # 시스템 디스크에 걸린 op 대상(`system_disk`)
@@ -879,7 +884,8 @@ def decide(risk: CommandRisk, designated: Sequence[str] | None, disks: DiskIndex
 | `hops`에 interactive `container`가 있음 | `clear_designation` |
 | op 없음 | `force=False` |
 | 대상 중 하나라도 시스템 디스크 | `force=True` |
-| 적용 가능한 허용 목록이 비었거나 대상이 누락·불명확함 | `force=True` |
+| 시스템 디스크 대상 없음, 허용 디스크 꺼짐 또는 공유 셸 밖(`designated=None`) | `force=False` |
+| 허용 디스크 켜짐, 적용 가능한 지정이 없거나(`designated=()`) 대상이 누락·불명확함 | `force=True` |
 | 목록 확인 켜짐 | 최신 조회가 진행 중이거나 실패했거나 목록에서 식별해 지정한 디스크가 아니면 `force=True`다. 모든 대상이 성공 목록의 포함 관계로 검증되면 `force=False`다. |
 | 목록 확인 꺼짐, 모든 대상이 허용 목록에 포함됨 | 문자열·별칭 규칙(7.3)으로 `force=False` |
 
@@ -902,7 +908,7 @@ Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. �
 
 쓰기 직전 확인: 지정 덕에 묻지 않은 호출(`designation_used`)은 판정과 실제 입력 사이에 대기(사용자 입력이 멎기를 기다림, Ctrl-C 뒤 정리, 쓰기 락)가 있으므로, 입력 직전에 판정 때의 지정 버전과 사용자 조작 횟수가 그대로이고 프롬프트 확인이 있는지 다시 본다(`WriteGuard`). 서비스의 쓰기 락 안에서 한 번 보고, PTY 쓰기 스레드가 PTY가 쓰기 가능해진 뒤 조각마다 세션의 상태 lock 안에서 다시 보고 그 조각을 쓴다. 지정·설정 변경과 사용자 조작도 같은 lock 안에서 버전·횟수를 올린다. 그래서 출력이 많아 쓰기가 늦어져도, 지정 해제는 아직 터미널에 써지지 않은 명령에 적용된다. 이미 실행 중인 명령은 멈추지 않는다. 중간에 어긋나면 남은 조각을 쓰지 않고, 이미 쓴 앞부분은 끝의 Enter 전이므로 Ctrl-C로 버리고 프롬프트 확인을 없앤다. 어긋나면 `approval_stale`(409)로 끝나며, 모델에는 "Nothing was typed … call the tool again to get a fresh approval"을 돌려준다. `terminal_run`, `terminal_send_input`, `artifact_run`(터미널 실행)에 건다. 대화형 컨테이너 진입과 지정에 기댄 op가 한 호출에 같이 있으면 지정을 지우면서 버전이 올라 이렇게 거부된다. 다시 부르면 지정이 비어 있어 묻는다.
 
-- `remote` hop: `approval()`이 None을 돌려 묻지 않고, `run()`이 실행하지 않고 "등록된 SSH 실행 환경으로 터미널을 열어(`terminal_open`) 거기서 실행하라"는 안내(`remote_hop_message`)를 모델에 돌려준다. 모든 권한 모드에서 같다. `terminal_run`, `terminal_send_input`, `exec_command`에 적용한다. `artifact_run`은 예외다: 사용자가 등록한 명령이라 거부하지 않고(에이전트 명령을 고정해 만든 `command` 산출물도 사용자가 대화 상자에서 저장한 것이다. 에이전트가 산출물을 만드는 경로는 없다, 9.4), 그 호출에는 허용 디스크 지정을 적용하지 않으며 원격 안쪽 op는 대상을 모르는 op라 위험하면 묻는다(`force`). 공유 터미널에서 실행하면 원격 셸이 남을 수 있으므로(대화형 접속, 시한 초과) 대화형 container hop처럼 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`remote_hop`)를 보낸다. `scp`·`rsync`는 hop이 아니므로 막지 않는다.
+- `remote` hop: `approval()`이 None을 돌려 묻지 않고, `run()`이 실행하지 않고 "등록된 SSH 실행 환경으로 터미널을 열어(`terminal_open`) 거기서 실행하라"는 안내(`remote_hop_message`)를 모델에 돌려준다. 모든 권한 모드에서 같다. `terminal_run`, `terminal_send_input`, `exec_command`에 적용한다. `artifact_run`은 예외다: 사용자가 등록한 명령이라 거부하지 않고(에이전트 명령을 고정해 만든 `command` 산출물도 사용자가 대화 상자에서 저장한 것이다. 에이전트가 산출물을 만드는 경로는 없다, 9.4), 그 호출에는 허용 디스크 지정을 적용하지 않으며 원격 안쪽 op는 대상 모름으로 판정한다. 공유 터미널에서 실행하면 원격 셸이 남을 수 있으므로(대화형 접속, 시한 초과) 대화형 container hop처럼 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`remote_hop`)를 보낸다. `scp`·`rsync`는 hop이 아니므로 막지 않는다.
 - interactive `container` hop: 실행은 한다(op가 있으면 묻는 것은 같다). 재판정을 통과한 뒤 입력하기 전에 그 터미널의 지정을 지우고 `test_devices_cleared`(`container_hop`)를 보낸다. 명령이 셸에 머무는 동안 다른 호출이 지정을 쓰지 못하게 하려고 실행보다 먼저 지운다. 사용자가 거절하면 지정은 남고, 입력 전에 실패하면(`terminal_busy` 등) 지정은 지워진다.
 
 권한 모드별 결과(Studio 명령 Tool):
@@ -910,9 +916,9 @@ Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. �
 | 판정 | 일반 | 모두 허용 | 계획 |
 |---|---|---|---|
 | `remote` hop | 실행하지 않음(묻지 않음) | 실행하지 않음(묻지 않음) | 실행하지 않음 |
-| `remote` hop, `artifact_run` | 묻는다 | op 없으면 묻지 않고 실행, op 있으면 묻는다(`force`) | 실행하지 않음 |
+| `remote` hop, `artifact_run` | 묻는다 | `force`일 때만 묻는다 | 실행하지 않음 |
 | op 없음, `terminal_open` | 묻는다 | 묻지 않고 실행 | 실행하지 않음 |
-| op 있음, `force=False` (모든 대상이 허용 범위에 포함) | 묻는다 | **묻지 않고 실행** | 실행하지 않음 |
+| op 있음, `force=False` | 묻는다 | **묻지 않고 실행** | 실행하지 않음 |
 | op 있음, `force=True` | 묻는다(경고) | **묻는다(경고)** | 실행하지 않음 |
 
 "일반"은 게이트가 언제나 묻는다. 허용 목록과 설정이 차이를 만드는 것은 "모두 허용"뿐이다. 시스템 디스크는 캐시된 목록이 있을 때만 판별한다. 목록이 없으면 지정한 시스템 디스크를 알아보지 못한다(7.8).
@@ -928,7 +934,7 @@ Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. �
 - 줄을 실행하지 않는 제어 입력(기본 키 바인딩 기준): Tab, Ctrl-D, Backspace(`\b`, `\x7f`), 방향키, Home·End, Insert·Delete·PgUp·PgDn. 줄 내용은 바꿀 수 있다(완성, 히스토리 불러오기). 그 밖의 제어 입력(Ctrl-O, 알 수 없는 ESC 시퀀스 등)은 줄을 실행할 수 있다고 본다.
 - 알 수 없는 상태가 되는 때: 제어 입력만 보냈을 때(이것만으로는 판정 불가 op를 더하지 않는다), 보이는 글자와 제어 입력을 한 입력에 섞어 보냈을 때, 이어 붙인 글이 4,096자를 넘었을 때(끝 4,096자만 남긴다), 입력 전송이나 에이전트 명령이 취소되어 무엇이 전달됐는지 모를 때, 사용자가 그 터미널에 입력했거나 제어권을 가져간 상태(`controller=user`)일 때. Ctrl-C만 보내거나 에이전트 명령이 정상 종료할 때까지 이어진다. 그동안에도 아는 만큼의 글로 분류한다(장치 op를 놓치지 않게).
 - 판정 불가(`?` op)를 더하는 때: 보이는 글자와 제어 입력(Ctrl-C 포함)이 한 입력에 섞였을 때, 알 수 없는 상태에서 보이는 글자·줄 끝(`"\x1b[A\r"`처럼 같은 입력 안의 줄 끝 포함)이나 줄을 실행할 수 있는 제어 입력을 보낼 때, 이어 붙인 글이 4,096자를 넘을 때.
-- `terminal_run`과 공유 터미널 산출물 실행: 그 터미널에 에이전트가 보낸 글이 남아 있거나 알 수 없는 상태면 명령 앞에 이어 붙을 수 있으므로 판정 불가로 묻는다. 서비스는 실행 전에 사용자가 치다 만 줄만 지우고 에이전트의 입력은 지우지 않는다.
+- `terminal_run`과 공유 터미널 산출물 실행: 그 터미널에 에이전트가 보낸 글이 남아 있거나 알 수 없는 상태면 명령 앞에 이어 붙을 수 있으므로 판정 불가로 분류한다(승인은 7.5). 서비스는 실행 전에 사용자가 치다 만 줄만 지우고 에이전트의 입력은 지우지 않는다.
 - 승인 카드의 "줄에 남은 입력"은 끝 400자다. 알 수 없는 상태면 "(알 수 없음. 아는 부분: …)"이다.
 - 장치 op가 있는 글을 보낸 뒤에는 비울 때까지 그 터미널의 다음 입력에도 같은 op가 나온다. 셸 줄에 그 글이 더는 없어도 그렇다(의도한 과잉 묻기).
 
@@ -940,9 +946,9 @@ Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. �
 4. 사용자만 만든 이어 쓰기 상태: 에이전트가 아무것도 보내지 않았는데 사용자가 열린 따옴표·이어 쓰기 줄을 남겼으면 `terminal_run`은 이를 보지 못한다.
 5. 실행 시작 검사와 제어권 획득 사이의 틈: 재판정 뒤 서비스가 제어권을 얻기 전에 사용자가 입력할 수 있다. 서비스는 사용자가 치다 만 줄만 지운다.
 6. 에이전트가 보낸 것 밖의 셸 줄 변경(셸 설정·프롬프트 훅, 실행 중인 프로그램)은 보지 않는다.
-7. 터미널 수 한도: 상태를 둔 터미널이 1,024개를 넘으면 모두 버리고, 서버를 다시 시작할 때까지 모든 터미널을 알 수 없는 상태로 본다. 그동안 모든 `terminal_run`과 보이는 글자를 보내는 모든 입력을 묻는다.
+7. 터미널 수 한도: 상태를 둔 터미널이 1,024개를 넘으면 모두 버리고, 서버를 다시 시작할 때까지 모든 터미널을 알 수 없는 상태로 본다. 그동안 모든 `terminal_run`과 보이는 글자를 보내는 모든 입력을 판정 불가로 분류한다.
 8. 닫히거나 끝난 터미널의 상태는 다음 명령 Tool 판정 때 지운다. 터미널 id는 무작위 값이라 다른 터미널에 쓰이지 않는다.
-9. 4,096자 한도: 넘으면 끝 4,096자만 아는 글로 남긴다. 앞부분의 장치 op는 잃을 수 있지만 그 뒤 보이는 입력은 판정 불가로 묻는다.
+9. 4,096자 한도: 넘으면 끝 4,096자만 아는 글로 남긴다. 앞부분의 장치 op는 잃을 수 있지만 그 뒤 보이는 입력은 판정 불가로 분류한다(승인은 7.5).
 10. 과잉 묻기: 시한 초과·사용자 개입·exit code 없이 끝난 에이전트 명령은 줄을 비우지 않는다. 대화형 프로그램에 보낸 답도 줄에 남는다. 장치 op가 있는 글은 비울 때까지 남는다. 셸 종류를 모르면 세 셸의 결과를 합친다.
 
 ### 7.7 Claude 자체 셸 (`Bash`, `PowerShell`)
@@ -952,16 +958,16 @@ Tool은 판정 때마다 캐시에서 목록을 읽고 조회하지 않는다. �
 정책 순서:
 
 1. 셸 종류: `Bash`는 posix(Windows에서는 Git Bash), `PowerShell`은 powershell이다. 모르는 Tool 이름이면 세 셸을 모두 검사한다. 4,000자를 넘는 명령은 다른 스레드에서 분류한다.
-2. `decide(risk, None, disks)`(7.5). `disks`는 `local` machine의 캐시된 목록이다. 자체 셸은 공유 터미널의 허용 목록을 쓰지 않으므로 op가 있으면 `force`다.
+2. `decide(risk, None, disks)`(7.5). `disks`는 `local` machine의 캐시된 목록이다. 모두 허용에서는 시스템 디스크 대상만 묻고, 일반·계획에서는 모든 op에 기존 승인을 적용한다.
    - `refuse` → `deny(remote_hop_message)`
-   - `force` → `ask(사유)`. 사유는 "위험한 장치 작업: <사유> (대상: …)"이고 여러 op는 `; `로 잇는다. 판정 불가뿐이면 "저장 장치에 쓰는지 확인할 수 없음: …"이다. 대상 중 시스템 디스크가 있으면(`local` 캐시된 목록이 있을 때, 7.5) " — 시스템 디스크: <근거>"를 붙인다. 출력할 수 없는 문자는 공백으로 바꾸고 1,000자에서 자른다.
+   - `force` 또는 일반·계획에서 op 있음 → `ask(사유)`. 사유는 "위험한 장치 작업: <사유> (대상: …)"이고 여러 op는 `; `로 잇는다. 판정 불가뿐이면 "저장 장치에 쓰는지 확인할 수 없음: …"이다. 대상 중 시스템 디스크가 있으면(`local` 캐시된 목록이 있을 때, 7.5) " — 시스템 디스크: <근거>"를 붙인다. 출력할 수 없는 문자는 공백으로 바꾸고 1,000자에서 자른다.
    - 그 밖: 권한 모드가 `acceptEdits`면 `allow`, 아니면 None(SDK 기본 흐름).
 3. 대화형 컨테이너 진입은 막지 않는다(지울 지정이 없다).
 
 | 표시 | SDK 권한 모드 | 셸: op 있음 | 셸: `remote` hop | 셸: 그 밖 | Studio Tool 게이트 |
 |---|---|---|---|---|---|
 | 일반 (기본) | `default` | 사유가 붙은 승인 카드 | 거부 | SDK 기본 흐름(읽기 전용 명령은 묻지 않고, 그 밖은 카드) | `ask` |
-| 모두 허용 | `acceptEdits` | 사유가 붙은 승인 카드 | 거부 | 묻지 않고 실행 | `bypass` |
+| 모두 허용 | `acceptEdits` | 시스템 디스크만 승인 카드, 그 외 허용 | 거부 | 묻지 않고 실행 | `bypass` |
 | 계획 | `plan` | 거부(agent-loom이 `ask`를 `deny`로 바꾼다) | 거부 | SDK 계획 모드 규칙(읽기 전용 호출은 실행된다) | `read_only` |
 
 agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider일 때 `WebToolProfile`에 넘긴다. Loop Provider 프로필에는 없다):
@@ -970,7 +976,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 |---|---|
 | `claude_permission_modes`(서버 설정) | `["default", "acceptEdits", "plan"]`. `bypassPermissions`·`auto`는 노출하지 않는다 |
 | `command_policy` | `claude_command_policy(services)` |
-| `permission_mode_labels` | `{"acceptEdits": PermissionModeLabel("모두 허용", "셸 명령과 파일 편집은 묻지 않고, 위험한 장치 작업만 물어요. 다른 호스트로 넘어가는 명령은 막아요.")}` |
+| `permission_mode_labels` | `{"acceptEdits": PermissionModeLabel("모두 허용", "확인된 시스템 디스크 작업과 셸의 허용 디스크 제한에 걸린 작업은 물어요. 다른 호스트로 넘어가는 명령은 막아요.")}` |
 | `host_tool_approval_modes` | `{"acceptEdits": "bypass"}`. Studio Tool도 `force` 요청만 묻는다 |
 
 - 정책은 `async` callable이어야 한다(agent-loom이 생성할 때 검사한다). `ClaudeCommandPolicy.__call__`은 `async def`다.
@@ -984,15 +990,15 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 - **목록은 조회한 때의 모습이다:** 장치 대응과 시스템 디스크 판별은 서버에 캐시된 마지막 목록(5.4)으로 한다. 명령마다 다시 조회하거나 감시하지 않는다. 조회 뒤에 장치를 다시 꽂거나 이름이 바뀌어 다른 장치가 지정한 이름을 얻으면, 다음 조회 전까지 지정은 그 장치를 가리키고 별칭도 옛 대응을 쓴다. 다음 조회에서 바뀐 것이 보이면 지정을 지운다(7.4). 식별값(일련번호·WWN)이 없는 장치와 목록에서 찾지 못한 이름은 바뀜을 알 수 없다.
 - **SSH 호스트가 가리키는 기계:** Studio에서 호스트의 접속 설정을 고치면 목록을 버리고 열린 터미널을 묶지만(5.4), `host`가 `~/.ssh/config`의 별칭이고 그 파일에서 `HostName`만 바꾸면 알지 못한다. 그 machine의 캐시 목록은 다음 조회 전까지 옛 기계의 것이고, 다음 성공한 조회에서 지정 장치의 식별값이 달라야 지정을 지운다.
-- **목록이 없을 때:** 한 번도 조회에 성공하지 못했으면(조회 전, SSH 인증 실패, lsblk 없음·2.27 미만, macOS 등) 문자열 비교만 한다. by-id·mapper 경로와 실제 노드, 디스크 번호와 볼륨 문자를 대응하지 못해 묻고, 시스템 디스크를 판별하지 못해 지정한 시스템 디스크도 "모두 허용"에서 묻지 않는다. 앞서 성공한 뒤 실패했으면 시스템 디스크 판별은 그 마지막 성공 목록으로 하고(그때 뒤로 바뀐 장치는 모른다) 별칭 대응은 하지 않는다.
+- **목록이 없을 때:** 한 번도 조회에 성공하지 못했으면(조회 전, SSH 인증 실패, lsblk 없음·2.27 미만, macOS 등) 시스템 디스크를 판별하지 못한다. 허용 디스크가 꺼진 "모두 허용"에서는 시스템 디스크 쓰기도 승인 없이 실행될 수 있다. 허용 디스크가 켜져 있으면 목록 확인 설정에 따라 승인하거나 문자열 비교를 한다. 앞서 성공한 뒤 실패했으면 시스템 디스크 판별은 그 마지막 성공 목록으로 하고(그때 뒤로 바뀐 장치는 모른다) 별칭 대응은 하지 않는다.
 - **대응하지 않는 이름:** diskpart `volume:N`, `\\.\HarddiskVolumeN`, `/dev/sgN`·`/dev/bsg/*`(SCSI generic). 이런 대상은 문자열이 같을 때만 지정에 포함되고 시스템 디스크로 알아보지 못한다. NVMe 문자 장치 `/dev/ngXnY`는 별칭 대응을 하지 않는다(문자열 규칙만). 시스템 디스크 판별에서는 `/dev/nvmeXnY`로 보고, multipath로 번호가 어긋난 목록에서는 후보 중 하나라도 시스템이면 시스템으로 보며 컨트롤러 규칙으로 포함하지 않는다(7.3).
 - **시스템 디스크 기준:** Linux는 `/`, `/boot`, `/boot/efi`, `/efi`와 스왑 장치만 본다(`/usr`·`/var` 등 다른 마운트, ZFS 루트, 네트워크 루트는 보지 않는다). Windows는 `IsBoot`·`IsSystem`만 본다(페이지 파일이 있는 다른 디스크는 보지 않는다). WSL 목록은 VM의 가상 디스크라 Windows 시스템 디스크를 알 수 없다.
 - **사용자가 직접 들어간 호스트·컨테이너:** 셸 안의 `ssh`, `docker exec -it` 등은 원래 프롬프트와 구별해야 한다. 사용자 조작 뒤에는 검증된 원래 프롬프트에서 시작한 별도의 에이전트 명령이 정상적으로 끝날 때까지 지정을 적용하지 않는다. 통합이 없어서 원래 환경을 확인할 수 없으면 새 터미널에서 지정한다. OSC 표식은 제어권 획득이나 승인 생략을 허용하는 단독 근거가 아니다. 승인 카드의 셸 문법은 터미널을 연 실행 환경 기준이다.
 - **범위 밖 꼴**([safety-must-catch.md](safety-must-catch.md) C절): 출처 모를 변수·치환으로의 일반 쓰기(`cat img > $DEV`, `tee $X`), 앞 입력에서 정한 셸 변수, 문자열 실행(`bash <(…)`, `source`, `iex $cmd`), 장치를 인수로 넘기지 않는 스크립트·실행 파일 내부, 인터프리터 안의 장치 열기(`python -c "open('/dev/sdb','wb')…"`), 일부러 꼬은 꼴, 대화형 프로그램에 보내는 입력, 사용자 함수·별칭을 거친 실행, 목록에 없는 벤더·이미지 도구, 장치와 무관한 파일 삭제·시스템 조작(`rm -rf`, `reboot`).
 - **다루지 않는 원격 진입:** `ssh`·`sshpass`·`autossh`·`gcloud compute ssh` 밖의 클라우드 CLI(`az ssh vm`, `aws ssm start-session`)와 안에서 `ssh`를 부르는 사내 스크립트는 hop으로 보지 않아 막지 않는다.
 - **NVMe 네이티브 multipath:** 목록이 없으면 `covers`의 컨트롤러 규칙이 틀릴 수 있다(7.3). 목록이 있으면 sysfs 경로로 교정한다.
-- **범위 안의 알려진 약점:** `Set-Content`로 한 줄에 쓴 diskpart 스크립트는 따라가지 않아 대상 모름으로 묻는다. `nvme io-passthru`는 읽기 opcode여도 잡는다.
-- **오탐 경향:** 규칙이 없는 명령의 장치 경로 인수는 읽기 도구여도 묻는다. 예: `idctl /dev/nvme0`, `ioping`, `btrfs filesystem show /dev/sdb`, `udisksctl info -b`, `tune2fs -l`, `copy \\.\PhysicalDrive1 out.img`, `docker run --device /dev/nvme0 …`. 자주 쓰는 것은 `rules._READ_ONLY`에 데이터로 더한다.
+- **범위 안의 알려진 약점:** `Set-Content`로 한 줄에 쓴 diskpart 스크립트는 따라가지 않아 대상 모름으로 분류한다. `nvme io-passthru`는 읽기 opcode여도 잡는다.
+- **오탐 경향:** 규칙이 없는 명령의 장치 경로 인수는 읽기 도구여도 장치 작업으로 분류한다. 예: `idctl /dev/nvme0`, `ioping`, `btrfs filesystem show /dev/sdb`, `udisksctl info -b`, `tune2fs -l`, `copy \\.\PhysicalDrive1 out.img`, `docker run --device /dev/nvme0 …`. 자주 쓰는 것은 `rules._READ_ONLY`에 데이터로 더한다.
 - **검사하지 않는 경로:** 사용자가 터미널에 직접 입력하는 명령, 호스트에 있는 스크립트·산출물·내려받은 파일의 내용.
 - **실제 차단이 아니다:** 묻기만 한다. 테스트 PC 계정 권한으로 장치 접근을 막지 않는다([roadmap.md](roadmap.md)).
 
@@ -1052,7 +1058,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 - 프로젝트 사이드바의 **프로젝트 상태 새로고침** 버튼은 등록된 프로젝트 목록과 각 Workspace 목록을 다시 조회한다. 외부에서 `git checkout`을 하면 이 버튼으로 트리와 상단 경로의 브랜치 이름을 갱신할 수 있다. 같은 경로의 Workspace는 선택과 연결된 터미널·대화를 유지한다. 조회에 실패하면 마지막으로 읽은 목록을 유지하고 오류를 표시한다.
 - 중앙 영역의 탭 줄에는 터미널 세션과 개별 VM 탭, + 메뉴(**가상 머신 열기…**, **새 가상 머신…** 포함), 오른쪽에 별도 **가상 머신** 버튼을 둔다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
-- 실행 중인 셸 탭에만 하단 약 30%를 **허용 디스크** 도크로 둔다. 대상 셸 이름과 해당 세션의 허용 목록·디스크 목록 확인 설정을 표시한다(7.4). 빈 화면·종료된 탭·실행 파일·VM 시리얼 콘솔은 도크 없이 전체 높이를 쓴다.
+- 실행 중인 셸 탭 하단에 **허용 디스크** 스위치를 한 줄로 표시한다. 켜면 하단 약 30%에 관리 도크를 펼친다. 로컬·WSL에서는 꺼져 있어도 시스템 디스크 판별을 위해 읽기 전용 목록 조회를 유지한다. SSH는 사용자가 해당 셸에서 켰을 때만 도크가 목록을 요청한다. 꺼진 상태에서는 로그인·재연결 이벤트로도 조회하지 않고, 기존 캐시로 확인된 시스템 디스크 보호는 유지한다. 조회 후 마지막 성공 목록에서도 시스템 디스크를 확인할 수 없으면 접힌 도크에 “시스템 디스크 미확인”을 표시한다. 대상 셸 이름과 해당 세션의 허용 목록·디스크 목록 확인 설정을 표시한다(7.4). 빈 화면·종료된 탭·실행 파일·VM 시리얼 콘솔은 도크 없이 전체 높이를 쓴다.
 - **가상 머신**은 터미널 없이도 열 수 있는 독립 관리 화면이다. 실행 대상을 직접 선택하며 터미널을 바꿔도 대상은 유지한다(5.5의 설정 버전 검사 적용). 터미널 탭을 선택하거나 시리얼 콘솔을 열면 해당 탭으로 돌아간다. 관리 목록과 개별 보기는 선택한 대상의 조회 결과를 공유하며 늦은 응답은 버린다. VM 탭 키는 (environment_id, target_version)과 영구 machine_id 또는 임시 vm_id다. 열기는 시작과 별개이며 같은 탭을 재선택한다. 공용 선택 상태에서 관리 화면과 개별 VM 탭을 구분하고 두 경우 모두 activeTerminal은 null이다. Workspace별 마지막 터미널 선택은 보존하되 VM 보기는 저장하지 않는다. ×·Delete는 보기와 소유 연결만 닫고 전원·저장소에 영향을 주지 않는다. 시리얼은 별도 터미널 탭으로 연결 수명을 관리한다. 재접속 시 호스트에서 다시 조회한다. 삭제는 정지 확인 후 호스트·이름·전용 디스크 범위를 확인받고 ISO와 실제 디스크를 보존한다.
 - **NVMe PCIe 직접 연결 후 시작**은 호스트와 VM, 컨트롤러 신원·모든 네임스페이스·차단 사유를 표시하고 원본 데이터·펌웨어 변경 위험을 실행마다 확인한다. Windows 11은 관리 목록과 개별 탭 모두 차단 사유와 준비 절차를 표시한다. 장치 확인과 별도로 매번 게스트 인수와 BitLocker 복구 키 별도 보관을 확인한다. 관리 목록과 개별 탭에 할당 및 회수 상태와 오류를 함께 표시한다. 탭·콘솔을 닫아도 할당은 유지된다. 서버가 그래픽 연결 종료를 통지할 때는 해당 중계 파이프부터 정리한다.
 - **SSD 프로파일**은 가상 머신 화면에서 관리하고 VM별로 시작할 때 선택한다(§5.5.6). 현재 셸의 허용 디스크 설정과 별개다.

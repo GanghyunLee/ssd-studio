@@ -791,6 +791,7 @@ class DiskService:
         *,
         version: int,
         disks_version: int | None = None,
+        disk_allowlist_enabled: bool = True,
         require_disk_inventory: bool | None = None,
     ) -> Terminal:
         """지정을 바꾸고 장치 식별값을 기록한다. 목록 버전이 다르면 `disks_changed`(docs 7.4)."""
@@ -808,6 +809,7 @@ class DiskService:
             devices,
             expected_version=version,
             check=check,
+            disk_allowlist_enabled=disk_allowlist_enabled,
             require_disk_inventory=require_disk_inventory,
         )
         self._bind(terminal, disks_version)

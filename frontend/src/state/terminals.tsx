@@ -11,7 +11,7 @@ import {
 } from "react";
 import {
   ApiError, type ArtifactDeployInput, type ArtifactDeployResult, type ArtifactRunInput,
-  type CreateTerminalInput, type Terminal,
+  type CreateTerminalInput, type Terminal, type TestDevicesInput,
 } from "../api";
 import { useStudioEvents } from "./events";
 import { useApi } from "./StudioContext";
@@ -34,9 +34,7 @@ interface TerminalsContextValue extends TerminalsState {
    * Replaces the list edited from `version`. On 409 `test_devices_changed` it refetches the
    * terminals (so the stale list is not shown) and rethrows.
    */
-  setTestDevices: (
-    terminalId: string, devices: string[], version: number, disksVersion?: number, requireDiskInventory?: boolean,
-  ) => Promise<void>;
+  setTestDevices: (terminalId: string, input: TestDevicesInput) => Promise<void>;
 }
 
 const TerminalsContext = createContext<TerminalsContextValue | null>(null);
@@ -111,9 +109,9 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
         const terminal = await api.takeoverTerminal(terminalId, { interrupt });
         dispatch({ type: "upserted", terminal });
       },
-      setTestDevices: async (terminalId, devices, version, disksVersion, requireDiskInventory) => {
+      setTestDevices: async (terminalId, input) => {
         try {
-          const terminal = await api.setTerminalTestDevices(terminalId, devices, version, disksVersion, requireDiskInventory);
+          const terminal = await api.setTerminalTestDevices(terminalId, input);
           dispatch({ type: "upserted", terminal });
         } catch (error) {
           if (isTestDevicesChanged(error)) reload();

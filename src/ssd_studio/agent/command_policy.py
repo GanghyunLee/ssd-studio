@@ -1,7 +1,7 @@
 """분류 결과와 터미널의 허용 디스크 설정으로 명령 승인 정책을 정한다 (docs 7).
 
 순수 함수다. 터미널 상태(줄이 깨끗한지, 누가 마지막으로 조작했는지)는 호출자가 보고, 허용 디스크
-지정을 적용할 수 없으면 `designated=None`으로 넘긴다.
+기능이 꺼져 있으면 None, 켰지만 적용할 수 있는 지정이 없으면 빈 튜플로 넘긴다.
 
 | 조건 | 결과 |
 |---|---|
@@ -9,10 +9,12 @@
 | 대화형 `container` hop | 실행은 한다. 실행하면 그 터미널의 지정을 지운다(`clear_designation`) |
 | 파괴적이 아님 | `force=False` |
 | 파괴적 + 대상 중 시스템 디스크가 있음(`disks`가 있을 때) | `force=True` |
-| 파괴적 + 허용 목록을 적용할 수 없음 | `force=True` |
+| 시스템 디스크 대상 없음 + 허용 디스크 꺼짐 | `force=False` |
+| 파괴적 + 허용 디스크 켜짐 + 허용 목록을 적용할 수 없음 | `force=True` |
 | 파괴적 + 모든 대상이 허용 범위에 포함 | `force=False` |
 
-모든 op가 대상을 알아야 한다. 목록 확인 설정을 켜면 현재 조회에 근거한 포함 관계를 사용한다.
+허용 목록으로 승인을 생략하려면 모든 op가 대상을 알아야 한다.
+목록 확인 설정을 켜면 현재 조회에 근거한 포함 관계를 사용한다.
 
 `disks`(캐시된 목록의 색인)가 None이면 시스템 디스크 판별과 목록 보강(docs 7.3)이 없다. 별칭
 대응(`aliases`)은 hop이 있으면 쓰지 않는다(안쪽 장치 이름은 이 목록의 이름이 아닐 수 있다).
@@ -83,8 +85,7 @@ def _undecidable(reason: str) -> DeviceOp:
 def _classify_in(command: str, family: ShellFamily) -> CommandRisk:
     """한 셸 문법으로 분류한다. 분류기 예외와 잘못된 반환값은 판정 불가로 바꾼다.
 
-    예외가 승인 확인 실패로 번지면 그 명령을 영영 실행할 수 없게 되므로 사용자에게 묻는다(fail
-    closed).
+    판정 불가 op의 승인 여부는 다른 op와 함께 정책에서 정한다.
     """
     try:
         return _checked(classify_command(command, family))
@@ -121,7 +122,7 @@ class CommandDecision:
     covered: frozenset[str]
     """허용 디스크에 포함된 대상."""
     designation_applies: bool
-    """지정을 적용할 수 있다(`designated`가 None이 아님). 카드 표시용."""
+    """적용 가능한 지정이 있다. 카드 표시용."""
     clear_reason: Literal["container_hop", "remote_hop"] = "container_hop"
     """`clear_designation`의 까닭(`test_devices_cleared` 이벤트의 `reason`)."""
     designation_used: bool = False
@@ -140,15 +141,13 @@ def decide(
     aliases: bool = False,
     require_inventory: bool = False,
 ) -> CommandDecision:
-    """`designated`: 이 호출의 허용 디스크. 터미널이 없거나, 줄이 깨끗하지 않거나,
-    사용자가 마지막으로 조작했거나, 셸 프롬프트로 돌아왔는지 모르면(시한을 넘긴 명령, 에이전트
-    입력, 사용자 입력 뒤) None이다.
+    """`designated`: None은 허용 디스크 꺼짐 또는 공유 셸 밖, 빈 목록은 켜졌지만 적용할 지정 없음.
     `disks`: 명령이 도는 기계의 캐시된 목록 색인. `aliases`: 별칭 대응을 쓸 수 있는가(docs 7.4).
     """
     refuse = tuple(dict.fromkeys(hop.tool for hop in risk.hops if hop.kind == "remote"))
     clear = any(hop.kind == "container" and hop.interactive for hop in risk.hops)
-    applies = designated is not None
-    devices = tuple(designated or ()) if applies else ()
+    devices = tuple(designated or ())
+    applies = bool(devices)
     use_aliases = aliases and not risk.hops
     if require_inventory:
         covered = frozenset(
@@ -165,8 +164,8 @@ def decide(
             system[t] = reason
     if not risk.destructive:
         force = False
-    elif system or not applies or not devices:
-        force = True
+    elif system or designated is None:
+        force = bool(system)
     else:
         force = not all(
             not op.target_unknown and op.targets and all(t in covered for t in op.targets)

@@ -193,6 +193,7 @@ export interface Terminal {
    * sends the version it saw and gets 409 `test_devices_changed` if the server moved on.
    */
   test_devices_version: number;
+  disk_allowlist_enabled: boolean;
   require_disk_inventory: boolean;
   host_changed?: boolean;
   ssh_start_error?: string | null;
@@ -588,6 +589,14 @@ export interface CreateTerminalInput {
   cols?: number;
   rows?: number;
   openssh?: boolean;
+}
+
+export interface TestDevicesInput {
+  devices: string[];
+  version: number;
+  disks_version?: number;
+  require_disk_inventory?: boolean;
+  disk_allowlist_enabled?: boolean;
 }
 
 export interface TakeoverInput {

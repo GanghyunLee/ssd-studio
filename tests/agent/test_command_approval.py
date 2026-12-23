@@ -114,6 +114,8 @@ def ws(world: World) -> str:
     world.terminals.add("t1", workspace_id=world.workspace_id, title="build")
     world.terminals.add("t2", workspace_id=world.workspace_id, title="second")
     world.terminals.add("u1", "wsl:Ubuntu", workspace_id=world.workspace_id, title="ubuntu")
+    # 누적 입력의 판정 불가도 승인하는 선택적 제한을 u1에 적용한다.
+    world.terminals.set_test_devices("u1", [])
     world.terminals.add("other", workspace_id="another-workspace", title="secret")
     return world.workspace_id
 
@@ -176,7 +178,7 @@ def asked(channel: RecordingChannel) -> list[dict[str, Any]]:
 # --- 판정에 따른 승인 요청 ---
 
 
-def test_undecidable_calls_force_approval_whatever_their_target(
+def test_undecidable_calls_keep_warning_and_force_only_with_allowlist(
     world: World, ws: str, tool_ctx: ToolContext, risks: Any
 ) -> None:
     artifact(world)
@@ -190,7 +192,7 @@ def test_undecidable_calls_force_approval_whatever_their_target(
             ArtifactRunTool(scope),
             ArtifactRunInput(name="logtool", mode="terminal", terminal_id="u1"),
         ),
-        # 확인할 수 없는 대상도 승인 없이 통과시키지 않는다: 없는 터미널, 다른 Workspace의 터미널,
+        # 대상을 확인할 수 없어도 일반 승인에는 경고를 남긴다. 없는 터미널, 다른 Workspace의 터미널,
         # 없는 실행 환경, 승인 시점에 아직 없는 새 터미널, 다른 실행 환경의 터미널(t1).
         (TerminalRunTool(scope), TerminalRunInput(terminal_id="missing", command=LOGGED)),
         (TerminalRunTool(scope), TerminalRunInput(terminal_id="other", command=LOGGED)),
@@ -203,9 +205,9 @@ def test_undecidable_calls_force_approval_whatever_their_target(
         ),
     ]
     for tool, args in calls:
-        for _ in range(2):  # 같은 호출을 다시 평가해도 매번 묻는다
+        for _ in range(2):  # 다시 평가해도 같은 결과다
             request = approval_of(tool, args, tool_ctx)
-            assert request.force is True, (tool.name, args)
+            assert request.force is (getattr(args, "terminal_id", None) == "u1"), (tool.name, args)
             # 파괴적이라고 말하지 않는다. 무엇을 알 수 없는지 사유로 보여 준다.
             assert request.details["경고"] == UNDECIDABLE_WARNING, (tool.name, args)
             assert request.details["사유"] == [LOG.reason], (tool.name, args)
@@ -216,7 +218,7 @@ def test_destructive_findings_come_first_and_normal_commands_are_not_forced(
 ) -> None:
     tool = TerminalRunTool(world.scope)
     request = approval_of(tool, TerminalRunInput(terminal_id="t1", command=WIPE), tool_ctx)
-    assert request.force is True and request.details["경고"] == DESTRUCTIVE_WARNING
+    assert request.force is False and request.details["경고"] == DESTRUCTIVE_WARNING
     # 판정 불가 사유가 함께 있으면 근거 뒤에 붙인다.
     assert request.details["사유"] == [DESTROY_SHOWN, LOG.reason]
 
@@ -235,22 +237,27 @@ def test_destructive_findings_come_first_and_normal_commands_are_not_forced(
     ],
     ids=["terminal_run", "exec_command", "artifact_run capture", "artifact_run terminal"],
 )
-async def test_undecidable_calls_are_asked_every_time_in_every_mode(
+async def test_undecidable_calls_follow_mode_and_allowlist(
     world: World, ws: str, risks: Any, name: str, arguments: dict[str, Any]
 ) -> None:
     artifact(world)
     channel = RecordingChannel(answer=True)
-    # "모두 허용"에서도 같은 호출을 매번 묻는다. 일반 모드도 묻는다.
+    # u1은 허용 목록을 켰으므로 모두 허용에서도 묻는다.
     for mode in ("bypass", "bypass", "ask"):
         assert not (await execute(world, name, arguments, channel, mode)).is_error
-    assert [details["경고"] for details in asked(channel)] == [UNDECIDABLE_WARNING] * 3
+    expected = 3 if arguments.get("terminal_id") == "u1" else 1
+    assert [details["경고"] for details in asked(channel)] == [UNDECIDABLE_WARNING] * expected
 
     # 거절하면 실행하지 않는다. 계획(읽기 전용) 모드에서는 묻지 않고 실행하지 않는다.
     channel.answer = False
-    denied = await execute(world, name, arguments, channel, "bypass")
-    assert denied.is_error and len(channel.requests) == 4
+    denied = await execute(world, name, arguments, channel, "ask")
+    assert denied.is_error and len(channel.requests) == expected + 1
     planned = await execute(world, name, arguments, channel, "read_only")
-    assert planned.is_error and "read-only" in planned.content and len(channel.requests) == 4
+    assert (
+        planned.is_error
+        and "read-only" in planned.content
+        and len(channel.requests) == expected + 1
+    )
     assert len(world.terminals.commands) + len(world.exec.calls) == 3
 
 
@@ -279,6 +286,7 @@ def test_classifier_failures_and_malformed_results_are_asked(
     ]
     tool = TerminalRunTool(world.scope)
     args = TerminalRunInput(terminal_id="t1", command=LOGGED)
+    world.terminals.set_test_devices("t1", [])
     for failure, error in failures:
         risks[LOGGED] = failure
         request = approval_of(tool, args, tool_ctx)
@@ -308,13 +316,13 @@ def test_unknown_shell_family_merges_the_ops_of_all_shells(
     tool = TerminalRunTool(world.scope)
     missing = TerminalRunInput(terminal_id="missing", command="anything")
     request = approval_of(tool, missing, tool_ctx)
-    assert request.force is True and request.details["경고"] == UNDECIDABLE_WARNING
+    assert request.force is False and request.details["경고"] == UNDECIDABLE_WARNING
     assert request.details["사유"] == [LOG.reason, TARGET.reason]
 
     # 한 셸에서라도 장치 도구 op가 있으면 파괴적 경고다. 판정 불가 사유는 그 뒤에 붙는다.
     by_family["cmd"] = CommandRisk((DESTROY, JOB))
     request = approval_of(tool, missing, tool_ctx)
-    assert request.force is True and request.details["경고"] == DESTRUCTIVE_WARNING
+    assert request.force is False and request.details["경고"] == DESTRUCTIVE_WARNING
     assert request.details["사유"] == [DESTROY_SHOWN, LOG.reason, TARGET.reason, JOB.reason]
 
     # 다른 셸의 분류가 실패해도 찾은 파괴적 근거는 남는다.
@@ -323,7 +331,7 @@ def test_unknown_shell_family_merges_the_ops_of_all_shells(
 
     by_family["posix"] = boom
     request = approval_of(tool, missing, tool_ctx)
-    assert request.force is True and request.details["경고"] == DESTRUCTIVE_WARNING
+    assert request.force is False and request.details["경고"] == DESTRUCTIVE_WARNING
     failed = "명령을 분류하지 못했다(분류기 오류: RuntimeError)"
     assert request.details["사유"] == [
         DESTROY_SHOWN,
@@ -343,7 +351,7 @@ def test_unknown_shell_family_merges_the_ops_of_all_shells(
     monkeypatch.setattr(world.terminals, "shell_family", unknown_family)
     t1 = TerminalRunInput(terminal_id="t1", command="anything")
     request = approval_of(tool, t1, tool_ctx)
-    assert request.force is True and request.details["사유"] == [LOG.reason, TARGET.reason]
+    assert request.force is False and request.details["사유"] == [LOG.reason, TARGET.reason]
     # 모든 셸에서 normal이면 묻지 않는다.
     by_family["posix"] = by_family["powershell"] = CommandRisk()
     assert approval_of(tool, t1, tool_ctx).force is False
@@ -423,6 +431,7 @@ async def test_a_forced_command_is_not_run_when_input_was_typed_after_approval(
 ) -> None:
     run = TerminalRunTool(world.scope)
     logged = TerminalRunInput(terminal_id="t1", command=LOGGED)
+    world.terminals.set_test_devices("t1", [])
     assert approval_of(run, logged, tool_ctx).force is True  # 사용자가 카드를 보고 허용한다
     # 카드가 떠 있는 동안 다른 세션이 Enter 없이 입력을 보냈다. 명령이 그 뒤에 이어 붙는다.
     other = tool_ctx.model_copy(update={"run_id": "run-other", "session_id": "other"})
@@ -458,7 +467,7 @@ async def test_a_command_that_became_riskier_after_approval_is_not_run(
     tool = TerminalRunTool(world.scope)
     logged = TerminalRunInput(terminal_id="t1", command=LOGGED)
     request = approval_of(tool, logged, tool_ctx)
-    assert request.force is True and request.details["경고"] == UNDECIDABLE_WARNING
+    assert request.force is False and request.details["경고"] == UNDECIDABLE_WARNING
     # 같은 명령 줄이어도 실행 때 파괴적으로 판정되면 사용자가 본 경고와 다르므로 실행하지 않는다.
     risks[LOGGED] = CommandRisk((DESTROY, LOG))
     with pytest.raises(ToolError, match="Call the tool again"):
@@ -662,6 +671,7 @@ async def test_a_line_typed_one_character_at_a_time_is_classified_as_a_whole(
 async def test_continued_lines_are_classified_together(
     world: World, shells: None, terminal_id: str, first: str, second: str
 ) -> None:
+    world.terminals.set_test_devices(terminal_id, [])
     # 줄 끝에서 보낸 글을 비우면 이어 쓰기 상태의 다음 줄이 따로 분류되어 묻지 않고 실행된다.
     channel = RecordingChannel(answer=True)
     await type_into(world, channel, first, terminal_id=terminal_id)
@@ -931,12 +941,23 @@ def test_compose_input_keeps_the_tail_of_input_over_the_limit() -> None:
 # --- 실제 분류기 ---
 
 
+async def test_build_after_agent_input_needs_no_forced_approval(world: World, shells: None) -> None:
+    channel = RecordingChannel(answer=False)
+    await type_into(world, channel, "y")
+    build = {"terminal_id": "u1", "command": "cmake --build build -j 8"}
+    result = await execute(world, "terminal_run", build, channel, "bypass")
+    assert not result.is_error and not channel.requests
+    assert [cmd for _, cmd, _ in world.terminals.commands] == [build["command"]]
+    assert (await execute(world, "terminal_run", build, channel, "ask")).is_error
+    assert len(channel.requests) == 1
+
+
 @pytest.mark.parametrize("command", ["dd if=fw.bin of=$TARGET", "sudo nvme format $DEV"])
-async def test_real_unknown_target_commands_are_asked_every_time_in_bypass_mode(
+async def test_real_unknown_target_commands_are_not_forced_by_default(
     world: World, shells: None, command: str
 ) -> None:
     channel = RecordingChannel(answer=True)
-    # 같은 명령을 두 번 보내도 두 번 다 force로 묻는다. 비대화형 실행과 터미널 입력도 같다.
+    # 대상이 불명확하다는 이유로 강제 승인하지 않는다.
     calls: list[tuple[str, dict[str, Any]]] = [
         ("terminal_run", {"terminal_id": "u1", "command": command}),
         ("exec_command", {"environment_id": "wsl:Ubuntu", "command": command}),
@@ -945,8 +966,7 @@ async def test_real_unknown_target_commands_are_asked_every_time_in_bypass_mode(
     for name, arguments in calls:
         for _ in range(2):
             assert not (await execute(world, name, arguments, channel, "bypass")).is_error
-    assert [name for name, _ in channel.requests] == [name for name, _ in calls for _ in range(2)]
-    assert [details["경고"] for details in asked(channel)] == [DESTRUCTIVE_WARNING] * 6
+    assert channel.requests == []
     assert [c for _, c, _ in world.terminals.commands] == [command, command]
     assert len(world.exec.calls) == 2 and len(world.terminals.inputs) == 2
 
@@ -960,7 +980,7 @@ async def test_real_unknown_target_commands_are_asked_every_time_in_bypass_mode(
         ("p1", "Get-Content a > $LOG", False),
         ("p1", "Get-Content a > $env:LOG", False),
         ("c1", "type a > %LOG%", False),
-        # 장치 도구의 대상 자리가 모르는 값이면 대상 모름으로 묻는다.
+        # 장치 도구의 대상 자리가 모르는 값이면 대상 모름으로 분류한다.
         ("u1", "dd if=fw.bin of=$TARGET", True),
         ("u1", "dd of=$(cat target)", True),
         # 같은 줄에서 값을 정하면 값이 보인다.
@@ -984,5 +1004,5 @@ def test_real_classification_decides_the_request(
         TerminalRunInput(terminal_id=terminal_id, command=command),
         tool_ctx,
     )
-    assert request.force is destructive
+    assert not request.force
     assert request.details.get("경고") == (DESTRUCTIVE_WARNING if destructive else None)

@@ -426,7 +426,7 @@ async def test_other_service_errors_pass_their_message_through(
 # --- 파괴적 명령 ---
 
 
-def test_destructive_commands_force_approval_with_reasons(
+def test_device_commands_keep_warning_without_forcing_approval(
     world: Any, ws: str, tool_ctx: ToolContext
 ) -> None:
     artifact(world, name="nvme-cli", path="nvme", args=["format"])
@@ -453,7 +453,7 @@ def test_destructive_commands_force_approval_with_reasons(
         ),
     }
     for name, request in requests.items():
-        assert request.force is True, name
+        assert request.force is False, name
         assert "경고" in request.details, name
         assert request.details["사유"] == [
             "nvme format: 미디어 포맷(데이터 삭제) (대상: /dev/nvme0n1)"
@@ -471,10 +471,10 @@ def test_shell_specific_patterns_use_the_target_shell(
         ExecCommandInput(environment_id="powershell", command=command),
         tool_ctx,
     )
-    assert request.force is True
+    assert request.force is False and "disk:1" in str(request.details["사유"])
 
 
-def test_classifier_failure_forces_approval_instead_of_blocking(
+def test_classifier_failure_retains_warning(
     world: Any,
     ws: str,
     tool_ctx: ToolContext,
@@ -482,7 +482,7 @@ def test_classifier_failure_forces_approval_instead_of_blocking(
     caplog: pytest.LogCaptureFixture,
 ) -> None:
     # 분류기 예외가 Tool 승인 확인 실패로 번지면 그 명령은 영구히 실행할 수 없다. 사용자가 정한다.
-    # 파괴적이라는 근거는 없으므로 판정 불가로 보고 매번 묻는다.
+    # 일반 승인에 판정 불가 사유를 남긴다.
     def broken(command: str, shell_family: str, /) -> None:
         raise RuntimeError("boom")
 
@@ -503,7 +503,7 @@ def test_classifier_failure_forces_approval_instead_of_blocking(
         ),
     ]
     for request in requests:
-        assert request.force is True
+        assert request.force is False
         assert request.details["사유"] == ["명령을 분류하지 못했다(분류기 오류: RuntimeError)"]
         assert request.details["경고"] == (
             "이 명령이 저장 장치에 쓰는지 확인할 수 없습니다. 쓰기 대상을 확인하세요."
@@ -512,7 +512,7 @@ def test_classifier_failure_forces_approval_instead_of_blocking(
     assert "boom" not in caplog.text
 
 
-def test_unknown_targets_still_require_approval_and_are_checked_conservatively(
+def test_unavailable_targets_do_not_leak_terminal_details(
     world: Any, ws: str, tool_ctx: ToolContext
 ) -> None:
     # 다른 Workspace의 터미널은 확인할 수 없는 대상과 같다. 제목 같은 정보도 새지 않는다.
@@ -536,7 +536,7 @@ def test_unknown_targets_still_require_approval_and_are_checked_conservatively(
     ]
     for tool, args in unknown:
         request = approval_of(tool, args, tool_ctx)
-        assert request is not None and request.force is True, tool.name
+        assert request is not None and request.force is False, tool.name
 
 
 async def execute(
@@ -549,9 +549,8 @@ async def execute(
     return await executor.execute(call, ctx, gate=ToolApprovalGate(approvals=channel, mode=mode))
 
 
-async def test_bypass_mode_runs_normal_commands_but_asks_for_destructive_ones(
-    world: Any, ws: str
-) -> None:
+async def test_bypass_with_allowlist_asks_for_unlisted_devices(world: Any, ws: str) -> None:
+    world.terminals.set_test_devices("t1", [])
     channel = RecordingChannel(answer=False)
     normal = await execute(
         world, "terminal_run", {"terminal_id": "t1", "command": "nvme list"}, channel, "bypass"
@@ -768,8 +767,8 @@ async def test_artifact_run_capture_uses_the_service_command_line(
     args = ArtifactRunInput(name="fwtool", args=["id ctrl", "/dev/nvme0"])
     command = "/opt/fwtool --json 'id ctrl' /dev/nvme0"
     request = approval_of(tool, args, tool_ctx)
-    # 규칙이 없는 도구에 장치 경로를 넘기면 그 경로를 대상으로 묻는다: "모두 허용"에서도 묻는다.
-    assert request.force is True
+    # 규칙이 없는 도구의 장치 경로도 일반 승인에는 표시한다.
+    assert request.force is False
     assert request.details == {
         "작업": "산출물 실행",
         "산출물": "fwtool",
@@ -918,7 +917,7 @@ async def test_artifact_run_rejects_arguments_the_shell_cannot_carry(
     args = ArtifactRunInput(name="fwtool", args=["a\nnvme format /dev/nvme0n1"])
     request = approval_of(tool, args, tool_ctx)
     # 명령을 만들 수 없어도 승인을 건너뛰지 않고, 알 수 있는 내용으로 보수적으로 분류한다.
-    assert "명령을 만들 수 없음" in str(request.details["확인"]) and request.force is True
+    assert "명령을 만들 수 없음" in str(request.details["확인"]) and request.force is False
     with pytest.raises(ToolError, match="제어 문자"):
         await tool.run(args, tool_ctx)
     assert world.exec.calls == []
@@ -1115,7 +1114,7 @@ async def test_command_artifacts_run_their_saved_line_in_every_mode(
         ArtifactRunInput(name="smoke", mode="terminal", terminal_id="t1"),
     ):
         request = approval_of(tool, args, tool_ctx)
-        assert request.details["명령"] == line and request.force is True, args.mode
+        assert request.details["명령"] == line and request.force is False, args.mode
         assert "disk:2" in str(request.details["사유"])
         await tool.run(args, tool_ctx)
     assert world.exec.calls[0]["command"] == line

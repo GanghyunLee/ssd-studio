@@ -24,7 +24,7 @@ from agent_core.steering import RunSteering
 from agent_core.testing import MockLLMProvider, text_response, tool_call_response
 from agent_openai import OpenAICompatibleProvider
 from agent_server.composition import ComposedService
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, Transport
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ToolPermissionContext, Transport
 
 from ssd_studio.agent import hub as hub_module
 from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
@@ -1292,6 +1292,7 @@ class ClaudeSteeringTransport(Transport):
         self.incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self.prompts: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.controls: list[str] = []
+        self.confirm_mode = True
         self.connected = False
 
     async def connect(self) -> None:
@@ -1312,6 +1313,9 @@ class ClaudeSteeringTransport(Transport):
                             "request_id": message["request_id"],
                             "response": {
                                 "commands": [],
+                                "mode": message["request"].get("mode")
+                                if self.confirm_mode
+                                else None,
                                 "account": {"subscriptionType": "max", "apiProvider": "firstParty"},
                                 "hook_on_failure_supported": True,
                                 "hooks_applied": True,
@@ -1351,10 +1355,10 @@ class ClaudeSteeringTransport(Transport):
         )
 
 
-async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    model = "claude-haiku-5-5"
+@pytest.fixture
+def mock_claude_sdk(
+    monkeypatch: pytest.MonkeyPatch,
+) -> tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]:
     transport = ClaudeSteeringTransport()
     launches: list[ClaudeAgentOptions] = []
 
@@ -1377,6 +1381,64 @@ async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(
     monkeypatch.setattr(claude_runtime, "read_user_settings", dict)
     monkeypatch.setattr(claude_runtime, "discover_models", discover)
     monkeypatch.setattr(claude_client, "ClaudeSDKClient", mock_client)
+    return transport, launches
+
+
+async def test_mounted_claude_permission_mode_changes_during_approval(
+    world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
+) -> None:
+    transport, launches = mock_claude_sdk
+    providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/claude"
+        session = f"{base}/api/sessions/{await new_session(client, base)}"
+        call = studio.stream(
+            f"{session}/messages",
+            {
+                "content": "test permissions",
+                "options": {"model": "claude-haiku-5-5", "permission_mode": "default"},
+                "tool_approvals": True,
+            },
+        )
+        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+            running = call.start()
+            first = await transport.prompts.get()
+            callback = launches[0].can_use_tool
+            assert callback is not None
+
+            async def shell_approval() -> str:
+                result = await callback("Bash", {"command": "echo ok"}, ToolPermissionContext())
+                return result.behavior
+
+            pending = tasks.create_task(shell_approval())
+            await call.wait_for("event: tool_approval_requested")
+            run_id = next(e["run_id"] for e in call.events if e["type"] == "run_started")
+            path = f"{session}/runs/{run_id}/permission-mode"
+            allow = {"mode": "acceptEdits"}
+            assert (await client.post(path.replace(run_id, "stale"), json=allow)).status_code == 409
+            assert (await client.post(path, json={"mode": "plan"})).status_code == 422
+            transport.confirm_mode = False
+            assert (await client.post(path, json=allow)).status_code == 409
+            assert not pending.done()
+            transport.confirm_mode = True
+            assert (await client.post(path, json=allow)).status_code == 204
+            assert await pending == "allow"
+            assert (await client.post(path, json={"mode": "default"})).status_code == 204
+            transport.result([first["uuid"]])
+            await running
+        assert [e["mode"] for e in call.events if e["type"] == "permission_mode_changed"] == [
+            "acceptEdits",
+            "default",
+        ]
+        assert (await client.post(path, json=allow)).status_code == 409
+        assert len(launches) == 1 and transport.prompts.empty()
+
+
+async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(
+    world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
+) -> None:
+    model = "claude-haiku-5-5"
+    transport, launches = mock_claude_sdk
 
     providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
     async with running_studio(world, providers) as studio, studio.client() as client:

@@ -363,6 +363,7 @@ class TerminalService:
         *,
         expected_version: int | None = None,
         check: Callable[[Terminal], None] | None = None,
+        disk_allowlist_enabled: bool = True,
         require_disk_inventory: bool | None = None,
     ) -> Terminal:
         """실행 중인 셸의 허용 디스크 목록과 목록 확인 설정을 바꾼다.
@@ -396,7 +397,11 @@ class TerminalService:
             )
         if check is not None:
             check(session.snapshot())
-        session.set_test_devices(cleaned, require_disk_inventory=require_disk_inventory)
+        session.set_test_devices(
+            cleaned,
+            disk_allowlist_enabled=disk_allowlist_enabled,
+            require_disk_inventory=require_disk_inventory,
+        )
         return session.snapshot()
 
     def clear_test_devices(self, terminal_id: str, reason: ClearedReason) -> bool:

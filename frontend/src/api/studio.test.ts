@@ -137,7 +137,7 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
   ],
   [
     "setTerminalTestDevices",
-    (api) => api.setTerminalTestDevices("t1", ["/dev/nvme1n1", "\\\\.\\PhysicalDrive2"], 3),
+    (api) => api.setTerminalTestDevices("t1", { devices: ["/dev/nvme1n1", "\\\\.\\PhysicalDrive2"], version: 3 }),
     {
       method: "PUT",
       path: "/api/studio/terminals/t1/test-devices",
@@ -146,7 +146,7 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
   ],
   [
     "setTerminalTestDevices from a disk list",
-    (api) => api.setTerminalTestDevices("t1", ["/dev/nvme1"], 3, 7),
+    (api) => api.setTerminalTestDevices("t1", { devices: ["/dev/nvme1"], version: 3, disks_version: 7 }),
     {
       method: "PUT",
       path: "/api/studio/terminals/t1/test-devices",

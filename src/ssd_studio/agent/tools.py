@@ -5,12 +5,10 @@
 
 - `normal`: 일반 승인 요청. "모두 허용" 모드에서는 묻지 않는다.
 - `destructive`: 장치를 바꾸는 호출(`DeviceOp`)이 하나 이상 있다. 경고와 사유를 싣는다. 셸이
-  실행할 글을 알 수 없거나 분류에 실패한 것도 대상 모름(`?`) op로 더해 같은 길로 묻는다(경고 문구만
-  다르다).
-  `force`(모두 허용 모드에서도 묻기)는 터미널의 허용 디스크와 목록 확인 설정으로 정한다
-  (`command_policy.decide`). 프롬프트가 확인된 공유 셸에서 모든 대상이 사용자가 지정한 허용 디스크에
-  포함될 때 `force`를 내릴 수 있다. 목록 확인이 켜져 있으면 최신 성공 목록에서도 대상을 확인한다.
-  시스템 디스크가 대상이면 `force`다. Tool은 목록을 조회하거나 허용 디스크를 바꾸지 않는다.
+  실행할 글을 알 수 없거나 분류에 실패하면 판정 불가(`?`) op를 더한다.
+  `force`(모두 허용 모드에서도 묻기)는 기본적으로 확인된 시스템 디스크 대상에만 적용한다.
+  허용 디스크를 켠 셸에서는 지정으로 대상을 확인할 수 없을 때도 묻는다(`command_policy.decide`).
+  Tool은 디스크 목록을 새로 조회하지 않는다.
 - 다른 호스트로 넘어가는 명령(`ssh` 등, `Hop.kind == "remote"`)은 묻지 않고 실행하지 않는다.
   대화형 컨테이너·VM 셸로 들어가는 명령은 실행하되, 입력하기 전에 그 터미널의 지정을 지운다.
 
@@ -23,13 +21,8 @@
 셸은 입력 조각이 아니라 누적된 줄(이어 쓰기, 열린 따옴표, 줄 편집 포함)을 실행한다. 셸의 줄 편집을
 흉내 내지 않고, 터미널마다 마지막으로 깨끗한 프롬프트였다고 아는 때(에이전트 명령의 정상 종료) 뒤로
 에이전트가 보낸 글을 모두 이어 붙여 둔다(`TerminalInputs`). `terminal_send_input`은 그 글에 이번
-입력을 붙여 분류하고, 제어 입력 때문에 셸이 실행할 글을 알 수 없으면 판정 불가로 묻는다
-(`_compose_input`). `terminal_run`은 그 글이 남아 있으면 명령 앞에 이어 붙을 수 있으므로 판정 불가로
-묻는다.
-
-대상을 확인할 수 없는 호출(없는 터미널·실행 환경)도 승인 없이 통과시키지 않고, 셸 종류를 모르면
-모든 셸 문법으로 검사해 op를 합친다. 분류기가 예외를 내거나 잘못된 값을 돌려주면 그 셸의 결과를
-판정 불가로 보고 묻는다(fail closed).
+입력을 붙여 분류한다. 제어 입력 때문에 셸이 실행할 글을 알 수 없거나 `terminal_run`이 남은 글 뒤에
+이어질 수 있으면 판정 불가 op를 더한다. 셸 종류를 모르면 모든 셸 문법으로 검사해 op를 합친다.
 
 `approval()`은 이벤트 루프에서 동기로 불린다. 서비스의 동기 조회만 쓰고 프로세스 실행이나 네트워크
 호출을 하지 않는다(실행 환경 탐지는 Hub가 미리 끝내 둔다). 산출물 조회는 서비스가 프로젝트 경로의
@@ -211,7 +204,7 @@ class _TestDevices:
     blocked: str | None = None
     """지정을 이 호출에 적용하지 않는 까닭(사용자가 마지막으로 조작함, 줄이 깨끗하지 않음,
     프롬프트로 돌아왔는지 모름)."""
-    require_inventory: bool = True
+    require_inventory: bool = False
 
 
 @dataclass(frozen=True)
@@ -244,11 +237,11 @@ class _CommandCall:
 
     @property
     def designated(self) -> tuple[str, ...] | None:
-        """이 호출에 적용할 지정. 적용할 수 없으면 None."""
+        """기능이 꺼져 있으면 None, 켜져 있지만 적용할 수 없으면 빈 튜플."""
         devices = self.test_devices
-        if devices is None or devices.blocked is not None or not devices.devices:
+        if devices is None:
             return None
-        return devices.devices
+        return () if devices.blocked is not None else devices.devices
 
     def guard(self, risk: CommandRisk) -> tuple[object, ...] | None:
         """파괴적 판정이 기대는 허용 목록 및 설정 버전."""
@@ -317,7 +310,7 @@ def _request(
         )
         details["허용 디스크"] = f"이 명령은 {where} 실행하면 이 터미널의 허용 디스크 지정을 지운다"
     if not risk.destructive:
-        return ToolApprovalRequest(details=details)
+        return ToolApprovalRequest(details=details, force=decision.force)
     found = [_describe(op, decision) for op in risk.ops if op.tool != "?"]
     unknown = [op.reason for op in risk.ops if op.tool == "?"]
     warning = _DESTRUCTIVE_WARNING if found else _UNDECIDABLE_WARNING
@@ -424,15 +417,15 @@ def _compose_input(before: TerminalLine, text: str) -> _ComposedInput:
 
     셸의 줄 편집을 흉내 내지 않는다. 보낸 글은 줄 끝(`\\n`)을 넣어 이어 붙이고(이어 쓰기·열린
     따옴표는 분류기가 여러 줄 글에서 처리한다), 분류기가 본 글과 셸이 실행할 글이 다를 수 있으면
-    묻는다.
-    - Ctrl-C는 보낸 글을 비운다(셸은 이어 쓰기 상태도 취소한다). Ctrl-C만 보내면 묻지 않는다.
+    판정 불가 사유를 추가한다. 승인 여부는 허용 디스크 설정과 시스템 디스크 판정에 따른다.
+    - Ctrl-C는 보낸 글을 비운다(셸은 이어 쓰기 상태도 취소한다). Ctrl-C만 보내면 사유가 없다.
       제어 입력만 있는 입력(`"\\x03\\r"` 등) 안의 Ctrl-C도 그 자리에서 비운다.
-    - 보이는 글자와 제어 입력(Ctrl-C 포함)이 섞이면 묻고, 그 뒤로는 알 수 없는 상태다.
-    - 제어 입력만 보내면 묻지 않고 알 수 없는 상태가 된다(방향키로 히스토리를 불러오는 등). 단
-      줄을 실행할 수 있는 제어 입력(`control`)을 알 수 없는 상태에서 보내면 묻는다.
-    - 알 수 없는 상태에서 보이는 글자나 줄 끝을 보내면 묻는다. 같은 입력 안의 줄 끝도 같다
+    - 보이는 글자와 제어 입력(Ctrl-C 포함)이 섞이면 판정 불가이며, 그 뒤로는 알 수 없는 상태다.
+    - 제어 입력만 보내면 사유 추가 없이 알 수 없는 상태가 된다(방향키로 히스토리를 불러오는 등). 단
+      줄을 실행할 수 있는 제어 입력(`control`)을 알 수 없는 상태에서 보내면 판정 불가다.
+    - 알 수 없는 상태에서 보이는 글자나 줄 끝을 보내면 판정 불가다. 같은 입력 안의 줄 끝도 같다
       (`"\\x1b[A\\r"`).
-    - 보낸 글이 `_MAX_LINE_CHARS`를 넘으면 묻고 알 수 없는 상태가 된다.
+    - 보낸 글이 `_MAX_LINE_CHARS`를 넘으면 판정 불가로 보고 알 수 없는 상태가 된다.
     알 수 없는 상태는 Ctrl-C만 보내거나 에이전트 명령이 정상 종료할 때까지 이어진다. 그동안에도
     분류할 글은 아는 만큼 만든다(파괴적 근거를 놓치지 않게).
     """
@@ -480,7 +473,7 @@ def _left_over(line: TerminalLine) -> tuple[str, str] | None:
 
     서비스는 사용자가 치다 만 줄만 지우고 에이전트의 입력은 지우지 않는다. 지워도 그 줄만 지우므로
     이어 쓰기·열린 따옴표 상태는 남는다. 그래서 제어권만 가져간 경우를 포함해 사용자가 마지막으로
-    조작했어도 묻는다.
+    조작했어도 사유를 남긴다.
     """
     if line.clean:
         return None
@@ -604,6 +597,8 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
         try:
             state = self._scope.services.terminals.agent_state(terminal.id)
         except StudioError:
+            return None
+        if not state.disk_allowlist_enabled:
             return None
         blocked: str | None = None
         if terminal.status != "running":
@@ -953,7 +948,7 @@ class TerminalListTool(_StudioTool[NoInput]):
             if note is not None:
                 # 셸이 아니어서 허용 디스크 지정이 없다(docs 9.3).
                 line += f" | {note}"
-            elif terminal.artifact_id is None and terminal.test_devices:
+            elif terminal.artifact_id is None and terminal.disk_allowlist_enabled:
                 # 허용 목록은 사용자만 바꾼다.
                 index = self._disks(terminal.environment.id)  # 캐시만 읽는다
                 devices = (
@@ -1492,7 +1487,7 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_ARTIFACT_RUN})
     timeout: ClassVar[float | None] = _COMMAND_TOOL_TIMEOUT
     # 산출물 명령은 사용자가 직접 등록한 것이라 그 안의 원격 접속(ssh 등)은 모르는 호스트로 가는
-    # 것이 아니다. 거부하지 않는다. 원격 안쪽 op는 대상을 모르는 op라 위험하면 묻는다(force).
+    # 것이 아니다. 거부하지 않는다. 원격 안쪽 op는 대상 모름으로 분류한다.
     allows_remote_hops: ClassVar[bool] = True
 
     def _command_call(self, args: ArtifactRunInput) -> _CommandCall:

@@ -154,6 +154,8 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 )
                 terminal = response.raise_for_status().json()
                 assert terminal["environment"]["shared_login"]
+                assert terminal["disk_allowlist_enabled"] is False
+                assert terminal["require_disk_inventory"] is False
                 tid = terminal["id"]
                 while "비밀번호" not in services.terminals.read_output(tid):
                     await services.terminals.wait_for_output(tid, 1)
@@ -173,6 +175,7 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 assert vm_pending["error_code"] == "ssh_login_required"
                 await services.terminals.write_user_input(tid, PASSWORD + "\r")
                 assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
+                assert not services.terminals.agent_state(tid).disk_allowlist_enabled
                 while "prompt>" not in services.terminals.read_output(tid):
                     await services.terminals.wait_for_output(tid, 1)
                 assert f"{destination}에 연결했습니다." in services.terminals.read_output(tid)
@@ -312,6 +315,8 @@ async def test_agent_shared_ssh(tmp_path, failure: str | None, monkeypatch) -> N
                 return
             await terminals.write_user_input(tid, PASSWORD + "\r")
             assert "authenticated" in await opening
+            assert not terminals.get(tid).disk_allowlist_enabled
+            assert not terminals.agent_state(tid).require_disk_inventory
             assert terminals.get(tid).controller == "none"
             assert "authenticated" in await TerminalListTool(scope).run(NoInput(), Mock())
             await terminals.send_agent_input(tid, "pwd\r")

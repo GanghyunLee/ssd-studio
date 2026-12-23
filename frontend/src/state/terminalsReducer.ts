@@ -63,6 +63,7 @@ function sameTerminal(a: Terminal | undefined, b: Terminal): boolean {
     a.command === b.command &&
     a.environment.id === b.environment.id &&
     a.environment.available === b.environment.available &&
+    a.disk_allowlist_enabled === b.disk_allowlist_enabled &&
     a.require_disk_inventory === b.require_disk_inventory &&
     sameList(a.test_devices, b.test_devices) &&
     a.test_devices_version === b.test_devices_version

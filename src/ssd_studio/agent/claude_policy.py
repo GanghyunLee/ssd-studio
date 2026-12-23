@@ -4,11 +4,11 @@ agent-loom Claude Runtime의 `command_policy`(PreToolUse 훅)로 건다. 모든 
 호출에서 불린다. 순서는 다음과 같다.
 
 1. 다른 호스트로 넘어가는 명령(`ssh` 등): `deny`. 등록된 실행 환경으로 터미널을 열라고 알린다.
-2. 위험한 장치 작업(분류기 op가 있음): `ask`. 카드에 대상과 사유를 보인다.
+2. 장치 작업(모두 허용에서는 시스템 디스크 대상만): `ask`. 카드에 대상과 사유를 보인다.
 3. 그 밖: "모두 허용"(SDK `acceptEdits`)이면 `allow`, 그 밖의 모드면 None(SDK 기본 흐름).
 
 Claude의 자체 셸은 Studio 서버의 로컬 환경에서 돈다. 공유 터미널의 허용 디스크를 상속하지
-않으므로 위험한 작업은 묻는다(`decide(risk, None, disks)`).
+않으므로 기본 판정을 쓴다(`decide(risk, None, disks)`).
 `disks`는 `local` machine의 캐시된 디스크 목록이며(Windows `Bash`는 Git Bash 이름 포함)
 조회하지 않는다. 대상 중 시스템 디스크가 있으면 사유에 근거를 붙인다.
 """
@@ -93,7 +93,7 @@ class ClaudeCommandPolicy:
         decision = decide(risk, None, disks)
         if decision.refuse:
             return CommandVerdict.deny(remote_hop_message(decision.refuse))
-        if decision.force:
+        if decision.force or (risk.destructive and request.permission_mode != ALLOW_ALL_MODE):
             return CommandVerdict.ask(ask_reason(risk, decision.system_reasons))
         if request.permission_mode == ALLOW_ALL_MODE:
             return CommandVerdict.allow()

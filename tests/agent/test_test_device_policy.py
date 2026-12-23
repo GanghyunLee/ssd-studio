@@ -99,8 +99,8 @@ def _op(*targets: str, unknown: bool = False) -> DeviceOp:
         # 파괴적이 아니면 역할·지정과 무관하게 force가 없다
         (CommandRisk(), None, False),
         (CommandRisk(), (SSD,), False),
-        # test: 지정을 적용할 수 없음 / 지정 없음
-        (CommandRisk((_op(SSD),)), None, True),
+        # 제한 꺼짐 / 켰지만 지정 없음
+        (CommandRisk((_op(SSD),)), None, False),
         (CommandRisk((_op(SSD),)), (), True),
         # test: 모두 포함되면 force가 없다(하위 장치 포함)
         (CommandRisk((_op(SSD),)), (SSD,), False),
@@ -152,8 +152,8 @@ def test_decide_hops() -> None:
 @pytest.mark.parametrize(
     ("terminal", "devices", "command", "mode", "asks"),
     [
-        # dev 환경: 파괴적이면 모두 허용에서도 묻는다
-        (DEV, (), FORMAT_SSD, "bypass", True),
+        # 기본 설정: 시스템 디스크 근거가 없으면 모두 허용에서는 묻지 않는다
+        (DEV, (), FORMAT_SSD, "bypass", False),
         (DEV, (), FORMAT_SSD, "ask", True),
         (DEV, (), "ls /dev", "bypass", False),
         # test 환경, 지정 없음
@@ -181,7 +181,7 @@ def test_decide_hops() -> None:
 async def test_role_designation_target_and_mode(
     bench: World, terminal: str, devices: tuple[str, ...], command: str, mode: str, asks: bool
 ) -> None:
-    if devices:
+    if terminal == BENCH:
         designate(bench, *devices, terminal_id=terminal)
     output, channel = await run_in(bench, terminal, command, mode)
     assert not output.is_error, output.content
@@ -207,13 +207,14 @@ async def test_card_shows_whether_each_target_is_designated(bench: World) -> Non
 
 
 async def test_card_notes_why_the_designation_does_not_apply(bench: World) -> None:
+    designate(bench)
     _, channel = await run_in(bench, BENCH, FORMAT_SSD, "bypass")
     assert channel.requests[0][1]["허용 디스크"] == "지정 없음"
 
     # Shells in the same environment have independent lists.
-    _, channel = await run_in(bench, DEV, FORMAT_SSD, "bypass")
+    _, channel = await run_in(bench, DEV, FORMAT_SSD, "ask")
     details = channel.requests[0][1]
-    assert details["허용 디스크"] == "지정 없음"
+    assert "허용 디스크" not in details
     assert details["사유"] == [f"nvme format: 미디어 포맷(데이터 삭제) (대상: {SSD})"]
 
 
@@ -346,8 +347,7 @@ async def test_exec_and_capture_runs_do_not_use_terminal_designations(bench: Wor
     channel = RecordingChannel(True)
     arguments = {"environment_id": "wsl:Ubuntu", "command": FORMAT_SSD}
     assert not (await execute(bench, "exec_command", arguments, channel, "bypass")).is_error
-    details = channel.requests[0][1]
-    assert "허용 디스크" not in details
+    assert channel.requests == []
 
 
 async def test_artifact_in_a_designated_terminal(bench: World) -> None:
@@ -362,7 +362,7 @@ async def test_artifact_in_a_designated_terminal(bench: World) -> None:
     # 캡처 실행은 터미널 밖이라 지정을 쓰지 않는다
     capture = {"name": "fmt", "mode": "capture"}
     assert not (await execute(bench, "artifact_run", capture, channel, "bypass")).is_error
-    assert len(channel.requests) == 1
+    assert channel.requests == []
 
 
 async def test_terminal_list_shows_test_terminals_and_their_devices(bench: World) -> None:
@@ -431,13 +431,13 @@ async def test_artifacts_may_log_in_to_another_host(bench: World, mode: str) -> 
     assert not output.is_error, output.content
     assert channel.requests == []
 
-    # 원격 안쪽의 장치 작업은 대상을 모른다: 지정한 장치와 이름이 같아도 "모두 허용"에서 묻는다.
+    # 원격 안쪽 대상은 알 수 없으므로 허용 디스크를 켠 셸에서만 묻는다.
     output = await execute(bench, "artifact_run", {"name": "wipe"} | where, channel, "bypass")
     assert not output.is_error, output.content
-    assert len(channel.requests) == 1
-    details = channel.requests[0][1]
-    assert "[허용 디스크]" not in str(details["사유"])
+    assert len(channel.requests) == int(mode == "terminal")
     if mode == "terminal":
+        details = channel.requests[0][1]
+        assert "[허용 디스크]" not in str(details["사유"])
         assert details["허용 디스크"] == (
             "이 명령은 다른 호스트로 접속하므로 실행하면 이 터미널의 허용 디스크 지정을 지운다"
         )
@@ -585,6 +585,7 @@ async def test_unchanged_designation_runs_and_normal_commands_ignore_versions(
 async def test_forced_approval_survives_only_with_the_same_designation(
     bench: World, tool_ctx: ToolContext
 ) -> None:
+    designate(bench)
     # 지정 없이 사용자가 허용한 파괴적 호출도, 승인 뒤 지정이 바뀌면 다시 묻는다.
     tool = TerminalRunTool(bench.scope)
     args = TerminalRunInput(terminal_id=BENCH, command=FORMAT_SSD)

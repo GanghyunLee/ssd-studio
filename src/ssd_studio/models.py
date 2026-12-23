@@ -187,7 +187,8 @@ class Terminal(_Model):
     test_devices: list[str] = []
     # 허용 디스크와 목록 확인 설정을 함께 보호하는 버전.
     test_devices_version: int = 0
-    require_disk_inventory: bool = True
+    disk_allowlist_enabled: bool = False
+    require_disk_inventory: bool = False
     host_changed: bool = False
     ssh_start_error: str | None = None
     vm_id: str | None = None

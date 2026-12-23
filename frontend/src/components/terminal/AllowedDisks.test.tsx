@@ -27,9 +27,10 @@ vi.mock("./TerminalView", () => ({
 }));
 
 const rig = environmentFixture({ id: "wsl:Ubuntu", kind: "wsl", location: "wsl", label: "Ubuntu" });
-const devShell = terminalFixture({ id: "t1", title: "PowerShell" });
+const devShell = terminalFixture({ id: "t1", title: "PowerShell", disk_allowlist_enabled: true });
 const testShell = terminalFixture({
   id: "t2",
+  disk_allowlist_enabled: true,
   title: "rig",
   environment: rig,
   test_devices: ["/dev/nvme1n1"],
@@ -60,11 +61,36 @@ describe("test SSD designation", () => {
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
   });
 
+  it("starts collapsed and toggles the optional restriction using the latest version", async () => {
+    const user = userEvent.setup();
+    const puts: unknown[] = [];
+    const shell = terminalFixture({ id: "t1" });
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [shell],
+      "PUT /api/studio/terminals/t1/test-devices": ({ body }: FetchCall) => {
+        puts.push(body);
+        return { ...shell, disk_allowlist_enabled: puts.length === 1, test_devices_version: puts.length };
+      },
+    }) });
+    const toggle = await screen.findByRole("switch", { name: "허용 디스크 사용" });
+    expect(toggle).not.toBeChecked();
+    expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
+    await user.click(toggle);
+    expect(await screen.findByRole("switch", { name: "디스크 목록 확인" })).not.toBeChecked();
+    expect(screen.getByRole("textbox", { name: "허용 디스크 경로" })).toBeEnabled();
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    expect(puts).toEqual([
+      { devices: [], version: 0, disk_allowlist_enabled: true },
+      { devices: [], version: 1, disk_allowlist_enabled: false },
+    ]);
+  });
+
   it("keeps the inventory switch and direct entry tied to the active shell", async () => {
     const user = userEvent.setup();
     const puts: unknown[] = [];
     renderStudio(<TerminalWorkspace />, { routes: routes({
-      "GET /api/studio/terminals": [devShell, { ...testShell, require_disk_inventory: true }],
+      "GET /api/studio/terminals": [{ ...devShell, require_disk_inventory: true }, { ...testShell, require_disk_inventory: true }],
       "PUT /api/studio/terminals/t1/test-devices": ({ body }: { body: unknown }) => {
         puts.push(body);
         return { ...devShell, require_disk_inventory: false, test_devices_version: 1 };
@@ -295,6 +321,17 @@ describe("test SSD disk list", () => {
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
   });
 
+  it("checks the system disk even with the allowlist off and reports missing identification", async () => {
+    const shell = terminalFixture({ id: "t1", environment: rig });
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [shell],
+      [`GET ${DISKS_PATH}`]: inventoryFixture({ disks: [], error: "lsblk 실패" }),
+    }) });
+    expect(await screen.findByText("시스템 디스크 미확인")).toBeInTheDocument();
+    expect(screen.getByRole("switch", { name: "허용 디스크 사용" })).not.toBeChecked();
+    expect(screen.queryByRole("region", { name: "디스크 목록" })).not.toBeInTheDocument();
+  });
+
   /** Renders with a PUT that applies the body, and opens the rig tab and its disk list. */
   async function openList(overrides: Record<string, unknown> = {}) {
     const user = userEvent.setup();
@@ -318,6 +355,35 @@ describe("test SSD disk list", () => {
   }
 
   const diskGets = (calls: FetchCall[]) => calls.filter((call) => call.method === "GET" && call.path === DISKS_PATH);
+
+  it.each([true, false])("only queries SSH disks while enabled (shared login %s)", async (shared_login) => {
+    const user = userEvent.setup();
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", shared_login });
+    const shell = terminalFixture({ id: "ssh-tab", environment });
+    const path = "/api/studio/environments/ssh%3Arig/disks";
+    let version = 0;
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [shell],
+      "GET /api/studio/environments": [environment],
+      [`GET ${path}`]: inventoryFixture({ machine: environment.id, environment_id: environment.id }),
+      "PUT /api/studio/terminals/ssh-tab/test-devices": () => ({
+        ...shell, test_devices_version: ++version, disk_allowlist_enabled: version === 1,
+      }),
+    }) });
+    const toggle = await screen.findByRole("switch", { name: "허용 디스크 사용" });
+    const login = () => act(() => eventsSocket().receive({ type: "disks_changed", machine: environment.id, invalidated: true }));
+    const queries = () => calls.filter((call) => call.path === path);
+    expect(toggle).not.toBeChecked();
+    login();
+    expect(queries()).toHaveLength(0);
+    await user.click(toggle);
+    await waitFor(() => expect(queries()).toHaveLength(1));
+    expect(screen.getByRole("switch", { name: "디스크 목록 확인" })).not.toBeChecked();
+    await user.click(toggle);
+    await waitFor(() => expect(toggle).not.toBeChecked());
+    login();
+    expect(queries()).toHaveLength(1);
+  });
 
   it("uses the shared SSH login without offering a second password prompt", async () => {
     const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", shared_login: true });
@@ -607,7 +673,7 @@ describe("test SSD disk list", () => {
     });
     renderStudio(<TerminalWorkspace />, {
       routes: routes({
-        "GET /api/studio/terminals": [terminalFixture({ id: "t3", title: "local", environment: local, require_disk_inventory: false })],
+        "GET /api/studio/terminals": [terminalFixture({ id: "t3", title: "local", environment: local, disk_allowlist_enabled: true, require_disk_inventory: false })],
         "GET /api/studio/environments": [local],
         [`GET /api/studio/environments/${environmentId}/disks`]: windows,
       }),

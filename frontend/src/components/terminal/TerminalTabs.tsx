@@ -146,7 +146,7 @@ export function TerminalTabs({
           const agent = !guestSerial && terminal.controller === "agent";
           const sudo = terminal.sudo_prompt && !exited;
           const disconnected = connection[terminal.id] === "reconnecting";
-          const devices = guestSerial ? [] : terminal.test_devices ?? [];
+          const devices = guestSerial || !terminal.disk_allowlist_enabled ? [] : terminal.test_devices ?? [];
           const isArtifact = !guestSerial && terminal.artifact_id != null;
           const locationLabel = guestSerial ? "VM 시리얼 콘솔" : meta.label;
           const description = [

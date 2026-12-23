@@ -148,6 +148,7 @@ class FakeTerminals:
             terminal_id in self._prompt_unknown,
             self._activity.get(terminal_id, 0),
             self.get(terminal_id).require_disk_inventory,
+            disk_allowlist_enabled=self.get(terminal_id).disk_allowlist_enabled,
         )
 
     def _before_write(self, terminal_id: str, guard: WriteGuard | None) -> None:
@@ -170,6 +171,7 @@ class FakeTerminals:
         *,
         expected_version: int | None = None,
         check: Callable[[Terminal], None] | None = None,
+        disk_allowlist_enabled: bool = True,
         require_disk_inventory: bool | None = None,
     ) -> Terminal:
         terminal = self.get(terminal_id)
@@ -183,10 +185,10 @@ class FakeTerminals:
         if terminal.status != "running":
             raise ConflictError("종료된 터미널이다", code="terminal_exited")
         self._devices[terminal_id] = (tuple(dict.fromkeys(devices)), version + 1)
+        settings = {"disk_allowlist_enabled": disk_allowlist_enabled}
         if require_disk_inventory is not None:
-            self._terminals[terminal_id] = terminal.model_copy(
-                update={"require_disk_inventory": require_disk_inventory}
-            )
+            settings["require_disk_inventory"] = require_disk_inventory
+        self._terminals[terminal_id] = terminal.model_copy(update=settings)
         return self._sync(terminal_id)
 
     def test_devices(self, terminal_id: str) -> tuple[tuple[str, ...], int]:

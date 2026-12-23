@@ -69,8 +69,8 @@ LOOP_PERMISSION_MODES = ("default", "bypassPermissions", "plan")
 # Claude Code 자체 셸 Tool(Bash/PowerShell)은 `claude_policy`(PreToolUse 훅)가 분류기로 판정한다.
 # 노출하는 모드는 셋이다.
 # - "일반"(default): 위험하면 정책이 묻고, 나머지는 SDK 기본 흐름. 호스트 Tool은 매번 묻는다.
-# - "모두 허용"(acceptEdits): 위험하면 정책이 묻고, 나머지는 정책이 허용한다. 호스트 Tool 게이트는
-#   bypass라 Studio Tool은 force 요청(파괴적 작업)만 묻는다.
+# - "모두 허용"(acceptEdits): 셸에서는 시스템 디스크 대상만 묻는다.
+#   호스트 Tool 게이트는 bypass라 Studio Tool은 force 요청만 묻는다.
 # - "계획"(plan): SDK 계획 모드. 읽기 전용 호출은 실행된다. 셸의 위험한 장치 작업은 정책의 ask를
 #   agent-loom이 deny로 바꿔 거부되고, 호스트 Tool 게이트는 read_only라 read_only 표식이 있는
 #   Studio Tool만 실행한다. 계획을 승인하면 "일반"·"모두 허용" 중 하나로 이어 간다.
@@ -79,11 +79,11 @@ CLAUDE_PERMISSION_MODES = ("default", "acceptEdits", "plan")
 CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
     "acceptEdits": PermissionModeLabel(
         "모두 허용",
-        "셸 명령과 파일 편집은 묻지 않고, 위험한 장치 작업만 물어요. "
+        "확인된 시스템 디스크 작업과 셸의 허용 디스크 제한에 걸린 작업은 물어요. "
         "다른 호스트로 넘어가는 명령은 막아요.",
     ),
 }
-# "모두 허용"에서 Studio Tool은 force(파괴적, 허용 디스크 지정으로 풀리지 않음)일 때만 묻는다.
+# "모두 허용"에서 Studio Tool은 force일 때만 묻는다.
 CLAUDE_HOST_TOOL_APPROVAL_MODES: dict[str, ToolApprovalMode] = {"acceptEdits": "bypass"}
 # 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
 _NO_API_KEY = "not-needed"

@@ -166,27 +166,43 @@ def test_inventory_check_is_per_terminal_and_uses_the_designation_version(
     studio: Studio, local_env: str
 ) -> None:
     first, second = _open(studio, local_env), _open(studio, local_env)
-    assert first["require_disk_inventory"] is second["require_disk_inventory"] is True
-    update = {"devices": ["/dev/sdb"], "version": 0, "require_disk_inventory": False}
+    assert first["disk_allowlist_enabled"] is second["disk_allowlist_enabled"] is False
+    assert first["require_disk_inventory"] is second["require_disk_inventory"] is False
+    update = {"devices": ["/dev/sdb"], "version": 0, "require_disk_inventory": True}
     path = f"/terminals/{first['id']}/test-devices"
     edited = _put(studio, path, update)
     assert edited.status_code == 200, edited.text
-    assert edited.json()["require_disk_inventory"] is False
+    assert edited.json()["disk_allowlist_enabled"] is True
+    assert edited.json()["require_disk_inventory"] is True
     assert edited.json()["test_devices_version"] == 1
-    assert _put(studio, path, {**update, "require_disk_inventory": True}).status_code == 409
+    assert _put(studio, path, {**update, "require_disk_inventory": False}).status_code == 409
+    disabled = _put(
+        studio, path, {"devices": ["/dev/sdb"], "version": 1, "disk_allowlist_enabled": False}
+    )
+    assert disabled.json()["test_devices_version"] == 2
+    assert disabled.json()["test_devices"] == ["/dev/sdb"]
+    assert not studio.services.terminals.agent_state(first["id"]).disk_allowlist_enabled
     fresh = {item["id"]: item for item in studio.client.get(f"{API}/terminals").json()}
-    assert fresh[second["id"]]["require_disk_inventory"] is True
+    assert fresh[first["id"]]["disk_allowlist_enabled"] is False
+    assert fresh[first["id"]]["require_disk_inventory"] is True
+    assert fresh[second["id"]]["require_disk_inventory"] is False
+    enabled = _put(
+        studio, path, {"devices": ["/dev/sdb"], "version": 2, "disk_allowlist_enabled": True}
+    )
+    assert enabled.json()["require_disk_inventory"] is True
+    assert studio.services.terminals.agent_state(first["id"]).require_disk_inventory
 
 
 def test_designation_is_cleaned_and_versioned(studio: Studio, local_env: str) -> None:
     terminal = _open(studio, local_env)
-    assert terminal["require_disk_inventory"] is True
+    assert terminal["require_disk_inventory"] is False
     terminals = studio.services.terminals
     assert terminals.test_devices(terminal["id"]) == ((), 0)
 
     response = _devices(studio, terminal["id"], [" /dev/nvme1n1 ", "disk:2", "/dev/nvme1n1"])
     assert response.status_code == 200, response.text
     assert response.json()["test_devices"] == ["/dev/nvme1n1", "disk:2"]
+    assert response.json()["require_disk_inventory"] is False
     assert terminals.test_devices(terminal["id"]) == (("/dev/nvme1n1", "disk:2"), 1)
     listed = studio.client.get(f"{API}/terminals").json()
     assert listed[0]["test_devices"] == ["/dev/nvme1n1", "disk:2"]

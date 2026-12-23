@@ -70,7 +70,35 @@ async def test_dev_terminal_card_shows_the_system_disk(bench: World) -> None:
     assert "(대상: /dev/sda [시스템 디스크])" in details["사유"][0]
     assert details["시스템 디스크"] == [SDA_REASON]
     _, channel = await run_in(bench, DEV, "wipefs -a /dev/sdb", "bypass")
-    assert "시스템 디스크" not in channel.requests[0][1]
+    assert channel.requests == []
+
+
+async def test_disabling_allowlist_ignores_saved_devices_but_keeps_system_check(
+    bench: World,
+) -> None:
+    disks = bench.services.disks
+    picked = disks.set_test_devices(BENCH, [CT_BY_ID], version=0, disks_version=1)
+    disabled = disks.set_test_devices(
+        BENCH, [CT_BY_ID], version=picked.test_devices_version, disk_allowlist_enabled=False
+    )
+    for command in ("wipefs -a /dev/sdc", "dd if=img of=$DEV"):
+        output, channel = await run_in(bench, BENCH, command, "bypass", answer=False)
+        assert not output.is_error and not channel.requests
+    output, channel = await run_in(bench, BENCH, "wipefs -a /dev/sda2", "bypass", answer=False)
+    assert output.is_error and channel.requests[0][1]["시스템 디스크"] == [SDA_REASON]
+    assert "허용 디스크" not in channel.requests[0][1]
+    assert (
+        "allowed disks"
+        not in (await execute(bench, "terminal_list", {}, RecordingChannel(True), "bypass")).content
+    )
+
+    disks.set_test_devices(
+        BENCH, [CT_BY_ID], version=disabled.test_devices_version, disk_allowlist_enabled=True
+    )
+    _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdb1", "bypass")
+    assert not channel.requests
+    _, channel = await run_in(bench, BENCH, "wipefs -a /dev/sdc", "bypass")
+    assert channel.requests
 
 
 async def test_aliases_apply_only_to_a_designation_bound_to_a_list(bench: World) -> None:
@@ -132,7 +160,9 @@ async def test_list_change_before_the_write_is_stale(
 
 async def test_failed_refresh_keeps_the_last_good_list(bench: World) -> None:
     disks = bench.services.disks
-    disks.set_test_devices(BENCH, [CT_BY_ID, "/dev/sda"], version=0, disks_version=1)
+    disks.set_test_devices(
+        BENCH, [CT_BY_ID, "/dev/sda"], version=0, disks_version=1, require_disk_inventory=True
+    )
     bench.exec.result = ExecResult(exit_code=1, stdout="", stderr="x", duration_ms=1)
     failed = await disks.inventory("wsl:Ubuntu", refresh=True)
     assert failed.error is not None
@@ -148,14 +178,20 @@ async def test_failed_refresh_keeps_the_last_good_list(bench: World) -> None:
 async def test_exact_path_needs_a_current_verified_list_unless_check_is_off(bench: World) -> None:
     disks = bench.services.disks
     terminal = bench.terminals.get(BENCH)
-    assert terminal.require_disk_inventory
+    assert not terminal.require_disk_inventory
     command = "wipefs -a /dev/sdb"
 
     manual = disks.set_test_devices(BENCH, ["/dev/sdb"], version=0)
     _, channel = await run_in(bench, BENCH, command, "bypass")
+    assert not channel.requests
+
+    checked = disks.set_test_devices(
+        BENCH, manual.test_devices, version=manual.test_devices_version, require_disk_inventory=True
+    )
+    _, channel = await run_in(bench, BENCH, command, "bypass")
     assert channel.requests
 
-    empty = disks.set_test_devices(BENCH, [], version=manual.test_devices_version)
+    empty = disks.set_test_devices(BENCH, [], version=checked.test_devices_version)
     picked = disks.set_test_devices(
         BENCH, ["/dev/sdb"], version=empty.test_devices_version, disks_version=1
     )
@@ -266,7 +302,7 @@ async def test_claude_ask_reason_names_the_system_disk(
     policy = ClaudeCommandPolicy(world.services)
     command = "Clear-Disk -Number 0 -RemoveData"
     before = await policy(_request(command, "PowerShell"))
-    assert before is not None and before.decision == "ask"
+    assert before is not None and before.decision == "allow"
     assert "시스템 디스크" not in (before.reason or "")  # 목록이 없으면 지금처럼
 
     world.exec.result = ok(WINDOWS)
@@ -275,7 +311,7 @@ async def test_claude_ask_reason_names_the_system_disk(
     assert verdict is not None and verdict.decision == "ask"
     assert (verdict.reason or "").endswith(f" — 시스템 디스크: {BOOT_REASON}")
     other = await policy(_request("Clear-Disk -Number 2 -RemoveData", "PowerShell"))
-    assert other is not None and "시스템 디스크" not in (other.reason or "")
+    assert other is not None and other.decision == "allow"
     # Windows의 Bash는 Git Bash 이름(/dev/sda = 디스크 0)으로 본다.
     bash = await policy(_request("dd if=/dev/zero of=/dev/sda3 bs=1M", "Bash"))
     assert bash is not None and (bash.reason or "").endswith(f" — 시스템 디스크: {BOOT_REASON}")

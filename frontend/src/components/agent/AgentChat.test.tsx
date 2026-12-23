@@ -134,6 +134,17 @@ describe("AgentChat", () => {
       });
     });
     const steer = await screen.findByRole("button", { name: "끼어들기" });
+    const approval = await screen.findByRole("dialog", { name: "도구 실행 승인 요청" });
+    expect(approval.closest(".alc-messages")).toBeNull();
+    await user.click(within(approval).getByRole("button", { name: "요청 접기" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    act(() => stream.send({
+      type: "tool_approval_requested", run_id: "r1", request_id: "a2", tool_name: "terminal_run",
+      details: "make test", expires_at: "2026-12-21T00:00:30Z",
+    }));
+    expect(await screen.findByRole("dialog", { name: "도구 실행 승인 요청" })).toHaveTextContent("make test");
+    act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a2", resolution: "expired" }));
+    await waitFor(() => expect(approval).toHaveTextContent("exec_command"));
     await user.type(composer, `${delivered.content}{Enter}`);
     expect(steer).toBeDisabled();
     expect(composer).toHaveValue(delivered.content);
@@ -557,6 +568,122 @@ describe("AgentChat", () => {
     expect(calls.filter((call) => call.path === registration).map((call) => call.body)).toEqual([
       { ...payload, kind: "program", args: [], description: null },
     ]);
+  });
+
+  it("updates the running Claude session directly without echoing the mode event", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api";
+    const stream = eventStream();
+    const path = `${base}/sessions/s1/runs/r1/permission-mode`;
+    let status = 204;
+    const catalog = {
+      ...reasoningCatalog(), provider: "claude", label: "Claude",
+      models: [{ ...reasoningCatalog().models[0], id: "claude-haiku-5-5", label: "Haiku" }],
+      permission_modes: [{ id: "default", label: "일반", available: true }, { id: "acceptEdits", label: "모두 허용", available: true }],
+      defaults: { model: "claude-haiku-5-5", permission_mode: "default" },
+    };
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId={undefined}
+        onSessionChange={() => {}} activeTerminal={null} onActivity={() => {}} />,
+      { routes: {
+        [`GET ${base}/runtime`]: { catalog },
+        [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-18T00:00:00Z" },
+        [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
+        [`POST ${path}`]: () => new Response(null, { status }),
+      } },
+    );
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "확인{Enter}");
+    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/messages"))).toBe(true));
+    act(() => stream.send({ type: "run_started", run_id: "r1", session_id: "s1" }));
+    await user.click(await screen.findByRole("button", { name: /Haiku/ }));
+    const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+    await user.click(picker.getByText("권한", { selector: "summary span" }));
+    await user.click(picker.getByRole("radio", { name: "모두 허용" }));
+    const changes = () => calls.filter((call) => call.path === path).map((call) => call.body);
+    await waitFor(() => expect(changes()).toEqual([{ mode: "acceptEdits" }]));
+    act(() => stream.send({ type: "permission_mode_changed", run_id: "r1", mode: "acceptEdits" }));
+    await user.click(picker.getByRole("radio", { name: "일반" }));
+    await waitFor(() => expect(changes()).toEqual([{ mode: "acceptEdits" }, { mode: "default" }]));
+    status = 409;
+    await user.click(picker.getByRole("radio", { name: "모두 허용" }));
+    await screen.findByText(/Claude 권한 변경을 확인하지 못해/);
+    expect(picker.getByRole("radio", { name: "일반" })).toBeChecked();
+    act(() => stream.send({ type: "run_completed", run_id: "r1" }));
+  });
+
+  it("keeps answers through paging, minimizing and switching to a parallel approval", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const stream = eventStream();
+    const path = `${base}/sessions/live/runs/r1`;
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />,
+      { routes: {
+        [`GET ${base}/runtime`]: { catalog: null },
+        [`GET ${base}/sessions/live`]: { id: "live", messages: [] },
+        [`POST ${base}/sessions/live/messages`]: () => stream.response(),
+        [`POST ${path}/approvals/a1`]: () => new Response(null, { status: 204 }),
+        [`POST ${path}/inputs/q1`]: () => new Response(null, { status: 204 }),
+      } },
+    );
+    const composer = screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    await user.type(composer, "테스트 준비{Enter}");
+    const questions = [
+      { question: "어떤 빌드인가요?", header: "빌드", multiSelect: false,
+        options: [{ label: "Debug" }, { label: "Release" }] },
+      { question: "어떤 테스트인가요?", header: "범위", multiSelect: true,
+        options: [{ label: "단위" }, { label: "통합" }] },
+    ];
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({
+        type: "user_input_requested", run_id: "r1", request_id: "q1", call_id: "c1",
+        tool_name: "AskUserQuestion", request: { kind: "ask_user_question", questions }, expires_at: null,
+      });
+    });
+    const popup = await screen.findByRole("dialog", { name: "질문이 있어요" });
+    expect(popup.closest(".alc-messages")).toBeNull();
+    const panel = within(popup);
+    expect(panel.getByText("1 / 2")).toBeVisible();
+    expect(panel.queryByText("어떤 테스트인가요?")).toBeNull();
+    expect(panel.getByRole("button", { name: "다음" })).toBeDisabled();
+    await user.click(panel.getByRole("radio", { name: "Debug" }));
+    await user.click(panel.getByRole("button", { name: "메모 추가" }));
+    await user.type(panel.getByRole("textbox", { name: "메모" }), "로그 포함");
+    await user.click(panel.getByRole("button", { name: "다음" }));
+    expect(panel.getByText("2 / 2")).toBeVisible();
+    expect(panel.getByRole("button", { name: "답변 보내기" })).toBeDisabled();
+    await user.click(panel.getByRole("checkbox", { name: "단위" }));
+    await user.type(panel.getByRole("textbox", { name: "기타 답변 입력" }), "수동");
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.filter((call) => call.path.startsWith(path))).toHaveLength(0);
+    await user.click(screen.getByRole("button", { name: /질문이 있어요 다시 열기/ }));
+    act(() => stream.send({
+      type: "tool_approval_requested", run_id: "r1", request_id: "a1",
+      tool_name: "terminal_run", details: "make all",
+    }));
+    await user.click(await panel.findByRole("button", { name: /다음 요청/ }));
+    expect(screen.getByRole("dialog", { name: "도구 실행 승인 요청" })).toHaveTextContent("make all");
+    await user.click(panel.getByRole("button", { name: "거절" }));
+    expect(calls.find((call) => call.path.endsWith("/approvals/a1"))?.body).toEqual({ decision: "deny" });
+    act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "deny" }));
+    expect(await panel.findByRole("checkbox", { name: "단위" })).toBeChecked();
+    expect(panel.getByRole("textbox", { name: "기타 답변 입력" })).toHaveValue("수동");
+    await user.click(panel.getByRole("button", { name: "이전" }));
+    expect(panel.getByRole("radio", { name: "Debug" })).toBeChecked();
+    expect(panel.getByRole("textbox", { name: "메모" })).toHaveValue("로그 포함");
+    await user.click(panel.getByRole("button", { name: "다음" }));
+    await user.click(panel.getByRole("button", { name: "답변 보내기" }));
+    expect(calls.filter((call) => call.path.endsWith("/inputs/q1")).map((call) => call.body)).toEqual([{
+      action: "answer", answers: { "어떤 빌드인가요?": "Debug", "어떤 테스트인가요?": "단위, 수동" },
+      annotations: { "어떤 빌드인가요?": { notes: "로그 포함" } },
+    }]);
+    act(() => stream.send({ type: "user_input_resolved", run_id: "r1", request_id: "q1", resolution: "answered" }));
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    act(() => stream.send({ type: "run_completed", run_id: "r1" }));
   });
 
   it("answers question cards, hides the todo list, and keeps the mode a run switched to", async () => {

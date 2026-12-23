@@ -123,8 +123,9 @@ class AgentState:
     """셸이 프롬프트로 돌아왔는지 확인되지 않음(시한 초과·중단·에이전트 입력·사용자 입력 뒤)."""
     user_activity: int
     """사용자 입력·제어권 회수 횟수. 승인 뒤 바뀌었는지 비교한다."""
-    require_disk_inventory: bool = True
+    require_disk_inventory: bool = False
     environment_unknown: bool = False
+    disk_allowlist_enabled: bool = False
 
 
 WriteGuard = Callable[[AgentState], bool]
@@ -418,7 +419,8 @@ class TerminalSession:
         # 사용자가 지정한 허용 디스크와 그 버전(바꿀 때마다 오른다. 실행 직전 재판정이 비교한다).
         self._test_devices: tuple[str, ...] = ()
         self._test_devices_version = 0
-        self._require_disk_inventory = True
+        self._disk_allowlist_enabled = False
+        self._require_disk_inventory = False
         # SSH 호스트의 접속 설정을 바꾸기 전에 연 터미널(다시 지정할 수 없다).
         self.host_changed = False
 
@@ -511,6 +513,7 @@ class TerminalSession:
             sudo_prompt=bool(active and active.sudo_prompt and self._status == "running"),
             test_devices=list(self._test_devices),
             test_devices_version=self._test_devices_version,
+            disk_allowlist_enabled=self._disk_allowlist_enabled,
             require_disk_inventory=self._require_disk_inventory,
             host_changed=self.host_changed,
             ssh_start_error=ssh.start_error if ssh else None,
@@ -545,6 +548,7 @@ class TerminalSession:
             version=self._test_devices_version,
             prompt_unknown=self._prompt_unknown or self._lingering is not None,
             user_activity=self._user_activity_count,
+            disk_allowlist_enabled=self._disk_allowlist_enabled,
             require_disk_inventory=self._require_disk_inventory,
             environment_unknown=self._environment_unknown,
         )
@@ -635,12 +639,17 @@ class TerminalSession:
         self._scan_commands()
 
     def set_test_devices(
-        self, devices: tuple[str, ...], *, require_disk_inventory: bool | None = None
+        self,
+        devices: tuple[str, ...],
+        *,
+        require_disk_inventory: bool | None = None,
+        disk_allowlist_enabled: bool = True,
     ) -> None:
         """허용 디스크와 목록 확인 설정을 함께 바꾼다."""
         self._require_running()
         with self._state_lock:
             self._test_devices = devices
+            self._disk_allowlist_enabled = disk_allowlist_enabled
             if require_disk_inventory is not None:
                 self._require_disk_inventory = require_disk_inventory
             self._test_devices_version += 1

@@ -36,6 +36,7 @@ import type {
   SshHost,
   SshHostInput,
   TakeoverInput,
+  TestDevicesInput,
   Terminal,
   UpdateStatus,
   VmIsoUpload,
@@ -225,12 +226,8 @@ export function createStudioApi(http: HttpClient) {
       http.post<Terminal>(`${terminalPath(terminalId)}/takeover`, input),
     rerunTerminalArtifact: (terminalId: string) =>
       http.post<Terminal>(`${terminalPath(terminalId)}/rerun`),
-    /** Replaces the allowed paths and optionally sets the inventory requirement. */
-    setTerminalTestDevices: (
-      terminalId: string, devices: string[], version: number, disksVersion?: number, requireDiskInventory?: boolean,
-    ) => http.put<Terminal>(`${terminalPath(terminalId)}/test-devices`, {
-      devices, version, disks_version: disksVersion, require_disk_inventory: requireDiskInventory,
-    }),
+    setTerminalTestDevices: (terminalId: string, input: TestDevicesInput) =>
+      http.put<Terminal>(`${terminalPath(terminalId)}/test-devices`, input),
     readTerminalOutput: (terminalId: string, options: { lines?: number } = {}) =>
       http.get<{ text: string }>(`${terminalPath(terminalId)}/output`, {
         query: { lines: options.lines },

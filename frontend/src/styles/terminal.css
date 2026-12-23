@@ -642,7 +642,11 @@
   background: var(--ss-bg-raised);
 }
 
-.ss-terminal-dock__title {
+.ss-terminal-dock[data-collapsed] {
+  flex-basis: auto;
+}
+
+.ss-terminal-dock__header {
   display: flex;
   flex: none;
   align-items: center;
@@ -652,6 +656,15 @@
   border-bottom: 1px solid var(--ss-border);
   font-size: var(--ss-text-sm);
   white-space: nowrap;
+}
+
+.ss-terminal-dock__title {
+  display: flex;
+  align-items: center;
+  gap: 6px;
+  margin: 0;
+  min-width: 0;
+  font-size: inherit;
 }
 
 .ss-terminal-dock__title span {

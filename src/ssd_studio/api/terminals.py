@@ -76,6 +76,7 @@ class TestDevicesUpdate(_Request):
     """화면이 본 `Terminal.test_devices_version`. 다르면 409 `test_devices_changed`."""
     disks_version: int | None = None
     """화면이 보던 디스크 목록의 `version`(목록에서 골랐을 때). 다르면 409 `disks_changed`."""
+    disk_allowlist_enabled: bool = True
     require_disk_inventory: bool | None = None
 
 
@@ -149,6 +150,7 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
             body.devices,
             version=body.version,
             disks_version=body.disks_version,
+            disk_allowlist_enabled=body.disk_allowlist_enabled,
             require_disk_inventory=body.require_disk_inventory,
         )
 

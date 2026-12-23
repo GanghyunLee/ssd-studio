@@ -126,6 +126,7 @@ class FakeTerminals:
         *,
         expected_version: int | None = None,
         check: Callable[[Terminal], None] | None = None,
+        disk_allowlist_enabled: bool = True,
         require_disk_inventory: bool | None = None,
     ) -> Terminal:
         terminal = self.terminals[terminal_id]
@@ -135,10 +136,10 @@ class FakeTerminals:
             check(terminal)
         if terminal.status != "running":
             raise ConflictError("끝난 터미널", code="terminal_exited")
+        settings = {"disk_allowlist_enabled": disk_allowlist_enabled}
         if require_disk_inventory is not None:
-            self.terminals[terminal_id] = terminal.model_copy(
-                update={"require_disk_inventory": require_disk_inventory}
-            )
+            settings["require_disk_inventory"] = require_disk_inventory
+        self.terminals[terminal_id] = terminal.model_copy(update=settings)
         return self._update(terminal_id, devices)
 
     def _update(self, terminal_id: str, devices: list[str]) -> Terminal:

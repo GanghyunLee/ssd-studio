@@ -67,13 +67,13 @@ def policy(world: World) -> ClaudeCommandPolicy:
         ("Bash", "make test && pytest -q", "acceptEdits", "allow"),
         ("PowerShell", "Get-Disk", "acceptEdits", "allow"),
         ("PowerShell", "Get-Disk", "default", None),
-        # 위험: 모든 모드에서 묻는다
+        # 목록이 없으면 일반과 계획에서만 묻는다
         ("Bash", FORMAT, "default", "ask"),
-        ("Bash", FORMAT, "acceptEdits", "ask"),
+        ("Bash", FORMAT, "acceptEdits", "allow"),
         ("Bash", FORMAT, "plan", "ask"),
-        ("Bash", "sudo dd if=/dev/zero of=/dev/sdb bs=1M", "acceptEdits", "ask"),
-        ("Bash", "dd if=img of=$DEV", "acceptEdits", "ask"),  # 대상 모름
-        ("PowerShell", "Clear-Disk -Number 2 -RemoveData", "acceptEdits", "ask"),
+        ("Bash", "sudo dd if=/dev/zero of=/dev/sdb bs=1M", "acceptEdits", "allow"),
+        ("Bash", "dd if=img of=$DEV", "acceptEdits", "allow"),  # 대상 모름
+        ("PowerShell", "Clear-Disk -Number 2 -RemoveData", "acceptEdits", "allow"),
         # 다른 호스트: 모든 모드에서 막는다(묻기보다 먼저)
         ("Bash", "ssh lab", "default", "deny"),
         ("Bash", "ssh lab", "acceptEdits", "deny"),
@@ -82,7 +82,7 @@ def policy(world: World) -> ClaudeCommandPolicy:
         # hop이 아닌 것과 컨테이너는 막지 않는다
         ("Bash", "scp build.bin lab:/tmp/", "acceptEdits", "allow"),
         ("Bash", "docker exec -it builder bash", "acceptEdits", "allow"),
-        ("Bash", f"docker exec builder {FORMAT}", "acceptEdits", "ask"),  # 안쪽 대상 모름
+        ("Bash", f"docker exec builder {FORMAT}", "acceptEdits", "allow"),  # 안쪽 대상 모름
     ],
 )
 async def test_policy_table(
@@ -97,7 +97,7 @@ async def test_policy_table(
 
 
 async def test_ask_reason_shows_targets_and_why(policy: ClaudeCommandPolicy) -> None:
-    verdict = await policy(request(f"{FORMAT}; dd if=img of=$DEV", "acceptEdits"))
+    verdict = await policy(request(f"{FORMAT}; dd if=img of=$DEV", "default"))
     assert verdict is not None and verdict.decision == "ask"
     assert verdict.reason.startswith("위험한 장치 작업: ")
     assert "(대상: /dev/nvme1n1)" in verdict.reason
@@ -129,7 +129,7 @@ async def test_classifier_failure_asks(
         raise RuntimeError("boom")
 
     monkeypatch.setattr(command_policy_module, "classify_command", broken)
-    verdict = await policy(request("ls", "acceptEdits"))
+    verdict = await policy(request("ls", "default"))
     assert verdict is not None and verdict.decision == "ask"
     assert verdict.reason.startswith("저장 장치에 쓰는지 확인할 수 없음: ")
     assert "RuntimeError" in verdict.reason
@@ -165,7 +165,7 @@ def test_shell_family_by_tool_name() -> None:
 
 
 async def test_unknown_tool_is_checked_in_every_shell(policy: ClaudeCommandPolicy) -> None:
-    verdict = await policy(request("Clear-Disk -Number 2 -RemoveData", "acceptEdits", "Other"))
+    verdict = await policy(request("Clear-Disk -Number 2 -RemoveData", "default", "Other"))
     assert verdict is not None and verdict.decision == "ask"
 
 
@@ -216,7 +216,7 @@ def test_claude_profile_carries_policy_labels_and_gate_modes(world: World) -> No
     label = labels["acceptEdits"]
     assert isinstance(label, PermissionModeLabel)
     assert label.label == "모두 허용"
-    assert label.description is not None and "위험한 장치 작업만 물어요" in label.description
+    assert label.description is not None and "시스템 디스크 작업" in label.description
     assert profile.host_tool_approval_modes == {"acceptEdits": "bypass"}
     assert CLAUDE_HOST_TOOL_APPROVAL_MODES == {"acceptEdits": "bypass"}
     assert CLAUDE_PERMISSION_MODES == ("default", "acceptEdits", "plan")

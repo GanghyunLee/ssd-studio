@@ -26,6 +26,7 @@ import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { useStudioDeps } from "../../state/StudioContext";
 import { Dialog } from "../ui/Dialog";
+import { useNotify } from "../ui/Toasts";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { ProviderIcon } from "./ProviderIcon";
@@ -376,7 +377,15 @@ export function AgentChat({
     onSessionListRef.current = onSessionList;
   }, [onSessionList]);
 
-  const client = useMemo<AgentClient>(() => {
+  const currentRun = useRef<{
+    session: string;
+    id?: string;
+    confirmedMode: string;
+    requestedMode?: string;
+    changes: Promise<void>;
+  } | null>(null);
+  const notify = useNotify();
+  const fetchAgent = useMemo(() => {
     const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
     // A 401/403 from the agent mount comes from the same session check as the REST API
     // (`auth.protect`), so it means the same thing: the browser session is over.
@@ -386,11 +395,17 @@ export function AgentChat({
       else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
       return response;
     };
+    return fetchWithSession;
+  }, [fetchOverride, session]);
+  const client = useMemo<AgentClient>(() => {
     const { compact, ...base } = createHttpAgentClient({
       baseUrl: agentBaseUrl(workspace.id, provider.id),
-      fetch: fetchWithSession,
+      fetch: fetchAgent,
     });
-    const publish = (status: AgentActivity) => onActivityRef.current?.(status, runTitle.current);
+    const publish = (status: AgentActivity) => {
+      if (status === "completed" || status === "cancelled" || status === "failed") currentRun.current = null;
+      onActivityRef.current?.(status, runTitle.current);
+    };
     // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
     // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
     const client: AgentClient = {
@@ -412,6 +427,9 @@ export function AgentChat({
       },
       sendMessage(id, input, signal) {
         runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) || undefined;
+        currentRun.current = {
+          session: id, confirmedMode: input.options?.permission_mode ?? "default", changes: Promise.resolve(),
+        };
         return trackStream(base.sendMessage(id, input, signal), signal, publish);
       },
     };
@@ -432,7 +450,7 @@ export function AgentChat({
       };
     }
     return client;
-  }, [fetchOverride, session, workspace.id, provider.id]);
+  }, [fetchAgent, workspace.id, provider.id]);
 
   const storageKey = runOptionsStorageKey(provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
@@ -453,8 +471,10 @@ export function AgentChat({
   useEffect(() => {
     if (!active) return;
     const stored = readStoredRunOptions(storageKey);
+    // A different conversation's saved choice does not describe this live Claude run.
+    if (provider.kind === "claude" && currentRun.current) stored.permission_mode = selectionRef.current.permission_mode;
     if (!sameSelection(stored, selectionRef.current)) setOptions(stored);
-  }, [active, storageKey, setOptions]);
+  }, [active, storageKey, setOptions, provider.kind]);
 
   // Read at send time: what the user is looking at right now.
   const context = useRef<ClientContext>({});
@@ -490,7 +510,41 @@ export function AgentChat({
     if (panelKey) onSteeringOutstandingChange?.(panelKey, outstanding);
   }, [panelKey, onSteeringOutstandingChange]);
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
-  const runSessionId = useRef<string | null>(null);
+  const applyPermissionMode = useCallback((mode: string) => {
+    const run = currentRun.current;
+    if (provider.kind !== "claude" || !run) return;
+    if (mode === "plan" || run.confirmedMode === "plan") {
+      run.requestedMode = undefined;
+      notify.info("계획 모드 전환은 다음 요청부터 적용됩니다.");
+      return;
+    }
+    run.requestedMode = mode;
+    if (!run.id) return; // run_started supplies the ID for a message still starting up.
+    const url = `${agentBaseUrl(workspace.id, provider.id)}/api/sessions/${encodeURIComponent(run.session)}/runs/${encodeURIComponent(run.id)}/permission-mode`;
+    // Serialize rapid selections. Only a direct picker action changes a live run.
+    run.changes = run.changes.then(async () => {
+      if (currentRun.current !== run || run.requestedMode !== mode) return;
+      try {
+        const response = await fetchAgent(url, {
+          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }),
+        });
+        if (!response.ok) throw new Error(`HTTP ${response.status}`);
+        run.confirmedMode = mode;
+      } catch {
+        if (currentRun.current === run && run.requestedMode === mode) {
+          setOptions({ permission_mode: run.confirmedMode });
+          notify.info("Claude 권한 변경을 확인하지 못해 마지막으로 확인한 권한을 표시합니다. 다시 시도해 주세요.");
+        }
+      } finally {
+        if (run.requestedMode === mode) run.requestedMode = undefined;
+      }
+    });
+  }, [provider.kind, provider.id, workspace.id, fetchAgent, notify, setOptions]);
+
+  function changeOptions(patch: Partial<RunOptions>) {
+    setOptions(patch);
+    if (patch.permission_mode) applyPermissionMode(patch.permission_mode);
+  }
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
@@ -502,12 +556,19 @@ export function AgentChat({
     (event: AgentEvent) => {
       switch (event.type) {
         case "run_started":
-          runSessionId.current = event.session_id;
+          if (currentRun.current?.session !== event.session_id) {
+            currentRun.current = {
+              session: event.session_id, id: event.run_id, confirmedMode: "default", changes: Promise.resolve(),
+            };
+          } else {
+            currentRun.current.id = event.run_id;
+            if (currentRun.current.requestedMode) applyPermissionMode(currentRun.current.requestedMode);
+          }
           return;
         case "run_completed":
         case "run_failed":
         case "run_cancelled":
-          runSessionId.current = null;
+          currentRun.current = null;
           setChild((current) => current?.running ? { ...current, running: false } : current);
           return;
         case "subagent_updated":
@@ -518,7 +579,7 @@ export function AgentChat({
           }
           return;
         case "tool_call_completed":
-          onToolCompleted(event, runSessionId.current);
+          onToolCompleted(event, currentRun.current?.session ?? null);
           if (READ_ONLY_TOOL.test(event.tool_name)) return;
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
           reloadTimer.current = setTimeout(() => reloadWorkspaces(projectId), WORKSPACE_RELOAD_DELAY_MS);
@@ -527,7 +588,7 @@ export function AgentChat({
           return;
       }
     },
-    [reloadWorkspaces, projectId, onToolCompleted],
+    [reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -550,7 +611,11 @@ export function AgentChat({
 
   // Plan approval switches the run's permission mode; the next turn starts in that mode too.
   const handlePermissionModeChange = useCallback(
-    (mode: string) => setOptions({ permission_mode: mode }),
+    (mode: string) => {
+      const run = currentRun.current;
+      if (run) run.confirmedMode = mode;
+      if (!run?.requestedMode || run.requestedMode === mode) setOptions({ permission_mode: mode });
+    },
     [setOptions],
   );
 
@@ -561,6 +626,7 @@ export function AgentChat({
       <ChatPanel
         client={client}
         reconnect={isCodex}
+        requestPopups
         showTodos={false}
         steering={runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
@@ -608,7 +674,7 @@ export function AgentChat({
           </>
         }
         composerActions={runtimeActions(
-          runtime,
+          { ...runtime, setOptions: changeOptions },
           providerSwitch
             ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
             : null,

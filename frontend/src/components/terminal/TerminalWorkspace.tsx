@@ -1,6 +1,6 @@
 import { CircleStop, HardDrive, RotateCw, SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import type { Artifact, ArtifactDeployInput, Environment, Terminal } from "../../api";
+import type { Artifact, ArtifactDeployInput, Environment, Terminal, TestDevicesInput } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
 import { useArtifacts } from "../../state/artifacts";
 import { useBootstrap, useEnvironments } from "../../state/catalog";
@@ -83,8 +83,17 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const [rerunning, setRerunning] = useState<ReadonlySet<string>>(() => new Set());
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
+  const [changingAllowlist, setChangingAllowlist] = useState(false);
   const diskTerminal = activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
-  const disks = useDiskLists(diskTerminal && !diskTerminal.host_changed ? [diskTerminal.environment.id] : []);
+  const showDiskPanel = diskTerminal?.disk_allowlist_enabled || diskTerminal?.host_changed;
+  // An uncached SSH inventory starts a remote command, even without an explicit refresh.
+  const inventoryId = diskTerminal && !diskTerminal.host_changed
+    && (diskTerminal.environment.kind !== "ssh" || diskTerminal.disk_allowlist_enabled)
+    ? diskTerminal.environment.id : null;
+  const disks = useDiskLists(inventoryId ? [inventoryId] : []);
+  const diskList = inventoryId ? disks.lists[inventoryId] : undefined;
+  const inventory = diskList?.inventory;
+  const detection = inventory?.error ? inventory.last_good : inventory;
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
   const currentView = useRef({ view, workspaceId: activeWorkspace?.id });
@@ -288,9 +297,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     }
   }
 
-  async function setTestDevices(terminal: Terminal, devices: string[], disksVersion?: number, requireInventory?: boolean) {
+  async function setTestDevices(terminal: Terminal, input: Omit<TestDevicesInput, "version">) {
     try {
-      await terminals.setTestDevices(terminal.id, devices, terminal.test_devices_version, disksVersion, requireInventory);
+      await terminals.setTestDevices(terminal.id, { ...input, version: terminal.test_devices_version });
     } catch (error) {
       if (isTestDevicesChanged(error)) {
         // The list on screen was stale (the server cleared or changed it); it has been refetched.
@@ -305,6 +314,20 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
         notify.error("허용 디스크 설정을 바꾸지 못했습니다", error);
       }
       throw error;
+    }
+  }
+
+  async function toggleAllowlist(terminal: Terminal) {
+    setChangingAllowlist(true);
+    try {
+      await setTestDevices(terminal, {
+        devices: terminal.test_devices,
+        disk_allowlist_enabled: !terminal.disk_allowlist_enabled,
+      });
+    } catch {
+      // setTestDevices already reported the error. Keep the server-side setting.
+    } finally {
+      setChangingAllowlist(false);
     }
   }
 
@@ -426,13 +449,36 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
         )}
       </div>
       {diskTerminal && (
-        <section className="ss-terminal-dock" aria-label="터미널 도크">
-          <h2 className="ss-terminal-dock__title">
-            <HardDrive size={15} aria-hidden />
-            허용 디스크{" "}
-            <span className="ss-truncate" title={diskTerminal.title}>{diskTerminal.title}</span>
-          </h2>
-          <div className="ss-terminal-dock__body">
+        <section className="ss-terminal-dock" data-collapsed={!showDiskPanel || undefined} aria-label="터미널 도크">
+          <div className="ss-terminal-dock__header">
+            <h2 className="ss-terminal-dock__title">
+              <HardDrive size={15} aria-hidden />
+              허용 디스크{" "}
+              <span className="ss-truncate" title={diskTerminal.title}>{diskTerminal.title}</span>
+            </h2>
+            {!showDiskPanel && (inventoryId === null || (diskList && !diskList.loading && !detection?.disks.some((disk) => disk.system))) && (
+              <span
+                className="ss-test-devices__notice"
+                title="‘모두 허용’에서 시스템 디스크 쓰기도 승인 없이 실행될 수 있습니다. 허용 디스크를 켜서 목록을 확인하세요."
+              >
+                {inventoryId === null ? "SSH 자동 조회 꺼짐" : "시스템 디스크 미확인"}
+              </span>
+            )}
+            {!diskTerminal.host_changed && (
+              <label className="ss-dock__switch" title="끄면 ‘모두 허용’에서 시스템 디스크로 확인된 장치 작업만 묻습니다.">
+                <input
+                  type="checkbox"
+                  role="switch"
+                  aria-label="허용 디스크 사용"
+                  checked={diskTerminal.disk_allowlist_enabled}
+                  disabled={changingAllowlist}
+                  onChange={() => void toggleAllowlist(diskTerminal)}
+                />
+                {diskTerminal.disk_allowlist_enabled ? "켜짐" : "꺼짐"}
+              </label>
+            )}
+          </div>
+          {showDiskPanel && <div className="ss-terminal-dock__body">
             {diskTerminal.host_changed ? (
               <div className="ss-test-devices" role="status">
                 <p>{ENVIRONMENT_CHANGED_MESSAGE}</p>
@@ -443,12 +489,14 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             ) : <AllowedDisks
               key={diskTerminal.id}
               terminal={diskTerminal}
-              disks={disks.lists[diskTerminal.environment.id]}
+              disks={diskList}
               onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
               onReloadDisks={() => disks.reload(diskTerminal.environment.id)}
-              onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, devices, disksVersion, requireInventory)}
+              onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, {
+                devices, disks_version: disksVersion, require_disk_inventory: requireInventory,
+              })}
             />}
-          </div>
+          </div>}
         </section>
       )}
       {features.vm && <VmDock active={vmOpen && !covered} tab={vmTab}
