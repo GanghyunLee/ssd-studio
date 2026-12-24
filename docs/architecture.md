@@ -673,6 +673,8 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
   - 숨은 패널이 다시 보일 때 저장된 선택과 지금 선택을 필드마다 비교해 다르면 저장된 선택으로 맞춘다. 비교·복원 필드는 `model`, `effort`, `permission_mode`, `auth`, `fast`, `thinking`이다.
   - 저장된 `thinking`이 `true`·`false`가 아니면 고르지 않은 것으로 보고 모델의 처음 상태를 쓴다.
 - Local YAML의 `server_type: ollama`에서는 agent-loom이 도구가 있는 요청에만 `tool_choice: auto`를 보낸다. `supports_tools: false`는 도구 자체를 끄므로 도구가 필요한 모델에는 생략한다. 서버가 선택 필드를 명시적으로 거부하면 도구 목록은 유지하고 해당 필드만 제외한다(agent-loom 16.7.4).
+- Local Ollama에서 서버가 구조화하지 못한 호출은 agent-loom이 본문 전체의 Qwen XML 문법과 제공한 도구의 인자를 검증한 뒤 기존 승인·실행 경로로 보낸다. 모델 항목의 `tool_parser` 기본값 `auto`는 Qwen 3.5 이름을 인식한다(예: `Qwen3.5-35B-A3B:latest`). 별칭에는 `qwen3_xml`, 서버 호출만 쓰려면 `native`로 설정한다. 추론 속 XML은 실행하지 않는다. 도구 실행 후 중복·인자 오류로 거부된 호출 묶음은 아래 답변 복구를 거친다.
+- 도구 결과를 보낸 뒤 새 호출 없이 추론이 Qwen 태그로 끝나고 본문이 비거나 본문에 태그 하나만 남으면 Local Ollama가 입력 예산 안에서 최종 답변을 한 번 더 요청한다(`stop`만 해당, agent-loom 13.7). 이때 기존 결과는 유지하고 도구 실행은 차단한다. SSD·Excel·DB Studio 모두 같은 처리를 쓴다.
 - 첫 출력 전 Local 요청이 HTTP 400·422로 거절되면 채팅에 HTTP 상태와 확인된 거절 분류를 표시한다. 고정 분류는 `local_first_output` 로그의 `rejection_hint`에서도 확인할 수 있다. HTTP 404는 API 주소와 모델 ID 확인을 안내한다. 서버 응답 원문은 표시하거나 기록하지 않는다.
 - Local YAML `reasoning`(agent-loom 13.8): 최상위에 두면 모든 모델의 기본값이고, 모델 항목에 두면 그 모델은 최상위 값을 통째로 대체한다.
   - 추론 모델에는 `reasoning: {selectable: true}`를 넣어 모델 선택에서 켜고 끌 수 있게 한다. 서버에서 자동으로 알아내지 않는다.
