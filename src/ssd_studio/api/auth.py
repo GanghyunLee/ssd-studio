@@ -258,6 +258,6 @@ def _failure_response(failure: Failure, scope: Scope) -> Response:
     status = 401 if failure == "unauthenticated" else 403
     text = _UNAUTHENTICATED_TEXT if status == 401 else _FORBIDDEN_TEXT
     path: str = scope.get("path", "")
-    if path.startswith(("/api/", "/agent/")):
+    if path.startswith(("/api/", "/agent/", "/dev-agent/")):
         return error_response(status, failure, text)
     return PlainTextResponse(text, status_code=status)

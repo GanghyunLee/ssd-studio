@@ -30,6 +30,8 @@ class DeviceOp:
     """식별한 대상(정규화하지 않은 리터럴. 형태는 `ssd_studio.safety.rules` 참고)."""
     target_unknown: bool = False
     """대상 자리 중 값을 모르는 것이 있다(변수, 외부 스크립트, 파이프 입력 등)."""
+    argument_only: bool = False
+    """명령별 쓰기 규칙 없이 인수에 장치 이름만 발견했다."""
 
 
 @dataclass(frozen=True)

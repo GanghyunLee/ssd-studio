@@ -32,11 +32,12 @@ export default defineConfig({
     host: "127.0.0.1",
     port: 5173,
     strictPort: true,
-    headers: { "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'" },
+    headers: { "X-Frame-Options": "DENY", "Content-Security-Policy": "frame-ancestors 'none'; frame-src 'none'" },
     fs: { allow: [".", AGENT_LOOM_FRONTEND] },
     proxy: {
       "/api": backendProxy,
       "/agent": backendProxy,
+      "/dev-agent": backendProxy,
       "/excel-agent": backendProxy,
       "/db-agent": backendProxy,
       "/_studio": backendProxy,

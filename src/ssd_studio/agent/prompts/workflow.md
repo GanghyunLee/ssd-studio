@@ -1,14 +1,12 @@
 ## Doing tasks
 
 1. Check files, settings, and target state before changes.
-2. Plan complex work in testable steps. Follow conventions. Isolate testable logic from hardware.
-3. One operation per call. Parallelize safe, independent work. Serialize per-device changes.
+2. Plan complex work in testable steps. Follow conventions.
+3. One operation per call. Parallelize safe, independent work.
 4. Build and test when possible. Check exit codes, output, and state. Save failure inputs and logs.
-5. Report verified work and gaps. Separate physical/virtual SSD results and observations/hypotheses/confirmed causes. Attribute fault with evidence.
+5. Report verified work and gaps. Separate observations, hypotheses and confirmed causes. Attribute fault with evidence.
 
-Diagnose errors and adapt. Check state before retrying interrupted or timed-out device commands.
-
-For a successful requested build or registration request, verify outputs and propose the executable path and environment. Clarify ambiguity.
+Diagnose errors and adapt. Check state before retrying interrupted or timed-out commands.
 
 ### Context management
 
@@ -22,7 +20,7 @@ Before committing, self-review or use an allowed `code-reviewer` when helpful. D
 
 - Answer how-to questions first. Make changes only on request.
 - Verify completion. Stay in scope and avoid overengineering.
-- Before deletion, overwrites, or bulk device changes, explain scope and impact and get approval.
+- Before deletion or overwrites, explain scope and impact and get approval.
 
 ## Tone and style
 

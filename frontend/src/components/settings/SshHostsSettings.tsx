@@ -15,7 +15,7 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
-import { SettingsHeader, SettingsNotice } from "./settingsCommon";
+import { SettingsHeader, SettingsNotice, useDevStudio } from "./settingsCommon";
 import {
   discoveredToInput,
   formValuesFromHost,
@@ -227,6 +227,7 @@ interface SshHostFormProps {
 }
 
 function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps) {
+  const dev = useDevStudio();
   const [values, setValues] = useState(() => formValuesFromHost(initial));
   const [errors, setErrors] = useState<SshHostFormErrors>({});
   const [attempted, setAttempted] = useState(false);
@@ -328,8 +329,9 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
         <Field label="로그인 방식" className="ss-settings-ssh-form__wide"
           hint={values.loginMode === "shared"
             ? "SSH 별칭도 실제 주소와 사용자로 직접 연결합니다. 로그인한 탭을 열어 두면 에이전트의 비대화형 명령과 POSIX 파일 전송도 같은 연결을 사용합니다."
-            : values.loginMode === "openssh" ? "시스템 OpenSSH 설정을 사용합니다. 디스크와 VM은 별도로 인증합니다. 비대화형 명령과 파일 전송에는 공개 키 인증이 필요합니다."
-              : "이미 확인한 호스트로 직접 접속하면 한 번의 로그인으로 비대화형 명령 실행, 디스크 조회, 가상 머신 관리, POSIX 파일 전송을 할 수 있습니다."}>
+            : values.loginMode === "openssh"
+              ? `시스템 OpenSSH 설정을 사용합니다.${dev ? "" : " 디스크와 VM은 별도로 인증합니다."} 비대화형 명령과 파일 전송에는 공개 키 인증이 필요합니다.`
+              : `이미 확인한 호스트로 직접 접속하면 한 번의 로그인으로 비대화형 명령 실행${dev ? "과" : ", 디스크 조회, 가상 머신 관리,"} POSIX 파일 전송을 할 수 있습니다.`}>
           <select className="ss-select" value={values.loginMode}
             onChange={(event) => change("loginMode", event.currentTarget.value as SshHostFormValues["loginMode"])}>
             <option value="auto">자동 (권장)</option>

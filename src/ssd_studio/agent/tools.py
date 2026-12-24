@@ -53,6 +53,7 @@ from ssd_studio.agent.command_policy import (
     CommandDecision,
     classify,
     decide,
+    judge_dev,
     remote_hop_message,
 )
 from ssd_studio.agent.groups import TargetGroup, selected_group
@@ -122,7 +123,7 @@ _CONFLICT_HINTS = {
     ),
     "terminal_exited": "This terminal session has exited. Open a new one with terminal_open.",
     "approval_stale": (
-        "Nothing was typed: the terminal's disk settings or input state changed before typing. "
+        "Nothing was typed: the terminal's settings or input state changed before typing. "
         "Check the terminal "
         "(terminal_read, terminal_list) and call the tool again to get a fresh approval."
     ),
@@ -599,7 +600,7 @@ class _StudioTool[InputT: BaseModel](Tool[InputT]):
         남지 않은 깨끗한 줄일 때만 적용한다. 사용자가 손댄 셸이나 시한을 넘겨 아직 도는 프로그램
         (그 안의 다른 호스트·컨테이너일 수 있음)에서는 장치 이름이 이 기계의 것이라고 볼 수 없다.
         """
-        if terminal is None or terminal.artifact_id is not None:
+        if self._scope.dev or terminal is None or terminal.artifact_id is not None:
             return None
         try:
             state = self._scope.services.terminals.agent_state(terminal.id)
@@ -746,8 +747,8 @@ _STALE_APPROVAL = (
     "Nothing was run: the command line or where it runs (environment, directory, terminal or the "
     "input already typed into that terminal) changed after this call was approved, or the call "
     "now needs a confirmation or warning it was not approved with (for example the user or "
-    "another call typed into the terminal, the artifact was edited, or the user changed the "
-    "terminal's allowed disks or inventory check). Call the tool again to get a fresh approval."
+    "another call typed into the terminal, or the terminal settings changed). "
+    "Call the tool again to get a fresh approval."
 )
 _STALE_DISK_CHECK = (
     "Nothing was run: the command, terminal or its allowed disk settings changed while "
@@ -801,6 +802,9 @@ class _CommandTool[InputT: BaseModel](_StudioTool[InputT]):
         호스트의 것일 수 있으므로 허용 디스크 지정을 적용하지 않는다(파괴적이면 묻는다).
         """
         risk = self._evaluate(call)
+        if self._scope.dev:
+            risk, decision = judge_dev(risk, call.disks)
+            return call, risk, decision
         remote = any(hop.kind == "remote" for hop in risk.hops)
         devices = call.test_devices
         if remote and self.allows_remote_hops and devices is not None and not devices.blocked:
@@ -1029,7 +1033,7 @@ class TerminalListTool(_StudioTool[NoInput]):
     description = (
         "List the shared terminal sessions of the current workspace: id, title, execution "
         "environment and where it runs (local PC, WSL or remote SSH host), status, who controls "
-        "it and its start directory. The user sees these same terminals in SSD Studio."
+        "it and its start directory. The user sees these same terminals in Studio."
     )
     input_model = NoInput
     capabilities: ClassVar[frozenset[str]] = frozenset({CAP_TERMINAL_READ})
@@ -1068,10 +1072,15 @@ class TerminalListTool(_StudioTool[NoInput]):
                 mode = "separate logins"
                 if terminal.environment.shared_login:
                     mode = f"shared login ({services.terminals.ssh_login_state(terminal.id)})"
-                line += (
-                    f" | SSH {mode} | last disk inventory: {services.disks.last_query(env_id)}"
-                    f" | last VM status check: {services.vms.last_check(env_id)}"
-                )
+                line += f" | SSH {mode}"
+                if not self._scope.dev:
+                    line += (
+                        f" | last disk inventory: {services.disks.last_query(env_id)}"
+                        f" | last VM status check: {services.vms.last_check(env_id)}"
+                    )
+            if self._scope.dev:
+                lines.append(line)
+                continue
             note = self._scope.artifact_note(terminal)
             if note is not None:
                 # 셸이 아니어서 허용 디스크 지정이 없다(docs 9.3).
@@ -1177,7 +1186,7 @@ class TerminalOpenTool(_StudioTool[TerminalOpenInput]):
     name = "terminal_open"
     description = (
         "Open a new shared terminal session in the current workspace. The user sees it appear "
-        "in SSD Studio. Local and WSL terminals start in the workspace directory; SSH terminals "
+        "in Studio. Local and WSL terminals start in the workspace directory; SSH terminals "
         "start in the remote login directory and may first show a password prompt that only "
         "the user can answer. Reuse an existing terminal when one fits instead of opening more."
     )
@@ -1227,20 +1236,22 @@ class TerminalOpenTool(_StudioTool[TerminalOpenInput]):
                 login = await scope.services.terminals.wait_for_ssh_login(terminal.id)
             except StudioError as exc:
                 raise _tool_error(exc) from exc
-            text += (
-                f"\nSSH shared login: {login}. Check terminal_read for a prompt before input. "
-                "Disk inventory and VM status checks are independent. See terminal_list."
-            )
+            text += f"\nSSH shared login: {login}. Check terminal_read for a prompt before input."
+            if not scope.dev:
+                text += " Disk inventory and VM status checks are independent. See terminal_list."
         elif environment.kind == "ssh":
             text += (
                 "\nThis is an SSH session: it may be waiting for a password or host-key "
                 "confirmation that the user must answer. Check with terminal_read before "
                 "running commands. Stay in this turn using terminal_read with "
                 "wait_for_output_seconds (up to 60). Verify the shell prompt. "
-                "An ended turn will not resume automatically. Check terminal_list for "
-                "separate disk and VM results. "
-                "This session does not authenticate disk inventory or VM checks."
+                "An ended turn will not resume automatically."
             )
+            if not scope.dev:
+                text += (
+                    " Check terminal_list for separate disk and VM results. "
+                    "This session does not authenticate disk inventory or VM checks."
+                )
         return text
 
 
@@ -1851,7 +1862,7 @@ class ArtifactRunTool(_CommandTool[ArtifactRunInput]):
 
 
 def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[Tool[Any]]:
-    """한 Workspace에 묶인 SSD Studio Tool 전체."""
+    """한 Workspace에 묶인 공용 셸 도구와 SSD 전용 산출물 도구."""
     tools: list[Tool[Any]] = [
         TerminalListTool(scope),
         TerminalReadTool(scope),
@@ -1859,10 +1870,9 @@ def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[
         TerminalRunTool(scope),
         TerminalSendInputTool(scope),
         ExecCommandTool(scope),
-        ArtifactListTool(scope),
-        ArtifactProposeTool(scope),
-        ArtifactRunTool(scope),
     ]
+    if not scope.dev:
+        tools.extend((ArtifactListTool(scope), ArtifactProposeTool(scope), ArtifactRunTool(scope)))
     if defer_loading:
         for tool in tools:
             if tool.name.startswith(("terminal_", "artifact_")):

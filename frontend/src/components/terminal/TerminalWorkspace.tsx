@@ -44,14 +44,14 @@ interface WslOpening {
  * (hidden when not shown), so scrollback, state and background activity survive switching tabs
  * and workspaces.
  */
-export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {}) {
+export function TerminalWorkspace({ covered = false, dev = false }: { covered?: boolean; dev?: boolean } = {}) {
   const terminals = useTerminals();
   const { features } = useBootstrap();
   const [vmTabs, setVmTabs] = useState<VmTab[]>([]);
   const {
     activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal,
     terminalView: view, setTerminalView: setView, selectedPc,
-  } = useSelection();
+  } = useSelection(dev);
   const pcView = view === "pc";
   const tabs = pcView ? selectedPc?.terminals ?? [] : visibleTerminals;
   const vmOpen = !pcView && view !== "terminal";
@@ -84,7 +84,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   const rerunningRef = useRef(new Set<string>());
   const lastSize = useRef<{ cols: number; rows: number } | null>(null);
   const [changingAllowlist, setChangingAllowlist] = useState(false);
-  const diskTerminal = activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
+  const diskTerminal = !dev && activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
   const showDiskPanel = diskTerminal?.disk_allowlist_enabled || diskTerminal?.host_changed;
   // An uncached SSH inventory starts a remote command, even without an explicit refresh.
   const inventoryId = diskTerminal && !diskTerminal.host_changed
@@ -119,7 +119,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
   // The server cleared an allowed disk designation: say
   // why, since the list just empties. The list itself refetches through `terminals_changed`.
   useStudioEvents(["test_devices_cleared"], (event) => {
-    if (!event) return;
+    if (!event || dev) return;
     const terminalId = typeof event.terminal_id === "string" ? event.terminal_id : null;
     const terminal = terminals.terminals.find((item) => item.id === terminalId);
     notify.info(testDevicesClearedMessage(event.reason, terminal?.title ?? null));
@@ -344,6 +344,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
     <section className="ss-terminals" data-pc={pcView || undefined}
       aria-label="터미널" aria-hidden={covered || undefined} inert={covered || undefined}>
       <TerminalTabs
+        dev={dev}
         pcView={pcView}
         onChangeView={setView}
         terminals={tabs}
@@ -355,10 +356,10 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           if (tab) setView(tab);
           else select(id, focus);
         }}
-        vmTabs={pcView ? [] : vmTabs}
+        vmTabs={dev || pcView ? [] : vmTabs}
         onCloseVm={closeVm}
         vmOpen={vmOpen && !vmTab}
-        onToggleVm={features.vm && !pcView ? () => setView(vmOpen && !vmTab ? "terminal" : "manager") : undefined}
+        onToggleVm={!dev && features.vm && !pcView ? () => setView(vmOpen && !vmTab ? "terminal" : "manager") : undefined}
         onRename={rename}
         onClose={requestClose}
         artifactName={(artifactId) => artifactNames.get(artifactId)}
@@ -367,8 +368,9 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
             <PcOpenButton key={selectedPc.host.id} host={selectedPc.host} onOpen={openTerminal} compact />
         ) : (
           <NewTerminalMenu
+            dev={dev}
             openingWsl={openingWsl}
-            onVm={features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
+            onVm={!dev && features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
             onOpen={(environment) => void openTerminal(environment)}
             artifacts={artifacts}
             onRunArtifact={runFromMenu}
@@ -376,7 +378,7 @@ export function TerminalWorkspace({ covered = false }: { covered?: boolean } = {
           />
         )}
       />
-      {pcView && <PcList />}
+      {pcView && <PcList dev={dev} />}
       <div className="ss-terminal-stack" hidden={vmOpen}>
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;

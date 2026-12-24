@@ -232,7 +232,8 @@ def _run_bound(
         return _serve_desktop(server, sock, desktop_url, url, profile, log_path, trial=trial)
     if args.dev:
         print(
-            f"개발 모드: API 서버 http://{HOST}:{port} . Vite가 /api, /agent, /_studio를 "
+            f"개발 모드: API 서버 http://{HOST}:{port} . Vite가 /api, /agent, /dev-agent, "
+            "/db-agent, /excel-agent, /_studio를 "
             "이 주소로 프록시해야 한다(WebSocket 포함).",
             flush=True,
         )

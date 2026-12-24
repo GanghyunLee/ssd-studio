@@ -1,6 +1,6 @@
 """시스템 프롬프트 계층 (docs/architecture.md 6).
 
-- 역할과 시스템 규칙: `prompts/domain.md`
+- 역할과 시스템 규칙: `prompts/domain.md` 또는 `prompts/dev.md`와 공통 `prompts/system.md`
 - 구현되지 않은 기능 안내: `FEATURES`에서 생성한다. 모델이 없는 기능을 제안하지 않게 하기 위함이다.
 - Provider별 지시: Codex와 Claude는 Runtime 기본 프롬프트 뒤에 덧붙일 내용만 만들고,
   Local/OpenAI는 agent-loom 기본 Agent Prompt 위에 얹는다.
@@ -73,6 +73,7 @@ def system_prompt(
     *,
     local_targets: Mapping[str, str] | None = None,
     codex_delegation_available: bool = False,
+    dev: bool = False,
 ) -> str:
     """Runtime에 넘길 시스템 프롬프트.
 
@@ -109,11 +110,29 @@ def system_prompt(
             if not codex_delegation_available:
                 cross_provider = "Delegation requires a named Local LLM target.\n" + cross_provider
         delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
+    host = "mcp__host__" if kind == "claude" else ""
+    if dev:
+        studio_tools = (
+            f"Use `{host}preview_open` to suggest a local or deployed HTTP(S) URL without "
+            "secrets. The user chooses whether to open a new Microsoft Edge window on Windows. "
+            "This does not launch a browser or grant access to page content or login state. "
+            "Leave SSO and external authentication programs to the user."
+        )
+    else:
+        studio_tools = f"Propose executables with `{host}artifact_propose`."
+        if kind == "claude":
+            studio_tools += (
+                " Use `mcp__host__terminal_run` for device work. Studio checks built-in Bash "
+                "and PowerShell, blocks remote logins, and requires approval for flagged "
+                "destructive commands even on designated SSDs."
+            )
     sections = (
-        load_prompt("domain"),
-        capabilities_section(features),
+        load_prompt("dev" if dev else "domain"),
+        load_prompt("system"),
+        "" if dev else capabilities_section(features),
         f"### Delegation\n\n{delegation}" if delegation else "",
         load_prompt("loop" if kind == "openai" else kind),
+        studio_tools,
         MEMORY_INSTRUCTIONS if kind == "local" else "",
         load_prompt("workflow"),
     )

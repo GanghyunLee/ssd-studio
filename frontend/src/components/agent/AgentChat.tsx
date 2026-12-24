@@ -62,8 +62,8 @@ function dbToolDraftId(event: Extract<AgentEvent, { type: "tool_call_completed" 
 export const WORKSPACE_RELOAD_DELAY_MS = 500;
 
 /** agent-loom API mounted per (workspace, provider) (architecture.md §4.4). */
-export function agentBaseUrl(workspaceId: string, providerId: string): string {
-  return `/agent/${encodeURIComponent(workspaceId)}/${encodeURIComponent(providerId)}`;
+export function agentBaseUrl(workspaceId: string, providerId: string, dev = false): string {
+  return `/${dev ? "dev-agent" : "agent"}/${encodeURIComponent(workspaceId)}/${encodeURIComponent(providerId)}`;
 }
 
 /** Where chat-ui's `useRuntimeOptions` keeps a provider's model selection. */
@@ -72,6 +72,8 @@ export function runOptionsStorageKey(providerId: string): string {
 }
 
 export interface AgentChatProps {
+  dev?: boolean;
+  onPreview?: (url: string) => void;
   db?: {
     sourceId: string;
     markdown: string[];
@@ -328,6 +330,8 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
  * chat-ui `ChatPanel` bound to one conversation. The workspace and provider determine its API mount.
  */
 export function AgentChat({
+  dev = false,
+  onPreview,
   db,
   excel,
   workspace,
@@ -356,10 +360,11 @@ export function AgentChat({
   const isDb = Boolean(db);
   const isExcel = Boolean(excel);
   const isolated = isDb || isExcel;
-  const activeTerminal = !isolated && selectedTerminal?.vm_id == null ? selectedTerminal : null;
+  const activeTerminal = !isolated && selectedTerminal?.vm_id == null &&
+    (!dev || selectedTerminal?.artifact_id == null) ? selectedTerminal : null;
   const baseUrl = isolated
     ? `/${isDb ? "db" : "excel"}-agent/${encodeURIComponent(workspace.id)}/${encodeURIComponent(provider.id)}`
-    : agentBaseUrl(workspace.id, provider.id);
+    : agentBaseUrl(workspace.id, provider.id, dev);
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";
@@ -433,7 +438,7 @@ export function AgentChat({
   const currentRun = useRef<{
     session: string;
     id?: string;
-    isolatedCalls?: Set<string>;
+    handledCalls?: Set<string>;
     confirmedMode?: string;
     requestedMode?: string;
     changes: Promise<void>;
@@ -491,7 +496,7 @@ export function AgentChat({
         // Keep an implicit choice unset so rollback follows the provider's default.
         currentRun.current = {
           session: id, confirmedMode: input.options?.permission_mode ?? undefined, changes: Promise.resolve(),
-          ...(isolated && { isolatedCalls: new Set<string>() }),
+          ...(isolated && { handledCalls: new Set<string>() }),
         };
         const approval = excelApproval.current;
         excelApproval.current = null;
@@ -542,7 +547,7 @@ export function AgentChat({
     const resumeRun = base.resumeRun;
     if (resumeRun) {
       client.resumeRun = (id, runId, input, signal) => {
-        if (isolated) currentRun.current = { session: id, id: runId, isolatedCalls: new Set(), changes: Promise.resolve() };
+        if (isolated) currentRun.current = { session: id, id: runId, handledCalls: new Set(), changes: Promise.resolve() };
         return trackStream(resumeRun(id, runId, input, signal), signal, publish);
       };
     }
@@ -557,7 +562,7 @@ export function AgentChat({
     return client;
   }, [fetchAgent, baseUrl, isolated, isDb, pinnedModel]);
 
-  const storageKey = runOptionsStorageKey(isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
+  const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
   const { reload, selection, setOptions } = runtime;
 
@@ -652,7 +657,7 @@ export function AgentChat({
   // added a worktree, so the project's workspaces are re-read after such tool calls.
   const { reloadWorkspaces } = useProjects();
   const projectId = workspace.project_id;
-  const draft = useReviewDraft(workspace, provider, sessionId, !isolated && active && !child && !preview, panelKey, onDraftChange);
+  const draft = useReviewDraft(workspace, provider, sessionId, !isolated && active && !child && !preview, panelKey, onDraftChange, dev);
   const { setReady: setDraftReady } = draft;
   const handleComposerReady = useCallback((ready: boolean) => {
     setDraftReady(ready);
@@ -672,7 +677,7 @@ export function AgentChat({
     }
     run.requestedMode = mode;
     if (!run.id) return; // run_started supplies the ID for a message still starting up.
-    const url = `${agentBaseUrl(workspace.id, provider.id)}/api/sessions/${encodeURIComponent(run.session)}/runs/${encodeURIComponent(run.id)}/permission-mode`;
+    const url = `${baseUrl}/api/sessions/${encodeURIComponent(run.session)}/runs/${encodeURIComponent(run.id)}/permission-mode`;
     // Serialize rapid selections. Only a direct picker action changes a live run.
     run.changes = run.changes.then(async () => {
       if (currentRun.current !== run || run.requestedMode !== mode) return;
@@ -691,7 +696,7 @@ export function AgentChat({
         if (run.requestedMode === mode) run.requestedMode = undefined;
       }
     });
-  }, [isolated, provider.kind, provider.id, workspace.id, fetchAgent, notify, setOptions]);
+  }, [isolated, provider.kind, baseUrl, fetchAgent, notify, setOptions]);
 
   function changeOptions(patch: Partial<RunOptions>) {
     setOptions(patch);
@@ -717,7 +722,7 @@ export function AgentChat({
             };
           } else {
             currentRun.current.id = event.run_id;
-            if (isolated) currentRun.current.isolatedCalls ??= new Set();
+            if (isolated) currentRun.current.handledCalls ??= new Set();
             if (currentRun.current.requestedMode) applyPermissionMode(currentRun.current.requestedMode);
           }
           return;
@@ -737,8 +742,8 @@ export function AgentChat({
         case "tool_call_completed":
           if (isolated) {
             const run = currentRun.current;
-            if (run?.id !== event.run_id || !run.isolatedCalls || run.isolatedCalls.has(event.call_id)) return;
-            run.isolatedCalls.add(event.call_id);
+            if (run?.id !== event.run_id || !run.handledCalls || run.handledCalls.has(event.call_id)) return;
+            run.handledCalls.add(event.call_id);
             if (db) {
               const draftId = dbToolDraftId(event);
               if (draftId) db.onDraft(draftId);
@@ -748,7 +753,21 @@ export function AgentChat({
             }
             return;
           }
-          onToolCompleted(event, currentRun.current?.session ?? null);
+          if (dev && /^(?:mcp__host__)?preview_open$/.test(event.tool_name)) {
+            const run = currentRun.current;
+            if (!active || event.is_error || !run || run.id !== event.run_id) return;
+            const calls = run.handledCalls ??= new Set();
+            if (calls.has(event.call_id)) return;
+            calls.add(event.call_id);
+            try {
+              const payload = JSON.parse(event.content);
+              if (payload?.status === "requested" && typeof payload.url === "string") onPreview?.(payload.url);
+            } catch {
+              // An incomplete tool result cannot provide an address suggestion.
+            }
+            return;
+          }
+          if (!dev) onToolCompleted(event, currentRun.current?.session ?? null);
           if (READ_ONLY_TOOL.test(event.tool_name)) return;
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
           reloadTimer.current = setTimeout(() => reloadWorkspaces(projectId), WORKSPACE_RELOAD_DELAY_MS);
@@ -757,7 +776,7 @@ export function AgentChat({
           return;
       }
     },
-    [db, excel, isolated, reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
+    [db, excel, dev, active, onPreview, isolated, reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -837,8 +856,8 @@ export function AgentChat({
         composerToolbar={!isolated &&
           <>
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
-            <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
-              onChange={setTargetGroup} disabled={!composerReady} />
+            {!dev && <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
+              onChange={setTargetGroup} disabled={!composerReady} />}
             {!targetGroup && activeTerminal && (
               <ChatChip
                 icon={<SquareTerminal size={14} aria-hidden />}

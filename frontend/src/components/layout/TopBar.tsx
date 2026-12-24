@@ -1,4 +1,4 @@
-import { ChevronRight, Database, FileSpreadsheet, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
+import { ChevronRight, CodeXml, Database, FileSpreadsheet, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
@@ -9,6 +9,7 @@ import { workspaceLabel } from "../projects/workspaceLabel";
 import { BrandMark } from "./BrandMark";
 
 const studios = [
+  { id: "dev", label: "Dev Studio", icon: <CodeXml size={16} aria-hidden /> },
   { id: "ssd", label: "SSD Studio", icon: <BrandMark size={17} /> },
   { id: "db", label: "DB Studio", icon: <Database size={14} aria-hidden /> },
   { id: "excel", label: "Excel Studio", icon: <FileSpreadsheet size={14} aria-hidden /> },
@@ -33,7 +34,7 @@ export function TopBar({
   studio, onSelectStudio,
   leftCollapsed, rightCollapsed, rightPanelLabel = "에이전트", onToggleLeft, onToggleRight, agentToggleRef, workspaceAction, updateAction,
 }: TopBarProps) {
-  const { activeProject, activeWorkspace, activeTerminal } = useSelection();
+  const { activeProject, activeWorkspace, activeTerminal } = useSelection(studio === "dev");
   const events = useEventsConnection();
 
   function onStudioKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
@@ -68,7 +69,7 @@ export function TopBar({
             type="button"
             role="tab"
             id={`ss-studio-tab-${id}`}
-            aria-controls={`ss-studio-panel-${id}`}
+            aria-controls={`ss-studio-panel-${id === "dev" || id === "ssd" ? "code" : id}`}
             aria-selected={studio === id}
             tabIndex={studio === id ? 0 : -1}
             onClick={() => onSelectStudio(id)}

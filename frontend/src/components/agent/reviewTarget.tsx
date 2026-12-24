@@ -57,11 +57,12 @@ export function useReviewDraft(
   active: boolean,
   panelKey?: string,
   onDraftChange?: (key: string, hasDraft: boolean) => void,
+  dev = false,
 ) {
   const host = useContext(Host);
   const [ready, setReady] = useState(false);
   const [, invalidate] = useState(0);
-  const key = JSON.stringify([workspace.project_id, workspace.id, provider.kind, provider.id, panelKey ?? null, session ?? null]);
+  const key = JSON.stringify([dev, workspace.project_id, workspace.id, provider.kind, provider.id, panelKey ?? null, session ?? null]);
   const onChange = useCallback((value: string) => {
     if (!host) return;
     if (value) host.drafts.set(key, value);

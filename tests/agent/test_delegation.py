@@ -654,8 +654,11 @@ async def test_local_chat_remembers_across_sessions_within_one_workspace(
         assert stream.events[-1]["type"] == "run_completed", stream.text
         assert note in memory_file.read_text(encoding="utf-8")
 
-        for workspace_id in (world.workspace_id, workspace_id_for(other.path)):
-            base = f"/agent/{workspace_id}/local"
+        for base in (
+            f"/agent/{world.workspace_id}/local",
+            f"/agent/{workspace_id_for(other.path)}/local",
+            f"/dev-agent/{world.workspace_id}/local",
+        ):
             session = await new_session(client, base)
             stream = studio.stream(
                 f"{base}/api/sessions/{session}/messages",
@@ -666,9 +669,12 @@ async def test_local_chat_remembers_across_sessions_within_one_workspace(
 
     assert "memory_update" not in _wire_tools(requests[0])
     assert "memory_update" in _wire_tools(requests[1])
-    own_prompt, other_prompt = (request["messages"][0]["content"] for request in requests[-2:])
+    own_prompt, other_prompt, dev_prompt = (
+        request["messages"][0]["content"] for request in requests[-3:]
+    )
     assert '<context source="workspace_memory"' in own_prompt
     assert note in own_prompt and note not in other_prompt
+    assert "Dev Studio" in dev_prompt and note not in dev_prompt
 
 
 class _FakeClaude:

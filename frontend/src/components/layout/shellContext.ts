@@ -2,6 +2,7 @@ import { createContext, useContext } from "react";
 import type { SettingsTarget } from "../settings/SettingsDialog";
 
 export interface ShellActions {
+  dev?: boolean;
   openSettings: (target?: SettingsTarget) => void;
 }
 

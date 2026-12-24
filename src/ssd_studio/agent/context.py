@@ -27,20 +27,20 @@ _TRUNCATED = "\n… (truncated)"
 
 
 class StudioContextProvider:
-    name = SOURCE
-
     def __init__(self, scope: WorkspaceScope) -> None:
         self._scope = scope
+        self.name = "dev_studio" if scope.dev else SOURCE
+        self._studio = "Dev Studio" if scope.dev else "SSD Studio"
 
     async def provide(self, request: ContextRequest) -> Sequence[ContextItem]:
         try:
             group = selected_group(self._scope, request.client_context)
         except ToolError as exc:
-            return [ContextItem(source=SOURCE, title="Invalid target group", content=str(exc))]
+            return [ContextItem(source=self.name, title="Invalid target group", content=str(exc))]
         lines = [
             *(group.lines() if group else []),
             f"Host: {platform.system()} {platform.release()}, hostname {platform.node()}. "
-            'SSD Studio and "local" environments run on this PC.',
+            f'{self._studio} and "local" environments run on this PC.',
             *(
                 ["The user enabled Local LLM delegation for this message."]
                 if request.client_context.get(ALLOW_LOCAL_DELEGATION) is True
@@ -59,15 +59,18 @@ class StudioContextProvider:
                     request.client_context.get("active_terminal_id"), group
                 ),
             ),
-            *_section(
+        ]
+        if not self._scope.dev:
+            lines += _section(
                 "Artifacts of this project (name | environment id | path or command)",
                 self._artifacts,
-            ),
-        ]
+            )
         content = "\n".join(lines)
         if len(content) > MAX_CONTEXT_CHARS:
             content = content[: MAX_CONTEXT_CHARS - len(_TRUNCATED)] + _TRUNCATED
-        return [ContextItem(source=SOURCE, title="SSD Studio runtime context", content=content)]
+        return [
+            ContextItem(source=self.name, title=f"{self._studio} runtime context", content=content)
+        ]
 
     async def _workspace_lines(self) -> list[str]:
         scope = self._scope
@@ -77,7 +80,7 @@ class StudioContextProvider:
         try:
             project = projects.get(scope.project_id)
         except NotFoundError:
-            return ["Project: no longer registered in SSD Studio."]
+            return [f"Project: no longer registered in {self._studio}."]
         except StudioError as exc:
             return [_unavailable("Project", scope.workspace_path, exc)]
         git = "git repository" if project.is_git else "not a git repository"
@@ -85,13 +88,14 @@ class StudioContextProvider:
         try:
             workspaces = await projects.workspaces(scope.project_id)
         except NotFoundError:
-            return ["Project: no longer registered in SSD Studio."]
+            return [f"Project: no longer registered in {self._studio}."]
         except StudioError as exc:
             return [*lines, _unavailable("Workspace", scope.workspace_path, exc)]
         workspace = next((w for w in workspaces if w.id == scope.workspace_id), None)
         if workspace is None:
             lines.append(
-                f"Workspace: {one_line(scope.workspace_path, 200)} (no longer listed by SSD Studio)"
+                f"Workspace: {one_line(scope.workspace_path, 200)} "
+                f"(no longer listed by {self._studio})"
             )
         else:
             kind = "project root" if workspace.kind == "root" else "git worktree"
@@ -132,7 +136,7 @@ class StudioContextProvider:
             )
             if terminal.sudo_prompt:
                 line += " | sudo prompt: user input only"
-            if env.kind == "ssh" and not terminal.artifact_id:
+            if not self._scope.dev and env.kind == "ssh" and not terminal.artifact_id:
                 services = self._scope.services
                 disk = services.disks.last_query(env.id)
                 vm = services.vms.last_check(env.id)

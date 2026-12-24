@@ -8,8 +8,8 @@ import { Button } from "../ui/Button";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
 
-export function PcList() {
-  const { pcs, selectedPc, selectPc } = useSelection();
+export function PcList({ dev = false }: { dev?: boolean }) {
+  const { pcs, selectedPc, selectPc } = useSelection(dev);
   const selected = useRef<HTMLButtonElement>(null);
   useEffect(() => {
     selected.current?.scrollIntoView?.({ block: "nearest" });

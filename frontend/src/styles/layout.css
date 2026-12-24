@@ -502,17 +502,12 @@
   margin-top: var(--ss-space-2);
 }
 
-.ss-preview-toggle {
+.ss-edge-toggle {
   flex: none;
 }
 
-.ss-centre-pane[data-preview-open] > .ss-terminals,
-.ss-centre-pane[data-preview-open] > .ss-plan-view {
-  visibility: hidden;
-}
-
 @media (max-width: 940px) {
-  .ss-preview-toggle span {
+  .ss-edge-toggle span {
     display: none;
   }
 }

@@ -18,6 +18,7 @@ export function hasUnknownSshExit(terminal: Terminal): boolean {
 }
 
 export interface TerminalTabsProps {
+  dev?: boolean;
   pcView: boolean;
   onChangeView: (view: "terminal" | "pc") => void;
   terminals: Terminal[];
@@ -49,6 +50,7 @@ export function exitTone(exitCode: number | null): "ok" | "failed" | "unknown" {
 
 /** Tab strip (ARIA tabs with automatic activation; F2 renames, Delete closes). */
 export function TerminalTabs({
+  dev,
   pcView,
   onChangeView,
   terminals,
@@ -146,7 +148,7 @@ export function TerminalTabs({
           const agent = terminal.controller === "agent";
           const sudo = terminal.sudo_prompt && !exited;
           const disconnected = connection[terminal.id] === "reconnecting";
-          const devices = guestSerial || !terminal.disk_allowlist_enabled ? [] : terminal.test_devices ?? [];
+          const devices = dev || guestSerial || !terminal.disk_allowlist_enabled ? [] : terminal.test_devices ?? [];
           const isArtifact = !guestSerial && terminal.artifact_id != null;
           const locationLabel = guestSerial ? "VM 시리얼 콘솔" : meta.label;
           const description = [

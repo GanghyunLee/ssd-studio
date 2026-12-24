@@ -1,5 +1,6 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Terminal } from "../../api";
 import { useSelection } from "../../state/selection";
@@ -538,6 +539,56 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "가상 머신" })).not.toBeInTheDocument();
     expect(screen.queryByText("SSD 프로파일")).not.toBeInTheDocument();
+  });
+
+  it("keeps Dev on a shell without exposing VM consoles, disk hints or inventory requests", async () => {
+    const user = userEvent.setup();
+    const guest = terminalFixture({ id: "serial", vm_id: "vm1", title: "게스트", environment: ssh });
+    const local = { ...shell, disk_allowlist_enabled: true, test_devices: ["PhysicalDrive1"] };
+    const { calls } = renderStudio(<TerminalWorkspace dev />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({ "GET /api/studio/terminals": [guest, local] }, { ...ssh, openssh_only: true }),
+    });
+    const tab = await screen.findByRole("tab", { name: /PowerShell/, selected: true });
+    expect(tab.title).not.toMatch(/디스크|PhysicalDrive/);
+    expect(screen.getByRole("tabpanel")).toContainElement(screen.getByTestId("xterm-t1"));
+    expect(screen.queryByRole("tab", { name: /게스트/ })).toBeNull();
+    expect(screen.queryByRole("region", { name: "터미널 도크" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "가상 머신" })).toBeNull();
+    const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"))!;
+    act(() => {
+      events.receive({ type: "test_devices_cleared", terminal_id: local.id });
+      events.receive({ type: "disks_changed", machine: local.environment.id, invalidated: true });
+    });
+    await user.click(screen.getByRole("button", { name: "새 터미널" }));
+    expect(screen.getByRole("menuitem", { name: /기본 OpenSSH/ })).toBeVisible();
+    expect(screen.queryByText(/가상 머신|디스크/)).toBeNull();
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "PC 보기" }));
+    expect(screen.getByRole("button", { name: /lab.*0개/ })).toBeVisible();
+    expect(screen.queryByRole("tab")).toBeNull();
+    expect(calls.some(({ path }) => path.endsWith("/disks") || path.includes("/vms/"))).toBe(false);
+  });
+
+  it("shows the same shell in Dev while preserving SSD's active VM view", async () => {
+    const user = userEvent.setup();
+    function SwitchStudio() {
+      const [dev, setDev] = useState(false);
+      return <><button onClick={() => setDev(!dev)}>전환</button><TerminalWorkspace dev={dev} /></>;
+    }
+    renderStudio(<SwitchStudio />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({ "GET /api/studio/vms/targets": [] }),
+    });
+    await user.click(await screen.findByRole("tab", { name: /빌드/ }));
+    await user.click(screen.getByRole("button", { name: "가상 머신" }));
+    const toggle = screen.getByRole("button", { name: "전환" });
+    await user.click(toggle);
+    expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("빌드");
+    expect(screen.queryByRole("region", { name: "가상 머신 관리" })).toBeNull();
+    await user.click(toggle);
+    expect(screen.getByRole("region", { name: "가상 머신 관리" })).toBeVisible();
+    expect(screen.queryByRole("tabpanel")).toBeNull();
   });
 
   it("manages VMs without a terminal and shows profiles only as a planned VM feature", async () => {

@@ -1,4 +1,9 @@
-import { useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode } from "react";
+import { ShellContext } from "../layout/shellContext";
+
+export function useDevStudio() {
+  return useContext(ShellContext)?.dev ?? false;
+}
 
 export function SettingsHeader({
   title,

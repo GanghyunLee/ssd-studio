@@ -4,7 +4,7 @@ import { useBootstrap } from "../../state/catalog";
 import type { StudioUpdates } from "../../state/updates";
 import { Badge } from "../ui/Feedback";
 import { UpdateSettings } from "./UpdateSettings";
-import { SettingsNotice } from "./settingsCommon";
+import { SettingsNotice, useDevStudio } from "./settingsCommon";
 
 const FEATURES: { key: keyof Bootstrap["features"]; label: string }[] = [
   { key: "freeze_dry", label: "SSD 프로파일 (동결건조)" },
@@ -43,7 +43,7 @@ const ROADMAP: {
     stage: 3,
     title: "Agent Integration",
     summary:
-      "허용 디스크와 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 검토와 미리보기, SSH·WSL 배포, sds 조회, 공유 터미널 안정화",
+      "허용 디스크와 시스템 디스크 판별, Claude 셸 정책, Codex 연동, Worktree 검토, SSH·WSL 배포, sds 조회, 공유 터미널 안정화",
     remaining: "실제 SSH·SSD 검증, OS 장치 접근 제어, 데스크톱 셸 패키징",
     status: "partial",
   },
@@ -77,6 +77,8 @@ const ROADMAP: {
 
 export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
   const bootstrap = useBootstrap();
+  const dev = useDevStudio();
+  const features = dev ? FEATURES.filter(({ key }) => key !== "vm" && key !== "freeze_dry") : FEATURES;
 
   return (
     <>
@@ -112,7 +114,7 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
           기능 상태
         </h4>
         <ul className="ss-settings-card ss-settings-list">
-          {FEATURES.map(({ key, label }) => (
+          {features.map(({ key, label }) => (
             <li key={key} className="ss-settings-row ss-settings-row--compact">
               <div className="ss-settings-row__main">
                 <span className="ss-settings-row__title">{label}</span>
@@ -129,7 +131,7 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
         </ul>
       </section>
 
-      <section className="ss-settings-group" aria-labelledby="ss-settings-roadmap">
+      {!dev && <section className="ss-settings-group" aria-labelledby="ss-settings-roadmap">
         <h4 id="ss-settings-roadmap" className="ss-settings-group__title">
           로드맵
         </h4>
@@ -157,11 +159,12 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
             );
           })}
         </ol>
-      </section>
+      </section>}
 
       <SettingsNotice icon={<ShieldExclamationPoint size={14} aria-hidden />}>
-        안전 검사는 에이전트가 전달한 명령 문자열을 패턴으로 판정합니다. 마지막 디스크 목록으로 시스템 디스크와 장치
-        이름을 판별합니다. 실제 장치 접근은 운영체제 계정의 권한을 따릅니다.
+        {dev
+          ? "에이전트 명령은 패턴으로 검사하므로 모든 위험을 감지할 수 없습니다. 명령 실행 권한은 운영체제 계정의 권한을 따릅니다."
+          : "안전 검사는 에이전트가 전달한 명령 문자열을 패턴으로 판정합니다. 마지막 디스크 목록으로 시스템 디스크와 장치 이름을 판별합니다. 실제 장치 접근은 운영체제 계정의 권한을 따릅니다."}
       </SettingsNotice>
     </>
   );

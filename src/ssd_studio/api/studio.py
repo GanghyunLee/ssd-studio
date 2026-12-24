@@ -19,6 +19,7 @@ from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_valida
 from starlette.requests import ClientDisconnect
 
 from ssd_studio import __version__
+from ssd_studio.api.auth import DEV_SERVER_PORT, StudioAuth
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import (
     Artifact,
@@ -37,7 +38,7 @@ from ssd_studio.models import (
     WorkspaceFileChange,
     WorkspaceTextFile,
 )
-from ssd_studio.services import StudioServices, dialogs, nvme_capture
+from ssd_studio.services import StudioServices, dialogs, nvme_capture, preview
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.deployments import DeploymentResult
 from ssd_studio.services.environments import (
@@ -98,6 +99,10 @@ class _Request(BaseModel):
 class ProjectCreate(_Request):
     path: str
     name: str | None = None
+
+
+class EdgePreview(_Request):
+    url: str = Field(min_length=1, max_length=8192)
 
 
 class VmStart(_Request):
@@ -362,6 +367,18 @@ def create_studio_router(services: StudioServices) -> APIRouter:
                 PowerShell=claude_shell_environment_id("PowerShell"),
             ),
         )
+
+    @router.post("/preview/edge", status_code=204)
+    def open_edge(body: EdgePreview, request: Request) -> Response:
+        auth: StudioAuth = request.app.state.auth
+        ports = {auth.port, DEV_SERVER_PORT} if auth.dev else {auth.port}
+        preview.open_edge(
+            body.url,
+            studio_host=request.headers["host"].partition(":")[0].lower(),
+            studio_ports=ports,
+            protected_env=environments.protected_env,
+        )
+        return Response(status_code=204)
 
     @router.get("/ssd-profiles")
     def ssd_profiles() -> ProfileList:

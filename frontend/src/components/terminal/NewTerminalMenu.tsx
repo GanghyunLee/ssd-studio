@@ -14,10 +14,10 @@ import { Spinner } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
 import { groupEnvironments, LOCATION_META, unavailableReason } from "./environment";
 
-function environmentItem(environment: Environment, onOpen: (environment: Environment) => void, opening = false): MenuItem {
+function environmentItem(environment: Environment, onOpen: (environment: Environment) => void, opening = false, dev = false): MenuItem {
   const { Icon } = LOCATION_META[environment.location];
   const login = environment.kind === "ssh" && environment.openssh_only
-    ? "기본 OpenSSH · 디스크 별도 인증"
+    ? dev ? "기본 OpenSSH" : "기본 OpenSSH · 디스크 별도 인증"
     : undefined;
   return {
     id: environment.id,
@@ -75,6 +75,7 @@ function artifactItem(
 }
 
 export interface NewTerminalMenuProps {
+  dev?: boolean;
   openingWsl: ReadonlyMap<string, string>;
   onVm?: (create: boolean) => void;
   /** Opens a shell terminal in the environment. */
@@ -90,12 +91,12 @@ export interface NewTerminalMenuProps {
  * "+" of the tab strip: detected environments grouped by execution target, then the active
  * project's artifacts (architecture.md §9.2), then management.
  */
-export function NewTerminalMenu({ openingWsl, onVm, onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
+export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const notify = useNotify();
   const { openSettings } = useShell();
-  const { activeProject, activeTerminal, activeWorkspace } = useSelection();
+  const { activeProject, activeTerminal, activeWorkspace } = useSelection(dev);
   const { projects } = useProjects();
   // The project the add dialog registers in, fixed when it opened.
   const [addingTo, setAddingTo] = useState<string | null>(null);
@@ -147,7 +148,7 @@ export function NewTerminalMenu({ openingWsl, onVm, onOpen, artifacts, onRunArti
     });
   }
   const sshHosts = groups.find((group) => group.location === "remote")?.environments ?? [];
-  const sshItems = sshHosts.map((environment) => environmentItem(environment, onOpen));
+  const sshItems = sshHosts.map((environment) => environmentItem(environment, onOpen, false, dev));
   if (environments.data && sshItems.length === 0) {
     sshItems.push(disabledRow("no-ssh", "등록된 SSH 호스트가 없습니다"));
   }

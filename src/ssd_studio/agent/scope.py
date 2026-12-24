@@ -22,14 +22,20 @@ class WorkspaceScope:
     workspace_id: str
     workspace_path: str
     terminal_inputs: TerminalInputs
-    """공유 터미널마다 에이전트가 보낸 입력. Hub가 하나를 가지고 모든 앱이 함께 쓴다."""
+    """공유 터미널마다 에이전트가 보낸 입력. 같은 셸에 접근하는 모든 앱이 함께 쓴다."""
+    dev: bool = False
+    """Dev Studio는 공유 셸만 사용한다. Hub가 고정하며 클라이언트가 선택하지 않는다."""
 
     def owns(self, terminal: Terminal) -> bool:
         """이 Workspace에서 에이전트와 공유하는 터미널인가.
 
         다른 프로젝트의 터미널을 이 대화의 에이전트가 조작하지 못하게 하는 기준이다.
         """
-        return terminal.vm_id is None and terminal.workspace_id in (None, self.workspace_id)
+        return (
+            terminal.vm_id is None
+            and (not self.dev or terminal.artifact_id is None)
+            and terminal.workspace_id in (None, self.workspace_id)
+        )
 
     def terminals(self) -> list[Terminal]:
         return [t for t in self.services.terminals.list() if self.owns(t)]

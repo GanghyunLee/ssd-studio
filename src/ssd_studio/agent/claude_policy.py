@@ -1,7 +1,8 @@
 """Claude Code 자체 셸 Tool(`Bash`·`PowerShell`)의 명령 정책 (docs/architecture.md 7.7).
 
 agent-loom Claude Runtime의 `command_policy`(PreToolUse 훅)로 건다. 모든 권한 모드와 하위 에이전트의
-호출에서 불린다. 순서는 다음과 같다.
+호출에서 불린다. Dev Studio는 `judge_dev`로 명시적인 장치 변경을 확인하고 그 밖에는
+아래 3을 따른다. SSD Studio의 판정 순서는 다음과 같다.
 
 1. 다른 호스트로 넘어가는 명령(`ssh` 등): `deny`. 등록된 실행 환경으로 터미널을 열라고 알린다.
 2. 장치 작업(모두 허용에서는 시스템 디스크 대상만): `ask`. 카드에 대상과 사유를 보인다.
@@ -20,7 +21,7 @@ from collections.abc import Sequence
 
 from agent_claude import CommandPolicy, CommandRequest, CommandVerdict
 
-from ssd_studio.agent.command_policy import classify, decide, remote_hop_message
+from ssd_studio.agent.command_policy import classify, decide, judge_dev, remote_hop_message
 from ssd_studio.models import ShellFamily
 from ssd_studio.safety import CommandRisk, DeviceOp
 from ssd_studio.services import StudioServices
@@ -79,11 +80,14 @@ def ask_reason(risk: CommandRisk, system_reasons: Sequence[str] = ()) -> str:
 class ClaudeCommandPolicy:
     """Claude 자체 셸의 명령 정책."""
 
-    def __init__(self, services: StudioServices) -> None:
+    def __init__(self, services: StudioServices, *, dev: bool = False) -> None:
         self._services = services
+        self._dev = dev
 
     async def __call__(self, request: CommandRequest) -> CommandVerdict | None:
         if "target_group" in request.run_client_context:
+            if self._dev:
+                return CommandVerdict.deny("Dev Studio에서는 환경 그룹을 사용할 수 없습니다.")
             return CommandVerdict.deny(
                 "환경 그룹은 Studio 도구로만 실행하세요. mcp__host__terminal_list로 확인하세요."
             )
@@ -94,7 +98,10 @@ class ClaudeCommandPolicy:
         else:
             risk = await asyncio.to_thread(classify, command, family)
         disks = self._services.disks.index_for(local_environment_id(request.tool_name))
-        decision = decide(risk, None, disks)
+        if self._dev:
+            risk, decision = judge_dev(risk, disks)
+        else:
+            decision = decide(risk, None, disks)
         if decision.refuse:
             return CommandVerdict.deny(remote_hop_message(decision.refuse))
         if decision.force or (risk.destructive and request.permission_mode != ALLOW_ALL_MODE):
@@ -104,5 +111,5 @@ class ClaudeCommandPolicy:
         return None
 
 
-def claude_command_policy(services: StudioServices) -> CommandPolicy:
-    return ClaudeCommandPolicy(services)
+def claude_command_policy(services: StudioServices, *, dev: bool = False) -> CommandPolicy:
+    return ClaudeCommandPolicy(services, dev=dev)

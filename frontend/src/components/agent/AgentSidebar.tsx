@@ -203,19 +203,27 @@ export function prunePanels<T extends { key: string }>(
   return next.length === panels.length ? panels : next;
 }
 
-export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?: PlanViewHost | null }) {
-  const { activeWorkspace, activeProject, activeTerminal, dispatch } = useSelection();
+export function AgentSidebar({ hidden, planHost, dev = false, selected = true, onPreview, onClearPreview }: {
+  hidden: boolean;
+  planHost?: PlanViewHost | null;
+  dev?: boolean;
+  selected?: boolean;
+  onPreview?: (url: string) => void;
+  onClearPreview?: () => void;
+}) {
+  const storage = dev ? "dev-agent" : "agent";
+  const { activeWorkspace, activeProject, activeTerminal, dispatch } = useSelection(dev);
   const { projects, workspaces } = useProjects();
   const providers = useAgentProviders();
-  const activity = useAgentActivity();
-  const reportActivity = useReportAgentActivity();
+  const activity = useAgentActivity(dev);
+  const reportActivity = useReportAgentActivity(dev);
   const { openSettings } = useShell();
   const titleRef = useRef<HTMLHeadingElement>(null);
-  const [providerByWorkspace, setProviderByWorkspace] = usePersistentState("agent.provider", {}, parseStringRecord);
+  const [providerByWorkspace, setProviderByWorkspace] = usePersistentState(`${storage}.provider`, {}, parseStringRecord);
   // The last provider chosen per kind (e.g. which Local LLM), for every workspace.
-  const [providerByKind, setProviderByKind] = usePersistentState("agent.providerByKind", {}, parseStringRecord);
-  const [sessions, setSessions] = usePersistentState("agent.sessions", {}, parseStringRecord);
-  const [selectedConversations, setSelectedConversations] = usePersistentState("agent.selectedConversations", {}, parseStringRecord);
+  const [providerByKind, setProviderByKind] = usePersistentState(`${storage}.providerByKind`, {}, parseStringRecord);
+  const [sessions, setSessions] = usePersistentState(`${storage}.sessions`, {}, parseStringRecord);
+  const [selectedConversations, setSelectedConversations] = usePersistentState(`${storage}.selectedConversations`, {}, parseStringRecord);
   const [historyTitles, setHistoryTitles] = useState<Record<string, Record<string, string>>>({});
   const [draftKeys, setDraftKeys] = useState(() => new Set<string>());
   const reportDraft = useCallback((key: string, hasDraft: boolean) => {
@@ -244,7 +252,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   const [panels, setPanels] = useState<Panel[]>([]);
 
   const [creating, setCreating] = useState<{ project: Project; provider: AgentProvider } | null>(null);
-  const workspaceId = activeWorkspace?.id;
+  const workspaceId = selected ? activeWorkspace?.id : undefined;
   const catalog = providers.data;
   // The provider each workspace last showed (see keptProvider).
   const [shownProvider, setShownProvider] = useState<Record<string, string>>({});
@@ -270,6 +278,9 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
   if (workspaceId && provider && shownProvider[workspaceId] !== provider.id) {
     setShownProvider({ ...shownProvider, [workspaceId]: provider.id });
   }
+
+  // A URL from the previous conversation must not be offered in a different one.
+  useLayoutEffect(() => { onClearPreview?.(); }, [activeKey, onClearPreview]);
 
   // Belongs to one panel: showing any other panel (another workspace, a background run) closes it.
   const [picker, setPicker] = useState<PickerState | null>(null);
@@ -317,6 +328,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
       setSessions((previous) => ({ ...previous, [key]: sessionId }));
       return;
     }
+    if (key === activeKey) onClearPreview?.();
     reportActivity(key, null);
     reportDraft(key, false);
     setSessions((previous) => {
@@ -364,6 +376,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     const scope = sessionKey(workspace.id, chosen.id);
     const key = conversationInScope(scope, sessionId);
     if (!key) return;
+    if (key === activeKey) onClearPreview?.();
     reportActivity(key, null);
     reportDraft(key, false);
     setSessions((previous) => {
@@ -420,7 +433,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     setPicker((previous) => (open ? { key, focus: "model" } : previous?.key === key ? null : previous));
 
   let placeholder = null;
-  if (!activeWorkspace || !activeProject) {
+  if (selected && (!activeWorkspace || !activeProject)) {
     placeholder = (
       <EmptyState
         icon={<FolderOpen size={18} aria-hidden />}
@@ -428,7 +441,7 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
         description="에이전트는 선택한 Workspace의 폴더와 터미널에서 작업합니다. 왼쪽에서 프로젝트를 등록하거나 Workspace를 선택하세요."
       />
     );
-  } else if (!provider) {
+  } else if (selected && !provider) {
     placeholder = <AgentProviderStatus providers={providers} />;
   }
 
@@ -467,6 +480,8 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
     (entry) => entry.id === provider?.id && entry.available,
   );
 
+  if (!selected && !panels.length) return null;
+
   return (
     <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
       <AgentPanelHeader kind={provider?.kind} titleRef={titleRef} scopeTitle={activeWorkspace?.path}
@@ -498,6 +513,8 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
                 runtimeBusy={panel.provider.kind === "local" && [...activity.values()].some((run) =>
                   run.workspaceId === workspace.id && run.providerId === panel.provider.id && isBusy(run.status))}
                 active={shown}
+                dev={dev}
+                onPreview={onPreview}
                 panelKey={panel.key}
                 onDraftChange={reportDraft}
                 onSteeringOutstandingChange={reportSteering}

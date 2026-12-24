@@ -80,6 +80,45 @@ async def new_session(client: httpx.AsyncClient, base: str) -> str:
 # --- Run 전체 흐름 ---
 
 
+async def test_dev_hub_shares_shell_state_and_isolates_sessions(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    world = studio.world
+    world.terminals.add("shared", "ssh:lab", workspace_id=world.workspace_id)
+    world.terminals.add("serial", workspace_id=world.workspace_id, vm_id="test")
+    world.terminals.add("hidden", workspace_id=world.workspace_id, artifact_id="other")
+    assert studio.app.state.dev_hub.terminal_inputs is studio.hub.terminal_inputs
+    dev = f"/dev-agent/{world.workspace_id}/mock"
+    async with studio.client(login=False) as anonymous:
+        denied = await anonymous.post(f"{dev}/api/sessions")
+        assert denied.status_code == 401 and denied.json()["error"]["code"] == "unauthenticated"
+        assert not builds.llms
+
+    address = "http://localhost:3000/test"
+    builds.script = lambda: [
+        tool_call_response("preview_open", {"url": address}, "show"),
+        text_response("Requested preview."),
+    ]
+    async with studio.client() as client:
+        session_id = await new_session(client, dev)
+        call = studio.stream(
+            f"{dev}/api/sessions/{session_id}/messages",
+            {"content": "Preview", "client_context": {"active_terminal_id": "shared"}},
+        )
+        await asyncio.wait_for(call.start(), 10)
+        event = next(e for e in call.events if e["type"] == "tool_call_completed")
+        assert not event["is_error"] and json.loads(event["content"])["url"] == address
+        assert (await client.get(f"{dev}/api/sessions/{session_id}")).status_code == 200
+        assert (await client.get(f"{studio.base}/api/sessions/{session_id}")).status_code == 404
+        ssd_id = await new_session(client, studio.base)
+        assert (await client.get(f"{dev}/api/sessions/{ssd_id}")).status_code == 404
+    system = builds.llms[0].requests[0].system
+    assert system and "Dev Studio runtime context" in system
+    assert "the user is viewing this terminal" in system
+    for term in ("SSD Studio", "Artifacts of this", "serial |", "hidden |", "disk", "VM status"):
+        assert term not in system
+
+
 async def test_run_with_tool_approval_through_the_http_surface(
     studio: Studio, builds: FakeBuilds
 ) -> None:

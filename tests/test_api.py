@@ -51,10 +51,7 @@ def test_security_headers_on_api_and_static(make_studio) -> None:
         assert headers["content-security-policy"] == CSP
         assert "frame-ancestors 'none'" in CSP
         assert "connect-src 'self';" in CSP
-        assert (
-            "frame-src http://localhost:* https://localhost:* http://127.0.0.1:* "
-            "https://127.0.0.1:*;"
-        ) in CSP
+        assert "frame-src 'none';" in CSP
         assert headers["x-content-type-options"] == "nosniff"
         assert headers["x-frame-options"] == "DENY"
         assert headers["referrer-policy"] == "no-referrer"

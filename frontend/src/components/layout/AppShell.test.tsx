@@ -16,8 +16,8 @@ afterEach(() => {
   vi.restoreAllMocks();
 });
 
-const mainAgent = "/agent/w1/claude/api";
-const featureAgent = "/agent/w2/claude/api";
+const mainAgent = "/dev-agent/w1/claude/api";
+const featureAgent = "/dev-agent/w2/claude/api";
 const mainWorkspace = "/api/studio/projects/p1/workspaces/w1";
 const featureWorkspace = "/api/studio/projects/p1/workspaces/w2";
 const routes = {
@@ -105,7 +105,7 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
-  it.each(["SSD Studio", "DB Studio", "Excel Studio 실험 중"])("opens network settings from %s's Settings dialog", async (studio) => {
+  it.each(["Dev Studio", "SSD Studio", "DB Studio", "Excel Studio 실험 중"])("opens network settings from %s's Settings dialog", async (studio) => {
     const user = userEvent.setup();
     const saved = { proxy_mode: "system", proxy_url: null, no_proxy: "db.example", use_system_ca: true, ca_bundle: null };
     let finishSave!: () => void;
@@ -151,10 +151,16 @@ describe("AppShell", () => {
     } });
 
     const workspace = await screen.findByRole("button", { name: /^main/, current: true });
+    const dev = screen.getByRole("tab", { name: "Dev Studio", selected: true });
+    expect(dev.querySelector("svg.lucide-code-xml")).toBeVisible();
+    expect(screen.getByRole("tabpanel", { name: "Dev Studio" })).toBeVisible();
+    expect(screen.getByRole("button", { name: "Edge 새 창" })).toBeVisible();
+    expect(document.querySelector("iframe")).toBeNull();
     const ssd = screen.getByRole("tab", { name: "SSD Studio" });
+    await user.click(ssd);
     const db = screen.getByRole("tab", { name: "DB Studio" });
     const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
-    expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([ssd, db, excel]);
+    expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([dev, ssd, db, excel]);
     function expectStudioIcons() {
       expect(screen.getByRole("button", { name: "설정" })).toBeVisible();
       expect(ssd.querySelector("svg.ss-brand-mark")).toBeVisible();
@@ -208,16 +214,80 @@ describe("AppShell", () => {
     expect(within(dbPanel).getByRole("textbox", { name: "SQL" })).toBe(sql);
     expect(sql).toHaveValue("SELECT 1");
     await user.keyboard("{Home}");
+    expect(dev).toHaveFocus();
+    await user.keyboard("{ArrowRight}");
     expect(ssd).toHaveFocus();
     expect(screen.getByRole("tabpanel", { name: "SSD Studio" })).toBe(ssdPanel);
     expect(screen.getByRole("tab", { name: "파일", selected: true })).toBe(files);
-    expect(screen.getByRole("button", { name: "브라우저 미리보기" })).toBeVisible();
-    await user.keyboard("{ArrowLeft}");
+    expect(screen.queryByRole("button", { name: "브라우저 미리보기" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edge 새 창" })).toBeNull();
+    await user.keyboard("{ArrowLeft}{ArrowLeft}");
     expect(excel).toHaveFocus();
     await user.keyboard("{Home}{End}");
     expect(excel).toHaveFocus();
     await user.click(excel);
     expect(excel).toHaveAttribute("aria-selected", "true");
+  });
+
+  it("suggests Edge URLs only from the active Dev run without launching automatically", async () => {
+    const user = userEvent.setup();
+    const { send, startRun } = renderPlanRun();
+    await startRun(user);
+    const preview = (call_id: string, url: string, run_id = "r1", is_error = false) =>
+      act(() => send({ type: "tool_call_completed", run_id, call_id, tool_name: "mcp__host__preview_open",
+        content: JSON.stringify({ url, status: "requested" }), is_error }));
+    const page = "https://staging.example.com/app";
+    preview("old", page, "old-run");
+    preview("failed", page, "r1", true);
+    preview("first", page);
+    preview("first", "http://localhost:4173/duplicate");
+    const button = screen.getByRole("button", { name: "Edge 새 창" });
+    await waitFor(() => expect(button).toHaveTextContent("제안"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.click(button);
+    expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue(page);
+    await user.keyboard("{Escape}");
+    preview("second", page);
+    await waitFor(() => expect(button).toHaveTextContent("제안"));
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(button).not.toHaveTextContent("제안");
+    await user.click(button);
+    expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue("");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    preview("hidden", "http://localhost:4173/hidden");
+    await user.click(screen.getByRole("tab", { name: "Dev Studio" }));
+    expect(screen.getByRole("button", { name: "Edge 새 창" })).not.toHaveTextContent("제안");
+  });
+
+  it("keeps Dev and SSD drafts isolated and shares only the requested URL without query or hash", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /agent/w1/claude/api/runtime": { catalog: null },
+    } });
+    const composer = () => screen.getByRole("textbox", { name: "메시지 입력" });
+    expect(screen.queryByRole("button", { name: /환경 그룹/ })).toBeNull();
+    await screen.findByRole("textbox", { name: "메시지 입력" });
+    composer().focus();
+    await user.keyboard("수정 요청");
+    expect(composer()).toHaveValue("수정 요청");
+    await user.click(screen.getByRole("button", { name: "Edge 새 창" }));
+    fireEvent.change(screen.getByRole("textbox", { name: "웹 주소" }), {
+      target: { value: "https://test.example.com/app?code=secret#token" },
+    });
+    await user.click(await screen.findByRole("button", { name: "주소 첨부" }));
+    expect(composer()).toHaveValue("수정 요청\n\nhttps://test.example.com/app");
+    expect(calls.some(({ path }) => path.startsWith("/agent/"))).toBe(false);
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    await waitFor(() => expect(composer()).toHaveValue(""));
+    composer().focus();
+    await user.keyboard("다른 초안");
+    expect(composer()).toHaveValue("다른 초안");
+    await user.click(screen.getByRole("tab", { name: "Dev Studio" }));
+    expect(composer()).toHaveValue("수정 요청\n\nhttps://test.example.com/app");
+    expect(calls.some(({ method }) => method === "POST")).toBe(false);
   });
 
   it("opens DB Studio without a project or Workspace", async () => {
@@ -534,7 +604,7 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: "파일" })).toHaveFocus();
   });
 
-  it("switches between an expanded plan, the browser, and a file without losing a pending request", async () => {
+  it("keeps the plan and pending request across the Edge dialog and file editor", async () => {
     const user = userEvent.setup();
     const { startPlan, cancelled } = renderPlanRun({
       [`GET ${mainWorkspace}/files`]: {
@@ -543,12 +613,10 @@ describe("AppShell", () => {
       [`GET ${mainWorkspace}/file`]: { path: "readme.md", text: "# 파일", version: "v1" },
     });
     const { opener } = await startPlan(user);
-    await user.click(screen.getByRole("button", { name: "브라우저 미리보기" }));
-    expect(screen.queryByRole("region", { name: "계획 크게 보기" })).toBeNull();
-    expect(screen.getByRole("textbox", { name: "미리보기 주소" })).toBeInTheDocument();
-    await user.click(opener);
+    await user.click(screen.getByRole("button", { name: "Edge 새 창" }));
+    expect(screen.getByRole("dialog", { name: "Microsoft Edge 새 창" })).toBeVisible();
+    await user.keyboard("{Escape}");
     expect(screen.getByRole("region", { name: "계획 크게 보기" })).toBeInTheDocument();
-    expect(screen.queryByRole("textbox", { name: "미리보기 주소" })).toBeNull();
     await user.click(screen.getByRole("tab", { name: "파일" }));
     await user.click(await screen.findByRole("button", { name: "readme.md" }));
     expect(await screen.findByRole("textbox", { name: "파일 내용" })).toHaveValue("# 파일");
@@ -581,7 +649,7 @@ describe("AppShell", () => {
   it("opens and replaces the centre plan, then restores focus on close or Escape", async () => {
     const user = userEvent.setup();
     selectMain();
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    window.localStorage.setItem("ssd-studio.dev-agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
     const { container } = renderStudio(<AppShell />, { routes: {
       ...routes,
       [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages: savedPlans("첫 계획", "다음 계획") },
@@ -633,7 +701,7 @@ describe("AppShell", () => {
   it("shows only the current workspace's plan and keeps the others when switching", async () => {
     const user = userEvent.setup();
     selectMain();
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1", "w2/claude": "s2" }));
+    window.localStorage.setItem("ssd-studio.dev-agent.sessions", JSON.stringify({ "w1/claude": "s1", "w2/claude": "s2" }));
     renderStudio(<AppShell />, { routes: {
       ...routes,
       [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages: savedPlans("메인 계획") },
@@ -719,7 +787,7 @@ describe("AppShell", () => {
 
   it("keeps an explicitly opened rejected record when a live request arrives", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    window.localStorage.setItem("ssd-studio.dev-agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
     const messages = savedPlans("처리 기록의 계획").map((message): Message => (
       message.role === "tool" && message.interaction?.kind === "exit_plan_mode"
         ? { ...message, interaction: { ...message.interaction, status: "rejected", feedback: "이전 피드백" } }
@@ -771,7 +839,7 @@ describe("AppShell", () => {
   it("closes the centre view on session switch and on a new conversation", async () => {
     const user = userEvent.setup();
     selectMain();
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    window.localStorage.setItem("ssd-studio.dev-agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
     renderStudio(<AppShell />, { routes: {
       ...routes,
       [`GET ${mainAgent}/sessions`]: { sessions: [{ id: "s2", title: "다른 대화", message_count: 3,
@@ -818,7 +886,7 @@ describe("AppShell", () => {
       if (this.hasAttribute("data-panel")) return this.style.flexGrow === "0" ? 0 : 400;
       return 0;
     });
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
+    window.localStorage.setItem("ssd-studio.dev-agent.sessions", JSON.stringify({ "w1/claude": "s1" }));
     const { container } = renderStudio(<AppShell />, { routes: {
       ...routes,
       "GET /api/studio/terminals": [terminalFixture()],

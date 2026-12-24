@@ -29,7 +29,7 @@ API_PREFIX = "/api/studio"
 CSP = (
     "default-src 'self'; script-src 'self'; style-src 'self' 'unsafe-inline'; "
     "img-src 'self' data:; font-src 'self' data:; connect-src 'self'; object-src 'none'; "
-    "frame-src http://localhost:* https://localhost:* http://127.0.0.1:* https://127.0.0.1:*; "
+    "frame-src 'none'; "
     "frame-ancestors 'none'; base-uri 'none'; form-action 'self'"
 )
 
@@ -48,7 +48,7 @@ def create_app(
     """`services`의 수명은 앱 lifespan이 맡는다(종료 시 `aclose`).
 
     `extra_setup`: 라우터 조립 뒤에 호출된다. 에이전트 허브가 여기서
-    `/agent/{workspace_id}/{provider_id}`, `/api/studio/agent/providers`,
+    `/agent`와 `/dev-agent`의 Workspace·Provider별 앱, `/api/studio/agent/providers`,
     `/api/studio/agent/local-llms`를 붙인다.
     """
 
@@ -83,7 +83,8 @@ def create_app(
         return any(terminal.status == "running" for terminal in services.terminals.list()) or any(
             hub is not None and hub.has_active_work
             for hub in (
-                getattr(app.state, key, None) for key in ("agent_hub", "excel_hub", "db_hub")
+                getattr(app.state, key, None)
+                for key in ("dev_hub", "agent_hub", "excel_hub", "db_hub")
             )
         )
 
@@ -173,7 +174,7 @@ def _http_only(app: ASGIApp) -> ASGIApp:
             await WebSocket(scope, receive, send).close(code=1008)
             return
         path: str = scope.get("path", "")
-        if path.startswith(("/api/", "/agent/")):
+        if path.startswith(("/api/", "/agent/", "/dev-agent/")):
             response = error_response(404, "not_found", f"없는 경로: {path}")
             await response(scope, receive, send)
             return

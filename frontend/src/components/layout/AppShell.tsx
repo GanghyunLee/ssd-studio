@@ -1,5 +1,5 @@
-import { Download, FilePenLine, GitCompareArrows, PanelsTopLeft } from "lucide-react";
-import { useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
+import { Download, ExternalLink, FilePenLine, GitCompareArrows } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Group,
   Panel,
@@ -8,6 +8,7 @@ import {
   usePanelRef,
   type PanelImperativeHandle,
 } from "react-resizable-panels";
+import { useBootstrap } from "../../state/catalog";
 import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { useUpdates } from "../../state/updates";
@@ -18,12 +19,13 @@ import { DbWorkspace } from "../db/DbWorkspace";
 import { ExcelWorkspace } from "../excel/ExcelWorkspace";
 import { WorkspaceFileEditor, type WorkspaceFileTabs } from "../files/WorkspaceFileEditor";
 import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
-import { BrowserPreview } from "../preview/BrowserPreview";
+import { EdgeWindowDialog } from "../preview/EdgeWindowDialog";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { WorktreeReview } from "../review/WorktreeReview";
 import { SettingsDialog, type SettingsTarget } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { Button } from "../ui/Button";
+import { useNotify } from "../ui/Toasts";
 import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
 import { ShellContext, type ShellActions } from "./shellContext";
 import { TopBar, type StudioTab } from "./TopBar";
@@ -54,7 +56,7 @@ export function AppShell() {
   const { activeProject, activeWorkspace } = useSelection();
   const { projects, workspaces } = useProjects();
   const updates = useUpdates();
-  const [studio, setStudio] = useState<StudioTab>("ssd");
+  const [studio, setStudio] = useState<StudioTab>("dev");
   const previousStudio = useRef(studio);
   useLayoutEffect(() => {
     // A newly visible file editor can focus its tab during the same render.
@@ -63,7 +65,13 @@ export function AppShell() {
       previousStudio.current = studio;
     }
   }, [studio]);
+  const dev = studio === "dev";
   const ssd = studio === "ssd";
+  const coding = dev || ssd;
+  // Remember which shell is mounted while a specialised workspace covers it.
+  const [shellStudio, setShellStudio] = useState<"dev" | "ssd">("dev");
+  const [edgeDialog, setEdgeDialog] = useState<{ scope: string | null; url?: string } | null>(null);
+  const [edgeSuggestion, setEdgeSuggestion] = useState<{ scope: string; url: string } | null>(null);
   const db = studio === "db";
   const excel = studio === "excel";
   const [dbAgentHost, setDbAgentHost] = useState<HTMLElement | null>(null);
@@ -72,16 +80,19 @@ export function AppShell() {
     ? JSON.stringify([activeProject.id, activeWorkspace.id])
     : null;
   const reviewScope = activeProject?.is_git ? scope : null;
-  const [opened, setOpened] = useState<{ scope: string; view: "review" | "browser" | "file" } | null>(null);
+  const [opened, setOpened] = useState<{ scope: string; view: "review" | "file" } | null>(null);
+  const notify = useNotify();
+  const windows = useBootstrap().host.os.toLowerCase() === "windows";
   const [rightTab, setRightTab] = useState<RightSidebarTab>("agent");
   const [files, setFiles] = useState<ReadonlyMap<string, WorkspaceFileTabs>>(() => new Map());
   const [fileSaveVersions, setFileSaveVersions] = useState<ReadonlyMap<string, number>>(() => new Map());
   const currentFiles = scope ? files.get(scope) : undefined;
   const reviewOpen = opened?.view === "review" && opened.scope === reviewScope;
-  const browserOpen = opened?.view === "browser" && opened.scope === scope;
+  if (edgeDialog && (edgeDialog.scope !== scope || !dev)) setEdgeDialog(null);
+  if (edgeSuggestion && edgeSuggestion.scope !== scope) setEdgeSuggestion(null);
   const fileOpen = opened?.view === "file" && opened.scope === scope && currentFiles !== undefined;
-  if (opened && !reviewOpen && !browserOpen && !fileOpen) setOpened(null);
-  const covered = reviewOpen || browserOpen || fileOpen;
+  if (opened && !reviewOpen && !fileOpen) setOpened(null);
+  const covered = reviewOpen || fileOpen;
 
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
@@ -94,7 +105,6 @@ export function AppShell() {
   const [centrePane, setCentrePane] = useState<HTMLDivElement | null>(null);
   const agentToggle = useRef<HTMLButtonElement>(null);
   const reviewToggle = useRef<HTMLButtonElement>(null);
-  const browserToggle = useRef<HTMLButtonElement>(null);
   const fileToggle = useRef<HTMLButtonElement>(null);
   const planHost = useMemo<PlanViewHost | null>(() => centrePane && ({
     container: centrePane,
@@ -125,8 +135,8 @@ export function AppShell() {
   }, [projects, workspaces]);
 
   const shell = useMemo<ShellActions>(
-    () => ({ openSettings: (target = "general") => setSettings(target) }),
-    [],
+    () => ({ dev, openSettings: (target = "general") => setSettings(target) }),
+    [dev],
   );
 
   function closeReview() {
@@ -134,9 +144,12 @@ export function AppShell() {
     reviewToggle.current?.focus({ preventScroll: true });
   }
 
-  function closeBrowser() {
-    setOpened(null);
-    browserToggle.current?.focus({ preventScroll: true });
+  const clearEdgeSuggestion = useCallback(() => setEdgeSuggestion(null), []);
+
+  function suggestEdgeAddress(url: string) {
+    if (!dev || !scope || !windows) return;
+    setEdgeSuggestion({ scope, url });
+    notify.info("에이전트가 웹 주소를 제안했습니다. 상단의 Edge 새 창에서 확인하세요.");
   }
 
   function openFile(path: string) {
@@ -183,10 +196,14 @@ export function AppShell() {
         <div className="ss-app">
           <TopBar
             studio={studio}
-            onSelectStudio={setStudio}
+            onSelectStudio={(next) => {
+              if (next === "ssd" || next === "dev") setShellStudio(next);
+              if (next !== "dev") setEdgeSuggestion(null);
+              setStudio(next);
+            }}
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
-            rightPanelLabel={!ssd || rightTab === "agent" ? "에이전트" : "파일"}
+            rightPanelLabel={!coding || rightTab === "agent" ? "에이전트" : "파일"}
             onToggleLeft={() => toggle(leftRef)}
             onToggleRight={() => toggle(rightRef)}
             agentToggleRef={agentToggle}
@@ -195,8 +212,8 @@ export function AppShell() {
                 v{updates.update.version} 업데이트
               </Button>
             )}
-            workspaceAction={ssd && scope && <>
-              {reviewScope && (
+            workspaceAction={coding && <>
+              {scope && reviewScope && (
                 <Button
                   ref={reviewToggle}
                   className="ss-review-toggle"
@@ -210,20 +227,17 @@ export function AppShell() {
                   변경분
                 </Button>
               )}
-              <Button
-                ref={browserToggle}
-                className="ss-preview-toggle"
-                size="sm"
-                variant={browserOpen ? "primary" : "secondary"}
-                icon={<PanelsTopLeft size={15} aria-hidden />}
-                aria-label="브라우저 미리보기"
-                title="브라우저 미리보기"
-                aria-expanded={browserOpen}
-                onClick={() => browserOpen ? closeBrowser() : setOpened({ scope, view: "browser" })}
-              >
-                미리보기
-              </Button>
-              {currentFiles && (
+              {dev && windows && <Button
+                className="ss-edge-toggle" size="sm" variant={edgeSuggestion ? "primary" : "secondary"}
+                icon={<ExternalLink size={15} aria-hidden />} aria-haspopup="dialog"
+                aria-label="Edge 새 창" title={edgeSuggestion ? "에이전트가 제안한 주소 확인" : "Microsoft Edge 새 창"}
+                onClick={() => {
+                  setEdgeDialog({ scope, url: edgeSuggestion?.url });
+                  setEdgeSuggestion(null);
+                }}>
+                Edge 새 창{edgeSuggestion && " · 제안"}
+              </Button>}
+              {scope && currentFiles && (
                 <Button ref={fileToggle} className="ss-editor-toggle" size="sm" variant={fileOpen ? "primary" : "secondary"}
                   icon={<FilePenLine size={15} aria-hidden />} aria-label="파일 편집기" title="파일 편집기"
                   aria-expanded={fileOpen} onClick={() => fileOpen ? returnToTerminal() : setOpened({ scope, view: "file" })}>
@@ -256,24 +270,17 @@ export function AppShell() {
               </Panel>
               <Separator className="ss-separator ss-separator--vertical" />
               <Panel id="centre" className="ss-column ss-column--centre" minSize={360}>
-                <div id="ss-studio-panel-ssd" role="tabpanel" aria-labelledby="ss-studio-tab-ssd"
-                  className="ss-centre-pane" ref={setCentrePane} hidden={!ssd} inert={!ssd} data-review-open={reviewOpen || undefined}
-                  data-preview-open={browserOpen || undefined} data-editor-open={fileOpen || undefined}>
-                  <TerminalWorkspace covered={!ssd || covered} />
+                <div id="ss-studio-panel-code" role="tabpanel"
+                  aria-labelledby={`ss-studio-tab-${shellStudio}`}
+                  className="ss-centre-pane" ref={setCentrePane} hidden={!coding} inert={!coding} data-review-open={reviewOpen || undefined}
+                  data-editor-open={fileOpen || undefined}>
+                  <TerminalWorkspace dev={shellStudio === "dev"} covered={!coding || covered} />
                   {[...files].map(([editorScope, tabs]) => (
-                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={ssd && fileOpen && editorScope === scope}
+                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={coding && fileOpen && editorScope === scope}
                       onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal}
                       onSaved={() => setFileSaveVersions((previous) =>
                         new Map(previous).set(editorScope, (previous.get(editorScope) ?? 0) + 1))} />
                   ))}
-                  {browserOpen && activeProject && activeWorkspace && (
-                    <BrowserPreview
-                      key={scope}
-                      projectId={activeProject.id}
-                      workspaceId={activeWorkspace.id}
-                      onClose={closeBrowser}
-                    />
-                  )}
                   {reviewOpen && activeProject && activeWorkspace && (
                     <WorktreeReview
                       key={reviewScope}
@@ -307,12 +314,17 @@ export function AppShell() {
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={track("right", rightRef)}
               >
-                <div className="ss-studio-sidebar" hidden={!ssd} inert={!ssd}>
+                <div className="ss-studio-sidebar" hidden={!coding} inert={!coding}>
                   <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
-                    agent={<AgentSidebar hidden={!ssd || collapsed.right || rightTab !== "agent"} planHost={planHost} />}
+                    agent={<>
+                      <AgentSidebar dev selected={dev} onPreview={suggestEdgeAddress} onClearPreview={clearEdgeSuggestion}
+                        hidden={!dev || collapsed.right || rightTab !== "agent"} planHost={planHost} />
+                      <AgentSidebar selected={ssd} hidden={!ssd || collapsed.right || rightTab !== "agent"}
+                        planHost={planHost} />
+                    </>}
                     files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
                       isGit={reviewScope !== null} savedVersion={(scope && fileSaveVersions.get(scope)) || 0}
-                      visible={ssd && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
+                      visible={coding && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
                       onOpen={openFile} />} />
                 </div>
                 <aside className="ss-agent" aria-label="DB 에이전트" ref={setDbAgentHost}
@@ -323,6 +335,8 @@ export function AppShell() {
             </Group>
           </div>
         </div>
+        {edgeDialog && <EdgeWindowDialog suggestion={edgeDialog.url} workspaceId={activeWorkspace?.id}
+          onClose={() => setEdgeDialog(null)} />}
         {settings && <SettingsDialog initialTarget={settings} onClose={() => setSettings(null)} updates={updates} />}
       </ShellContext.Provider>
     </ReviewTargetProvider>

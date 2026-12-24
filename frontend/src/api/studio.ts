@@ -207,6 +207,7 @@ export function createStudioApi(http: HttpClient) {
   const dbProfilePath = (id: string) => `/db/profiles/${seg(id)}`;
 
   return {
+    openEdgeWindow: (url: string) => http.post<void>("/preview/edge", { url }),
     bootstrap: (signal?: AbortSignal) => http.get<Bootstrap>("/bootstrap", { signal }),
     cliTokenStatus: (signal?: AbortSignal) => http.get<{ active: boolean; port: number }>("/cli-token", { signal }),
     issueCliToken: () => http.post<{ token: string; port: number }>("/cli-token", {}),

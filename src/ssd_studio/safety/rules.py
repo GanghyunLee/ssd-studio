@@ -1235,8 +1235,12 @@ def _device_arguments(call: Call) -> DeviceOp | None:
     targets, unknown = device_targets(words, bare=False)  # 작업 디렉터리는 보지 않는다(이름일 뿐)
     if not targets and not unknown:
         return None
-    return call.op(
-        f"{call.name}: 장치 경로를 인수로 받는 실행(내부는 분석하지 않음)", targets, unknown
+    return DeviceOp(
+        call.name,
+        f"{call.name}: 장치 경로를 인수로 받는 실행(내부는 분석하지 않음)",
+        tuple(targets),
+        unknown,
+        argument_only=True,
     )
 
 

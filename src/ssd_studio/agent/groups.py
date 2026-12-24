@@ -73,6 +73,8 @@ class TargetGroup:
 def selected_group(scope: WorkspaceScope, context: Mapping[str, object]) -> TargetGroup | None:
     if "target_group" not in context:
         return None
+    if scope.dev:
+        raise ToolError("Target groups are unavailable in Dev Studio.")
     try:
         selection = _Selection.model_validate(context["target_group"])
     except ValidationError as exc:

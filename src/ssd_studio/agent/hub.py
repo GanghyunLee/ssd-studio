@@ -37,6 +37,7 @@ from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.delegation import CODEX_REVIEW_PROMPT, CodexDelegateTaskTool
 from ssd_studio.agent.network import settings as network_settings
+from ssd_studio.agent.preview import PreviewOpenTool
 from ssd_studio.agent.prompt import system_prompt
 from ssd_studio.agent.providers import (
     FILE_NAME,
@@ -84,11 +85,21 @@ CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
         "다른 호스트로 넘어가는 명령은 막아요.",
     ),
 }
+DEV_CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
+    "acceptEdits": PermissionModeLabel(
+        "모두 허용", "개발 명령은 자동으로 허용하고 보호 규칙에 해당하는 작업은 승인을 요청해요."
+    ),
+}
 # "모두 허용"에서 Studio Tool은 force일 때만 묻는다.
 CLAUDE_HOST_TOOL_APPROVAL_MODES: dict[str, ToolApprovalMode] = {"acceptEdits": "bypass"}
 # 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
 _NO_API_KEY = "not-needed"
 type LocalTargets = Mapping[str, tuple[str, LocalLLMConfig]]
+
+
+def _storage_key(scope: WorkspaceScope) -> str:
+    """기록 DB와 메모리를 분리하되 LocalLLMStore가 모든 대화 기록을 찾을 수 있게 한다."""
+    return f"dev-{scope.workspace_id}" if scope.dev else scope.workspace_id
 
 
 class _Settings(ServerSettings):
@@ -118,6 +129,7 @@ def provider_settings(
     *,
     local_targets: Mapping[str, str] | None = None,
     codex_child_cli: Path | None = None,
+    dev: bool = False,
 ) -> ServerSettings:
     """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
     values: dict[str, Any] = {
@@ -125,6 +137,7 @@ def provider_settings(
             config.kind,
             local_targets=local_targets,
             codex_delegation_available=codex_child_cli is not None,
+            dev=dev,
         ),
         "run_timeout": RUN_TIMEOUT,
         "max_steps": MAX_STEPS,
@@ -201,6 +214,9 @@ def tool_profile(
     Claude Code는 자체 파일 Tool이 있으므로 나머지 Runtime에 Workspace 파일 Tool을 준다.
     """
     tools = studio_tools(scope, defer_loading=isinstance(config, LocalProvider))
+    studio = "Dev Studio" if scope.dev else "SSD Studio"
+    if scope.dev:
+        tools.append(PreviewOpenTool(scope))
     delegated = None
     delegated_codex = None
     named = local_targets or {}
@@ -214,7 +230,7 @@ def tool_profile(
             tools=ToolRegistry(qa_tools),
             tool_policy=policy_for(qa_tools),
             context_providers=(),
-            system_prompt=QA_PROMPT,
+            system_prompt=QA_PROMPT.format(studio=studio),
         )
         local_configs = {id_: local for id_, (_, local) in named.items()}
     labels = {id_: label for id_, (label, _) in named.items()}
@@ -225,7 +241,7 @@ def tool_profile(
             tools=ToolRegistry(read_tools),
             tool_policy=policy_for(read_tools),
             context_providers=(),
-            system_prompt=CODEX_REVIEW_PROMPT,
+            system_prompt=CODEX_REVIEW_PROMPT.format(studio=studio),
         )
     if codex and (delegated_codex is not None or named):
         assert root is not None
@@ -241,7 +257,7 @@ def tool_profile(
             memory_path = (
                 scope.services.data_dir.resolve()
                 / "memory"
-                / scope.workspace_id
+                / _storage_key(scope)
                 / "LOCAL_MEMORY.md"
             )
             memory = MarkdownMemory(memory_path)
@@ -260,8 +276,10 @@ def tool_profile(
         tools=ToolRegistry(tools),
         tool_policy=policy_for(tools),
         context_providers=(StudioContextProvider(scope),),
-        command_policy=claude_command_policy(scope.services),
-        permission_mode_labels=CLAUDE_PERMISSION_MODE_LABELS,
+        command_policy=claude_command_policy(scope.services, dev=scope.dev),
+        permission_mode_labels=(
+            DEV_CLAUDE_PERMISSION_MODE_LABELS if scope.dev else CLAUDE_PERMISSION_MODE_LABELS
+        ),
         host_tool_approval_modes=CLAUDE_HOST_TOOL_APPROVAL_MODES,
         delegated=delegated,
         delegated_local_configs=local_configs,
@@ -302,8 +320,11 @@ class AgentHub:
         authenticator: Authenticator,
         providers: ProviderCatalog,
         max_apps: int = MAX_APPS,
+        dev: bool = False,
+        terminal_inputs: TerminalInputs | None = None,
     ) -> None:
         self.providers = providers
+        self._dev = dev
         self._services = services
         self._sessions_dir = data_dir / "sessions"
         self._authenticator = authenticator
@@ -311,7 +332,7 @@ class AgentHub:
         # 공유 터미널마다 에이전트가 보낸 입력. 앱마다 두면 앱을 닫거나 다시 만들 때(한도 초과, 설정
         # 변경) 사라지는데 터미널과 그 줄은 남으므로, 서버 수명 동안 하나를 모든 앱의 Tool이 함께
         # 쓴다.
-        self.terminal_inputs = TerminalInputs()
+        self.terminal_inputs = terminal_inputs if terminal_inputs is not None else TerminalInputs()
         # 주소로 찾는 캐시. `_live`에는 캐시에서 빠져 닫히는 중인 앱도 남는다(`aclose`가 기다린다).
         self._apps: OrderedDict[tuple[str, str], AgentApp] = OrderedDict()
         self._live: set[AgentApp] = set()
@@ -389,7 +410,7 @@ class AgentHub:
 
     @property
     def sessions_dir(self) -> Path:
-        """대화 기록 DB 디렉터리(`<sessions_dir>/<workspace_id>/<provider_id>.sqlite3`)."""
+        """대화 기록 DB 디렉터리. 하위 폴더명은 Workspace id에 Dev의 경우 dev-를 붙인다."""
         return self._sessions_dir
 
     # --- 내부 ---
@@ -507,7 +528,7 @@ class AgentHub:
         await asyncio.to_thread(services.environments.detect)
         network = await asyncio.to_thread(network_settings)
         scope = WorkspaceScope(
-            services, project.id, workspace.id, workspace.path, self.terminal_inputs
+            services, project.id, workspace.id, workspace.path, self.terminal_inputs, dev=self._dev
         )
         # agent-loom은 여기서 Local LLM YAML을 다시 읽는다. 위의 await 동안 파일이 바뀌었으면 새
         # api_key_env 이름이 그 설정으로 앱을 만들기 전에 보호되게 한 번 더 읽는다.
@@ -530,6 +551,7 @@ class AgentHub:
             self.providers.path,
             local_targets={id_: label for id_, (label, _) in local_targets.items()},
             codex_child_cli=codex_child_cli,
+            dev=scope.dev,
         ).model_copy(update={"network": network})
         profile = tool_profile(
             config,
@@ -538,7 +560,9 @@ class AgentHub:
             codex_delegation_available=codex_child_cli is not None,
         )
         suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
-        sessions = SQLiteSessionStore(self._sessions_dir / workspace.id / f"{config.id}{suffix}")
+        sessions = SQLiteSessionStore(
+            self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"
+        )
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
         app = create_app(composed, self._authenticator, settings)
         app.state.has_active_runs = composed.service.has_active_runs

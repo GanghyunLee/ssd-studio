@@ -12,9 +12,10 @@ import {
 import { Button } from "../ui/Button";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
-import { SettingsHeader, SettingsNotice } from "./settingsCommon";
+import { SettingsHeader, SettingsNotice, useDevStudio } from "./settingsCommon";
 
 export function EnvironmentsSettings() {
+  const dev = useDevStudio();
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const [refreshing, setRefreshing] = useState(false);
@@ -51,9 +52,9 @@ export function EnvironmentsSettings() {
         }
       />
 
-      <SettingsNotice icon={<HardDrive size={14} aria-hidden />}>
+      {!dev && <SettingsNotice icon={<HardDrive size={14} aria-hidden />}>
         허용 디스크는 실행 중인 셸 탭 하단에서 지정합니다.
-      </SettingsNotice>
+      </SettingsNotice>}
 
       {refreshError !== null && (
         <InlineError title="실행 환경을 다시 탐지하지 못했습니다" error={refreshError} onRetry={() => void refresh()} />

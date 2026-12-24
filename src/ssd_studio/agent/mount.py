@@ -1,7 +1,7 @@
 """에이전트 연동을 SSD Studio 앱에 붙이는 진입점 (docs/architecture.md 4.4).
 
-앱 팩토리는 `install_agent`만 호출한다. `/agent/{workspace_id}/{provider_id}/...`를 해당 agent-loom
-앱으로 넘기는 ASGI 디스패처, `GET /api/studio/agent/providers`, 설정 화면의 Local LLM 관리
+앱 팩토리는 `install_agent`만 호출한다. Studio별 요청을 해당 agent-loom 앱으로 넘기는 ASGI
+디스패처, `GET /api/studio/agent/providers`, 설정 화면의 Local LLM 관리
 (`/api/studio/agent/local-llms`)를 붙이고, 서버 종료 시 Hub를 닫는다.
 """
 
@@ -240,6 +240,17 @@ def install_agent(
     # 하위 앱도 요청마다 같은 검사를 하지만, 인증되지 않은 요청이 Runtime 생성을 일으키지 않게
     # 디스패처 앞에서 먼저 막는다.
     app.mount(MOUNT_PATH, auth.protect(AgentDispatcher(hub)), name="agent")
+    dev_hub = AgentHub(
+        services,
+        data_dir=data_dir,
+        authenticator=StudioAuthenticator(auth),
+        providers=providers,
+        dev=True,
+        terminal_inputs=hub.terminal_inputs,
+    )
+    app.mount("/dev-agent", auth.protect(AgentDispatcher(dev_hub)), name="dev-agent")
+    app.state.dev_hub = dev_hub
+
     excel = ExcelService()
     excel_hub = ExcelHub(
         services,
@@ -287,6 +298,7 @@ def install_agent(
     async def lifespan(current: FastAPI) -> AsyncIterator[None]:
         async with outer(current), AsyncExitStack() as cleanup:
             cleanup.push_async_callback(hub.aclose)
+            cleanup.push_async_callback(dev_hub.aclose)
             cleanup.push_async_callback(excel.aclose)
             cleanup.push_async_callback(excel_hub.aclose)
             cleanup.push_async_callback(db.aclose)

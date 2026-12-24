@@ -1,4 +1,4 @@
-import { createContext, useContext, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
 
 export type BusyActivity = "running" | "awaiting_user";
 export type AgentActivity = BusyActivity | "completed" | "failed" | "cancelled";
@@ -60,13 +60,25 @@ function useStore(): AgentActivityStore {
   return store;
 }
 
-export function useAgentActivity(): AgentActivitySnapshot {
+// Both agents can run in the same workspace. Keep their conversation keys local to each sidebar.
+const DEV_PREFIX = "dev:";
+
+export function useAgentActivity(dev?: boolean): AgentActivitySnapshot {
   const store = useStore();
-  return useSyncExternalStore(store.subscribe, store.get);
+  const all = useSyncExternalStore(store.subscribe, store.get);
+  return useMemo(() => {
+    if (dev === undefined) return all;
+    const scoped = new Map<string, AgentPanelActivity>();
+    for (const [key, item] of all) {
+      if (key.startsWith(DEV_PREFIX) === dev) scoped.set(dev ? key.slice(DEV_PREFIX.length) : key, item);
+    }
+    return scoped;
+  }, [all, dev]);
 }
 
-export function useReportAgentActivity(): AgentActivityStore["report"] {
-  return useStore().report;
+export function useReportAgentActivity(dev = false): AgentActivityStore["report"] {
+  const store = useStore();
+  return useMemo(() => dev ? (key, value) => store.report(DEV_PREFIX + key, value) : store.report, [store, dev]);
 }
 
 /** Pending input takes priority over running; finished runs have no tree marker. */

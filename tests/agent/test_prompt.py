@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import json
 import re
+from dataclasses import replace
 from importlib import resources
 from pathlib import Path
 from typing import Any
@@ -42,9 +43,38 @@ OPENAI = OpenAIProvider.model_validate(
 
 def test_prompts_are_packaged_with_the_module() -> None:
     prompts = resources.files("ssd_studio.agent").joinpath("prompts")
-    for name in ("domain", "claude", "codex", "loop", "local", "workflow"):
+    for name in ("domain", "dev", "system", "claude", "codex", "loop", "local", "workflow"):
         assert prompts.joinpath(f"{name}.md").is_file()
     assert load_prompt("domain").startswith("# SSD Studio")
+
+
+@pytest.mark.parametrize("config", [CLAUDE, CODEX, LOCAL, OPENAI])
+def test_dev_profile_preserves_workflow_without_specialized_features(
+    config: ProviderConfig, world: Any
+) -> None:
+    scope = replace(world.scope, dev=True)
+    profile = tool_profile(config, scope, codex_delegation_available=True)
+    prompt = system_prompt(config.kind, dev=True, codex_delegation_available=True)
+    assert "Dev Studio" in prompt and not re.search("[가-힣]", prompt)
+    assert "Proactively delegate substantial independent work" in prompt
+    assert load_prompt("system") in prompt and prompt.endswith(load_prompt("workflow"))
+    assert ("mcp__host__preview_open" in prompt) == (config.kind == "claude")
+    assert ("delegate_task" in prompt) == (config.kind in {"codex", "local"})
+    if config.kind == "claude":
+        assert "Prefer native Claude subagents" in prompt
+    for child in (profile.delegated, profile.delegated_codex):
+        if child:
+            assert child.system_prompt and "Dev Studio" in child.system_prompt
+            assert "preview_open" not in {tool.name for tool in child.tools.list()}
+    names = {tool.name for tool in profile.tools.list()}
+    assert {"terminal_open", "terminal_run", "exec_command", "preview_open"} <= names
+    assert not any(name.startswith(("artifact_", "db_", "excel_", "vm_")) for name in names)
+    for text in (prompt, *(tool.description for tool in profile.tools.list())):
+        assert not re.search(
+            r"\b(?:SSD|NVMe|Excel|QEMU|VM|disks?)\b|DB Studio|artifact_|virtual machine",
+            text,
+            re.IGNORECASE,
+        )
 
 
 @pytest.mark.parametrize("kind", ["claude", "codex", "local", "openai"])

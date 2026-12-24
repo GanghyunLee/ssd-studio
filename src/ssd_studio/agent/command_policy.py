@@ -1,5 +1,6 @@
 """분류 결과와 터미널의 허용 디스크 설정으로 명령 승인 정책을 정한다 (docs 7).
 
+Dev Studio는 `judge_dev`로 명시적인 장치 변경을 확인한다. 아래 표는 SSD Studio 정책이다.
 순수 함수다. 터미널 상태(줄이 깨끗한지, 누가 마지막으로 조작했는지)는 호출자가 보고, 허용 디스크
 기능이 꺼져 있으면 None, 켰지만 적용할 수 있는 지정이 없으면 빈 튜플로 넘긴다.
 
@@ -25,8 +26,9 @@
 from __future__ import annotations
 
 import logging
+import re
 from collections.abc import Iterable, Sequence
-from dataclasses import dataclass
+from dataclasses import dataclass, replace
 from typing import Literal, cast
 
 from ssd_studio.models import ShellFamily
@@ -62,6 +64,7 @@ def _checked(risk: object) -> CommandRisk:
             and isinstance(op.reason, str)
             and _strings(op.targets)
             and isinstance(op.target_unknown, bool)
+            and isinstance(op.argument_only, bool)
         ):
             raise TypeError("classify_command가 형태가 맞지 않는 op를 돌려줬다")
     if not isinstance(risk.hops, tuple):
@@ -176,6 +179,34 @@ def decide(
     return CommandDecision(
         refuse, force, clear, covered, applies, "container_hop", used, hit, reasons
     )
+
+
+# 비저장 장치나 통신 포트도 /dev/ 아래에 있다. 목록 없는 Dev에서 강제 승인을
+# 요청할 때는 흔한 블록 장치와 저장 장치 별칭만 인정한다. Windows 대상은
+# 분류기가 원시 장치·볼륨·디스크 번호와 일반 파일을 이미 구분한다.
+_BLOCK_DEVICE = re.compile(
+    r"/dev/(?:(?:sd|hd|vd|xvd)[a-z]+\d*|(?:nvme|ng)\d+(?:n\d+(?:p\d+)?)?"
+    r"|(?:mmcblk|md|dm-|sg)\d+(?:p\d+)?|(?:disk/by-[^/]+|mapper|md)/.+|root)"
+)
+
+
+def judge_dev(risk: CommandRisk, disks: DiskIndex | None) -> tuple[CommandRisk, CommandDecision]:
+    """공유 허용 목록과 무관하게 명시된 디스크 쓰기만 확인한다. 추가 조회는 없다."""
+    explicit = tuple(
+        op
+        for op in risk.ops
+        if not op.argument_only
+        and any(
+            not t.startswith("/dev/") or _BLOCK_DEVICE.fullmatch(t) or system_disk(t, disks)
+            for t in op.targets
+        )
+    )
+    risk = CommandRisk(explicit, risk.hops)
+    decision = decide(risk, None, disks)
+    if decision.refuse:
+        # SSD와 공유하는 셸에서 원격 호스트로 이동하면 기존 지정은 더 이상 유효하지 않다.
+        decision = replace(decision, refuse=(), clear_designation=True, clear_reason="remote_hop")
+    return risk, replace(decision, force=risk.destructive)
 
 
 def remote_hop_message(tools: Sequence[str]) -> str:

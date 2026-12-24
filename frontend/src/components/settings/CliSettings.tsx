@@ -4,9 +4,10 @@ import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
 import { InlineError } from "../ui/Feedback";
-import { SettingsHeader } from "./settingsCommon";
+import { SettingsHeader, useDevStudio } from "./settingsCommon";
 
 export function CliSettings() {
+  const dev = useDevStudio();
   const api = useApi();
   const status = useResource("cli-token", api.cliTokenStatus);
   const [token, setToken] = useState<string | null>(null);
@@ -36,7 +37,9 @@ export function CliSettings() {
 
   return (
     <>
-      <SettingsHeader title="sds CLI" description="프로젝트, 터미널, 실행 환경과 디스크를 조회합니다." />
+      <SettingsHeader title="sds CLI" description={dev
+        ? "Studio 전체의 프로젝트, 터미널, 실행 환경 등을 조회합니다."
+        : "프로젝트, 터미널, 실행 환경과 디스크를 조회합니다."} />
       {status.status === "error" && <InlineError error={status.error} onRetry={status.reload} />}
       {status.data && (
         <div className="ss-form-grid">

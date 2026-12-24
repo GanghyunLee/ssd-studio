@@ -160,8 +160,24 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
   return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
 }
 
-export function useSelection(): SelectionContextValue {
+/** Dev shows the same shell in the tab strip, header and chat, without losing SSD's VM selection. */
+export function useSelection(dev = false): SelectionContextValue {
   const context = useContext(SelectionContext);
-  if (!context) throw new Error("useSelection must be used inside SelectionProvider");
-  return context;
+  return useMemo<SelectionContextValue>(() => {
+    if (!context) throw new Error("useSelection must be used inside SelectionProvider");
+    if (!dev) return context;
+    const visibleTerminals = context.visibleTerminals.filter((terminal) => terminal.vm_id == null);
+    const pcs = context.pcs.map(({ host, terminals }) => ({
+      host,
+      terminals: terminals.filter((terminal) => terminal.vm_id == null),
+    }));
+    const selectedPc = pcs.find(({ host }) => host.id === context.selectedPc?.host.id) ?? null;
+    const terminalView = context.terminalView === "pc" ? "pc" : "terminal";
+    const scope = terminalScope(context.activeWorkspace?.id ?? null);
+    const activeTerminal = pickActiveTerminal(
+      terminalView === "pc" ? selectedPc?.terminals ?? [] : visibleTerminals,
+      context.activeTerminal?.id ?? context.state.terminalByScope[scope],
+    );
+    return { ...context, visibleTerminals, pcs, selectedPc, terminalView, activeTerminal };
+  }, [context, dev]);
 }
