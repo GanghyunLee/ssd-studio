@@ -5,11 +5,11 @@ import pytest
 from pydantic import SecretStr
 
 from ssd_studio.errors import InvalidRequestError, UnavailableError
-from ssd_studio.services import db_credentials
-from ssd_studio.services.db_credentials import DbCredentials
-from ssd_studio.services.db_models import DbProfile
+from ssd_studio.services import credentials
+from ssd_studio.services.credentials import DbCredentials
+from ssd_studio.services.db_models import StoredDbSource
 
-PROFILE = DbProfile(
+PROFILE = StoredDbSource(
     id="profile-id",
     revision=1,
     name="Sales",
@@ -28,8 +28,8 @@ class _Missing(Exception):
 @pytest.fixture(autouse=True)
 def backend(monkeypatch: pytest.MonkeyPatch) -> Mock:
     api = Mock(CRED_TYPE_GENERIC=1, CRED_PERSIST_LOCAL_MACHINE=2)
-    monkeypatch.setattr(db_credentials, "_IS_WINDOWS", True)
-    monkeypatch.setattr(db_credentials, "_win32cred", lambda: api)
+    monkeypatch.setattr(credentials, "_IS_WINDOWS", True)
+    monkeypatch.setattr(credentials, "_win32cred", lambda: api)
     return api
 
 
@@ -38,7 +38,6 @@ def test_windows_credential_round_trip(tmp_path: Path, backend: Mock, password: 
     path = tmp_path / "studio.json"
     store = DbCredentials(path)
     backend.CredRead.side_effect = _Missing
-    assert store.status(PROFILE) == "empty"
     assert store.read(PROFILE) is None
     store.save(PROFILE, SecretStr(password))
     record, flags = backend.CredWrite.call_args.args
@@ -51,7 +50,6 @@ def test_windows_credential_round_trip(tmp_path: Path, backend: Mock, password: 
     restored = DbCredentials(path)
     backend.CredRead.side_effect = None
     backend.CredRead.return_value = {**record, "CredentialBlob": password.encode("utf-16-le")}
-    assert restored.status(PROFILE) == "saved"
     assert restored.read(PROFILE) == SecretStr(password)
     backend.CredRead.assert_called_with(target, 1, 0)
     restored.delete(PROFILE)
@@ -93,7 +91,6 @@ def test_credentials_fail_closed_without_driver_details(tmp_path: Path, backend:
     store = DbCredentials(tmp_path / "studio.json")
     for operation in (backend.CredRead, backend.CredWrite, backend.CredDelete):
         operation.side_effect = OSError("hidden_secret")
-    assert store.status(PROFILE) == "unavailable"
     for action in (store.read, store.delete, lambda p: store.save(p, SecretStr("hidden_secret"))):
         with pytest.raises(UnavailableError) as failure:
             action(PROFILE)
@@ -103,9 +100,8 @@ def test_credentials_fail_closed_without_driver_details(tmp_path: Path, backend:
 def test_no_password_storage_outside_windows(
     tmp_path: Path, backend: Mock, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(db_credentials, "_IS_WINDOWS", False)
+    monkeypatch.setattr(credentials, "_IS_WINDOWS", False)
     store = DbCredentials(tmp_path / "studio.json")
-    assert store.status(PROFILE) == "unavailable"
     assert store.read(PROFILE) is None
     with pytest.raises(UnavailableError):
         store.save(PROFILE, SecretStr("hidden_secret"))

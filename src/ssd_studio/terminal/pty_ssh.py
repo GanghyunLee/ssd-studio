@@ -37,9 +37,10 @@ class SshPtyProcess:
         self._process: asyncssh.SSHClientProcess[bytes] | None = None
         self.destination: str | None = None
         self.start_error: str | None = None
-        self._answer: asyncio.Future[str] | None = None
+        self._answer: asyncio.Future[tuple[str, bool]] | None = None
         self._line: list[str] = []
         self.password_attempt: int | None = None
+        self.password_can_save = False
         self.on_change = on_change
         self._task = self._loop.create_task(self._run(spec))
         self._task.add_done_callback(self._finish)
@@ -66,7 +67,7 @@ class SshPtyProcess:
         elif self._answer and not self._answer.done():
             for char in data:
                 if char in "\r\n":
-                    self._answer.set_result("".join(self._line))
+                    self._answer.set_result(("".join(self._line), False))
                     break
                 if char in "\b\x7f":
                     del self._line[-1:]
@@ -84,16 +85,17 @@ class SshPtyProcess:
             return "timed out"
         return self.login_state()
 
-    def submit_password(self, attempt: int, data: str) -> None:
+    def submit_password(self, attempt: int, data: str, remember: bool) -> None:
         if attempt != self.password_attempt or not self._answer or self._answer.done():
             raise ConflictError(
                 "SSH 비밀번호 입력 요청이 만료되었습니다.", code="ssh_password_expired"
             )
-        self._answer.set_result(data)
+        self._answer.set_result((data, remember and self.password_can_save))
 
-    async def _password(self, attempt: int) -> str:
+    async def _password(self, attempt: int, can_save: bool) -> tuple[str, bool]:
         self._answer = self._loop.create_future()
         self.password_attempt = attempt
+        self.password_can_save = can_save
         try:
             self.on_change()
             retry = (
@@ -107,6 +109,7 @@ class SshPtyProcess:
             self._line.clear()
             self._answer = None
             self.password_attempt = None
+            self.password_can_save = False
             self.on_change()
 
     async def _run(self, spec: LaunchSpec) -> None:
@@ -119,8 +122,17 @@ class SshPtyProcess:
             self.destination = "".join(char for char in target.destination if char.isprintable())
             self.on_change()
 
+        async def report_save_error(message: str) -> None:
+            await self._output.put(f"\r\nSSH 비밀번호 저장 실패. {message}\r\n".encode())
+
         channel = (
-            host.shell(self._password, self._size, on_target=set_target)
+            host.shell(
+                self._password,
+                self._size,
+                on_target=set_target,
+                credentials=spec.ssh_credentials,
+                on_save_error=report_save_error,
+            )
             if spec.ssh_command is None
             else host.channel(
                 spec.ssh_command,

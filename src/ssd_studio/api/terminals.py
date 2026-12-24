@@ -93,6 +93,7 @@ class _PasswordMessage(_Request):
     type: Literal["ssh_password"]
     attempt: int = Field(strict=True, ge=1)
     data: SecretStr = Field(max_length=4096)
+    remember: bool = Field(default=False, strict=True)
 
 
 class _ResizeMessage(_Request):
@@ -127,6 +128,7 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
             cols=body.cols,
             rows=body.rows,
             user_launch=True,
+            allow_saved_ssh_password=True,
             openssh=body.openssh,
         )
 
@@ -217,7 +219,7 @@ class _Connection:
         resize: Callable[[int, int], None],
         finish: Callable[[], bool] | None = None,
         *,
-        submit_password: Callable[[int, str], None] | None = None,
+        submit_password: Callable[[int, str, bool], None] | None = None,
     ) -> None:
         self._websocket = websocket
         self._subscription = subscription
@@ -304,7 +306,9 @@ class _Connection:
                 elif isinstance(parsed, _PasswordMessage):
                     if self._submit_password is None:
                         return WS_CLOSE_INVALID_MESSAGE, "invalid message"
-                    self._submit_password(parsed.attempt, parsed.data.get_secret_value())
+                    self._submit_password(
+                        parsed.attempt, parsed.data.get_secret_value(), parsed.remember
+                    )
                 else:
                     self._resize(parsed.cols, parsed.rows)
             except ConflictError as exc:

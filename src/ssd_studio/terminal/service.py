@@ -14,6 +14,7 @@ import logging
 import re
 import secrets
 from collections.abc import Awaitable, Callable
+from dataclasses import replace
 from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
@@ -119,6 +120,7 @@ class TerminalService:
         artifact_id: str | None = None,
         deployment: tuple[ArtifactDeployment, str, LaunchSpec] | None = None,
         user_launch: bool = False,
+        allow_saved_ssh_password: bool = False,
         openssh: bool = False,
     ) -> Terminal:
         """새 셸이나 `command` 실행 전용 산출물 터미널을 연다(docs 9.3)."""
@@ -139,6 +141,8 @@ class TerminalService:
         elif command is None:
             if user_launch and self._resolve_user_launch:
                 environment, spec = await self._resolve_user_launch(environment_id, cwd, openssh)
+                if not allow_saved_ssh_password and spec.ssh_credentials is not None:
+                    spec = replace(spec, ssh_credentials=None)
             else:
                 environment, spec = self._resolve_launch(environment_id, cwd)
         elif self._resolve_command_launch is None:
@@ -452,8 +456,10 @@ class TerminalService:
             raise InvalidRequestError("lines는 1 이상이어야 한다", code="invalid_lines")
         return self._session(terminal_id).read_output(min(lines, MAX_READ_LINES))
 
-    def submit_ssh_password(self, terminal_id: str, attempt: int, data: str) -> None:
-        self._session(terminal_id).submit_ssh_password(attempt, data)
+    def submit_ssh_password(
+        self, terminal_id: str, attempt: int, data: str, remember: bool = False
+    ) -> None:
+        self._session(terminal_id).submit_ssh_password(attempt, data, remember)
 
     async def write_user_input(self, terminal_id: str, data: str) -> None:
         """사용자 키 입력. 에이전트가 제어 중이면 `ConflictError(code="agent_in_control")`."""

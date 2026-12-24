@@ -8,6 +8,7 @@ import { TerminalSocket, type TerminalConnectionState } from "../../api/terminal
 import type { ResolvedTheme } from "../../state/preferences";
 import { sessionCheckFor, useStudioDeps } from "../../state/StudioContext";
 import { ShellContext } from "../layout/shellContext";
+import { Button } from "../ui/Button";
 import { isTerminalReply, ReplayGuard } from "./terminalInput";
 import { TERMINAL_FONT_FAMILY, xtermTheme } from "./xtermTheme";
 
@@ -76,6 +77,7 @@ export function TerminalView(props: TerminalViewProps) {
   const socketRef = useRef<TerminalSocket | null>(null);
   const callbacks = useRef(props);
   const [connection, setConnection] = useState<TerminalConnectionState>("connecting");
+  const rememberPasswordRef = useRef<HTMLInputElement>(null);
   const attempt = !querySocketUrl && connection === "open" ? terminal.ssh_password_attempt : null;
   const [rejected, setRejected] = useState<string | null>(null);
   const rejectedTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
@@ -280,38 +282,48 @@ export function TerminalView(props: TerminalViewProps) {
       <div ref={containerRef} className="ss-terminal-view__xterm"
         onFocus={() => passwordRef.current?.focus()} />
       {attempt && (
-        <label className="ss-terminal-password" key={attempt}>
-          SSH 비밀번호 ({attempt}/5)
-          <input
-            ref={passwordRef}
-            className="ss-input"
-            type="password"
-            lang="en"
-            autoCapitalize="off"
-            autoComplete="off"
-            spellCheck={false}
-            placeholder="입력 후 Enter"
-            maxLength={4096}
-            onKeyDown={(event) => {
-              const field = event.currentTarget;
-              if (event.nativeEvent.isComposing || field.readOnly) return;
-              if (event.key === "Enter") {
-                event.preventDefault();
-                if (socketRef.current?.submitSshPassword(attempt, field.value)) {
-                  field.value = "";
-                  field.readOnly = true;
+        <form className="ss-terminal-password" key={attempt} onSubmit={(event) => {
+          event.preventDefault();
+          const field = passwordRef.current;
+          const remember = rememberPasswordRef.current?.checked === true;
+          if (field && !field.readOnly && socketRef.current?.submitSshPassword(attempt, field.value, remember)) {
+            field.value = "";
+            field.readOnly = true;
+          }
+        }}>
+          <label>SSH 비밀번호 ({attempt}/5)
+            <input
+              ref={passwordRef}
+              className="ss-input"
+              type="password"
+              lang="en"
+              autoCapitalize="off"
+              autoComplete="off"
+              spellCheck={false}
+              maxLength={4096}
+              onKeyDown={(event) => {
+                const field = event.currentTarget;
+                if (event.nativeEvent.isComposing) {
+                  if (event.key === "Enter") event.preventDefault();
+                  return;
                 }
-              } else if (event.ctrlKey && event.key.toLowerCase() === "c" &&
-                field.selectionStart === field.selectionEnd) {
-                event.preventDefault();
-                field.value = "";
-                socketRef.current?.sendInput("\x03");
-              } else {
-                preferEnglishKey(event);
-              }
-            }}
-          />
-        </label>
+                if (field.readOnly) return;
+                if (event.ctrlKey && event.key.toLowerCase() === "c" &&
+                  field.selectionStart === field.selectionEnd) {
+                  event.preventDefault();
+                  field.value = "";
+                  socketRef.current?.sendInput("\x03");
+                } else {
+                  preferEnglishKey(event);
+                }
+              }}
+            />
+          </label>
+          {terminal.ssh_password_can_save && <label>
+            <input ref={rememberPasswordRef} type="checkbox" /> 비밀번호 저장
+          </label>}
+          <Button type="submit" size="sm">연결</Button>
+        </form>
       )}
       {active && connection === "reconnecting" && (
         <div className="ss-terminal-view__connection" role="status">

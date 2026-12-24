@@ -15,6 +15,7 @@ from unittest.mock import Mock
 import asyncssh
 import httpx
 import pytest
+from pydantic import SecretStr
 
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
@@ -24,6 +25,7 @@ from ssd_studio.app import create_app
 from ssd_studio.errors import ConflictError, UnavailableError
 from ssd_studio.services import create_services
 from ssd_studio.services import environments as environments_module
+from ssd_studio.services.credentials import WindowsCredentials
 from ssd_studio.services.disks import LINUX_COMMAND
 from ssd_studio.services.environments import SshHostSpec
 from ssd_studio.services.vms import _helper
@@ -60,6 +62,15 @@ def test_automatic_mode_preserves_openssh_proxy_settings(tmp_path, monkeypatch) 
 async def test_user_opens_saved_host_and_queries_disks_with_one_login(
     tmp_path, monkeypatch, saved_host, shared, keyboard_interactive
 ) -> None:
+    stored_passwords: dict[str, SecretStr] = {}
+    monkeypatch.setattr(WindowsCredentials, "available", property(lambda self: True))
+    monkeypatch.setattr(WindowsCredentials, "read", lambda self, key: stored_passwords.get(key))
+    monkeypatch.setattr(
+        WindowsCredentials, "save", lambda self, key, value: stored_passwords.update({key: value})
+    )
+    monkeypatch.setattr(
+        WindowsCredentials, "delete", lambda self, key: stored_passwords.pop(key, None)
+    )
     connections = set()
     authentications = []
     vm_actions = []
@@ -187,15 +198,18 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                     await services.exec.run(target, "sha256sum")
                 assert pending_exec.value.code == "ssh_login_required"
                 attempts = 5 if saved_host == "rig-alias" else 1
-                assert current["ssh_password_attempt"] == 1
+                assert current["ssh_password_attempt"] == 1 and current["ssh_password_can_save"]
                 for attempt in range(1, attempts):
-                    services.terminals.submit_ssh_password(tid, attempt, "wrong entry")
+                    services.terminals.submit_ssh_password(
+                        tid, attempt, "wrong entry", remember=True
+                    )
                     while services.terminals.get(tid).ssh_password_attempt != attempt + 1:
                         assert services.terminals.get(tid).status == "running"
                         await services.terminals.wait_for_output(tid, 1)
                     with pytest.raises(ConflictError):
                         services.terminals.submit_ssh_password(tid, attempt, "stale entry")
-                services.terminals.submit_ssh_password(tid, attempts, PASSWORD)
+                assert not stored_passwords
+                services.terminals.submit_ssh_password(tid, attempts, PASSWORD, remember=True)
                 assert "authenticated" in await services.terminals.wait_for_ssh_login(tid)
                 assert services.terminals.get(tid).ssh_password_attempt is None
                 with pytest.raises(ConflictError):
@@ -258,7 +272,45 @@ async def test_user_opens_saved_host_and_queries_disks_with_one_login(
                 assert environment.label == "renamed"
                 assert reopened.shared_ssh is original.shared_ssh
                 assert len(connections) == 1 and authentications == ["tester"] * attempts
+                assert len(stored_passwords) == 1
                 assert PASSWORD not in services.terminals.read_output(tid)
+                hosts = "/api/studio/ssh-hosts"
+                host_list = (await client.get(hosts)).raise_for_status()
+                assert host_list.json()[0]["password_saved"]
+                assert PASSWORD not in host_list.text
+
+                reopened = (
+                    (await client.post("/api/studio/terminals", json={"environment_id": target}))
+                    .raise_for_status()
+                    .json()["id"]
+                )
+                assert "authenticated" in await services.terminals.wait_for_ssh_login(reopened)
+                assert "비밀번호:" not in services.terminals.read_output(reopened)
+                assert authentications == ["tester"] * (attempts + 1)
+
+                agent_terminal = await services.terminals.create(target, user_launch=True)
+                while services.terminals.get(agent_terminal.id).ssh_password_attempt is None:
+                    await services.terminals.wait_for_output(agent_terminal.id, 1)
+                assert not services.terminals.get(agent_terminal.id).ssh_password_can_save
+                await services.terminals.close(agent_terminal.id)
+
+                credential_key, secret = next(iter(stored_passwords.items()))
+                stored_passwords[credential_key] = SecretStr(
+                    secret.get_secret_value().replace(PASSWORD, "expired password")
+                )
+                expired = (
+                    (await client.post("/api/studio/terminals", json={"environment_id": target}))
+                    .raise_for_status()
+                    .json()["id"]
+                )
+                while services.terminals.get(expired).ssh_password_attempt != 2:
+                    await services.terminals.wait_for_output(expired, 1)
+                services.terminals.submit_ssh_password(expired, 2, PASSWORD, remember=True)
+                assert "authenticated" in await services.terminals.wait_for_ssh_login(expired)
+                assert stored_passwords[credential_key] == secret
+
+                assert (await client.delete(f"{hosts}/{host.id}/credential")).status_code == 204
+                assert not stored_passwords
         finally:
             await services.aclose()
 

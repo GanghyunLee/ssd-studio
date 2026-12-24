@@ -20,6 +20,7 @@ import subprocess
 import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
+from contextlib import ExitStack
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 
@@ -34,6 +35,7 @@ from ssd_studio.models import (
     SshHost,
 )
 from ssd_studio.services._proc import ProtectedEnv, run_quiet
+from ssd_studio.services.credentials import SshCredentials
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.shared_ssh import MAX_PASSWORD_ATTEMPTS, SharedSshHost
 from ssd_studio.services.shell import (
@@ -177,6 +179,7 @@ class EnvironmentService:
         self._detected: _Detected | None = None
         self._protected = protected_env or ProtectedEnv()
         self._host_listeners: list[Callable[[str], None]] = []
+        self._ssh_credentials = SshCredentials(state.path)
         self._shared: dict[str, SharedSshHost] = {}
         self._automatic_ssh: dict[str, SharedSshHost] = {}
         self.add_host_listener(self._disconnect)
@@ -304,7 +307,10 @@ class EnvironmentService:
             environment, spec = self._openssh_terminal(host)
             return environment, replace(spec, unset_env=self._protected.names)
         ssh = self._local().ssh
-        if host.shared_login or host.openssh_only or ssh is None:
+        if host.shared_login:
+            environment, spec = self.terminal_launch(environment_id, cwd)
+            return environment, replace(spec, ssh_credentials=self._ssh_credentials)
+        if host.openssh_only or ssh is None:
             return self.terminal_launch(environment_id, cwd)
 
         automatic = await asyncio.to_thread(_automatic_ssh_target, ssh, host, self._ssh_config)
@@ -330,7 +336,9 @@ class EnvironmentService:
         environment = _ssh_environment(current, ssh).model_copy(
             update={"shared_login": True, "detail": target.destination}
         )
-        return environment, LaunchSpec([], host.remote_shell, shared_ssh=shared)
+        return environment, LaunchSpec(
+            [], host.remote_shell, shared_ssh=shared, ssh_credentials=self._ssh_credentials
+        )
 
     def integrated_terminal_launch(
         self,
@@ -626,6 +634,13 @@ class EnvironmentService:
     def list_ssh_hosts(self) -> list[SshHost]:
         return self._state.snapshot().ssh_hosts
 
+    def has_ssh_password(self, host_id: str) -> bool:
+        return self._ssh_credentials.has_password(host_id)
+
+    def forget_ssh_password(self, host_id: str) -> None:
+        self.get_ssh_host(host_id)
+        self._ssh_credentials.discard(host_id)
+
     def get_ssh_host(self, host_id: str) -> SshHost:
         for host in self._state.snapshot().ssh_hosts:
             if host.id == host_id:
@@ -648,11 +663,14 @@ class EnvironmentService:
             for index, existing in enumerate(state.ssh_hosts):
                 if existing.id == host_id:
                     updated = SshHost(id=host_id, **spec.model_dump())
+                    if _ssh_connection_settings(existing) != _ssh_connection_settings(updated):
+                        credential_update.enter_context(self._ssh_credentials.discarding(host_id))
                     state.ssh_hosts[index] = updated
                     return existing, updated
             raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
-        existing, updated = self._state.update(replace)
+        with ExitStack() as credential_update:
+            existing, updated = self._state.update(replace)
         if _ssh_connection_settings(existing) != _ssh_connection_settings(updated):
             self._host_changed(f"ssh:{host_id}")
         self._events.publish({"type": "environments_changed"})
@@ -665,7 +683,9 @@ class EnvironmentService:
             if len(state.ssh_hosts) == before:
                 raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
-        self._state.update(remove)
+        self.get_ssh_host(host_id)
+        with self._ssh_credentials.discarding(host_id):
+            self._state.update(remove)
         self._host_changed(f"ssh:{host_id}")
         self._events.publish({"type": "environments_changed"})
 

@@ -18,8 +18,8 @@ from ssd_studio.agent.db import DbPlan, DbTool
 from ssd_studio.agent.prompt import db_system_prompt
 from ssd_studio.errors import UnavailableError
 from ssd_studio.services import db_driver
+from ssd_studio.services.credentials import DbCredentials
 from ssd_studio.services.db import DbService
-from ssd_studio.services.db_credentials import DbCredentials
 from ssd_studio.services.db_models import (
     DbColumnMatch,
     DbColumns,
@@ -37,8 +37,8 @@ from .conftest import World, running_studio
 from .test_delegation import PROVIDERS, _call, _completion, _model_server, _wire_tools
 
 API = "/api/studio/db"
-PROFILES = f"{API}/profiles"
-PROFILE = dict(
+SOURCES = f"{API}/sources"
+SETTINGS = dict(
     name="Sales",
     engine="mysql",
     host="hidden.example",
@@ -48,9 +48,7 @@ PROFILE = dict(
     tls=True,
 )
 PASSWORD = "hidden_secret"
-SOURCE = {**PROFILE, "password": PASSWORD}
-CONNECT = {"revision": 1, "password": PASSWORD}
-SAVE = {**CONNECT, "save_password": True}
+SOURCE = {**SETTINGS, "password": PASSWORD}
 SQL = "select id from orders where qty > 1"
 
 
@@ -58,35 +56,19 @@ SQL = "select id from orders where qty > 1"
 def credentials(monkeypatch: pytest.MonkeyPatch) -> dict[str, SecretStr]:
     # Never read or write the Windows user's credentials in integration tests.
     values: dict[str, SecretStr] = {}
+    monkeypatch.setattr(DbCredentials, "read", lambda self, p: values.get(self._target(p)))
     monkeypatch.setattr(
-        DbCredentials, "status", lambda self, p: "saved" if p.id in values else "empty"
+        DbCredentials, "save", lambda self, p, password: values.update({self._target(p): password})
     )
-    monkeypatch.setattr(DbCredentials, "read", lambda self, p: values.get(p.id))
-    monkeypatch.setattr(
-        DbCredentials, "save", lambda self, p, password: values.update({p.id: password})
-    )
-    monkeypatch.setattr(DbCredentials, "delete", lambda self, p: values.pop(p.id, None))
+    monkeypatch.setattr(DbCredentials, "delete", lambda self, p: values.pop(self._target(p), None))
     return values
 
 
-async def _save_profile(client: httpx.AsyncClient) -> str:
-    saved = (await client.post(PROFILES, json=PROFILE)).raise_for_status().json()
-    assert saved == {**PROFILE, "id": saved["id"], "revision": 1, "credential_status": "empty"}
-    return f"{PROFILES}/{saved['id']}"
+async def _register(client: httpx.AsyncClient, settings: dict[str, Any] = SOURCE) -> str:
+    return (await client.post(SOURCES, json=settings)).raise_for_status().json()["id"]
 
 
-async def _connect(
-    client: httpx.AsyncClient, path: str, revision: int = 1, *, save: bool = False
-) -> str:
-    body = {**(SAVE if save else CONNECT), "revision": revision}
-    connected = await client.post(f"{path}/connect", json=body)
-    source = connected.raise_for_status().json()
-    assert f"{PROFILES}/{source['profile_id']}" == path and source["id"] != source["profile_id"]
-    assert "hidden" not in connected.text
-    return source["id"]
-
-
-async def test_edit_session_source_without_exposing_or_redirecting_password(
+async def test_edit_registered_source_without_exposing_or_redirecting_password(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     check = Mock()
@@ -101,20 +83,20 @@ async def test_edit_session_source_without_exposing_or_redirecting_password(
             assert (await anonymous.post(f"{path}/test", json=SOURCE)).status_code == 401
         details = await client.get(path)
         assert details.headers["cache-control"] == "no-store"
-        assert details.json() == PROFILE
-        assert (await client.put(path, json=PROFILE)).json() == created
+        assert details.json() == SETTINGS
+        assert (await client.put(path, json=SETTINGS)).json() == created
         draft = await client.post(f"{API}/drafts", json={"source_id": created["id"], "sql": SQL})
         draft_path = f"{API}/drafts/{draft.json()['id']}"
         for change in ({"host": "elsewhere"}, {"port": 3307}, {"tls": False}, {"username": "x"}):
-            edited = PROFILE | change
+            edited = SETTINGS | change
             assert (await client.post(f"{path}/test", json=edited)).status_code == 422
             assert (await client.put(path, json=edited)).status_code == 422
         check.assert_not_called()
         assert (await client.get(draft_path)).is_success
-        renamed = PROFILE | {"name": "Reports"}
+        renamed = SETTINGS | {"name": "Reports"}
         assert (await client.post(f"{path}/test", json=renamed)).is_success
         assert check.call_args.args[0].password.get_secret_value() == PASSWORD
-        assert (await client.get(path)).json() == PROFILE
+        assert (await client.get(path)).json() == SETTINGS
         updated = (await client.put(path, json=renamed)).raise_for_status().json()
         assert updated["id"] != created["id"] and updated["name"] == "Reports"
         assert (await client.get(draft_path)).status_code == 404
@@ -124,7 +106,7 @@ async def test_edit_session_source_without_exposing_or_redirecting_password(
         assert result.is_success and "replacement" not in result.text
         assert (await client.get(sources)).json() == [result.json()]
         new_path = f"{sources}/{result.json()['id']}"
-        new_details = PROFILE | {"host": "new.example"}
+        new_details = SETTINGS | {"host": "new.example"}
         assert (await client.post(f"{new_path}/test", json=new_details)).is_success
         assert check.call_args.args[0].password.get_secret_value() == "replacement"
         await client.post(sources, json=SOURCE | {"name": "Another"})
@@ -135,21 +117,8 @@ async def test_edit_session_source_without_exposing_or_redirecting_password(
             await client.put(new_path, json=new_details | {"password": ""})
         ).raise_for_status()
         cleared_path = f"{sources}/{cleared.json()['id']}"
-        assert (await client.post(f"{cleared_path}/test", json=PROFILE)).is_success
+        assert (await client.post(f"{cleared_path}/test", json=new_details)).is_success
         assert check.call_args.args[0].password.get_secret_value() == ""
-
-
-async def test_profile_source_requires_profile_editor(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    monkeypatch.setattr(db_driver, "test_connection", Mock())
-    async with running_studio(world) as studio, studio.client() as client:
-        sources = f"{API}/sources"
-        profile = await _save_profile(client)
-        linked = f"{sources}/{await _connect(client, profile)}"
-        assert (await client.get(linked)).status_code == 409
-        assert (await client.put(linked, json=SOURCE)).status_code == 409
-        assert (await client.post(f"{linked}/test", json=PROFILE)).status_code == 409
 
 
 async def test_authenticated_registration_confirmation_and_removal(
@@ -160,13 +129,10 @@ async def test_authenticated_registration_confirmation_and_removal(
     monkeypatch.setattr(db_driver, "test_connection", Mock(side_effect=RuntimeError(str(SOURCE))))
     async with running_studio(world) as studio:
         async with studio.client(login=False) as client:
-            for path in (f"{API}/sources", PROFILES, "/api/settings/network"):
+            for path in (SOURCES, "/api/settings/network"):
                 assert (await client.get(path)).status_code == 401
-            assert (await client.post(PROFILES, json=PROFILE)).status_code == 401
             preview = {"source_id": "unknown", "table": "orders"}
             assert (await client.post(f"{API}/preview", json=preview)).status_code == 401
-            assert (await client.post(f"{PROFILES}/id/connect", json=SAVE)).status_code == 401
-            assert (await client.delete(f"{PROFILES}/id/credential?revision=1")).status_code == 401
             assert (await client.post("/db-agent/_standalone/mock/api/sessions")).status_code == 401
         async with studio.client() as client:
             failed = await client.post(f"{API}/test", json=SOURCE)
@@ -179,7 +145,7 @@ async def test_authenticated_registration_confirmation_and_removal(
                 "id"
             ]
             assert "hidden" not in (await client.get(f"{API}/sources")).text
-            assert "hidden" not in (world.data_dir / "studio.json").read_text(encoding="utf-8")
+            assert PASSWORD not in (world.data_dir / "studio.json").read_text(encoding="utf-8")
             body = {"source_id": key, "sql": SQL}
             invalid = await client.post(f"{API}/drafts", json={**body, "sql": "delete from orders"})
             assert invalid.status_code == 422
@@ -320,173 +286,103 @@ async def test_preview_is_a_validated_one_use_draft(
         assert execute.call_args.kwargs["sql"] == draft["sql"]
 
 
-async def test_profiles_survive_restart_without_sources_or_passwords(
-    world: World, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    world.services.projects.unregister(world.project.id)
-    check = Mock()
-    monkeypatch.setattr(db_driver, "test_connection", check)
-    path = world.services.state.path
-    async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
-        check.assert_not_called()
-        assert (await client.get(f"{API}/sources")).json() == []
-        first = await _connect(client, profile)
-        raw = path.read_text(encoding="utf-8")
-        assert '"password"' not in raw and PASSWORD not in raw and first not in raw
-        [stored] = json.loads(raw)["db_profiles"]
-        assert (await client.get(PROFILES)).json() == [{**stored, "credential_status": "empty"}]
-
-    world.services.state = StateStore(path)
-    async with running_studio(world) as studio, studio.client() as client:
-        assert (await client.get(f"{API}/sources")).json() == []
-        [restored] = (await client.get(PROFILES)).json()
-        assert f"{PROFILES}/{restored['id']}" == profile
-        edited = {**PROFILE, "engine": "oracle", "port": 1621, "oracle_sid": True, "tls": False}
-        saved = await client.put(f"{profile}?revision=1", json=edited)
-        updated = {**edited, "id": restored["id"], "revision": 2, "credential_status": "empty"}
-        assert saved.raise_for_status().json() == updated
-        assert (await client.post(f"{profile}/connect", json=CONNECT)).status_code == 409
-        assert (await client.delete(f"{profile}?revision=1")).status_code == 409
-        check.assert_called_once()
-        assert await _connect(client, profile, 2) != first
-        assert check.call_args.args[0] == DbSourceInput.model_validate(
-            {**edited, "password": PASSWORD}
-        )
-        assert (await client.delete(f"{profile}?revision=2")).status_code == 204
-        assert (await client.get(f"{API}/sources")).json() == []
-    assert StateStore(path).snapshot().db_profiles == []
-
-
-async def test_opt_in_password_reuse_replacement_and_removal(
-    world: World, monkeypatch: pytest.MonkeyPatch, credentials: dict[str, SecretStr]
+@pytest.mark.parametrize("legacy", [False, True])
+async def test_saved_source_reuses_password_after_restart(
+    world: World, monkeypatch: pytest.MonkeyPatch, credentials: dict[str, SecretStr], legacy: bool
 ) -> None:
     check = Mock()
     monkeypatch.setattr(db_driver, "test_connection", check)
     path = world.services.state.path
     async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
-        key = await _connect(client, profile, save=True)
+        key = await _register(client)
         raw = path.read_text(encoding="utf-8")
         assert '"password"' not in raw and PASSWORD not in raw and "credential_status" not in raw
+        check.assert_not_called()
+
+    if legacy:
+        data = json.loads(raw)
+        data["db_profiles"] = data.pop("db_sources")
+        path.write_text(json.dumps(data), encoding="utf-8")
 
     world.services.state = StateStore(path)
     async with running_studio(world) as studio, studio.client() as client:
-        listing = await client.get(PROFILES)
+        listing = await client.get(SOURCES)
         [saved] = listing.json()
-        assert saved["credential_status"] == "saved" and PASSWORD not in listing.text
-        assert credentials == {saved["id"]: SecretStr(PASSWORD)}
-        assert (await client.get(f"{API}/sources")).json() == []
-        connect = f"{profile}/connect"
-        for invalid in ({"revision": 1, "save_password": True}, {**CONNECT, "save_password": 1}):
-            assert (await client.post(connect, json=invalid)).status_code == 422
-        check.assert_called_once()
-        reused = await client.post(connect, json={"revision": 1})
-        assert reused.raise_for_status().json()["id"] != key and "hidden" not in reused.text
+        assert saved["id"] == key and saved["credential_status"] == "saved"
+        assert PASSWORD not in listing.text
+        route = f"{SOURCES}/{key}"
+        assert (await client.post(f"{route}/test", json=SETTINGS)).is_success
         assert check.call_args.args[0].password == SecretStr(PASSWORD)
-
         replacement = "hidden_replacement"
-        (await client.post(connect, json={**CONNECT, "password": replacement})).raise_for_status()
-        assert check.call_args.args[0].password == SecretStr(replacement)
-        assert credentials[saved["id"]] == SecretStr(PASSWORD)
-        replaced = await client.post(connect, json={**SAVE, "password": replacement})
-        assert credentials[saved["id"]] == SecretStr(replacement)
-        assert replacement not in replaced.text
+        updated = await client.put(route, json={**SOURCE, "password": replacement})
+        assert replacement not in updated.text
         assert replacement not in path.read_text(encoding="utf-8")
-        assert (await client.delete(f"{profile}/credential?revision=1")).status_code == 204
+        new_key = updated.raise_for_status().json()["id"]
+        assert new_key != key and list(credentials.values()) == [SecretStr(replacement)]
+        assert (await client.get(route)).status_code == 404
+        assert (await client.delete(f"{SOURCES}/{new_key}")).status_code == 204
         assert not credentials
-        assert (await client.get(f"{API}/sources")).json() == [replaced.raise_for_status().json()]
-        assert (await client.post(connect, json={"revision": 1})).status_code == 422
+        assert (await client.get(SOURCES)).json() == []
 
 
-async def test_unavailable_credentials_allow_only_manual_connection(
+async def test_unavailable_credentials_keep_source_and_require_password_after_restart(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
+    monkeypatch.setattr(DbCredentials, "save", Mock(side_effect=UnavailableError("offline")))
     monkeypatch.setattr(db_driver, "test_connection", Mock())
     async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
-        monkeypatch.setattr(DbCredentials, "status", Mock(return_value="unavailable"))
-        for method in ("read", "save", "delete"):
-            monkeypatch.setattr(
-                DbCredentials, method, Mock(side_effect=UnavailableError("offline"))
-            )
-        assert (await client.get(PROFILES)).json()[0]["credential_status"] == "unavailable"
-        for body in (SAVE, {"revision": 1}):
-            result = await client.post(f"{profile}/connect", json=body)
-            assert result.status_code == 503 and PASSWORD not in result.text
-        assert (await client.delete(f"{profile}/credential?revision=1")).status_code == 503
-        assert (await client.get(f"{API}/sources")).json() == []
-        await _connect(client, profile)
+        key = await _register(client)
+        assert (await client.get(SOURCES)).json()[0]["credential_status"] == "session"
+        route = f"{SOURCES}/{key}"
+        assert (await client.post(f"{route}/test", json=SETTINGS)).is_success
 
-
-async def test_profile_errors_keep_previous_source_and_draft(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    caplog: pytest.LogCaptureFixture,
-    credentials: dict[str, SecretStr],
-) -> None:
-    check = Mock()
-    monkeypatch.setattr(db_driver, "test_connection", check)
     async with running_studio(world) as studio, studio.client() as client:
-        invalid = await client.post(PROFILES, json=SOURCE)
-        assert invalid.status_code == 422 and PASSWORD not in invalid.text
-        profile = await _save_profile(client)
-        key = await _connect(client, profile, save=True)
-        original = (await client.get(PROFILES)).json()
+        assert (await client.get(SOURCES)).json()[0]["credential_status"] == "missing"
+        assert (await client.put(route, json=SETTINGS)).status_code == 422
+        restored = (await client.put(route, json=SOURCE)).raise_for_status().json()
+        assert restored["credential_status"] == "session"
+
+
+async def test_source_write_failure_keeps_previous_password_and_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch, credentials: dict[str, SecretStr]
+) -> None:
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client)
+        route = f"{SOURCES}/{key}"
+        original = (await client.get(SOURCES)).json()
         body = {"source_id": key, "sql": SQL}
         draft = (await client.post(f"{API}/drafts", json=body)).raise_for_status().json()
-
-        unchanged = await client.put(f"{profile}?revision=1", json=PROFILE)
-        assert unchanged.raise_for_status().json() == original[0]
-        duplicate = await client.post(PROFILES, json={**PROFILE, "name": " sales "})
-        assert duplicate.status_code == 409
-
-        check.side_effect = RuntimeError(str(SOURCE))
-        invalid = await client.post(
-            f"{profile}/connect", json={**CONNECT, "password": PASSWORD * 500}
-        )
+        assert (await client.put(route, json=SETTINGS)).json() == original[0]
+        assert (await client.post(SOURCES, json={**SOURCE, "name": " sales "})).status_code == 409
+        invalid = await client.put(route, json={**SOURCE, "password": PASSWORD * 500})
         assert invalid.status_code == 422 and PASSWORD not in invalid.text
-        failed = await client.post(f"{profile}/connect", json={**SAVE, "password": "hidden_bad"})
-        assert failed.status_code == 503 and "hidden" not in failed.text
-        assert PASSWORD not in caplog.text and "hidden_bad" not in caplog.text
-        monkeypatch.setattr(
-            world.services.state, "_write", Mock(side_effect=[OSError(), ValueError()])
-        )
-        changed = await client.put(f"{profile}?revision=1", json={**PROFILE, "port": 3307})
-        assert changed.status_code == 503
-        assert (await client.delete(f"{profile}?revision=1")).status_code == 503
-        assert (await client.get(PROFILES)).json() == original
-        assert credentials == {original[0]["id"]: SecretStr(PASSWORD)}
-        [active] = (await client.get(f"{API}/sources")).json()
-        assert active["id"] == key
+
+        monkeypatch.setattr(world.services.state, "_write", Mock(side_effect=OSError()))
+        assert (
+            await client.put(route, json={**SOURCE, "password": "replacement"})
+        ).status_code == 503
+        assert (await client.delete(route)).status_code == 503
+        assert (await client.get(SOURCES)).json() == original
+        assert list(credentials.values()) == [SecretStr(PASSWORD)]
         assert (await client.get(f"{API}/drafts/{draft['id']}")).json() == draft
 
 
-@pytest.mark.parametrize("change", ["edit", "delete", "reconnect"])
+@pytest.mark.parametrize("change", ["edit", "delete"])
 async def test_replaced_source_and_pending_draft_cannot_execute(
-    world: World, monkeypatch: pytest.MonkeyPatch, change: str, credentials: dict[str, SecretStr]
+    world: World, monkeypatch: pytest.MonkeyPatch, change: str
 ) -> None:
     execute = Mock()
-    monkeypatch.setattr(db_driver, "test_connection", Mock())
     monkeypatch.setattr(db_driver, "execute_query", execute)
     async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
-        key = await _connect(client, profile, save=True)
+        key = await _register(client)
+        route = f"{SOURCES}/{key}"
         body = {"source_id": key, "sql": SQL}
         draft = (await client.post(f"{API}/drafts", json=body)).raise_for_status().json()
         if change == "delete":
-            assert (await client.delete(f"{profile}?revision=1")).status_code == 204
-            assert not credentials
-            assert (await client.get(f"{API}/sources")).json() == []
+            assert (await client.delete(route)).status_code == 204
         else:
-            if change == "edit":
-                changed = await client.put(f"{profile}?revision=1", json={**PROFILE, "port": 3307})
-                changed.raise_for_status()
-                assert not credentials
-                assert (await client.get(f"{API}/sources")).json() == []
-            new_key = await _connect(client, profile, 2 if change == "edit" else 1)
-            [active] = (await client.get(f"{API}/sources")).json()
-            assert key != new_key == active["id"]
+            updated = await client.put(route, json={**SOURCE, "port": 3307})
+            assert updated.raise_for_status().json()["id"] != key
         assert (await client.get(f"{API}/drafts/{draft['id']}")).status_code == 404
         target = {"source_id": key, "draft_id": draft["id"], "confirmed": True}
         assert (await client.post(f"{API}/execute", json=target)).status_code == 404
@@ -494,22 +390,15 @@ async def test_replaced_source_and_pending_draft_cannot_execute(
 
 
 @pytest.mark.parametrize(
-    ("operation", "change", "expected_status"),
+    ("operation", "change"),
     [
-        ("connect", "edit", 409),
-        ("connect", "delete", 404),
-        ("draft", "edit", 404),
-        ("draft", "delete", 404),
-        ("preview", "delete", 404),
+        ("draft", "edit"),
+        ("draft", "delete"),
+        ("preview", "delete"),
     ],
 )
-async def test_profile_change_discards_inflight_results(
-    world: World,
-    monkeypatch: pytest.MonkeyPatch,
-    operation: str,
-    change: str,
-    expected_status: int,
-    credentials: dict[str, SecretStr],
+async def test_source_change_discards_inflight_results(
+    world: World, monkeypatch: pytest.MonkeyPatch, operation: str, change: str
 ) -> None:
     started, release = Event(), Event()
 
@@ -518,36 +407,26 @@ async def test_profile_change_discards_inflight_results(
         assert release.wait(10)
         return SQL
 
-    monkeypatch.setattr(db_driver, "test_connection", Mock())
     async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
-        if operation == "connect":
-            monkeypatch.setattr(db_driver, "test_connection", pause)
-            pending = asyncio.create_task(client.post(f"{profile}/connect", json=SAVE))
+        key = await _register(client)
+        route = f"{SOURCES}/{key}"
+        monkeypatch.setattr(db_driver, "validate_sql", pause)
+        if operation == "preview":
+            monkeypatch.setattr(db_driver, "preview_sql", Mock(return_value=SQL))
+            path, body = "preview", {"source_id": key, "table": "orders"}
         else:
-            key = await _connect(client, profile)
-            monkeypatch.setattr(db_driver, "validate_sql", pause)
-            if operation == "preview":
-                monkeypatch.setattr(db_driver, "preview_sql", Mock(return_value=SQL))
-                path, body = "preview", {"source_id": key, "table": "orders"}
-            else:
-                path, body = "drafts", {"source_id": key, "sql": SQL}
-            pending = asyncio.create_task(client.post(f"{API}/{path}", json=body))
+            path, body = "drafts", {"source_id": key, "sql": SQL}
+        pending = asyncio.create_task(client.post(f"{API}/{path}", json=body))
         try:
             assert await asyncio.to_thread(started.wait, 5)
-            if operation == "connect":
-                assert (await client.delete(f"{profile}/credential?revision=1")).status_code == 409
-                assert (await client.post(f"{profile}/connect", json=CONNECT)).status_code == 409
             if change == "edit":
-                changed = await client.put(f"{profile}?revision=1", json={**PROFILE, "port": 3307})
+                changed = await client.put(route, json={**SETTINGS, "name": "Reports"})
             else:
-                changed = await client.delete(f"{profile}?revision=1")
+                changed = await client.delete(route)
             changed.raise_for_status()
         finally:
             release.set()
-        assert (await pending).status_code == expected_status
-        assert (await client.get(f"{API}/sources")).json() == []
-        assert not credentials
+        assert (await pending).status_code == 404
 
 
 async def test_relations_api_preserves_flat_erd(
@@ -809,12 +688,8 @@ async def test_wire_only_selected_metadata_and_draft(
         running_studio(world, PROVIDERS) as studio,
         studio.client() as client,
     ):
-        profile = await _save_profile(client) if standalone else None
-        if profile:
-            key = await _connect(client, profile)
-        else:
-            oracle = {**SOURCE, "engine": "oracle", "port": 1521}
-            key = (await client.post(f"{API}/sources", json=oracle)).json()["id"]
+        settings = SOURCE if standalone else {**SOURCE, "engine": "oracle", "port": 1521}
+        key = await _register(client, settings)
         scope = "_standalone" if standalone else world.workspace_id
         base = f"/db-agent/{scope}/local/api/sessions"
         sid = (await client.post(base)).raise_for_status().json()["id"]
@@ -836,8 +711,6 @@ async def test_wire_only_selected_metadata_and_draft(
         for request in requests:
             assert set(_wire_tools(request)) == {"db_plan"}
             assert "hidden" not in repr(request) and key not in repr(request)
-            if profile:
-                assert profile.rsplit("/", 1)[1] not in repr(request)
         assert ("linked-note" in repr(requests[-1])) is not standalone
         assert "orders" in repr(requests[1])
         reads = [c for c in cursor.execute.call_args_list if c.args[0].startswith("SELECT")]
@@ -1038,7 +911,7 @@ async def test_wire_prepares_serial_number_inspection_and_defect_history(
         execute.assert_not_called()
 
 
-async def test_late_connection_cannot_save_or_activate(
+async def test_connection_test_timeout_never_saves_a_source(
     world: World, monkeypatch: pytest.MonkeyPatch, credentials: dict[str, SecretStr]
 ) -> None:
     started, release = Event(), Event()
@@ -1050,9 +923,8 @@ async def test_late_connection_cannot_save_or_activate(
     monkeypatch.setattr(db_driver, "test_connection", pause)
     monkeypatch.setattr("ssd_studio.services.db._TEST_TIMEOUT", 0.5)
     async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
         try:
-            response = await client.post(f"{profile}/connect", json=SAVE)
+            response = await client.post(f"{API}/test", json=SOURCE)
             assert started.is_set()
             assert response.status_code == 503
             assert response.json()["error"]["code"] == "db_test_timeout"
@@ -1120,8 +992,7 @@ async def test_disconnected_query_keeps_source_pinned_until_driver_closes(
     monkeypatch.setattr(db_driver, "execute_query", execute)
     monkeypatch.setattr(db_driver, "test_connection", Mock())
     async with running_studio(world) as studio, studio.client() as client:
-        profile = await _save_profile(client)
-        key = await _connect(client, profile)
+        key = await _register(client)
         body = {"source_id": key, "sql": SQL}
         draft = (await client.post(f"{API}/drafts", json=body)).json()
         query = asyncio.create_task(
@@ -1142,17 +1013,15 @@ async def test_disconnected_query_keeps_source_pinned_until_driver_closes(
                 await query
             assert studio.app.state.db_hub.has_active_work
             assert (await client.delete(f"{API}/sources/{key}")).status_code == 409
-            edited = await client.put(f"{profile}?revision=1", json={**PROFILE, "port": 3307})
+            edited = await client.put(f"{SOURCES}/{key}", json={**SOURCE, "port": 3307})
             assert edited.status_code == 409
-            assert (await client.delete(f"{profile}?revision=1")).status_code == 409
-            assert (await client.post(f"{profile}/connect", json=CONNECT)).status_code == 409
         finally:
             release.set()
         async with asyncio.timeout(5):
             while studio.app.state.db_hub.has_active_work:  # noqa: ASYNC110 - public busy flag
                 await asyncio.sleep(0.01)
         assert (await client.delete(f"{API}/sources/{key}")).status_code == 204
-        assert await _connect(client, profile) != key
+        assert await _register(client) != key
 
 
 def test_system_environment_bypass_and_ca(monkeypatch: pytest.MonkeyPatch) -> None:

@@ -1,4 +1,4 @@
-import { Download, KeyRound, Pencil, Plus, RotateCw, Server, Trash, X } from "lucide-react";
+import { Download, KeyRound, KeySquare, Pencil, Plus, RotateCw, Server, Trash, X } from "lucide-react";
 import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
 import {
   errorMessage,
@@ -50,6 +50,7 @@ export function SshHostsSettings({
   );
   const [importOpen, setImportOpen] = useState(false);
   const [deleting, setDeleting] = useState<SshHost | null>(null);
+  const [forgetting, setForgetting] = useState<SshHost | null>(null);
   const addButtonRef = useRef<HTMLButtonElement>(null);
   const restoreAddFocus = useRef(false);
 
@@ -97,7 +98,7 @@ export function SshHostsSettings({
       />
 
       <SettingsNotice icon={<KeyRound size={14} aria-hidden />}>
-        비밀번호와 패스프레이즈는 저장하지 않습니다. 접속할 때 터미널에서 직접 입력합니다.
+        Windows에서 직접 연결하는 SSH 터미널에 로그인할 때 비밀번호를 저장할 수 있습니다.
       </SettingsNotice>
 
       {importOpen && (
@@ -174,6 +175,12 @@ export function SshHostsSettings({
                   )}
                 </div>
                 <div className="ss-settings-row__actions">
+                  {host.password_saved && <IconButton
+                    size="sm"
+                    label={`${host.name} 저장된 비밀번호 지우기`}
+                    icon={<KeySquare size={13} aria-hidden />}
+                    onClick={() => setForgetting(host)}
+                  />}
                   <IconButton
                     size="sm"
                     label={`${host.name} 편집`}
@@ -193,6 +200,17 @@ export function SshHostsSettings({
           )}
         </ul>
       )}
+
+      {forgetting && <ConfirmDialog
+        title="SSH 비밀번호 지우기"
+        confirmLabel="비밀번호 지우기"
+        message={<p>{forgetting.name}의 저장된 비밀번호를 지울까요?</p>}
+        onConfirm={async () => {
+          await api.forgetSshPassword(forgetting.id);
+          hosts.reload();
+        }}
+        onClose={() => setForgetting(null)}
+      />}
 
       {deleting && (
         <ConfirmDialog

@@ -137,6 +137,7 @@ export interface Environment {
 }
 
 export interface SshHost {
+  password_saved?: boolean;
   id: string;
   name: string;
   host: string;
@@ -202,6 +203,7 @@ export interface Terminal {
   host_changed?: boolean;
   ssh_start_error?: string | null;
   ssh_password_attempt?: number | null;
+  ssh_password_can_save?: boolean;
   /** Artifact terminals have a fixed initial command and cannot designate test devices. */
   artifact_id: string | null;
   /** Guest serial terminals have no shell or agent integration. */
@@ -666,7 +668,7 @@ export interface FolderDialogResult {
 
 export type TerminalClientMessage =
   | { type: "input"; data: string }
-  | { type: "ssh_password"; attempt: number; data: string }
+  | { type: "ssh_password"; attempt: number; data: string; remember?: boolean }
   | { type: "resize"; cols: number; rows: number };
 
 export type TerminalServerMessage =

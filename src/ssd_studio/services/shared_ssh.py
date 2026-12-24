@@ -8,11 +8,15 @@ from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import TYPE_CHECKING
 
-from ssd_studio.errors import UnavailableError
+from pydantic import SecretStr
+
+from ssd_studio.errors import InvalidRequestError, UnavailableError
 from ssd_studio.models import SshHost
 
 if TYPE_CHECKING:
     import asyncssh
+
+    from ssd_studio.services.credentials import SshCredentials
 
 MAX_PASSWORD_ATTEMPTS = 5
 
@@ -48,10 +52,12 @@ class SharedSshHost:
     @asynccontextmanager
     async def shell(
         self,
-        password: Callable[[int], Awaitable[str]],
+        password: Callable[[int, bool], Awaitable[tuple[str, bool]]],
         size: tuple[int, int],
         *,
         on_target: Callable[[SshHost], None],
+        credentials: SshCredentials | None = None,
+        on_save_error: Callable[[str], Awaitable[None]],
     ) -> AsyncIterator[asyncssh.SSHClientProcess[bytes]]:
         import asyncssh
 
@@ -60,11 +66,32 @@ class SharedSshHost:
             # Stop if the server rejects keyboard-interactive without asking for a password.
             keyboard_started_at = -1
 
-            async def password_auth_requested(self) -> str | None:
+            saved_tried = False
+            to_save: tuple[SecretStr, int] | None = None
+
+            async def answer(self, *, reusable: bool) -> str | None:
+                self.to_save = None
                 if self.attempts >= MAX_PASSWORD_ATTEMPTS:
                     return None
+                can_save = reusable and credentials is not None and credentials.available
+                if can_save and credentials is not None and not self.saved_tried:
+                    self.saved_tried = True
+                    try:
+                        saved = credentials.read(target)
+                    except UnavailableError:
+                        saved = None
+                    if saved is not None:
+                        self.attempts += 1
+                        return saved.get_secret_value()
                 self.attempts += 1
-                return await password(self.attempts)
+                version = credentials.version(target.id) if credentials is not None else 0
+                answer, remember = await password(self.attempts, can_save)
+                if remember and can_save:
+                    self.to_save = (SecretStr(answer), version)
+                return answer
+
+            async def password_auth_requested(self) -> str | None:
+                return await self.answer(reusable=True)
 
             def kbdint_auth_requested(self) -> str | None:
                 if (
@@ -72,6 +99,7 @@ class SharedSshHost:
                     or self.keyboard_started_at == self.attempts
                 ):
                     return None
+                self.to_save = None
                 self.keyboard_started_at = self.attempts
                 return ""
 
@@ -81,11 +109,13 @@ class SharedSshHost:
                 if not prompts:
                     return []
                 if len(prompts) != 1 or prompts[0][1]:
+                    self.to_save = None
                     return None
                 prompt = prompts[0][0].lower()
                 if "password" not in prompt and "passcode" not in prompt:
+                    self.to_save = None
                     return None
-                answer = await self.password_auth_requested()
+                answer = await self.answer(reusable=prompt.strip().rstrip(":") == "password")
                 return [answer] if answer is not None else None
 
         client = LoginClient()
@@ -123,6 +153,15 @@ class SharedSshHost:
                     encoding=None,
                 ) as process,
             ):
+                if credentials is not None and client.to_save is not None:
+                    secret, version = client.to_save
+                    client.to_save = None
+                    try:
+                        credentials.save(target, secret, version)
+                    except (UnavailableError, InvalidRequestError) as exc:
+                        await on_save_error(exc.message)
+                    finally:
+                        del secret
                 self._sessions.append(connection)
                 try:
                     if self._connected:
@@ -148,6 +187,7 @@ class SharedSshHost:
         except (OSError, asyncssh.Error, ValueError) as exc:
             raise UnavailableError("SSH 연결에 실패했거나 연결이 종료되었습니다.") from exc
         finally:
+            client.to_save = None
             self._owners.discard(owner)
 
     @asynccontextmanager

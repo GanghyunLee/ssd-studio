@@ -178,7 +178,7 @@ describe("TerminalWorkspace focus", () => {
     const xterm = FakeXTerm.last();
     act(() => socket.open());
     const challenge = (ssh_password_attempt: number | null) => act(() => {
-      socket.receive({ type: "state", terminal: { ...terminal, ssh_password_attempt } });
+      socket.receive({ type: "state", terminal: { ...terminal, ssh_password_attempt, ssh_password_can_save: ssh_password_attempt === 2 } });
     });
     challenge(1);
     const first = screen.getByLabelText("SSH 비밀번호 (1/5)");
@@ -194,10 +194,11 @@ describe("TerminalWorkspace focus", () => {
     expect(next).toHaveFocus();
     expect(next).toHaveValue("");
     await user.paste("붙여넣기");
-    await user.keyboard("{Enter}");
+    await user.click(screen.getByLabelText("비밀번호 저장"));
+    await user.click(screen.getByRole("button", { name: "연결" }));
     expect(socket.sentMessages().filter((message) => (message as { type: string }).type === "ssh_password")).toEqual([
       { type: "ssh_password", attempt: 1, data: "gK" },
-      { type: "ssh_password", attempt: 2, data: "붙여넣기" },
+      { type: "ssh_password", attempt: 2, data: "붙여넣기", remember: true },
     ]);
     expect(sentInput(socket)).toEqual([]);
     challenge(null);

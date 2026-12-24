@@ -1,10 +1,9 @@
-"""Persistent connection profiles, session sources and one-use SELECT drafts."""
+"""Registered data sources and one-use SELECT drafts."""
 
 import asyncio
 from collections.abc import Callable
-from dataclasses import dataclass
 from functools import partial
-from typing import Any
+from typing import Any, Literal
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, SecretStr
@@ -17,27 +16,23 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.services import db_driver
-from ssd_studio.services.db_credentials import CredentialStatus, DbCredentials
+from ssd_studio.services.credentials import DbCredentials
 from ssd_studio.services.db_models import (
     DbColumns,
     DbEngine,
     DbIndexes,
     DbNetwork,
-    DbProfile,
-    DbProfileInput,
     DbRelations,
     DbResult,
     DbSchema,
     DbSourceEdit,
     DbSourceInput,
+    DbSourceSettings,
+    StoredDbSource,
 )
 from ssd_studio.services.state import StateStore, StudioState
 
 _TEST_TIMEOUT = 15
-
-
-class DbProfileView(DbProfile):
-    credential_status: CredentialStatus
 
 
 class DbSource(BaseModel):
@@ -46,13 +41,7 @@ class DbSource(BaseModel):
     name: str
     engine: DbEngine
     tls: bool
-    profile_id: str | None
-
-
-@dataclass(frozen=True, slots=True)
-class _ActiveSource:
-    public: DbSource
-    settings: DbSourceInput
+    credential_status: Literal["saved", "session", "missing"]
 
 
 class DbDraft(BaseModel):
@@ -69,8 +58,8 @@ class DbService:
         self._network = network
         self._state = state
         self._credentials = DbCredentials(state.path)
-        self._connecting: set[str] = set()
-        self._sources: dict[str, _ActiveSource] = {}
+        self._sources: dict[str, DbSourceInput] = {}
+        self._session_passwords: set[str] = set()
         self._drafts: dict[str, DbDraft] = {}
         self._slots = asyncio.Semaphore(4)
         self._pending: dict[asyncio.Task[Any], DbSourceInput] = {}
@@ -79,198 +68,162 @@ class DbService:
     def has_active_work(self) -> bool:
         return bool(self._pending)
 
-    def _view(self, profile: DbProfile) -> DbProfileView:
-        return DbProfileView(
-            **profile.model_dump(), credential_status=self._credentials.status(profile)
+    @staticmethod
+    def _source_id(source: StoredDbSource) -> str:
+        return f"{source.id}-{source.revision}"
+
+    def _view(self, source: StoredDbSource) -> DbSource:
+        key = self._source_id(source)
+        status: Literal["saved", "session", "missing"] = "missing"
+        if key in self._session_passwords:
+            status = "session"
+        elif key in self._sources:
+            status = "saved"
+        else:
+            try:
+                if self._credentials.read(source) is not None:
+                    status = "saved"
+            except UnavailableError:
+                pass
+        return DbSource(
+            id=key,
+            name=source.name,
+            engine=source.engine,
+            tls=source.tls,
+            credential_status=status,
         )
 
-    def list_profiles(self) -> list[DbProfileView]:
-        return [self._view(p) for p in self._state.snapshot().db_profiles]
+    def list_sources(self) -> list[DbSource]:
+        return [self._view(source) for source in self._state.snapshot().db_sources]
 
-    def _profile(self, key: str, revision: int) -> DbProfile:
-        for profile in self._state.snapshot().db_profiles:
-            if profile.id == key:
-                if profile.revision != revision:
-                    raise ConflictError("연결 프로필이 변경되었습니다. 목록을 새로 고치세요.")
-                return profile
-        raise NotFoundError("연결 프로필을 찾을 수 없습니다.")
+    def _stored(self, key: str) -> StoredDbSource:
+        for source in self._state.snapshot().db_sources:
+            if self._source_id(source) == key:
+                return source
+        raise NotFoundError("DB 소스를 다시 선택하세요.")
 
-    def create_profile(self, spec: DbProfileInput) -> DbProfileView:
-        profile = DbProfile(id=uuid4().hex, revision=1, **spec.model_dump())
-        self._persist(None, profile)
-        return self._view(profile)
+    @staticmethod
+    def _settings(source: DbSourceSettings) -> DbSourceSettings:
+        return DbSourceSettings(**source.model_dump(include=set(DbSourceSettings.model_fields)))
 
-    def update_profile(self, key: str, revision: int, spec: DbProfileInput) -> DbProfileView:
-        previous = self._profile(key, revision)
-        if previous.model_dump(exclude={"id", "revision"}) == spec.model_dump():
-            return self._view(previous)
-        profile = DbProfile(id=key, revision=revision + 1, **spec.model_dump())
-        self._persist(previous, profile)
-        return self._view(profile)
+    def source_settings(self, key: str) -> DbSourceSettings:
+        return self._settings(self._stored(key))
 
-    def delete_profile(self, key: str, revision: int) -> None:
-        self._persist(self._profile(key, revision), None)
+    def register(self, source: DbSourceInput) -> DbSource:
+        settings = self._settings(source)
+        stored = StoredDbSource(id=uuid4().hex, revision=1, **settings.model_dump())
+        self._persist(None, stored, source)
+        return self._view(stored)
 
-    def _active_id(self, profile_id: str) -> str | None:
-        return next(
-            (k for k, s in self._sources.items() if s.public.profile_id == profile_id), None
+    def _edited_source(self, previous: StoredDbSource, edit: DbSourceEdit) -> DbSourceInput:
+        password = edit.password
+        if password is None:
+            if self._settings(previous).model_dump(exclude={"name"}) != self._settings(
+                edit
+            ).model_dump(exclude={"name"}):
+                raise InvalidRequestError("접속 정보를 변경하면 비밀번호를 다시 입력하세요.")
+            password = self._source(self._source_id(previous)).password
+        return DbSourceInput(**self._settings(edit).model_dump(), password=password)
+
+    async def test_edit(self, key: str, edit: DbSourceEdit) -> None:
+        await self.test(self._edited_source(self._stored(key), edit))
+        self._stored(key)
+
+    def update_source(self, key: str, edit: DbSourceEdit) -> DbSource:
+        previous = self._stored(key)
+        source = self._edited_source(previous, edit)
+        if self._settings(previous) == self._settings(source):
+            try:
+                unchanged = self._source(key) == source
+            except (InvalidRequestError, UnavailableError):
+                unchanged = False
+            if unchanged and (edit.password is None or key not in self._session_passwords):
+                return self._view(previous)
+        stored = StoredDbSource(
+            id=previous.id,
+            revision=previous.revision + 1,
+            **self._settings(source).model_dump(),
         )
+        self._persist(previous, stored, source)
+        return self._view(stored)
 
-    def _persist(self, previous: DbProfile | None, profile: DbProfile | None) -> None:
-        active = self._active_id(previous.id) if previous else None
-        if active:
-            self._check_idle(active)
+    def remove(self, key: str) -> None:
+        self._persist(self._stored(key), None, None)
 
-        # Keep the source and drafts intact until both stores have committed.
+    def _persist(
+        self,
+        previous: StoredDbSource | None,
+        stored: StoredDbSource | None,
+        source: DbSourceInput | None,
+    ) -> None:
+        previous_key = self._source_id(previous) if previous else None
+        active = self._sources.get(previous_key) if previous_key else None
+        if active is not None and any(current is active for current in self._pending.values()):
+            raise ConflictError("사용 중인 DB 소스입니다. 작업이 끝난 뒤 다시 시도하세요.")
+
         removed: SecretStr | None = None
+        saved = False
 
         def mutate(state: StudioState) -> None:
-            nonlocal removed
-            profiles = state.db_profiles
-            if profile and any(
-                p.id != profile.id and p.name.casefold() == profile.name.casefold()
-                for p in profiles
+            nonlocal removed, saved
+            sources = state.db_sources
+            if stored and any(
+                item.id != stored.id and item.name.casefold() == stored.name.casefold()
+                for item in sources
             ):
-                raise ConflictError("이미 저장된 프로필 이름입니다.")
+                raise ConflictError("이미 등록된 소스 이름입니다.")
+            index = sources.index(previous) if previous else len(sources)
+            old_password = (
+                self._credentials.read(previous)
+                if previous and previous_key not in self._session_passwords
+                else None
+            )
+            if stored and source:
+                try:
+                    self._credentials.save(stored, source.password)
+                    saved = True
+                except UnavailableError:
+                    if old_password is not None:
+                        raise
             if previous:
-                index = profiles.index(previous)
-                profiles.pop(index)
-                password = self._credentials.read(previous)
-                if password is not None:
+                if old_password is not None:
                     self._credentials.delete(previous)
-                    removed = password
-            else:
-                index = len(profiles)
-            if profile:
-                profiles.insert(index, profile)
+                    removed = old_password
+                sources.pop(index)
+            if stored:
+                sources.insert(index, stored)
 
         try:
             self._state.update(mutate)
         except Exception as exc:
             if previous and removed is not None:
                 self._credentials.save(previous, removed)
+            if stored and saved:
+                self._credentials.delete(stored)
             if isinstance(exc, StudioError):
                 raise
-            raise UnavailableError("연결 프로필을 저장할 수 없습니다.") from None
-        if active:
-            self.remove(active)
+            raise UnavailableError("데이터 소스를 저장할 수 없습니다.") from None
 
-    def forget_password(self, key: str, revision: int) -> None:
-        profile = self._profile(key, revision)
-        self._check_connecting(key)
-        self._credentials.delete(profile)
-
-    def _check_connecting(self, key: str) -> None:
-        if key in self._connecting:
-            raise ConflictError("연결 중입니다. 작업이 끝난 뒤 다시 시도하세요.")
-
-    async def connect_profile(
-        self, key: str, revision: int, password: SecretStr | None, *, save_password: bool
-    ) -> DbSource:
-        profile = self._profile(key, revision)
-        self._check_connecting(key)
-        active = self._active_id(key)
-        self._check_source_name(profile.name, active)
-        if active:
-            self._check_idle(active)
-        if password is None:
-            if save_password:
-                raise InvalidRequestError("저장할 비밀번호를 입력하세요.")
-            password = self._credentials.read(profile)
-            if password is None:
-                raise InvalidRequestError("저장된 비밀번호가 없습니다. 비밀번호를 입력하세요.")
-        source = DbSourceInput(**profile.model_dump(exclude={"id", "revision"}), password=password)
-        self._connecting.add(key)
-        try:
-            await self.test(source)
-        finally:
-            self._connecting.remove(key)
-
-        # Other windows can edit/delete a profile or use its old source during the test.
-        self._profile(key, revision)
-        if self._active_id(key) != active:
-            raise ConflictError("활성 소스가 변경되었습니다. 목록을 새로 고치세요.")
-        self._check_source_name(source.name, active)
-        if active:
-            self._check_idle(active)
-        if save_password:
-            self._credentials.save(profile, password)
-        if active:
-            self.remove(active)
-        return self._activate(source, key)
-
-    def list_sources(self) -> list[DbSource]:
-        return [s.public for s in self._sources.values()]
-
-    def _check_source_name(self, name: str, replacing: str | None = None) -> None:
-        if any(
-            k != replacing and s.public.name.casefold() == name.casefold()
-            for k, s in self._sources.items()
-        ):
-            raise ConflictError("이미 등록된 소스 이름입니다.")
-
-    def register(self, source: DbSourceInput) -> DbSource:
-        self._check_source_name(source.name)
-        return self._activate(source, None)
-
-    def _session_source(self, key: str) -> DbSourceInput:
-        source = self._source(key)
-        if self._sources[key].public.profile_id is not None:
-            raise ConflictError("연결 프로필에서 접속 정보를 편집하세요.")
-        return source
-
-    def source_settings(self, key: str) -> DbProfileInput:
-        source = self._session_source(key)
-        return DbProfileInput(**source.model_dump(include=set(DbProfileInput.model_fields)))
-
-    def _edited_source(self, key: str, edit: DbSourceEdit) -> DbSourceInput:
-        current = self._session_source(key)
-        if edit.password is not None:
-            return DbSourceInput(**edit.model_dump())
-        # Never forward a session password to a changed destination or TLS mode.
-        exclude = {"name", "password"}
-        if current.password and current.model_dump(exclude=exclude) != edit.model_dump(
-            exclude=exclude
-        ):
-            raise InvalidRequestError("접속 정보를 변경하면 비밀번호를 다시 입력하세요.")
-        return DbSourceInput(**edit.model_dump(exclude={"password"}), password=current.password)
-
-    async def test_edit(self, key: str, edit: DbSourceEdit) -> None:
-        await self.test(self._edited_source(key, edit))
-
-    def update_source(self, key: str, edit: DbSourceEdit) -> DbSource:
-        source = self._edited_source(key, edit)
-        if source == self._source(key):
-            return self._sources[key].public
-        self._check_source_name(source.name, key)
-        self.remove(key)
-        return self._activate(source, None)
-
-    def _activate(self, source: DbSourceInput, profile_id: str | None) -> DbSource:
-        public = DbSource(
-            id=uuid4().hex,
-            name=source.name,
-            engine=source.engine,
-            tls=source.tls,
-            profile_id=profile_id,
-        )
-        self._sources[public.id] = _ActiveSource(public, source)
-        return public
+        if previous_key is not None:
+            self._sources.pop(previous_key, None)
+            self._session_passwords.discard(previous_key)
+            self._drafts = {k: v for k, v in self._drafts.items() if v.source_id != previous_key}
+        if stored and source:
+            key = self._source_id(stored)
+            self._sources[key] = source
+            if not saved:
+                self._session_passwords.add(key)
 
     def _source(self, key: str) -> DbSourceInput:
         if key not in self._sources:
-            raise NotFoundError("DB 소스를 다시 선택하세요.")
-        return self._sources[key].settings
-
-    def _check_idle(self, key: str) -> None:
-        source = self._source(key)
-        if any(active is source for active in self._pending.values()):
-            raise ConflictError("사용 중인 DB 소스입니다. 작업이 끝난 뒤 다시 시도하세요.")
-
-    def remove(self, key: str) -> None:
-        self._check_idle(key)
-        del self._sources[key]
-        self._drafts = {k: v for k, v in self._drafts.items() if v.source_id != key}
+            stored = self._stored(key)
+            password = self._credentials.read(stored)
+            if password is None:
+                raise InvalidRequestError("데이터 소스 편집에서 비밀번호를 입력하세요.")
+            self._sources[key] = DbSourceInput(
+                **self._settings(stored).model_dump(), password=password
+            )
+        return self._sources[key]
 
     async def _call[T](
         self, source: DbSourceInput, operation: Callable[[DbSourceInput, DbNetwork], T]
@@ -397,4 +350,5 @@ class DbService:
     async def aclose(self) -> None:
         await asyncio.gather(*self._pending, return_exceptions=True)
         self._sources.clear()
+        self._session_passwords.clear()
         self._drafts.clear()

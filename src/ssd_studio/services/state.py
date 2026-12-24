@@ -21,7 +21,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ConfigDict, ValidationError
 
 from ssd_studio.models import Artifact, ReviewCommentCreate, SshHost
-from ssd_studio.services.db_models import DbProfile
+from ssd_studio.services.db_models import StoredDbSource
 
 _LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -50,7 +50,7 @@ class StudioState(BaseModel):
     version: int = SCHEMA_VERSION
     projects: list[StoredProject] = []
     ssh_hosts: list[SshHost] = []
-    db_profiles: list[DbProfile] = []
+    db_sources: list[StoredDbSource] = []
     artifacts: list[Artifact] = []
     review_comments: list[StoredReviewComment] = []
 
@@ -58,7 +58,7 @@ class StudioState(BaseModel):
 _ITEM_MODELS: dict[str, type[BaseModel]] = {
     "projects": StoredProject,
     "ssh_hosts": SshHost,
-    "db_profiles": DbProfile,
+    "db_sources": StoredDbSource,
     "artifacts": Artifact,
     "review_comments": StoredReviewComment,
 }
@@ -136,6 +136,8 @@ class StateStore:
 
 
 def _parse_items(raw: dict[str, Any]) -> tuple[StudioState, int]:
+    if "db_sources" not in raw and "db_profiles" in raw:
+        raw = {**raw, "db_sources": raw["db_profiles"]}
     dropped = 0
     fields: dict[str, list[Any]] = {}
     for key, model in _ITEM_MODELS.items():

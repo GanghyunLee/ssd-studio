@@ -10,7 +10,7 @@ import pytest
 from pydantic import ValidationError
 
 from ssd_studio.models import SshHost
-from ssd_studio.services.db_models import DbProfile, DbProfileInput
+from ssd_studio.services.db_models import DbSourceSettings, StoredDbSource
 from ssd_studio.services.paths import HOME_ENV, make_private_dir, resolve_data_dir
 from ssd_studio.services.state import StateStore, StoredProject, StudioState
 
@@ -44,13 +44,13 @@ def test_snapshot_is_a_copy(tmp_path: Path) -> None:
     assert len(store.snapshot().projects) == 1
 
 
-def test_db_profiles_round_trip_from_legacy_state(tmp_path: Path) -> None:
+def test_db_sources_round_trip_from_legacy_state(tmp_path: Path) -> None:
     path = tmp_path / "studio.json"
     project = {"id": "a", "name": "a", "path": "/p/a"}
     path.write_text(json.dumps({"version": 1, "projects": [project]}), encoding="utf-8")
     store = StateStore(path)
-    assert store.snapshot().db_profiles == []
-    profile = DbProfile(
+    assert store.snapshot().db_sources == []
+    profile = StoredDbSource(
         id="sales",
         revision=1,
         name=" Sales ",
@@ -60,17 +60,22 @@ def test_db_profiles_round_trip_from_legacy_state(tmp_path: Path) -> None:
         database="sales.example",
         username="readonly",
     )
-    store.update(lambda s: s.db_profiles.append(profile))
+    path.write_text(
+        json.dumps({"projects": [project], "db_profiles": [profile.model_dump()]}), encoding="utf-8"
+    )
+    store = StateStore(path)
+    assert store.snapshot().db_sources == [profile]
+    store.update(lambda state: None)
     saved = json.loads(path.read_text(encoding="utf-8"))
     assert saved["projects"] == [project]
-    assert saved["db_profiles"] == [profile.model_dump()]
-    assert "password" not in saved["db_profiles"][0]
+    assert saved["db_sources"] == [profile.model_dump()]
+    assert "password" not in saved["db_sources"][0]
     assert profile.name == "Sales" and profile.tls is True
-    assert StateStore(path).snapshot().db_profiles == [profile]
+    assert StateStore(path).snapshot().db_sources == [profile]
 
 
-def test_db_profile_rejects_password_without_echoing_it() -> None:
-    fields = DbProfileInput(
+def test_db_source_settings_reject_password_without_echoing_it() -> None:
+    fields = DbSourceSettings(
         name="Sales",
         engine="mysql",
         host="db.example",
@@ -80,10 +85,10 @@ def test_db_profile_rejects_password_without_echoing_it() -> None:
     ).model_dump()
     fields["password"] = "never-write-this"
     with pytest.raises(ValidationError) as error:
-        DbProfileInput.model_validate(fields)
+        DbSourceSettings.model_validate(fields)
     assert fields["password"] not in str(error.value)
     with pytest.raises(ValidationError) as error:
-        DbProfile.model_validate({**fields, "id": "sales", "revision": 1})
+        StoredDbSource.model_validate({**fields, "id": "sales", "revision": 1})
     assert fields["password"] not in str(error.value)
 
 

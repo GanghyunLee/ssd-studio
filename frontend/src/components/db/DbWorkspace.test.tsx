@@ -7,8 +7,8 @@ import { jsonResponse, renderStudio, workspaceFixture } from "../../test/harness
 import { DbWorkspace } from "./DbWorkspace";
 
 const base = "/api/studio/db";
-const first = { id: "sales", name: "Sales", engine: "mysql", tls: true };
-const second = { id: "orders", name: "Orders", engine: "oracle", tls: true };
+const first = { id: "sales", name: "Sales", engine: "mysql", tls: true, credential_status: "saved" };
+const second = { id: "orders", name: "Orders", engine: "oracle", tls: true, credential_status: "saved" };
 const workspaces = [workspaceFixture(), workspaceFixture({ id: "w2" })];
 
 function DbHarness({ project = false }: { project?: boolean }) {
@@ -46,22 +46,23 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
-  it("tests session source edits without saving and replaces the selected source only after success", async () => {
+  it("tests registered source edits without saving and replaces the selected source only after success", async () => {
     const user = userEvent.setup();
     const details = { name: "Orders", engine: "oracle", host: "db.example", port: 1621, database: "orders",
       oracle_sid: true, tls: false, username: "reader" };
     const path = `${base}/sources/orders`;
     let attempts = 0;
     const { calls } = renderStudio(<DbHarness />, { routes: {
-      [`GET ${base}/sources`]: [first, { ...second, tls: false, profile_id: null }],
+      [`GET ${base}/sources`]: [first, { ...second, tls: false }],
       [`GET ${path}`]: details,
       [`POST ${path}/test`]: { ok: true },
       [`PUT ${path}`]: () => ++attempts === 1
         ? jsonResponse({ error: { code: "conflict", message: "사용 중" } }, 409)
-        : { ...second, id: "updated", profile_id: null },
+        : { ...second, id: "updated" },
     } });
     const edit = screen.getByRole("button", { name: "선택한 소스 편집" });
     expect(edit).toBeDisabled();
+    expect(edit).toHaveTextContent(/^$/);
     const picker = await selectSource(user, second.id);
     const sql = screen.getByRole("textbox", { name: "SQL" });
     await user.type(sql, "select 1");
@@ -145,6 +146,26 @@ describe("DB Studio", () => {
         database: "orders", username: "reporter", password: "fixture-password", tls: true }));
   });
 
+  it("restores a registered source whose password needs to be entered again", async () => {
+    const user = userEvent.setup();
+    const path = `${base}/sources/${first.id}`;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      [`GET ${base}/sources`]: [{ ...first, credential_status: "missing" }],
+      [`GET ${path}`]: { name: "Sales", engine: "mysql", host: "db.example", port: 3306,
+        database: "sales", username: "reader", tls: true },
+      [`PUT ${path}`]: { ...first, id: "restored" },
+    } });
+    const picker = await selectSource(user);
+    expect(screen.getByText("소스 편집에서 비밀번호를 입력하고 저장하세요.")).toBeVisible();
+    expect(screen.queryByRole("textbox", { name: "SQL" })).not.toBeInTheDocument();
+    await user.click(screen.getByRole("button", { name: "선택한 소스 편집" }));
+    await user.type(await screen.findByLabelText("비밀번호"), "fixture-password");
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    expect(await screen.findByRole("textbox", { name: "SQL" })).toBeVisible();
+    expect(picker).toHaveValue("restored");
+    expect(calls.find(({ method }) => method === "PUT")?.body).toMatchObject({ password: "fixture-password" });
+  });
+
   it("loads schema, validates edited SQL as a new draft, and only executes after approval", async () => {
     const user = userEvent.setup();
     let drafts = 0;
@@ -184,7 +205,7 @@ describe("DB Studio", () => {
     expect(within(updated).getByText("SELECT 2")).toBeVisible();
     await user.click(within(updated).getByRole("checkbox", { name: "실행 계획도 조회" }));
     await user.click(within(updated).getByRole("button", { name: "조회 실행" }));
-    expect(screen.getByRole("button", { name: "연결 프로필" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "소스 등록" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "선택한 소스 편집" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
     expect(screen.getByText(/이전 Workspace의 연결을 유지/)).toBeVisible();
@@ -348,7 +369,7 @@ describe("DB Studio", () => {
       options: { model: "gpt-6.2-sol" }, client_context: { db_source_id: first.id, db_markdown: ["schema.md"] },
     }));
     expect(source).toBeDisabled();
-    expect(screen.getByRole("button", { name: "연결 프로필" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "소스 등록" })).toBeDisabled();
     expect(screen.getByRole("button", { name: "schema.md 연결 해제" })).toBeDisabled();
     providerAvailable = false;
     await user.click(screen.getByRole("button", { name: "제공자 목록 새로 고침" }));

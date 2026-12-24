@@ -12,7 +12,7 @@ DbEngine = Literal["mysql", "oracle"]
 DbPassword = Annotated[SecretStr, Field(max_length=4096)]
 
 
-class DbProfileInput(BaseModel):
+class DbSourceSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
     name: str = Field(min_length=1, max_length=128)
@@ -53,16 +53,16 @@ class DbProfileInput(BaseModel):
         return self
 
 
-class DbProfile(DbProfileInput):
+class StoredDbSource(DbSourceSettings):
     id: str = Field(min_length=1)
     revision: int = Field(ge=1, strict=True)
 
 
-class DbSourceInput(DbProfileInput):
+class DbSourceInput(DbSourceSettings):
     password: DbPassword = Field(repr=False)
 
 
-class DbSourceEdit(DbProfileInput):
+class DbSourceEdit(DbSourceSettings):
     password: DbPassword | None = Field(default=None, repr=False)
 
 

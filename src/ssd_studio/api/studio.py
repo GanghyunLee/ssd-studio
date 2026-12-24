@@ -92,6 +92,10 @@ FOLDER_DIALOG_CLOSE_SECONDS = 5.0  # 요청이 끝날 때 열린 창이 닫히�
 GRAPHICS_IO_TIMEOUT = 30.0
 
 
+class _SshHostView(SshHost):
+    password_saved: bool
+
+
 class _Request(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
@@ -631,8 +635,11 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         return await services.disks.inventory(environment_id, refresh=refresh)
 
     @router.get("/ssh-hosts")
-    async def list_ssh_hosts() -> list[SshHost]:
-        return environments.list_ssh_hosts()
+    async def list_ssh_hosts() -> list[_SshHostView]:
+        return [
+            _SshHostView(**host.model_dump(), password_saved=environments.has_ssh_password(host.id))
+            for host in environments.list_ssh_hosts()
+        ]
 
     @router.post("/ssh-hosts")
     async def create_ssh_host(body: SshHostSpec) -> SshHost:
@@ -649,6 +656,11 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     @router.delete("/ssh-hosts/{host_id}", status_code=204)
     async def delete_ssh_host(host_id: str) -> Response:
         environments.delete_ssh_host(host_id)
+        return Response(status_code=204)
+
+    @router.delete("/ssh-hosts/{host_id}/credential", status_code=204)
+    async def forget_ssh_password(host_id: str) -> Response:
+        environments.forget_ssh_password(host_id)
         return Response(status_code=204)
 
     # --- 산출물 ---

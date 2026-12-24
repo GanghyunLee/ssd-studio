@@ -162,8 +162,8 @@ export class TerminalSocket {
     return true;
   }
 
-  submitSshPassword(attempt: number, data: string): boolean {
-    return this.sendMessage({ type: "ssh_password", attempt, data });
+  submitSshPassword(attempt: number, data: string, remember: boolean): boolean {
+    return this.sendMessage({ type: "ssh_password", attempt, data, ...(remember && { remember }) });
   }
 
   /** Remembers the size and sends it now (if connected) and after every reconnect. */

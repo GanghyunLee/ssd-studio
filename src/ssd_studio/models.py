@@ -10,6 +10,7 @@ from datetime import datetime
 from typing import TYPE_CHECKING, Literal
 
 if TYPE_CHECKING:
+    from ssd_studio.services.credentials import SshCredentials
     from ssd_studio.services.shared_ssh import SharedSshHost
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator
@@ -193,6 +194,7 @@ class Terminal(_Model):
     host_changed: bool = False
     ssh_start_error: str | None = None
     ssh_password_attempt: int | None = None
+    ssh_password_can_save: bool = False
     vm_id: str | None = None
     artifact_id: str | None = None
     command: str | None = None
@@ -331,5 +333,6 @@ class LaunchSpec:
     unset_env: tuple[str, ...] = ()
     stdin_prefix: bytes = b""
     shared_ssh: SharedSshHost | None = None
+    ssh_credentials: SshCredentials | None = None
     ssh_command: str | None = None
     ssh_pty: bool = False

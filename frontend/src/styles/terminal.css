@@ -450,6 +450,7 @@
   z-index: 2;
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: 10px;
   max-width: calc(100% - 24px);
   padding: 8px 12px;
@@ -461,7 +462,14 @@
   white-space: nowrap;
 }
 
-.ss-terminal-password input {
+.ss-terminal-password label {
+  display: flex;
+  align-items: center;
+  gap: 8px;
+  min-width: 0;
+}
+
+.ss-terminal-password input[type=password] {
   width: 15rem;
   min-width: 0;
 }

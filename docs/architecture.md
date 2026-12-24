@@ -145,7 +145,7 @@ Agent Tool ───────────┘            (StudioServices)
 
 | 서비스 | 책임 |
 |---|---|
-| `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 연결 프로필) |
+| `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 데이터 소스) |
 | `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
@@ -173,7 +173,7 @@ Agent Tool ───────────┘            (StudioServices)
 데이터 디렉터리: Windows `%LOCALAPPDATA%\SSDStudio`, 그 외 `~/.local/share/ssd-studio`. `SSD_STUDIO_HOME`으로 재정의한다. POSIX에서는 0700으로 만들고, 이미 있으면 그룹·기타 권한을 뺀다. Windows는 상속 ACL을 그대로 쓴다.
 
 ```
-<data>/studio.json                         프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 연결 프로필
+<data>/studio.json                         프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 데이터 소스
 <data>/ssd-profiles.sqlite3                SSD 관리 명령 프로파일과 수집 응답
 <data>/providers.yaml                      Provider 설정 (사용자 편집)
 <data>/local-llms/<id>.yaml                설정 화면에서 추가한 Local LLM (agent-loom Local LLM YAML, 6)
@@ -337,7 +337,8 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - Windows에서 ConPTY가 시작한 셸은 이미 실행 중이므로 `ProcessTree(pid, suspended=False)`로 Job에 연결한다. 터미널을 닫을 때 `taskkill`이 목록을 얻은 뒤 만들어진 자식까지 Job을 닫아 정리한다. Job 할당 전 실행된 자식과 할당이 제한된 환경을 위해 기존 트리 종료도 유지한다. 일시 중지로 시작하는 일반 명령과 VM 시리얼은 기존대로 Job에 연결한 뒤 실행을 재개한다.
 - 기본 SSH는 시스템 `ssh` 클라이언트를 PTY 안에서 실행한다. 비밀번호·패스프레이즈는 사용자가 터미널에 직접 입력하며 SSD Studio는 저장하지 않는다.
 - 대화형 SSH 셸의 비밀번호 입력은 최초 포함 최대 5회다. 기본 OpenSSH에는 `NumberOfPasswordPrompts=5`를 준다. 공유 SSH에서는 같은 연결에서 password와 단일 비밀번호 keyboard-interactive 요청을 합산한다. 서버가 먼저 거절·종료하거나 로그인 제한 시간이 지나면 재접속하지 않는다.
-- 공유 SSH의 `Terminal.ssh_password_attempt`는 입력 요청 중인 회차(1~5), 그 외에는 null이다. 터미널은 영문 입력을 기본으로 하는 마스킹된 비밀번호 입력란을 사용한다. `TerminalService.submit_ssh_password(terminal_id, attempt, data)`는 현재 대기 중인 회차에만 한 번 전달하고, 늦거나 중복된 제출은 `ssh_password_expired`로 거절한다. 셸에 쓰지 않는다. 로그인 후 일반 터미널의 한글 입력은 그대로다.
+- 공유 SSH의 `Terminal.ssh_password_attempt`는 입력 요청 중인 회차(1~5), 그 외에는 null이다. 터미널은 영문 입력을 기본으로 하는 마스킹된 비밀번호 입력란을 사용한다. `TerminalService.submit_ssh_password(terminal_id, attempt, data, remember)`는 현재 대기 중인 회차에만 한 번 전달하고, 늦거나 중복된 제출은 `ssh_password_expired`로 거절한다. 셸에 쓰지 않는다. 로그인 후 일반 터미널의 한글 입력은 그대로다.
+- 사용자가 직접 연결 SSH 터미널을 열면 호스트 키 검증 뒤 Windows 자격 증명 관리자의 비밀번호를 한 번 시도한다. 비밀번호 입력란의 `ssh_password_can_save`가 참일 때 사용자가 저장을 선택하면 인증 성공 뒤 저장한다. 자격 증명은 등록 호스트 및 실제 주소·포트·사용자에 귀속된다. 저장한 값이 거절되면 수동 입력을 표시한다. SSH 호스트 설정에서 비밀번호를 지울 수 있다. 접속 설정 변경 및 호스트 삭제 시에도 지운다. OpenSSH 모드와 에이전트가 시작한 연결은 저장된 비밀번호를 자동 제출하지 않는다.
 - SSH 호스트의 `shared_login`(기본 false, Environment에도 표시)을 켜면 OpenSSH의 유효 설정으로 주소·포트·사용자를 정한 뒤 직접 연결한다. 호스트 키를 확인한 직접 연결에 비밀번호 인증과 단일 비밀번호를 요구하는 keyboard-interactive 인증을 지원한다. 호환되지 않는 SSH 설정이면 터미널 종료 화면에 원인을 표시하며, `POST /terminals`의 `openssh: true`로 해당 탭을 기본 OpenSSH 방식으로 열 수 있다. 인증 입력은 셸 입력과 별도로 받아 제어권을 바꾸지 않는다. 에이전트 입력은 인증에 사용할 수 없으며 입력을 저장하거나 출력하지 않는다. terminal_list는 공유 로그인 대기·셸 시작·종료를 구분한다.
 - 사용자가 **+** 또는 가상 머신 화면에서, 혹은 에이전트가 `terminal_open`으로 SSH 터미널을 열면 기존 저장 호스트도 자동 모드를 사용한다. OpenSSH의 유효 설정(`ssh -G`)으로 직접 접속할 주소·포트·계정을 결정한다. 그 값 외에는 OpenSSH 기본 설정과 같고 `known_hosts`에 서버가 등록되어 있으면 AsyncSSH로 셸·비대화형 명령·읽기 전용 디스크 조회·사용자 VM·파일 전송과 배포 채널을 한 연결에서 연다. 자동 모드는 키와 사용자 입력 비밀번호를 지원한다. 점프 호스트 등 별도 접속 설정이나 호스트 키 확인이 필요한 접속은 기본 OpenSSH를 사용한다. SSH 호스트 편집에서 `openssh_only`를 지정하면 자동 선택을 끌 수 있다. VM 상태 응답의 `error_code`가 `ssh_login_required` 또는 `ssh_public_key`이면 가상 머신 화면에서 같은 대상의 SSH 탭을 열거나 기존 공유 SSH 탭으로 이동할 수 있다.
 - **+** 메뉴의 SSH 항목은 등록된 접속 대상을 표시한다. 직접 연결의 유효 설정을 확인하면 해당 터미널의 `environment.detail`에 `계정명@주소`를 표시하고 기본 포트가 아니면 포트도 덧붙인다. 비밀번호 프롬프트와 연결 완료 메시지에도 같은 대상을 표시한다.
@@ -1531,37 +1532,24 @@ Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 �
 
 ### 12.1 서비스와 인증된 REST
 
-인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 활성 소스는 서버
-메모리에만 둔다. 비밀번호 저장은 §12.6의 명시적 선택만 허용한다. 소스 id는 임의 발급하고
-재사용·재지정하지 않는다.
+인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 등록한 소스는
+서버를 다시 시작해도 선택할 수 있다. 소스 id는 설정 또는 비밀번호가 변경될 때 새로 발급한다.
 등록·검사 요청 SourceInput은 {name,engine:"mysql"|"oracle",host,port,database,username,
 password,tls:boolean,oracle_sid?:boolean}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
 Oracle에서 oracle_sid가 true이면 database를 SID로 사용한다. 기본값 false는 저장과 응답에서
-생략해 기존 프로필과 자격 증명 키를 유지한다. Oracle은 TLS 선택에 따라 TCPS 또는 TCP로
+생략해 기존 자격 증명 키를 유지한다. Oracle은 TLS 선택에 따라 TCPS 또는 TCP로
 접속한다. SID 선택으로 프로토콜을 바꾸거나 실패 시 다른 방식으로 재시도하지 않는다.
-Source는 {id,name,engine,tls,profile_id:string|null}이다. 세션 전용 등록은 profile_id가
-null이다. 오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
-
-- ProfileInput은 SourceInput에서 password를 제외한 필드만 허용한다. Profile은 여기에
-  영속 id와 revision(1부터 시작하는 정수), 응답 전용 credential_status("empty" | "saved" |
-  "unavailable")를 더한다. GET /profiles → Profile[],
-  POST /profiles ProfileInput → Profile, PUT /profiles/{id}?revision=N ProfileInput → Profile,
-  DELETE /profiles/{id}?revision=N → 204. 저장과 편집에는 DB 연결이 필요 없다.
-  POST /profiles/{id}/connect {revision,password?,save_password?:boolean} → Source는 연결
-  테스트 성공 후에만 새 소스를 발급한다. password를 생략하면 저장된 비밀번호를 사용한다.
-  새 비밀번호를 입력하고 save_password를 true로 지정할 때만 저장·교체한다(기본 false).
-  DELETE /profiles/{id}/credential?revision=N → 204는 저장된 비밀번호만 지운다.
-  이전 버전으로 변경·연결을 시도하면 409, 삭제된 프로필은 404다.
-  프로필은 프로젝트와 무관하며 관리 API는 인증된 사용자에게만 제공한다.
+Source는 {id,name,engine,tls,credential_status:"saved"|"session"|"missing"}이다.
+오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
 
 - GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
-  세션 전용 소스 편집은 GET /sources/{id} → ProfileInput으로 비밀번호를 제외한 값을
+  소스 편집은 GET /sources/{id} → SourceSettings로 비밀번호를 제외한 값을
   읽는다(Cache-Control: no-store). PUT /sources/{id} → Source와 POST /sources/{id}/test
   → {ok:true} 본문은 SourceInput에서 password만 선택 사항이다. 생략 시 이름 외 접속
-  정보가 같을 때만 기존 비밀번호를 사용한다. 기존 비밀번호가 없으면 빈 값을 유지한다.
+  정보가 같을 때만 기존 비밀번호를 사용한다. 접속 정보가 바뀌거나 기존 비밀번호를 사용할
+  수 없으면 다시 입력한다. 빈 문자열은 비밀번호가 없는 계정을 뜻한다.
   연결 테스트는 저장하지 않는다. 변경 없이 저장하면 같은 소스를 반환한다. 변경 시 사용 중인
   소스는 409로 거절하고, 성공하면 이전 소스와 미실행 초안을 제거하고 새 id를 발급한다.
-  프로필 기반 소스는 이 편집 API에서 409로 거절하고 UI는 해당 프로필 편집으로 연결한다.
   POST /test SourceInput → {ok:true}. POST /schema {source_id,table?,search?} → Schema.
   Schema는 {engine,tables:string[],table_comment:string|null,
   columns:{name:string,type:string,nullable:boolean|null,comment:string|null}[],truncated:boolean}.
@@ -1586,7 +1574,7 @@ SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSL
 공유한다. 네트워크 정책은 조합 계층에서 연결마다 agent-network의 Studio 설정과 시스템
 프록시·NO_PROXY·인증서 설정을 해석해 주입한다. TLS는 기본 사용하며 호스트 검증을 유지한다.
 프록시는 HTTP CONNECT를 사용하고 지원하지 않는 조합은 직접 연결로 우회하지 않는다.
-소스 및 프로필의 연결 테스트는 대기열과 네트워크 준비를 포함해 15초 내에 응답한다.
+데이터 소스의 연결 테스트는 대기열과 네트워크 준비를 포함해 15초 내에 응답한다.
 Oracle 테스트는 작업자에서 취소 가능한 Thin 비동기 연결을 사용해 연결과 확인 쿼리를
 12초로 제한한다. 시간 초과는 503으로 응답하며 뒤늦은 성공으로 소스나 비밀번호를 저장하지 않는다.
 
@@ -1666,24 +1654,18 @@ DbService는 연결 테스트·메타데이터·쿼리 작업이 진행 중이�
 이미 사용 중인 소스를 다른 창에서 삭제하려 하면 409로 거절한다. 클라이언트 연결이 끊겨도
 드라이버가 종료될 때까지 사용 표시와 동시 연결 제한을 유지한다.
 
-### 12.6 연결 프로필 수명
+### 12.6 데이터 소스 저장
 
-DbService(network, state)는 공유 StateStore의 studio.json에 db_profiles 목록을 저장한다.
-필드가 없으면 빈 목록으로 읽는다. 비밀번호 필드가 없는 DbProfileInput의 검증과 TLS 기본값을
-DbProfile과 DbSourceInput이 공유한다. 프로필 정보는 에이전트 도구나 모델 컨텍스트에 넣지 않는다.
-프로필 이름과 활성 소스 이름은 각각 대소문자를 구분하지 않고 중복을 거절한다.
+DbService(network, state)는 공유 StateStore의 studio.json에 db_sources를 저장한다.
+이전 db_profiles 항목은 같은 저장 id와 revision을 유지해 읽으며 다음 저장 시 db_sources로
+기록한다. 소스 이름은 대소문자를 구분하지 않고 중복을 거절한다. API의 소스 id는 저장 id와
+revision을 사용한다. SQL 검증 후 기존 소스의 유효성을 재확인한다.
 
-프로필별 활성 소스는 최대 하나다. 프로필 값 변경(이름 포함) 시 revision을 올린다.
-변경·삭제가 저장된 뒤에만 해당 소스와 미실행 초안을 제거한다. 저장 실패 시 모두 유지한다.
-재연결도 성공한 뒤에만 이전 소스와 초안을 교체한다. 소스만 제거하면 프로필은 남는다.
-사용 중인 소스의 무효화는 409로 거절한다. 연결 검사 후 프로필 버전과 기존 소스 상태를,
-SQL 검증 후 원래 소스의 유효성을 다시 확인해 도중에 무효화된 결과를 등록하지 않는다.
-
-저장한 비밀번호는 Windows 자격 증명 관리자에서 현재 사용자와 PC 범위로 관리한다.
-데이터 디렉터리, 프로필 id와 버전, 접속 설정에 귀속시킨다. studio.json과 브라우저에는
-저장하지 않는다. 프로필 변경·삭제 시 이전 자격 증명도 제거한다. 저장소를 사용할 수 없으면
-저장·재사용을 허용하지 않으며 직접 입력한 비밀번호로 세션 연결은 가능하다. 저장한 비밀번호를
-지워도 현재 활성 소스는 유지된다. 비밀번호를 반환하는 API는 제공하지 않는다.
+등록과 편집 시 입력한 비밀번호는 Windows 자격 증명 관리자에 현재 사용자와 PC 범위로 저장한다.
+이름만 바뀌면 기존 비밀번호를 유지한다. 비밀번호는 studio.json, 에이전트 컨텍스트 또는
+브라우저 저장소에 기록하거나 API 응답으로 반환하지 않는다. 저장소를 사용할 수 없는 경우
+새 소스 비밀번호는 현재 세션에서만 사용할 수 있다. 재시작 뒤 비밀번호가 없는 소스는 편집에서
+다시 입력한다. 소스를 삭제하면 저장한 비밀번호도 삭제한다.
 
 ### 12.7 테이블 검색과 50행 미리보기
 

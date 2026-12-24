@@ -1,4 +1,4 @@
-import { Database, FileCode2, Pencil, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FileCode2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
@@ -13,7 +13,6 @@ import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { DbMarkdown } from "./DbMarkdown";
-import { DbProfilesDialog } from "./DbProfilesDialog";
 import { DbResultTable } from "./DbResultTable";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
@@ -52,7 +51,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [sourceId, setSourceId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [dialog, setDialog] = useState<"register" | "profiles" | "edit" | "editProfile" | null>(null);
+  const [dialog, setDialog] = useState<"register" | "edit" | null>(null);
   const [removing, setRemoving] = useState<DbSource | null>(null);
   const [pinned, setPinned] = useState<DbSelection | null>(null);
   const lockedRef = useRef(false);
@@ -73,15 +72,9 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
     pinnedProvider: pinned?.provider,
   });
   const label = source && sourceLabel(source, sources);
-
-  function invalidateProfile(profileId: string) {
-    setSources((current) => current.filter((item) => item.profile_id !== profileId));
-    if (source?.profile_id === profileId) setSourceId("");
-    if (dialog === "editProfile") setDialog("profiles");
-  }
+  const ready = source && source.credential_status !== "missing";
 
   function selectCreated(created: DbSource) {
-    if (created.profile_id) invalidateProfile(created.profile_id);
     setSources((current) => [...current, created]);
     setSourceId(created.id);
     setDialog(null);
@@ -138,37 +131,33 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
             icon={<RefreshCw size={14} aria-hidden />} onClick={() => void refresh()} />
           <Button size="sm" aria-label="선택한 소스 편집" disabled={!source || locked || changingSource}
             icon={<Pencil size={14} aria-hidden />} onClick={() => {
-              if (!lockedRef.current && source) setDialog(source.profile_id ? "editProfile" : "edit");
-            }}>
-            편집
-          </Button>
+              if (!lockedRef.current && source) setDialog("edit");
+            }} title="선택한 소스 편집" />
           <Button size="sm" aria-label="선택한 소스 제거" disabled={!source || locked || changingSource}
             icon={<Trash2 size={14} aria-hidden />} onClick={() => { if (!lockedRef.current && source) setRemoving(source); }} />
           <Button size="sm" icon={<Plus size={14} aria-hidden />} disabled={locked || changingSource}
             onClick={() => { if (!lockedRef.current) setDialog("register"); }}>소스 등록</Button>
-          <Button size="sm" variant="primary" icon={<Plug size={14} aria-hidden />} disabled={locked || changingSource}
-            onClick={() => { if (!lockedRef.current) setDialog("profiles"); }}>연결 프로필</Button>
         </div>
       </header>
       {active && dialog === "register" && <DbSourceDialog onClose={() => setDialog(null)} onCreated={selectCreated} />}
-      {active && dialog === "edit" && source && !source.profile_id && (
-        <DbSourceEditor sourceId={source.id} onClose={() => setDialog(null)} onSaved={(updated) => {
+      {active && dialog === "edit" && source && (
+        <DbSourceEditor source={source} onClose={() => setDialog(null)} onSaved={(updated) => {
           setSources((current) => current.map((item) => item.id === source.id ? updated : item));
           setSourceId(updated.id);
           setDialog(null);
         }} />
       )}
-      {active && (dialog === "profiles" || dialog === "editProfile") &&
-        <DbProfilesDialog sources={sources} initialId={source?.profile_id ?? null} initialEdit={dialog === "editProfile"}
-          onClose={() => setDialog(null)} onConnected={selectCreated} onInvalidate={invalidateProfile} />}
       {active && removing && <ConfirmDialog tone="danger" title="데이터 소스 제거" confirmLabel="소스 제거"
-        message={<p>{sourceLabel(removing, sources)} 연결을 등록 목록에서 제거할까요?</p>}
+        message={<p>{sourceLabel(removing, sources)} 소스와 저장된 비밀번호를 삭제할까요?</p>}
         onClose={() => setRemoving(null)} onConfirm={async () => {
           if (lockedRef.current) throw new Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
           await api.deleteDbSource(removing.id);
           setSources((current) => current.filter(({ id }) => id !== removing.id));
           setSourceId((current) => current === removing.id ? "" : current);
         }} />}
+      {source?.credential_status === "session" && <p role="status" className="ss-db__warning">
+        비밀번호는 이번 세션에서만 사용됩니다. 다음에 앱을 시작하면 다시 입력해야 합니다.
+      </p>}
       {error !== null && <InlineError title="소스 목록을 불러오지 못했습니다" error={error} />}
       {pinned && workspaceKey(workspace ?? standalone) !== key &&
         <p role="status" className="ss-db__warning">작업이 끝날 때까지 이전 Workspace의 연결을 유지합니다.</p>}
@@ -176,19 +165,20 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         <>
           <AgentPanelHeader kind={provider?.kind} scope={label} scopeTitle={label} />
           <div className="ss-agent__body" ref={setAgentBody}>
-            {!source ? <EmptyState icon={<Database size={18} aria-hidden />} title="데이터 소스를 선택하세요" />
+            {!ready ? <EmptyState icon={<Database size={18} aria-hidden />}
+              title={source ? "비밀번호를 입력하세요" : "데이터 소스를 선택하세요"} />
               : !provider && <AgentProviderStatus providers={providers} />}
           </div>
         </>, agentHost,
       )}
-      {source && label ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
+      {ready && source && label ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
         label={label} provider={provider} active={active} agentActive={agentActive} pickerProps={pickerProps}
         agentHost={agentHost && agentBody} sourceChanging={changingSource} reportLock={reportLock} markdown={attachments[key] ?? []}
         onMarkdownChange={(paths) => setAttachments((current) => ({ ...current, [key]: paths }))} /> :
         !loading && <EmptyState icon={<Database size={23} aria-hidden />}
-          title={sources.length ? "데이터 소스를 선택하세요" : "조회할 데이터베이스를 연결하세요"}
-          description={sources.length ? "소스를 선택하면 테이블을 탐색하고 SQL을 검토할 수 있습니다."
-            : "연결 프로필을 열어 MySQL 또는 Oracle에 연결하거나 이번 세션에만 소스를 등록하세요."} />}
+          title={source ? "비밀번호를 입력하세요" : sources.length ? "데이터 소스를 선택하세요" : "데이터 소스를 등록하세요"}
+          description={source ? "소스 편집에서 비밀번호를 입력하고 저장하세요." : sources.length ? undefined
+            : "MySQL 또는 Oracle 소스를 등록할 수 있습니다."} />}
     </div>
   );
 }

@@ -102,13 +102,13 @@ export type DbEngine = "mysql" | "oracle";
 
 export interface DbSource {
   id: string;
-  profile_id: string | null;
+  credential_status: "saved" | "session" | "missing";
   name: string;
   engine: DbEngine;
   tls: boolean;
 }
 
-export interface DbProfileInput extends Omit<DbSource, "id" | "profile_id"> {
+export interface DbSourceSettings extends Omit<DbSource, "id" | "credential_status"> {
   oracle_sid?: boolean;
   host: string;
   port: number;
@@ -116,17 +116,11 @@ export interface DbProfileInput extends Omit<DbSource, "id" | "profile_id"> {
   username: string;
 }
 
-export interface DbProfile extends DbProfileInput {
-  id: string;
-  revision: number;
-  credential_status: "empty" | "saved" | "unavailable";
-}
-
-export interface DbSourceInput extends DbProfileInput {
+export interface DbSourceInput extends DbSourceSettings {
   password: string;
 }
 
-export interface DbSourceEdit extends DbProfileInput {
+export interface DbSourceEdit extends DbSourceSettings {
   password?: string;
 }
 
@@ -204,7 +198,6 @@ export function createStudioApi(http: HttpClient) {
     `${projectPath(projectId)}/artifacts/${seg(artifactId)}`;
   const terminalPath = (terminalId: string) => `/terminals/${seg(terminalId)}`;
   const profilePath = (id: string) => `/ssd-profiles/${seg(id)}`;
-  const dbProfilePath = (id: string) => `/db/profiles/${seg(id)}`;
 
   return {
     openEdgeWindow: (url: string) => http.post<void>("/preview/edge", { url }),
@@ -241,20 +234,11 @@ export function createStudioApi(http: HttpClient) {
     undoExcelChange: (bookId: string, undoId: string) =>
       http.post<ExcelUndoStatus>("/excel/undo", { book_id: bookId, undo_id: undoId }),
 
-    listDbProfiles: (signal?: AbortSignal) => http.get<DbProfile[]>("/db/profiles", { signal }),
-    createDbProfile: (input: DbProfileInput) => http.post<DbProfile>("/db/profiles", input),
-    updateDbProfile: ({ id, revision }: DbProfile, input: DbProfileInput) =>
-      http.put<DbProfile>(dbProfilePath(id), input, { query: { revision } }),
-    deleteDbProfile: ({ id, revision }: DbProfile) => http.delete(dbProfilePath(id), { query: { revision } }),
-    connectDbProfile: ({ id, revision }: DbProfile, password?: string, savePassword = false) =>
-      http.post<DbSource>(`${dbProfilePath(id)}/connect`, { revision, password, ...(savePassword && { save_password: true }) }),
-    deleteDbCredential: ({ id, revision }: DbProfile) =>
-      http.delete(`${dbProfilePath(id)}/credential`, { query: { revision } }),
     listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
     testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
     createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
     getDbSourceSettings: (id: string, signal?: AbortSignal) =>
-      http.get<DbProfileInput>(`/db/sources/${seg(id)}`, { signal }),
+      http.get<DbSourceSettings>(`/db/sources/${seg(id)}`, { signal }),
     testDbSourceEdit: (id: string, input: DbSourceEdit) =>
       http.post<{ ok: true }>(`/db/sources/${seg(id)}/test`, input),
     updateDbSource: (id: string, input: DbSourceEdit) =>
@@ -347,6 +331,7 @@ export function createStudioApi(http: HttpClient) {
     updateSshHost: (hostId: string, input: SshHostInput) =>
       http.put<SshHost>(`/ssh-hosts/${seg(hostId)}`, input),
     deleteSshHost: (hostId: string) => http.delete(`/ssh-hosts/${seg(hostId)}`),
+    forgetSshPassword: (hostId: string) => http.delete(`/ssh-hosts/${seg(hostId)}/credential`),
     listDiscoveredSshHosts: (signal?: AbortSignal) =>
       http.get<DiscoveredSshHost[]>("/ssh-hosts/discovered", { signal }),
 
