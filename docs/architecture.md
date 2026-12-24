@@ -1236,6 +1236,9 @@ Frontend(vitest):
 
 오른쪽 패널의 `에이전트`와 `파일` 탭으로 전환한다. 대화는 탭을 숨겨도 유지하며, 검토 코멘트를 대화에 첨부하면 `에이전트` 탭을 연다. `파일` 탭은 활성 프로젝트와 Workspace를 기준으로 루트와 사용자가 펼친 디렉터리만 읽고, 새로 고침을 지원한다.
 
+- 프로젝트, Workspace, 파일 트리 항목의 우클릭 메뉴에서 `경로 복사`는 루트 기준 상대 경로를 복사한다. 프로젝트와 Workspace 루트의 상대 경로는 `.`이다. `전체 경로 복사`는 Studio 호스트의 절대 경로를 복사한다.
+- Windows 호스트에서는 같은 메뉴의 `다음에서 열기`에 `파일 탐색기`와 `VS Code`를 제공한다. 탐색기는 폴더를 열거나 파일이 들어 있는 폴더에서 그 파일을 선택한다. VS Code는 Windows에 등록된 `vscode://file/` 프로토콜로 파일이나 폴더를 연다. 경로가 사라졌거나 앱을 실행하지 못하면 오류를 표시한다.
+- 인증된 `POST /api/studio/projects/{project_id}/open`은 `{app: "explorer"|"vscode"}`를 받고 등록된 프로젝트 폴더를 연다. `POST /api/studio/projects/{project_id}/workspaces/{workspace_id}/open`은 `{app, path?}`를 받아 해당 Workspace 루트 또는 그 안의 상대 경로를 연다. Workspace 경로는 파일 목록과 같은 검증을 거쳐 링크, 특수 파일, `.git` 및 루트 밖 경로를 거부한다. 두 API 모두 실행을 요청한 뒤 `204`를 반환하고 Windows 외 호스트에서는 `501 unsupported`를 반환한다.
 - 인증된 Studio REST 경로 `/api/studio/projects/{project_id}/workspaces/{workspace_id}` 아래에 다음 API를 둔다. Workspace는 `ProjectService`가 해당 프로젝트의 루트 또는 등록된 Worktree에서 찾는다. Git이 없는 프로젝트에도 적용된다.
   - `GET /files?path=`는 한 디렉터리의 `{entries, truncated}`를 돌려준다. 빈 `path`는 루트다. 항목은 `{name, path, kind: "directory"|"file"|"unsupported"}`이고 디렉터리 우선, 이름순이다. 응답은 최대 5,000개 항목으로 제한하고 잘렸을 때 `truncated`를 표시한다.
   - Git Workspace의 `GET /files/status`는 커밋되지 않은 경로를 `[{path, status}]`로 돌려준다. `status`는 `untracked`, `added`, `modified`, `renamed`, `deleted`, `conflict` 중 하나다. 스테이징 영역과 작업 디렉터리를 함께 확인하고 무시된 미추적 항목은 제외한다. 9.7과 같은 Worktree 확인과 실행 시간·출력 제한을 적용한다.

@@ -52,7 +52,7 @@ describe("ProjectSidebar", () => {
   it.each([
     { row: "firmware", menu: "firmware 작업", path: gitProject.path },
     { row: "feature/x worktree", menu: "feature/x 작업", path: worktree.path },
-  ])("copies the path of $row from its context menu", async ({ row, menu, path }) => {
+  ])("copies the root and full path of $row from its context menu", async ({ row, menu, path }) => {
     const user = userEvent.setup();
     renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });
     const target = await screen.findByRole("button", { name: row });
@@ -62,10 +62,14 @@ describe("ProjectSidebar", () => {
     expect(contextMenu).toHaveStyle({ left: "80px", top: "100px" });
     await user.click(within(contextMenu).getByRole("menuitem", { name: "경로 복사" }));
 
-    expect(await navigator.clipboard.readText()).toBe(path);
+    expect(await navigator.clipboard.readText()).toBe(".");
     expect(await screen.findByText("경로를 복사했습니다")).toBeInTheDocument();
     expect(contextMenu).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: menu })).toHaveFocus();
+
+    await user.pointer({ keys: "[MouseRight]", target });
+    await user.click(screen.getByRole("menuitem", { name: "전체 경로 복사" }));
+    expect(await navigator.clipboard.readText()).toBe(path);
   });
 
   it("reports a clipboard failure from the project actions menu", async () => {
@@ -75,7 +79,7 @@ describe("ProjectSidebar", () => {
       renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });
 
       await user.click(await screen.findByRole("button", { name: "firmware 작업" }));
-      await user.click(screen.getByRole("menuitem", { name: "경로 복사" }));
+      await user.click(screen.getByRole("menuitem", { name: "전체 경로 복사" }));
 
       expect(writeText).toHaveBeenCalledWith(gitProject.path);
       expect(await screen.findByRole("alert")).toHaveTextContent("경로를 복사하지 못했습니다");

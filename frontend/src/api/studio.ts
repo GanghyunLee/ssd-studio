@@ -24,6 +24,7 @@ import type {
   LocalLLMFile,
   LocalLLMInput,
   PreparedUpdate,
+  PathApp,
   Project,
   ReviewComment,
   SsdCommand,
@@ -238,6 +239,8 @@ export function createStudioApi(http: HttpClient) {
       http.patch<Project>(projectPath(projectId), { name }),
     /** Unregisters the project. Files on disk are not touched. */
     deleteProject: (projectId: string) => http.delete(projectPath(projectId)),
+    openProjectPath: (projectId: string, app: PathApp) =>
+      http.post<void>(`${projectPath(projectId)}/open`, { app }),
     listWorkspaces: (projectId: string, signal?: AbortSignal) =>
       http.get<Workspace[]>(`${projectPath(projectId)}/workspaces`, { signal }),
     createWorktree: (projectId: string, input: CreateWorktreeInput) =>
@@ -259,6 +262,8 @@ export function createStudioApi(http: HttpClient) {
       }),
 
     // Workspace files
+    openWorkspacePath: (projectId: string, workspaceId: string, path: string, app: PathApp) =>
+      http.post<void>(`${workspacePath(projectId, workspaceId)}/open`, { app, path }),
     listWorkspaceFiles: (projectId: string, workspaceId: string, path: string, signal?: AbortSignal) =>
       http.get<WorkspaceFileList>(`${workspacePath(projectId, workspaceId)}/files`, { query: { path }, signal }),
     getWorkspaceFileStatus: (projectId: string, workspaceId: string, signal?: AbortSignal) =>

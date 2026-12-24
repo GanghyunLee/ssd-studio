@@ -59,6 +59,7 @@ from ssd_studio.services.freeze_dry import (
     Revision,
 )
 from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
+from ssd_studio.services.path_open import PathApp
 from ssd_studio.services.projects import WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
@@ -253,6 +254,14 @@ class WorktreeCreate(_Request):
 class WorkspaceFileUpdate(_Request):
     text: str = Field(max_length=MAX_FILE_BYTES)
     version: str = Field(min_length=1, max_length=128)
+
+
+class ProjectPathOpen(_Request):
+    app: PathApp
+
+
+class WorkspacePathOpen(ProjectPathOpen):
+    path: str = Field(default="", max_length=MAX_PATH_LENGTH)
 
 
 class ExecRequest(_Request):
@@ -504,9 +513,23 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         projects.unregister(project_id)
         return Response(status_code=204)
 
+    @router.post("/projects/{project_id}/open", status_code=204)
+    async def open_project_path(project_id: str, body: ProjectPathOpen) -> Response:
+        await services.workspace_files.open_project_path(project_id, body.app)
+        return Response(status_code=204)
+
     @router.get("/projects/{project_id}/workspaces")
     async def list_workspaces(project_id: str) -> list[Workspace]:
         return await projects.workspaces(project_id)
+
+    @router.post("/projects/{project_id}/workspaces/{workspace_id}/open", status_code=204)
+    async def open_workspace_path(
+        project_id: str, workspace_id: str, body: WorkspacePathOpen
+    ) -> Response:
+        await services.workspace_files.open_workspace_path(
+            project_id, workspace_id, body.path, body.app
+        )
+        return Response(status_code=204)
 
     @router.get("/projects/{project_id}/workspaces/{workspace_id}/files")
     async def list_workspace_directory(

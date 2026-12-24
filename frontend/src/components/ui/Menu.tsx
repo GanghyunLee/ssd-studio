@@ -50,6 +50,26 @@ interface MenuPoint {
   y: number;
 }
 
+function listenForContextMenu(trigger: HTMLElement | null | undefined, open: (point: MenuPoint) => void) {
+  if (!trigger) return;
+  function handleContextMenu(event: MouseEvent) {
+    event.preventDefault();
+    open({ x: event.clientX, y: event.clientY });
+  }
+  function handleContextKey(event: globalThis.KeyboardEvent) {
+    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+    event.preventDefault();
+    const rect = (event.target as HTMLElement).getBoundingClientRect();
+    open({ x: rect.left, y: rect.bottom });
+  }
+  trigger.addEventListener("contextmenu", handleContextMenu);
+  trigger.addEventListener("keydown", handleContextKey);
+  return () => {
+    trigger.removeEventListener("contextmenu", handleContextMenu);
+    trigger.removeEventListener("keydown", handleContextKey);
+  };
+}
+
 /**
  * Button that opens a menu in a portal (never clipped by scrolling containers). Arrow keys move
  * through every item, including disabled ones so their reasons can be read; Escape returns focus
@@ -71,16 +91,8 @@ export function MenuButton({
   const menuId = useId();
   const open = opening !== null;
 
-  useEffect(() => {
-    const trigger = contextTrigger?.current;
-    if (!trigger || disabled) return;
-    function handleContextMenu(event: MouseEvent) {
-      event.preventDefault();
-      setOpening({ x: event.clientX, y: event.clientY });
-    }
-    trigger.addEventListener("contextmenu", handleContextMenu);
-    return () => trigger.removeEventListener("contextmenu", handleContextMenu);
-  }, [contextTrigger, disabled]);
+  useEffect(() => listenForContextMenu(disabled ? null : contextTrigger?.current, setOpening),
+    [contextTrigger, disabled]);
 
   return (
     <>
@@ -114,6 +126,24 @@ export function MenuButton({
         />
       )}
     </>
+  );
+}
+
+export function ContextMenu({ label, anchor, sections }: {
+  label: string;
+  anchor: RefObject<HTMLElement | null>;
+  sections: MenuSection[];
+}) {
+  const [point, setPoint] = useState<MenuPoint | null>(null);
+  const id = useId();
+  useEffect(() => listenForContextMenu(anchor.current, setPoint), [anchor]);
+
+  return point && (
+    <MenuPopover id={id} label={label} anchor={anchor} point={point} sections={sections} align="start"
+      emptyText="항목이 없습니다." onClose={(refocus) => {
+        setPoint(null);
+        if (refocus) anchor.current?.focus();
+      }} />
   );
 }
 
@@ -153,8 +183,9 @@ function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onC
   }, [anchor, align, point]);
 
   useEffect(() => {
-    menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])')?.focus() ??
-      menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]')?.focus();
+    const firstItem = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ??
+      menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
+    firstItem?.focus();
     function handlePointer(event: MouseEvent) {
       const target = event.target as Node;
       if (menuRef.current?.contains(target) || anchor.current?.contains(target)) return;

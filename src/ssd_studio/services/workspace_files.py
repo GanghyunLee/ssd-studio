@@ -31,6 +31,7 @@ from ssd_studio.models import (
     WorkspaceFileGitStatus,
     WorkspaceTextFile,
 )
+from ssd_studio.services import path_open
 from ssd_studio.services.projects import ProjectService
 
 MAX_FILE_BYTES = 1024 * 1024
@@ -58,6 +59,19 @@ class WorkspaceFilesService:
         parts = _relative_parts(path, allow_root=True)
         root = await self._workspace_path(project_id, workspace_id)
         return await asyncio.to_thread(_list_directory, root, parts)
+
+    async def open_project_path(self, project_id: str, app: path_open.PathApp) -> None:
+        path_open.require_windows()
+        path = Path(self._projects.get(project_id).path)
+        await asyncio.to_thread(_open_project_path, path, app)
+
+    async def open_workspace_path(
+        self, project_id: str, workspace_id: str, path: str, app: path_open.PathApp
+    ) -> None:
+        path_open.require_windows()
+        parts = _relative_parts(path, allow_root=True)
+        root = await self._workspace_path(project_id, workspace_id)
+        await asyncio.to_thread(_open_workspace_path, root, parts, app)
 
     async def git_status(self, project_id: str, workspace_id: str) -> list[WorkspaceFileChange]:
         workspace, root, _ = await self._projects.review_workspace(project_id, workspace_id)
@@ -111,6 +125,19 @@ class WorkspaceFilesService:
             data = _encode_text(text, original)
             _replace_file(root, parts, target, metadata, original, data)
             return WorkspaceTextFile(path="/".join(parts), text=text, version=_version(data))
+
+
+def _open_project_path(path: Path, app: path_open.PathApp) -> None:
+    with _file_errors():
+        if not path.is_dir():
+            raise NotFoundError("프로젝트 폴더를 찾을 수 없습니다.")
+    path_open.open_path(path, app, directory=True)
+
+
+def _open_workspace_path(root: Path, parts: tuple[str, ...], app: path_open.PathApp) -> None:
+    with _file_errors():
+        target, metadata = _target(_workspace_root(root), parts, directory=None)
+    path_open.open_path(target, app, directory=stat.S_ISDIR(metadata.st_mode))
 
 
 def _list_directory(root: Path, parts: tuple[str, ...]) -> WorkspaceDirectory:
@@ -303,7 +330,9 @@ def _workspace_root(path: Path) -> Path:
     return root
 
 
-def _target(root: Path, parts: tuple[str, ...], *, directory: bool) -> tuple[Path, os.stat_result]:
+def _target(
+    root: Path, parts: tuple[str, ...], *, directory: bool | None
+) -> tuple[Path, os.stat_result]:
     path = root
     metadata = path.lstat()
     if _is_link(metadata) or not stat.S_ISDIR(metadata.st_mode) or _real_path(path) != root:
@@ -319,9 +348,10 @@ def _target(root: Path, parts: tuple[str, ...], *, directory: bool) -> tuple[Pat
     ):
         # Windows의 짧은 파일 이름으로도 Git 메타데이터에 접근할 수 없다.
         raise _invalid_path()
-    if directory and not stat.S_ISDIR(metadata.st_mode):
+    is_directory = stat.S_ISDIR(metadata.st_mode)
+    if directory is True and not is_directory:
         raise InvalidRequestError("폴더가 아니다.")
-    if not directory and not stat.S_ISREG(metadata.st_mode):
+    if (directory is False or not is_directory) and not stat.S_ISREG(metadata.st_mode):
         raise _unsupported_path()
     return path, metadata
 

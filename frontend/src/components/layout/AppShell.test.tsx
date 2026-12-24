@@ -341,6 +341,41 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: "readme.txt" })).toHaveAttribute("aria-selected", "true");
   });
 
+  it("copies and opens a nested file from its context menu without opening an editor tab", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    const name = "설계 + #.md";
+    const path = `docs/${name}`;
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${mainWorkspace}/files`]: ({ url }: { url: URL }) => ({
+        entries: url.searchParams.get("path") === "docs" ? [{ name, path, kind: "file" }] :
+          [{ name: "docs", path: "docs", kind: "directory" }],
+        truncated: false,
+      }),
+      [`POST ${mainWorkspace}/open`]: () => new Response(null, { status: 204 }),
+    } });
+
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    await user.click(await screen.findByRole("button", { name: "docs" }));
+    const file = await screen.findByRole("button", { name });
+    const openMenu = () => user.pointer({ keys: "[MouseRight]", target: file });
+    const menu = () => within(screen.getByRole("menu", { name: `${path} 작업` }));
+
+    await openMenu();
+    await user.click(menu().getByRole("menuitem", { name: "경로 복사" }));
+    expect(await navigator.clipboard.readText()).toBe(path);
+    expect(file).toHaveFocus();
+    await user.keyboard("{Shift>}{F10}{/Shift}");
+    await user.click(menu().getByRole("menuitem", { name: "전체 경로 복사" }));
+    expect(await navigator.clipboard.readText()).toBe(`${workspaceFixture().path}\\docs\\${name}`);
+
+    await openMenu();
+    await user.click(menu().getByRole("menuitem", { name: "파일 탐색기" }));
+    expect(calls.find((call) => call.path === `${mainWorkspace}/open`)?.body).toEqual({ app: "explorer", path });
+    expect(screen.queryByRole("tab", { name })).not.toBeInTheDocument();
+  });
+
   it("marks nested Git changes and updates the active workspace status after saving", async () => {
     const user = userEvent.setup();
     selectMain();

@@ -8,11 +8,12 @@ import subprocess
 import sys
 from concurrent.futures import ThreadPoolExecutor
 from pathlib import Path
+from unittest.mock import Mock, call
 
 import pytest
 from fastapi.testclient import TestClient
 
-from ssd_studio.services import workspace_files
+from ssd_studio.services import path_open, workspace_files
 
 
 def _endpoint(client: TestClient, root: Path) -> str:
@@ -25,6 +26,37 @@ def _endpoint(client: TestClient, root: Path) -> str:
 def _error(response, status: int, code: str) -> None:
     assert response.status_code == status, response.text
     assert response.json()["error"]["code"] == code
+
+
+def test_open_paths_launch_only_verified_projects_and_workspace_entries(
+    make_studio, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    client = make_studio().client
+    base = _endpoint(client, repo)
+    project = base.split("/workspaces")[0]
+    monkeypatch.setattr(path_open, "require_windows", Mock())
+    launch = Mock()
+    monkeypatch.setattr(path_open, "open_path", launch)
+
+    assert client.post(f"{project}/open", json={"app": "explorer"}).status_code == 204
+    assert client.post(f"{base}/open", json={"app": "vscode"}).status_code == 204
+    assert client.post(f"{base}/open", json={"app": "explorer", "path": "sub"}).status_code == 204
+    path = "sub/한 글 #.md"
+    (repo / path).touch()
+    assert client.post(f"{base}/open", json={"app": "vscode", "path": path}).status_code == 204
+    for rejected in ("../elsewhere", ".git/config"):
+        _error(
+            client.post(f"{base}/open", json={"app": "vscode", "path": rejected}), 422, "file_path"
+        )
+    _error(
+        client.post(f"{base}/open", json={"app": "explorer", "path": "missing"}), 404, "not_found"
+    )
+    assert launch.call_args_list == [
+        call(repo, "explorer", directory=True),
+        call(repo.resolve(), "vscode", directory=True),
+        call(repo.resolve() / "sub", "explorer", directory=True),
+        call(repo.resolve() / path, "vscode", directory=False),
+    ]
 
 
 def test_workspace_tree_and_text_round_trip(make_studio, repo: Path) -> None:

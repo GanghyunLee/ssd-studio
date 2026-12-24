@@ -2,7 +2,6 @@ import {
   Bot,
   ChevronRight,
   CircleExclamationPoint,
-  Copy,
   Ellipsis,
   Folder,
   FolderGit2,
@@ -29,9 +28,10 @@ import { useTerminals } from "../../state/terminals";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
-import { MenuButton, type MenuItem } from "../ui/Menu";
+import { MenuButton } from "../ui/Menu";
 import { LoadingBlock, Spinner } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
+import { usePathMenuSections } from "../usePathMenuSections";
 import { workspaceLabel } from "./workspaceLabel";
 import { CreateWorktreeDialog, RemoveWorktreeDialog } from "./WorktreeDialogs";
 
@@ -180,29 +180,12 @@ interface ProjectNodeProps {
   onDialog: (dialog: DialogState) => void;
 }
 
-function useCopyPathItem(path: string): MenuItem {
-  const notify = useNotify();
-  return {
-    id: "copy-path",
-    label: "경로 복사",
-    icon: <Copy size={14} aria-hidden />,
-    onSelect: async () => {
-      try {
-        await navigator.clipboard.writeText(path);
-        notify.info("경로를 복사했습니다");
-      } catch {
-        notify.error("경로를 복사하지 못했습니다");
-      }
-    },
-  };
-}
-
 function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activity, agents, onDialog }: ProjectNodeProps) {
   const { dispatch } = useSelection();
   const { reloadWorkspaces } = useProjects();
   const [renaming, setRenaming] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
-  const copyPathItem = useCopyPathItem(project.path);
+  const pathSections = usePathMenuSections({ projectId: project.id, root: project.path, available: project.exists });
   const groupId = `ss-project-${project.id}`;
   const ProjectIcon = project.is_git ? FolderGit2 : Folder;
   const list = workspaces?.data ?? [];
@@ -280,9 +263,9 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
                       icon: <Pencil size={14} aria-hidden />,
                       onSelect: () => setRenaming(true),
                     },
-                    copyPathItem,
                   ],
                 },
+                ...pathSections,
                 {
                   id: "danger",
                   items: [
@@ -362,7 +345,10 @@ function AgentMarker({ activity }: { activity: BusyActivity }) {
 function WorkspaceRow({ project, workspace, active, activity, agent, onDialog }: WorkspaceRowProps) {
   const { dispatch } = useSelection();
   const rowRef = useRef<HTMLLIElement>(null);
-  const copyPathItem = useCopyPathItem(workspace.path);
+  const pathSections = usePathMenuSections({
+    projectId: project.id, workspaceId: workspace.id, root: workspace.path,
+    available: project.exists && !workspace.prunable,
+  });
   const label = workspaceLabel(workspace);
   const removable = workspace.kind === "worktree" && !workspace.is_main;
   const Icon = project.is_git ? GitBranch : Folder;
@@ -408,7 +394,7 @@ function WorkspaceRow({ project, workspace, active, activity, agent, onDialog }:
           align="end"
           contextTrigger={rowRef}
           sections={[
-            { id: "workspace", items: [copyPathItem] },
+            ...pathSections,
             {
               id: "danger",
               items: removable

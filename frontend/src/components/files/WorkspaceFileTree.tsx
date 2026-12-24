@@ -6,7 +6,9 @@ import { useResource } from "../../state/useResource";
 import { basename } from "../paths";
 import { IconButton } from "../ui/Button";
 import { EmptyState, InlineError } from "../ui/Feedback";
+import { ContextMenu } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
+import { usePathMenuSections } from "../usePathMenuSections";
 
 interface TreeProps {
   workspace: Workspace;
@@ -131,46 +133,56 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
   const [expanded, setExpanded] = useState(false);
   const [visited, setVisited] = useState(false);
   const childrenId = useId();
+  const rowRef = useRef<HTMLButtonElement>(null);
+  const directory = entry.kind === "directory";
+  const unsupported = entry.kind === "unsupported";
+  const { workspace } = props;
+  const pathSections = usePathMenuSections({
+    projectId: workspace.project_id, workspaceId: workspace.id, root: workspace.path,
+    path: entry.path, available: !unsupported,
+  });
   const rowStyle = { paddingInlineStart: `${8 + props.depth * 16}px` };
   const gitStatus = props.changes.get(entry.path) ?? (props.changedFolders.has(entry.path) ? "descendants" : undefined);
   const badge = gitStatus ? gitBadges[gitStatus] : undefined;
   const label = `${entry.path}${badge ? ` · ${badge.label}` : ""}`;
   const decoration = badge && <span className="ss-file-tree__git-badge" aria-hidden="true">{badge.symbol}</span>;
 
-  if (entry.kind === "directory") {
-    const Icon = expanded ? FolderOpen : Folder;
-    return (
-      <li>
-        <button type="button" className="ss-file-tree__row" style={rowStyle} title={label}
-          data-git-status={gitStatus} aria-description={badge?.label}
-          aria-expanded={expanded} aria-controls={visited ? childrenId : undefined}
-          onClick={() => { setVisited(true); setExpanded(!expanded); }}>
-          <ChevronRight className="ss-file-tree__chevron" size={14} aria-hidden />
-          <Icon className="ss-file-tree__folder" size={15} aria-hidden />
-          <span className="ss-truncate">{entry.name}</span>
-          {decoration}
-        </button>
-        {visited && (
-          <div id={childrenId} hidden={!expanded}>
-            <DirectoryContents {...props} path={entry.path} depth={props.depth + 1} />
-          </div>
-        )}
-      </li>
-    );
+  function activate() {
+    if (directory) {
+      setVisited(true);
+      setExpanded(!expanded);
+    } else if (!unsupported) {
+      props.onOpen(entry.path);
+    }
   }
 
-  const unsupported = entry.kind === "unsupported";
-  const Icon = unsupported ? Link2Off : File;
+  const FolderIcon = expanded ? FolderOpen : Folder;
+  const FileIcon = unsupported ? Link2Off : File;
   return (
     <li>
-      <button type="button" className="ss-file-tree__row ss-file-tree__row--file" style={rowStyle}
+      <button ref={rowRef} type="button"
+        className={directory ? "ss-file-tree__row" : "ss-file-tree__row ss-file-tree__row--file"}
+        style={rowStyle}
         data-git-status={gitStatus} aria-description={badge?.label}
-        aria-current={props.selectedPath === entry.path ? "true" : undefined} disabled={unsupported}
-        title={unsupported ? `${label} · 열 수 없는 항목` : label} onClick={() => props.onOpen(entry.path)}>
-        <Icon size={14} aria-hidden />
+        aria-expanded={directory ? expanded : undefined} aria-controls={visited ? childrenId : undefined}
+        aria-current={!directory && props.selectedPath === entry.path ? "true" : undefined}
+        aria-disabled={unsupported || undefined}
+        title={unsupported ? `${label} · 열 수 없는 항목` : label} onClick={activate}>
+        {directory ? (
+          <>
+            <ChevronRight className="ss-file-tree__chevron" size={14} aria-hidden />
+            <FolderIcon className="ss-file-tree__folder" size={15} aria-hidden />
+          </>
+        ) : <FileIcon size={14} aria-hidden />}
         <span className="ss-truncate">{entry.name}</span>
         {decoration}
       </button>
+      <ContextMenu label={`${entry.path} 작업`} anchor={rowRef} sections={pathSections} />
+      {visited && (
+        <div id={childrenId} hidden={!expanded}>
+          <DirectoryContents {...props} path={entry.path} depth={props.depth + 1} />
+        </div>
+      )}
     </li>
   );
 }

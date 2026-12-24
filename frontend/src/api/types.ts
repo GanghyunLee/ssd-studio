@@ -34,6 +34,8 @@ export type Controller = "none" | "user" | "agent";
  * SSDs). Studio never guesses it; only `test` terminals can have designated test devices.
  */
 
+export type PathApp = "explorer" | "vscode";
+
 export interface Project {
   id: string;
   name: string;

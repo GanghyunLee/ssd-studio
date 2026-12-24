@@ -110,12 +110,12 @@
   margin-inline-start: 20px;
 }
 
-.ss-file-tree__row:disabled,
-.ss-file-tree__row:disabled > svg {
+.ss-file-tree__row[aria-disabled="true"],
+.ss-file-tree__row[aria-disabled="true"] > svg {
   color: var(--ss-text-subtle);
 }
 
-.ss-file-tree__row:not(:disabled):hover {
+.ss-file-tree__row:not([aria-disabled="true"]):hover {
   background: var(--ss-surface-hover);
 }
 
