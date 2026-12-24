@@ -1,12 +1,10 @@
-import { NetworkSettingsButton } from "@agent-loom/chat-ui";
-import { Bot, Database, FileCode2, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Bot, Database, FileCode2, Pencil, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
 import type { DbDraft, DbResult, DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
-import { usePreferences } from "../../state/preferences";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat, type AgentChatProps } from "../agent/AgentChat";
 import { Button } from "../ui/Button";
@@ -16,7 +14,7 @@ import { DbMarkdown } from "./DbMarkdown";
 import { DbProfilesDialog } from "./DbProfilesDialog";
 import { DbResultTable } from "./DbResultTable";
 import { DbSchemaPanel } from "./DbSchemaPanel";
-import { dbEngineName, DbSourceDialog } from "./DbSourceDialog";
+import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
 import "./DbWorkspace.css";
 
 interface DbWorkspaceProps {
@@ -46,8 +44,7 @@ function sourceLabel(source: DbSource, sources: DbSource[]) {
 }
 
 export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWorkspaceProps) {
-  const { api, fetch } = useStudioDeps();
-  const { resolvedTheme } = usePreferences();
+  const { api } = useStudioDeps();
   const catalog = useAgentProviders();
   const providers = (catalog.data?.providers ?? []).filter(({ kind, available }) =>
     available && (kind === "claude" || kind === "codex" || kind === "local" || kind === "openai"));
@@ -56,7 +53,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [sourceId, setSourceId] = useState("");
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [dialog, setDialog] = useState<"register" | "profiles" | null>(null);
+  const [dialog, setDialog] = useState<"register" | "profiles" | "edit" | "editProfile" | null>(null);
   const [removing, setRemoving] = useState<DbSource | null>(null);
   const [pinned, setPinned] = useState<DbSelection | null>(null);
   const lockedRef = useRef(false);
@@ -74,6 +71,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   function invalidateProfile(profileId: string) {
     setSources((current) => current.filter((item) => item.profile_id !== profileId));
     if (source?.profile_id === profileId) setSourceId("");
+    if (dialog === "editProfile") setDialog("profiles");
   }
 
   function selectCreated(created: DbSource) {
@@ -132,18 +130,31 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         <div className="ss-db__toolbar-actions">
           <Button size="sm" aria-label="소스 목록 새로 고침" busy={loading} disabled={locked || changingSource}
             icon={<RefreshCw size={14} aria-hidden />} onClick={() => void refresh()} />
+          <Button size="sm" aria-label="선택한 소스 편집" disabled={!source || locked || changingSource}
+            icon={<Pencil size={14} aria-hidden />} onClick={() => {
+              if (!lockedRef.current && source) setDialog(source.profile_id ? "editProfile" : "edit");
+            }}>
+            편집
+          </Button>
           <Button size="sm" aria-label="선택한 소스 제거" disabled={!source || locked || changingSource}
             icon={<Trash2 size={14} aria-hidden />} onClick={() => { if (!lockedRef.current && source) setRemoving(source); }} />
           <Button size="sm" icon={<Plus size={14} aria-hidden />} disabled={locked || changingSource}
             onClick={() => { if (!lockedRef.current) setDialog("register"); }}>소스 등록</Button>
           <Button size="sm" variant="primary" icon={<Plug size={14} aria-hidden />} disabled={locked || changingSource}
             onClick={() => { if (!lockedRef.current) setDialog("profiles"); }}>연결 프로필</Button>
-          {active && <NetworkSettingsButton fetch={fetch} theme={resolvedTheme} restartTarget="앱" />}
         </div>
       </header>
       {active && dialog === "register" && <DbSourceDialog onClose={() => setDialog(null)} onCreated={selectCreated} />}
-      {active && dialog === "profiles" && <DbProfilesDialog sources={sources} initialId={source?.profile_id ?? null}
-        onClose={() => setDialog(null)} onConnected={selectCreated} onInvalidate={invalidateProfile} />}
+      {active && dialog === "edit" && source && !source.profile_id && (
+        <DbSourceEditor sourceId={source.id} onClose={() => setDialog(null)} onSaved={(updated) => {
+          setSources((current) => current.map((item) => item.id === source.id ? updated : item));
+          setSourceId(updated.id);
+          setDialog(null);
+        }} />
+      )}
+      {active && (dialog === "profiles" || dialog === "editProfile") &&
+        <DbProfilesDialog sources={sources} initialId={source?.profile_id ?? null} initialEdit={dialog === "editProfile"}
+          onClose={() => setDialog(null)} onConnected={selectCreated} onInvalidate={invalidateProfile} />}
       {active && removing && <ConfirmDialog tone="danger" title="데이터 소스 제거" confirmLabel="소스 제거"
         message={<p>{sourceLabel(removing, sources)} 연결을 등록 목록에서 제거할까요?</p>}
         onClose={() => setRemoving(null)} onConfirm={async () => {

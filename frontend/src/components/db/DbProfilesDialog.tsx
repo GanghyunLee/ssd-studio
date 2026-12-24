@@ -7,9 +7,10 @@ import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
 import { dbEngineName, DbSourceDialog } from "./DbSourceDialog";
 
-export function DbProfilesDialog({ sources, initialId, onClose, onConnected, onInvalidate }: {
+export function DbProfilesDialog({ sources, initialId, initialEdit, onClose, onConnected, onInvalidate }: {
   sources: DbSource[];
   initialId: string | null;
+  initialEdit?: boolean;
   onClose: () => void;
   onConnected: (source: DbSource) => void;
   onInvalidate: (profileId: string) => void;
@@ -18,7 +19,9 @@ export function DbProfilesDialog({ sources, initialId, onClose, onConnected, onI
   const [profiles, setProfiles] = useState<DbProfile[] | null>(null);
   const [generation, setGeneration] = useState(0);
   const [selected, setSelected] = useState(initialId);
-  const [action, setAction] = useState<"new" | "edit" | "delete" | "forget" | null>(null);
+  const [action, setAction] = useState<"new" | "edit" | "editSelected" | "delete" | "forget" | null>(
+    initialEdit ? "editSelected" : null,
+  );
   const [connecting, setConnecting] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const formId = useId();
@@ -65,9 +68,14 @@ export function DbProfilesDialog({ sources, initialId, onClose, onConnected, onI
     setAction(next);
   }
 
-  if (profiles && (action === "new" || action === "edit")) {
-    const editing = action === "edit" && profile ? profile : null;
-    return <DbSourceDialog profile={editing} onClose={() => show(null)} onSaved={(saved) => {
+  if (profiles && (action === "new" || action === "edit" || action === "editSelected")) {
+    if (action === "editSelected" && profile?.id !== selected) {
+      return <Dialog title="프로필 편집" onClose={onClose}>
+        연결 프로필이 삭제되었습니다. 소스 목록을 새로 고치세요.
+      </Dialog>;
+    }
+    const editing = action === "new" ? null : profile ?? null;
+    return <DbSourceDialog profile={editing} onClose={action === "editSelected" ? onClose : () => show(null)} onSaved={(saved) => {
       setProfiles(editing ? profiles.map((item) => item.id === saved.id ? saved : item) : [...profiles, saved]);
       if (editing && editing.revision !== saved.revision) onInvalidate(saved.id);
       setSelected(saved.id);

@@ -62,6 +62,10 @@ class DbSourceInput(DbProfileInput):
     password: DbPassword = Field(repr=False)
 
 
+class DbSourceEdit(DbProfileInput):
+    password: DbPassword | None = Field(default=None, repr=False)
+
+
 @dataclass(frozen=True, slots=True)
 class DbNetwork:
     proxy: str | None = field(repr=False)

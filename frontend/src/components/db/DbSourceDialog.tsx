@@ -1,6 +1,7 @@
 import { useRef, useState, type FormEvent } from "react";
 import type { DbEngine, DbProfile, DbProfileInput, DbSource } from "../../api/studio";
 import { useStudioDeps } from "../../state/StudioContext";
+import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
@@ -10,20 +11,38 @@ export const dbEngineName = { mysql: "MySQL", oracle: "Oracle" } satisfies Recor
 const dbDefaultPort = { mysql: 3306, oracle: 1521 } satisfies Record<DbEngine, number>;
 
 type DbSourceDialogProps = { onClose: () => void } & (
-  | { onCreated: (source: DbSource) => void }
+  | { onCreated: (source: DbSource) => void; editing?: { id: string; settings: DbProfileInput } }
   | { profile: DbProfile | null; onSaved: (profile: DbProfile) => void }
 );
+
+export function DbSourceEditor({ sourceId, onClose, onSaved }: {
+  sourceId: string;
+  onClose: () => void;
+  onSaved: (source: DbSource) => void;
+}) {
+  const { api } = useStudioDeps();
+  const { data, error, reload } = useResource(sourceId, (signal) => api.getDbSourceSettings(sourceId, signal));
+  if (!data) {
+    return <Dialog title="데이터 소스 편집" onClose={onClose}>
+      {error ? <InlineError error={error} onRetry={reload} /> : <p role="status">접속 정보 불러오는 중…</p>}
+    </Dialog>;
+  }
+  return <DbSourceDialog editing={{ id: sourceId, settings: data }} onClose={onClose} onCreated={onSaved} />;
+}
 
 export function DbSourceDialog(props: DbSourceDialogProps) {
   const { onClose } = props;
   const savingProfile = "onSaved" in props;
   const profile = savingProfile ? props.profile : null;
+  const editing = savingProfile ? undefined : props.editing;
+  const initial = profile ?? editing?.settings;
   const { api } = useStudioDeps();
   const form = useRef<HTMLFormElement>(null);
-  const [engine, setEngine] = useState<DbEngine>(profile?.engine ?? "mysql");
-  const [port, setPort] = useState(String(profile?.port ?? dbDefaultPort[engine]));
-  const [sid, setSid] = useState(profile?.oracle_sid ?? false);
-  const [tls, setTls] = useState(profile?.tls ?? true);
+  const [engine, setEngine] = useState<DbEngine>(initial?.engine ?? "mysql");
+  const [port, setPort] = useState(String(initial?.port ?? dbDefaultPort[engine]));
+  const [sid, setSid] = useState(initial?.oracle_sid ?? false);
+  const [tls, setTls] = useState(initial?.tls ?? true);
+  const [clearPassword, setClearPassword] = useState(false);
   const [pending, setPending] = useState<"test" | "submit" | null>(null);
   const request = useRef(false);
   const [tested, setTested] = useState(false);
@@ -49,11 +68,18 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
     try {
       if (savingProfile) {
         props.onSaved(profile ? await api.updateDbProfile(profile, input) : await api.createDbProfile(input));
-      } else if (action === "test") {
-        await api.testDbSource({ ...input, password: field("password") });
-        setTested(true);
       } else {
-        props.onCreated(await api.createDbSource({ ...input, password: field("password") }));
+        const password = field("password");
+        const edit = { ...input, password: clearPassword ? "" : password || undefined };
+        if (action === "test") {
+          if (editing) await api.testDbSourceEdit(editing.id, edit);
+          else await api.testDbSource({ ...input, password });
+          setTested(true);
+        } else {
+          props.onCreated(editing
+            ? await api.updateDbSource(editing.id, edit)
+            : await api.createDbSource({ ...input, password }));
+        }
       }
     } catch (failure) {
       setError(failure);
@@ -69,7 +95,7 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
   }
 
   return (
-    <Dialog title={savingProfile ? (profile ? "프로필 편집" : "새 프로필") : "데이터 소스 등록"}
+    <Dialog title={savingProfile ? (profile ? "프로필 편집" : "새 프로필") : editing ? "데이터 소스 편집" : "데이터 소스 등록"}
       size="md" onClose={() => { if (!request.current) onClose(); }}
       description={savingProfile
         ? "접속 정보를 이 컴퓨터에 저장합니다. 비밀번호는 연결할 때 입력하세요."
@@ -79,11 +105,11 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
         {!savingProfile && <Button busy={pending === "test"} disabled={pending !== null}
           onClick={() => void submit("test")}>연결 테스트</Button>}
         <Button variant="primary" busy={pending === "submit"} disabled={pending !== null}
-          onClick={() => form.current?.requestSubmit()}>{savingProfile ? "저장" : "등록"}</Button>
+          onClick={() => form.current?.requestSubmit()}>{savingProfile || editing ? "저장" : "등록"}</Button>
       </>}>
       <form ref={form} onSubmit={onSubmit} onChange={() => { setTested(false); setError(null); }} autoComplete="off">
         <fieldset className="ss-db-source-form" disabled={pending !== null}>
-          <label>이름<input className="ss-input" name="name" defaultValue={profile?.name}
+          <label>이름<input className="ss-input" name="name" defaultValue={initial?.name}
             placeholder="예를 들어 매출 조회" maxLength={128} required /></label>
           <label>엔진<select className="ss-select" name="engine" value={engine} onChange={(event) => {
             const next = event.target.value as DbEngine;
@@ -93,7 +119,7 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
             <option value="mysql">MySQL</option>
             <option value="oracle">Oracle</option>
           </select></label>
-          <label>호스트<input className="ss-input" name="host" defaultValue={profile?.host} maxLength={253} required /></label>
+          <label>호스트<input className="ss-input" name="host" defaultValue={initial?.host} maxLength={253} required /></label>
           <label>포트<input className="ss-input" name="port" type="number" min={1} max={65535} step={1}
             value={port} onChange={(event) => setPort(event.target.value)} required /></label>
           {engine === "oracle" && <label>접속 방식
@@ -104,13 +130,19 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
           </label>}
           <label className={engine === "mysql" ? "ss-db-source-form__full" : undefined}>
             {engine === "oracle" ? (sid ? "SID" : "서비스 이름") : "데이터베이스"}
-            <input className="ss-input" name="database" defaultValue={profile?.database} maxLength={255} required />
+            <input className="ss-input" name="database" defaultValue={initial?.database} maxLength={255} required />
           </label>
-          <label>사용자 이름<input className="ss-input" name="username" defaultValue={profile?.username} maxLength={255} required /></label>
+          <label>사용자 이름<input className="ss-input" name="username" defaultValue={initial?.username} maxLength={255} required /></label>
           {!savingProfile && <label>비밀번호<input className="ss-input" name="password" type="password"
-            maxLength={4096} autoComplete="new-password" /></label>}
+            maxLength={4096} autoComplete="new-password" disabled={clearPassword}
+            placeholder={editing ? "비워 두면 기존 비밀번호 유지" : undefined} /></label>}
           <label className="ss-db-source-form__tls"><input name="tls" type="checkbox"
             checked={tls} onChange={(event) => setTls(event.target.checked)} /> TLS 사용</label>
+          {editing && <label className="ss-db-source-form__tls"><input type="checkbox"
+            checked={clearPassword} onChange={(event) => setClearPassword(event.target.checked)} /> 비밀번호 없이 연결</label>}
+          {editing && <p className="ss-db-source-form__full ss-db__warning">
+            이름 외 접속 정보를 바꾸면 비밀번호를 다시 입력하세요. 변경 사항을 저장하면 기존 SQL 초안과 조회 결과가 사라집니다.
+          </p>}
           {engine === "oracle" && <p className="ss-db-source-form__full ss-db__hint">
             Oracle Thin · {tls ? "TCPS" : "TCP"} · {sid ? "SID" : "서비스 이름"} · 포트 {port}
             <br />{tls ? "서버의 TCPS 포트와 일치하는지 확인하세요." : "TLS를 사용하지 않습니다. 서버가 TCP 연결을 허용하는지 확인하세요."}

@@ -28,6 +28,7 @@ from ssd_studio.services.db_models import (
     DbRelations,
     DbResult,
     DbSchema,
+    DbSourceEdit,
     DbSourceInput,
 )
 from ssd_studio.services.state import StateStore, StudioState
@@ -212,6 +213,39 @@ class DbService:
         self._check_source_name(source.name)
         return self._activate(source, None)
 
+    def _session_source(self, key: str) -> DbSourceInput:
+        source = self._source(key)
+        if self._sources[key].public.profile_id is not None:
+            raise ConflictError("연결 프로필에서 접속 정보를 편집하세요.")
+        return source
+
+    def source_settings(self, key: str) -> DbProfileInput:
+        source = self._session_source(key)
+        return DbProfileInput(**source.model_dump(include=set(DbProfileInput.model_fields)))
+
+    def _edited_source(self, key: str, edit: DbSourceEdit) -> DbSourceInput:
+        current = self._session_source(key)
+        if edit.password is not None:
+            return DbSourceInput(**edit.model_dump())
+        # Never forward a session password to a changed destination or TLS mode.
+        exclude = {"name", "password"}
+        if current.password and current.model_dump(exclude=exclude) != edit.model_dump(
+            exclude=exclude
+        ):
+            raise InvalidRequestError("접속 정보를 변경하면 비밀번호를 다시 입력하세요.")
+        return DbSourceInput(**edit.model_dump(exclude={"password"}), password=current.password)
+
+    async def test_edit(self, key: str, edit: DbSourceEdit) -> None:
+        await self.test(self._edited_source(key, edit))
+
+    def update_source(self, key: str, edit: DbSourceEdit) -> DbSource:
+        source = self._edited_source(key, edit)
+        if source == self._source(key):
+            return self._sources[key].public
+        self._check_source_name(source.name, key)
+        self.remove(key)
+        return self._activate(source, None)
+
     def _activate(self, source: DbSourceInput, profile_id: str | None) -> DbSource:
         public = DbSource(
             id=uuid4().hex,
@@ -231,7 +265,7 @@ class DbService:
     def _check_idle(self, key: str) -> None:
         source = self._source(key)
         if any(active is source for active in self._pending.values()):
-            raise ConflictError("사용 중인 DB 소스입니다. 작업이 끝난 뒤 제거하세요.")
+            raise ConflictError("사용 중인 DB 소스입니다. 작업이 끝난 뒤 다시 시도하세요.")
 
     def remove(self, key: str) -> None:
         self._check_idle(key)

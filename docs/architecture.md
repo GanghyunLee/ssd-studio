@@ -1527,6 +1527,13 @@ null이다. 오류에는 접속 정보나 드라이버 메시지를 노출하지
   프로필은 프로젝트와 무관하며 관리 API는 인증된 사용자에게만 제공한다.
 
 - GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
+  세션 전용 소스 편집은 GET /sources/{id} → ProfileInput으로 비밀번호를 제외한 값을
+  읽는다(Cache-Control: no-store). PUT /sources/{id} → Source와 POST /sources/{id}/test
+  → {ok:true} 본문은 SourceInput에서 password만 선택 사항이다. 생략 시 이름 외 접속
+  정보가 같을 때만 기존 비밀번호를 사용한다. 기존 비밀번호가 없으면 빈 값을 유지한다.
+  연결 테스트는 저장하지 않는다. 변경 없이 저장하면 같은 소스를 반환한다. 변경 시 사용 중인
+  소스는 409로 거절하고, 성공하면 이전 소스와 미실행 초안을 제거하고 새 id를 발급한다.
+  프로필 기반 소스는 이 편집 API에서 409로 거절하고 UI는 해당 프로필 편집으로 연결한다.
   POST /test SourceInput → {ok:true}. POST /schema {source_id,table?,search?} → Schema.
   Schema는 {engine,tables:string[],table_comment:string|null,
   columns:{name:string,type:string,nullable:boolean|null,comment:string|null}[],truncated:boolean}.
@@ -1588,7 +1595,7 @@ DbHub는 db_system_prompt(kind)로 영문 DB 전용 공통 지침과 선택된 �
 
 ### 12.3 네트워크 설정
 
-DB Studio의 환경 설정은 chat-ui NetworkSettingsButton과 인증된 agent-server의
+SSD·DB·Excel Studio 공통 상단 바의 환경 설정은 chat-ui NetworkSettingsButton과 인증된 agent-server의
 GET/PUT /api/settings/network를 사용한다. 설정은 agent-loom 기본 network.json을 공유하며
 프록시 비밀은 반환하지 않는다. 시스템 모드가 기본이고 수동 프록시·제외 목록·직접 연결,
 시스템 CA 및 추가 PEM을 선택할 수 있다. DB는 새 연결마다 다시 읽는다. TLS에는 HTTPS,

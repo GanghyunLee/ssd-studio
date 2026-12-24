@@ -95,6 +95,72 @@ async def _connect(
     return source["id"]
 
 
+async def test_edit_session_source_without_exposing_or_redirecting_password(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    check = Mock()
+    monkeypatch.setattr(db_driver, "test_connection", check)
+    async with running_studio(world) as studio, studio.client() as client:
+        sources = f"{API}/sources"
+        created = (await client.post(sources, json=SOURCE)).raise_for_status().json()
+        path = f"{sources}/{created['id']}"
+        async with studio.client(login=False) as anonymous:
+            assert (await anonymous.get(path)).status_code == 401
+            assert (await anonymous.put(path, json=SOURCE)).status_code == 401
+            assert (await anonymous.post(f"{path}/test", json=SOURCE)).status_code == 401
+        details = await client.get(path)
+        assert details.headers["cache-control"] == "no-store"
+        assert details.json() == PROFILE
+        assert (await client.put(path, json=PROFILE)).json() == created
+        draft = await client.post(f"{API}/drafts", json={"source_id": created["id"], "sql": SQL})
+        draft_path = f"{API}/drafts/{draft.json()['id']}"
+        for change in ({"host": "elsewhere"}, {"port": 3307}, {"tls": False}, {"username": "x"}):
+            edited = PROFILE | change
+            assert (await client.post(f"{path}/test", json=edited)).status_code == 422
+            assert (await client.put(path, json=edited)).status_code == 422
+        check.assert_not_called()
+        assert (await client.get(draft_path)).is_success
+        renamed = PROFILE | {"name": "Reports"}
+        assert (await client.post(f"{path}/test", json=renamed)).is_success
+        assert check.call_args.args[0].password.get_secret_value() == PASSWORD
+        assert (await client.get(path)).json() == PROFILE
+        updated = (await client.put(path, json=renamed)).raise_for_status().json()
+        assert updated["id"] != created["id"] and updated["name"] == "Reports"
+        assert (await client.get(draft_path)).status_code == 404
+        assert (await client.put(path, json=SOURCE)).status_code == 404
+        changed = SOURCE | {"host": "new.example", "password": "replacement"}
+        result = await client.put(f"{sources}/{updated['id']}", json=changed)
+        assert result.is_success and "replacement" not in result.text
+        assert (await client.get(sources)).json() == [result.json()]
+        new_path = f"{sources}/{result.json()['id']}"
+        new_details = PROFILE | {"host": "new.example"}
+        assert (await client.post(f"{new_path}/test", json=new_details)).is_success
+        assert check.call_args.args[0].password.get_secret_value() == "replacement"
+        await client.post(sources, json=SOURCE | {"name": "Another"})
+        conflict = await client.put(new_path, json=new_details | {"name": "another"})
+        assert conflict.status_code == 409
+        assert (await client.get(new_path)).json() == new_details
+        cleared = (
+            await client.put(new_path, json=new_details | {"password": ""})
+        ).raise_for_status()
+        cleared_path = f"{sources}/{cleared.json()['id']}"
+        assert (await client.post(f"{cleared_path}/test", json=PROFILE)).is_success
+        assert check.call_args.args[0].password.get_secret_value() == ""
+
+
+async def test_profile_source_requires_profile_editor(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setattr(db_driver, "test_connection", Mock())
+    async with running_studio(world) as studio, studio.client() as client:
+        sources = f"{API}/sources"
+        profile = await _save_profile(client)
+        linked = f"{sources}/{await _connect(client, profile)}"
+        assert (await client.get(linked)).status_code == 409
+        assert (await client.put(linked, json=SOURCE)).status_code == 409
+        assert (await client.post(f"{linked}/test", json=PROFILE)).status_code == 409
+
+
 async def test_authenticated_registration_confirmation_and_removal(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

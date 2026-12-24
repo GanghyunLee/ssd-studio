@@ -75,12 +75,6 @@
   font-weight: 400;
 }
 
-.ss-db__toolbar .aln-trigger {
-  width: var(--ss-control-h-sm);
-  height: var(--ss-control-h-sm);
-  color: var(--ss-text-muted);
-}
-
 .ss-db__provider {
   max-width: 55%;
   font-size: var(--ss-text-sm);

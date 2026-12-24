@@ -12,6 +12,7 @@ from ssd_studio.services.db_models import (
     DbRelations,
     DbResult,
     DbSchema,
+    DbSourceEdit,
     DbSourceInput,
 )
 
@@ -92,6 +93,20 @@ def db_router(db: DbService) -> APIRouter:
     @router.post("/sources")
     async def register(body: DbSourceInput) -> DbSource:
         return db.register(body)
+
+    @router.get("/sources/{source_id}")
+    async def source_settings(source_id: str, response: Response) -> DbProfileInput:
+        response.headers["Cache-Control"] = "no-store"
+        return db.source_settings(source_id)
+
+    @router.post("/sources/{source_id}/test")
+    async def test_edit(source_id: str, body: DbSourceEdit) -> dict[str, bool]:
+        await db.test_edit(source_id, body)
+        return {"ok": True}
+
+    @router.put("/sources/{source_id}")
+    async def update_source(source_id: str, body: DbSourceEdit) -> DbSource:
+        return db.update_source(source_id, body)
 
     @router.delete("/sources/{source_id}", status_code=204)
     async def remove(source_id: str) -> Response:

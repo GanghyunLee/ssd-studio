@@ -46,6 +46,54 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("tests session source edits without saving and replaces the selected source only after success", async () => {
+    const user = userEvent.setup();
+    const details = { name: "Orders", engine: "oracle", host: "db.example", port: 1621, database: "orders",
+      oracle_sid: true, tls: false, username: "reader" };
+    const path = `${base}/sources/orders`;
+    let attempts = 0;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      [`GET ${base}/sources`]: [first, { ...second, tls: false, profile_id: null }],
+      [`GET ${path}`]: details,
+      [`POST ${path}/test`]: { ok: true },
+      [`PUT ${path}`]: () => ++attempts === 1
+        ? jsonResponse({ error: { code: "conflict", message: "사용 중" } }, 409)
+        : { ...second, id: "updated", profile_id: null },
+    } });
+    const edit = screen.getByRole("button", { name: "선택한 소스 편집" });
+    expect(edit).toBeDisabled();
+    const picker = await selectSource(user, second.id);
+    const sql = screen.getByRole("textbox", { name: "SQL" });
+    await user.type(sql, "select 1");
+    await user.click(edit);
+    expect(await screen.findByLabelText("호스트")).toHaveValue(details.host);
+    expect(screen.getByLabelText("접속 방식")).toHaveValue("sid");
+    expect(screen.getByLabelText("포트")).toHaveValue(1621);
+    expect(screen.getByLabelText("TLS 사용")).not.toBeChecked();
+    expect(screen.getByLabelText("비밀번호")).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "연결 테스트" }));
+    expect(await screen.findByText("연결 테스트에 성공했습니다.")).toBeVisible();
+    expect(calls.find((call) => call.path === `${path}/test`)?.body).toEqual(details);
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    await user.click(screen.getByLabelText("비밀번호 없이 연결"));
+    expect(screen.getByLabelText("비밀번호")).toBeDisabled();
+    await user.click(screen.getByRole("button", { name: "연결 테스트" }));
+    expect(await screen.findByText("연결 테스트에 성공했습니다.")).toBeVisible();
+    expect(calls.filter((call) => call.path === `${path}/test`).at(-1)?.body).toEqual({ ...details, password: "" });
+    await user.click(screen.getByLabelText("비밀번호 없이 연결"));
+    await user.click(screen.getByLabelText("TLS 사용"));
+    await user.type(screen.getByLabelText("비밀번호"), "new-secret");
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("사용 중");
+    expect(picker).toHaveValue(second.id);
+    expect(sql).toHaveValue("select 1");
+    await user.click(screen.getByRole("button", { name: "저장" }));
+    await waitFor(() => expect(picker).toHaveValue("updated"));
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ ...details, password: "new-secret", tls: true });
+    expect(within(picker).getAllByRole("option", { name: "Orders · Oracle" })).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("");
+  });
+
   it("keeps the Oracle SID and TCP selection after a connection timeout", async () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<DbHarness />, { routes: {
@@ -137,6 +185,7 @@ describe("DB Studio", () => {
     await user.click(within(updated).getByRole("checkbox", { name: "실행 계획도 조회" }));
     await user.click(within(updated).getByRole("button", { name: "조회 실행" }));
     expect(screen.getByRole("button", { name: "연결 프로필" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "선택한 소스 편집" })).toBeDisabled();
     await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
     expect(screen.getByText(/이전 Workspace의 연결을 유지/)).toBeVisible();
     act(() => finish());

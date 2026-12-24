@@ -18,6 +18,40 @@ const picker = () => screen.getByRole("combobox", { name: "데이터 소스" });
 const password = () => screen.getByLabelText("비밀번호");
 
 describe("DB connection profiles", () => {
+  it("does not edit a different profile if the selected source's profile was deleted", async () => {
+    const user = userEvent.setup();
+    renderStudio(workspace, { routes: {
+      [`GET ${db}/sources`]: [source],
+      [`GET ${profiles}`]: [{ ...profile, id: "other", name: "Other" }],
+    } });
+    await screen.findByRole("option", { name: "Reports · MySQL" });
+    await user.selectOptions(picker(), source.id);
+    await user.click(await button("선택한 소스 편집"));
+    expect(await screen.findByText(/연결 프로필이 삭제되었습니다/)).toBeVisible();
+    expect(screen.queryByLabelText("호스트")).toBeNull();
+  });
+
+  it("edits the selected source's saved profile and keeps the reconnect dialog open", async () => {
+    const user = userEvent.setup();
+    const other = { ...profile, id: "other", name: "Other" };
+    const edited = { ...profile, port: 3307, revision: 3 };
+    renderStudio(workspace, { routes: {
+      [`GET ${db}/sources`]: [source],
+      [`GET ${profiles}`]: [other, saved],
+      [`PUT ${profiles}/reports`]: edited,
+    } });
+    await screen.findByRole("option", { name: "Reports · MySQL" });
+    await user.selectOptions(picker(), source.id);
+    await user.click(await button("선택한 소스 편집"));
+    expect(await screen.findByLabelText("이름")).toHaveValue(profile.name);
+    await user.clear(screen.getByLabelText("포트"));
+    await user.type(screen.getByLabelText("포트"), "3307");
+    await user.click(await button("저장"));
+    expect(await screen.findByLabelText("저장된 프로필")).toHaveValue(profile.id);
+    expect(picker()).toHaveValue("");
+    expect(await button("연결")).toBeEnabled();
+  });
+
   it("saves without connecting, then retries a failed connection with explicit password storage", async () => {
     const user = userEvent.setup();
     let attempt = 0;

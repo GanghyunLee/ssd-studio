@@ -24,6 +24,26 @@
   background: var(--ss-bg);
 }
 
+.ss-topbar .aln-trigger {
+  flex: none;
+  color: var(--ss-text-muted);
+}
+
+@media (min-width: 1100px) {
+  .ss-topbar .aln-trigger {
+    display: inline-flex;
+    align-items: center;
+    gap: var(--ss-space-1);
+    width: auto;
+    padding-inline: var(--ss-space-2);
+    font-size: var(--ss-text-sm);
+  }
+
+  .ss-topbar .aln-trigger::after {
+    content: "환경 설정";
+  }
+}
+
 .ss-brand-mark {
   flex: none;
   color: var(--ss-text);

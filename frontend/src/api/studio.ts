@@ -124,6 +124,10 @@ export interface DbSourceInput extends DbProfileInput {
   password: string;
 }
 
+export interface DbSourceEdit extends DbProfileInput {
+  password?: string;
+}
+
 export interface DbSchema {
   engine: DbEngine;
   tables: string[];
@@ -244,6 +248,12 @@ export function createStudioApi(http: HttpClient) {
     listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
     testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
     createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
+    getDbSourceSettings: (id: string, signal?: AbortSignal) =>
+      http.get<DbProfileInput>(`/db/sources/${seg(id)}`, { signal }),
+    testDbSourceEdit: (id: string, input: DbSourceEdit) =>
+      http.post<{ ok: true }>(`/db/sources/${seg(id)}/test`, input),
+    updateDbSource: (id: string, input: DbSourceEdit) =>
+      http.put<DbSource>(`/db/sources/${seg(id)}`, input),
     deleteDbSource: (id: string) => http.delete(`/db/sources/${seg(id)}`),
     inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal, search?: string) =>
       http.post<DbSchema>("/db/schema", { source_id: sourceId, table, search }, { signal }),
