@@ -25,6 +25,7 @@ import { WorktreeReview } from "../review/WorktreeReview";
 import { SettingsDialog, type SettingsTarget } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { Button, IconButton } from "../ui/Button";
+import { CENTRE_MIN_WIDTH, defaultColumnWidths, isPreviousColumnDefault } from "./columnLayout";
 import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
 import { ShellContext, type ShellActions } from "./shellContext";
 import { TopBar, type StudioTab } from "./TopBar";
@@ -94,6 +95,7 @@ export function AppShell() {
 
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
+  const [widths] = useState(() => defaultColumnWidths(window.innerWidth));
   const columns = useDefaultLayout({ id: "ssd-studio.layout.columns" });
   const [collapsed, setCollapsed] = useState<Record<CollapsiblePanel, boolean>>({
     left: false,
@@ -242,7 +244,7 @@ export function AppShell() {
               id="ssd-studio-columns"
               className="ss-panel-group"
               orientation="horizontal"
-              defaultLayout={columns.defaultLayout}
+              defaultLayout={isPreviousColumnDefault(columns.defaultLayout) ? undefined : columns.defaultLayout}
               onLayoutChanged={columns.onLayoutChanged}
             >
               <Panel
@@ -251,7 +253,7 @@ export function AppShell() {
                 className="ss-column ss-column--left"
                 collapsible
                 collapsedSize={0}
-                defaultSize={264}
+                defaultSize={widths.left}
                 minSize={200}
                 maxSize={480}
                 groupResizeBehavior="preserve-pixel-size"
@@ -260,7 +262,7 @@ export function AppShell() {
                 <ProjectSidebar hidden={collapsed.left} />
               </Panel>
               <Separator className="ss-separator ss-separator--vertical" />
-              <Panel id="centre" className="ss-column ss-column--centre" minSize={360}>
+              <Panel id="centre" className="ss-column ss-column--centre" minSize={CENTRE_MIN_WIDTH}>
                 <div id="ss-studio-panel-code" role="tabpanel"
                   aria-labelledby={`ss-studio-tab-${shellStudio}`}
                   className="ss-centre-pane" ref={setCentrePane} hidden={!coding} inert={!coding} data-review-open={reviewOpen || undefined}
@@ -299,7 +301,7 @@ export function AppShell() {
                 className="ss-column ss-column--right"
                 collapsible
                 collapsedSize={0}
-                defaultSize={392}
+                defaultSize={widths.right}
                 minSize={300}
                 maxSize={760}
                 groupResizeBehavior="preserve-pixel-size"
