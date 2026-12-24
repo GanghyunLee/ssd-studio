@@ -105,26 +105,41 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
-  it("opens proxy exclusions in system mode from the global settings button", async () => {
+  it.each(["SSD Studio", "DB Studio", "Excel Studio 실험 중"])("opens network settings from %s's Settings dialog", async (studio) => {
     const user = userEvent.setup();
-    const proto = HTMLDialogElement.prototype as { showModal?: () => void };
-    const original = proto.showModal;
-    proto.showModal ??= function (this: HTMLDialogElement) { this.open = true; };
-    try {
-      renderStudio(<AppShell />, { routes: {
-        "GET /api/studio/projects": [],
-        "GET /api/settings/network": {
-          proxy_mode: "system", proxy_url: null, no_proxy: "db.example", use_system_ca: true, ca_bundle: null,
-        },
-      } });
-      await user.click(await screen.findByRole("button", { name: "환경 설정" }));
-      const settings = within(await screen.findByRole("dialog", { name: "환경 설정" }));
-      expect(await settings.findByRole("radio", { name: /시스템 설정 사용/ })).toBeChecked();
-      expect(settings.getByRole("textbox", { name: /프록시 제외 주소/ })).toHaveValue("db.example");
-      await user.click(settings.getByRole("button", { name: "환경 설정 닫기" }));
-    } finally {
-      if (!original) delete proto.showModal;
-    }
+    const saved = { proxy_mode: "system", proxy_url: null, no_proxy: "db.example", use_system_ca: true, ca_bundle: null };
+    let finishSave!: () => void;
+    const pending = new Promise<void>((resolve) => { finishSave = resolve; });
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      "GET /api/settings/network": saved,
+      "PUT /api/settings/network": async ({ body }: { body: object }) => {
+        await pending;
+        return { ...saved, ...body, restart_required: true };
+      },
+    } });
+    await user.click(screen.getByRole("tab", { name: studio }));
+    const opener = screen.getByRole("button", { name: "설정" });
+    opener.focus();
+    await user.keyboard("{Enter}");
+    const settings = within(screen.getByRole("dialog", { name: "설정" }));
+    await user.click(settings.getByRole("tab", { name: "네트워크" }));
+    expect(screen.getAllByRole("dialog")).toHaveLength(1);
+    expect(await settings.findByRole("radio", { name: /시스템 설정 사용/ })).toBeChecked();
+    expect(settings.getByRole("textbox", { name: /프록시 제외 주소/ })).toHaveValue("db.example");
+    await user.click(settings.getByRole("button", { name: "인증서" }));
+    await user.type(settings.getByRole("textbox", { name: /추가 CA 번들 경로/ }), "C:/certs/company.pem");
+    await user.click(settings.getByRole("button", { name: "저장" }));
+    expect(settings.getByRole("tab", { name: "일반" })).toBeDisabled();
+    expect(settings.getByRole("button", { name: "닫기" })).toBeDisabled();
+    expect(settings.getByRole("button", { name: "인증서" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("dialog", { name: "설정" })).toBeVisible();
+    finishSave();
+    expect(await settings.findByText("앱 재시작 후 저장된 설정이 적용됩니다.")).toBeVisible();
+    expect(calls.find(({ method, path }) => method === "PUT" && path === "/api/settings/network")?.body)
+      .toMatchObject({ proxy_mode: "system", no_proxy: "db.example", ca_bundle: "C:/certs/company.pem" });
+    await user.keyboard("{Escape}");
+    expect(opener).toHaveFocus();
   });
 
   it("switches studios by keyboard and preserves the SSD workspace and files tab", async () => {
@@ -141,9 +156,7 @@ describe("AppShell", () => {
     const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
     expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([ssd, db, excel]);
     function expectStudioIcons() {
-      const settings = screen.getByRole("button", { name: "환경 설정" });
-      expect(settings).toBeVisible();
-      expect(settings.closest(".ss-topbar")).toContainElement(ssd);
+      expect(screen.getByRole("button", { name: "설정" })).toBeVisible();
       expect(ssd.querySelector("svg.ss-brand-mark")).toBeVisible();
       expect(db.querySelector("svg.lucide-database")).toBeVisible();
       expect(excel.querySelector("svg.lucide-file-spreadsheet")).toBeVisible();

@@ -1612,9 +1612,10 @@ DbHub는 db_system_prompt(kind)로 영문 DB 전용 공통 지침과 선택된 �
 
 ### 12.3 네트워크 설정
 
-SSD·DB·Excel Studio 공통 상단 바의 환경 설정은 chat-ui NetworkSettingsButton과 인증된 agent-server의
+SSD·DB·Excel Studio 공통의 **설정 → 네트워크**는 chat-ui `NetworkSettingsPanel`과 인증된 agent-server의
 GET/PUT /api/settings/network를 사용한다. 설정은 agent-loom 기본 network.json을 공유하며
-프록시 비밀은 반환하지 않는다. 시스템 모드가 기본이고 수동 프록시·제외 목록·직접 연결,
+프록시 비밀은 반환하지 않는다. 저장 응답을 처리할 때까지 설정 탭 전환과 닫기를 잠근다.
+시스템 모드가 기본이고 수동 프록시·제외 목록·직접 연결,
 시스템 CA 및 추가 PEM을 선택할 수 있다. DB는 새 연결마다 다시 읽는다. TLS에는 HTTPS,
 일반 연결에는 HTTP 경로를 우선하며 하나만 있으면 해당 프록시를 쓴다. 프록시 제외는
 실제 호스트와 포트를 기준으로 판정한다. Windows 시스템 모드에서는 프록시 서버를 환경 변수에서

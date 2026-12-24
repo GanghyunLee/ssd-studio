@@ -1,6 +1,9 @@
-import { Bot, Info, KeyRound, Package, Server, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
+import { NetworkSettingsPanel } from "@agent-loom/chat-ui";
+import { Bot, Info, KeyRound, Network, Package, Server, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { useBootstrap } from "../../state/catalog";
+import { usePreferences } from "../../state/preferences";
+import { useStudioDeps } from "../../state/StudioContext";
 import type { StudioUpdates } from "../../state/updates";
 import { Dialog } from "../ui/Dialog";
 import { AboutSettings } from "./AboutSettings";
@@ -11,11 +14,12 @@ import { GeneralSettings } from "./GeneralSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { SshHostsSettings } from "./SshHostsSettings";
 
-type SettingsSection = "general" | "ssh" | "environments" | "artifacts" | "providers" | "cli" | "about";
+type SettingsSection = "general" | "network" | "ssh" | "environments" | "artifacts" | "providers" | "cli" | "about";
 export type SettingsTarget = SettingsSection | "ssh-add" | { sshHostId: string };
 
 const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
   { id: "general", label: "일반", Icon: SlidersHorizontal },
+  { id: "network", label: "네트워크", Icon: Network },
   { id: "ssh", label: "SSH 호스트", Icon: KeyRound },
   { id: "environments", label: "실행 환경", Icon: Server },
   { id: "artifacts", label: "실행 파일", Icon: Package },
@@ -33,7 +37,10 @@ export interface SettingsDialogProps {
 /** Settings: a vertical tab list (roving tabindex) and the selected section's panel. */
 export function SettingsDialog({ initialTarget = "general", onClose, updates }: SettingsDialogProps) {
   const [target, setTarget] = useState(initialTarget);
+  const [networkSaving, setNetworkSaving] = useState(false);
   const { features } = useBootstrap();
+  const { fetch } = useStudioDeps();
+  const { resolvedTheme } = usePreferences();
   const sections = SECTIONS.filter(({ id }) => id !== "cli" || features.sds_cli);
   const addingSshHost = target === "ssh-add";
   const editingSshHost = typeof target === "object" ? target.sshHostId : undefined;
@@ -47,6 +54,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
   const panelId = (id: SettingsSection) => `${baseId}-panel-${id}`;
 
   function select(id: SettingsSection) {
+    if (networkSaving) return;
     setTarget(id);
     tabRefs.current[id]?.focus();
   }
@@ -79,6 +87,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
     <Dialog
       title="설정"
       onClose={onClose}
+      closeDisabled={networkSaving}
       size="lg"
       className="ss-settings"
       initialFocusRef={addingSshHost ? sshNameRef : initialTabRef}
@@ -101,6 +110,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
             type="button"
             role="tab"
             className="ss-settings__tab"
+            disabled={networkSaving}
             aria-selected={active === id}
             aria-controls={panelId(id)}
             tabIndex={active === id ? 0 : -1}
@@ -119,6 +129,8 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
         tabIndex={0}
       >
         {active === "general" && <GeneralSettings />}
+        {active === "network" && <NetworkSettingsPanel fetch={fetch} theme={resolvedTheme} restartTarget="앱"
+          onSavingChange={setNetworkSaving} />}
         {active === "ssh" && (
           <SshHostsSettings
             initialAddFormFocusRef={addingSshHost ? sshNameRef : undefined}

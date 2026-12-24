@@ -25,6 +25,7 @@ export interface DialogProps {
   /** Element focused on open; default: the first focusable element of the body. */
   initialFocusRef?: RefObject<HTMLElement | null>;
   className?: string;
+  closeDisabled?: boolean;
 }
 
 /**
@@ -40,6 +41,7 @@ export function Dialog({
   size = "md",
   initialFocusRef,
   className,
+  closeDisabled = false,
 }: DialogProps) {
   const titleId = useId();
   const descriptionId = useId();
@@ -68,7 +70,7 @@ export function Dialog({
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     if (event.key === "Escape") {
       event.stopPropagation();
-      onCloseRef.current();
+      if (!closeDisabled) onCloseRef.current();
       return;
     }
     if (event.key !== "Tab" || !panelRef.current) return;
@@ -89,7 +91,7 @@ export function Dialog({
     <div
       className="ss-dialog-scrim"
       onMouseDown={(event) => {
-        if (event.target === event.currentTarget) onCloseRef.current();
+        if (!closeDisabled && event.target === event.currentTarget) onCloseRef.current();
       }}
     >
       <div
@@ -106,7 +108,8 @@ export function Dialog({
           <h2 id={titleId} className="ss-dialog__title">
             {title}
           </h2>
-          <IconButton label="닫기" icon={<X size={16} aria-hidden />} onClick={() => onCloseRef.current()} />
+          <IconButton label="닫기" icon={<X size={16} aria-hidden />} disabled={closeDisabled}
+            onClick={() => onCloseRef.current()} />
         </header>
         {description && (
           <p id={descriptionId} className="ss-dialog__description">

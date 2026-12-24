@@ -81,6 +81,16 @@
   outline-offset: -3px;
 }
 
+.ss-settings__panel .aln-panel[data-theme] {
+  --aln-field: var(--ss-bg);
+  --aln-text: var(--ss-text);
+  --aln-muted: var(--ss-text-muted);
+  --aln-border: var(--ss-border-strong);
+  --aln-accent: var(--ss-accent);
+  --aln-accent-text: var(--ss-accent-text);
+  --aln-error: var(--ss-danger);
+}
+
 /* ---- Section header, groups, notices ----------------------------------------------------- */
 
 .ss-settings-head {

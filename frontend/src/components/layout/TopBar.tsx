@@ -1,10 +1,7 @@
-import { NetworkSettingsButton } from "@agent-loom/chat-ui";
 import { ChevronRight, Database, FileSpreadsheet, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
-import { usePreferences } from "../../state/preferences";
 import { useSelection } from "../../state/selection";
-import { useStudioDeps } from "../../state/StudioContext";
 import { IconButton } from "../ui/Button";
 import { Badge } from "../ui/Feedback";
 import { EnvironmentBadge } from "../terminal/environment";
@@ -38,8 +35,6 @@ export function TopBar({
 }: TopBarProps) {
   const { activeProject, activeWorkspace, activeTerminal } = useSelection();
   const events = useEventsConnection();
-  const { fetch } = useStudioDeps();
-  const { resolvedTheme } = usePreferences();
 
   function onStudioKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     const index = studios.findIndex(({ id }) => id === studio);
@@ -143,7 +138,6 @@ export function TopBar({
           <span className="ss-target__none">활성 터미널 없음</span>
         )}
       </div>}
-      <NetworkSettingsButton fetch={fetch} theme={resolvedTheme} restartTarget="앱" />
       <IconButton
         label={`${rightPanelLabel} 패널 ${rightCollapsed ? "열기" : "닫기"}`}
         ref={agentToggleRef}

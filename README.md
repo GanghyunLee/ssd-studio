@@ -27,7 +27,7 @@ GitHub API에 연결할 수 없거나 요청 한도에 도달하면 같은 버�
 
 자동 재시작을 지원하기 전의 배포본이나 소스 실행에서는 현재 Studio를 닫은 뒤 화면에 표시된 새 `ssd-studio.exe`를 수동으로 연다. `--data-dir`을 사용 중이면 같은 경로를 지정한다. 기존 릴리스에서 처음 옮길 때는 자동 재시작을 지원하는 배포본의 실행 파일을 바로가기에 지정한다. 이후에는 그 바로가기를 계속 사용할 수 있다.
 
-모든 Studio의 오른쪽 상단 **환경 설정**에서 프록시, 제외 주소와 인증서를 설정한다. 릴리스 확인과 ZIP 다운로드에도 이 설정이 적용된다. 저장된 설정이 없으면 시스템 프록시와 시스템 CA를 사용한다. Windows에서 저장 설정을 읽는 경로는 `%LOCALAPPDATA%\AgentLoom\network.json`이다. 비공개 저장소는 SSD Studio 시작 환경의 `SSD_STUDIO_GITHUB_TOKEN`에 해당 저장소의 Contents 읽기 권한이 있는 GitHub 토큰을 지정한다.
+모든 Studio의 **설정 → 네트워크**에서 프록시, 제외 주소와 인증서를 설정한다. 릴리스 확인과 ZIP 다운로드에도 이 설정이 적용된다. 저장된 설정이 없으면 시스템 프록시와 시스템 CA를 사용한다. Windows에서 저장 설정을 읽는 경로는 `%LOCALAPPDATA%\AgentLoom\network.json`이다. 비공개 저장소는 SSD Studio 시작 환경의 `SSD_STUDIO_GITHUB_TOKEN`에 해당 저장소의 Contents 읽기 권한이 있는 GitHub 토큰을 지정한다.
 
 ## 소스 개발·빌드 요구 사항
 
