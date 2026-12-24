@@ -208,7 +208,7 @@ def test_path_filter_keeps_unrelated_entries() -> None:
 
 
 def test_frozen_app_serves_bundled_frontend(monkeypatch, tmp_path: Path) -> None:
-    monkeypatch.delenv(entry.FRONTEND_DIST_ENV, raising=False)
+    monkeypatch.setenv(entry.FRONTEND_DIST_ENV, str(tmp_path / "old-dist"))
     monkeypatch.setattr(sys, "frozen", True, raising=False)
     monkeypatch.setattr(sys, "_MEIPASS", str(tmp_path), raising=False)
     assert entry._frontend_dist() == tmp_path / "frontend" / "dist"
@@ -219,3 +219,5 @@ def test_source_checkout_serves_repository_frontend(monkeypatch) -> None:
     monkeypatch.delattr(sys, "frozen", raising=False)
     root = Path(entry.__file__).resolve().parents[2]
     assert entry._frontend_dist() == root / "frontend" / "dist"
+    monkeypatch.setenv(entry.FRONTEND_DIST_ENV, str(root / "custom-dist"))
+    assert entry._frontend_dist() == root / "custom-dist"

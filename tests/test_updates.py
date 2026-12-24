@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import hashlib
 import io
+import runpy
 import sys
 from collections.abc import Callable
 from pathlib import Path
@@ -21,6 +22,35 @@ from tests.conftest import StudioFactory
 _INFO = "/api/studio/updates"
 _PREPARE = f"{_INFO}/prepare"
 _APPLY = f"{_INFO}/apply"
+
+
+def test_manual_and_update_archives_have_separate_roots_and_identical_files(tmp_path: Path):
+    source = tmp_path / "SSDStudio"
+    files = {
+        "ssd-studio.exe": b"gui",
+        "ssd-studio-console.exe": b"console",
+        "_internal/frontend/dist/index.html": b"Dev Studio",
+        "BUILD-INFO.txt": b"SSD Studio 0.0.10",
+    }
+    for path, data in files.items():
+        target = source / path
+        target.parent.mkdir(parents=True, exist_ok=True)
+        target.write_bytes(data)
+
+    build = runpy.run_path(str(Path(__file__).resolve().parents[1] / "packaging/build_exe.py"))
+    build["_write_archives"](source, "0.0.10", "abc1234")
+    update = tmp_path / "SSDStudio-0.0.10-abc1234-win-x64.zip"
+    manual = tmp_path / "SSDStudio-0.0.10-win-x64.zip"
+    assert updates._windows_zip(update.name, "0.0.10")
+    assert not updates._windows_zip(manual.name, "0.0.10")
+    for path, root in [(update, "SSDStudio"), (manual, "SSDStudio-0.0.10")]:
+        with ZipFile(path) as bundle:
+            assert sorted(bundle.namelist()) == sorted(f"{root}/{name}" for name in files)
+            for name, data in files.items():
+                assert bundle.read(f"{root}/{name}") == data
+
+    destination = tmp_path / "0.0.10-1"
+    assert publish_update(update, destination) == destination / "SSDStudio/ssd-studio.exe"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows 배포본")

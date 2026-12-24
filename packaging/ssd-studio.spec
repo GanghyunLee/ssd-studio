@@ -3,7 +3,10 @@
 #
 # 결과: dist\SSDStudio\ (GUI·콘솔 실행 파일과 공용 _internal\).
 
+import tomllib
 from pathlib import Path
+
+from PyInstaller.utils.win32 import versioninfo
 
 from PyInstaller.utils.hooks import collect_data_files, collect_dynamic_libs, copy_metadata, get_package_paths
 
@@ -72,6 +75,28 @@ for required in ("pymysql", "oracledb", "sqlglot.dialects.mysql", "sqlglot.diale
 
 pyz = PYZ(a.pure)
 
+version = tomllib.loads((ROOT / "pyproject.toml").read_text(encoding="utf-8"))["project"]["version"]
+version_parts = (*map(int, version.split(".")), 0)
+
+
+def windows_version(name):
+    fields = {
+        "FileDescription": "SSD Studio" if name == "ssd-studio" else "SSD Studio Console",
+        "FileVersion": version,
+        "OriginalFilename": name + ".exe",
+        "ProductName": "SSD Studio",
+        "ProductVersion": version,
+    }
+    strings = [versioninfo.StringStruct(key, value) for key, value in fields.items()]
+    return versioninfo.VSVersionInfo(
+        ffi=versioninfo.FixedFileInfo(filevers=version_parts, prodvers=version_parts),
+        kids=[
+            versioninfo.StringFileInfo([versioninfo.StringTable("040904B0", strings)]),
+            versioninfo.VarFileInfo([versioninfo.VarStruct("Translation", [1033, 1200])]),
+        ],
+    )
+
+
 executables = [
     EXE(
         pyz,
@@ -81,6 +106,7 @@ executables = [
         name=name,
         icon=str(ROOT / "packaging" / "ssd-studio.ico"),
         console=console,
+        version=windows_version(name),
         upx=False,
     )
     for name, console in (("ssd-studio", False), ("ssd-studio-console", True))

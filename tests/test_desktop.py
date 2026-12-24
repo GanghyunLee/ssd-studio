@@ -17,6 +17,46 @@ BOOTSTRAP = "http://127.0.0.1:8765/_studio/bootstrap/desktop-test"
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation flags")
+def test_server_hides_codex_sdk_processes_only(monkeypatch, tmp_path: Path) -> None:
+    from openai_codex import _runtime_requirements, client
+
+    cli = tmp_path / "codex.exe"
+    cli.touch()
+    launches = []
+
+    def capture(argv, **kwargs):
+        launches.append((argv, kwargs))
+        raise FileNotFoundError("mock CLI")
+
+    monkeypatch.setattr(subprocess, "Popen", capture)
+
+    async def serve(*, sockets):
+        sdk = client.CodexClient(client.CodexConfig(codex_bin=str(cli)))
+        with pytest.raises(FileNotFoundError, match="mock CLI"):
+            sdk.start()
+        probe = _runtime_requirements.CheckoutCapabilities(
+            command=(str(cli), "app-server"), cwd=str(tmp_path), env={}
+        )
+        with pytest.raises(ValueError, match="Could not inspect"):
+            _ = probe.fields
+        assert subprocess.Popen is capture
+        assert len(launches) == 2
+        (app, options), (schema, probe_options) = launches
+        assert app == [str(cli), "app-server", "--listen", "stdio://"]
+        assert options["creationflags"] == subprocess.CREATE_NO_WINDOW
+        assert all(options[channel] == subprocess.PIPE for channel in ("stdin", "stdout", "stderr"))
+        assert schema[:3] == [str(cli), "app-server", "generate-json-schema"]
+        assert probe_options["creationflags"] == subprocess.CREATE_NO_WINDOW
+
+    server = uvicorn.Server(uvicorn.Config("unused"))
+    monkeypatch.setattr(server, "serve", serve)
+    with entry._bind(0) as sock:
+        entry._serve(server, sock)
+    assert vars(client)["subprocess"] is subprocess
+    assert vars(_runtime_requirements)["subprocess"] is subprocess
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation flags")
 def test_server_hides_piped_claude_processes(monkeypatch) -> None:
     launches = []
     pipe = asyncio.subprocess.PIPE

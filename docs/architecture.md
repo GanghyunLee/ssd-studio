@@ -1272,11 +1272,14 @@ Frontend(vitest):
 
 `packaging/build_exe.py`가 PyInstaller(`packaging/ssd-studio.spec`, `build` 의존성 그룹)로 onedir 번들 `dist/SSDStudio/`(`ssd-studio.exe`, `ssd-studio-console.exe`, `_internal/`, `BUILD-INFO.txt`)과 zip(`SSDStudio-<버전>-<커밋>-win-x64.zip`)을 만든다. 두 실행 파일은 같은 `_internal/`과 SSD Studio 아이콘을 사용한다.
 
+- 수동 설치용 `SSDStudio-<버전>-win-x64.zip`은 버전별 `SSDStudio-<버전>/` 아래에 동일한 파일을 담는다. 구버전과 같은 위치에 압축을 풀어도 실행 파일과 화면 리소스가 섞이지 않는다. 기존 자동 업데이트는 커밋 해시를 포함한 ZIP과 고정 경로 `SSDStudio/ssd-studio.exe`를 계속 사용한다. `--no-zip`은 두 ZIP을 모두 생략한다.
+- Windows 창 제목에 실행 중인 앱 버전을 표시하고 시작 로그에 버전과 실행 파일 경로를 남긴다. Windows 탐색기의 실행 파일 속성에도 제품 버전과 파일 버전을 넣는다. 배포본은 포함된 프런트엔드를 사용한다. 소스 실행용 `SSD_STUDIO_FRONTEND_DIST` 환경 변수는 배포본에서 무시한다.
+
 | 항목 | 계약 |
 |---|---|
 | 진입점 | `packaging/launcher.py` → `ssd_studio.frozen.run()` → `ssd_studio.__main__.main()`. Windows x64 배포본은 기본으로 pywebview 내장 창을 연다. Windows 소스 실행은 `--desktop`으로 내장 창을 연다. `--browser`는 기본 브라우저, `--no-browser`는 서버만 실행한다. `--dev`는 기존 Vite 경로를 사용한다. |
 | 웹 엔진 | Windows 10/11 x64, .NET Framework 4.6.2 이상, Microsoft Edge WebView2 Evergreen Runtime이 필요하다. ZIP에는 pywebview와 WebView2 SDK DLL/로더가 들어간다. 런타임은 OS에서 제공하거나 사용자가 설치한다. [pywebview 엔진](https://pywebview.flowrl.com/guide/web_engine.html) · [Microsoft 배포 안내](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/distribution) |
-| 프론트엔드 | spec이 `frontend/dist`를 번들의 `frontend/dist`에 넣는다. `_frontend_dist()`는 `sys.frozen`이면 `sys._MEIPASS/frontend/dist`를 쓴다(`SSD_STUDIO_FRONTEND_DIST`가 우선) |
+| 프론트엔드 | spec이 `frontend/dist`를 번들의 `frontend/dist`에 넣는다. `_frontend_dist()`는 `sys.frozen`이면 `sys._MEIPASS/frontend/dist`를 쓴다(소스 실행에서만 `SSD_STUDIO_FRONTEND_DIST`가 우선) |
 | 프롬프트 | `ssd_studio/agent/prompts/*.md`를 데이터 파일로 넣는다(`importlib.resources`로 읽는다) |
 | ConPTY | pywinpty의 DLL과 실행 중에 띄우는 `OpenConsole.exe`·`winpty-agent.exe`를 `winpty/`에 넣는다 |
 | Claude·Codex | Python SDK만 패키징한다. 배포본에 `claude.exe`나 `codex.exe`가 들어가면 빌드가 실패한다. 실행 PC에 설치된 CLI와 로그인은 6장의 규칙을 따른다. |
@@ -1286,7 +1289,7 @@ Frontend(vitest):
 | 시작과 대체 경로 | 서버가 lifespan 시작과 루프백 소켓 등록을 완료한 뒤에 창을 연다. 포트 바인딩이나 서버 시작 실패는 원인과 로그 위치를 네이티브 대화 상자에 표시한다. WebView2가 없거나 초기화에 실패하면 해당 사유와 로그 위치를 표시하고, 사용자가 선택하면 이미 준비된 서버를 기본 브라우저로 연다. GUI 실행에서는 종료 대화 상자를 닫아 서버를 종료한다. 콘솔 실행에서는 Ctrl+C로 종료한다. |
 | 내장 창 종료 | 웹 화면을 시작한 뒤 창을 닫을 때는 터미널과 실행 작업 종료를 안내하고 확인받는다. 엔진 초기화 중에도 종료를 요청할 수 있다. 창은 종료 상태를 표시하고, 서버가 lifespan에서 Agent Hub, 터미널 및 Studio가 소유한 자식 프로세스를 정리하고 끝나면 닫힌다. Windows 콘솔 서버는 시작할 때 상속된 Ctrl+C 무시 설정을 해제하고 Ctrl+C를 정상 종료 요청으로 처리한다. 모든 모드에서 진행 중인 요청은 최대 5초간 기다린 뒤 남은 요청을 취소하고 lifespan 정리를 진행한다. |
 
-Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받는 `claude.exe` 자식 프로세스를 콘솔 창 없이 시작한다. CLI 버전 및 계정 조회와 SDK 모델 목록 조회에 같은 규칙을 적용한다. 사용자가 터미널에서 실행하는 명령은 ConPTY를 사용한다.
+Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받는 `claude.exe` 자식 프로세스를 콘솔 창 없이 시작한다. CLI 버전 및 계정 조회와 SDK 모델 목록 조회에 같은 규칙을 적용한다. 동기 방식인 Codex Python SDK의 `codex app-server`와 스키마 조회에도 `CREATE_NO_WINDOW`를 적용한다. 서버가 실행되는 동안 해당 SDK 모듈에서만 프로세스 생성 옵션을 변경한다. 사용자가 터미널에서 실행하는 명령은 ConPTY를 사용한다.
 
 빌드 확인에는 콘솔 실행 파일의 `--version`, WebView2 번들 파일과 Windows SSH 인증 초기화에 필요한 `win32timezone` 모듈 검사가 포함된다. 배포 검증에서는 ZIP을 풀어 내장 창 시작, 터미널 열기, 창 닫기, 같은 포트 재실행과 브라우저 대체를 확인한다. 저장한 직접 연결 SSH 호스트에 비밀번호로 한 번 로그인한 뒤 같은 연결에서 허용 디스크와 VM을 조회한다. 서명, 설치 프로그램, Linux 번들은 없다.
 

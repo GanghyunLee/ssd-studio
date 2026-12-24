@@ -14,10 +14,11 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
+from ssd_studio import __version__
 from ssd_studio.services.paths import make_private_dir
 
 _LOG = logging.getLogger(__name__)
-_TITLE = "SSD Studio"
+_TITLE = f"SSD Studio v{__version__}"
 _STARTUP_TIMEOUT_MS = 20_000
 # Microsoft Evergreen Runtime client ID, shared by the machine and user installations.
 _RUNTIME_KEY = r"SOFTWARE\Microsoft\EdgeUpdate\Clients\{F3017226-FE2A-4295-8BDF-00C3A9A7E4C5}"

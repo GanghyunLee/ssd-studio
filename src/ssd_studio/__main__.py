@@ -21,6 +21,7 @@ import threading
 import webbrowser
 from collections.abc import Callable, Iterator
 from contextlib import contextmanager
+from functools import partial
 from pathlib import Path
 from typing import Any
 
@@ -228,6 +229,7 @@ def _run_bound(
     if desktop and log_path is not None:
         profile = services.data_dir / "webview2"
         desktop_url = auth.desktop_bootstrap_url()
+        _LOG.info("SSD Studio v%s 실행 파일 %s", __version__, sys.executable)
         _LOG.info("내장 창 모드 http://%s:%d, 로그: %s", HOST, port, log_path)
         return _serve_desktop(server, sock, desktop_url, url, profile, log_path, trial=trial)
     if args.dev:
@@ -264,6 +266,31 @@ class _ReadyServer(uvicorn.Server):
 
 if sys.platform == "win32":
 
+    class _CodexSubprocess:
+        # openai-codex 0.179.0 starts a synchronous stdio server and probes its schema
+        # via run(). Neither CodexConfig nor the asyncio loop controls those calls.
+        def __init__(self) -> None:
+            self.Popen = partial(subprocess.Popen, creationflags=subprocess.CREATE_NO_WINDOW)
+            self.run = partial(subprocess.run, creationflags=subprocess.CREATE_NO_WINDOW)
+
+        def __getattr__(self, name: str) -> Any:
+            return getattr(subprocess, name)
+
+    @contextmanager
+    def _codex_without_console() -> Iterator[None]:
+        from openai_codex import _runtime_requirements, client
+
+        # Change only the SDK modules' local imports, never the shared subprocess module.
+        sdk = (client.__dict__, _runtime_requirements.__dict__)
+        previous = [module["subprocess"] for module in sdk]
+        try:
+            for module in sdk:
+                module["subprocess"] = _CodexSubprocess()
+            yield
+        finally:
+            for module, original in zip(sdk, previous, strict=True):
+                module["subprocess"] = original
+
     class _StudioProactorEventLoop(asyncio.ProactorEventLoop):
         async def subprocess_exec(
             self,
@@ -289,7 +316,8 @@ if sys.platform == "win32":
 def _serve(server: uvicorn.Server, sock: socket.socket) -> None:
     if sys.platform == "win32":
         # 서브프로세스(asyncio)와 ConPTY에는 Proactor 루프가 필요하다.
-        asyncio.run(server.serve(sockets=[sock]), loop_factory=_StudioProactorEventLoop)
+        with _codex_without_console():
+            asyncio.run(server.serve(sockets=[sock]), loop_factory=_StudioProactorEventLoop)
     else:
         asyncio.run(server.serve(sockets=[sock]))
 
@@ -423,13 +451,13 @@ def _write_redirect_page(url: str) -> Path:
 
 
 def _frontend_dist() -> Path:
-    override = os.environ.get(FRONTEND_DIST_ENV)
-    if override:
-        return Path(override)
     bundle = getattr(sys, "_MEIPASS", None)
     if getattr(sys, "frozen", False) and bundle:
         # PyInstaller 실행 파일: packaging/ssd-studio.spec이 frontend/dist를 번들에 넣는다.
         return Path(bundle) / "frontend" / "dist"
+    override = os.environ.get(FRONTEND_DIST_ENV)
+    if override:
+        return Path(override)
     # src/ssd_studio/__main__.py → 저장소 루트/frontend/dist
     return Path(__file__).resolve().parents[2] / "frontend" / "dist"
 

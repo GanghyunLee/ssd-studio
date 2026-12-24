@@ -21,7 +21,7 @@ Excel 탭에서 **열린 문서 찾기**를 눌러 연결한다. [사용 방법�
 
 ## Windows 테스트판 다운로드
 
-Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 `win-x64.zip`을 풀고 `SSDStudio\ssd-studio.exe`를 실행한다. 서버 준비가 끝나면 콘솔 창 없이 Studio가 내장 창에 열린다. Python, Node.js, uv 없이 실행할 수 있다.
+Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 수동 설치용 `SSDStudio-<버전>-win-x64.zip`을 새 폴더에 모두 풀고 `SSDStudio-<버전>\ssd-studio.exe`를 실행한다. 창 제목에 표시된 버전을 확인한다. 기존 바로가기를 사용하는 경우 새 실행 파일을 가리키도록 변경한다. 서버 준비가 끝나면 콘솔 창 없이 Studio가 내장 창에 열린다. Python, Node.js, uv 없이 실행할 수 있다.
 
 내장 창은 Windows 10/11 x64에서 .NET Framework 4.6.2 이상과 Microsoft Edge WebView2 Evergreen Runtime을 사용한다. 런타임이 없으면 Microsoft의 Evergreen Bootstrapper 또는 x64 Standalone Installer로 설치할 수 있다. 엔진을 사용할 수 없으면 오류 창에서 기본 브라우저로 열 수 있다. [Microsoft 다운로드](https://developer.microsoft.com/microsoft-edge/webview2/#download-section) · [pywebview 엔진 요구 사항](https://pywebview.flowrl.com/guide/web_engine.html)
 
@@ -105,7 +105,8 @@ uv run --group build python packaging/build_exe.py
 | `dist\SSDStudio\ssd-studio.exe` | 콘솔 창 없이 내장 창을 여는 실행 파일. `SSDStudio\` 폴더째 옮긴다 |
 | `dist\SSDStudio\ssd-studio-console.exe` | `--browser`, `--no-browser`, `--version` 등 콘솔을 사용하는 실행 파일 |
 | `dist\SSDStudio\BUILD-INFO.txt` | 버전, 빌드 시각, 두 저장소의 커밋, Codex·Claude Python SDK 및 pywebview 버전 |
-| `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 배포용 압축. 풀면 `SSDStudio\` 폴더가 나온다 |
+| `dist\SSDStudio-<버전>-win-x64.zip` | 수동 설치용. 풀면 `SSDStudio-<버전>\` 폴더가 나온다 |
+| `dist\SSDStudio-<버전>-<커밋>-win-x64.zip` | 앱 내 업데이트용. 기존 버전과 호환되는 `SSDStudio\` 폴더를 사용한다 |
 
 | 빌드 옵션 | 설명 |
 |---|---|

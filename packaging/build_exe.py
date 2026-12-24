@@ -10,7 +10,8 @@
 3. 확인: Claude·Codex CLI가 없는지 확인하고, 콘솔 실행 파일의 `--version`으로 시작 모듈을 검사한다
    (나중에 import하는 모듈과 빌드 PC에만 있는 시스템 DLL은 확인하지 못한다)
 4. `dist/SSDStudio/BUILD-INFO.txt`: 버전, 빌드 시각, 두 저장소의 커밋, Python SDK 버전
-5. 배포용 압축: `dist/SSDStudio-<버전>-<커밋>-win-x64.zip` (압축을 풀면 `SSDStudio/` 폴더가 나온다)
+5. 자동 업데이트용 `SSDStudio-<버전>-<커밋>-win-x64.zip`과 수동 설치용
+   `SSDStudio-<버전>-win-x64.zip`을 `dist/`에 만든다.
 
 Claude Code와 Codex는 실행 PC에 설치된 CLI를 사용한다.
 """
@@ -103,9 +104,7 @@ def main(argv: list[str] | None = None) -> int:
     )
 
     if not args.no_zip:
-        archive = DIST / f"{APP_NAME}-{__version__}-{commit}-win-x64.zip"
-        _zip(app_dir, archive)
-        print(f"\n배포 파일: {archive} ({archive.stat().st_size / 2**20:.0f} MiB)")
+        _write_archives(app_dir, __version__, commit)
     print(f"실행 파일: {exe}")
     return 0
 
@@ -167,15 +166,23 @@ def _check_webview_files(bundle: Path) -> None:
             raise SystemExit(f"WebView2 실행에 필요한 번들 파일이 없다: {entry}")
 
 
-def _zip(source: Path, archive: Path) -> None:
-    _step(f"압축: {archive.name}")
-    archive.unlink(missing_ok=True)
-    started = time.monotonic()
+def _write_archives(source: Path, version: str, commit: str) -> None:
+    # 기존 업데이트 클라이언트는 커밋이 있는 파일명과 고정된 SSDStudio/ 경로를 요구한다.
+    versioned = f"{APP_NAME}-{version}"
     files = sorted(path for path in source.rglob("*") if path.is_file())
-    with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
-        for path in files:
-            zf.write(path, (Path(source.name) / path.relative_to(source)).as_posix())
-    print(f"{len(files)}개 파일, {time.monotonic() - started:.0f}초", flush=True)
+    for label, name, root in (
+        ("자동 업데이트", f"{versioned}-{commit}", APP_NAME),
+        ("수동 설치", versioned, versioned),
+    ):
+        archive = source.parent / f"{name}-win-x64.zip"
+        _step(f"{label} 압축: {archive.name}")
+        archive.unlink(missing_ok=True)
+        started = time.monotonic()
+        with zipfile.ZipFile(archive, "w", compression=zipfile.ZIP_DEFLATED, compresslevel=6) as zf:
+            for path in files:
+                zf.write(path, (Path(root) / path.relative_to(source)).as_posix())
+        print(f"{len(files)}개 파일, {time.monotonic() - started:.0f}초", flush=True)
+        print(f"\n배포 파일: {archive} ({archive.stat().st_size / 2**20:.0f} MiB)")
 
 
 def _run(command: list[str]) -> None:
