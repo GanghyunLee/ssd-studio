@@ -1466,12 +1466,14 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   제목과 헤더를 구별하기 어려우면 행 번호를 요청한다. 헤더가 없으면 첫 데이터 행도
   보존하고 주소로만 조회한다. 헤더 없는 범위에 Excel 필터를 적용하지 않는다.
   빈 이름은 주소로만, 중복 이름은 주소로 구분한다. 중간 빈 열이 있어도 뒤 열은 밀리지
-  않는다. 단일 직사각형 범위, 256열과 전체 읽기 10만 셀 제한을 유지한다.
+  않는다. 사용 범위는 단일 직사각형으로 최대 1,000열이며 전체 읽기는 헤더 포함 10만 셀까지다.
+  기존 필터의 상태 확인과 복원에도 같은 1,000열 상한을 적용한다.
 - ExcelResult.header_row는 감지된 원본 행 번호(0은 헤더 없음, null은 시트 목록)다.
   조회 결과의 column_addresses는 출력 순서대로 원본 열 문자 또는 null을 담는다.
   columns 탐색 결과의 columns는 ["열 이름","주소"], 각 행은 [이름,주소 또는 null]이다.
   에이전트에는 names와 같은 순서의 addresses, header_row만 탐색 메타데이터로 추가한다.
-  셀 행은 보내지 않는다. UI는 열 주소와 헤더 행을 표시한다.
+  셀 행은 보내지 않는다. UI는 열 주소와 헤더 행을 표시한다. 결과의 **표**에서는 열 머리글
+  오른쪽 경계를 드래그하거나 키보드로 각 열의 표시 너비를 조절한다. 원본 문서는 변경하지 않는다.
 - services/excel_com.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
   headers:tuple[str,...])은 고정된 원본 범위와 헤더다. top,left,bottom은 UsedRange의
   실제 시작 행·시작 열·마지막 행이며 너비는 len(headers)다. ExcelGrid(layout:ExcelLayout,

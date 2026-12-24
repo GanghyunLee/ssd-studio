@@ -110,9 +110,16 @@
   text-align: left;
 }
 
-.excel-result-table :is(th, td) {
+.excel-result-fixed {
+  table-layout: fixed;
+}
+
+.excel-result-table table:not(.excel-result-fixed) :is(th, td) {
   min-width: 4.5rem;
   max-width: 24rem;
+}
+
+.excel-result-table :is(th, td) {
   border-right: 1px solid var(--ss-border);
   border-bottom: 1px solid var(--ss-border);
   padding: var(--ss-space-1) var(--ss-space-3);
@@ -123,6 +130,27 @@
   position: sticky;
   top: 0;
   background: var(--ss-surface);
+}
+
+.excel-result-resizer {
+  position: absolute;
+  inset: 0 0 0 auto;
+  width: 10px;
+  cursor: col-resize;
+  touch-action: none;
+  user-select: none;
+}
+
+.excel-result-resizer::after {
+  content: "";
+  position: absolute;
+  inset: 20% 2px;
+  border-inline: 1px solid var(--ss-border-strong);
+}
+
+.excel-result-resizer:is(:hover, :focus-visible, :active)::after {
+  border-color: var(--ss-accent);
+  background: var(--ss-accent-soft);
 }
 
 .excel-result-address {

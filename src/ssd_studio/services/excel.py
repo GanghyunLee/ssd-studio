@@ -22,6 +22,7 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.services.excel_columns import (
+    MAX_RANGE_COLUMNS,
     Address,
     Column,
     ColumnAddress,
@@ -242,8 +243,10 @@ def _cell(value: object) -> Cell:
 
 
 def _columns(layout: ExcelLayout) -> list[Column]:
-    if not 1 <= len(layout.headers) <= 256 or any(len(name) > 255 for name in layout.headers):
-        raise InvalidRequestError("최대 256열, 헤더 이름은 255자까지 지원합니다.")
+    if not 1 <= len(layout.headers) <= MAX_RANGE_COLUMNS or any(
+        len(name) > 255 for name in layout.headers
+    ):
+        raise InvalidRequestError(f"최대 {MAX_RANGE_COLUMNS}열, 헤더 이름은 255자까지 지원합니다.")
     return [Column(name, column_letter(layout.left + i)) for i, name in enumerate(layout.headers)]
 
 

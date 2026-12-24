@@ -185,6 +185,23 @@ async def test_book_and_column_metadata_do_not_read_rows(
     assert fake.calls == [("books",), ("sheets", BOOK), ("headers", BOOK, SHEET)]
 
 
+async def test_column_limit_and_wide_result_cell_cap(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, fake = excel
+    fake.data = [[f"Field {i}" for i in range(1000)], *[list(range(1000)) for _ in range(20)]]
+    inspect = ExcelPlan(action="columns", sheet=SHEET)
+    columns = await service.plan(BOOK, inspect)
+    assert len(columns.rows) == 1000
+    assert columns.rows[-1] == ["Field 999", "ALL"]
+    result = await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET, range="A:ALL"))
+    assert result.total == 20
+    assert len(result.rows) == 10
+    assert result.rows[-1] == list(range(1000))
+
+    fake.data[0].append("extra")
+    with pytest.raises(InvalidRequestError, match="1000열"):
+        await service.plan(BOOK, inspect)
+
+
 async def test_query_combines_conditions_and_preserves_projection_order(
     excel: tuple[ExcelService, FakeExcel],
 ) -> None:

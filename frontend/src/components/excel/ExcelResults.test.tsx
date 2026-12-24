@@ -13,6 +13,40 @@ const result: ExcelResult = {
 };
 
 describe("ExcelResults", () => {
+  it("resizes just the dragged column and keeps widths local to the result", () => {
+    const data = { ...result, column_addresses: ["A", "ALL"] };
+    const actions = { onInsert: vi.fn(), inserting: false, inserted: false };
+    const { rerender } = render(<ExcelResults result={data} {...actions} />);
+    fireEvent.click(screen.getByRole("tab", { name: "표" }));
+    const table = screen.getByRole("table");
+    const headers = within(table).getAllByRole("columnheader");
+    headers.forEach((cell, i) => {
+      vi.spyOn(cell, "getBoundingClientRect").mockReturnValue(new DOMRect(0, 0, 100 + i * 20, 30));
+    });
+    const handle = screen.getByRole("separator", { name: "ALL열 너비 조절" });
+    handle.setPointerCapture = vi.fn();
+    fireEvent.pointerDown(handle, { pointerId: 1, clientX: 220, button: 0 });
+    expect(handle.setPointerCapture).toHaveBeenCalledWith(1);
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 260 });
+    fireEvent.lostPointerCapture(handle, { pointerId: 1 });
+    fireEvent.pointerMove(handle, { pointerId: 1, clientX: 320 });
+    const widths = () => Array.from(table.querySelectorAll("col"), (col) => col.style.width);
+    expect(widths()).toEqual(["100px", "160px"]);
+    expect(table.style.width).toBe("260px");
+
+    const first = screen.getByRole("separator", { name: "A열 너비 조절" });
+    fireEvent.keyDown(handle, { key: "Home" });
+    expect(first).toHaveFocus();
+    fireEvent.keyDown(first, { key: "ArrowLeft" });
+    fireEvent.keyDown(first, { key: "End" });
+    expect(handle).toHaveFocus();
+    fireEvent.click(screen.getByRole("tab", { name: "차트" }));
+    fireEvent.click(screen.getByRole("tab", { name: "표" }));
+    expect(widths()).toEqual(["92px", "160px"]);
+    rerender(<ExcelResults result={{ ...data, id: "r2", chart: null }} {...actions} />);
+    expect(screen.getByRole("table").style.width).toBe("");
+  });
+
   it("labels duplicate and blank headers by absolute column, including when the query matches no rows", () => {
     render(<ExcelResults result={{
       ...result, chart: null, header_row: 12, column_addresses: ["C", "D", "AA", null],

@@ -282,9 +282,9 @@ def test_auto_scan_limit_and_width_checked_before_read(windows: Mock) -> None:
         client.headers(key, "Data")
     assert ws.UsedRange.Rows.Item.call_count == 32
     assert client.headers(key, "Data", header_row=36).header_row == 36
-    ws.UsedRange.Columns.Count = 257
+    ws.UsedRange.Columns.Count = 1001
     del ws.UsedRange.Value2
-    with pytest.raises(RuntimeError, match="256"):
+    with pytest.raises(RuntimeError, match="1000"):
         client.read(key, "Data")
 
 
@@ -322,6 +322,26 @@ def filter_sheet() -> Mock:
         "$A$1:$B$5": area("$A$1:$B$5"),
     }.__getitem__
     return ws
+
+
+def test_read_filter_and_undo_at_column_limit(windows: Mock) -> None:
+    ws = filter_sheet()
+    area = ws.UsedRange
+    headers = tuple(f"Field {i}" for i in range(1000))
+    area.Address = "$A$1:$ALL$2"
+    area.Rows.Count = 2
+    area.Columns.Count = ws.AutoFilter.Filters.Count = 1000
+    area.Rows.Item.return_value.Value2 = (headers,)
+    area.Value2 = (headers, tuple(range(1000)))
+    ws.Range.side_effect = {area.Address: area}.__getitem__
+    client, key = setup_sheet(windows, ws)
+    layout = client.headers(key, "Data")
+    assert layout.headers == headers
+    assert client.read(key, "Data") == ExcelGrid(layout, [list(range(1000))])
+    change = client.filter(key, "Data", {1000: ">0"}, expected_sheet=ws.key, expected_layout=layout)
+    area.AutoFilter.assert_called_once_with(1000, ">0")
+    client.undo(key, "Data", change, expected_sheet=ws.key)
+    assert not ws.AutoFilterMode
 
 
 def test_filter_uses_actual_header_bounds_and_relative_field(windows: Mock) -> None:

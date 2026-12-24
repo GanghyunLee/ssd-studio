@@ -9,6 +9,8 @@ from functools import wraps
 from typing import Any
 from uuid import uuid4
 
+from ssd_studio.services.excel_columns import MAX_RANGE_COLUMNS
+
 _XL_SHEET_VISIBLE = -1
 
 
@@ -44,8 +46,8 @@ def _layout(used: Any, header_row: int | None, *, read_data: bool = False) -> Ex
     top, left = int(used.Row), int(used.Column)
     height, width = int(used.Rows.Count), int(used.Columns.Count)
     bottom = top + height - 1
-    if used.Areas.Count != 1 or not 1 <= width <= 256:
-        raise _ExcelError("한 개의 직사각형 범위와 최대 256열만 지원합니다.")
+    if used.Areas.Count != 1 or not 1 <= width <= MAX_RANGE_COLUMNS:
+        raise _ExcelError(f"한 개의 직사각형 범위와 최대 {MAX_RANGE_COLUMNS}열만 지원합니다.")
     if header_row is not None and header_row != 0 and not top <= header_row <= bottom:
         raise _ExcelError("헤더 행 번호가 사용 범위를 벗어났습니다.")
     if read_data and height * width > 100_000:
@@ -170,7 +172,7 @@ def _filter_state(ws: Any) -> _FilterState:
     auto = ws.AutoFilter
     area = auto.Range
     count = auto.Filters.Count
-    if count != area.Columns.Count or not 1 <= count <= 256 or area.Areas.Count != 1:
+    if count != area.Columns.Count or not 1 <= count <= MAX_RANGE_COLUMNS or area.Areas.Count != 1:
         raise _ExcelError("기존 필터 범위를 안전하게 복원할 수 없습니다.")
     criteria = []
     for field in range(1, count + 1):
