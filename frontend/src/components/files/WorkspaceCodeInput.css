@@ -18,7 +18,8 @@
 
 .ss-file-editor__input,
 .ss-file-editor__highlight > code {
-  padding: var(--ss-space-3) var(--ss-space-4);
+  padding-block: var(--ss-space-3);
+  padding-inline: var(--ss-file-editor-padding-inline);
 }
 
 .ss-file-editor__input {

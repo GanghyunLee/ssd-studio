@@ -1,15 +1,15 @@
 import { Markdown } from "@agent-loom/chat-ui";
-import { Eye, FileText, RotateCw, Save, SquareTerminal, X } from "lucide-react";
+import { Eye, FileText, Pencil, RotateCw, Save, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { ApiError, type WorkspaceTextFile } from "../../api";
 import { usePreferences } from "../../state/preferences";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { basename } from "../paths";
-import { Button, IconButton } from "../ui/Button";
+import { IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
-import { LoadingBlock } from "../ui/Spinner";
+import { LoadingBlock, Spinner } from "../ui/Spinner";
 import { WorkspaceCodeInput } from "./WorkspaceCodeInput";
 
 export interface WorkspaceFileTabs {
@@ -165,7 +165,8 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
   const [saveError, setSaveError] = useState<unknown>(null);
   const [justSaved, setJustSaved] = useState(false);
   const [confirmReload, setConfirmReload] = useState(false);
-  const [showPreview, setShowPreview] = useState(false);
+  const [mode, setMode] = useState<"edit" | "preview">("edit");
+  const showPreview = mode === "preview";
   const isMarkdown = /\.(?:md|markdown|mdown|mkd)$/i.test(path);
   const previewId = `${id}-preview`;
 
@@ -233,15 +234,18 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
           {saving ? "저장 중…" : dirty ? "편집됨" : justSaved ? "저장됨" : saved ? "UTF-8" : ""}
         </span>
         {saved && isMarkdown && (
-          <Button size="sm" variant={showPreview ? "primary" : "secondary"} icon={<Eye size={14} aria-hidden />}
-            aria-pressed={showPreview} aria-controls={previewId} onClick={() => setShowPreview((show) => !show)}>
-            미리보기
-          </Button>
+          <div className="ss-file-editor__modes" role="group" aria-label="Markdown 표시 모드">
+            <IconButton size="sm" label="편집 모드" icon={<Pencil size={14} aria-hidden />}
+              aria-pressed={mode === "edit"} onClick={() => setMode("edit")} />
+            <IconButton size="sm" label="미리보기 모드" icon={<Eye size={14} aria-hidden />}
+              aria-pressed={showPreview} aria-controls={previewId} onClick={() => setMode("preview")} />
+          </div>
         )}
         <IconButton label="디스크에서 다시 읽기" size="sm" icon={<RotateCw size={14} aria-hidden />}
           disabled={saving || loading} onClick={requestReload} />
-        <Button size="sm" icon={<Save size={14} aria-hidden />} busy={saving} disabled={!canSave}
-          onClick={() => void save()} aria-keyshortcuts="Control+s Meta+s">저장</Button>
+        <IconButton size="sm" label="저장" title="저장 (Ctrl+S / Cmd+S)"
+          icon={saving ? <Spinner size={12} /> : <Save size={14} aria-hidden />}
+          aria-busy={saving || undefined} disabled={!canSave} onClick={() => void save()} aria-keyshortcuts="Control+s Meta+s" />
       </header>
       {load.error != null && <InlineError title="파일을 읽지 못했습니다" error={load.error} onRetry={saving ? undefined : requestReload} />}
       {saveError != null && <InlineError title={conflict ? "디스크의 파일이 변경되었습니다" : "파일을 저장하지 못했습니다"}

@@ -248,24 +248,38 @@
   font-size: var(--ss-text-sm);
 }
 
+.ss-file-editor__modes {
+  display: flex;
+  flex: none;
+  gap: 2px;
+  padding: 2px;
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+}
+
+.ss-file-editor__modes .ss-icon-button[aria-pressed="true"] {
+  background: var(--ss-accent);
+  color: var(--ss-accent-text);
+}
+
 .ss-file-editor__status {
   flex: none;
   color: var(--ss-text-muted);
   font-size: var(--ss-text-xs);
 }
 
+.ss-file-editor__document {
+  --ss-file-editor-padding-inline: var(--ss-space-4);
+}
+
 .ss-file-editor__preview {
   flex: 1;
   min-height: 0;
   overflow: auto;
-  padding: var(--ss-space-6) clamp(16px, 5%, 56px);
+  padding-block: var(--ss-space-6);
+  padding-inline: var(--ss-file-editor-padding-inline);
   font-size: var(--ss-text-lg);
   line-height: 1.65;
-}
-
-.ss-file-editor__preview > .alc-md {
-  max-width: 80ch;
-  margin-inline: auto;
 }
 
 .ss-file-editor__preview .alc-md-h1 {

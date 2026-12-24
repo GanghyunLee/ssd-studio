@@ -42,15 +42,18 @@ it("previews the current Markdown draft and keeps the view and source for each t
 
   const source = await screen.findByRole("textbox", { name: "파일 내용" });
   expect(source).toHaveValue(initialMarkdown);
-  const toggle = screen.getByRole("button", { name: "미리보기", pressed: false });
+  const modeGroup = screen.getByRole("group", { name: "Markdown 표시 모드" });
+  const editMode = within(modeGroup).getByRole("button", { name: "편집 모드", pressed: true });
+  const previewMode = within(modeGroup).getByRole("button", { name: "미리보기 모드", pressed: false });
   fireEvent.change(source, { target: { value: draft } });
-  toggle.focus();
+  previewMode.focus();
   await user.keyboard(" ");
 
-  expect(toggle).toHaveFocus();
-  expect(toggle).toHaveAttribute("aria-pressed", "true");
+  expect(previewMode).toHaveFocus();
+  expect(previewMode).toHaveAttribute("aria-pressed", "true");
+  expect(editMode).toHaveAttribute("aria-pressed", "false");
   const preview = screen.getByRole("region", { name: "Markdown 미리보기" });
-  expect(toggle).toHaveAttribute("aria-controls", preview.id);
+  expect(previewMode).toHaveAttribute("aria-controls", preview.id);
   expect(within(preview).getByRole("heading", { name: "Updated guide" })).toBeVisible();
   expect(within(preview).getByRole("list")).toHaveTextContent("Build the project");
   expect(within(preview).getByRole("link", { name: "Read the docs" })).toHaveAttribute("href", "https://example.com/docs");
@@ -59,18 +62,24 @@ it("previews the current Markdown draft and keeps the view and source for each t
   expect(screen.queryByRole("textbox", { name: "파일 내용" })).not.toBeInTheDocument();
   expect(onSaved).not.toHaveBeenCalled();
 
+  await user.click(previewMode);
+  expect(preview).toBeVisible();
+
   await user.click(screen.getByRole("tab", { name: textPath }));
   expect(screen.getByRole("textbox", { name: "파일 내용" })).toHaveValue("plain text");
-  expect(screen.queryByRole("button", { name: "미리보기" })).not.toBeInTheDocument();
+  expect(screen.queryByRole("group", { name: "Markdown 표시 모드" })).not.toBeInTheDocument();
   await user.click(screen.getByRole("tab", { name: "Guide.MD" }));
   expect(screen.getByRole("region", { name: "Markdown 미리보기" })).toBe(preview);
+  expect(previewMode).toHaveAttribute("aria-pressed", "true");
 
   await user.keyboard("{Control>}s{/Control}");
   await waitFor(() => expect(onSaved).toHaveBeenCalledTimes(1));
   expect(calls.find((call) => call.method === "PUT" && call.path === fileEndpoint)?.body)
     .toEqual({ text: draft, version: "v1" });
 
-  await user.click(toggle);
+  await user.click(editMode);
+  expect(editMode).toHaveAttribute("aria-pressed", "true");
+  expect(previewMode).toHaveAttribute("aria-pressed", "false");
   expect(screen.getByRole("textbox", { name: "파일 내용" })).toBe(source);
   expect(source).toHaveValue(draft);
   expect(screen.queryByRole("region", { name: "Markdown 미리보기" })).not.toBeInTheDocument();
