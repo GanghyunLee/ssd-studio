@@ -20,7 +20,17 @@ from ssd_studio.errors import UnavailableError
 from ssd_studio.services import db_driver
 from ssd_studio.services.db import DbService
 from ssd_studio.services.db_credentials import DbCredentials
-from ssd_studio.services.db_models import DbResult, DbSchema, DbSourceInput
+from ssd_studio.services.db_models import (
+    DbColumnMatch,
+    DbColumns,
+    DbIndex,
+    DbIndexColumn,
+    DbIndexes,
+    DbKey,
+    DbResult,
+    DbSchema,
+    DbSourceInput,
+)
 from ssd_studio.services.state import StateStore
 
 from .conftest import World, running_studio
@@ -138,6 +148,62 @@ async def test_authenticated_registration_confirmation_and_removal(
             fresh = (await client.post(f"{API}/drafts", json=body)).json()
             assert (await client.delete(f"{API}/sources/{key}")).status_code == 204
             assert (await client.get(f"{API}/drafts/{fresh['id']}")).status_code == 404
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+async def test_authenticated_metadata_requires_only_the_selected_source_and_filter(
+    world: World, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    connect, execute = MagicMock(), Mock()
+    monkeypatch.setattr(db_driver, "_connect", connect)
+    monkeypatch.setattr(db_driver, "execute_query", execute)
+    cursor = connect.return_value.cursor.return_value
+    cursor.__iter__.return_value = [("HISTORY",)]
+    cursor.fetchmany.side_effect = [
+        [("HISTORY", "SERIAL_NO", "VARCHAR", "제품 번호")],
+        [("SERIAL_NO", "VARCHAR", "NO" if engine == "mysql" else "N", "제품 번호", "이력")],
+        [("PK", 1, "SERIAL_NO", "PRIMARY KEY" if engine == "mysql" else "P", "PK")],
+        [("PK", 1, "SERIAL_NO", 0 if engine == "mysql" else "UNIQUE", None)],
+    ]
+    async with running_studio(world) as studio:
+        async with studio.client(login=False) as client:
+            for path in ("columns", "indexes"):
+                assert (await client.post(f"{API}/{path}", json={})).status_code == 401
+        async with studio.client() as client:
+            added = await client.post(f"{API}/sources", json={**SOURCE, "engine": engine})
+            target = {"source_id": added.raise_for_status().json()["id"]}
+            for path, field in (("columns", "search"), ("indexes", "table")):
+                endpoint = f"{API}/{path}"
+                other = "table" if field == "search" else "search"
+                for bad in (
+                    {},
+                    {field: "  "},
+                    {field: "a" * 257},
+                    {field: "T", other: "X"},
+                    {field: "T", "sql": SQL},
+                    {field: "T", "host": "other"},
+                ):
+                    assert (await client.post(endpoint, json=target | bad)).status_code == 422
+                unknown = {"source_id": "missing", field: "T"}
+                assert (await client.post(endpoint, json=unknown)).status_code == 404
+            connect.assert_not_called()
+            matches = await client.post(f"{API}/columns", json=target | {"search": "SeR"})
+            assert matches.raise_for_status().json()["columns"] == [
+                {
+                    "table": "HISTORY",
+                    "column": "SERIAL_NO",
+                    "type": "VARCHAR",
+                    "comment": "제품 번호",
+                }
+            ]
+            detail = target | {"table": "HISTORY"}
+            schema = (await client.post(f"{API}/schema", json=detail)).raise_for_status().json()
+            assert schema["table_comment"] == "이력" and schema["columns"][0]["nullable"] is False
+            keys = (await client.post(f"{API}/indexes", json=detail)).raise_for_status().json()
+            assert keys["primary_key"]["index_name"] == keys["indexes"][0]["name"] == "PK"
+            assert keys["indexes"][0]["unique"] is True and not keys["truncated"]
+    assert connect.call_count == 3
+    execute.assert_not_called()
 
 
 async def test_table_search_passes_literal_text_only_for_lists(
@@ -468,6 +534,19 @@ async def test_db_plan_rejects_invalid_combinations_before_access(
         DbPlan(action="schema", table="orders", search="ord"),
         DbPlan(action="schema", table="orders", search=""),
         DbPlan(action="schema", search="ord", sql=SQL),
+        DbPlan(action="schema", search="ord", sql=None),
+        DbPlan(action="schema", table=None, search="ord"),
+        DbPlan(action="columns"),
+        DbPlan(action="columns", search=""),
+        DbPlan(action="columns", search=" \t "),
+        DbPlan(action="columns", search="ord", table="orders"),
+        DbPlan(action="columns", search="ord", table=None),
+        DbPlan(action="columns", search="ord", sql=SQL),
+        DbPlan(action="indexes"),
+        DbPlan(action="indexes", table=" \t "),
+        DbPlan(action="indexes", table="orders", search="ord"),
+        DbPlan(action="indexes", table="orders", search=None),
+        DbPlan(action="indexes", table="orders", sql=SQL),
         DbPlan(action="relations"),
         DbPlan(action="relations", table="orders", search="ord"),
         DbPlan(action="relations", table="orders", sql=SQL),
@@ -482,6 +561,11 @@ async def test_db_plan_rejects_invalid_combinations_before_access(
         {"action": "execute", "sql": SQL},
         {"action": "relations", "table": ""},
         {"action": "schema", "search": "x" * 257},
+        {"action": "columns", "search": "x" * 257},
+        {"action": "columns", "search": "ord", "source_id": key},
+        {"action": "indexes", "table": ""},
+        {"action": "indexes", "table": "x" * 257},
+        {"action": "indexes", "table": "orders", "db_source_id": key},
         {"action": "schema", "source_id": key},
         {"action": "relations", "table": "orders", "db_source_id": key},
     ):
@@ -527,6 +611,94 @@ async def test_relation_budget_keeps_complete_keys_on_pinned_source(
     assert result["truncated"] and [r["constraint_name"] for r in result["relations"]] == ["fk_000"]
 
 
+async def test_column_and_index_budgets_keep_complete_items_on_pinned_source(
+    world: World, monkeypatch: pytest.MonkeyPatch, tool_ctx: ToolContext
+) -> None:
+    source = DbSourceInput.model_validate(SOURCE)
+    db = DbService(Mock(), world.services.state)
+    tool_ctx.run_client_context["db_source_id"] = db.register(source).id
+    tool_ctx.client_context["db_source_id"] = db.register(
+        source.model_copy(update={"name": "Other"})
+    ).id
+    tool_ctx.run_client_context["db_markdown"] = ["must-not-read.md"]
+    files = Mock()
+    tool = DbTool(db, files, Mock())
+
+    matches = [
+        DbColumnMatch(table=f"table_{i}", column="SERIAL_%", type="varchar", comment='漢\\"' * 170)
+        for i in range(60)
+    ]
+    column_metadata = DbColumns(engine="mysql", columns=matches)
+    columns = Mock(return_value=column_metadata)
+    monkeypatch.setattr(db_driver, "inspect_columns", columns)
+    encoded = await tool.run(DbPlan(action="columns", search="IAL_%"), tool_ctx)
+    found = DbColumns.model_validate_json(encoded)
+    assert len(encoded) <= 15000 and found.truncated
+    assert 0 < len(found.columns) < len(matches)
+    assert found.columns == matches[: len(found.columns)]
+    assert columns.call_args.args[0] is source
+    assert columns.call_args.kwargs == {"search": "IAL_%"}
+    assert "markdown" not in json.loads(encoded)
+
+    # A table comment stays intact even when JSON escaping expands the column comments.
+    connect = MagicMock()
+    monkeypatch.setattr(db_driver, "_connect", connect)
+    comment = '한글"\\' * 128
+    connect.return_value.cursor.return_value.fetchmany.return_value = [
+        (f"column_{n}", "varchar", "NO", comment, comment) for n in range(1000)
+    ]
+    encoded = await tool.run(DbPlan(action="schema", table="MANUFACTURE"), tool_ctx)
+    schema = DbSchema.model_validate_json(encoded)
+    assert len(encoded) <= 15000 and schema.truncated and schema.table_comment == comment
+    assert 0 < len(schema.columns) < 1000 and all(c.comment == comment for c in schema.columns)
+
+    pk = DbKey(name="pk", columns=["site_id", "serial_id"], index_name="physical_pk")
+    overlong_columns = ["x" * 128] * 150
+    uniques = [DbKey(name=f"unique_{i}", columns=["site_id", "external_id"]) for i in range(100)]
+    ordered_columns = [
+        DbIndexColumn(column="site_id", direction="ASC"),
+        DbIndexColumn(column="checked_at", direction="DESC"),
+    ]
+    secondary = [
+        DbIndex(name=f"index_{i}", unique=False, columns=ordered_columns) for i in range(200)
+    ]
+    index_metadata = DbIndexes(
+        engine="mysql",
+        table="MANUFACTURE",
+        primary_key=pk,
+        unique_keys=[DbKey(name="oversized_key", columns=overlong_columns), *uniques],
+        indexes=[
+            DbIndex(
+                name="oversized_index",
+                unique=True,
+                columns=[DbIndexColumn(column=column) for column in overlong_columns],
+            ),
+            *secondary,
+        ],
+    )
+    indexes = Mock(return_value=index_metadata)
+    monkeypatch.setattr(db_driver, "inspect_indexes", indexes)
+    plan = DbPlan(action="indexes", table="MANUFACTURE")
+    encoded = await tool.run(plan, tool_ctx)
+    found_indexes = DbIndexes.model_validate_json(encoded)
+    assert len(encoded) <= 15000 and found_indexes.truncated
+    assert found_indexes.primary_key == pk and found_indexes.unique_keys == uniques
+    assert 0 < len(found_indexes.indexes) < len(secondary)
+    assert found_indexes.indexes == secondary[: len(found_indexes.indexes)]
+    assert indexes.call_args.args[0] is source
+    assert indexes.call_args.kwargs == {"table": "MANUFACTURE"}
+
+    indexes.return_value = index_metadata.model_copy(
+        update={"primary_key": DbKey(name="pk", columns=overlong_columns)}
+    )
+    encoded = await tool.run(plan, tool_ctx)
+    found_indexes = DbIndexes.model_validate_json(encoded)
+    assert len(encoded) <= 15000 and found_indexes.truncated
+    assert found_indexes.primary_key is None and found_indexes.unique_keys == uniques
+    assert found_indexes.indexes == secondary[: len(found_indexes.indexes)]
+    files.read_file.assert_not_called()
+
+
 @pytest.mark.parametrize("standalone", [True, False])
 async def test_wire_only_selected_metadata_and_draft(
     world: World, monkeypatch: pytest.MonkeyPatch, standalone: bool
@@ -553,11 +725,18 @@ async def test_wire_only_selected_metadata_and_draft(
     connect = MagicMock()
     monkeypatch.setattr(db_driver, "_connect", connect)
     cursor = connect.return_value.cursor.return_value
+    required, optional = ("NO", "YES") if standalone else ("N", "Y")
     cursor.fetchmany.side_effect = [
         [("orders",)],
         [("order_items",)],
-        [("tenant", "int"), ("order_id", "int")],
-        [("shop", "int"), ("id", "int")],
+        [
+            ("tenant", "int", required, None, "Order lines"),
+            ("order_id", "int", required, "Order number", "Order lines"),
+        ],
+        [
+            ("shop", "int", required, None, None),
+            ("id", "int", optional, None, None),
+        ],
         [
             ("order_items", "tenant", "orders", "shop", "fk_order"),
             ("order_items", "order_id", "orders", "id", "fk_order"),
@@ -622,6 +801,14 @@ async def test_wire_only_selected_metadata_and_draft(
         assert search["tables"] == ["order_items"] and "markdown" not in search
         assert [c["name"] for c in items["columns"]] == ["tenant", "order_id"]
         assert [c["name"] for c in orders["columns"]] == ["shop", "id"]
+        assert items["table_comment"] == "Order lines"
+        assert items["columns"][1] == {
+            "name": "order_id",
+            "type": "int",
+            "nullable": False,
+            "comment": "Order number",
+        }
+        assert orders["columns"][1]["nullable"] is True
         assert not keys["truncated"]
         incoming, bill, ship = keys["relations"]
         assert incoming == {
@@ -640,6 +827,158 @@ async def test_wire_only_selected_metadata_and_draft(
         draft = (await client.get(f"{API}/drafts/{draft_id}")).raise_for_status().json()
         assert draft["source_id"] == key
         assert draft["sql"] == db_driver.validate_sql(source.engine, join_sql)
+
+
+async def test_wire_prepares_serial_number_inspection_and_defect_history(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    question = "제품 시리얼 번호로 제조 검사 결과와 불량 이력을 조회하는 SQL을 작성해 줘."
+    sql = (
+        "SELECT i.SERIAL_NO, i.INSPECTION_RESULT, d.DEFECT_CODE "
+        "FROM MFG_INSPECTIONS i LEFT JOIN DEFECT_HISTORY d "
+        "ON d.PLANT_ID = i.PLANT_ID AND d.INSPECTION_ID = i.INSPECTION_ID "
+        "WHERE i.SERIAL_NO = 'EXAMPLE-SERIAL'"
+    )
+    actions = [
+        {"action": "columns", "search": "SERIAL"},
+        {"action": "schema", "table": "MFG_INSPECTIONS"},
+        {"action": "relations", "table": "MFG_INSPECTIONS"},
+        {"action": "schema", "table": "DEFECT_HISTORY"},
+        {"action": "indexes", "table": "MFG_INSPECTIONS"},
+        {"action": "draft", "sql": sql},
+    ]
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Any:
+        count = sum(message["role"] == "tool" for message in messages)
+        if count < len(actions):
+            return _call(model, "db_plan", actions[count])
+        return _completion(model, {"content": "예시 시리얼 번호를 바꾼 뒤 초안을 확인하세요."})
+
+    connect = MagicMock()
+    monkeypatch.setattr(db_driver, "_connect", connect)
+    cursor = connect.return_value.cursor.return_value
+    cursor.fetchmany.side_effect = [
+        [("MFG_INSPECTIONS", "SERIAL_NO", "varchar", "제품 시리얼 번호")],
+        [
+            ("PLANT_ID", "int", "NO", None, "제조 검사 결과"),
+            ("INSPECTION_ID", "int", "NO", None, "제조 검사 결과"),
+            ("SERIAL_NO", "varchar", "NO", "제품 시리얼 번호", "제조 검사 결과"),
+            ("INSPECTION_RESULT", "varchar", "NO", "합격 여부", "제조 검사 결과"),
+        ],
+        [
+            ("DEFECT_HISTORY", "PLANT_ID", "MFG_INSPECTIONS", "PLANT_ID", "FK_INSPECTION"),
+            (
+                "DEFECT_HISTORY",
+                "INSPECTION_ID",
+                "MFG_INSPECTIONS",
+                "INSPECTION_ID",
+                "FK_INSPECTION",
+            ),
+        ],
+        [
+            ("PLANT_ID", "int", "NO", None, "불량 이력"),
+            ("INSPECTION_ID", "int", "NO", None, "불량 이력"),
+            ("DEFECT_CODE", "varchar", "YES", "불량 분류", "불량 이력"),
+        ],
+    ]
+    index_metadata = DbIndexes(
+        engine="mysql",
+        table="MFG_INSPECTIONS",
+        primary_key=DbKey(
+            name="PRIMARY", columns=["PLANT_ID", "INSPECTION_ID"], index_name="PRIMARY"
+        ),
+        indexes=[
+            DbIndex(
+                name="IX_SERIAL_INSPECTION",
+                unique=False,
+                columns=[
+                    DbIndexColumn(column="SERIAL_NO", direction="ASC"),
+                    DbIndexColumn(column="INSPECTION_ID", direction="DESC"),
+                ],
+            )
+        ],
+    )
+    inspect_indexes = Mock(return_value=index_metadata)
+    monkeypatch.setattr(db_driver, "inspect_indexes", inspect_indexes)
+    execute = Mock(side_effect=AssertionError("model cannot execute"))
+    monkeypatch.setattr(db_driver, "execute_query", execute)
+
+    async with (
+        _model_server(world, reply=reply) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        source_id = (
+            (await client.post(f"{API}/sources", json=SOURCE)).raise_for_status().json()["id"]
+        )
+        base = "/db-agent/_standalone/local/api/sessions"
+        session_id = (await client.post(base)).raise_for_status().json()["id"]
+        call = studio.stream(
+            f"{base}/{session_id}/messages",
+            {
+                "content": question,
+                "options": {"model": "selected-model"},
+                "client_context": {"db_source_id": source_id},
+            },
+        )
+        await asyncio.wait_for(call.start(), 10)
+        assert call.events[-1]["type"] == "run_completed", call.text
+        assert len(requests) == len(actions) + 1
+        assert requests[0]["messages"][-1]["content"] == question
+        assert all(set(_wire_tools(request)) == {"db_plan"} for request in requests)
+        assert all(source_id not in repr(request) for request in requests)
+        assert all("hidden" not in repr(request) for request in requests)
+        reads = [c for c in cursor.execute.call_args_list if c.args[0].startswith("SELECT")]
+        assert [c.args[1] for c in reads] == [
+            ("SERIAL",),
+            ("MFG_INSPECTIONS",),
+            ("MFG_INSPECTIONS", "MFG_INSPECTIONS"),
+            ("DEFECT_HISTORY",),
+        ]
+        assert inspect_indexes.call_args.args[0] is connect.call_args.args[0]
+        assert inspect_indexes.call_args.kwargs == {"table": "MFG_INSPECTIONS"}
+        results = [
+            json.loads(event["content"])
+            for event in call.events
+            if event["type"] == "tool_call_completed"
+        ]
+        matches, inspections, relations, defects, indexes, draft_output = results
+        assert matches["columns"] == [
+            {
+                "table": "MFG_INSPECTIONS",
+                "column": "SERIAL_NO",
+                "type": "varchar",
+                "comment": "제품 시리얼 번호",
+            }
+        ]
+        assert inspections["table_comment"] == "제조 검사 결과"
+        assert defects["table_comment"] == "불량 이력"
+        assert defects["columns"][-1] == {
+            "name": "DEFECT_CODE",
+            "type": "varchar",
+            "nullable": True,
+            "comment": "불량 분류",
+        }
+        assert relations["relations"] == [
+            {
+                "constraint_name": "FK_INSPECTION",
+                "table": "DEFECT_HISTORY",
+                "referenced_table": "MFG_INSPECTIONS",
+                "columns": [
+                    {"column": "PLANT_ID", "referenced_column": "PLANT_ID"},
+                    {"column": "INSPECTION_ID", "referenced_column": "INSPECTION_ID"},
+                ],
+            }
+        ]
+        assert indexes == index_metadata.model_dump()
+        draft_id = draft_output["draft_id"]
+        draft = (await client.get(f"{API}/drafts/{draft_id}")).raise_for_status().json()
+        assert draft == {
+            "id": draft_id,
+            "source_id": source_id,
+            "sql": db_driver.validate_sql("mysql", sql),
+        }
+        execute.assert_not_called()
 
 
 async def test_network_ui_and_per_connection_policy(

@@ -1,15 +1,32 @@
-import { act, screen, waitFor } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
-import { renderStudio } from "../../test/harness";
+import type { DbColumns, DbIndexes, DbSchema } from "../../api/studio";
+import { jsonResponse, renderStudio } from "../../test/harness";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 
 const schema = "/api/studio/db/schema";
-const list = { engine: "mysql", tables: ["orders", "invoices"], columns: [], truncated: false };
-const fields = { ...list, tables: [], columns: [{ name: "Order ID", type: "INT" }, { name: "qty", type: "INT" }] };
-const search = () => screen.getByRole("searchbox", { name: "테이블 검색" });
+const columnSearch = "/api/studio/db/columns";
+const indexPath = "/api/studio/db/indexes";
+const list: DbSchema = { engine: "mysql", tables: ["orders", "invoices"], table_comment: null, columns: [], truncated: false };
+const fields: DbSchema = { ...list, tables: [], columns: [
+  { name: "Order ID", type: "INT", nullable: false, comment: null },
+  { name: "qty", type: "INT", nullable: true, comment: null },
+] };
+const emptyIndexes: DbIndexes = {
+  engine: "mysql", table: "orders", primary_key: null, unique_keys: [], indexes: [], truncated: false,
+};
+const search = (name = "테이블 검색") => screen.getByRole("searchbox", { name });
+const mode = () => screen.getByRole("combobox", { name: "검색 대상" });
 const picker = () => screen.findByRole("combobox", { name: "테이블" });
+const showIndexes = () => screen.getByRole("button", { name: "키·인덱스 보기" });
+
+function defer() {
+  let release!: () => void;
+  const pending = new Promise<void>((resolve) => { release = resolve; });
+  return { pending, release };
+}
 
 function Harness({ onPreview }: { onPreview: (table: string) => void }) {
   const [source, setSource] = useState("s1");
@@ -134,5 +151,229 @@ describe("DB schema browser", () => {
     expect(button).toBeDisabled();
     expect(search()).toBeDisabled();
     expect(await picker()).toBeDisabled();
+  });
+
+  it("renders comments as text and distinguishes all three NULL states in column order", async () => {
+    const user = userEvent.setup();
+    const longComment = `<strong>${"가".repeat(470)}</strong>\n둘째 줄…`;
+    const detail: DbSchema = { ...fields, table_comment: longComment, truncated: true, columns: [
+      { ...fields.columns[0]!, comment: "주문 번호" }, fields.columns[1]!,
+      { name: "note", type: "TEXT", nullable: null, comment: longComment },
+    ] };
+    renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
+      [`POST ${schema}`]: ({ body }: { body: { table?: string } }) => body.table ? detail : list,
+    } });
+    await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
+    await user.selectOptions(await picker(), "orders");
+    const columns = await screen.findByRole("table", { name: "orders 열" });
+    expect(screen.getByText("테이블 설명")).toBeVisible();
+    expect(screen.getAllByText(/<strong>/)).toHaveLength(2);
+    expect(columns.querySelector("strong")).toBeNull();
+    const rows = within(columns).getAllByRole("row").slice(1);
+    const expectedCells = [
+      ["Order ID", "INT", "허용 안 함", "주문 번호"], ["qty", "INT", "허용", "—"],
+      ["note", "TEXT", "미확인", /<strong>/],
+    ];
+    expect(rows).toHaveLength(expectedCells.length);
+    for (const [index, names] of expectedCells.entries()) {
+      const row = rows[index]!;
+      expect(within(row).getAllByRole("cell")).toEqual(names.map((name) => within(row).getByRole("cell", { name })));
+    }
+    expect(screen.getByRole("status")).toHaveTextContent("열 또는 설명의 일부가 생략되었거나 설명이 잘렸습니다.");
+  });
+
+  it("searches literal column names across tables and highlights the exact selected detail row", async () => {
+    const user = userEvent.setup();
+    const response: DbColumns = { engine: "oracle", truncated: true, columns: [
+      { table: "orders", column: "ID%_", type: "INT", comment: "주문 번호" },
+      { table: "orders", column: "customer_id%_", type: "INT", comment: null },
+      { table: "invoices", column: "ID%_", type: "INT", comment: null },
+    ] };
+    const { calls } = renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
+      [`POST ${columnSearch}`]: ({ body }: { body: { search: string } }) => body.search === "id%_"
+        ? response : { ...response, columns: [], truncated: false },
+      [`POST ${schema}`]: ({ body }: { body: { table: string } }) => ({ ...fields, columns: response.columns
+        .filter(({ table }) => table === body.table)
+        .map(({ column, type, comment }) => ({ name: column, type, comment, nullable: true })) }),
+    } });
+    await user.selectOptions(mode(), "column");
+    const input = search("열 검색");
+    expect(screen.getByText("열 이름의 일부를 입력하세요.")).toBeVisible();
+    await user.type(input, "  ");
+    expect(calls.filter(({ path }) => path === columnSearch)).toHaveLength(0);
+    await user.clear(input);
+    await user.type(input, "id%_");
+    expect(screen.getByRole("status")).toHaveTextContent("열 검색 중");
+    const matches = await screen.findByRole("list", { name: "열 검색 결과" });
+    expect(screen.getByText("열 검색 결과의 일부가 생략되었거나 설명이 잘렸습니다.")).toBeVisible();
+    const order = within(matches).getByRole("button", { name: "orders · ID%_" });
+    const second = within(matches).getByRole("button", { name: "orders · customer_id%_" });
+    const invoice = within(matches).getByRole("button", { name: "invoices · ID%_" });
+    expect(order).toHaveTextContent("주문 번호");
+    await user.click(order);
+    const orders = await screen.findByRole("table", { name: "orders 열" });
+    expect(within(orders).getByRole("row", { name: /^ID%_/ })).toHaveAttribute("aria-current", "true");
+    await user.click(second);
+    expect(order).not.toHaveAttribute("aria-current");
+    expect(second).toHaveAttribute("aria-current", "true");
+    expect(within(orders).getByRole("row", { name: /^ID%_/ })).not.toHaveAttribute("aria-current");
+    expect(within(orders).getByRole("row", { name: /^customer_id%_/ })).toHaveAttribute("aria-current", "true");
+    await user.click(invoice);
+    const invoices = await screen.findByRole("table", { name: "invoices 열" });
+    expect(orders).not.toBeInTheDocument();
+    expect(within(invoices).getByRole("row", { name: /^ID%_/ })).toHaveAttribute("aria-current", "true");
+    await user.type(input, "x");
+    expect(invoices).not.toBeInTheDocument();
+    expect(await screen.findByText("검색 결과가 없습니다.")).toBeVisible();
+    expect(calls.filter(({ path }) => path.startsWith("/api/studio/db/")).map(({ path, body }) => ({ path, body }))).toEqual([
+      { path: columnSearch, body: { source_id: "s1", search: "id%_" } },
+      { path: schema, body: { source_id: "s1", table: "orders" } },
+      { path: schema, body: { source_id: "s1", table: "invoices" } },
+      { path: columnSearch, body: { source_id: "s1", search: "id%_x" } },
+    ]);
+  });
+
+  it("retries column-search errors and discards late results after editing, changing mode or changing source", async () => {
+    const user = userEvent.setup();
+    const old = defer();
+    let attempts = 0;
+    const { calls } = renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
+      [`POST ${columnSearch}`]: async ({ body }: { body: { search: string } }) => {
+        if (body.search === "q2" && ++attempts === 1) {
+          return jsonResponse({ error: { code: "db_error", message: "열 조회에 실패했습니다." } }, 503);
+        }
+        if (body.search !== "q2") await old.pending;
+        return { engine: "mysql", columns: [{ table: body.search === "q2" ? "current" : "obsolete",
+          column: "qty", type: "INT", comment: null }], truncated: false };
+      },
+      [`POST ${schema}`]: { ...list, tables: ["table-search"] },
+    } });
+    const requests = () => calls.filter(({ path }) => path === columnSearch);
+    await user.selectOptions(mode(), "column");
+    await user.type(search("열 검색"), "q");
+    await waitFor(() => expect(requests()).toHaveLength(1));
+    await user.type(search("열 검색"), "2");
+    expect(requests()[0]?.signal?.aborted).toBe(true);
+    expect(await screen.findByRole("alert")).toHaveTextContent("열 조회에 실패했습니다.");
+    await user.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByRole("button", { name: "current · qty" })).toBeVisible();
+    await user.type(search("열 검색"), "3");
+    await waitFor(() => expect(requests()).toHaveLength(4));
+    await user.selectOptions(mode(), "table");
+    expect(requests()[3]?.signal?.aborted).toBe(true);
+    expect(search()).toHaveValue("q23");
+    expect(await screen.findByRole("option", { name: "table-search" })).toBeVisible();
+    await user.selectOptions(mode(), "column");
+    await waitFor(() => expect(requests()).toHaveLength(5));
+    await user.click(screen.getByText("소스 변경"));
+    expect(requests()[4]?.signal?.aborted).toBe(true);
+    await act(async () => old.release());
+    expect(mode()).toHaveValue("table");
+    expect(search()).toHaveValue("");
+    expect(screen.queryByRole("button", { name: /obsolete/ })).toBeNull();
+  });
+
+  it("explains when a matched column is outside the loaded details", async () => {
+    const user = userEvent.setup();
+    renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
+      [`POST ${columnSearch}`]: { engine: "mysql", truncated: false, columns: [
+        { table: "orders", column: "tail_column", type: "INT", comment: null },
+      ] },
+      [`POST ${schema}`]: { ...fields, truncated: true },
+    } });
+    await user.selectOptions(mode(), "column");
+    await user.type(search("열 검색"), "tail");
+    await user.click(await screen.findByRole("button", { name: "orders · tail_column" }));
+    expect(await screen.findByText("tail_column 열이 현재 상세 목록에 없습니다.")).toBeVisible();
+    expect(within(screen.getByRole("table", { name: "orders 열" })).queryByRole("row", { current: true })).toBeNull();
+  });
+
+  it("loads key and index metadata on demand, retries failure and preserves ordered columns and directions", async () => {
+    const user = userEvent.setup();
+    const first = defer();
+    let attempts = 0;
+    const metadata: DbIndexes = { ...emptyIndexes, primary_key: { name: "pk", columns: ["Order ID", "qty"], index_name: "backing_pk" },
+      unique_keys: [{ name: "uq", columns: ["qty", "Order ID"], index_name: "unique_index" }],
+      indexes: [{ name: "unique_index", unique: true, columns: [
+        { column: "qty", direction: "DESC" }, { column: "Order ID", direction: "ASC" },
+        { column: "note", direction: null },
+      ] }], truncated: true,
+    };
+    const { calls } = renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
+      [`POST ${schema}`]: ({ body }: { body: { table?: string } }) => body.table ? fields : list,
+      [`POST ${indexPath}`]: async () => {
+        if (++attempts > 1) return metadata;
+        await first.pending;
+        return jsonResponse({ error: { code: "db_error", message: "인덱스 조회에 실패했습니다." } }, 503);
+      },
+    } });
+    await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
+    await user.selectOptions(await picker(), "orders");
+    expect(await screen.findByRole("table", { name: "orders 열" })).toBeVisible();
+    expect(calls.filter(({ path }) => path === indexPath)).toHaveLength(0);
+    await user.click(showIndexes());
+    const panel = screen.getByRole("region", { name: "키·인덱스" });
+    expect(within(panel).getByRole("status")).toHaveTextContent("키·인덱스 불러오는 중");
+    await act(async () => first.release());
+    expect(await within(panel).findByRole("alert")).toHaveTextContent("인덱스 조회에 실패했습니다.");
+    await user.click(within(panel).getByRole("button", { name: "다시 시도" }));
+    expect(await within(panel).findByRole("heading", { name: "기본 키" })).toBeVisible();
+    expect(within(panel).getByRole("heading", { name: "고유 제약 조건" })).toBeVisible();
+    expect(within(panel).getByRole("heading", { name: "인덱스" })).toBeVisible();
+    expect(within(panel).getByText("backing_pk").parentElement).toHaveTextContent("지원 인덱스 backing_pk");
+    expect(within(panel).getByText("고유")).toBeVisible();
+    const orderedColumns = (name: string) => within(within(panel).getByRole("list", { name })).getAllByRole("listitem")
+      .map((item) => item.textContent);
+    expect(orderedColumns("pk 열")).toEqual(["Order ID", "qty"]);
+    expect(orderedColumns("uq 열")).toEqual(["qty", "Order ID"]);
+    expect(orderedColumns("unique_index 열")).toEqual(["qty DESC", "Order ID ASC", "note 방향 미확인"]);
+    expect(within(panel).getByRole("status")).toHaveTextContent("조회 한도나 지원 범위로 인해 일부 키 또는 인덱스가 생략되었습니다.");
+    expect(calls.filter(({ path }) => path === indexPath).map(({ body }) => body)).toEqual([
+      { source_id: "s1", table: "orders" }, { source_id: "s1", table: "orders" },
+    ]);
+    expect(calls.some(({ path }) => path.endsWith("/execute"))).toBe(false);
+  });
+
+  it("distinguishes complete and partial empty indexes and drops requests when the table, search or source changes", async () => {
+    const user = userEvent.setup();
+    const previous = defer();
+    let visits = 0;
+    const { calls } = renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
+      [`POST ${schema}`]: ({ body }: { body: { table?: string } }) => body.table ? fields : list,
+      [`POST ${indexPath}`]: async ({ body }: { body: { table: string } }) => {
+        if (body.table === "invoices") return { ...emptyIndexes, table: body.table };
+        if (++visits === 2) return { ...emptyIndexes, truncated: true };
+        await previous.pending;
+        return { ...emptyIndexes, primary_key: { name: "obsolete_key", columns: ["qty"], index_name: null } };
+      },
+    } });
+    const requests = () => calls.filter(({ path }) => path === indexPath);
+    await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
+    await user.selectOptions(await picker(), "orders");
+    await user.click(showIndexes());
+    await user.selectOptions(await picker(), "invoices");
+    expect(requests()[0]?.signal?.aborted).toBe(true);
+    expect(screen.queryByRole("region", { name: "키·인덱스" })).toBeNull();
+    await user.click(showIndexes());
+    const complete = screen.getByRole("region", { name: "키·인덱스" });
+    expect(await within(complete).findByText("기본 키가 없습니다.")).toBeVisible();
+    expect(within(complete).getByText("고유 제약 조건이 없습니다.")).toBeVisible();
+    expect(within(complete).getByText("인덱스가 없습니다.")).toBeVisible();
+    await user.selectOptions(await picker(), "orders");
+    await user.click(showIndexes());
+    const partial = screen.getByRole("region", { name: "키·인덱스" });
+    expect(await within(partial).findByText(/지원 범위로 인해/)).toBeVisible();
+    expect(within(partial).queryByText(/없습니다/)).toBeNull();
+    await user.click(screen.getByRole("button", { name: "키·인덱스 닫기" }));
+    await user.click(showIndexes());
+    await user.type(search(), "o");
+    expect(requests()[3]?.signal?.aborted).toBe(true);
+    await user.selectOptions(await picker(), "orders");
+    await user.click(showIndexes());
+    await user.click(screen.getByText("소스 변경"));
+    expect(requests()[4]?.signal?.aborted).toBe(true);
+    await act(async () => previous.release());
+    expect(screen.queryByRole("region", { name: "키·인덱스" })).toBeNull();
+    expect(screen.queryByText("obsolete_key")).toBeNull();
   });
 });

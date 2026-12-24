@@ -2,12 +2,19 @@ import socket
 import ssl
 from unittest.mock import MagicMock, call, patch
 
+import oracledb
+import pymysql
 import pytest
 from pydantic import SecretStr, ValidationError
 
 from ssd_studio.errors import InvalidRequestError, UnavailableError
 from ssd_studio.services import db_driver as driver
 from ssd_studio.services.db_models import DbEngine, DbNetwork, DbSourceInput
+
+ORACLE_SCOPE = (
+    "NLSSORT(SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), 'NLS_SORT=BINARY') "
+    "= NLSSORT(USER, 'NLS_SORT=BINARY')"
+)
 
 
 def source(engine: DbEngine = "mysql", tls: bool = True) -> DbSourceInput:
@@ -113,7 +120,7 @@ def test_schema_uses_bound_name_and_errors_hide_driver_details(engine: DbEngine)
     with patch.object(driver, "_connect") as connect:
         conn = connect.return_value
         cursor = conn.cursor.return_value
-        cursor.fetchmany.return_value = [("id", "NUMBER")]
+        cursor.fetchmany.return_value = [("id", "NUMBER", None, None, None)]
         schema = driver.inspect_schema(source(engine), network(), table)
         assert schema.columns[0].name == "id"
         sql, params = cursor.execute.call_args.args
@@ -123,6 +130,131 @@ def test_schema_uses_bound_name_and_errors_hide_driver_details(engine: DbEngine)
             driver.test_connection(source(engine), network())
         assert "password1" not in str(error.value)
         assert conn.rollback.call_count == conn.close.call_count == 2
+
+
+@pytest.mark.parametrize(("engine", "yes", "no"), [("mysql", "YES", "NO"), ("oracle", "Y", "N")])
+def test_schema_reads_comments_nullability_and_exact_table_in_one_query(
+    engine: DbEngine, yes: str, no: str
+) -> None:
+    table = "주문Orders"
+    identifier_comment = "주문 식별자 %_ '\"\n다음 줄"
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.fetchmany.return_value = [
+            ("주문번호", "NUMBER", no, identifier_comment, "최근 주문"),
+            ("날짜", "DATE", yes, "  \t", "최근 주문"),
+            ("메모", "VARCHAR", "unexpected", "설" * 512, "최근 주문"),
+            ("설명", "VARCHAR", None, None, "최근 주문"),
+        ]
+        schema = driver.inspect_schema(source(engine), network(), table)
+
+    assert schema.table_comment == "최근 주문" and not schema.truncated
+    assert [column.name for column in schema.columns] == ["주문번호", "날짜", "메모", "설명"]
+    assert [column.nullable for column in schema.columns] == [False, True, None, None]
+    assert [column.comment for column in schema.columns] == [
+        identifier_comment,
+        None,
+        "설" * 512,
+        None,
+    ]
+    reads = [c for c in cursor.execute.call_args_list if c.args[0].startswith("SELECT")]
+    assert len(reads) == 1
+    sql, params = reads[0].args
+    assert params == (table,) and table not in sql
+    if engine == "mysql":
+        assert "c.COLUMN_COMMENT, t.TABLE_COMMENT" in sql
+        assert "c.IS_NULLABLE" in sql and "information_schema.TABLES" in sql
+        assert "CAST(t.TABLE_NAME AS BINARY) = CAST(c.TABLE_NAME AS BINARY)" in sql
+        assert "CAST(c.TABLE_NAME AS BINARY) = CAST(%s AS BINARY)" in sql
+        assert "ORDER BY c.ORDINAL_POSITION LIMIT 1001" in sql
+    else:
+        assert "c.NULLABLE" in sql
+        assert "SYS.USER_TAB_COMMENTS" in sql and "SYS.USER_COL_COMMENTS" in sql
+        assert "SYS.USER_TABLES" in sql and "SYS.USER_TAB_COLUMNS" in sql
+        assert ORACLE_SCOPE in sql
+        assert "NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(:1, 'NLS_SORT=BINARY')" in sql
+        assert "ORDER BY c.COLUMN_ID FETCH FIRST 1001 ROWS ONLY" in sql
+    cursor.fetchmany.assert_called_once_with(1001)
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_schema_does_not_mix_case_sensitive_table_names(engine: DbEngine) -> None:
+    catalog = [
+        ("Orders", ("existing", "NUMBER", None, None, " \t")),
+        ("orders", ("other", "NUMBER", None, "다른 열", "다른 테이블")),
+    ]
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        exact_comparison = (
+            "CAST(c.TABLE_NAME AS BINARY) = CAST(%s AS BINARY)"
+            if engine == "mysql"
+            else "NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(:1, 'NLS_SORT=BINARY')"
+        )
+
+        def fetch(count: int) -> list[tuple[str, str, None, str | None, str]]:
+            sql, params = cursor.execute.call_args.args
+            name = params[0]
+            if exact_comparison in sql:
+                return [row for table, row in catalog if table == name][:count]
+            return [row for table, row in catalog if table.casefold() == name.casefold()][:count]
+
+        cursor.fetchmany.side_effect = fetch
+        schema = driver.inspect_schema(source(engine), network(), "Orders")
+        assert [column.name for column in schema.columns] == ["existing"]
+        assert schema.table_comment is None and not schema.truncated
+        missing = driver.inspect_schema(source(engine), network(), "ORDERS")
+        assert not missing.columns and missing.table_comment is None and not missing.truncated
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+@pytest.mark.parametrize(
+    ("table_comment", "column_comment"), [("테" * 513, "설"), ("테", "설" * 513)]
+)
+def test_schema_flags_each_shortened_comment(
+    engine: DbEngine, table_comment: str, column_comment: str
+) -> None:
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.fetchmany.return_value = [("id", "NUMBER", None, column_comment, table_comment)]
+        schema = driver.inspect_schema(source(engine), network(), "orders")
+    assert schema.truncated
+    assert schema.table_comment == ("테" * 511 + "…" if len(table_comment) > 512 else table_comment)
+    assert schema.columns[0].comment == (
+        "설" * 511 + "…" if len(column_comment) > 512 else column_comment
+    )
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+@pytest.mark.parametrize("detail", [True, False])
+def test_catalog_retries_without_comments_on_driver_error(engine: DbEngine, detail: bool) -> None:
+    error_type = pymysql.OperationalError if engine == "mysql" else oracledb.DatabaseError
+    with patch.object(driver, "_connect") as connect:
+        connection = connect.return_value
+        cursor = connection.cursor.return_value
+        rows = (
+            [("ID", "NUMBER", "YES" if engine == "mysql" else "Y", None, None)]
+            if detail
+            else [("Orders", "ID", "NUMBER", None)]
+        )
+        cursor.fetchmany.side_effect = [error_type("private database error"), rows]
+        if detail:
+            schema = driver.inspect_schema(source(engine), network(), "Orders")
+            assert schema.truncated and schema.table_comment is None
+            assert schema.columns[0].name == "ID" and schema.columns[0].nullable is True
+            assert schema.columns[0].comment is None
+        else:
+            matches = driver.inspect_columns(source(engine), network(), "ID")
+            assert matches.truncated and matches.columns[0].table == "Orders"
+            assert matches.columns[0].comment is None
+
+    reads = [c for c in cursor.execute.call_args_list if c.args[0].startswith("SELECT")]
+    assert len(reads) == 2 and reads[0].args[1] == reads[1].args[1]
+    commentless = reads[1].args[0]
+    assert "c.COLUMN_COMMENT" not in commentless and "information_schema.TABLES" not in commentless
+    assert "SYS.USER_COL_COMMENTS" not in commentless and "SYS.USER_TAB_COMMENTS" not in commentless
+    assert "ORDER BY" in commentless and "1001" in commentless
+    connection.rollback.assert_called_once()
+    connection.close.assert_called_once()
 
 
 @pytest.mark.parametrize("engine", ["mysql", "oracle"])
@@ -146,6 +278,8 @@ def test_table_search_filters_before_limiting_and_binds_literal_text(engine: DbE
             default = driver.inspect_schema(source(engine), network(), search=blank)
             assert default.tables == catalog[:1000] and default.truncated
             assert "INSTR" not in cursor.execute.call_args.args[0]
+            assert cursor.execute.call_args.args[0].startswith("SELECT TABLE_NAME FROM ")
+            assert not default.columns and default.table_comment is None
 
         found = driver.inspect_schema(source(engine), network(), search="LeS%_")
         sql, params = cursor.execute.call_args.args
@@ -155,6 +289,64 @@ def test_table_search_filters_before_limiting_and_binds_literal_text(engine: DbE
         assert driver.inspect_schema(source(engine), network(), search="item").truncated
         missing = driver.inspect_schema(source(engine), network(), search="unknown")
         assert not missing.tables and not missing.truncated
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_column_search_filters_schema_before_limit_and_binds_literal_text(engine: DbEngine) -> None:
+    catalog: list[tuple[str, str, str, str | None]] = [
+        (f"Early{i:04}", f"ITEM{i:04}", "NUMBER", None) for i in range(1001)
+    ]
+    catalog.extend(
+        [
+            ("Later", "z열AB%_2026", "VARCHAR", "설" * 513),
+            ("Later", "a열ab%_2027", "VARCHAR", " \t"),
+            ("Later", "열ABXY2026", "VARCHAR", None),
+        ]
+    )
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+
+        def fetch(count: int) -> list[tuple[str, str, str, str | None]]:
+            sql, params = cursor.execute.call_args.args
+            assert sql.index("INSTR(") < sql.index("ORDER BY") < sql.index("1001")
+            assert params[0] not in sql
+            assert count == 1001
+            return [record for record in catalog if params[0].lower() in record[1].lower()][:count]
+
+        cursor.fetchmany.side_effect = fetch
+        matches = driver.inspect_columns(source(engine), network(), "열Ab%_")
+        assert matches.truncated
+        assert [column.model_dump() for column in matches.columns] == [
+            {
+                "table": "Later",
+                "column": "z열AB%_2026",
+                "type": "VARCHAR",
+                "comment": "설" * 511 + "…",
+            },
+            {"table": "Later", "column": "a열ab%_2027", "type": "VARCHAR", "comment": None},
+        ]
+        reads = [c for c in cursor.execute.call_args_list if c.args[0].startswith("SELECT")]
+        assert len(reads) == 1
+        sql, params = reads[0].args
+        assert params == ("열Ab%_",) and " LIKE " not in sql
+        if engine == "mysql":
+            assert "CAST(c.TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)" in sql
+            assert "INSTR(CAST(LOWER(c.COLUMN_NAME) AS BINARY), CAST(LOWER(%s) AS BINARY))" in sql
+            assert "ORDER BY c.TABLE_NAME" in sql and sql.endswith("c.ORDINAL_POSITION LIMIT 1001")
+        else:
+            assert "SYS.USER_TABLES" in sql and "SYS.USER_COL_COMMENTS" in sql
+            assert ORACLE_SCOPE in sql
+            assert "c.COLUMN_ID IS NOT NULL" in sql
+            assert "INSTR(LOWER(c.COLUMN_NAME), LOWER(:1))" in sql
+            assert sql.endswith(
+                "ORDER BY c.TABLE_NAME, NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY'), c.COLUMN_ID"
+                " FETCH FIRST 1001 ROWS ONLY"
+            )
+        overflow = driver.inspect_columns(source(engine), network(), "item")
+        assert len(overflow.columns) == 1000 and overflow.truncated
+        assert overflow.columns[-1].column == "ITEM0999"
+        missing = driver.inspect_columns(source(engine), network(), "not present")
+        assert not missing.columns and not missing.truncated
 
 
 @pytest.mark.parametrize(
@@ -180,7 +372,7 @@ def test_preview_only_reads_catalog_and_builds_valid_sql(engine: DbEngine, expec
             assert "TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s" in sql
         else:
             assert "SYS.USER_TABLES" in sql and "TABLE_NAME = :1" in sql
-            assert "SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') = USER" in sql
+            assert ORACLE_SCOPE in sql
         connection.rollback.assert_called_once()
         connection.close.assert_called_once()
 
@@ -425,7 +617,8 @@ def test_oracle_resolves_each_scope_before_execution(sql: str) -> None:
         statement, names = calls[-2].args
         assert "SYS.USER_TABLES" in statement and "SYS.USER_TAB_COLUMNS" in statement
         assert ":1" in statement and set(names) <= {table for table, _ in _ORACLE_COLUMNS}
-        assert "CURRENT_SCHEMA" in statement
+        assert ORACLE_SCOPE in statement
+        assert "NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(t.TABLE_NAME," in statement
 
 
 @pytest.mark.parametrize(

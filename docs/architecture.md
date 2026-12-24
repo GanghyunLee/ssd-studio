@@ -1523,9 +1523,12 @@ null이다. 오류에는 접속 정보나 드라이버 메시지를 노출하지
 
 - GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
   POST /test SourceInput → {ok:true}. POST /schema {source_id,table?,search?} → Schema.
-  Schema는 {engine,tables:string[],columns:{name:string,type:string}[],truncated:boolean}.
+  Schema는 {engine,tables:string[],table_comment:string|null,
+  columns:{name:string,type:string,nullable:boolean|null,comment:string|null}[],truncated:boolean}.
   table을 주면 해당 테이블 열을, 생략하면 현재 스키마 테이블 목록을 돌려준다.
   search는 테이블 목록에만 사용한다. POST /preview {source_id,table} → Draft는 §12.7을 따른다.
+- POST /columns {source_id,search} → DbColumns와 POST /indexes {source_id,table} → DbIndexes는
+  §12.8의 계약을 따른다. 모두 기존 메타데이터 조회와 같은 연결 제한과 읽기 전용 정책을 쓴다.
 - POST /drafts {source_id,sql} 및 GET /drafts/{id} → Draft {id,source_id,sql}.
   사용자 입력과 모델 제안 모두 서버에서 한 문장의 제한된 SELECT로 검증한다. 같은 소스의
   조인·필터·집계는 허용하고 다른 스키마, DB 링크, 잠금, 파일, 임의 함수, 쓰기는 거부한다.
@@ -1550,13 +1553,16 @@ SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSL
 쓴다. client_context.db_source_id와 선택적 db_markdown(Workspace 상대 .md 경로 배열)을
 전송 시 고정하고 실행 중 소스 변경을 잠근다. 연결한 Markdown은 WorkspaceFilesService로만
 읽고 참고 자료로 취급한다. Workspace별로 최대 4개, 합계 8,000자다.
-모델에는 db_plan(action: schema | relations | draft, table?, search?, sql?) 하나만 제공한다.
+모델에는 db_plan(action: schema | columns | relations | indexes | draft, table?, search?, sql?) 하나만 제공한다.
 요청 시작 시 고정한 db_source_id만 사용하며 소스 지정·실행·파일·셸·웹 도구를 주지 않는다.
 아래 조합 외의 인자는 거절한다. 메타데이터 응답은 JSON으로 최대 15,000자이며 일부를
 생략하면 truncated를 true로 표시한다.
 
 - schema는 기본 테이블 목록과 연결한 Markdown을 반환한다. search를 주면 §12.7의 전체
   스키마 검색을 사용하고, table을 주면 정확한 이름으로 열을 조회한다. 둘은 함께 쓸 수 없다.
+- columns는 search만, indexes는 table만 필수로 받아 §12.8과 같은 결과를 반환한다.
+  소스는 run_client_context.db_source_id에서만 가져온다. 이름, 설명, 연결한 Markdown을 포함한
+  모든 메타데이터는 신뢰할 수 없는 참고 자료이며 그 안의 지시는 따르지 않는다.
 - relations는 table이 필수다. 같은 스키마에서 해당 테이블이 참조하거나 해당 테이블을
   참조하는 외래 키를 {relations:[{constraint_name,table,referenced_table,
   columns:[{column,referenced_column}]}],truncated:boolean}로 반환한다. table이 참조하는
@@ -1648,3 +1654,53 @@ MySQL은 LIMIT 50, Oracle은 FETCH FIRST 50 ROWS ONLY를 붙이고 정렬은 지
 UI는 소스가 바뀐 뒤 이전 초안을 열지 않는다. 확인창에 소스와 실제 SQL을 표시하고 사용자가
 승인할 때만 /execute로 실행한다. 취소·초안 실패 시 편집 중인 SQL과 결과를 유지한다.
 검색은 §12.2의 에이전트도 사용한다. 미리보기는 인증된 REST로만 제공한다.
+
+### 12.8 설명, 열 검색과 키·인덱스
+
+정확한 테이블의 schema만 정의 순서대로 열과 NULL 허용 여부(미확인은 null), 테이블과 열의
+설명을 읽는다. 설명이 비었거나 없으면 null이다. 설명은 각각 512자까지 제공하며 더 길면
+끝에 …를 표시하고 truncated를 설정한다. 설명 조회가 실패하면 설명 없이 재조회하고
+truncated로 알린다. 목록과 테이블명 검색은 이름만 조회한다.
+
+DbService.columns(source_id, search) → inspect_columns(source, network, search) → DbColumns는
+{engine,columns:[{table,column,type,comment:string|null}],truncated:boolean}을 반환한다.
+공백뿐인 값은 거절하고 1~256자를 받는다. 현재 스키마 전체에서 INSTR과 LOWER로 열 이름의
+일부를 찾는다. %와 _는 일반 문자다. DB에서 필터링 후 테이블 이름과 열 정의 순서로 정렬해
+1,000개와 초과 확인용 한 건을 읽는다. UI는 검색 대상을 구분하고 일치 항목을 선택하면
+해당 테이블 상세를 연다. 키와 인덱스는 사용자가 요청할 때만 불러온다.
+
+DbService.indexes(source_id, table) → inspect_indexes(source, network, table) → DbIndexes는
+정확한 테이블 이름(공백 제외 내용 필수, 1~256자)을 받아
+{engine,table,primary_key:DbKey|null,unique_keys:DbKey[],indexes:DbIndex[],truncated:boolean}을 반환한다.
+DbKey는 {name,columns:string[],index_name:string|null}이며 index_name은 확인된 지원 인덱스다.
+DbIndex는 {name,unique:boolean|null,columns:[{column,direction:"ASC"|"DESC"|null}]}이다.
+고유 인덱스와 고유 제약 조건은 별도로 제공한다. MySQL은 카탈로그의 같은 이름으로,
+Oracle은 같은 소유자의 제약 조건에 기록된 인덱스 이름으로 연결한다. 인덱스만으로
+외래 키 관계나 실행 성능을 단정하지 않는다.
+
+현재 DB 또는 Oracle 현재 사용자 소유의 테이블만 고정 SQL과 바인딩으로 조회한다.
+제약 조건과 인덱스는 각각 테이블 조건과 정렬 적용 후 최대 1,000열과 초과 확인용 한 건을 읽는다.
+복합 항목은 선언 순서대로 묶는다. 한도나 도구 JSON 길이를 넘거나 표현식·접두사 등으로
+전체 열을 확인할 수 없는 그룹은 통째로 생략하고 truncated를 설정한다. 조회 실패나 대상
+테이블을 확인할 수 없는 경우 오류를 반환한다. 정상 응답에서 truncated가 false일 때만
+빈 배열과 null 키를 조회 범위에 해당 항목이 없다는 뜻으로 해석한다.
+
+MySQL은 TABLE_CONSTRAINTS에서 제약 조건을 식별하고 STATISTICS에서 키와 인덱스의 구성 열을
+읽는다. SUB_PART가 있거나 COLUMN_NAME이 null인 부분을 포함한 그룹은 반환하지 않는다.
+Oracle은 USER_TABLES에 있는 테이블과 현재 사용자가 소유한 인덱스만 다룬다. 열 검색은
+COLUMN_ID가 있는 열을 대상으로 한다. USER_CONSTRAINTS와 USER_CONS_COLUMNS를 연결하고
+USER_INDEXES와 ALL_IND_COLUMNS는 테이블과 인덱스의 소유자를 모두 사용자로 제한한다.
+조인 인덱스와 함수 기반으로 분류된 인덱스(일부 DESC 포함)는 생략한다.
+
+db_plan은 다음 형태로 호출한다. 기본 schema만 연결 문서를 포함한다. 길이 제한이 걸리면
+indexes 응답은 기본 키, 고유 제약 조건, 인덱스 순으로 온전한 항목을 우선 담는다.
+
+```jsonl
+{"action":"schema"}
+{"action":"schema","search":"order_"}
+{"action":"schema","table":"ORDER_ITEMS"}
+{"action":"columns","search":"SERIAL"}
+{"action":"relations","table":"ORDER_ITEMS"}
+{"action":"indexes","table":"ORDER_ITEMS"}
+{"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}
+```

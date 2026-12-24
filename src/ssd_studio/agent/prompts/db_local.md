@@ -1,7 +1,8 @@
-Call only `db_plan`. Use actual names and SQL.
+Call only `db_plan`.
 {"action":"schema"}
-{"action":"schema","search":"order_"}
-{"action":"schema","table":"ORDER_ITEMS"}
-{"action":"relations","table":"ORDER_ITEMS"}
-{"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}
-Wait for each result. Stop at `draft_id`.
+{"action":"schema","search":"qc"}
+{"action":"schema","table":"QC"}
+{"action":"columns","search":"SERIAL"}
+{"action":"relations","table":"QC"}
+{"action":"indexes","table":"QC"}
+{"action":"draft","sql":"SELECT SERIAL FROM QC"}

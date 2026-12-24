@@ -1,11 +1,10 @@
-import { Copy, ListTree, RefreshCw, Table2 } from "lucide-react";
+import { ListTree, RefreshCw } from "lucide-react";
 import { useEffect, useState } from "react";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
-import { Button, IconButton } from "../ui/Button";
+import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
-import { useNotify } from "../ui/Toasts";
-import { DbRelations } from "./DbRelations";
+import { DbTableDetails } from "./DbTableDetails";
 
 interface DbSchemaPanelProps {
   sourceId: string;
@@ -19,26 +18,29 @@ export function DbSchemaPanel(props: DbSchemaPanelProps) {
 
 function SchemaBrowser({ sourceId, locked, onPreview }: DbSchemaPanelProps) {
   const { api } = useStudioDeps();
-  const notify = useNotify();
+  const [mode, setMode] = useState<"table" | "column">("table");
   const [search, setSearch] = useState<string | null>(null);
   const [query, setQuery] = useState<string | null>(null);
-  const [table, setTable] = useState("");
+  const [selection, setSelection] = useState<{ table: string; column?: string } | null>(null);
+  const byTable = mode === "table";
+  const canSearch = byTable ? search !== null : Boolean(search?.trim());
+  const searchLabel = byTable ? "테이블 검색" : "열 검색";
 
   // Drop old results immediately, even during the delay before the next search.
   useEffect(() => {
-    if (search === null || query !== null || locked) return;
+    if (search === null || !canSearch || query !== null || locked) return;
     const timer = window.setTimeout(() => setQuery(search), 250);
     return () => window.clearTimeout(timer);
-  }, [search, query, locked]);
+  }, [search, query, locked, canSearch, mode]);
 
-  const tables = useResource(query, (signal) => api.inspectDbSchema(sourceId, undefined, signal, query || undefined));
-  const fields = useResource(table || null, (signal) => api.inspectDbSchema(sourceId, table, signal));
-  const schema = tables.data;
-  const columns = fields.data;
-  const loading = search !== null && tables.status === "loading";
+  const tables = useResource(byTable ? query : null,
+    (signal) => api.inspectDbSchema(sourceId, undefined, signal, query || undefined));
+  const matches = useResource(byTable ? null : query, (signal) => api.searchDbColumns(sourceId, query ?? "", signal));
+  const results = byTable ? tables : matches;
+  const loading = canSearch && (query === null || results.status === "loading");
 
-  function loadTables() {
-    setTable("");
+  function refreshSearch() {
+    setSelection(null);
     if (search === null) {
       setSearch("");
       setQuery("");
@@ -47,68 +49,78 @@ function SchemaBrowser({ sourceId, locked, onPreview }: DbSchemaPanelProps) {
     }
   }
 
-  async function copyName(name: string) {
-    try {
-      await navigator.clipboard.writeText(name);
-      notify.info("열 이름을 복사했습니다.");
-    } catch {
-      notify.error("열 이름을 복사하지 못했습니다. 클립보드 권한을 확인하세요.");
-    }
-  }
-
   return (
     <section className="ss-db__panel ss-db__schema" aria-label="스키마">
       <header className="ss-db__panel-header">
         <h3><ListTree size={16} aria-hidden /> 스키마</h3>
         <Button size="sm" variant="ghost" aria-label="스키마 새로 고침" busy={loading}
-          disabled={locked} icon={<RefreshCw size={13} aria-hidden />} onClick={loadTables} />
+          disabled={locked || (!byTable && !canSearch)} icon={<RefreshCw size={13} aria-hidden />} onClick={refreshSearch} />
       </header>
-      <label className="ss-db__field">테이블 검색
+      <label className="ss-db__field">검색 대상
+        <select className="ss-select" value={mode} disabled={locked} onChange={(event) => {
+          const next = event.target.value === "table" ? "table" : "column";
+          setMode(next);
+          setSelection(null);
+          setQuery(next === "table" && search === "" ? "" : null);
+        }}>
+          <option value="table">테이블 이름</option>
+          <option value="column">열 이름</option>
+        </select>
+      </label>
+      <label className="ss-db__field">{searchLabel}
         <input className="ss-input" type="search" maxLength={256} value={search ?? ""} disabled={locked}
           autoComplete="off" placeholder="이름 일부 입력" onChange={(event) => {
-            setTable("");
-            setSearch(event.target.value);
-            setQuery(event.target.value ? null : "");
+            const value = event.target.value;
+            setSelection(null);
+            setSearch(value);
+            setQuery(byTable && !value ? "" : null);
           }} />
       </label>
-      {search === null && <Button size="sm" disabled={locked} onClick={loadTables}>
+      {byTable && search === null && <Button size="sm" disabled={locked} onClick={refreshSearch}>
         테이블 불러오기
       </Button>}
-      {loading && <p className="ss-db__hint" role="status">{search ? "테이블 검색 중…" : "테이블 불러오는 중…"}</p>}
-      {tables.error != null && <InlineError error={tables.error} onRetry={locked ? undefined : tables.reload} />}
-      {schema && (
+      {!byTable && !canSearch && <p className="ss-db__hint">열 이름의 일부를 입력하세요.</p>}
+      {loading && <p className="ss-db__hint" role="status">{search ? `${searchLabel} 중…` : "테이블 불러오는 중…"}</p>}
+      {results.error != null && <InlineError error={results.error} onRetry={locked ? undefined : refreshSearch} />}
+      {tables.data && (
         <>
-          {schema.tables.length > 0 ? <label className="ss-db__field">테이블
-            <select className="ss-select" value={table} disabled={locked} onChange={(event) => setTable(event.target.value)}>
+          {tables.data.tables.length > 0 ? <label className="ss-db__field">테이블
+            <select className="ss-select" value={selection?.table ?? ""} disabled={locked} onChange={(event) => {
+              const table = event.target.value;
+              setSelection(table ? { table } : null);
+            }}>
               <option value="">테이블 선택</option>
-              {schema.tables.map((name) => <option key={name} value={name}>{name}</option>)}
+              {tables.data.tables.map((name) => <option key={name} value={name}>{name}</option>)}
             </select>
           </label> : <p className="ss-db__hint" role="status">
             {search ? "검색 결과가 없습니다." : "조회 가능한 테이블이 없습니다."}
           </p>}
-          {schema.truncated && <p className="ss-db__hint" role="status">
+          {tables.data.truncated && <p className="ss-db__hint" role="status">
             테이블 1,000개만 표시합니다. 검색어를 더 입력해 보세요.
           </p>}
         </>
       )}
-      {table && <Button size="sm" icon={<Table2 size={14} aria-hidden />} disabled={locked}
-        onClick={() => onPreview(table)}>50행 미리보기</Button>}
-      {table && fields.status === "loading" && <p className="ss-db__hint" role="status">열 불러오는 중…</p>}
-      {columns && (columns.columns.length > 0 ? <div className="ss-db__column-scroll">
-        <table className="ss-db__columns" aria-label={`${table} 열`}>
-          <thead><tr><th scope="col">열 이름</th><th scope="col">유형</th></tr></thead>
-          <tbody>{columns.columns.map(({ name, type }) => <tr key={name}>
-            <td><div className="ss-db__column-name">{name}
-              <IconButton size="sm" label={`${name} 열 이름 복사`} icon={<Copy size={13} aria-hidden />}
-                onClick={() => void copyName(name)} />
-            </div></td>
-            <td>{type}</td>
-          </tr>)}</tbody>
-        </table>
-      </div> : <p className="ss-db__hint">표시할 열이 없습니다.</p>)}
-      {columns?.truncated && <p className="ss-db__hint" role="status">열 일부만 표시합니다.</p>}
-      {fields.error != null && <InlineError error={fields.error} onRetry={locked ? undefined : fields.reload} />}
-      {table && <DbRelations key={table} sourceId={sourceId} table={table} locked={locked} />}
+      {matches.data && <>
+        {matches.data.columns.length > 0 ? <ul className="ss-db__column-matches" aria-label="열 검색 결과">
+          {matches.data.columns.map(({ table, column, type, comment }) => (
+            <li key={JSON.stringify([table, column])}>
+              <Button size="sm" variant="ghost" className="ss-db__column-match" disabled={locked}
+                aria-label={`${table} · ${column}`} aria-current={(selection?.table === table && selection.column === column) || undefined}
+                onClick={() => setSelection({ table, column })}>
+                <span className="ss-db__hint">{table}</span>
+                <strong>{column}</strong>
+                <span className="ss-db__hint">{type}</span>
+                {comment && <span className="ss-db__hint ss-db__comment">{comment}</span>}
+              </Button>
+            </li>
+          ))}
+        </ul> : <p className="ss-db__hint" role="status">검색 결과가 없습니다.</p>}
+        {matches.data.truncated && <p className="ss-db__warning" role="status">
+          열 검색 결과의 일부가 생략되었거나 설명이 잘렸습니다.
+        </p>}
+      </>}
+      {selection && <DbTableDetails key={selection.table} sourceId={sourceId} locked={locked}
+        table={selection.table} column={selection.column} onPreview={onPreview} />}
     </section>
   );
 }

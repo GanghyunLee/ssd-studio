@@ -68,12 +68,54 @@ class DbNetwork:
 class DbColumn(BaseModel):
     name: str
     type: str
+    nullable: bool | None = None
+    comment: str | None = None
 
 
 class DbSchema(BaseModel):
     engine: DbEngine
     tables: list[str] = Field(default_factory=list)
+    table_comment: str | None = None
     columns: list[DbColumn] = Field(default_factory=list)
+    truncated: bool = False
+
+
+class DbColumnMatch(BaseModel):
+    table: str
+    column: str
+    type: str
+    comment: str | None = None
+
+
+class DbColumns(BaseModel):
+    engine: DbEngine
+    columns: list[DbColumnMatch]
+    truncated: bool = False
+
+
+class DbKey(BaseModel):
+    name: str
+    columns: list[str]
+    index_name: str | None = None
+
+
+class DbIndexColumn(BaseModel):
+    column: str
+    direction: Literal["ASC", "DESC"] | None = None
+
+
+class DbIndex(BaseModel):
+    name: str
+    unique: bool | None
+    columns: list[DbIndexColumn]
+
+
+class DbIndexes(BaseModel):
+    engine: DbEngine
+    table: str
+    primary_key: DbKey | None = None
+    unique_keys: list[DbKey] = Field(default_factory=list)
+    indexes: list[DbIndex] = Field(default_factory=list)
     truncated: bool = False
 
 

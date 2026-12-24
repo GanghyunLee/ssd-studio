@@ -126,7 +126,33 @@ export interface DbSourceInput extends DbProfileInput {
 export interface DbSchema {
   engine: DbEngine;
   tables: string[];
-  columns: { name: string; type: string }[];
+  table_comment: string | null;
+  columns: { name: string; type: string; nullable: boolean | null; comment: string | null }[];
+  truncated: boolean;
+}
+
+export interface DbColumns {
+  engine: DbEngine;
+  columns: { table: string; column: string; type: string; comment: string | null }[];
+  truncated: boolean;
+}
+
+export interface DbKey {
+  name: string;
+  columns: string[];
+  index_name: string | null;
+}
+
+export interface DbIndexes {
+  engine: DbEngine;
+  table: string;
+  primary_key: DbKey | null;
+  unique_keys: DbKey[];
+  indexes: {
+    name: string;
+    unique: boolean | null;
+    columns: { column: string; direction: "ASC" | "DESC" | null }[];
+  }[];
   truncated: boolean;
 }
 
@@ -220,6 +246,10 @@ export function createStudioApi(http: HttpClient) {
     deleteDbSource: (id: string) => http.delete(`/db/sources/${seg(id)}`),
     inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal, search?: string) =>
       http.post<DbSchema>("/db/schema", { source_id: sourceId, table, search }, { signal }),
+    searchDbColumns: (sourceId: string, search: string, signal?: AbortSignal) =>
+      http.post<DbColumns>("/db/columns", { source_id: sourceId, search }, { signal }),
+    inspectDbIndexes: (sourceId: string, table: string, signal?: AbortSignal) =>
+      http.post<DbIndexes>("/db/indexes", { source_id: sourceId, table }, { signal }),
     createDbPreview: (sourceId: string, table: string, signal?: AbortSignal) =>
       http.post<DbDraft>("/db/preview", { source_id: sourceId, table }, { signal }),
     inspectDbRelations: (sourceId: string, signal?: AbortSignal) =>

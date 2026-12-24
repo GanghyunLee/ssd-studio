@@ -19,7 +19,9 @@ from ssd_studio.errors import (
 from ssd_studio.services import db_driver
 from ssd_studio.services.db_credentials import CredentialStatus, DbCredentials
 from ssd_studio.services.db_models import (
+    DbColumns,
     DbEngine,
+    DbIndexes,
     DbNetwork,
     DbProfile,
     DbProfileInput,
@@ -283,6 +285,20 @@ class DbService:
             raise InvalidRequestError("테이블 목록을 조회할 때만 검색어를 입력하세요.")
         return await self._call(
             self._source(source_id), partial(db_driver.inspect_schema, table=table, search=search)
+        )
+
+    async def columns(self, source_id: str, search: str) -> DbColumns:
+        if not search.strip() or len(search) > 256:
+            raise InvalidRequestError("열 이름 검색어를 1~256자로 입력하세요.")
+        return await self._call(
+            self._source(source_id), partial(db_driver.inspect_columns, search=search)
+        )
+
+    async def indexes(self, source_id: str, table: str) -> DbIndexes:
+        if not table.strip() or len(table) > 256:
+            raise InvalidRequestError("정확한 테이블 이름을 1~256자로 입력하세요.")
+        return await self._call(
+            self._source(source_id), partial(db_driver.inspect_indexes, table=table)
         )
 
     async def preview(self, source_id: str, table: str) -> DbDraft:

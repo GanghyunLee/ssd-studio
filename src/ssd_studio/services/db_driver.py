@@ -6,7 +6,9 @@ import ssl
 from base64 import b64encode
 from collections.abc import Iterator
 from contextlib import closing, contextmanager
-from typing import Any
+from itertools import groupby
+from operator import itemgetter
+from typing import Any, Literal
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import oracledb
@@ -15,7 +17,13 @@ import pymysql
 from ssd_studio.errors import InvalidRequestError, StudioError, UnavailableError
 from ssd_studio.services.db_models import (
     DbColumn,
+    DbColumnMatch,
+    DbColumns,
     DbGrid,
+    DbIndex,
+    DbIndexColumn,
+    DbIndexes,
+    DbKey,
     DbNetwork,
     DbRelation,
     DbRelations,
@@ -148,9 +156,94 @@ def test_connection(source: DbSourceInput, network: DbNetwork) -> None:
 
 
 _MYSQL_TABLES = "SELECT TABLE_NAME FROM information_schema.TABLES WHERE TABLE_SCHEMA = DATABASE()"
-_ORACLE_TABLES = (
-    "SELECT TABLE_NAME FROM SYS.USER_TABLES WHERE SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') = USER"
+# Compare quoted schema names exactly even in a case-insensitive Oracle session.
+_ORACLE_SCOPE = (
+    "NLSSORT(SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA'), 'NLS_SORT=BINARY') "
+    "= NLSSORT(USER, 'NLS_SORT=BINARY')"
 )
+_ORACLE_TABLES = f"SELECT TABLE_NAME FROM SYS.USER_TABLES WHERE {_ORACLE_SCOPE}"
+_MAX_COMMENT = 512
+_MYSQL_COLUMN_SOURCE = " FROM information_schema.COLUMNS c"
+_MYSQL_COLUMN_SCOPE = " WHERE CAST(c.TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)"
+_ORACLE_COLUMN_SOURCE = (
+    " FROM SYS.USER_TAB_COLUMNS c JOIN SYS.USER_TABLES t "
+    "ON NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(t.TABLE_NAME, 'NLS_SORT=BINARY')"
+)
+_ORACLE_COLUMN_COMMENTS = (
+    " LEFT JOIN SYS.USER_COL_COMMENTS cc "
+    "ON NLSSORT(cc.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') "
+    "AND NLSSORT(cc.COLUMN_NAME, 'NLS_SORT=BINARY') = NLSSORT(c.COLUMN_NAME, 'NLS_SORT=BINARY')"
+)
+
+
+def _catalog_rows_with_comments(
+    cursor: Any, sql: str, fallback_sql: str, value: str
+) -> tuple[list[Any], bool]:
+    try:
+        cursor.execute(sql, (value,))
+        return cursor.fetchmany(MAX_ROWS + 1), False
+    except (oracledb.Error, pymysql.Error):
+        cursor.execute(fallback_sql, (value,))
+        return cursor.fetchmany(MAX_ROWS + 1), True
+
+
+def _catalog_comment(value: str | None) -> tuple[str | None, bool]:
+    if value is None or not value.strip():
+        return None, False
+    if len(value) > _MAX_COMMENT:
+        return value[: _MAX_COMMENT - 1] + "…", True
+    return value, False
+
+
+def _inspect_table_columns(cursor: Any, source: DbSourceInput, table: str) -> DbSchema:
+    if source.engine == "mysql":
+        select = "SELECT c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, "
+        joins = (
+            " LEFT JOIN information_schema.TABLES t "
+            "ON CAST(t.TABLE_SCHEMA AS BINARY) = CAST(c.TABLE_SCHEMA AS BINARY) "
+            "AND CAST(t.TABLE_NAME AS BINARY) = CAST(c.TABLE_NAME AS BINARY)"
+        )
+        tail = (
+            f"{_MYSQL_COLUMN_SCOPE} AND CAST(c.TABLE_NAME AS BINARY) = CAST(%s AS BINARY)"
+            f" ORDER BY c.ORDINAL_POSITION LIMIT {MAX_ROWS + 1}"
+        )
+        sql = f"{select}c.COLUMN_COMMENT, t.TABLE_COMMENT{_MYSQL_COLUMN_SOURCE}{joins}{tail}"
+        fallback = f"{select}NULL, NULL{_MYSQL_COLUMN_SOURCE}{tail}"
+        nullable_values = {"YES": True, "NO": False}
+    else:
+        select = "SELECT c.COLUMN_NAME, c.DATA_TYPE, c.NULLABLE, "
+        joins = (
+            f"{_ORACLE_COLUMN_COMMENTS} LEFT JOIN SYS.USER_TAB_COMMENTS tc "
+            "ON NLSSORT(tc.TABLE_NAME, 'NLS_SORT=BINARY') "
+            "= NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') AND tc.TABLE_TYPE = 'TABLE'"
+        )
+        tail = (
+            f" WHERE {_ORACLE_SCOPE}"
+            " AND NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(:1, 'NLS_SORT=BINARY')"
+            f" ORDER BY c.COLUMN_ID FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+        )
+        sql = (
+            f"{select}cc.COMMENTS, tc.COMMENTS AS TABLE_COMMENT{_ORACLE_COLUMN_SOURCE}{joins}{tail}"
+        )
+        fallback = (
+            f"{select}NULL AS COLUMN_COMMENT, NULL AS TABLE_COMMENT{_ORACLE_COLUMN_SOURCE}{tail}"
+        )
+        nullable_values = {"Y": True, "N": False}
+
+    records, omitted_comments = _catalog_rows_with_comments(cursor, sql, fallback, table)
+    table_comment, shortened = _catalog_comment(records[0][4] if records else None)
+    schema = DbSchema(
+        engine=source.engine,
+        table_comment=table_comment,
+        truncated=omitted_comments or shortened or len(records) > MAX_ROWS,
+    )
+    for name, data_type, flag, raw_comment, _ in records[:MAX_ROWS]:
+        comment, shortened = _catalog_comment(raw_comment)
+        schema.columns.append(
+            DbColumn(name=name, type=data_type, nullable=nullable_values.get(flag), comment=comment)
+        )
+        schema.truncated |= shortened
+    return schema
 
 
 def inspect_schema(
@@ -160,54 +253,187 @@ def inspect_schema(
     search: str | None = None,
 ) -> DbSchema:
     with _cursor(source, network) as cursor:
-        if table is None:
-            mysql = source.engine == "mysql"
-            sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
-            if search:
-                bind = "%s" if mysql else ":1"
-                sql += f" AND INSTR(LOWER(TABLE_NAME), LOWER({bind})) > 0"
-            sql += " ORDER BY TABLE_NAME"
-            sql += " LIMIT 1001" if mysql else " FETCH FIRST 1001 ROWS ONLY"
-            cursor.execute(sql, (search,) if search else None)
-        elif source.engine == "mysql":
-            cursor.execute(
-                "SELECT COLUMN_NAME, DATA_TYPE FROM information_schema.COLUMNS "
-                "WHERE TABLE_SCHEMA = DATABASE() AND TABLE_NAME = %s "
-                "ORDER BY ORDINAL_POSITION LIMIT 1001",
-                (table,),
-            )
-        else:
-            cursor.execute(
-                "SELECT COLUMN_NAME, DATA_TYPE FROM SYS.USER_TAB_COLUMNS "
-                "WHERE TABLE_NAME = :1 ORDER BY COLUMN_ID",
-                (table,),
-            )
+        if table is not None:
+            return _inspect_table_columns(cursor, source, table)
+
+        mysql = source.engine == "mysql"
+        sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
+        if search:
+            bind = "%s" if mysql else ":1"
+            sql += f" AND INSTR(LOWER(TABLE_NAME), LOWER({bind})) > 0"
+        sql += " ORDER BY TABLE_NAME"
+        sql += " LIMIT 1001" if mysql else " FETCH FIRST 1001 ROWS ONLY"
+        cursor.execute(sql, (search,) if search else None)
         records = cursor.fetchmany(MAX_ROWS + 1)
-        schema = DbSchema(engine=source.engine, truncated=len(records) > MAX_ROWS)
-        for row in records[:MAX_ROWS]:
-            if table is None:
-                schema.tables.append(row[0])
-            else:
-                schema.columns.append(DbColumn(name=row[0], type=row[1]))
-        return schema
+        return DbSchema(
+            engine=source.engine,
+            tables=[row[0] for row in records[:MAX_ROWS]],
+            truncated=len(records) > MAX_ROWS,
+        )
+
+
+def inspect_columns(source: DbSourceInput, network: DbNetwork, search: str) -> DbColumns:
+    select = "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, "
+    if source.engine == "mysql":
+        tail = (
+            f"{_MYSQL_COLUMN_SCOPE}"
+            " AND INSTR(CAST(LOWER(c.COLUMN_NAME) AS BINARY), CAST(LOWER(%s) AS BINARY)) > 0"
+            " ORDER BY c.TABLE_NAME, CAST(c.TABLE_NAME AS BINARY), c.ORDINAL_POSITION"
+            f" LIMIT {MAX_ROWS + 1}"
+        )
+        sql = f"{select}c.COLUMN_COMMENT{_MYSQL_COLUMN_SOURCE}{tail}"
+        fallback = f"{select}NULL{_MYSQL_COLUMN_SOURCE}{tail}"
+    else:
+        tail = (
+            f" WHERE {_ORACLE_SCOPE} AND c.COLUMN_ID IS NOT NULL"
+            " AND INSTR(LOWER(c.COLUMN_NAME), LOWER(:1)) > 0"
+            " ORDER BY c.TABLE_NAME, NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY'), c.COLUMN_ID"
+            f" FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+        )
+        sql = f"{select}cc.COMMENTS{_ORACLE_COLUMN_SOURCE}{_ORACLE_COLUMN_COMMENTS}{tail}"
+        fallback = f"{select}NULL{_ORACLE_COLUMN_SOURCE}{tail}"
+
+    with _cursor(source, network) as cursor:
+        records, omitted_comments = _catalog_rows_with_comments(cursor, sql, fallback, search)
+        result = DbColumns(
+            engine=source.engine, columns=[], truncated=omitted_comments or len(records) > MAX_ROWS
+        )
+        for table, column, data_type, raw_comment in records[:MAX_ROWS]:
+            comment, shortened = _catalog_comment(raw_comment)
+            result.columns.append(
+                DbColumnMatch(table=table, column=column, type=data_type, comment=comment)
+            )
+            result.truncated |= shortened
+        return result
+
+
+def _require_table(cursor: Any, mysql: bool, table: str) -> None:
+    sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
+    sql += " AND TABLE_NAME = %s" if mysql else " AND TABLE_NAME = :1"
+    if mysql:
+        sql += " AND CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)"
+    cursor.execute(sql, (table,))
+    # Catalog equality can ignore case. Drain the unbuffered cursor before reusing it.
+    if table not in {row[0] for row in cursor}:
+        raise InvalidRequestError(
+            "현재 스키마에서 테이블을 찾을 수 없습니다. 목록을 새로 고치세요."
+        )
 
 
 def preview_sql(source: DbSourceInput, network: DbNetwork, table: str) -> str:
     """Resolve the exact catalog name without fetching any rows from the chosen table."""
     mysql = source.engine == "mysql"
     with _cursor(source, network) as cursor:
-        sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
-        sql += " AND TABLE_NAME = %s" if mysql else " AND TABLE_NAME = :1"
-        cursor.execute(sql, (table,))
-        # Catalog equality can be case-insensitive depending on the database collation.
-        if not any(row[0] == table for row in cursor):
-            raise InvalidRequestError(
-                "현재 스키마에서 테이블을 찾을 수 없습니다. 목록을 새로 고치세요."
-            )
+        _require_table(cursor, mysql, table)
     quote = "`" if mysql else '"'
     identifier = table.replace(quote, quote * 2)
     limit = "LIMIT 50" if mysql else "FETCH FIRST 50 ROWS ONLY"
     return f"SELECT * FROM {quote}{identifier}{quote} {limit}"
+
+
+# STATISTICS includes functional parts which KEY_COLUMN_USAGE can omit. Drive the
+# members of *both* MySQL queries from it so a partial unique key cannot slip through.
+_MYSQL_KEYS = """
+SELECT k.CONSTRAINT_NAME, s.SEQ_IN_INDEX,
+       CASE WHEN s.SUB_PART IS NULL THEN s.COLUMN_NAME END,
+       k.CONSTRAINT_TYPE, s.INDEX_NAME
+FROM information_schema.TABLE_CONSTRAINTS k
+LEFT JOIN information_schema.STATISTICS s
+  ON CAST(s.TABLE_SCHEMA AS BINARY) = CAST(k.TABLE_SCHEMA AS BINARY)
+ AND CAST(s.TABLE_NAME AS BINARY) = CAST(k.TABLE_NAME AS BINARY)
+ AND CAST(s.INDEX_NAME AS BINARY) = CAST(k.CONSTRAINT_NAME AS BINARY)
+WHERE CAST(k.TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)
+  AND CAST(k.TABLE_NAME AS BINARY) = CAST(%s AS BINARY)
+  AND k.CONSTRAINT_TYPE IN ('PRIMARY KEY', 'UNIQUE')
+ORDER BY k.CONSTRAINT_TYPE, CAST(k.CONSTRAINT_NAME AS BINARY), s.SEQ_IN_INDEX"""
+
+_MYSQL_INDEXES = """
+SELECT INDEX_NAME, SEQ_IN_INDEX, CASE WHEN SUB_PART IS NULL THEN COLUMN_NAME END,
+       NON_UNIQUE, COLLATION
+FROM information_schema.STATISTICS
+WHERE CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)
+  AND CAST(TABLE_NAME AS BINARY) = CAST(%s AS BINARY)
+ORDER BY CAST(INDEX_NAME AS BINARY), SEQ_IN_INDEX"""
+
+_ORACLE_KEYS = f"""
+SELECT k.CONSTRAINT_NAME, c.POSITION, c.COLUMN_NAME, k.CONSTRAINT_TYPE,
+       CASE WHEN NLSSORT(k.INDEX_OWNER, 'NLS_SORT=BINARY') = NLSSORT(USER, 'NLS_SORT=BINARY')
+            THEN k.INDEX_NAME END AS INDEX_NAME
+FROM SYS.USER_CONSTRAINTS k
+LEFT JOIN SYS.USER_CONS_COLUMNS c
+  ON NLSSORT(c.CONSTRAINT_NAME, 'NLS_SORT=BINARY') = NLSSORT(k.CONSTRAINT_NAME, 'NLS_SORT=BINARY')
+ AND NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(k.TABLE_NAME, 'NLS_SORT=BINARY')
+WHERE {_ORACLE_SCOPE}
+  AND NLSSORT(k.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(:1, 'NLS_SORT=BINARY')
+  AND k.CONSTRAINT_TYPE IN ('P', 'U')
+ORDER BY k.CONSTRAINT_TYPE, NLSSORT(k.CONSTRAINT_NAME, 'NLS_SORT=BINARY'), c.POSITION"""
+
+# USER_IND_COLUMNS omits both owner fields. Restrict both explicitly and keep a
+# null member for unsupported index types instead of filtering parts in WHERE.
+_ORACLE_INDEXES = f"""
+SELECT i.INDEX_NAME, c.COLUMN_POSITION,
+       CASE WHEN i.JOIN_INDEX = 'NO'
+             AND i.INDEX_TYPE IN ('NORMAL', 'NORMAL/REV', 'BITMAP', 'IOT - TOP')
+            THEN c.COLUMN_NAME END AS COLUMN_NAME,
+       i.UNIQUENESS, c.DESCEND
+FROM SYS.USER_INDEXES i
+LEFT JOIN SYS.ALL_IND_COLUMNS c
+  ON NLSSORT(c.INDEX_OWNER, 'NLS_SORT=BINARY') = NLSSORT(USER, 'NLS_SORT=BINARY')
+ AND NLSSORT(c.TABLE_OWNER, 'NLS_SORT=BINARY') = NLSSORT(USER, 'NLS_SORT=BINARY')
+ AND NLSSORT(c.INDEX_NAME, 'NLS_SORT=BINARY') = NLSSORT(i.INDEX_NAME, 'NLS_SORT=BINARY')
+ AND NLSSORT(c.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(i.TABLE_NAME, 'NLS_SORT=BINARY')
+WHERE {_ORACLE_SCOPE}
+  AND NLSSORT(i.TABLE_OWNER, 'NLS_SORT=BINARY') = NLSSORT(USER, 'NLS_SORT=BINARY')
+  AND NLSSORT(i.TABLE_NAME, 'NLS_SORT=BINARY') = NLSSORT(:1, 'NLS_SORT=BINARY')
+ORDER BY NLSSORT(i.INDEX_NAME, 'NLS_SORT=BINARY'), c.COLUMN_POSITION"""
+
+_INDEX_DIRECTIONS: dict[str, Literal["ASC", "DESC"]] = {
+    "A": "ASC",
+    "D": "DESC",
+    "ASC": "ASC",
+    "DESC": "DESC",
+}
+
+
+def _catalog_groups(cursor: Any, sql: str, result: DbIndexes) -> Iterator[tuple[str, list[Any]]]:
+    limit = (
+        f"LIMIT {MAX_ROWS + 1}"
+        if result.engine == "mysql"
+        else f"FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+    )
+    cursor.execute(f"{sql.strip()} {limit}", (result.table,))
+    rows = cursor.fetchmany(MAX_ROWS + 1)
+    overflow = rows[MAX_ROWS][0] if len(rows) > MAX_ROWS else None
+    for name, group in groupby(rows, key=itemgetter(0)):
+        parts = list(group)
+        if name == overflow or any(
+            row[1] != position or not row[2] for position, row in enumerate(parts, start=1)
+        ):
+            result.truncated = True
+            continue
+        yield name, parts
+
+
+def inspect_indexes(source: DbSourceInput, network: DbNetwork, table: str) -> DbIndexes:
+    mysql = source.engine == "mysql"
+    result = DbIndexes(engine=source.engine, table=table)
+    with _cursor(source, network) as cursor:
+        _require_table(cursor, mysql, table)
+        for name, parts in _catalog_groups(cursor, _MYSQL_KEYS if mysql else _ORACLE_KEYS, result):
+            key = DbKey(name=name, columns=[row[2] for row in parts], index_name=parts[0][4])
+            if parts[0][3] in ("PRIMARY KEY", "P"):
+                result.primary_key = key
+            else:
+                result.unique_keys.append(key)
+        sql = _MYSQL_INDEXES if mysql else _ORACLE_INDEXES
+        for name, parts in _catalog_groups(cursor, sql, result):
+            unique = {0: True, 1: False, "UNIQUE": True, "NONUNIQUE": False}.get(parts[0][3])
+            columns = [
+                DbIndexColumn(column=column, direction=_INDEX_DIRECTIONS.get(direction))
+                for _, _, column, _, direction in parts
+            ]
+            result.indexes.append(DbIndex(name=name, unique=unique, columns=columns))
+    return result
 
 
 def inspect_relations(
@@ -320,9 +546,8 @@ def _oracle_columns(cursor: Any, names: list[str]) -> dict[str, set[str]]:
     # Use current-user base tables, excluding synonyms, views and invisible columns.
     binds = ", ".join(f":{index + 1}" for index in range(len(names)))
     cursor.execute(
-        "SELECT t.TABLE_NAME, c.COLUMN_NAME FROM SYS.USER_TABLES t "
-        "JOIN SYS.USER_TAB_COLUMNS c ON c.TABLE_NAME = t.TABLE_NAME "
-        "WHERE SYS_CONTEXT('USERENV', 'CURRENT_SCHEMA') = USER AND c.COLUMN_ID IS NOT NULL "
+        f"SELECT t.TABLE_NAME, c.COLUMN_NAME{_ORACLE_COLUMN_SOURCE} "
+        f"WHERE {_ORACLE_SCOPE} AND c.COLUMN_ID IS NOT NULL "
         f"AND t.TABLE_NAME IN ({binds})",
         names,
     )

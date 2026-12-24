@@ -5,6 +5,8 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from ssd_studio.services.db import DbDraft, DbProfileView, DbService, DbSource
 from ssd_studio.services.db_models import (
+    DbColumns,
+    DbIndexes,
     DbPassword,
     DbProfileInput,
     DbRelations,
@@ -31,7 +33,11 @@ class _Schema(_Target):
     search: str | None = Field(default=None, max_length=256)
 
 
-class _Preview(_Target):
+class _Columns(_Target):
+    search: str = Field(min_length=1, max_length=256)
+
+
+class _Table(_Target):
     table: str = Field(min_length=1, max_length=256)
 
 
@@ -101,8 +107,16 @@ def db_router(db: DbService) -> APIRouter:
     async def schema(body: _Schema) -> DbSchema:
         return await db.schema(body.source_id, body.table, body.search)
 
+    @router.post("/columns")
+    async def columns(body: _Columns) -> DbColumns:
+        return await db.columns(body.source_id, body.search)
+
+    @router.post("/indexes")
+    async def indexes(body: _Table) -> DbIndexes:
+        return await db.indexes(body.source_id, body.table)
+
     @router.post("/preview")
-    async def preview(body: _Preview) -> DbDraft:
+    async def preview(body: _Table) -> DbDraft:
         return await db.preview(body.source_id, body.table)
 
     @router.post("/relations")
