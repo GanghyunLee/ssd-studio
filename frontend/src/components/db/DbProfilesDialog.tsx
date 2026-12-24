@@ -118,7 +118,9 @@ export function DbProfilesDialog({ sources, initialId, onClose, onConnected, onI
         {profile && <>
           <div className="ss-db__toolbar-actions">
             <span className="ss-db__hint">{profile.username} @ {profile.host}:{profile.port}
-              {" / "}{profile.database} · {profile.tls ? "TLS 사용" : "TLS 미사용"}</span>
+              {" / "}{profile.database} · {profile.engine === "oracle"
+                ? `${profile.oracle_sid ? "SID" : "서비스 이름"} · ${profile.tls ? "TCPS" : "TCP"}`
+                : profile.tls ? "TLS 사용" : "TLS 미사용"}</span>
             <Button size="sm" icon={<Pencil size={14} aria-hidden />} disabled={connecting}
               onClick={() => show("edit")}>편집</Button>
             <Button size="sm" icon={<Trash2 size={14} aria-hidden />} disabled={connecting}

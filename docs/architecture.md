@@ -1507,7 +1507,10 @@ Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 �
 메모리에만 둔다. 비밀번호 저장은 §12.6의 명시적 선택만 허용한다. 소스 id는 임의 발급하고
 재사용·재지정하지 않는다.
 등록·검사 요청 SourceInput은 {name,engine:"mysql"|"oracle",host,port,database,username,
-password,tls:boolean}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
+password,tls:boolean,oracle_sid?:boolean}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
+Oracle에서 oracle_sid가 true이면 database를 SID로 사용한다. 기본값 false는 저장과 응답에서
+생략해 기존 프로필과 자격 증명 키를 유지한다. Oracle은 TLS 선택에 따라 TCPS 또는 TCP로
+접속한다. SID 선택으로 프로토콜을 바꾸거나 실패 시 다른 방식으로 재시도하지 않는다.
 Source는 {id,name,engine,tls,profile_id:string|null}이다. 세션 전용 등록은 profile_id가
 null이다. 오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
 
@@ -1548,6 +1551,9 @@ SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSL
 공유한다. 네트워크 정책은 조합 계층에서 연결마다 agent-network의 Studio 설정과 시스템
 프록시·NO_PROXY·인증서 설정을 해석해 주입한다. TLS는 기본 사용하며 호스트 검증을 유지한다.
 프록시는 HTTP CONNECT를 사용하고 지원하지 않는 조합은 직접 연결로 우회하지 않는다.
+소스 및 프로필의 연결 테스트는 대기열과 네트워크 준비를 포함해 15초 내에 응답한다.
+Oracle 테스트는 작업자에서 취소 가능한 Thin 비동기 연결을 사용해 연결과 확인 쿼리를
+12초로 제한한다. 시간 초과는 503으로 응답하며 뒤늦은 성공으로 소스나 비밀번호를 저장하지 않는다.
 
 ### 12.2 격리된 DB 에이전트
 

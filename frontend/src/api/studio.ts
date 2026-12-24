@@ -107,6 +107,7 @@ export interface DbSource {
 }
 
 export interface DbProfileInput extends Omit<DbSource, "id" | "profile_id"> {
+  oracle_sid?: boolean;
   host: string;
   port: number;
   database: string;

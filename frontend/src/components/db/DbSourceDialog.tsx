@@ -22,6 +22,8 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
   const form = useRef<HTMLFormElement>(null);
   const [engine, setEngine] = useState<DbEngine>(profile?.engine ?? "mysql");
   const [port, setPort] = useState(String(profile?.port ?? dbDefaultPort[engine]));
+  const [sid, setSid] = useState(profile?.oracle_sid ?? false);
+  const [tls, setTls] = useState(profile?.tls ?? true);
   const [pending, setPending] = useState<"test" | "submit" | null>(null);
   const request = useRef(false);
   const [tested, setTested] = useState(false);
@@ -33,7 +35,8 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
     const field = (name: string) => String(data.get(name) ?? "");
     const input: DbProfileInput = {
       name: field("name").trim(), engine, host: field("host").trim(), port: Number(port),
-      database: field("database").trim(), username: field("username").trim(), tls: data.has("tls"),
+      database: field("database").trim(), username: field("username").trim(), tls,
+      ...(engine === "oracle" && sid && { oracle_sid: true }),
     };
     if (!input.name || !input.host || !input.database || !input.username) {
       setError(new Error("이름, 호스트, 데이터베이스 및 사용자 이름을 입력하세요."));
@@ -93,18 +96,30 @@ export function DbSourceDialog(props: DbSourceDialogProps) {
           <label>호스트<input className="ss-input" name="host" defaultValue={profile?.host} maxLength={253} required /></label>
           <label>포트<input className="ss-input" name="port" type="number" min={1} max={65535} step={1}
             value={port} onChange={(event) => setPort(event.target.value)} required /></label>
-          <label className="ss-db-source-form__full">{engine === "oracle" ? "서비스 이름" : "데이터베이스"}
+          {engine === "oracle" && <label>접속 방식
+            <select className="ss-select" value={sid ? "sid" : "service"} onChange={(event) => setSid(event.target.value === "sid")}>
+              <option value="service">서비스 이름</option>
+              <option value="sid">SID</option>
+            </select>
+          </label>}
+          <label className={engine === "mysql" ? "ss-db-source-form__full" : undefined}>
+            {engine === "oracle" ? (sid ? "SID" : "서비스 이름") : "데이터베이스"}
             <input className="ss-input" name="database" defaultValue={profile?.database} maxLength={255} required />
           </label>
           <label>사용자 이름<input className="ss-input" name="username" defaultValue={profile?.username} maxLength={255} required /></label>
           {!savingProfile && <label>비밀번호<input className="ss-input" name="password" type="password"
             maxLength={4096} autoComplete="new-password" /></label>}
           <label className="ss-db-source-form__tls"><input name="tls" type="checkbox"
-            defaultChecked={profile?.tls ?? true} /> TLS 사용</label>
+            checked={tls} onChange={(event) => setTls(event.target.checked)} /> TLS 사용</label>
+          {engine === "oracle" && <p className="ss-db-source-form__full ss-db__hint">
+            Oracle Thin · {tls ? "TCPS" : "TCP"} · {sid ? "SID" : "서비스 이름"} · 포트 {port}
+            <br />{tls ? "서버의 TCPS 포트와 일치하는지 확인하세요." : "TLS를 사용하지 않습니다. 서버가 TCP 연결을 허용하는지 확인하세요."}
+          </p>}
           {profile && <p className="ss-db-source-form__full ss-db__warning">
             설정을 변경하면 기존 연결, 미실행 SQL 초안, 저장된 비밀번호가 사라집니다.
           </p>}
         </fieldset>
+        {pending === "test" && <p className="ss-db__hint" role="status">연결 테스트 중… 최대 15초간 기다립니다.</p>}
         {tested && <p className="ss-db__success" role="status">연결 테스트에 성공했습니다.</p>}
         {error !== null && <InlineError error={error} />}
       </form>

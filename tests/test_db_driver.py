@@ -1,6 +1,7 @@
+import asyncio
 import socket
 import ssl
-from unittest.mock import MagicMock, call, patch
+from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import oracledb
 import pymysql
@@ -127,7 +128,7 @@ def test_schema_uses_bound_name_and_errors_hide_driver_details(engine: DbEngine)
         assert table not in sql and params == (table,)
         cursor.execute.side_effect = RuntimeError("password1")
         with pytest.raises(UnavailableError) as error:
-            driver.test_connection(source(engine), network())
+            driver.inspect_schema(source(engine), network(), table)
         assert "password1" not in str(error.value)
         assert conn.rollback.call_count == conn.close.call_count == 2
 
@@ -429,13 +430,72 @@ def test_mysql_tls_is_required_before_authentication() -> None:
 def test_oracle_thin_tcps_and_proxy() -> None:
     settings = network("http://proxy.example:8080")
     with patch.object(driver.oracledb, "connect") as connect:
-        driver.test_connection(source("oracle"), settings)
+        driver.inspect_schema(source("oracle"), settings)
         kwargs = connect.call_args.kwargs
         assert kwargs["ssl_context"] is settings.ssl_context and kwargs["ssl_server_dn_match"]
         assert kwargs["protocol"] == "tcps"
         assert kwargs["https_proxy"] == "proxy.example" and kwargs["https_proxy_port"] == 8080
         assert kwargs["service_name"] == "orders"
         assert connect.return_value.call_timeout > 0
+
+
+@pytest.mark.parametrize("sid", [True, False])
+def test_oracle_test_and_queries_use_same_target(sid: bool) -> None:
+    spec = source("oracle", False).model_copy(update={"oracle_sid": sid, "port": 1621})
+    settings = network()
+    with (
+        patch.object(oracledb, "connect_async") as probe,
+        patch.object(oracledb, "connect") as connect,
+    ):
+        conn = probe.return_value.__aenter__.return_value = MagicMock(spec=oracledb.AsyncConnection)
+        cursor = conn.cursor.return_value.__enter__.return_value
+        cursor.execute = AsyncMock()
+        cursor.fetchone = AsyncMock(return_value=(1,))
+        conn.rollback = AsyncMock()
+        driver.test_connection(spec, settings)
+        driver._connect(spec, settings)
+        assert probe.call_args == connect.call_args
+        descriptor = oracledb.ConnectParams(**probe.call_args.kwargs).get_connect_string()
+        assert descriptor and "(PROTOCOL=tcp)" in descriptor and "(PORT=1621)" in descriptor
+        assert ("(SID=orders)" if sid else "(SERVICE_NAME=orders)") in descriptor
+        assert cursor.execute.await_args_list == [
+            call("SET TRANSACTION READ ONLY"),
+            call("SELECT 1 FROM SYS.DUAL"),
+        ]
+        conn.rollback.assert_awaited_once()
+        probe.return_value.__aexit__.assert_awaited_once()
+
+
+def test_oracle_test_redacts_tls_failure_and_reports_route() -> None:
+    with patch.object(oracledb, "connect_async") as probe:
+        failure = oracledb.OperationalError("password1")
+        failure.__cause__ = ssl.SSLCertVerificationError("private host")
+        probe.return_value.__aenter__.side_effect = failure
+        with pytest.raises(UnavailableError, match="인증서 검증") as error:
+            driver.test_connection(source("oracle"), network("http://proxy.example"))
+        assert "TCPS" in error.value.message and "HTTP 프록시" in error.value.message
+        assert "password1" not in error.value.message and "private" not in error.value.message
+
+
+async def test_oracle_test_closes_silent_tls_handshake(monkeypatch: pytest.MonkeyPatch) -> None:
+    closed = asyncio.Event()
+
+    async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
+        try:
+            await reader.read()
+            closed.set()
+        finally:
+            writer.close()
+
+    monkeypatch.setattr(driver, "_ORACLE_TEST_TIMEOUT", 1)
+    async with await asyncio.start_server(accept, "127.0.0.1", 0) as server:
+        port = server.sockets[0].getsockname()[1]
+        spec = source("oracle").model_copy(update={"host": "127.0.0.1", "port": port})
+        async with asyncio.timeout(5):
+            with pytest.raises(UnavailableError, match="직접 연결") as error:
+                await asyncio.to_thread(driver.test_connection, spec, network())
+            assert error.value.code == "db_test_timeout"
+            await closed.wait()
 
 
 @pytest.mark.parametrize(
@@ -451,6 +511,7 @@ def test_unsupported_proxy_never_falls_back_to_direct(config: DbSourceInput, pro
     with (
         patch.object(driver.pymysql, "connect", connect),
         patch.object(driver.oracledb, "connect", connect),
+        patch.object(driver.oracledb, "connect_async", connect),
         pytest.raises(InvalidRequestError),
     ):
         driver.test_connection(config, network(proxy))
@@ -460,7 +521,7 @@ def test_unsupported_proxy_never_falls_back_to_direct(config: DbSourceInput, pro
 def test_real_oracle_parameters_accept_direct_and_proxied_thin_connections() -> None:
     for proxy in (None, "http://proxy.example:8080"):
         with patch.object(driver.oracledb, "connect") as connect:
-            driver.test_connection(source("oracle"), network(proxy))
+            driver._connect(source("oracle"), network(proxy))
         params = driver.oracledb.ConnectParams(**connect.call_args.kwargs)
         descriptor = params.get_connect_string()
         assert descriptor and "(PROTOCOL=tcps)" in descriptor

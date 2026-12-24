@@ -46,6 +46,33 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("keeps the Oracle SID and TCP selection after a connection timeout", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      [`GET ${base}/sources`]: [],
+      [`POST ${base}/test`]: jsonResponse({ error: { code: "db_test_timeout", message: "Oracle 시간 초과" } }, 503),
+    } });
+    await user.click(await screen.findByRole("button", { name: "소스 등록" }));
+    const dialog = within(screen.getByRole("dialog", { name: "데이터 소스 등록" }));
+    await user.selectOptions(dialog.getByLabelText("엔진"), "oracle");
+    await user.selectOptions(dialog.getByLabelText("접속 방식"), "sid");
+    expect(dialog.getByLabelText("TLS 사용")).toBeChecked();
+    await user.click(dialog.getByLabelText("TLS 사용"));
+    await user.clear(dialog.getByLabelText("포트"));
+    await user.type(dialog.getByLabelText("포트"), "1621");
+    await user.type(dialog.getByLabelText("이름"), "Orders");
+    await user.type(dialog.getByLabelText("호스트"), "db.example");
+    await user.type(dialog.getByRole("textbox", { name: "SID" }), "orders");
+    await user.type(dialog.getByLabelText("사용자 이름"), "reader");
+    await user.click(dialog.getByRole("button", { name: "연결 테스트" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("Oracle 시간 초과");
+    expect(dialog.getByText(/Oracle Thin · TCP · SID · 포트 1621/)).toBeVisible();
+    expect(dialog.getByRole("button", { name: "연결 테스트" })).toBeEnabled();
+    expect(calls.find(({ path }) => path.endsWith("/test"))?.body).toMatchObject({
+      engine: "oracle", database: "orders", port: 1621, oracle_sid: true, tls: false,
+    });
+  });
+
   it("tests and registers a TLS source with the engine port and no Workspace", async () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<DbHarness />, { routes: {

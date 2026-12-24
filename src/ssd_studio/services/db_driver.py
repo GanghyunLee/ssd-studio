@@ -1,5 +1,6 @@
 """Short-lived, read-only MySQL and Oracle Thin connections for DB Studio."""
 
+import asyncio
 import re
 import socket
 import ssl
@@ -34,6 +35,7 @@ from ssd_studio.services.db_models import (
 from ssd_studio.services.db_sql import MAX_ROWS, check_oracle_references, validate_sql
 
 _CONNECT_TIMEOUT = 10
+_ORACLE_TEST_TIMEOUT = 12
 _CALL_TIMEOUT = 30
 _MAX_CELL = 4096
 _MAX_CHARS = 2_000_000
@@ -74,7 +76,7 @@ def _tunnel(source: DbSourceInput, proxy: SplitResult) -> socket.socket:
         raise
 
 
-def _connect(source: DbSourceInput, network: DbNetwork) -> Any:
+def _connect(source: DbSourceInput, network: DbNetwork, *, async_oracle: bool = False) -> Any:
     proxy = urlsplit(network.proxy) if network.proxy else None
     if proxy and (proxy.scheme != "http" or not proxy.hostname):
         raise InvalidRequestError("DB 연결에는 HTTP CONNECT 프록시를 사용하세요.")
@@ -106,10 +108,12 @@ def _connect(source: DbSourceInput, network: DbNetwork) -> Any:
         raise UnavailableError("Oracle Thin 모드가 필요합니다.")
     if proxy and (not source.tls or proxy.username is not None):
         raise InvalidRequestError("Oracle 프록시는 TLS 연결과 인증 없는 HTTP CONNECT만 지원합니다.")
-    return oracledb.connect(
+    connect = oracledb.connect_async if async_oracle else oracledb.connect
+    return connect(
         host=source.host,
         port=source.port,
-        service_name=source.database,
+        service_name=None if source.oracle_sid else source.database,
+        sid=source.database if source.oracle_sid else None,
         user=source.username,
         password=source.password.get_secret_value(),
         protocol="tcps" if source.tls else "tcp",
@@ -148,9 +152,66 @@ def _cursor(source: DbSourceInput, network: DbNetwork) -> Iterator[Any]:
         ) from None
 
 
+def _oracle_test_error(
+    exc: Exception, source: DbSourceInput, network: DbNetwork
+) -> UnavailableError:
+    route = "HTTP 프록시" if network.proxy else "직접 연결"
+    protocol = "TCPS" if source.tls else "TCP"
+    target = "SID" if source.oracle_sid else "서비스 이름"
+    prefix = f"Oracle ({protocol}, {target}, {route})"
+    # Use only known codes and exception types. Driver messages can contain secrets.
+    cause: BaseException | None = exc
+    while cause is not None:
+        code = getattr(cause.args[0], "full_code", None) if cause.args else None
+        if isinstance(cause, TimeoutError):
+            hint = "해당 포트의 연결 방식과 방화벽을 확인하세요."
+            if network.proxy:
+                hint = "프록시의 DB 포트 허용 여부와 프록시 제외 목록을 확인하세요."
+            return UnavailableError(f"{prefix} 시간 초과. {hint}", code="db_test_timeout")
+        if isinstance(cause, ssl.SSLCertVerificationError) or code in ("DPY-6002", "DPY-6006"):
+            hint = "인증서 검증에 실패했습니다. 서버 이름과 신뢰할 CA 설정을 확인하세요."
+            break
+        if isinstance(cause, ssl.SSLError):
+            hint = "TLS 협상에 실패했습니다. 서버의 TCPS 포트와 인증서 설정을 확인하세요."
+            break
+        if code in ("DPY-6001", "DPY-6003", "ORA-12505", "ORA-12514"):
+            hint = "리스너에서 대상을 찾지 못했습니다. 서비스 이름과 SID를 확인하세요."
+            break
+        if code == "DPY-6004":
+            hint = "프록시 연결에 실패했습니다. HTTP CONNECT 허용 여부와 제외 목록을 확인하세요."
+            break
+        if code == "ORA-01017":
+            hint = "인증에 실패했습니다. 사용자 이름과 비밀번호를 확인하세요."
+            break
+        cause = cause.__cause__
+    else:
+        hint = "연결 테스트에 실패했습니다. 포트, 접속 정보와 읽기 권한을 확인하세요."
+    return UnavailableError(f"{prefix} {hint}", code="db_request_failed")
+
+
+async def _test_oracle(source: DbSourceInput, network: DbNetwork) -> None:
+    # The TCP connect timeout alone does not cover a silent TLS handshake.
+    try:
+        async with asyncio.timeout(_ORACLE_TEST_TIMEOUT):
+            async with _connect(source, network, async_oracle=True) as connection:
+                with connection.cursor() as cursor:
+                    await cursor.execute("SET TRANSACTION READ ONLY")
+                    await cursor.execute("SELECT 1 FROM SYS.DUAL")
+                    if await cursor.fetchone() is None:
+                        raise UnavailableError("DB 연결을 확인할 수 없습니다.")
+                await connection.rollback()
+    except StudioError:
+        raise
+    except Exception as exc:
+        raise _oracle_test_error(exc, source, network) from None
+
+
 def test_connection(source: DbSourceInput, network: DbNetwork) -> None:
+    if source.engine == "oracle":
+        asyncio.run(_test_oracle(source, network))
+        return
     with _cursor(source, network) as cursor:
-        cursor.execute("SELECT 1" if source.engine == "mysql" else "SELECT 1 FROM SYS.DUAL")
+        cursor.execute("SELECT 1")
         if cursor.fetchone() is None:
             raise UnavailableError("DB 연결을 확인할 수 없습니다.")
 

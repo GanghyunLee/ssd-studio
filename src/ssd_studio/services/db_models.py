@@ -22,6 +22,7 @@ class DbProfileInput(BaseModel):
     database: str = Field(min_length=1, max_length=255, repr=False)
     username: str = Field(min_length=1, max_length=255, repr=False)
     tls: bool = Field(default=True, strict=True)
+    oracle_sid: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
 
     @field_validator("name", "username", "database")
     @classmethod
@@ -44,9 +45,11 @@ class DbProfileInput(BaseModel):
         return value
 
     @model_validator(mode="after")
-    def _service_name(self) -> Self:
+    def _oracle_target(self) -> Self:
+        if self.oracle_sid and self.engine != "oracle":
+            raise ValueError("SID는 Oracle에서만 사용할 수 있습니다.")
         if self.engine == "oracle" and not re.fullmatch(r"[\w.$#-]+", self.database):
-            raise ValueError("Oracle 서비스 이름을 입력하세요.")
+            raise ValueError("Oracle 서비스 이름 또는 SID를 입력하세요.")
         return self
 
 

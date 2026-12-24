@@ -285,7 +285,7 @@ async def test_profiles_survive_restart_without_sources_or_passwords(
         assert (await client.get(f"{API}/sources")).json() == []
         [restored] = (await client.get(PROFILES)).json()
         assert f"{PROFILES}/{restored['id']}" == profile
-        edited = {**PROFILE, "engine": "oracle", "port": 1521, "database": "sales", "tls": False}
+        edited = {**PROFILE, "engine": "oracle", "port": 1621, "oracle_sid": True, "tls": False}
         saved = await client.put(f"{profile}?revision=1", json=edited)
         updated = {**edited, "id": restored["id"], "revision": 2, "credential_status": "empty"}
         assert saved.raise_for_status().json() == updated
@@ -979,6 +979,34 @@ async def test_wire_prepares_serial_number_inspection_and_defect_history(
             "sql": db_driver.validate_sql("mysql", sql),
         }
         execute.assert_not_called()
+
+
+async def test_late_connection_cannot_save_or_activate(
+    world: World, monkeypatch: pytest.MonkeyPatch, credentials: dict[str, SecretStr]
+) -> None:
+    started, release = Event(), Event()
+
+    def pause(*args: object) -> None:
+        started.set()
+        assert release.wait(5)
+
+    monkeypatch.setattr(db_driver, "test_connection", pause)
+    monkeypatch.setattr("ssd_studio.services.db._TEST_TIMEOUT", 0.5)
+    async with running_studio(world) as studio, studio.client() as client:
+        profile = await _save_profile(client)
+        try:
+            response = await client.post(f"{profile}/connect", json=SAVE)
+            assert started.is_set()
+            assert response.status_code == 503
+            assert response.json()["error"]["code"] == "db_test_timeout"
+            assert studio.app.state.db_hub.has_active_work
+        finally:
+            release.set()
+        async with asyncio.timeout(5):
+            while studio.app.state.db_hub.has_active_work:  # noqa: ASYNC110
+                await asyncio.sleep(0.01)
+        assert not credentials
+        assert (await client.get(f"{API}/sources")).json() == []
 
 
 async def test_network_ui_and_per_connection_policy(

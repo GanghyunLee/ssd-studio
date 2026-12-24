@@ -32,6 +32,8 @@ from ssd_studio.services.db_models import (
 )
 from ssd_studio.services.state import StateStore, StudioState
 
+_TEST_TIMEOUT = 15
+
 
 class DbProfileView(DbProfile):
     credential_status: CredentialStatus
@@ -276,7 +278,14 @@ class DbService:
             raise
 
     async def test(self, source: DbSourceInput) -> None:
-        await self._call(source, db_driver.test_connection)
+        try:
+            async with asyncio.timeout(_TEST_TIMEOUT):
+                await self._call(source, db_driver.test_connection)
+        except TimeoutError:
+            raise UnavailableError(
+                "DB 연결 테스트가 제한 시간을 초과했습니다. 네트워크 설정과 포트를 확인하세요.",
+                code="db_test_timeout",
+            ) from None
 
     async def schema(
         self, source_id: str, table: str | None, search: str | None = None
