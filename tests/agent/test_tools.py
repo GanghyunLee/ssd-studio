@@ -164,9 +164,12 @@ def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) ->
     assert codex.delegated_local_configs == {"lab": local}
     assert codex.delegated is not None and codex.delegated_codex is not None
     assert codex.codex_max_native_calls == "unlimited"
-    assert codex.delegated_codex.codex_max_native_calls is None
+    assert codex.delegated_codex.codex_max_native_calls == "unlimited"
+    assert codex.delegated_codex.codex_read_only_shell
     assert loop.codex_max_native_calls is None
     file_tools = {"fs_read", "fs_list", "fs_glob", "fs_grep"}
+    assert codex.codex_unlimited_tools == codex.delegated_codex.codex_unlimited_tools == file_tools
+    assert not loop.codex_unlimited_tools and not codex.delegated.codex_unlimited_tools
     assert {tool.name for tool in codex.delegated.tools.list()} == file_tools | {"qa_run_fixture"}
     assert {tool.name for tool in codex.delegated_codex.tools.list()} == file_tools
 

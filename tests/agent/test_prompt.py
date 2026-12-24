@@ -140,6 +140,7 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert "If native tools are unavailable" in prompt
     assert "native shell for local Git operations" in prompt
     assert "Use `delegate_task` without `target` for read-only Studio Codex" in prompt
+    assert "unavailable for target groups" in prompt
     assert "mcp__host__" not in prompt and "Lab" in prompt
     assert "user enabled Local LLM delegation for this message" in prompt
     assert "Registered Local LLMs" not in system_prompt("codex")
@@ -186,8 +187,23 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     assert "when allowed and likely to save time or context" in doing_tasks
     assert "Offload searches or log analysis before bulk reads" in doing_tasks
     assert "Handle small tasks directly" in doing_tasks
-    assert "### Code review" in doing_tasks and "`code-reviewer`" in doing_tasks
     assert studio.endswith(load_prompt("workflow"))
+
+
+@pytest.mark.parametrize("dev", [False, True])
+@pytest.mark.parametrize("kind", ["claude", "codex", "local", "openai"])
+def test_code_reviews_require_an_independent_subagent(kind: ProviderKind, dev: bool) -> None:
+    prompt = system_prompt(kind, dev=dev)
+    review = prompt.split("### Code review\n", 1)[1].split("## Proactiveness", 1)[0]
+    assert "Always delegate code reviews and pre-commit reviews" in review
+    assert "an allowed subagent in a fresh context" in review
+    assert "Self-review cannot substitute" in review
+    assert "may skip review unless the user requests one" in review
+    assert "read-only inspection of changes and callers without builds or tests" in review
+    assert "delegation is unavailable or review is incomplete" in review
+    assert "do not commit" in review
+    assert "fresh review" in review
+    assert "all Critical/Major findings are resolved" in review
 
 
 @pytest.mark.parametrize(

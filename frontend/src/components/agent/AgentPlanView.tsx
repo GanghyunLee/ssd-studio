@@ -82,7 +82,7 @@ export function AgentPlanView({ ref, preview, hidden, theme, onClose }: {
         </Button>
       </header>
       {isPlanWaiting(target) && (
-        <p className="ss-plan-view__hint">승인·피드백은 오른쪽 에이전트 패널에서</p>
+        <p className="ss-plan-view__hint">승인과 피드백은 에이전트 패널에서 보내세요.</p>
       )}
       <div ref={body} className="ss-plan-view__body alc-theme" data-theme={theme} role="region" aria-label="계획 본문" tabIndex={0}>
         <Markdown source={markdown} />

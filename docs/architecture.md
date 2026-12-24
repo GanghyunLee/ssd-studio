@@ -9,7 +9,7 @@
 
 Dev 대화와 메모리는 각 저장소의 `dev-<workspace_id>` 디렉터리에 둔다. 활성 Dev 대화의 `tool_call_completed` 스트림에서 성공한 `preview_open`의 JSON 결과(`url`)를 읽는다. 다른 대화나 기록 재생에서 자동 탐색하지 않는다.
 
-- 상단 탭 순서는 Dev(시작 시 선택), SSD, DB, Excel이다. Dev와 SSD는 프로젝트·Workspace, 파일 편집, Git 검토, 셸 터미널을 공유한다. Dev에서는 VM·디스크 UI와 관련 조작, 환경 그룹을 노출하지 않는다. 개발용 중앙 화면은 터미널·파일·변경분·계획을 제공하고 Windows에서 별도 Edge 새 창(9.8)을 연다.
+- 상단 탭 순서는 Dev(시작 시 선택), SSD, DB, Excel이다. Dev와 SSD는 프로젝트·Workspace, 파일 편집, Git 검토, 셸 터미널을 공유한다. Dev에서는 VM·디스크 UI와 관련 조작, 환경 그룹을 노출하지 않는다. 개발용 중앙 화면은 에이전트·터미널·파일·변경분·계획을 제공하고 Windows에서 별도 Edge 새 창(9.8)을 연다.
 - Dev의 대화는 SSD와 동일한 URL 구조를 별도 `/dev-agent` 아래 제공한다. 별도 AgentHub와 세션·메모리·화면 상태로 대화를 분리한다. `WorkspaceScope.dev`는 서버에서 고정한다. 공용 영어 개발 지시와 위임 선호, 프로젝트 지시를 유지하고 제품별 지시·도구·컨텍스트(디스크, VM, DB, Excel)는 넣지 않는다. 일반 개발용 파일·셸·위임 도구를 제공한다.
 - Dev의 호스트 셸 도구와 일반·모두 허용 모드의 Claude 자체 셸은 일상적인 개발 명령·불명확한 장치 판정만으로 강제 승인을 요구하지 않는다. 명확한 시스템 디스크 변경에는 모두 허용에서도 승인을 요구한다. SDK 자체 제약과 공유 터미널 입력 무결성 검사는 유지한다. 임의 코드나 SDK 내부 실행까지 가로채는 격리 경계는 아니다.
 - Dev 에이전트는 `preview_open(url)`로 Edge 새 창에서 테스트할 주소를 제안한다. 브라우저 자동화 테스트는 프로젝트의 테스트 도구와 셸을 활용한다.
@@ -532,7 +532,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
-  - Run 한도는 2시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화는 `codex_max_native_calls="unlimited"`로 자체 셸·파일 변경 횟수를 제한하지 않는다. Studio 도구는 Run당 50회까지 허용한다. 위임·격리 실행과 대화 압축에는 이 설정을 전달하지 않는다.
+  - Run 한도는 2시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화와 Studio 관리 Codex 자식은 같은 호출 한도를 쓴다. 자체 셸·파일 변경(`codex_max_native_calls="unlimited"`)과 Workspace 조회 도구(`fs_read`, `fs_list`, `fs_glob`, `fs_grep`)의 호출 횟수는 제한하지 않는다. 나머지 Studio 도구는 Run당 합산 50회까지 허용한다. 자식은 별도 임시 세션에서 Codex 자체 셸과 조회 도구 4개를 읽기 전용으로 쓴다. 이 설정은 Local LLM 위임과 대화 압축에는 적용하지 않는다.
   - Codex는 App Server의 `turn/completed` 상태로 성공과 실패를 구분한다. 사용자 중지나 시간 만료 시 진행 중인 턴에 `turn/interrupt`를 요청하고 응답이 없으면 연결을 닫는다. 승인·질문·계획 카드 대기도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
@@ -560,7 +560,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Claude는 Claude Code preset 뒤에, Local/OpenAI는 agent-loom 기본 Agent Prompt 뒤에 SSD Studio 지시를 붙인다.
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md`, `local.md`, OpenAI 호환은 `loop.md`)를 넣는다.
   - Local LLM 주 채팅의 `local.md`는 도구 검색과 호출을 분리하고, SSH 작업 요청 시 Workspace 파일 확인, 등록된 환경과 터미널 선택, 사용자 로그인 대기, `exec_command.stdin_file` 전송과 검증, 대화형 실행과 sudo 인증 후 결과 확인을 안내한다.
-  - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 규모가 있는 독립 작업은 허용된 도구로 시간이나 컨텍스트를 절약할 수 있을 때 적극적으로 위임한다. 큰 로그 분석과 넓은 저장소 탐색은 대량의 원문을 읽기 전에 맡긴다. 작은 작업이나 위임할 수 없는 경우에는 먼저 검색해 필요한 부분만 읽는다. 커밋 전에는 직접 리뷰하거나 독립적인 검토가 도움이 될 때 허용된 `code-reviewer`에 맡긴다.
+  - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 규모가 있는 독립 작업은 허용된 도구로 시간이나 컨텍스트를 절약할 수 있을 때 적극적으로 위임한다. 큰 로그 분석과 넓은 저장소 탐색은 대량의 원문을 읽기 전에 맡긴다. 코드 리뷰 외의 작은 작업이나 위임할 수 없는 경우에는 먼저 검색해 필요한 부분만 읽는다.
+  - Dev·SSD의 주 에이전트는 코드 리뷰 요청과 커밋 전 변경분 검토를 반드시 별도 컨텍스트의 허용된 서브에이전트에 맡긴다. 문서·설정·주석만 바뀐 커밋은 리뷰 요청이 없으면 생략할 수 있다. 리뷰 범위와 관련 경로만 전달하며 서브에이전트는 변경분과 호출부를 읽기 전용으로 검토한다. 직접 검토로 대체할 수 없다. 위임할 수 없거나 검토가 끝나지 않으면 사유를 알리고 커밋하지 않는다. 수정분도 독립 재검토를 거쳐 Critical/Major 지적이 모두 해소된 뒤에만 커밋한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
 - 구현되지 않은 기능(VM 전원·그래픽 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
 - 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
@@ -649,7 +650,7 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - Loop Provider는 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣고 질문 길이 한도를 1999자로 표시한다. 중첩 스키마와 길이 한도를 처리하는 로컬 서버의 문법 생성기와 호환하기 위해서다(agent-loom 12.9).
 - Claude는 로컬 전체 권한과 읽기 전용 플랜만 노출한다. 모드 변경은 다음 메시지부터 적용한다. 플랜에서는 대화로 계획을 전달하며 사용자가 로컬 전체 권한을 선택해 실행을 요청한다.
 - Local·OpenAI 호환은 계획 승인 뒤 일반(`default`)·모두 허용(`bypassPermissions`)으로 이어 갈 수 있다.
-- 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
+- 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
 - `onPlanRequestChange`로 전송 중·실패와 처리 결과를 중앙에 반영한다. 중앙에 **계속 계획 요청됨** 상태의 요청 카드가 열려 있고 같은 실행에서 다른 대기 계획이 오면 새 계획으로 전환한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 **크게 보기**로 초점이 돌아간다. 해당 버튼을 쓸 수 없으면 에이전트 제목으로, 패널이 접혀 있으면 패널 열기 버튼으로 돌아간다. 대화 변경 시 초점이 중앙 화면에 있으면 같은 대체 위치로 돌려준다.
 - 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
 - Studio는 기본 대화와 자식 실행 기록의 하단에서 할 일 목록을 숨긴다(`showTodos={false}`). `TodoWrite` 상태는 에이전트 실행과 대화 기록에서 사용한다.
@@ -702,8 +703,9 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 ### 6.4 작업 위임과 fixture 검증
 
 - `delegate_task`는 새 세션에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)만 전달한다. 부모 Run에서 한 번에 한 자식이 실행되며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 자식 Run과 도구를 종료하고 정리를 기다린다.
-- 다른 Provider로 작업을 넘기려면 사용자의 현재 요청에 명시적인 지시나 허용이 있어야 한다. Claude는 기본적으로 자체 도구와 Claude Code 네이티브 하위 에이전트를 쓴다. Local은 독립 조사나 fixture QA를 같은 선택 모델의 자식 세션으로 위임할 수 있다.
-- Codex에서 `target`을 생략하면 Studio 관리 Codex 자식이 읽기 전용 조사나 리뷰를 수행한다. 네이티브 협업 이벤트의 요청 모델만으로는 자식의 실제 모델과 도구를 첫 추론 전에 확인할 수 없어 네이티브 협업은 끈다. 자식에 사용할 CLI는 PATH에서 도구 격리 프로토콜을 지원하는 첫 실행 파일을 사용한다. 호환 CLI가 없으면 Codex 자식 기능을 부모 도구와 프롬프트에 제공하지 않는다. 부모에는 사용자가 선택한 모델을, 자식에는 `gpt-6.2-sol`을 지정하고, 메시지·압축 요청의 `options.model`과 App Server가 반환하는 스레드 모델을 확인한다. 자식 스레드는 격리된 동적 도구를 확인한 뒤 시작한다. Workspace 파일 읽기만 허용한다. 큰 UTF-8 로그는 `fs_read`의 `byte_offset`으로 필요한 구간을 읽는다.
+- 다른 Provider로 작업을 넘기려면 사용자의 현재 요청에 명시적인 지시나 허용이 있어야 한다. Claude는 Claude Code의 기본 하네스와 네이티브 하위 에이전트를 유지한다. 로컬 리뷰는 허용된 내장 셸과 파일 도구로 읽기 전용으로 수행한다. Local은 독립 조사나 fixture QA를 같은 선택 모델의 자식 세션으로 위임할 수 있다.
+- Codex에서 `target`을 생략하면 Studio 관리 Codex 자식이 읽기 전용 조사나 리뷰를 수행한다. 네이티브 협업 이벤트의 요청 모델만으로는 자식의 실제 모델과 도구를 첫 추론 전에 확인할 수 없어 네이티브 협업은 끈다. 자식도 주 대화와 같은 PATH의 Codex CLI와 기본 하네스를 사용한다. CLI가 없으면 Codex 자식 기능을 부모 도구와 프롬프트에 제공하지 않는다. 부모에는 사용자가 선택한 모델을, 자식에는 `gpt-6.2-sol`을 지정하고, 메시지·압축 요청의 `options.model`과 App Server가 반환하는 스레드 모델을 확인한다. 전용 연결로 새 임시 스레드를 열고 임시 여부, 읽기 전용 샌드박스, 네트워크 차단과 승인 금지를 확인한 뒤 시작한다. 부모 대화는 전달하지 않는다. 내장 셸로 로컬 Workspace를 조회하며 외부 MCP와 재위임은 끈다. 위임 시 전달하는 참조 경로는 Workspace 안으로 제한한다. 내장 셸의 로컬 파일 읽기 범위는 CLI 샌드박스 정책을 따른다. 대상 그룹 Run에서는 로컬 셸을 쓰는 Codex 자식 위임을 거부한다. 큰 UTF-8 로그는 `fs_read`의 `byte_offset`으로 필요한 구간을 읽는다.
+- Orca의 [Codex 스레드 권한 처리](https://github.com/stablyai/orca/blob/efbefc5959d9097bfa0211503e1b2391687e77de/src/main/codex/structured/launch/codex-structured-agent-definition.ts), [샌드박스 응답 해석](https://github.com/stablyai/orca/blob/efbefc5959d9097bfa0211503e1b2391687e77de/src/main/codex/structured/launch/codex-structured-sandbox-policy.ts), [Claude 하위 작업 식별](https://github.com/stablyai/orca/blob/efbefc5959d9097bfa0211503e1b2391687e77de/src/main/claude/subagents/claude-subagent-task-frames.ts)을 참고했다. 각 하네스가 명령을 실행하고 Studio는 실행 권한과 하위 작업 상태를 확인한다.
 - 이름이 있는 위임은 `target`으로 활성 `kind: local` Provider의 ID 또는 고유한 표시 이름을 받는다. Claude는 `target`이 필요하고, Local은 생략 시 자신의 선택 모델을 쓴다. Codex는 현재 메시지의 작성창에서 사용자가 Local LLM 위임을 켠 경우에만 이름으로 위임할 수 있다(`client_context.allow_local_delegation: true`). 이 허용은 한 메시지에만 적용되고 도구 인자, 과거 허용, 모델 자동 판단으로 설정되지 않는다. 이름으로 지정한 경우 승인 카드에 대상과 전달 내용을 제시하고, 모두 허용 모드에서도 승인을 받은 뒤에만 자식을 시작한다. 계획 모드는 승인이 필요한 이름 지정 호출을 거부한다. 지정 대상은 해당 Local LLM YAML의 기본 모델을 쓰고, 기본값이 없으면 등록된 사용 가능 모델 중 첫 번째를 쓴다. 대상 설정 변경은 부모 앱이 유휴 상태일 때 반영한다.
 - Studio의 위임 도구는 등록된 로컬 대상만 선택할 수 있다. 임의 모델·URL 인자, Claude·Codex·OpenAI 호환 Provider 대상과 자식의 재위임은 서버에서 거부한다.
 - Local 자식은 Workspace 파일 읽기 도구와 `qa_run_fixture`를 쓴다. 이 MVP는 실제 장치를 사용하지 않는다. 부모의 장치·명령 도구는 기존 대상 지정 및 승인 정책을 따른다.
@@ -1246,7 +1248,7 @@ Frontend(vitest):
 
 ### 9.9 Workspace 파일 탐색과 편집
 
-오른쪽 패널의 `에이전트`와 `파일` 탭으로 전환한다. 대화는 탭을 숨겨도 유지하며, 검토 코멘트를 대화에 첨부하면 `에이전트` 탭을 연다. `파일` 탭은 활성 프로젝트와 Workspace를 기준으로 루트와 사용자가 펼친 디렉터리만 읽고, 새로 고침을 지원한다.
+Dev는 오른쪽에 `파일`을 표시한다. SSD는 오른쪽의 `에이전트`와 `파일` 탭을 전환하며 Dev와 별도로 탭 선택을 유지한다. 대화는 탭을 숨겨도 유지하며, 검토 코멘트를 대화에 첨부하면 SSD에서만 오른쪽 `에이전트` 탭을 연다. `파일` 탭은 활성 프로젝트와 Workspace를 기준으로 루트와 사용자가 펼친 디렉터리만 읽고, 새로 고침을 지원한다.
 
 - 프로젝트, Workspace, 파일 트리 항목의 우클릭 메뉴에서 `경로 복사`는 루트 기준 상대 경로를 복사한다. 프로젝트와 Workspace 루트의 상대 경로는 `.`이다. `전체 경로 복사`는 Studio 호스트의 절대 경로를 복사한다.
 - Windows 호스트에서는 같은 메뉴의 `다음에서 열기`에 `파일 탐색기`와 `VS Code`를 제공한다. 탐색기는 폴더를 열거나 파일이 들어 있는 폴더에서 그 파일을 선택한다. VS Code는 Windows에 등록된 `vscode://file/` 프로토콜로 파일이나 폴더를 연다. 경로가 사라졌거나 앱을 실행하지 못하면 오류를 표시한다.
@@ -1312,12 +1314,14 @@ Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받
 
 AppShell의 상단 탭은 Dev Studio(초기값), SSD Studio, DB Studio, Excel Studio(실험 중) 순서다.
 각 탭 이름 앞에는 코드·드라이브·데이터베이스·스프레드시트 아이콘을 항상 표시하고 선택한 탭의 아이콘을 강조한다.
-프로젝트·Workspace 선택, 패널 너비와 접힘, 설정은 공유한다. 기본 너비는 왼쪽 프로젝트 290px, 오른쪽 에이전트 535px이다. 앱을 열면 이전 배치에 상관없이 두 패널을 기본 너비로 펼친다. 패널을 조절하거나 접은 상태는 현재 창에서만 유지한다. 기본 배치는 좁은 창에서 중앙 작업 영역 360px을 확보할 수 있도록 줄어들며, 창을 넓히면 기본 너비로 돌아온다. Dev와 SSD는 셸과 편집기·파일 탭·검토를 공유한다.
+프로젝트·Workspace 선택, 패널 너비와 접힘, 설정은 공유한다. 기본 너비는 왼쪽 프로젝트 290px, 오른쪽은 Dev 파일 320px, 나머지 Studio 에이전트 535px이다. 앱을 열면 이전 배치에 상관없이 두 패널을 기본 너비로 펼친다. 패널을 조절하거나 접은 상태는 현재 창에서만 유지한다. 기본 배치는 좁은 창에서 중앙 작업 영역 360px을 확보할 수 있도록 줄어들며, 창을 넓히면 기본 너비로 돌아온다. Dev와 SSD는 셸과 편집기·파일 탭·검토를 공유한다.
 대화는 Studio별로 유지한다. 숨은 화면은 포커스를 받지 않고 전환만으로 실행을 취소하지 않는다.
 웹 주소를 여는 Edge 새 창은 Windows의 Dev 전용이다.
 SSD 전용 버튼과 터미널 환경은 SSD에서만 표시한다. DB와 Excel 작업에는 SSD 셸이나 파일 도구를 연결하지 않는다.
 
-네 Studio의 오른쪽 에이전트는 공통 헤더, 대화 패널과 입력창의 모델 설정을 사용한다.
+Dev는 중앙 위에 에이전트, 아래에 터미널을 기본 65:35로 배치한다. 경계선을 드래그하거나 키보드로 높이를 조절한다. 편집기·변경분·계획 크게 보기는 터미널 자리에 열고 대화를 계속 표시한다. SSD는 중앙 전체를 터미널과 같은 작업 화면에 쓴다.
+
+네 Studio의 에이전트는 공통 헤더, 대화 패널과 입력창의 모델 설정을 사용한다.
 DB와 Excel은 작업 대상을 선택하면 SSD와 같은 우선순위로 사용 가능한 Provider를 고른다.
 사용자가 고른 Provider를 우선하고, 처음에는 Codex를 우선한 뒤 목록 순서를 따른다.
 모델과 Provider는 대화 입력창의 모델 설정에서 고르며 Provider를 바꿀 때 열린 팝업과

@@ -60,17 +60,19 @@ class FakeCodex:
         self.turns: list[tuple[str, str, dict[str, Any]]] = []
         self.replies: dict[tuple[str, str], dict[str, Any]] = {}
         self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
+        self.parent_calls: list[tuple[str, dict[str, Any]]] = []
         self.child_calls: list[tuple[str, dict[str, Any]]] = []
         self.parent_shell_commands = 0
+        self.child_shell_commands = 0
         self.child_model = SOL
         self.parent_model_override: str | None = None
-        self.isolated = True
+        self.ephemeral = True
+        self.child_sandbox = "readOnly"
+        self.child_network = False
         monkeypatch.setattr(_sdk, "CodexClient", self.connect)
         monkeypatch.setattr(runtime, "find_system_cli", lambda: Path("mock-codex.exe"))
         monkeypatch.setattr(agent_codex, "find_system_cli", lambda: Path("mock-codex.exe"))
-        monkeypatch.setattr(
-            hub, "find_isolated_system_cli", lambda: Path("mock-isolated-codex.exe")
-        )
+        monkeypatch.setattr(hub, "find_system_cli", lambda: Path("mock-codex.exe"))
 
     def connect(self, config: Any, *, approval_handler: Any) -> Mock:
         assert "features.multi_agent=false" in config.config_overrides
@@ -103,22 +105,27 @@ class FakeCodex:
 
         def open_thread(params: dict[str, Any], existing: str | None = None) -> SimpleNamespace:
             nonlocal thread
-            child = params.get("isolatedDynamicTools", False)
+            child = params.get("ephemeral", False)
             native = params["sandbox"] == "danger-full-access"
-            assert f"features.shell_tool={str(native).lower()}" in config.config_overrides
-            assert config.codex_bin == ("mock-isolated-codex.exe" if child else "mock-codex.exe")
+            shell = str(native or child).lower()
+            for feature in ("shell_tool", "unified_exec"):
+                assert f"features.{feature}={shell}" in config.config_overrides
+            sandbox = "dangerFullAccess" if native else "readOnly"
+            assert config.codex_bin == "mock-codex.exe"
             thread = existing or f"{'child' if child else 'parent'}-{len(self.threads)}"
             self.threads.append((thread, params))
             return SimpleNamespace(
-                thread=SimpleNamespace(id=thread),
+                thread=SimpleNamespace(id=thread, ephemeral=child and self.ephemeral),
                 approval_policy=AskForApproval.model_validate("never"),
                 sandbox=SimpleNamespace(
-                    root=SimpleNamespace(type="dangerFullAccess" if native else "readOnly")
+                    root=SimpleNamespace(
+                        type=self.child_sandbox if child else sandbox,
+                        network_access=child and self.child_network,
+                    )
                 ),
                 model=self.child_model
                 if child
                 else (self.parent_model_override or params["model"]),
-                isolated_dynamic_tools=child and self.isolated,
             )
 
         def request(method: str, params: dict[str, Any], **_kwargs: Any) -> SimpleNamespace:
@@ -126,15 +133,16 @@ class FakeCodex:
                 return SimpleNamespace(
                     config=SimpleNamespace(model_extra={"mcp_servers": {"external": {}}})
                 )
-            assert method == "thread/start"
-            return open_thread(params)
+            raise AssertionError(method)
 
         def events(turn: str) -> Iterator[Notification]:
             child = thread.startswith("child-")
-            calls = self.child_calls if child else [("delegate_task", self.args)]
-            if not child and self.parent_shell_commands:
-                calls = [("terminal_list", {})]
-                for index in range(self.parent_shell_commands):
+            calls = (
+                self.child_calls if child else self.parent_calls or [("delegate_task", self.args)]
+            )
+            commands = self.child_shell_commands if child else self.parent_shell_commands
+            if commands:
+                for index in range(commands):
                     yield Notification(
                         "item/completed",
                         ItemCompletedNotification.model_validate(
@@ -215,7 +223,7 @@ class FakeCodex:
                 == thread_params["model"]
             )
             assert params["effort"] == "high"
-            if thread_params["sandbox"] == "danger-full-access":
+            if thread_params["sandbox"] == "danger-full-access" or thread_params.get("ephemeral"):
                 assert "environments" not in params
             else:
                 assert params["environments"] == []
@@ -285,9 +293,11 @@ async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex:
         assert parent_thread != child_thread
         assert prompt == OBJECTIVE + '\n\nReferences: ["review.log"]'
         params = dict(codex.threads)[child_thread]
-        assert params["ephemeral"] and params["isolatedDynamicTools"]
+        assert params["ephemeral"] and "isolatedDynamicTools" not in params
+        assert "baseInstructions" not in params and "environments" not in params
+        assert "native shell" in params["developerInstructions"]
         assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
-        assert params["environments"] == [] and params["model"] == SOL
+        assert params["model"] == SOL
         assert params["config"] == {"mcp_servers.external.enabled": False}
         assert {tool["name"] for tool in params["dynamicTools"]} == READ_TOOLS
         assert all(not codex.replies[child_thread, t]["success"] for t in blocked)
@@ -395,10 +405,48 @@ async def test_codex_to_local_requires_current_permission_and_approval(
         assert len(requests) == 2
 
 
+@pytest.mark.parametrize("mount", ["agent", "dev-agent"])
+async def test_codex_parent_and_child_can_read_past_fifty_calls(
+    world: World, codex: FakeCodex, mount: str
+) -> None:
+    (Path(world.workspace_path) / "review.log").write_text(RAW_LOG, encoding="utf-8")
+    codex.child_shell_commands = 51
+    codex.parent_shell_commands = 51
+    codex.child_calls = [("fs_read", {"path": "review.log"})] * 51
+    codex.parent_calls = [*codex.child_calls, ("delegate_task", codex.args)]
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/{mount}/{world.workspace_id}/codex"
+        session = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{session}/messages", _message())
+        await asyncio.wait_for(stream.start(), 20)
+        assert stream.events[-1]["type"] == "run_completed"
+        result = _delegation_result(stream.events)
+        assert result["run_status"] == "completed"
+        child = (await client.get(f"{base}/api/sessions/{result['child_session_id']}")).json()
+        names = [m["tool_name"] for m in child["messages"] if m["role"] == "tool"]
+        assert names == ["codex_shell"] * 51 + ["fs_read"] * 51
+        assert len(codex.turns) == 2
+        for thread, _, _ in codex.turns:
+            assert RAW_LOG in json.dumps(codex.replies[thread, "fs_read"])
+
+
+async def test_codex_still_limits_other_studio_tools(world: World, codex: FakeCodex) -> None:
+    codex.parent_calls = [("terminal_list", {})] * 51
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/codex"
+        session = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{session}/messages", _message())
+        await asyncio.wait_for(stream.start(), 20)
+        assert stream.events[-1]["type"] == "run_failed"
+        assert "max_steps_exceeded" in stream.text
+        assert sum(e["type"] == "tool_call_completed" for e in stream.events) == 50
+
+
 async def test_dev_codex_can_use_studio_tools_after_fifty_native_commands(
     world: World, codex: FakeCodex
 ) -> None:
     codex.parent_shell_commands = 50
+    codex.parent_calls = [("terminal_list", {})]
     async with running_studio(world, CODEX) as studio, studio.client() as client:
         base = f"/dev-agent/{world.workspace_id}/codex"
         session = await new_session(client, base)
@@ -453,6 +501,7 @@ async def test_codex_workspace_fixes_native_access_and_can_select_astra(
         assert grouped_id != parent_id
         assert grouped_params["sandbox"] == "read-only"
         assert grouped_params["environments"] == []
+        assert "unavailable for target groups" in _delegation_events(grouped.events)[0]["content"]
 
         codex.parent_model_override = SOL
         turns_before = len(codex.turns)
@@ -470,16 +519,28 @@ async def test_codex_workspace_fixes_native_access_and_can_select_astra(
 
 
 @pytest.mark.parametrize(
-    "mismatch", ["missing-request", "wrong-request", "isolation", "child-model", "unsupported-cli"]
+    "mismatch",
+    [
+        "missing-request",
+        "wrong-request",
+        "persistent",
+        "sandbox",
+        "network",
+        "child-model",
+        "unsupported-cli",
+    ],
 )
 async def test_codex_delegation_fails_closed(
     world: World, codex: FakeCodex, mismatch: str, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    codex.isolated = mismatch != "isolation"
+    codex.ephemeral = mismatch != "persistent"
+    codex.child_network = mismatch == "network"
+    if mismatch == "sandbox":
+        codex.child_sandbox = "dangerFullAccess"
     if mismatch == "child-model":
         codex.child_model = "wrong-model"
     elif mismatch == "unsupported-cli":
-        monkeypatch.setattr(hub, "find_isolated_system_cli", lambda: None)
+        monkeypatch.setattr(hub, "find_system_cli", lambda: None)
     body = _message()
     if mismatch == "missing-request":
         del body["options"]

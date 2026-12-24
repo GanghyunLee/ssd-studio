@@ -84,7 +84,8 @@ def system_prompt(
     if kind == "codex" and codex_delegation_available:
         delegation = (
             "Use `delegate_task` without `target` for read-only Studio Codex investigation or "
-            "review. Reference workspace paths. Never copy chat history, logs, or tool output."
+            "review. This option is unavailable for target groups. Reference workspace paths. "
+            "Never copy chat history, logs, or tool output."
         )
     if kind == "local":
         delegation = (

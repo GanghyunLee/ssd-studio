@@ -934,6 +934,9 @@ async def test_claude_hides_delegation_when_no_valid_local_provider_is_registere
         options = claude.options[0]
         assert CLAUDE_DELEGATE_TOOL not in options.allowed_tools
         assert CLAUDE_DELEGATE_TOOL not in repr(options.system_prompt)
+        assert options.max_turns is None
+        assert {"Agent", "Task", "Bash", "PowerShell"}.isdisjoint(options.disallowed_tools)
+        assert "Outside target groups, use their native shell" in repr(options.system_prompt)
 
 
 async def test_regular_claude_chat_requires_an_explicit_delegation_request_in_prompt(

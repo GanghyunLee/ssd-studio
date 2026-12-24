@@ -16,7 +16,7 @@ from pathlib import Path
 from typing import Any
 
 from agent_claude import PermissionModeLabel
-from agent_codex import find_isolated_system_cli
+from agent_codex import find_system_cli
 from agent_core import ContextProvider, SQLiteSessionStore, ToolRegistry
 from agent_core.tools.delegation import DelegateTaskTool
 from agent_core.tools.web_config import WebToolsConfig
@@ -63,6 +63,7 @@ MAX_APPS = 8
 # 질문·계획 카드의 답을 기다리는 시간도 이 한도에 들어간다(별도 제한 시간 없음, docs 6.2).
 RUN_TIMEOUT = 7200.0
 MAX_STEPS = 50
+CODEX_UNLIMITED_TOOLS = frozenset({"fs_read", "fs_list", "fs_glob", "fs_grep"})
 # Local LLM·OpenAI 호환(agent-loom Agent Loop)이 노출하는 권한 모드. 표시 이름은 agent-loom 기본값
 # ("일반", "모두 허용", "계획")이다. "계획"은 read_only 표식이 있는 Tool만 노출·실행하고, 계획을
 # 승인하면 이 목록에서 plan을 뺀 모드 중 하나로 같은 Run을 이어 간다.
@@ -234,6 +235,9 @@ def tool_profile(
             tool_policy=policy_for(read_tools),
             context_providers=(),
             system_prompt=CODEX_REVIEW_PROMPT.format(studio=studio),
+            codex_read_only_shell=True,
+            codex_max_native_calls="unlimited",
+            codex_unlimited_tools=CODEX_UNLIMITED_TOOLS,
         )
     if codex and (delegated_codex is not None or named):
         assert root is not None
@@ -266,6 +270,7 @@ def tool_profile(
             codex_native_access_only=codex,
             codex_native_access_allowed=_codex_native_access_allowed if codex else None,
             codex_max_native_calls="unlimited" if codex else None,
+            codex_unlimited_tools=CODEX_UNLIMITED_TOOLS if codex else frozenset(),
         )
     return WebToolProfile(
         tools=ToolRegistry(tools),
@@ -532,9 +537,7 @@ class AgentHub:
         if local_targets:
             self.providers.protect_local_config_keys(config for _, config in local_targets.values())
         codex_child_cli = (
-            await asyncio.to_thread(find_isolated_system_cli)
-            if isinstance(config, CodexProvider)
-            else None
+            await asyncio.to_thread(find_system_cli) if isinstance(config, CodexProvider) else None
         )
         settings = provider_settings(
             config,
