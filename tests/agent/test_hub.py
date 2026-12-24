@@ -24,7 +24,7 @@ from agent_core.steering import RunSteering
 from agent_core.testing import MockLLMProvider, text_response, tool_call_response
 from agent_openai import OpenAICompatibleProvider
 from agent_server.composition import ComposedService
-from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, ToolPermissionContext, Transport
+from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, Transport
 
 from ssd_studio.agent import hub as hub_module
 from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
@@ -1061,9 +1061,9 @@ async def test_claude_catalog_explains_api_key_auth_in_terms_of_providers_yaml(
             catalog = response.json()["catalog"]
             modes = {mode["id"]: mode for mode in catalog["permission_modes"]}
             # 순서는 agent-loom 카탈로그 표의 순서다.
-            assert list(modes) == ["bypassPermissions", "acceptEdits", "default", "plan"]
+            assert list(modes) == ["bypassPermissions", "plan"]
             assert modes["bypassPermissions"]["label"] == "로컬 전체 권한"
-            assert modes["acceptEdits"]["label"] == "모두 허용"
+            assert modes["plan"]["label"] == "플랜"
             return {method["id"]: method for method in catalog["auth_methods"]}
 
         plain = (await auth_methods("claude"))["api_key"]
@@ -1086,12 +1086,7 @@ def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
     assert settings.claude_system_cli_only is True
     assert settings.claude_effort == "medium"
     assert settings.claude_permission_mode == "bypassPermissions"
-    assert settings.claude_permission_modes == [
-        "bypassPermissions",
-        "default",
-        "acceptEdits",
-        "plan",
-    ]
+    assert settings.claude_permission_modes == ["bypassPermissions", "plan"]
     assert settings.system_prompt is not None and "mcp__host__" in settings.system_prompt
 
 
@@ -1343,7 +1338,6 @@ class ClaudeSteeringTransport(Transport):
         self.incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self.prompts: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.controls: list[str] = []
-        self.confirm_mode = True
         self.connected = False
 
     async def connect(self) -> None:
@@ -1364,9 +1358,7 @@ class ClaudeSteeringTransport(Transport):
                             "request_id": message["request_id"],
                             "response": {
                                 "commands": [],
-                                "mode": message["request"].get("mode")
-                                if self.confirm_mode
-                                else None,
+                                "mode": message["request"].get("mode"),
                                 "account": {"subscriptionType": "max", "apiProvider": "firstParty"},
                                 "hook_on_failure_supported": True,
                                 "hooks_applied": True,
@@ -1500,7 +1492,7 @@ async def test_paid_cost_survives_studio_restart(
         assert (await client.get(other)).raise_for_status().json()["cost_usd"] is None
 
 
-async def test_mounted_claude_permission_mode_changes_during_approval(
+async def test_mounted_claude_plan_and_retired_modes(
     world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
 ) -> None:
     transport, launches = mock_claude_sdk
@@ -1508,52 +1500,26 @@ async def test_mounted_claude_permission_mode_changes_during_approval(
     async with running_studio(world, providers) as studio, studio.client() as client:
         base = f"/agent/{world.workspace_id}/claude"
         session = f"{base}/api/sessions/{await new_session(client, base)}"
+        path = f"{session}/messages"
+        for mode in ("default", "acceptEdits"):
+            options = {"model": "claude-haiku-5-5", "permission_mode": mode}
+            response = await client.post(path, json={"content": "old client", "options": options})
+            assert response.status_code == 422
+
         call = studio.stream(
-            f"{session}/messages",
+            path,
             {
-                "content": "test permissions",
-                "options": {
-                    "model": "claude-haiku-5-5",
-                    "permission_mode": "default",
-                    "effort": "high",
-                },
-                "tool_approvals": True,
+                "content": "plan only",
+                "options": {"model": "claude-haiku-5-5", "permission_mode": "plan"},
             },
         )
-        async with asyncio.timeout(10), asyncio.TaskGroup() as tasks:
+        async with asyncio.timeout(10):
             running = call.start()
             first = await transport.prompts.get()
-            assert launches[0].permission_mode == "default"
-            assert launches[0].effort == "high"
-            callback = launches[0].can_use_tool
-            assert callback is not None
-
-            async def shell_approval() -> str:
-                result = await callback("Bash", {"command": "echo ok"}, ToolPermissionContext())
-                return result.behavior
-
-            pending = tasks.create_task(shell_approval())
-            await call.wait_for("event: tool_approval_requested")
-            run_id = next(e["run_id"] for e in call.events if e["type"] == "run_started")
-            path = f"{session}/runs/{run_id}/permission-mode"
-            allow = {"mode": "acceptEdits"}
-            assert (await client.post(path.replace(run_id, "stale"), json=allow)).status_code == 409
-            assert (await client.post(path, json={"mode": "plan"})).status_code == 422
-            transport.confirm_mode = False
-            assert (await client.post(path, json=allow)).status_code == 409
-            assert not pending.done()
-            transport.confirm_mode = True
-            assert (await client.post(path, json=allow)).status_code == 204
-            assert await pending == "allow"
-            assert (await client.post(path, json={"mode": "default"})).status_code == 204
             transport.result([first["uuid"]])
             await running
-        assert [e["mode"] for e in call.events if e["type"] == "permission_mode_changed"] == [
-            "acceptEdits",
-            "default",
-        ]
-        assert (await client.post(path, json=allow)).status_code == 409
-        assert len(launches) == 1 and transport.prompts.empty()
+        assert call.events[-1]["type"] == "run_completed"
+        assert [launch.permission_mode for launch in launches] == ["plan"]
 
 
 async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(

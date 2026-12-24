@@ -105,7 +105,7 @@ def system_prompt(
             cross_provider = (
                 "Use a named target only if the current runtime context confirms that the "
                 "user enabled Local LLM delegation for this message. A steering message expires "
-                "that permission. Named delegation is unavailable in plan mode.\n" + cross_provider
+                "that permission.\n" + cross_provider
             )
             if not codex_delegation_available:
                 cross_provider = "Delegation requires a named Local LLM target.\n" + cross_provider

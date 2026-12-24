@@ -214,19 +214,16 @@ def codex(monkeypatch: pytest.MonkeyPatch) -> FakeCodex:
     return FakeCodex(monkeypatch)
 
 
-def _message(mode: str = "default", **fields: Any) -> dict[str, Any]:
+def _message(**fields: Any) -> dict[str, Any]:
     return {
         "content": PARENT_CONTEXT,
-        "options": {"model": SOL, "permission_mode": mode},
+        "options": {"model": SOL},
         "tool_approvals": True,
         **fields,
     }
 
 
-@pytest.mark.parametrize("mode", ["default", "plan"])
-async def test_studio_codex_child_is_isolated_and_persisted(
-    world: World, codex: FakeCodex, mode: str
-) -> None:
+async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex: FakeCodex) -> None:
     byte_offset = 12 * 1024 * 1024
     with (Path(world.workspace_path) / "review.log").open("wb") as log:
         log.seek(byte_offset)
@@ -249,7 +246,7 @@ async def test_studio_codex_child_is_isolated_and_persisted(
         assert runtime_info["catalog"]["models"][0]["id"] == SOL, runtime_info
         parent = await new_session(client, base)
         parent_path = f"{base}/api/sessions/{parent}"
-        stream = studio.stream(parent_path + "/messages", _message(mode))
+        stream = studio.stream(parent_path + "/messages", _message())
         await asyncio.wait_for(stream.start(), 10)
         assert stream.status == 200 and stream.events[-1]["type"] == "run_completed", stream.text
         result = _delegation_result(stream.events)
@@ -327,7 +324,6 @@ async def test_codex_to_local_requires_current_permission_and_approval(
         stream = studio.stream(
             path + "/messages",
             _message(
-                "bypassPermissions",
                 content=(
                     f"Delegate the fixture review to {target}. {PARENT_CONTEXT}"
                     if allowed
@@ -370,25 +366,30 @@ async def test_codex_to_local_requires_current_permission_and_approval(
         other_base = f"/agent/{workspace_id_for(project.path)}/codex"
         assert (await client.get(other_base + child_path)).status_code == 404
         # The previously approved permission does not carry forward on this thread.
-        follow_up = studio.stream(path + "/messages", _message("bypassPermissions"))
+        follow_up = studio.stream(path + "/messages", _message())
         await asyncio.wait_for(follow_up.start(), 10)
         assert "explicit permission" in _delegation_events(follow_up.events)[0]["content"]
         assert len(requests) == 2
 
 
-async def test_codex_workspace_defaults_to_native_and_can_select_astra(
-    world: World, codex: FakeCodex
+@pytest.mark.parametrize("mount", ["agent", "dev-agent"])
+async def test_codex_workspace_fixes_native_access_and_can_select_astra(
+    world: World, codex: FakeCodex, mount: str
 ) -> None:
     async with running_studio(world, CODEX) as studio, studio.client() as client:
-        base = f"/agent/{world.workspace_id}/codex"
+        base = f"/{mount}/{world.workspace_id}/codex"
         catalog = (await client.get(f"{base}/api/runtime")).raise_for_status().json()["catalog"]
         assert {model["id"] for model in catalog["models"]} == {SOL, ASTRA}
         assert catalog["defaults"]["model"] == SOL
         assert catalog["defaults"]["effort"] == "high"
-        assert catalog["defaults"]["permission_mode"] == "nativeFullAccess"
+        assert catalog["defaults"].get("permission_mode") is None
+        assert catalog["permission_modes"] == []
         session = await new_session(client, base)
         path = f"{base}/api/sessions/{session}/messages"
 
+        for mode in ("default", "plan", "bypassPermissions"):
+            stale = {"content": "old client", "options": {"model": SOL, "permission_mode": mode}}
+            assert (await client.post(path, json=stale)).status_code == 422
         native = studio.stream(path, {"content": "Work locally", "options": {"model": ASTRA}})
         await asyncio.wait_for(native.start(), 10)
         assert native.events[-1]["type"] == "run_completed"
@@ -423,7 +424,7 @@ async def test_codex_workspace_defaults_to_native_and_can_select_astra(
             f"{base}/api/sessions/{fresh_session}/messages",
             {
                 "content": "Do not fall back",
-                "options": {"model": ASTRA, "permission_mode": "default"},
+                "options": {"model": ASTRA},
             },
         )
         await asyncio.wait_for(mismatch.start(), 10)

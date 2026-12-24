@@ -98,6 +98,7 @@ export interface AgentChatProps {
   /** A run in any conversation on this workspace/provider keeps the old runtime alive. */
   runtimeBusy?: boolean;
   panelKey?: string;
+  claudePlanChoice?: { enabled: boolean; onChange: (enabled: boolean) => void };
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
   sessionId: string | undefined;
@@ -339,6 +340,7 @@ export function AgentChat({
   runtimeBusy = false,
   active,
   panelKey,
+  claudePlanChoice,
   onDraftChange,
   onSteeringOutstandingChange,
   sessionId,
@@ -368,6 +370,11 @@ export function AgentChat({
   const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";
+  const workspaceClaude = !isolated && provider.kind === "claude";
+  // Plan is an explicit choice for this conversation, never a saved provider default.
+  const [localPlan, setLocalPlan] = useState(false);
+  const claudePlan = claudePlanChoice?.enabled ?? localPlan;
+  const claudeMode = claudePlan ? "plan" : "bypassPermissions";
   const pinnedModel = isolated
     ? provider.kind === "claude" ? "claude-haiku-5-5" : isCodex ? "gpt-6.2-sol" : undefined
     : undefined;
@@ -439,9 +446,6 @@ export function AgentChat({
     session: string;
     id?: string;
     handledCalls?: Set<string>;
-    confirmedMode?: string;
-    requestedMode?: string;
-    changes: Promise<void>;
   } | null>(null);
   const excelApproval = useRef<{
     bookId: string;
@@ -493,9 +497,8 @@ export function AgentChat({
       sendMessage(id, input, signal) {
         runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
           (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
-        // Keep an implicit choice unset so rollback follows the provider's default.
         currentRun.current = {
-          session: id, confirmedMode: input.options?.permission_mode ?? undefined, changes: Promise.resolve(),
+          session: id,
           ...(isolated && { handledCalls: new Set<string>() }),
         };
         const approval = excelApproval.current;
@@ -520,7 +523,7 @@ export function AgentChat({
       delete client.respondToUserInput;
     }
     const getRuntime = base.getRuntime;
-    if (isolated && getRuntime) {
+    if ((isolated || isCodex) && getRuntime) {
       client.getRuntime = async (signal) => {
         const info = await getRuntime(signal);
         const { catalog } = info;
@@ -547,7 +550,7 @@ export function AgentChat({
     const resumeRun = base.resumeRun;
     if (resumeRun) {
       client.resumeRun = (id, runId, input, signal) => {
-        if (isolated) currentRun.current = { session: id, id: runId, handledCalls: new Set(), changes: Promise.resolve() };
+        if (isolated) currentRun.current = { session: id, id: runId, handledCalls: new Set() };
         return trackStream(resumeRun(id, runId, input, signal), signal, publish);
       };
     }
@@ -560,7 +563,7 @@ export function AgentChat({
       };
     }
     return client;
-  }, [fetchAgent, baseUrl, isolated, isDb, pinnedModel]);
+  }, [fetchAgent, baseUrl, isolated, isDb, isCodex, pinnedModel]);
 
   const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
   const runtime = useRuntimeOptions({ client, storageKey });
@@ -609,18 +612,22 @@ export function AgentChat({
   useEffect(() => {
     if (!active) return;
     const stored = readStoredRunOptions(storageKey);
-    // A different conversation's saved choice does not describe this live Claude run.
-    if (provider.kind === "claude" && currentRun.current) stored.permission_mode = selectionRef.current.permission_mode;
     if (!sameSelection(stored, selectionRef.current)) setOptions(stored);
-  }, [active, storageKey, setOptions, provider.kind]);
+  }, [active, storageKey, setOptions]);
 
   // Keep the selection when the first message creates this conversation.
   const previousSession = useRef(sessionId);
   useLayoutEffect(() => {
-    if (previousSession.current && previousSession.current !== sessionId) setTargetGroup(null);
+    if (previousSession.current && previousSession.current !== sessionId) {
+      setTargetGroup(null);
+      setLocalPlan(false);
+    }
     previousSession.current = sessionId;
   }, [sessionId]);
-  useLayoutEffect(() => setTargetGroup(null), [workspace.id, provider.id]);
+  useLayoutEffect(() => {
+    setTargetGroup(null);
+    setLocalPlan(false);
+  }, [workspace.id, provider.id]);
 
   // Read at send time: what the user is looking at right now.
   const context = useRef<ClientContext>({});
@@ -631,7 +638,7 @@ export function AgentChat({
       ...(targetGroup && { target_group: targetGroup }),
     };
   });
-  const showLocalDelegation = !isolated && !targetGroup && isCodex && localDelegationAvailable && runtime.options.permission_mode !== "plan";
+  const showLocalDelegation = !isolated && !targetGroup && isCodex && localDelegationAvailable;
   const getClientContext = useCallback(() => {
     if (db) return {
       db_source_id: db.sourceId,
@@ -667,42 +674,14 @@ export function AgentChat({
     if (panelKey) onSteeringOutstandingChange?.(panelKey, outstanding);
   }, [panelKey, onSteeringOutstandingChange]);
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
-  const applyPermissionMode = useCallback((mode: string) => {
-    const run = currentRun.current;
-    if (isolated || provider.kind !== "claude" || !run) return;
-    const runningMode = run.confirmedMode ?? runtime.catalog?.defaults.permission_mode;
-    if (mode === "plan" || runningMode === "plan" ||
-      mode === "bypassPermissions" || runningMode === "bypassPermissions") {
-      run.requestedMode = undefined;
-      notify.info("선택한 권한 모드는 다음 요청부터 적용됩니다.");
+  function changeOptions(patch: Partial<RunOptions>) {
+    if (workspaceClaude && patch.permission_mode) {
+      const setPlan = claudePlanChoice?.onChange ?? setLocalPlan;
+      setPlan(patch.permission_mode === "plan");
+      if (currentRun.current) notify.info("선택한 권한 모드는 다음 요청부터 적용됩니다.");
       return;
     }
-    run.requestedMode = mode;
-    if (!run.id) return; // run_started supplies the ID for a message still starting up.
-    const url = `${baseUrl}/api/sessions/${encodeURIComponent(run.session)}/runs/${encodeURIComponent(run.id)}/permission-mode`;
-    // Serialize rapid selections. Only a direct picker action changes a live run.
-    run.changes = run.changes.then(async () => {
-      if (currentRun.current !== run || run.requestedMode !== mode) return;
-      try {
-        const response = await fetchAgent(url, {
-          method: "POST", headers: { "Content-Type": "application/json" }, body: JSON.stringify({ mode }),
-        });
-        if (!response.ok) throw new Error(`HTTP ${response.status}`);
-        run.confirmedMode = mode;
-      } catch {
-        if (currentRun.current === run && run.requestedMode === mode) {
-          setOptions({ permission_mode: run.confirmedMode });
-          notify.info("Claude 권한 변경을 확인하지 못해 마지막으로 확인한 권한을 표시합니다. 다시 시도해 주세요.");
-        }
-      } finally {
-        if (run.requestedMode === mode) run.requestedMode = undefined;
-      }
-    });
-  }, [isolated, provider.kind, baseUrl, fetchAgent, notify, setOptions, runtime.catalog]);
-
-  function changeOptions(patch: Partial<RunOptions>) {
     setOptions(patch);
-    if (patch.permission_mode) applyPermissionMode(patch.permission_mode);
   }
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
@@ -720,12 +699,10 @@ export function AgentChat({
           if (currentRun.current?.session !== event.session_id) {
             currentRun.current = {
               session: event.session_id, id: event.run_id,
-              confirmedMode: selection.permission_mode ?? undefined, changes: Promise.resolve(),
             };
           } else {
             currentRun.current.id = event.run_id;
             if (isolated) currentRun.current.handledCalls ??= new Set();
-            if (currentRun.current.requestedMode) applyPermissionMode(currentRun.current.requestedMode);
           }
           return;
         case "run_completed":
@@ -778,7 +755,7 @@ export function AgentChat({
           return;
       }
     },
-    [db, excel, dev, active, onPreview, isolated, reloadWorkspaces, projectId, onToolCompleted, applyPermissionMode, selection.permission_mode],
+    [db, excel, dev, active, onPreview, isolated, reloadWorkspaces, projectId, onToolCompleted],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -802,11 +779,9 @@ export function AgentChat({
   // Plan approval switches the run's permission mode; the next turn starts in that mode too.
   const handlePermissionModeChange = useCallback(
     (mode: string) => {
-      const run = currentRun.current;
-      if (run) run.confirmedMode = mode;
-      if (!run?.requestedMode || run.requestedMode === mode) setOptions({ permission_mode: mode });
+      if (!isCodex && !workspaceClaude) setOptions({ permission_mode: mode });
     },
-    [setOptions],
+    [isCodex, workspaceClaude, setOptions],
   );
 
   const model = runtime.catalog?.models.find((item) => item.id === runtime.options.model);
@@ -854,9 +829,11 @@ export function AgentChat({
         } : isCodex
           ? () => {
             const requested = runtime.requestOptions() ?? runtime.options;
-            return { ...requested, model: requested.model ?? runtime.catalog?.defaults.model ?? "gpt-6.2-sol" };
+            return { ...requested, permission_mode: null, model: requested.model ?? runtime.catalog?.defaults.model ?? "gpt-6.2-sol" };
           }
-          : runtime.requestOptions}
+          : workspaceClaude
+            ? () => ({ ...(runtime.requestOptions() ?? runtime.options), permission_mode: claudeMode })
+            : runtime.requestOptions}
         getClientContext={getClientContext}
         composerToolbar={!isolated &&
           <>
@@ -885,7 +862,11 @@ export function AgentChat({
           </>
         }
         composerActions={runtimeActions(
-          { ...runtime, setOptions: changeOptions },
+          {
+            ...runtime,
+            options: workspaceClaude ? { ...runtime.options, permission_mode: claudeMode } : runtime.options,
+            setOptions: changeOptions,
+          },
           providerSwitch
             ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
             : null,

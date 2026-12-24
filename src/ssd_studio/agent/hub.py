@@ -18,7 +18,6 @@ from typing import Any
 from agent_claude import PermissionModeLabel
 from agent_codex import find_isolated_system_cli
 from agent_core import ContextProvider, SQLiteSessionStore, ToolRegistry
-from agent_core.tools import ToolApprovalMode
 from agent_core.tools.delegation import DelegateTaskTool
 from agent_core.tools.web_config import WebToolsConfig
 from agent_openai import LocalLLMConfig, parse_local_llm_config
@@ -68,36 +67,16 @@ MAX_STEPS = 50
 # ("일반", "모두 허용", "계획")이다. "계획"은 read_only 표식이 있는 Tool만 노출·실행하고, 계획을
 # 승인하면 이 목록에서 plan을 뺀 모드 중 하나로 같은 Run을 이어 간다.
 LOOP_PERMISSION_MODES = ("default", "bypassPermissions", "plan")
-# Claude Code 자체 셸 Tool(Bash/PowerShell)은 `claude_policy`(PreToolUse 훅)가 분류기로 판정한다.
-# 노출하는 모드는 셋이다.
-# - "일반"(default): 위험하면 정책이 묻고, 나머지는 SDK 기본 흐름. 호스트 Tool은 매번 묻는다.
-# - "모두 허용"(acceptEdits): 셸에서는 시스템 디스크 대상만 묻는다.
-#   호스트 Tool 게이트는 bypass라 Studio Tool은 force 요청만 묻는다.
-# - "계획"(plan): SDK 계획 모드. 읽기 전용 호출은 실행된다. 셸의 위험한 장치 작업은 정책의 ask를
-#   agent-loom이 deny로 바꿔 거부되고, 호스트 Tool 게이트는 read_only라 read_only 표식이 있는
-#   Studio Tool만 실행한다. 계획을 승인하면 "일반"·"모두 허용" 중 하나로 이어 간다.
-# 로컬 전체 권한에서 자체 로컬 도구의 승인을 생략한다. 대상 그룹은 Studio 도구를 사용한다.
-CLAUDE_PERMISSION_MODES = ("bypassPermissions", "default", "acceptEdits", "plan")
-CLAUDE_NATIVE_PERMISSION = PermissionModeLabel(
-    "로컬 전체 권한",
-    "Claude 자체 셸과 파일 편집을 로컬에서 승인 없이 사용해요. 대상 그룹은 Studio 도구를 사용해요.",
-)
+CLAUDE_PERMISSION_MODES = ("bypassPermissions", "plan")
 CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
-    "bypassPermissions": CLAUDE_NATIVE_PERMISSION,
-    "acceptEdits": PermissionModeLabel(
-        "모두 허용",
-        "확인된 시스템 디스크 작업과 셸의 허용 디스크 제한에 걸린 작업은 물어요. "
-        "다른 호스트로 넘어가는 명령은 막아요.",
+    "bypassPermissions": PermissionModeLabel(
+        "로컬 전체 권한",
+        "로컬 셸과 파일 편집을 승인 없이 사용해요. 대상 그룹은 Studio 도구를 사용해요.",
+    ),
+    "plan": PermissionModeLabel(
+        "플랜", "읽기 전용으로 조사하고 계획을 제안해요. 실행하려면 로컬 전체 권한으로 전환하세요."
     ),
 }
-DEV_CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
-    "bypassPermissions": CLAUDE_NATIVE_PERMISSION,
-    "acceptEdits": PermissionModeLabel(
-        "모두 허용", "개발 명령은 자동으로 허용하고 보호 규칙에 해당하는 작업은 승인을 요청해요."
-    ),
-}
-# "모두 허용"에서 Studio Tool은 force일 때만 묻는다.
-CLAUDE_HOST_TOOL_APPROVAL_MODES: dict[str, ToolApprovalMode] = {"acceptEdits": "bypass"}
 # 키가 필요 없는 OpenAI 호환 서버용. agent-loom 설정이 빈 키를 받지 않는다.
 _NO_API_KEY = "not-needed"
 type LocalTargets = Mapping[str, tuple[str, LocalLLMConfig]]
@@ -284,6 +263,7 @@ def tool_profile(
             delegated=delegated,
             delegated_local_configs=local_configs,
             delegated_codex=delegated_codex,
+            codex_native_access_only=codex,
             codex_native_access_allowed=_codex_native_access_allowed if codex else None,
         )
     return WebToolProfile(
@@ -291,10 +271,7 @@ def tool_profile(
         tool_policy=policy_for(tools),
         context_providers=(StudioContextProvider(scope),),
         command_policy=claude_command_policy(scope.services, dev=scope.dev),
-        permission_mode_labels=(
-            DEV_CLAUDE_PERMISSION_MODE_LABELS if scope.dev else CLAUDE_PERMISSION_MODE_LABELS
-        ),
-        host_tool_approval_modes=CLAUDE_HOST_TOOL_APPROVAL_MODES,
+        permission_mode_labels=CLAUDE_PERMISSION_MODE_LABELS,
         delegated=delegated,
         delegated_local_configs=local_configs,
     )

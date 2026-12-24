@@ -364,7 +364,7 @@ describe("AgentSidebar", () => {
     expect(await visibleLog().findByText("저장된 빌드 기록")).toBeVisible();
   });
 
-  it("offers an unsent draft after other conversations evict its panel", async () => {
+  it("restores a Claude plan and its unsent draft after other conversations evict its panel", async () => {
     const user = userEvent.setup();
     const time = "2026-12-18T00:00:00Z";
     const history = [1, 2, 3, 4].map((i) => ({
@@ -378,6 +378,15 @@ describe("AgentSidebar", () => {
           "GET /api/studio/projects/p1/workspaces": [main],
           "GET /api/studio/agent/providers": providers,
           ...agentRoutes("w1", {
+            "GET /agent/w1/claude/api/runtime": { catalog: {
+              provider: "claude", label: "Claude", auth_methods: [], efforts: [],
+              models: [{ id: "claude-haiku-5-5", label: "Haiku", available: true, efforts: [] }],
+              permission_modes: [
+                { id: "bypassPermissions", label: "로컬 전체 권한", available: true },
+                { id: "plan", label: "플랜", available: true },
+              ],
+              defaults: { model: "claude-haiku-5-5", permission_mode: "bypassPermissions" },
+            } },
             "GET /agent/w1/claude/api/sessions": { sessions: history },
             ...Object.fromEntries(history.map(({ id, title }) => [`GET /agent/w1/claude/api/sessions/${id}`, {
               id, messages: [{ id, role: "user", content: title }],
@@ -388,6 +397,14 @@ describe("AgentSidebar", () => {
     );
     const input = () => screen.getByRole("textbox", { name: "메시지 입력" });
     await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "아직 보내지 않은 질문");
+    const openPlanChoice = async () => {
+      await user.click(await screen.findByRole("button", { name: /Haiku/ }));
+      const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+      await user.click(picker.getByText("권한", { selector: "summary span" }));
+      return picker.getByRole("radio", { name: "플랜" });
+    };
+    await user.click(await openPlanChoice());
+    await user.keyboard("{Escape}");
     const original = input();
     for (const { title } of history) {
       await user.click(screen.getByRole("button", { name: "대화 기록" }));
@@ -396,10 +413,13 @@ describe("AgentSidebar", () => {
       const log = within(screen.getByRole("log", { name: "대화 내용" }));
       expect(await log.findByText(title)).toBeVisible();
     }
+    expect(await openPlanChoice()).not.toBeChecked();
+    await user.keyboard("{Escape}");
     await waitFor(() => expect(original).not.toBeInTheDocument());
     await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
     await user.click(screen.getByRole("menuitem", { name: /main.*새 대화/ }));
     expect(input()).toHaveValue("아직 보내지 않은 질문");
+    expect(await openPlanChoice()).toBeChecked();
   });
 
   it("keeps deleted drafts and unused blank conversations out of the work menu", async () => {

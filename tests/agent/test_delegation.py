@@ -829,7 +829,7 @@ async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mo
         parent = await new_session(client, base)
         parent_path = f"{base}/api/sessions/{parent}"
         message = _user_message("claude", "Delegate the parser QA to Lab Analyzer.")
-        message["options"] = {"permission_mode": "acceptEdits"}
+        message["options"] = {"permission_mode": "bypassPermissions"}
         stream = studio.stream(parent_path + "/messages", message)
         task = stream.start()
         request = await _wait_for_approval(stream)

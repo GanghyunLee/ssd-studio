@@ -225,6 +225,17 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const [sessions, setSessions] = usePersistentState(`${storage}.sessions`, {}, parseStringRecord);
   const [selectedConversations, setSelectedConversations] = usePersistentState(`${storage}.selectedConversations`, {}, parseStringRecord);
   const [historyTitles, setHistoryTitles] = useState<Record<string, Record<string, string>>>({});
+  // Keep an explicit plan choice with the conversation even when its idle panel is evicted.
+  const [claudePlans, setClaudePlans] = useState(() => new Set<string>());
+  const changeClaudePlan = (key: string, enabled: boolean) => {
+    setClaudePlans((previous) => {
+      if (previous.has(key) === enabled) return previous;
+      const next = new Set(previous);
+      if (enabled) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  };
   const [draftKeys, setDraftKeys] = useState(() => new Set<string>());
   const reportDraft = useCallback((key: string, hasDraft: boolean) => {
     setDraftKeys((previous) => {
@@ -331,6 +342,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     if (key === activeKey) onClearPreview?.();
     reportActivity(key, null);
     reportDraft(key, false);
+    changeClaudePlan(key, false);
     setSessions((previous) => {
       if (!(key in previous)) return previous;
       const next = { ...previous };
@@ -379,6 +391,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     if (key === activeKey) onClearPreview?.();
     reportActivity(key, null);
     reportDraft(key, false);
+    changeClaudePlan(key, false);
     setSessions((previous) => {
       if (previous[key] !== sessionId) return previous;
       const next = { ...previous };
@@ -516,6 +529,10 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 dev={dev}
                 onPreview={onPreview}
                 panelKey={panel.key}
+                claudePlanChoice={{
+                  enabled: claudePlans.has(panel.key),
+                  onChange: (enabled) => changeClaudePlan(panel.key, enabled),
+                }}
                 onDraftChange={reportDraft}
                 onSteeringOutstandingChange={reportSteering}
                 sessionId={sessions[panel.key] || undefined}

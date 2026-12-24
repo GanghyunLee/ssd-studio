@@ -23,7 +23,6 @@ from ssd_studio.agent.claude_policy import (
 )
 from ssd_studio.agent.command_policy import FAMILIES, classify
 from ssd_studio.agent.hub import (
-    CLAUDE_HOST_TOOL_APPROVAL_MODES,
     CLAUDE_PERMISSION_MODES,
     provider_settings,
     tool_profile,
@@ -226,13 +225,11 @@ def test_claude_profile_carries_policy_labels_and_gate_modes(world: World) -> No
     assert isinstance(profile.command_policy, ClaudeCommandPolicy)
     labels = profile.permission_mode_labels
     assert labels is not None
-    label = labels["acceptEdits"]
+    label = labels["bypassPermissions"]
     assert isinstance(label, PermissionModeLabel)
-    assert label.label == "모두 허용"
-    assert label.description is not None and "시스템 디스크 작업" in label.description
-    assert profile.host_tool_approval_modes == {"acceptEdits": "bypass"}
-    assert CLAUDE_HOST_TOOL_APPROVAL_MODES == {"acceptEdits": "bypass"}
-    assert CLAUDE_PERMISSION_MODES == ("bypassPermissions", "default", "acceptEdits", "plan")
+    assert label.label == "로컬 전체 권한"
+    assert profile.host_tool_approval_modes is None
+    assert CLAUDE_PERMISSION_MODES == ("bypassPermissions", "plan")
 
 
 def test_loop_profiles_have_no_claude_options(world: World) -> None:

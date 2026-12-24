@@ -138,7 +138,7 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert "exact registered names" in prompt
     assert "use them for ordinary local workspace work" in prompt
     assert "If native tools are unavailable" in prompt
-    assert "In plan mode, use only read-only inspection tools" in prompt
+    assert "native shell for local Git operations" in prompt
     assert "Use `delegate_task` without `target` for read-only Studio Codex" in prompt
     assert "mcp__host__" not in prompt and "Lab" in prompt
     assert "user enabled Local LLM delegation for this message" in prompt

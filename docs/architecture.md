@@ -538,7 +538,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Claude는 `cli_path`가 있으면 지정한 CLI를, 생략하면 PATH 또는 Claude Code 기본 설치 위치에서 찾은 CLI를 쓴다. 계정 조회와 모델 조회, Run은 검증한 CLI 경로를 사용한다. Studio는 소스 실행과 Windows 배포 모두 agent-loom의 시스템 CLI 전용 모드를 사용한다. 설치된 CLI를 찾을 수 없으면 Provider에서 그 이유를 표시한다.
   - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
   - SSD·Dev의 Codex 기본 모델은 GPT-6.2-Sol이다. App Server 계정 목록에 있는 GPT-6.3-Astra도 직접 선택할 수 있다. 메시지와 압축은 선택한 모델 ID를 명시하고, 스레드에서 확인한 모델로만 턴을 시작한다. 선택한 모델이 없으면 중단한다. 기본 추론 강도는 모델이 지원하는 경우 High다. Excel·DB와 읽기 전용 자식은 GPT-6.2-Sol을 고정으로 사용한다.
-  - SSD·Dev의 Codex 기본 권한은 `로컬 전체 권한`이다. 일반 Workspace 작업에서 App Server의 샌드박스를 해제하고 자체 셸·파일 편집을 승인 없이 사용한다. 공유 터미널 및 등록된 WSL·SSH 작업과 대상 그룹 명령은 Studio 도구로 처리한다. 대상 그룹이 지정되면 자체 실행 환경 대신 일반 승인 모드에서 Studio 도구를 실행한다. Studio 도구는 로컬 전체 권한에서도 강제 승인을 유지한다. 자체 셸 실행과 파일 변경은 채팅의 도구 기록에 표시한다. 일반과 모두 허용에서는 등록된 Studio·Workspace 도구로 작업하며, 계획 모드에서는 읽기 전용 도구와 Codex 자식 조사를 실행한다. Codex 자식과 Local LLM 대상의 위임 조건은 6.4를 따른다.
+  - SSD·Dev의 Codex 권한은 서버에서 `로컬 전체 권한`으로 고정한다. 카탈로그에는 권한 선택지가 없고 저장된 권한은 요청에서 제외한다. 일반 Workspace 작업에서 App Server의 샌드박스를 해제하고 자체 셸·파일 편집을 승인 없이 사용한다. 공유 터미널 및 등록된 WSL·SSH 작업과 대상 그룹 명령은 Studio 도구로 처리한다. 대상 그룹이 지정되면 자체 실행 환경 대신 일반 승인 모드에서 Studio 도구를 실행한다. Studio 도구는 로컬 전체 권한에서도 강제 승인을 유지한다. 자체 셸 실행과 파일 변경은 채팅의 도구 기록에 표시한다. Codex 자식과 Local LLM 대상의 위임 조건은 6.4를 따른다.
   - 실제 모델을 쓰는 Studio 검증은 Codex에서는 GPT Sol, Claude에서는 가장 낮은 등급의 Haiku만 사용한다. 전송 전 모델 ID를 확인할 수 없으면 중단한다(AGENTS.md).
   - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - Claude API 키 모드는 `api_key_env`가 가리키는 키를 `ANTHROPIC_API_KEY`로 CLI에 전달한다. Anthropic 호환 게이트웨이는 Studio 프로세스 환경의 `ANTHROPIC_BASE_URL`로 지정한다. agent-loom은 구독 모드에서 이 URL을 비우고, API 키 모드에서는 `ANTHROPIC_AUTH_TOKEN`을 비운다.
@@ -570,7 +570,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - Local LLM 설정 저장으로 Provider 목록이 갱신되거나 숨은 대화로 돌아오면 패널을 유지한 채 `GET /api/runtime`으로 모델 목록과 기본값을 다시 읽는다. 같은 Workspace와 Provider에서 실행 중이면 종료 후 반영한다. 창에 돌아오거나 모델 설정을 열 때도 전체 목록을 확인한다. 삭제한 모델이나 변경 전 기본 모델을 쓰던 대화는 새 기본 모델을 따르고, 여전히 유효한 별도 선택과 권한은 유지한다.
 - 모델 설정 창 우측 상단에는 모델 목록 새로고침과 닫기 아이콘을 순서대로 둔다. 새로고침은 활성 Provider의 모델 정보를 갱신하고 창을 유지한다. 새로고침과 모델 선택은 대화 ID, 이전 메시지, 입력 초안과 진행 중인 Run을 유지한다.
 - 권한 모드가 있는 Provider는 모델 설정 팝업의 권한 섹션에 선택지를 표시한다. 권한 변경의 적용 시점과 승인 정책은 기존 규칙을 따른다.
-- SSD·Dev에서 Claude의 기본 권한 모드는 `로컬 전체 권한`(`bypassPermissions`)이다. 자체 로컬 명령과 편집을 승인 없이 실행하며, 대상 그룹의 자체 셸 차단과 Studio 도구의 강제 승인은 적용한다. 기본 추론 강도는 모델이 지원하는 경우 `Medium`이다. 모델 설정에서 저장한 권한과 지원되는 추론 강도 선택이 기본값보다 우선한다.
+- SSD·Dev에서 Claude의 기본 권한 모드는 `로컬 전체 권한`(`bypassPermissions`)이다. 자체 로컬 명령과 편집을 승인 없이 실행하며, 대상 그룹의 자체 셸 차단과 Studio 도구의 강제 승인은 적용한다. 기본 추론 강도는 모델이 지원하는 경우 `Medium`이다. 새 대화마다 로컬 전체 권한으로 시작하며 저장된 모델과 추론 강도는 유지한다. 플랜 선택은 현재 창의 대화 키별로 보관해 패널을 내렸다가 초안을 복원해도 유지한다.
 - `AgentChat`은 메시지와 요약 스트림의 상태를 `agentActivity`에 보고한다. 요청 대기가 하나라도 있으면 응답 대기, 그 밖의 진행 중인 스트림은 실행 중이다. `run_completed`만 완료이며 `run_failed`와 예기치 않은 스트림 종료는 실패, `run_cancelled`와 사용자 중지는 취소다. 프로젝트 트리와 모델 설정에는 진행 중인 작업만 표시한다.
 - 헤더 작업 메뉴에는 대화별로 프로젝트·브랜치 또는 Workspace, Provider, 최근 요청과 실행 상태를 표시한다. 현재 Workspace에서 열었던 유휴 대화와 작성 중인 초안도 선택할 수 있다. 새 대화는 첫 메시지를 보내거나 초안을 입력하면 메뉴에 나타난다. 저장된 대화의 제목은 대화 기록 목록에서 읽고, 제목이 없으면 세션 ID를 표시한다. 대화 기록에서 같은 세션 ID를 고르면 기존 패널을 다시 연다. 화면을 연 동안 종료 상태와 초안을 메모리에 보관하고, 유휴 패널이 보관 한도(4개)로 해제돼도 해당 대화나 초안으로 돌아갈 수 있다. 대화가 삭제되거나 Workspace가 제거되거나 유휴 Provider가 삭제되면 해당 작업 항목을 지운다. Workspace·Provider를 다시 고르면 마지막으로 본 대화가 열리며 기존에 저장된 세션 ID도 읽는다.
 - Codex와 Claude는 에이전트와 대화의 헤더, 작업 메뉴, 모델 선택에서 브랜드 아이콘을 표시한다. 아이콘은 로컬 에셋으로 제공하며, 이름과 실행 상태도 텍스트로 표시한다. chat-ui의 `ChatPanel.titleIcon`과 `RuntimeProviderGroup.icon`·`RuntimeProviderChoice.icon`은 호스트에서 선택적으로 전달하는 장식 이미지다. [Codex 앱 아이콘 출처](https://github.com/errhythm/ccswap/blob/main/docs/provider-logos.md), [Anthropic 미디어 자료](https://www.anthropic.com/press-kit)
@@ -604,14 +604,12 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 
   | Provider | 표시 | 권한 모드 | 게이트 | 일반 요청 | `force` 요청 |
   |---|---|---|---|---|---|
-  | Local LLM·OpenAI 호환·Codex | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
+  | Local LLM·OpenAI 호환 | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
   | | 모두 허용 | `bypassPermissions` | `bypass` | 묻지 않고 실행 | 묻는다 |
   | | 계획 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
   | Codex | 로컬 전체 권한 | `nativeFullAccess` | `bypass` (대상 그룹은 `ask`) | 로컬에서 묻지 않고 실행 | 묻는다 |
-  | Claude | 일반 | `default` | `ask` | 묻는다 | 묻는다 |
-  | | 로컬 전체 권한 | `bypassPermissions` | `bypass` | 묻지 않고 실행 | 묻는다 |
-  | | 모두 허용 | `acceptEdits` | `bypass` (`host_tool_approval_modes`, 7.7) | 묻지 않고 실행 | 묻는다 |
-  | | 계획 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
+  | Claude | 로컬 전체 권한 | `bypassPermissions` | `bypass` | 묻지 않고 실행 | 묻는다 |
+  | | 플랜 | `plan` | `read_only` | 실행하지 않음 | 실행하지 않음 |
 
   조회 Tool(`terminal_list`, `terminal_read`, `artifact_list`)은 승인이 없고, 구체 클래스에 `read_only = True`를 선언해 계획 모드를 포함한 모든 모드에서 실행한다. 셋 다 상태를 바꾸지 않는다(터미널 입력, 제어권, 줄 추적, 허용 디스크 지정, 저장 상태). 게이트 `read_only`(계획 모드)는 이 표식이 없는 Tool을 실행하지 않고, Local·OpenAI 호환은 모델 요청에 넣지도 않는다. 명령 Tool과 `terminal_open`에는 표식을 달지 않는다. Workspace 파일 Tool의 읽기(`fs_read`, `fs_list`, `fs_glob`, `fs_grep`)는 agent-loom이 표식을 단다. 사용자가 거부하거나 승인 시한이 지나면 실행하지 않고 모델에 오류를 돌려준다. 승인 요청을 받을 수 없는 Run(클라이언트가 `tool_approvals`를 보내지 않은 경우)에서는 묻는 호출을 실행하지 않는다. 한 번 허용한 명령·대상을 기억해 다시 묻지 않는 기능은 없다.
 - 승인 카드(`details`) 항목:
@@ -646,8 +644,8 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
 - 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
 - Loop Provider는 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣고 질문 길이 한도를 1999자로 표시한다. 중첩 스키마와 길이 한도를 처리하는 로컬 서버의 문법 생성기와 호환하기 위해서다(agent-loom 12.9).
-- Claude의 일반과 모두 허용 사이에서 직접 권한을 바꾸면 현재 대화의 실행 중인 Run에도 즉시 적용한다. 실행 중인 세션·Run ID로 agent-loom의 `POST /api/sessions/{session_id}/runs/{run_id}/permission-mode`에 `{mode}`를 보낸다. SDK 확인 후 일반 Studio 승인 대기는 모두 허용에서 해제하고 자체 셸 승인 대기는 명령 정책이 다시 허용한 경우만 해제한다. 강제 승인과 질문은 그대로 둔다. 적용 실패는 화면에 알린다. 계획 모드 종료는 계획 승인으로만 가능하다.
-- 계획 승인 뒤 Claude는 `default`·`acceptEdits`, Local·OpenAI 호환은 `default`·`bypassPermissions`로 이어 갈 수 있다. 표시는 "일반"과 "모두 허용"이다. Claude의 로컬 전체 권한 전환은 다음 요청부터 적용한다.
+- Claude는 로컬 전체 권한과 읽기 전용 플랜만 노출한다. 모드 변경은 다음 메시지부터 적용한다. 플랜에서는 대화로 계획을 전달하며 사용자가 로컬 전체 권한을 선택해 실행을 요청한다.
+- Local·OpenAI 호환은 계획 승인 뒤 일반(`default`)·모두 허용(`bypassPermissions`)으로 이어 갈 수 있다.
 - 계획 카드와 처리 기록의 **크게 보기**는 `ChatPanel.onOpenPlan`으로 중앙에 읽기 전용 계획 화면을 연다. 터미널은 뒤에서 유지되고, 승인·피드백은 오른쪽 에이전트 패널에서 한다. 계획은 Workspace와 Provider별 에이전트 패널에서 하나씩 보관한다. 같은 패널에서 다른 계획을 열면 교체하고, 다른 대화로 바꾸거나 새 대화를 시작하면 닫는다.
 - `onPlanRequestChange`로 전송 중·실패와 처리 결과를 중앙에 반영한다. 중앙에 **계속 계획 요청됨** 상태의 요청 카드가 열려 있고 같은 실행에서 다른 대기 계획이 오면 새 계획으로 전환한다. **닫기** 또는 중앙 화면에서 `Esc`를 누르면 **크게 보기**로 초점이 돌아간다. 해당 버튼을 쓸 수 없으면 에이전트 제목으로, 패널이 접혀 있으면 패널 열기 버튼으로 돌아간다. 대화 변경 시 초점이 중앙 화면에 있으면 같은 대체 위치로 돌려준다.
 - 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
@@ -702,7 +700,7 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 - `delegate_task`는 새 세션에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)만 전달한다. 부모 Run에서 한 번에 한 자식이 실행되며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 자식 Run과 도구를 종료하고 정리를 기다린다.
 - 다른 Provider로 작업을 넘기려면 사용자의 현재 요청에 명시적인 지시나 허용이 있어야 한다. Claude는 기본적으로 자체 도구와 Claude Code 네이티브 하위 에이전트를 쓴다. Local은 독립 조사나 fixture QA를 같은 선택 모델의 자식 세션으로 위임할 수 있다.
-- Codex에서 `target`을 생략하면 Studio 관리 Codex 자식이 읽기 전용 조사나 리뷰를 수행한다. 네이티브 협업 이벤트의 요청 모델만으로는 자식의 실제 모델과 도구를 첫 추론 전에 확인할 수 없어 네이티브 협업은 끈다. 자식에 사용할 CLI는 PATH에서 도구 격리 프로토콜을 지원하는 첫 실행 파일을 사용한다. 호환 CLI가 없으면 Codex 자식 기능을 부모 도구와 프롬프트에 제공하지 않는다. 부모에는 사용자가 선택한 모델을, 자식에는 `gpt-6.2-sol`을 지정하고, 메시지·압축 요청의 `options.model`과 App Server가 반환하는 스레드 모델을 확인한다. 자식 스레드는 격리된 동적 도구를 확인한 뒤 시작한다. Workspace 파일 읽기만 허용하며 계획 모드에서도 같은 제약을 적용한다. 큰 UTF-8 로그는 `fs_read`의 `byte_offset`으로 필요한 구간을 읽는다.
+- Codex에서 `target`을 생략하면 Studio 관리 Codex 자식이 읽기 전용 조사나 리뷰를 수행한다. 네이티브 협업 이벤트의 요청 모델만으로는 자식의 실제 모델과 도구를 첫 추론 전에 확인할 수 없어 네이티브 협업은 끈다. 자식에 사용할 CLI는 PATH에서 도구 격리 프로토콜을 지원하는 첫 실행 파일을 사용한다. 호환 CLI가 없으면 Codex 자식 기능을 부모 도구와 프롬프트에 제공하지 않는다. 부모에는 사용자가 선택한 모델을, 자식에는 `gpt-6.2-sol`을 지정하고, 메시지·압축 요청의 `options.model`과 App Server가 반환하는 스레드 모델을 확인한다. 자식 스레드는 격리된 동적 도구를 확인한 뒤 시작한다. Workspace 파일 읽기만 허용한다. 큰 UTF-8 로그는 `fs_read`의 `byte_offset`으로 필요한 구간을 읽는다.
 - 이름이 있는 위임은 `target`으로 활성 `kind: local` Provider의 ID 또는 고유한 표시 이름을 받는다. Claude는 `target`이 필요하고, Local은 생략 시 자신의 선택 모델을 쓴다. Codex는 현재 메시지의 작성창에서 사용자가 Local LLM 위임을 켠 경우에만 이름으로 위임할 수 있다(`client_context.allow_local_delegation: true`). 이 허용은 한 메시지에만 적용되고 도구 인자, 과거 허용, 모델 자동 판단으로 설정되지 않는다. 이름으로 지정한 경우 승인 카드에 대상과 전달 내용을 제시하고, 모두 허용 모드에서도 승인을 받은 뒤에만 자식을 시작한다. 계획 모드는 승인이 필요한 이름 지정 호출을 거부한다. 지정 대상은 해당 Local LLM YAML의 기본 모델을 쓰고, 기본값이 없으면 등록된 사용 가능 모델 중 첫 번째를 쓴다. 대상 설정 변경은 부모 앱이 유휴 상태일 때 반영한다.
 - Studio의 위임 도구는 등록된 로컬 대상만 선택할 수 있다. 임의 모델·URL 인자, Claude·Codex·OpenAI 호환 Provider 대상과 자식의 재위임은 서버에서 거부한다.
 - Local 자식은 Workspace 파일 읽기 도구와 `qa_run_fixture`를 쓴다. 이 MVP는 실제 장치를 사용하지 않는다. 부모의 장치·명령 도구는 기존 대상 지정 및 승인 정책을 따른다.
@@ -1015,25 +1013,22 @@ Tool은 먼저 캐시로 판정한다. 모두 허용 모드에서 허용 디스�
 
 | 표시 | SDK 권한 모드 | 셸: op 있음 | 셸: `remote` hop | 셸: 그 밖 | Studio Tool 게이트 |
 |---|---|---|---|---|---|
-| 일반 | `default` | 사유가 붙은 승인 카드 | 거부 | SDK 기본 흐름(읽기 전용 명령은 묻지 않고, 그 밖은 카드) | `ask` |
-| 모두 허용 | `acceptEdits` | 시스템 디스크만 승인 카드, 그 외 허용 | 거부 | 묻지 않고 실행 | `bypass` |
 | 로컬 전체 권한 (기본) | `bypassPermissions` | 허용 | 자체 셸 허용, 대상 그룹 사용 중에는 자체 셸 차단 | 묻지 않고 실행 | `bypass` |
-| 계획 | `plan` | 거부(agent-loom이 `ask`를 `deny`로 바꾼다) | 거부 | SDK 계획 모드 규칙(읽기 전용 호출은 실행된다) | `read_only` |
+| 플랜 | `plan` | 거부(agent-loom이 `ask`를 `deny`로 바꾼다) | 거부 | SDK 계획 모드 규칙(읽기 전용 호출은 실행된다) | `read_only` |
 
 agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider일 때 `WebToolProfile`에 넘긴다. Loop Provider 프로필에는 없다):
 
 | 옵션 | 값 |
 |---|---|
-| `claude_permission_modes`(서버 설정) | `["bypassPermissions", "default", "acceptEdits", "plan"]`. `auto`는 노출하지 않는다 |
+| `claude_permission_modes`(서버 설정) | `["bypassPermissions", "plan"]` |
 | `command_policy` | `claude_command_policy(services)` |
-| `permission_mode_labels` | `bypassPermissions`에 "로컬 전체 권한", `acceptEdits`에 "모두 허용"을 표시한다 |
-| `host_tool_approval_modes` | `{"acceptEdits": "bypass"}`. Studio Tool도 `force` 요청만 묻는다 |
+| `permission_mode_labels` | `bypassPermissions`는 "로컬 전체 권한", `plan`은 "플랜"으로 표시한다 |
 
 - 정책은 `async` callable이어야 한다(agent-loom이 생성할 때 검사한다). `ClaudeCommandPolicy.__call__`은 `async def`다.
 - 정책이 예외를 내거나 시간 한도를 넘기거나 훅이 실패하면 실행하지 않는다(fail closed). 한도는 `WebToolProfile.command_policy_timeout`이고, Studio는 넘기지 않아 agent-loom 기본 10초를 쓴다.
 - 정책이 있으면 agent-loom이 Claude의 `Monitor` 도구를 끈다(훅에서 Monitor와 Bash를 구분할 수 없어서다). 백그라운드 실행은 정책을 타는 `Bash`의 `run_in_background`로 한다.
 - 승인 채널이 없는 Run에서는 `ask`가 `deny`가 된다. 턴이 끝난 뒤 백그라운드 하위 에이전트가 낸 셸 명령도 `deny`된다.
-- 자체 셸의 명령 분류는 일반·모두 허용·계획 모드에 적용한다. 로컬 전체 권한은 대상 그룹이 없으면 자체 셸을 허용한다. 파일 편집과 그 밖의 Claude 자체 도구는 SDK 권한 모드를 따른다.
+- 자체 셸의 명령 분류는 플랜 모드에 적용한다. 로컬 전체 권한은 대상 그룹이 없으면 자체 셸을 허용한다. 파일 편집과 그 밖의 Claude 자체 도구는 SDK 권한 모드를 따른다.
 - 실제 CLI 확인: agent-loom 수준에서 훅의 `ask`가 승인 카드로 이어지는 것, 하위 에이전트의 `Bash`도 훅을 타는 것, `acceptEdits`에서 `allow`가 묻지 않고 실행되는 것을 확인했다(agent-loom 10.4.3). Studio 정책을 단 채 실제 CLI로 돌려 보지는 않았다.
 
 ### 7.8 범위와 한계

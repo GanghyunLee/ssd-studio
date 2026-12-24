@@ -2,7 +2,7 @@ import { act, fireEvent, screen, waitFor, within } from "@testing-library/react"
 import type { RuntimeCatalog } from "@agent-loom/chat-ui";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
-import { describe, expect, it } from "vitest";
+import { describe, expect, it, vi } from "vitest";
 import type { AgentProvider } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
 import { environmentFixture, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
@@ -720,26 +720,27 @@ describe("AgentChat", () => {
     ]);
   });
 
-  it("updates the running Claude session directly without echoing the mode event", async () => {
+  it.each(["default", "acceptEdits", "plan"])("starts Claude with full access despite saved %s and offers only plan", async (saved) => {
+    localStorage.setItem(runOptionsStorageKey("claude"), JSON.stringify({ permission_mode: saved }));
     const user = userEvent.setup();
     const base = "/agent/w1/claude/api";
     const stream = eventStream();
-    const path = `${base}/sessions/s1/runs/r1/permission-mode`;
-    let status = 409;
+    const next = eventStream();
+    const activities: AgentActivity[] = [];
+    const messages = `${base}/sessions/s1/messages`;
     const catalog = {
       ...reasoningCatalog(), provider: "claude", label: "Claude",
       models: [{ ...reasoningCatalog().models[0], id: "claude-haiku-5-5", label: "Haiku" }],
-      permission_modes: [{ id: "default", label: "일반", available: true }, { id: "acceptEdits", label: "모두 허용", available: true }],
-      defaults: { model: "claude-haiku-5-5", permission_mode: "acceptEdits" },
+      permission_modes: [{ id: "bypassPermissions", label: "로컬 전체 권한", available: true }, { id: "plan", label: "플랜", available: true }],
+      defaults: { model: "claude-haiku-5-5", permission_mode: "bypassPermissions" },
     };
     const { calls } = renderStudio(
-      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId={undefined}
-        onSessionChange={() => {}} activeTerminal={null} onActivity={() => {}} />,
+      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId="s1"
+        onSessionChange={() => {}} activeTerminal={null} onActivity={(activity) => activities.push(activity)} />,
       { routes: {
         [`GET ${base}/runtime`]: { catalog },
-        [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-18T00:00:00Z" },
-        [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
-        [`POST ${path}`]: () => new Response(null, { status }),
+        [`GET ${base}/sessions/s1`]: { id: "s1", messages: [] },
+        [`POST ${messages}`]: vi.fn().mockImplementationOnce(() => stream.response()).mockImplementationOnce(() => next.response()),
       } },
     );
     await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "확인{Enter}");
@@ -749,23 +750,20 @@ describe("AgentChat", () => {
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
     await user.click(picker.getByText("권한", { selector: "summary span" }));
     const permissions = within(picker.getByRole("radiogroup", { name: "권한" }));
-    const allow = permissions.getByRole("radio", { name: "모두 허용" });
-    const normal = permissions.getByRole("radio", { name: "일반" });
-    expect(allow).toBeChecked();
-    await user.click(normal);
-    await screen.findByText(/Claude 권한 변경을 확인하지 못해/);
-    expect(allow).toBeChecked();
-
-    status = 204;
-    await user.click(normal);
-    const changes = () => calls.filter((call) => call.path === path).map((call) => call.body);
-    await waitFor(() => expect(changes()).toEqual([{ mode: "default" }, { mode: "default" }]));
-    act(() => stream.send({ type: "permission_mode_changed", run_id: "r1", mode: "default" }));
-    status = 409;
-    await user.click(allow);
-    await waitFor(() => expect(normal).toBeChecked());
-    expect(changes()).toEqual([{ mode: "default" }, { mode: "default" }, { mode: "acceptEdits" }]);
+    const bodies = () => calls.filter((call) => call.path === messages).map((call) => call.body);
+    expect(bodies()[0]).toMatchObject({ options: { permission_mode: "bypassPermissions" } });
+    expect(permissions.getAllByRole("radio")).toHaveLength(2);
+    expect(permissions.getByRole("radio", { name: "로컬 전체 권한" })).toBeChecked();
+    const plan = permissions.getByRole("radio", { name: "플랜" });
+    await user.click(plan);
+    expect(plan).toBeChecked();
+    expect(calls.some((call) => call.path.endsWith("/permission-mode"))).toBe(false);
+    await user.keyboard("{Escape}");
     act(() => stream.send({ type: "run_completed", run_id: "r1" }));
+    await waitFor(() => expect(activities.at(-1)).toBe("completed"));
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "조사{Enter}");
+    await waitFor(() => expect(bodies()[1]).toMatchObject({ options: { permission_mode: "plan" } }));
+    act(() => next.send({ type: "run_completed", run_id: "r2" }));
   });
 
   it("keeps answers through paging, minimizing and switching to a parallel approval", async () => {
@@ -1026,7 +1024,8 @@ describe("AgentChat", () => {
     expect(JSON.parse(window.localStorage.getItem(key) ?? "null")).toEqual({});
   });
 
-  it("uses Codex plan mode and /compact with the selected model and effort", async () => {
+  it("ignores saved Codex plan mode for messages and /compact while keeping model and effort", async () => {
+    localStorage.setItem(runOptionsStorageKey("codex"), JSON.stringify({ permission_mode: "plan" }));
     const user = userEvent.setup();
     const codex: AgentProvider = { id: "codex", label: "Codex", kind: "codex", available: true };
     const base = "/agent/w1/codex/api";
@@ -1066,13 +1065,8 @@ describe("AgentChat", () => {
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
     await user.click(picker.getByText("GPT-6.3-Astra", { exact: true }));
     await user.click(picker.getByRole("radio", { name: "높음" }));
-    await user.click(picker.getByText("권한", { selector: "summary span" }));
+    expect(picker.queryByText("권한")).not.toBeInTheDocument();
     expect(picker.queryByRole("radiogroup", { name: "계정" })).not.toBeInTheDocument();
-    const permissions = within(picker.getByRole("radiogroup", { name: "권한" }));
-    expect(permissions.getByRole("radio", { name: "일반" })).toBeChecked();
-    expect(permissions.getByRole("radio", { name: "모두 허용" })).toBeEnabled();
-    await user.click(permissions.getByRole("radio", { name: "계획" }));
-    expect(permissions.getByRole("radio", { name: "계획" })).toBeChecked();
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("radiogroup", { name: "권한" })).not.toBeInTheDocument();
 
@@ -1084,7 +1078,7 @@ describe("AgentChat", () => {
     await user.type(input, "compact");
     expect(screen.getByRole("option", { name: /\/compact/ })).not.toHaveAttribute("aria-disabled");
     await user.keyboard("{Enter}");
-    const options = { model: "gpt-6.3-astra", effort: "high", permission_mode: "plan" };
+    const options = { model: "gpt-6.3-astra", effort: "high" };
     await waitFor(() => expect(calls.find((call) => call.path === compact)?.body).toMatchObject({ options }));
     expect(await screen.findByText("대화 요약 중…")).toBeVisible();
     act(() => {
@@ -1104,6 +1098,9 @@ describe("AgentChat", () => {
       client_context: { active_workspace_id: "w1", active_terminal_id: null },
       tool_approvals: true,
     }));
+    for (const path of [messages, compact]) {
+      expect(calls.find((call) => call.path === path)?.body).not.toHaveProperty("options.permission_mode", "plan");
+    }
     expect(screen.queryByText("Ubuntu 콘솔")).not.toBeInTheDocument();
     act(() => {
       stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
