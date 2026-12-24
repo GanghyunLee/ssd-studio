@@ -32,6 +32,7 @@ import { AgentChat } from "./AgentChat";
 import { AgentPanelHeader } from "./AgentPanelHeader";
 import type { PlanViewHost } from "./AgentPlanView";
 import { ProviderIcon } from "./ProviderIcon";
+import { useProviderDraftTransfer } from "./reviewTarget";
 
 /**
  * Chat panels kept mounted, the visible one included. Beyond this the least recently shown idle
@@ -237,6 +238,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     });
   };
   const [draftKeys, setDraftKeys] = useState(() => new Set<string>());
+  const transferDraft = useProviderDraftTransfer(dev, sessions);
   const reportDraft = useCallback((key: string, hasDraft: boolean) => {
     setDraftKeys((previous) => {
       if (previous.has(key) === hasDraft) return previous;
@@ -420,11 +422,24 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   // it: on the tab, or on the provider row when picked from the tab's list.
   const selectProvider = (workspace: Workspace, providerId: string, source: RuntimeProviderSource) => {
     const chosen = catalog?.providers.find((item) => item.id === providerId);
-    if (!chosen?.available) return;
+    if (!chosen?.available || !provider || !activeKey || workspace.id !== workspaceId) return;
+    const scope = sessionKey(workspace.id, providerId);
+    let key = rememberedConversation(scope, selectedConversations);
+    if (key !== activeKey && draftKeys.has(activeKey)) {
+      // Never overwrite a draft or turn it into an instruction for an ongoing run.
+      if (draftKeys.has(key) || isBusy(activity.get(key)?.status)) {
+        key = `${scope}/${crypto.randomUUID()}`;
+        setSelectedConversations((previous) => ({ ...previous, [scope]: key }));
+      }
+      if (transferDraft(workspace, provider, activeKey, chosen, key)) {
+        reportDraft(activeKey, false);
+        reportDraft(key, true);
+      }
+    }
     setProviderByWorkspace((previous) => ({ ...previous, [workspace.id]: providerId }));
     setProviderByKind((previous) => ({ ...previous, [chosen.kind]: providerId }));
     setPicker({
-      key: rememberedConversation(sessionKey(workspace.id, providerId), selectedConversations),
+      key,
       focus: source === "list" ? "provider-row" : "provider",
     });
   };

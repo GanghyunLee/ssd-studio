@@ -98,6 +98,7 @@ export interface AgentChatProps {
   /** A run in any conversation on this workspace/provider keeps the old runtime alive. */
   runtimeBusy?: boolean;
   panelKey?: string;
+  isolatedDraft?: { value: string; onChange: (value: string) => void };
   claudePlanChoice?: { enabled: boolean; onChange: (enabled: boolean) => void };
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
@@ -271,10 +272,14 @@ function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean 
  * included). Without them: its loading/failed chip, or nothing when the provider takes no options.
  */
 function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl | null): ReactNode {
+  const catalog = runtime.catalog && {
+    ...runtime.catalog,
+    models: runtime.catalog.models.map((model) => ({ ...model, description: "" })),
+  };
   if (picker) {
     return (
       <RuntimePicker
-        catalog={runtime.catalog}
+        catalog={catalog}
         status={runtime.status}
         error={runtime.error}
         onRetry={runtime.reload}
@@ -293,10 +298,10 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
       />
     );
   }
-  if (runtime.status === "ready" && runtime.catalog) {
+  if (runtime.status === "ready" && catalog) {
     return (
       <RuntimePicker
-        catalog={runtime.catalog}
+        catalog={catalog}
         options={runtime.options}
         onChange={runtime.setOptions}
         onOpen={runtime.reload}
@@ -340,6 +345,7 @@ export function AgentChat({
   runtimeBusy = false,
   active,
   panelKey,
+  isolatedDraft,
   claudePlanChoice,
   onDraftChange,
   onSteeringOutstandingChange,
@@ -797,7 +803,7 @@ export function AgentChat({
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
         allowImagePaste={!isolated}
-        composerDraft={isolated ? undefined : draft.composerDraft}
+        composerDraft={isolated ? isolatedDraft : draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
         onSessionChange={onSessionChange}

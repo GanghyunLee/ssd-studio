@@ -49,6 +49,25 @@ export function useReviewTarget() {
   return useContext(Target);
 }
 
+function draftKey(dev: boolean, workspace: Workspace, provider: AgentProvider, panelKey?: string, session?: string) {
+  return JSON.stringify([dev, workspace.project_id, workspace.id, provider.kind, provider.id, panelKey ?? null, session ?? null]);
+}
+
+/** Only an explicit picker action can move unsent text between conversations. */
+export function useProviderDraftTransfer(dev: boolean, sessions: Record<string, string>) {
+  const host = useContext(Host);
+  return (workspace: Workspace, from: AgentProvider, fromKey: string, to: AgentProvider, toKey: string) => {
+    if (!host || fromKey === toKey) return false;
+    const source = draftKey(dev, workspace, from, fromKey, sessions[fromKey] || undefined);
+    const target = draftKey(dev, workspace, to, toKey, sessions[toKey] || undefined);
+    const value = host.drafts.get(source);
+    if (!value || host.drafts.has(target)) return false;
+    host.drafts.set(target, value);
+    host.drafts.delete(source);
+    return true;
+  };
+}
+
 /** Keep unsent text when a hidden chat is evicted. An old confirmation cannot write to a new panel. */
 export function useReviewDraft(
   workspace: Workspace,
@@ -62,7 +81,7 @@ export function useReviewDraft(
   const host = useContext(Host);
   const [ready, setReady] = useState(false);
   const [, invalidate] = useState(0);
-  const key = JSON.stringify([dev, workspace.project_id, workspace.id, provider.kind, provider.id, panelKey ?? null, session ?? null]);
+  const key = draftKey(dev, workspace, provider, panelKey, session);
   const onChange = useCallback((value: string) => {
     if (!host) return;
     if (value) host.drafts.set(key, value);

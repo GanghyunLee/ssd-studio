@@ -207,12 +207,17 @@ describe("Excel Studio", () => {
     await user.selectOptions(screen.getByRole("combobox", { name: "시트" }), "Summary");
     await user.click(screen.getByRole("button", { name: "열 확인" }));
     await user.click(await screen.findByRole("button", { name: "이 헤더 사용" }));
+    const initial = await screen.findByRole("textbox", { name: "메시지 입력" });
+    initial.focus();
+    await user.keyboard("Show Amount");
+    expect(initial).toHaveValue("Show Amount");
     await selectExcelProvider(user, "Local LLM");
     const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
     await waitFor(() => expect(composer).toBeEnabled());
     composer.focus();
     expect(composer).toHaveFocus();
-    await user.keyboard("Show Amount above 10");
+    expect(composer).toHaveValue("Show Amount");
+    await user.keyboard("{End} above 10");
     expect(composer).toHaveValue("Show Amount above 10");
     await user.click(screen.getByRole("button", { name: "보내기" }));
     const messageCalls = () => calls.filter(({ path }) => path === `${excelAgent}/sessions/s1/messages`);

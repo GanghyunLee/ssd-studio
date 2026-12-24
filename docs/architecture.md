@@ -531,7 +531,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
-  - Run 한도는 2시간, 50단계다. 승인·질문·계획 카드를 기다리는 시간도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
+  - Run 한도는 2시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화에서는 Studio 도구 호출 50회와 Codex 자체 셸·파일 변경 합계 250회를 별도로 센다. 병렬로 실행한 명령도 각 1회로 센다. 위임·격리 실행과 대화 압축에는 자체 도구 한도를 적용하지 않는다. 승인·질문·계획 카드를 기다리는 시간도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
   - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. PATH의 Codex CLI와 그 CLI의 ChatGPT 로그인을 쓴다. Windows에서는 PATH의 `codex.exe` 또는 PATH의 `codex.cmd`와 함께 설치된 공식 npm 패키지의 `codex.exe`를 실행한다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
@@ -569,6 +569,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - 대화마다 채팅과 스트림이 따로 있다. 숨은 패널도 실행과 승인·질문·계획 대기를 유지한다. 승인·응답·중지는 해당 세션으로만 보낸다. 각 대화에는 별도 입력 초안이 있고, 모델 설정은 기존대로 Provider별로 저장한다. 같은 Worktree에서 연 대화는 작업 폴더와 터미널 목록을 공유한다. 로컬 서버가 실제로 동시에 추론할 수 있는 요청 수는 서버 설정과 자원에 달려 있다.
 - Local LLM 설정 저장으로 Provider 목록이 갱신되거나 숨은 대화로 돌아오면 패널을 유지한 채 `GET /api/runtime`으로 모델 목록과 기본값을 다시 읽는다. 같은 Workspace와 Provider에서 실행 중이면 종료 후 반영한다. 창에 돌아오거나 모델 설정을 열 때도 전체 목록을 확인한다. 삭제한 모델이나 변경 전 기본 모델을 쓰던 대화는 새 기본 모델을 따르고, 여전히 유효한 별도 선택과 권한은 유지한다.
 - 모델 설정 창 우측 상단에는 모델 목록 새로고침과 닫기 아이콘을 순서대로 둔다. 새로고침은 활성 Provider의 모델 정보를 갱신하고 창을 유지한다. 새로고침과 모델 선택은 대화 ID, 이전 메시지, 입력 초안과 진행 중인 Run을 유지한다.
+- 모델 목록에서는 부연 설명(`description`)을 생략하고 사용 불가 사유는 표시한다. 모델 설정에서 직접 Provider를 바꾸면 같은 Workspace 안에서 작성 중인 텍스트만 선택한 Provider로 옮긴다. 기존 대화 기록·첨부·실행은 원래 패널에 남는다. 대상 대화에 초안이 있거나 실행 중이면 별도 새 대화에 옮긴다. 대화 메뉴나 Workspace 전환으로는 옮기지 않는다. Excel·DB에서는 각각 같은 통합 문서·데이터 소스 안에서만 입력을 유지한다.
 - 권한 모드가 있는 Provider는 모델 설정 팝업의 권한 섹션에 선택지를 표시한다. 권한 변경의 적용 시점과 승인 정책은 기존 규칙을 따른다.
 - SSD·Dev에서 Claude의 기본 권한 모드는 `로컬 전체 권한`(`bypassPermissions`)이다. 자체 로컬 명령과 편집을 승인 없이 실행하며, 대상 그룹의 자체 셸 차단과 Studio 도구의 강제 승인은 적용한다. 기본 추론 강도는 모델이 지원하는 경우 `Medium`이다. 새 대화마다 로컬 전체 권한으로 시작하며 저장된 모델과 추론 강도는 유지한다. 플랜 선택은 현재 창의 대화 키별로 보관해 패널을 내렸다가 초안을 복원해도 유지한다.
 - `AgentChat`은 메시지와 요약 스트림의 상태를 `agentActivity`에 보고한다. 요청 대기가 하나라도 있으면 응답 대기, 그 밖의 진행 중인 스트림은 실행 중이다. `run_completed`만 완료이며 `run_failed`와 예기치 않은 스트림 종료는 실패, `run_cancelled`와 사용자 중지는 취소다. 프로젝트 트리와 모델 설정에는 진행 중인 작업만 표시한다.

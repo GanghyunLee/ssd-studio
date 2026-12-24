@@ -61,6 +61,7 @@ class FakeCodex:
         self.replies: dict[tuple[str, str], dict[str, Any]] = {}
         self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
         self.child_calls: list[tuple[str, dict[str, Any]]] = []
+        self.parent_shell_commands = 0
         self.child_model = SOL
         self.parent_model_override: str | None = None
         self.isolated = True
@@ -131,6 +132,28 @@ class FakeCodex:
         def events(turn: str) -> Iterator[Notification]:
             child = thread.startswith("child-")
             calls = self.child_calls if child else [("delegate_task", self.args)]
+            if not child and self.parent_shell_commands:
+                calls = [("terminal_list", {})]
+                for index in range(self.parent_shell_commands):
+                    yield Notification(
+                        "item/completed",
+                        ItemCompletedNotification.model_validate(
+                            {
+                                "threadId": thread,
+                                "turnId": turn,
+                                "completedAtMs": index,
+                                "item": {
+                                    "id": f"shell-{index}",
+                                    "type": "commandExecution",
+                                    "status": "completed",
+                                    "command": "git status",
+                                    "cwd": config.cwd,
+                                    "commandActions": [],
+                                    "exitCode": 0,
+                                },
+                            }
+                        ),
+                    )
             for index, (tool, args) in enumerate(calls):
                 call_id = f"{turn}-{index}"
                 yield Notification(
@@ -370,6 +393,20 @@ async def test_codex_to_local_requires_current_permission_and_approval(
         await asyncio.wait_for(follow_up.start(), 10)
         assert "explicit permission" in _delegation_events(follow_up.events)[0]["content"]
         assert len(requests) == 2
+
+
+async def test_dev_codex_can_use_studio_tools_after_fifty_native_commands(
+    world: World, codex: FakeCodex
+) -> None:
+    codex.parent_shell_commands = 50
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        session = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{session}/messages", _message())
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.events[-1]["type"] == "run_completed"
+        tools = [e["tool_name"] for e in stream.events if e["type"] == "tool_call_completed"]
+        assert tools == ["codex_shell"] * 50 + ["terminal_list"]
 
 
 @pytest.mark.parametrize("mount", ["agent", "dev-agent"])

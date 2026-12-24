@@ -332,15 +332,17 @@ describe("DB Studio", () => {
     const sidebar = within(screen.getByRole("complementary", { name: "DB 에이전트" }));
     const chip = await sidebar.findByRole("button", { name: /^Codex/ });
     expect(chip).toHaveTextContent("Codex");
+    await user.type(sidebar.getByRole("textbox", { name: "메시지 입력" }), "Draft a query");
     await user.click(chip);
     const picker = () => within(sidebar.getByRole("dialog", { name: "모델 설정" }));
     expect(sidebar.getByRole("dialog", { name: "모델 설정" }).closest(".alc-panel")).toContainElement(chip);
     await user.click(picker().getByRole("tab", { name: "Local LLM" }));
     expect(picker().getByRole("tab", { name: "Local LLM" })).toHaveFocus();
+    expect(sidebar.getByRole("textbox", { name: "메시지 입력" })).toHaveValue("Draft a query");
     await user.click(picker().getByRole("tab", { name: "Codex" }));
     expect(picker().getByRole("tab", { name: "Codex" })).toHaveFocus();
     await user.keyboard("{Escape}");
-    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "Draft a query");
+    expect(sidebar.getByRole("textbox", { name: "메시지 입력" })).toHaveValue("Draft a query");
     await user.click(screen.getByRole("button", { name: "보내기" }));
     await waitFor(() => expect(calls.find(({ path }) => path === sendToAgent)?.body).toMatchObject({
       options: { model: "gpt-6.2-sol" }, client_context: { db_source_id: first.id, db_markdown: ["schema.md"] },

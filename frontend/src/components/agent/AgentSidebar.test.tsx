@@ -364,6 +364,57 @@ describe("AgentSidebar", () => {
     expect(await visibleLog().findByText("저장된 빌드 기록")).toBeVisible();
   });
 
+  it("moves unsent text only on explicit provider switches and keeps other drafts intact", async () => {
+    const user = userEvent.setup();
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/codex": "saved" }));
+    const { calls } = renderStudio(<ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          ...providers, providers: [...providers.providers, { id: "codex", label: "Codex", kind: "codex", available: true }],
+        },
+        ...providerRoutes("w1", "codex"),
+        "GET /agent/w1/codex/api/sessions/saved": { id: "saved", messages: [] },
+        ...agentRoutes("w1", {
+          "GET /agent/w1/claude/api/runtime": { catalog: {
+            provider: "claude", label: "Claude", auth_methods: [], efforts: [], permission_modes: [],
+            defaults: { model: "haiku" },
+            models: [
+              { id: "haiku", label: "Haiku", available: true, efforts: [], description: "가장 빠르게 답하는 모델" },
+              { id: "missing", label: "Missing", available: false, efforts: [], detail: "권한이 필요합니다" },
+            ],
+          } },
+        }),
+      },
+    });
+    const input = () => screen.getByRole("textbox", { name: "메시지 입력" });
+    const picker = () => within(screen.getByRole("dialog", { name: "모델 설정" }));
+    await waitFor(() => expect(input()).toBeEnabled());
+    await user.type(input(), "첫 줄{Shift>}{Enter}{/Shift}둘째 줄");
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    await user.click(picker().getByRole("tab", { name: "Claude" }));
+    await picker().findByRole("radio", { name: "Haiku" });
+    expect(picker().queryByText("가장 빠르게 답하는 모델")).toBeNull();
+    expect(picker().getByRole("radio", { name: "Missing" })).toHaveAccessibleDescription("권한이 필요합니다");
+    expect(input()).toHaveValue("첫 줄\n둘째 줄");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
+    await user.click(screen.getByRole("menuitem", { name: /대화 saved/ }));
+    expect(input()).toHaveValue("");
+    await user.type(input(), "다른 질문");
+    await user.click(screen.getByRole("button", { name: "Codex" }));
+    await user.click(picker().getByRole("tab", { name: "Claude" }));
+    expect(input()).toHaveValue("다른 질문");
+    await user.click(picker().getByRole("tab", { name: "Codex" }));
+    expect(input()).toHaveValue("다른 질문");
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
+    await user.click(screen.getByRole("menuitem", { name: /새 대화/ }));
+    expect(input()).toHaveValue("첫 줄\n둘째 줄");
+    expect(calls.some(({ path }) => path.endsWith("/messages"))).toBe(false);
+  });
+
   it("restores a Claude plan and its unsent draft after other conversations evict its panel", async () => {
     const user = userEvent.setup();
     const time = "2026-12-18T00:00:00Z";
