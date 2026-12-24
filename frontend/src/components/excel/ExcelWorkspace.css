@@ -1,5 +1,4 @@
-.ss-excel,
-.ss-excel__inspection {
+.ss-excel {
   display: flex;
   flex-direction: column;
   gap: var(--ss-space-3);
@@ -14,6 +13,16 @@
 
 .ss-excel > * {
   flex-shrink: 0;
+}
+
+.ss-excel__inspection > summary {
+  width: fit-content;
+  cursor: pointer;
+  font-weight: 600;
+}
+
+.ss-excel__inspection[open] > * + * {
+  margin-top: var(--ss-space-3);
 }
 
 .ss-excel__notice,

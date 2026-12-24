@@ -428,12 +428,8 @@ export function AgentSidebar({ hidden, planHost }: { hidden: boolean; planHost?:
         description="에이전트는 선택한 Workspace의 폴더와 터미널에서 작업합니다. 왼쪽에서 프로젝트를 등록하거나 Workspace를 선택하세요."
       />
     );
-  } else if (providers.status === "loading" && !providers.data) {
-    placeholder = <LoadingBlock>Provider를 확인하는 중…</LoadingBlock>;
-  } else if (!catalog) {
-    placeholder = <InlineError title="Provider 목록을 불러오지 못했습니다" error={providers.error} onRetry={providers.reload} />;
   } else if (!provider) {
-    placeholder = <NoProvider catalog={catalog} onOpenSettings={() => openSettings("providers")} onReload={providers.reload} />;
+    placeholder = <AgentProviderStatus providers={providers} />;
   }
 
   const taskItem = (key: string, workspace: Workspace, chosen: AgentProvider, status?: AgentActivity, title?: string): TaskItem => {
@@ -617,15 +613,14 @@ function AgentTasks({ items, idleConversations, onShow, onCreate }: {
   );
 }
 
-function NoProvider({
-  catalog,
-  onOpenSettings,
-  onReload,
-}: {
-  catalog: AgentProviderCatalog;
-  onOpenSettings: () => void;
-  onReload: () => void;
-}) {
+export function AgentProviderStatus({ providers: resource }: { providers: ReturnType<typeof useAgentProviders> }) {
+  const { openSettings } = useShell();
+  const catalog = resource.data;
+  if (!catalog) {
+    return resource.status === "loading"
+      ? <LoadingBlock>Provider를 확인하는 중…</LoadingBlock>
+      : <InlineError title="Provider 목록을 불러오지 못했습니다" error={resource.error} onRetry={resource.reload} />;
+  }
   const { providers } = catalog;
   return (
     <EmptyState
@@ -654,10 +649,10 @@ function NoProvider({
         </>
       }
     >
-      <Button size="sm" variant="secondary" icon={<Settings size={13} aria-hidden />} onClick={onOpenSettings}>
+      <Button size="sm" variant="secondary" icon={<Settings size={13} aria-hidden />} onClick={() => openSettings("providers")}>
         Provider 상태
       </Button>
-      <Button size="sm" variant="ghost" onClick={onReload}>
+      <Button size="sm" variant="ghost" onClick={resource.reload}>
         다시 확인
       </Button>
     </EmptyState>

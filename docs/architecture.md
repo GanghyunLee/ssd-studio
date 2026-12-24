@@ -1304,6 +1304,12 @@ Studio별로 마운트를 유지한다. 숨은 화면은 포커스를 받지 않
 SSD의 편집기·미리보기·검토·파일 탭·대화 상태를 초기화하지 않는다. SSD 전용 버튼과
 터미널 환경은 SSD에서만 표시한다. DB와 Excel 작업에는 SSD 셸이나 파일 도구를 연결하지 않는다.
 
+세 Studio의 오른쪽 에이전트는 공통 헤더, 대화 패널과 입력창의 모델 설정을 사용한다.
+DB와 Excel은 작업 대상을 선택하면 SSD와 같은 우선순위로 사용 가능한 Provider를 고른다.
+사용자가 고른 Provider를 우선하고, 처음에는 Codex를 우선한 뒤 목록 순서를 따른다.
+모델과 Provider는 대화 입력창의 모델 설정에서 고르며 Provider를 바꿀 때 열린 팝업과
+선택한 탭 또는 행의 초점을 이어 간다. 직접 조회는 중앙 작업 화면에서 수행한다.
+
 ### 11.1 Excel Studio 실험 계약
 
 Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는 한 COM
@@ -1341,10 +1347,9 @@ ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disa
 
 ### 11.2 Excel 에이전트와 결과 전송
 
-오른쪽 Excel 에이전트는 SSD Studio와 같은 패널 헤더, AgentChat 및 RuntimePicker를 사용한다.
-문서와 Workspace를 선택한 후 모델 선택기에서 제공자를 고른다. 모델 없이 시트와 열을 확인하는
-동작은 Excel 중앙 패널에 있다. Excel 전용 대화는 통합 문서에 연결되며 SSD의 터미널 및
-Workspace 변경 도구와 분리된다.
+문서와 Workspace를 선택하면 오른쪽에 대화 입력창을 표시한다. Excel 중앙 패널의
+**시트·헤더 확인**은 에이전트의 Provider 선택과 독립적으로 동작한다. Excel 전용 대화는
+통합 문서에 연결되며 SSD의 터미널 및 Workspace 변경 도구와 분리된다.
 
 /agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
 AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. Codex는 격리된 동적 도구를
@@ -1496,7 +1501,7 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   필터 필드 번호는 left부터 1로 센다. 이전 표에서 만든 차트도 첫 원본 구조를 기준으로 한다.
 
 임의의 데이터 행을 모델이 헤더로 지정해 읽지 못하게 한다. 양수 header_row를 직접
-지정하려면 **모델 없이 확인**에서 열을 살펴본 뒤 사용자가 **이 헤더 사용**을 선택한다.
+지정하려면 **시트·헤더 확인**에서 열을 살펴본 뒤 사용자가 **이 헤더 사용**을 선택한다.
 그 통합 문서에서 선택 중인 헤더 탐색 결과 id를 client_context.excel_header_id에만
 담아 전송한다. 원본 요청에서만 사용한다. 다른 문서로 전환하거나 새 대화를 열거나 사용자가 해제하면
 비운다. 이전 표는 기존 결과의 구조를 따른다. 이 선택은 헤더가 없는 표에도 쓸 수 있다.
@@ -1508,7 +1513,8 @@ UI 선택 없이 임의의 양수 header_row를 전달하지 못한다. 자동 �
 
 ## 12. DB Studio
 
-공통 프로젝트 선택과 AgentChat을 재사용한다. 프로젝트가 없으면 DB 전용 Workspace id
+데이터 소스를 선택하면 공통 에이전트 대화를 표시한다. 스키마 탐색과 직접 SQL 작성·실행은
+DB 중앙 패널에서 제공한다. 프로젝트가 없으면 DB 전용 Workspace id
 `_standalone`으로 동작하며 파일 접근은 없다. Windows ZIP에는 PyMySQL과 python-oracledb
 Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 포함하지 않는다.
 

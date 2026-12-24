@@ -75,11 +75,6 @@
   font-weight: 400;
 }
 
-.ss-db__provider {
-  max-width: 55%;
-  font-size: var(--ss-text-sm);
-}
-
 .ss-db__body {
   display: grid;
   grid-template-columns: minmax(175px, 1fr) minmax(0, 3fr);

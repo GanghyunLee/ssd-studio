@@ -1,12 +1,14 @@
-import { Bot, Database, FileCode2, Pencil, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, FileCode2, Pencil, Plug, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
 import type { DbDraft, DbResult, DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
-import { useAgentProviders } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat, type AgentChatProps } from "../agent/AgentChat";
+import { AgentPanelHeader } from "../agent/AgentPanelHeader";
+import { AgentProviderStatus } from "../agent/AgentSidebar";
+import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -45,10 +47,7 @@ function sourceLabel(source: DbSource, sources: DbSource[]) {
 
 export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWorkspaceProps) {
   const { api } = useStudioDeps();
-  const catalog = useAgentProviders();
-  const providers = (catalog.data?.providers ?? []).filter(({ kind, available }) =>
-    available && (kind === "claude" || kind === "codex" || kind === "local" || kind === "openai"));
-  const [providerId, setProviderId] = useState("");
+  const [agentBody, setAgentBody] = useState<HTMLDivElement | null>(null);
   const [sources, setSources] = useState<DbSource[]>([]);
   const [sourceId, setSourceId] = useState("");
   const [loading, setLoading] = useState(false);
@@ -62,11 +61,18 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [attachments, setAttachments] = useState<Record<string, string[]>>({});
   const chatWorkspace = pinned?.workspace ?? workspace ?? standalone;
   const key = workspaceKey(chatWorkspace);
-  const provider = pinned ? pinned.provider : providers.find(({ id }) => id === providerId);
-  const selectableProviders = provider && !providers.some(({ id }) => id === provider.id) ? [...providers, provider] : providers;
   const source = sources.find(({ id }) => id === sourceId);
   const locked = pinned !== null;
   const changingSource = loading || dialog !== null || removing !== null;
+  const agentActive = active && agentVisible;
+  const { provider, providers, pickerProps } = useStudioAgentPicker({
+    scope: source ? JSON.stringify([key, source.id]) : null,
+    visible: agentActive,
+    locked: locked || changingSource,
+    operationLocked: lockedRef,
+    pinnedProvider: pinned?.provider,
+  });
+  const label = source && sourceLabel(source, sources);
 
   function invalidateProfile(profileId: string) {
     setSources((current) => current.filter((item) => item.profile_id !== profileId));
@@ -167,30 +173,22 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
       {pinned && workspaceKey(workspace ?? standalone) !== key &&
         <p role="status" className="ss-db__warning">작업이 끝날 때까지 이전 Workspace의 연결을 유지합니다.</p>}
       {agentHost && createPortal(
-        <div className="ss-agent__bar">
-          <Bot className="ss-agent__bar-icon" size={16} aria-hidden />
-          <h2 className="ss-agent__title">DB 에이전트</h2>
-          <select className="ss-select ss-db__provider" aria-label="에이전트 제공자" value={provider?.id ?? ""}
-            disabled={locked || changingSource} onChange={(event) => { if (!lockedRef.current) setProviderId(event.target.value); }}>
-            <option value="">모델 없이 조회</option>
-            {selectableProviders.map(({ id, label }) => <option key={id} value={id}>{label}</option>)}
-          </select>
-        </div>, agentHost,
+        <>
+          <AgentPanelHeader kind={provider?.kind} scope={label} scopeTitle={label} />
+          <div className="ss-agent__body" ref={setAgentBody}>
+            {!source ? <EmptyState icon={<Database size={18} aria-hidden />} title="데이터 소스를 선택하세요" />
+              : !provider && <AgentProviderStatus providers={providers} />}
+          </div>
+        </>, agentHost,
       )}
-      {source ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
-        label={sourceLabel(source, sources)} provider={provider} active={active} agentActive={active && agentVisible}
-        agentHost={agentHost} sourceChanging={changingSource} reportLock={reportLock} markdown={attachments[key] ?? []}
+      {source && label ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
+        label={label} provider={provider} active={active} agentActive={agentActive} pickerProps={pickerProps}
+        agentHost={agentHost && agentBody} sourceChanging={changingSource} reportLock={reportLock} markdown={attachments[key] ?? []}
         onMarkdownChange={(paths) => setAttachments((current) => ({ ...current, [key]: paths }))} /> :
         !loading && <EmptyState icon={<Database size={23} aria-hidden />}
           title={sources.length ? "데이터 소스를 선택하세요" : "조회할 데이터베이스를 연결하세요"}
           description={sources.length ? "소스를 선택하면 테이블을 탐색하고 SQL을 검토할 수 있습니다."
             : "연결 프로필을 열어 MySQL 또는 Oracle에 연결하거나 이번 세션에만 소스를 등록하세요."} />}
-      {agentHost && (!source || !provider) && createPortal(
-        <EmptyState compact icon={<Bot size={20} aria-hidden />}
-          title={provider ? "데이터 소스를 선택하세요" : "모델 없이 조회 중"}
-          description={provider ? "연결된 소스의 스키마를 살펴보고 SQL 초안을 제안합니다."
-            : "SQL을 직접 작성하거나 제공자를 선택해 초안을 요청하세요."} />, agentHost,
-      )}
     </div>
   );
 }
@@ -198,7 +196,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 type DraftOperation = "draft" | "review" | "preview";
 type QueryOperation = DraftOperation | "execute";
 
-function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, sourceChanging,
+function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging,
   reportLock, markdown, onMarkdownChange,
 }: {
   workspace: Workspace;
@@ -208,6 +206,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   active: boolean;
   agentActive: boolean;
   agentHost: HTMLElement | null;
+  pickerProps: StudioAgentPickerProps;
   sourceChanging: boolean;
   reportLock: (target: DbSelection | null) => void;
   markdown: string[];
@@ -357,7 +356,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
           onChange={(event) => setIncludePlan(event.target.checked)} /> 실행 계획도 조회</label>
       </Dialog>}
       {agentHost && provider && createPortal(<DbConversation key={JSON.stringify([key, provider.id])} workspace={workspace} provider={provider}
-        active={agentActive} onActivity={onActivity} db={{ sourceId: source.id, markdown,
+        active={agentActive} onActivity={onActivity} pickerProps={pickerProps} db={{ sourceId: source.id, markdown,
           canSend: () => !currentOperation.current && !confirmation && !sourceChanging,
           onDraft: (id) => void loadDraft("draft", id),
         }} />, agentHost)}
@@ -365,14 +364,16 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   );
 }
 
-function DbConversation({ workspace, provider, active, onActivity, db }: {
+function DbConversation({ workspace, provider, active, onActivity, db, pickerProps }: {
   workspace: Workspace;
   provider: AgentProvider;
   active: boolean;
   onActivity: (activity: AgentActivity) => void;
   db: NonNullable<AgentChatProps["db"]>;
+  pickerProps: StudioAgentPickerProps;
 }) {
   const [session, setSession] = useState<string>();
   return <AgentChat workspace={workspace} provider={provider} active={active} sessionId={session}
-    onSessionChange={(id) => setSession(id ?? undefined)} activeTerminal={null} onActivity={onActivity} db={db} />;
+    onSessionChange={(id) => setSession(id ?? undefined)} activeTerminal={null} onActivity={onActivity} db={db}
+    {...pickerProps} />;
 }

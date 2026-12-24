@@ -315,7 +315,7 @@ export function AppShell() {
                       visible={ssd && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
                       onOpen={openFile} />} />
                 </div>
-                <aside className="ss-agent__body" aria-label="DB 에이전트" ref={setDbAgentHost}
+                <aside className="ss-agent" aria-label="DB 에이전트" ref={setDbAgentHost}
                   hidden={!db || collapsed.right} inert={!db || collapsed.right} />
                 <aside className="ss-agent" aria-label="Excel 에이전트" ref={setExcelAgentHost}
                   hidden={!excel || collapsed.right} inert={!excel || collapsed.right} />

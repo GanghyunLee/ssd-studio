@@ -32,14 +32,16 @@ async function openExcel(user: ReturnType<typeof userEvent.setup>) {
   return book;
 }
 
-async function selectExcelProvider(user: ReturnType<typeof userEvent.setup>, tab = "Local LLM") {
+async function selectExcelProvider(user: ReturnType<typeof userEvent.setup>, tab: string) {
   const sidebar = within(screen.getByRole("complementary", { name: "Excel 에이전트" }));
-  await user.click(sidebar.getByRole("button", { name: "모델 설정" }));
+  const composer = await sidebar.findByRole("textbox", { name: "메시지 입력" });
+  const chip = within(composer.closest<HTMLElement>(".alc-panel")!).getByRole("button", { name: /^Claude/ });
+  await user.click(chip);
   const picker = () => within(screen.getByRole("dialog", { name: "모델 설정" }));
   // jsdom places the resize handles at (0, 0), where the default pointer event would hit them.
   const coords = { clientX: 100, clientY: 100 };
   await user.pointer({ keys: "[MouseLeft]", target: picker().getByRole("tab", { name: tab }), coords });
-  await sidebar.findByRole("textbox", { name: "메시지 입력" });
+  expect(picker().getByRole("tab", { name: tab })).toHaveFocus();
   await user.pointer({ keys: "[MouseLeft]", target: picker().getByRole("button", { name: "닫기" }), coords });
 }
 
@@ -57,6 +59,7 @@ describe("Excel Studio", () => {
   });
 
   it("inspects sheet headers without model requests even when a provider is available", async () => {
+    useFixtureWorkspace();
     const user = userEvent.setup();
     const inspect = vi.fn(({ body }: { body: { sheet?: string; header_row?: number } }) =>
       body.sheet === undefined ? {
@@ -70,10 +73,11 @@ describe("Excel Studio", () => {
     const { calls } = renderStudio(<AppShell />, { routes: { ...routes, [`POST ${base}/inspect`]: inspect } });
     expect(calls.some(({ path }) => path === `${base}/books`)).toBe(false);
     const book = await openExcel(user);
-    expect(screen.queryByRole("textbox", { name: "메시지 입력" })).toBeNull();
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
     expect(screen.getByText(/시트명·열 이름은 모델에 전달/)).toBeVisible();
     expect(calls.filter(({ path }) => path === `${base}/books`)).toHaveLength(1);
 
+    await user.click(screen.getByText("시트·헤더 확인", { selector: "summary" }));
     await user.click(screen.getByRole("button", { name: "시트 확인" }));
     await screen.findByRole("option", { name: "Summary" });
     await user.selectOptions(screen.getByRole("combobox", { name: "시트" }), "Summary");
@@ -115,7 +119,8 @@ describe("Excel Studio", () => {
       { book_id: "first", sheet: "Summary", header_row: 1_048_576 },
       { book_id: "first" },
     ]);
-    expect(calls.some(({ path }) => path.startsWith("/excel-agent/"))).toBe(false);
+    expect(calls.some(({ method, path }) => method === "POST" && path.startsWith("/excel-agent/"))).toBe(false);
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBe(composer);
 
     await user.selectOptions(book, "second");
     expect(screen.queryByRole("button", { name: "헤더 선택 해제" })).toBeNull();
@@ -196,12 +201,13 @@ describe("Excel Studio", () => {
       [`POST ${base}/undo`]: undoRequest,
     } });
     const book = await openExcel(user);
+    await user.click(screen.getByText("시트·헤더 확인", { selector: "summary" }));
     await user.click(screen.getByRole("button", { name: "시트 확인" }));
     await screen.findByRole("option", { name: "Summary" });
     await user.selectOptions(screen.getByRole("combobox", { name: "시트" }), "Summary");
     await user.click(screen.getByRole("button", { name: "열 확인" }));
     await user.click(await screen.findByRole("button", { name: "이 헤더 사용" }));
-    await selectExcelProvider(user);
+    await selectExcelProvider(user, "Local LLM");
     const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
     await waitFor(() => expect(composer).toBeEnabled());
     composer.focus();
@@ -320,7 +326,8 @@ describe("Excel Studio", () => {
     expect(screen.getByText("선택한 헤더 · Summary · 헤더 3행")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "새 대화" }));
     expect(screen.queryByRole("button", { name: "헤더 선택 해제" })).toBeNull();
-    await user.click(screen.getByRole("button", { name: "모델 없이 확인" }));
+    await user.click(screen.getByText("시트·헤더 확인", { selector: "summary" }));
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeVisible();
     const earliest = await openUndo();
     expect(earliest.getByText("필터 해제 되돌리기")).toBeVisible();
     await user.click(earliest.getByRole("button", { name: "되돌리기" }));
@@ -403,7 +410,6 @@ describe("Excel change permission", () => {
       [`POST ${base}/undo`]: () => { latest = null; return { undo: null }; },
     } });
     const book = await openExcel(user);
-    await selectExcelProvider(user);
     const permission = () => screen.getByRole("combobox", { name: "Excel 변경 권한" });
     expect(permission()).toHaveValue("manual");
     await user.selectOptions(permission(), "auto");
@@ -469,7 +475,6 @@ describe("Excel change permission", () => {
       },
     } });
     await openExcel(user);
-    await selectExcelProvider(user);
     const permission = screen.getByRole("combobox", { name: "Excel 변경 권한" });
     if (mode === "auto") await user.selectOptions(permission, mode);
     await sendMessage(user, "Show result");
@@ -503,7 +508,6 @@ describe("Excel change permission", () => {
       ], config_path: "" },
     } });
     await openExcel(user);
-    await selectExcelProvider(user, "OpenAI 호환");
     await screen.findByRole("textbox", { name: "메시지 입력" });
     expect(screen.queryByRole("combobox", { name: "Excel 변경 권한" })).toBeNull();
   });
@@ -534,7 +538,6 @@ describe("Excel change permission", () => {
       [`POST ${base}/auto-apply`]: { undo },
     } });
     await openExcel(user);
-    await selectExcelProvider(user, label);
     await user.selectOptions(screen.getByRole("combobox", { name: "Excel 변경 권한" }), "auto");
     await waitFor(() => expect(calls.some(({ path }) => path === `${agent}/runtime`)).toBe(true));
     await sendMessage(user, "Show data");

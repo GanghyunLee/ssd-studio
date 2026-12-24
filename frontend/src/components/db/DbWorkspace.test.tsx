@@ -19,7 +19,7 @@ function DbHarness({ project = false }: { project?: boolean }) {
     {project && <button type="button" onClick={() => setIndex(1 - index)}>Workspace 전환</button>}
     <button type="button" onClick={reload}>제공자 목록 새로 고침</button>
     <DbWorkspace workspace={project ? workspaces[index]! : null} active agentVisible agentHost={agentHost} />
-    <aside ref={setAgentHost} />
+    <aside ref={setAgentHost} aria-label="DB 에이전트" />
   </>;
 }
 
@@ -312,8 +312,10 @@ describe("DB Studio", () => {
       ], truncated: false },
       "GET /api/studio/agent/providers": () => ({ providers: providerAvailable ? [
         { id: "codex", kind: "codex", label: "Codex", available: true },
+        { id: "local", kind: "local", label: "Local", available: true },
       ] : [], config_path: "" }),
       [`GET ${agent}/runtime`]: { catalog },
+      "GET /db-agent/w1/local/api/runtime": { catalog: null },
       [`GET /db-agent/w2/codex/api/runtime`]: { catalog },
       [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
       [`POST ${sendToAgent}`]: () => new Response(new ReadableStream<Uint8Array>({ start: (value) => { stream = value; } }),
@@ -327,7 +329,17 @@ describe("DB Studio", () => {
     expect(within(documents).queryByText("raw.csv")).toBeNull();
     await user.click(await within(documents).findByRole("button", { name: "schema.md" }));
     await user.click(within(documents).getByRole("button", { name: "완료" }));
-    await user.selectOptions(screen.getByRole("combobox", { name: "에이전트 제공자" }), "codex");
+    const sidebar = within(screen.getByRole("complementary", { name: "DB 에이전트" }));
+    const chip = await sidebar.findByRole("button", { name: /^Codex/ });
+    expect(chip).toHaveTextContent("Codex");
+    await user.click(chip);
+    const picker = () => within(sidebar.getByRole("dialog", { name: "모델 설정" }));
+    expect(sidebar.getByRole("dialog", { name: "모델 설정" }).closest(".alc-panel")).toContainElement(chip);
+    await user.click(picker().getByRole("tab", { name: "Local LLM" }));
+    expect(picker().getByRole("tab", { name: "Local LLM" })).toHaveFocus();
+    await user.click(picker().getByRole("tab", { name: "Codex" }));
+    expect(picker().getByRole("tab", { name: "Codex" })).toHaveFocus();
+    await user.keyboard("{Escape}");
     await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "Draft a query");
     await user.click(screen.getByRole("button", { name: "보내기" }));
     await waitFor(() => expect(calls.find(({ path }) => path === sendToAgent)?.body).toMatchObject({
@@ -339,7 +351,7 @@ describe("DB Studio", () => {
     providerAvailable = false;
     await user.click(screen.getByRole("button", { name: "제공자 목록 새로 고침" }));
     await waitFor(() => expect(calls.filter(({ path }) => path === "/api/studio/agent/providers").length).toBeGreaterThan(1));
-    expect(screen.getByRole("combobox", { name: "에이전트 제공자" })).toHaveValue("codex");
+    expect(sidebar.getByRole("textbox", { name: "메시지 입력" })).toBeVisible();
     send({ type: "run_started", run_id: "r1", session_id: "s1" });
     send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: "db_plan",
       content: JSON.stringify({ draft_id: "wrong" }), is_error: false });
@@ -355,7 +367,7 @@ describe("DB Studio", () => {
     act(() => stream.close());
     await waitFor(() => expect(source).toBeEnabled());
     expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT 9");
-    expect(screen.getByRole("combobox", { name: "에이전트 제공자" })).toHaveValue("");
+    expect(sidebar.getByText("사용할 수 있는 Provider가 없습니다")).toBeVisible();
     expect(screen.queryByRole("button", { name: "schema.md 연결 해제" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
     expect(screen.getByRole("button", { name: "schema.md 연결 해제" })).toBeEnabled();
