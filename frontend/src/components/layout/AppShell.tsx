@@ -4,7 +4,7 @@ import {
   Group,
   Panel,
   Separator,
-  useDefaultLayout,
+  useGroupRef,
   usePanelRef,
   type PanelImperativeHandle,
 } from "react-resizable-panels";
@@ -25,7 +25,7 @@ import { WorktreeReview } from "../review/WorktreeReview";
 import { SettingsDialog, type SettingsTarget } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
 import { Button, IconButton } from "../ui/Button";
-import { CENTRE_MIN_WIDTH, defaultColumnWidths, isPreviousColumnDefault } from "./columnLayout";
+import { CENTRE_MIN_WIDTH, LEFT_MIN_WIDTH, RIGHT_MIN_WIDTH, SEPARATOR_WIDTHS, defaultColumnWidths } from "./columnLayout";
 import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
 import { ShellContext, type ShellActions } from "./shellContext";
 import { TopBar, type StudioTab } from "./TopBar";
@@ -49,8 +49,7 @@ function toggle(ref: RefObject<PanelImperativeHandle | null>): void {
 }
 
 /**
- * Top bar + three resizable, collapsible columns. Sizes and collapsed states are stored in
- * localStorage by `useDefaultLayout` (a collapsed panel is stored at its collapsed size).
+ * Top bar + three resizable, collapsible columns. Each window starts with the default layout.
  */
 export function AppShell() {
   const { activeProject, activeWorkspace } = useSelection();
@@ -96,7 +95,28 @@ export function AppShell() {
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
   const [widths] = useState(() => defaultColumnWidths(window.innerWidth));
-  const columns = useDefaultLayout({ id: "ssd-studio.layout.columns" });
+  const groupRef = useGroupRef();
+  const groupElement = useRef<HTMLDivElement>(null);
+  const adjustedLayout = useRef(false);
+  useLayoutEffect(() => {
+    const element = groupElement.current;
+    if (!element) return;
+    let previousWidth = element.clientWidth;
+    const observer = new ResizeObserver(() => {
+      const width = element.clientWidth;
+      const available = width - SEPARATOR_WIDTHS;
+      if (width === previousWidth || available <= 0 || adjustedLayout.current) return;
+      previousWidth = width;
+      const sides = defaultColumnWidths(width);
+      groupRef.current?.setLayout({
+        left: 100 * sides.left / available,
+        centre: 100 * (available - sides.left - sides.right) / available,
+        right: 100 * sides.right / available,
+      });
+    });
+    observer.observe(element);
+    return () => observer.disconnect();
+  }, [groupRef]);
   const [collapsed, setCollapsed] = useState<Record<CollapsiblePanel, boolean>>({
     left: false,
     right: false,
@@ -207,8 +227,8 @@ export function AppShell() {
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
             rightPanelLabel={!coding || rightTab === "agent" ? "에이전트" : "파일"}
-            onToggleLeft={() => toggle(leftRef)}
-            onToggleRight={() => toggle(rightRef)}
+            onToggleLeft={() => { adjustedLayout.current = true; toggle(leftRef); }}
+            onToggleRight={() => { adjustedLayout.current = true; toggle(rightRef); }}
             agentToggleRef={agentToggle}
             updateAction={updates.update && (
               <Button size="sm" icon={<Download size={14} aria-hidden />} onClick={() => setSettings("about")}>
@@ -244,8 +264,11 @@ export function AppShell() {
               id="ssd-studio-columns"
               className="ss-panel-group"
               orientation="horizontal"
-              defaultLayout={isPreviousColumnDefault(columns.defaultLayout) ? undefined : columns.defaultLayout}
-              onLayoutChanged={columns.onLayoutChanged}
+              groupRef={groupRef}
+              elementRef={groupElement}
+              onLayoutChanged={(_, meta) => {
+                if (meta.isUserInteraction) adjustedLayout.current = true;
+              }}
             >
               <Panel
                 id="left"
@@ -254,7 +277,7 @@ export function AppShell() {
                 collapsible
                 collapsedSize={0}
                 defaultSize={widths.left}
-                minSize={200}
+                minSize={LEFT_MIN_WIDTH}
                 maxSize={480}
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={track("left", leftRef)}
@@ -302,7 +325,7 @@ export function AppShell() {
                 collapsible
                 collapsedSize={0}
                 defaultSize={widths.right}
-                minSize={300}
+                minSize={RIGHT_MIN_WIDTH}
                 maxSize={760}
                 groupResizeBehavior="preserve-pixel-size"
                 onResize={track("right", rightRef)}

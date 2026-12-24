@@ -642,14 +642,17 @@ describe("AppShell", () => {
     expect(document.getElementById("ssd-studio-centre")).toBeNull();
   });
 
-  it("forgets the old centre split on start", () => {
+  it("ignores old sidebar widths and forgets the old centre split on start", () => {
     window.localStorage.setItem("ssd-studio.layout.centre", '{"terminals":68,"artifacts":32}');
     window.localStorage.setItem("react-resizable-panels:ssd-studio.layout.centre", '{"artifacts,terminals":{"layout":[68,32]}}');
-    window.localStorage.setItem("ssd-studio.layout.columns", "kept");
-    renderStudio(<AppShell />, { routes: {} });
+    const savedColumns = "react-resizable-panels:ssd-studio.layout.columns";
+    const savedLayout = '{"left":20,"centre":80,"right":0}';
+    window.localStorage.setItem(savedColumns, savedLayout);
+    const { container } = renderStudio(<AppShell />, { routes: {} });
+    expect(container.querySelector<HTMLElement>("#right[data-panel]")?.style.flexGrow).not.toBe("0");
     expect(window.localStorage.getItem("ssd-studio.layout.centre")).toBeNull();
     expect(window.localStorage.getItem("react-resizable-panels:ssd-studio.layout.centre")).toBeNull();
-    expect(window.localStorage.getItem("ssd-studio.layout.columns")).toBe("kept");
+    expect(window.localStorage.getItem(savedColumns)).toBe(savedLayout);
   });
 
   it("opens and replaces the centre plan, then restores focus on close or Escape", async () => {
