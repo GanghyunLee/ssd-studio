@@ -991,6 +991,8 @@ def test_codex_settings_use_the_workspace_runtime(tmp_path: Path) -> None:
     assert settings.codex_cwd == tmp_path
     assert settings.codex_system_cli_only is True
     assert settings.codex_model == "gpt-6.2-sol"
+    assert settings.codex_additional_models == ["gpt-6.3-astra"]
+    assert settings.codex_effort == "high"
     assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, RUN_TIMEOUT)
     assert settings.web.enabled is False
     assert settings.system_prompt is not None and load_prompt("codex") in settings.system_prompt
@@ -1059,7 +1061,8 @@ async def test_claude_catalog_explains_api_key_auth_in_terms_of_providers_yaml(
             catalog = response.json()["catalog"]
             modes = {mode["id"]: mode for mode in catalog["permission_modes"]}
             # 순서는 agent-loom 카탈로그 표의 순서다.
-            assert list(modes) == ["acceptEdits", "default", "plan"]
+            assert list(modes) == ["bypassPermissions", "acceptEdits", "default", "plan"]
+            assert modes["bypassPermissions"]["label"] == "로컬 전체 권한"
             assert modes["acceptEdits"]["label"] == "모두 허용"
             return {method["id"]: method for method in catalog["auth_methods"]}
 
@@ -1082,9 +1085,13 @@ def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
     assert settings.claude_cli_path is None
     assert settings.claude_system_cli_only is True
     assert settings.claude_effort == "medium"
-    # bypassPermissions, auto는 노출하지 않는다. "모두 허용"은 acceptEdits + 명령 정책이다.
-    assert settings.claude_permission_mode == "acceptEdits"
-    assert settings.claude_permission_modes == ["default", "acceptEdits", "plan"]
+    assert settings.claude_permission_mode == "bypassPermissions"
+    assert settings.claude_permission_modes == [
+        "bypassPermissions",
+        "default",
+        "acceptEdits",
+        "plan",
+    ]
     assert settings.system_prompt is not None and "mcp__host__" in settings.system_prompt
 
 
@@ -1453,7 +1460,7 @@ async def test_image_only_message_reaches_claude_sdk_and_saved_history(
             await running
         assert call.events[-1]["type"] == "run_completed"
         assert launches[0].effort == "medium"
-        assert launches[0].permission_mode == "acceptEdits"
+        assert launches[0].permission_mode == "bypassPermissions"
         assert first["message"]["content"] == [
             {"type": "image", "source": {"type": "base64", "media_type": "image/png", "data": data}}
         ]

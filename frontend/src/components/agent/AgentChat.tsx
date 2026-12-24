@@ -670,9 +670,11 @@ export function AgentChat({
   const applyPermissionMode = useCallback((mode: string) => {
     const run = currentRun.current;
     if (isolated || provider.kind !== "claude" || !run) return;
-    if (mode === "plan" || run.confirmedMode === "plan") {
+    const runningMode = run.confirmedMode ?? runtime.catalog?.defaults.permission_mode;
+    if (mode === "plan" || runningMode === "plan" ||
+      mode === "bypassPermissions" || runningMode === "bypassPermissions") {
       run.requestedMode = undefined;
-      notify.info("계획 모드 전환은 다음 요청부터 적용됩니다.");
+      notify.info("선택한 권한 모드는 다음 요청부터 적용됩니다.");
       return;
     }
     run.requestedMode = mode;
@@ -696,7 +698,7 @@ export function AgentChat({
         if (run.requestedMode === mode) run.requestedMode = undefined;
       }
     });
-  }, [isolated, provider.kind, baseUrl, fetchAgent, notify, setOptions]);
+  }, [isolated, provider.kind, baseUrl, fetchAgent, notify, setOptions, runtime.catalog]);
 
   function changeOptions(patch: Partial<RunOptions>) {
     setOptions(patch);
@@ -850,7 +852,10 @@ export function AgentChat({
           }
           return options;
         } : isCodex
-          ? () => ({ ...(runtime.requestOptions() ?? runtime.options), model: "gpt-6.2-sol" })
+          ? () => {
+            const requested = runtime.requestOptions() ?? runtime.options;
+            return { ...requested, model: requested.model ?? runtime.catalog?.defaults.model ?? "gpt-6.2-sol" };
+          }
           : runtime.requestOptions}
         getClientContext={getClientContext}
         composerToolbar={!isolated &&

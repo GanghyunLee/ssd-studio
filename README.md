@@ -128,7 +128,7 @@ uv run --group build python packaging/build_exe.py
 
 새 설치는 Codex가 기본이다. 기존 선택과 대화는 유지한다. 이전 기본 파일은 불러올 때 Codex를 자동으로 추가한다. 설정을 직접 수정했거나 기존 로컬 모델·기록이 같은 ID를 사용한다면 아래처럼 `providers`에 사용하지 않는 ID로 `kind: codex`를 추가한다.
 
-Studio의 Codex 모델은 **GPT Sol (`gpt-6.2-sol`)** 로 고정한다. Sol을 사용할 수 없으면 실행을 중단한다. 실제 검증 시 Codex는 Sol, Claude는 최저 등급 Haiku만 사용하며 전송 전에 모델을 확인한다([AGENTS.md](AGENTS.md)).
+SSD·Dev Studio의 Codex 기본 모델은 **GPT‑6.2‑Sol**이다. 계정에서 지원하면 모델 설정에서 **GPT‑6.3‑Astra**도 선택할 수 있다. 모델이 지원하는 경우 기본 추론 강도는 **High**다. 실제 검증 시 Codex는 Sol, Claude는 최저 등급 Haiku만 사용하며 전송 전에 모델을 확인한다([AGENTS.md](AGENTS.md)).
 
 ```yaml
 providers:
@@ -151,11 +151,11 @@ providers:
 
 | Provider | 시스템 프롬프트 | 권한 모드 | Tool |
 |---|---|---|---|
-| Codex | Codex 기본 지시 + SSD Studio 지시 | 일반, 모두 허용 | SSD Studio·Workspace 도구. 자체 셸은 끈다 |
-| Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 모두 허용(기본), 일반, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
+| Codex | Codex 기본 지시 + SSD Studio 지시 | 로컬 전체 권한(기본), 일반, 모두 허용, 계획 | 로컬 전체 권한에서 자체 셸·파일 편집. 공유 터미널과 등록된 원격 환경은 Studio 도구 |
+| Claude | Claude Code 기본 프롬프트 + SSD Studio 지시 추가 | 로컬 전체 권한(기본), 일반, 모두 허용, 계획 | Claude Code 내장 Tool + SSD Studio Tool |
 | Local / OpenAI 호환 | agent-loom 기본 Agent Prompt + SSD Studio 지시 | 일반, 모두 허용, 계획 | SSD Studio Tool + Workspace 파일 Tool |
 
-Claude 모델이 지원하면 기본 추론 강도는 **Medium**이다. 모델 설정에 저장한 선택이 기본값보다 우선한다.
+로컬 전체 권한은 자체 로컬 작업을 승인 없이 실행한다. 대상 그룹 명령은 Studio 도구를 사용한다. Claude 모델이 지원하면 기본 추론 강도는 **Medium**이다. 모델 설정에 저장한 선택이 기본값보다 우선한다.
 
 Local LLM은 설정 화면의 Provider 탭에서 "Local LLM 추가"로도 만든다(이름, 서버 종류 Ollama·llama.cpp·OpenAI 호환, 주소, 모델, 컨텍스트 길이, API 키 환경 변수 이름). `providers.yaml`은 그대로 두고 `<데이터 디렉터리>\local-llms\<id>.yaml`에 agent-loom Local LLM YAML이 하나씩 만들어지며, 같은 화면에서 YAML을 편집하거나 삭제한다(삭제해도 대화 기록은 남는다). `providers.yaml`의 `kind: local` 항목은 화면에 "providers.yaml에서 관리"로 보이고 화면에서는 고치지 않는다.
 

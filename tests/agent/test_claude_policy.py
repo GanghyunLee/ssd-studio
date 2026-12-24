@@ -55,11 +55,12 @@ def policy(world: World) -> ClaudeCommandPolicy:
 
 
 @pytest.mark.parametrize("tool", ["PowerShell", "Bash"])
-async def test_group_commands_require_studio_tools(policy: ClaudeCommandPolicy, tool: str) -> None:
+@pytest.mark.parametrize("mode", ["acceptEdits", "bypassPermissions"])
+async def test_group_commands_require_studio_tools(
+    policy: ClaudeCommandPolicy, tool: str, mode: str
+) -> None:
     result = await policy(
-        request(
-            "hostname", "acceptEdits", tool, run_client_context={"target_group": {"name": "lab"}}
-        )
+        request("hostname", mode, tool, run_client_context={"target_group": {"name": "lab"}})
     )
     assert result and result.decision == "deny" and "terminal_list" in result.reason
 
@@ -75,6 +76,8 @@ async def test_group_commands_require_studio_tools(policy: ClaudeCommandPolicy, 
         ("Bash", "ls -la /dev", "acceptEdits", "allow"),
         ("Bash", "ls -la /dev", "plan", None),
         ("Bash", "make test && pytest -q", "acceptEdits", "allow"),
+        ("Bash", "git status", "bypassPermissions", "allow"),
+        ("PowerShell", "Get-ChildItem", "bypassPermissions", "allow"),
         ("PowerShell", "Get-Disk", "acceptEdits", "allow"),
         ("PowerShell", "Get-Disk", "default", None),
         # 목록이 없으면 일반과 계획에서만 묻는다
@@ -229,7 +232,7 @@ def test_claude_profile_carries_policy_labels_and_gate_modes(world: World) -> No
     assert label.description is not None and "시스템 디스크 작업" in label.description
     assert profile.host_tool_approval_modes == {"acceptEdits": "bypass"}
     assert CLAUDE_HOST_TOOL_APPROVAL_MODES == {"acceptEdits": "bypass"}
-    assert CLAUDE_PERMISSION_MODES == ("default", "acceptEdits", "plan")
+    assert CLAUDE_PERMISSION_MODES == ("bypassPermissions", "default", "acceptEdits", "plan")
 
 
 def test_loop_profiles_have_no_claude_options(world: World) -> None:

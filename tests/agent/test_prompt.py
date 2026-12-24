@@ -135,7 +135,9 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     prompt = system_prompt("codex", local_targets={"local": "Lab"}, codex_delegation_available=True)
     assert BASE_AGENT_PROMPT not in prompt
     assert prompt.startswith(load_prompt("domain"))
-    assert "exact registered names" in prompt and "native shell is disabled" in prompt
+    assert "exact registered names" in prompt
+    assert "use them for ordinary local workspace work" in prompt
+    assert "If native tools are unavailable" in prompt
     assert "In plan mode, use only read-only inspection tools" in prompt
     assert "Use `delegate_task` without `target` for read-only Studio Codex" in prompt
     assert "mcp__host__" not in prompt and "Lab" in prompt

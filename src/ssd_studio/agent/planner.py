@@ -44,7 +44,9 @@ class PlannerHub(AgentHub):
         tools = [tool]
         registry = ToolRegistry(tools)
         policy = policy_for(tools)
-        settings = provider_settings(config, label, cwd, self.providers.path).model_copy(
+        settings = provider_settings(
+            config, label, cwd, self.providers.path, isolated=True
+        ).model_copy(
             update={
                 "system_prompt": prompt,
                 "network": await asyncio.to_thread(network_settings),
@@ -78,6 +80,7 @@ class PlannerHub(AgentHub):
                 system_cli_only=True,
                 isolated_read_only=True,
                 model=settings.codex_model,
+                effort=settings.codex_effort,
                 tools=registry,
                 tool_policy=policy,
                 context_providers=(),

@@ -1041,7 +1041,7 @@ describe("AgentChat", () => {
       label: "Codex",
       auth_methods: [],
       permission_modes: [choice("default", "일반"), choice("bypassPermissions", "모두 허용"), choice("plan", "계획")],
-      models: [choice("gpt-6.2-sol", "GPT-6.2-Sol")].map((model) => ({
+      models: [choice("gpt-6.2-sol", "GPT-6.2-Sol"), choice("gpt-6.3-astra", "GPT-6.3-Astra")].map((model) => ({
         ...model, efforts: ["medium", "high"], supports_fast: false, context_window: null,
       })),
       efforts: [choice("medium", "중간"), choice("high", "높음")],
@@ -1064,6 +1064,7 @@ describe("AgentChat", () => {
     expect(screen.queryByRole("radiogroup", { name: "권한" })).not.toBeInTheDocument();
     await user.click(modelButton);
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+    await user.click(picker.getByText("GPT-6.3-Astra", { exact: true }));
     await user.click(picker.getByRole("radio", { name: "높음" }));
     await user.click(picker.getByText("권한", { selector: "summary span" }));
     expect(picker.queryByRole("radiogroup", { name: "계정" })).not.toBeInTheDocument();
@@ -1083,7 +1084,7 @@ describe("AgentChat", () => {
     await user.type(input, "compact");
     expect(screen.getByRole("option", { name: /\/compact/ })).not.toHaveAttribute("aria-disabled");
     await user.keyboard("{Enter}");
-    const options = { model: "gpt-6.2-sol", effort: "high", permission_mode: "plan" };
+    const options = { model: "gpt-6.3-astra", effort: "high", permission_mode: "plan" };
     await waitFor(() => expect(calls.find((call) => call.path === compact)?.body).toMatchObject({ options }));
     expect(await screen.findByText("대화 요약 중…")).toBeVisible();
     act(() => {

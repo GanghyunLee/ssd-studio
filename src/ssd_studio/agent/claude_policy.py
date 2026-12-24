@@ -8,6 +8,8 @@ agent-loom Claude Runtime의 `command_policy`(PreToolUse 훅)로 건다. 모든 
 2. 장치 작업(모두 허용에서는 시스템 디스크 대상만): `ask`. 카드에 대상과 사유를 보인다.
 3. 그 밖: "모두 허용"(SDK `acceptEdits`)이면 `allow`, 그 밖의 모드면 None(SDK 기본 흐름).
 
+로컬 전체 권한(`bypassPermissions`)은 대상 그룹이 없는 자체 셸 요청을 허용한다.
+
 Claude의 자체 셸은 Studio 서버의 로컬 환경에서 돈다. 공유 터미널의 허용 디스크를 상속하지
 않으므로 기본 판정을 쓴다(`decide(risk, None, disks)`).
 `disks`는 `local` machine의 캐시된 디스크 목록이며(Windows `Bash`는 Git Bash 이름 포함)
@@ -91,6 +93,8 @@ class ClaudeCommandPolicy:
             return CommandVerdict.deny(
                 "환경 그룹은 Studio 도구로만 실행하세요. mcp__host__terminal_list로 확인하세요."
             )
+        if request.permission_mode == "bypassPermissions":
+            return CommandVerdict.allow()
         family = shell_family(request.tool_name)
         command = request.command
         if len(command) <= _INLINE_CHARS:

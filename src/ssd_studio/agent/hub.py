@@ -76,9 +76,14 @@ LOOP_PERMISSION_MODES = ("default", "bypassPermissions", "plan")
 # - "계획"(plan): SDK 계획 모드. 읽기 전용 호출은 실행된다. 셸의 위험한 장치 작업은 정책의 ask를
 #   agent-loom이 deny로 바꿔 거부되고, 호스트 Tool 게이트는 read_only라 read_only 표식이 있는
 #   Studio Tool만 실행한다. 계획을 승인하면 "일반"·"모두 허용" 중 하나로 이어 간다.
-# bypassPermissions·auto는 훅을 거치더라도 SDK 쪽 의미가 달라 열지 않는다.
-CLAUDE_PERMISSION_MODES = ("default", "acceptEdits", "plan")
+# 로컬 전체 권한에서 자체 로컬 도구의 승인을 생략한다. 대상 그룹은 Studio 도구를 사용한다.
+CLAUDE_PERMISSION_MODES = ("bypassPermissions", "default", "acceptEdits", "plan")
+CLAUDE_NATIVE_PERMISSION = PermissionModeLabel(
+    "로컬 전체 권한",
+    "Claude 자체 셸과 파일 편집을 로컬에서 승인 없이 사용해요. 대상 그룹은 Studio 도구를 사용해요.",
+)
 CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
+    "bypassPermissions": CLAUDE_NATIVE_PERMISSION,
     "acceptEdits": PermissionModeLabel(
         "모두 허용",
         "확인된 시스템 디스크 작업과 셸의 허용 디스크 제한에 걸린 작업은 물어요. "
@@ -86,6 +91,7 @@ CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
     ),
 }
 DEV_CLAUDE_PERMISSION_MODE_LABELS: dict[str, str | PermissionModeLabel] = {
+    "bypassPermissions": CLAUDE_NATIVE_PERMISSION,
     "acceptEdits": PermissionModeLabel(
         "모두 허용", "개발 명령은 자동으로 허용하고 보호 규칙에 해당하는 작업은 승인을 요청해요."
     ),
@@ -130,6 +136,7 @@ def provider_settings(
     local_targets: Mapping[str, str] | None = None,
     codex_child_cli: Path | None = None,
     dev: bool = False,
+    isolated: bool = False,
 ) -> ServerSettings:
     """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
     values: dict[str, Any] = {
@@ -151,6 +158,8 @@ def provider_settings(
             "codex_system_cli_only": True,
             "codex_child_cli_path": codex_child_cli,
             "codex_model": "gpt-6.2-sol",
+            "codex_additional_models": None if isolated else ["gpt-6.3-astra"],
+            "codex_effort": "high",
             "codex_require_explicit_model": True,
             "reconnect_grace": 30.0,
         }
@@ -161,7 +170,7 @@ def provider_settings(
             "claude_cli_path": config.cli_path,
             "claude_system_cli_only": True,
             "claude_effort": "medium",
-            "claude_permission_mode": "acceptEdits",
+            "claude_permission_mode": "bypassPermissions",
             "claude_permission_modes": list(CLAUDE_PERMISSION_MODES),
             # 처음 선택되는 인증. `api_key`이면 항목 검증이 api_key_env를 요구하고, 그 변수가
             # 비었으면 앱을 만들기 전에 Provider가 사용 불가가 된다(`unavailable_reason`).
@@ -200,6 +209,10 @@ def _api_key_hint(provider_id: str, config_path: Path | None) -> str:
         f"{config_path or FILE_NAME}의 `{provider_id}` 항목에 `api_key_env: <환경 변수 이름>`을 "
         "추가하세요. 그 환경 변수에는 SSD Studio를 시작하기 전에 API 키가 들어 있어야 해요."
     )
+
+
+def _codex_native_access_allowed(context: Mapping[str, object]) -> bool:
+    return "target_group" not in context
 
 
 def tool_profile(
@@ -271,6 +284,7 @@ def tool_profile(
             delegated=delegated,
             delegated_local_configs=local_configs,
             delegated_codex=delegated_codex,
+            codex_native_access_allowed=_codex_native_access_allowed if codex else None,
         )
     return WebToolProfile(
         tools=ToolRegistry(tools),

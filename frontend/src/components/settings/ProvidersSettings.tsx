@@ -66,7 +66,7 @@ export function ProvidersSettings() {
                 )}
                 <span className="ss-settings-path">
                   SSD Studio 서버를 실행하는 계정에서 <code className="ss-settings-code">codex login</code>을 실행해
-                  ChatGPT에 로그인하세요. Codex는 GPT-6.2-Sol에서 Studio 도구와 Workspace 파일 도구를 사용합니다.
+                  ChatGPT에 로그인하세요. Codex 모델과 로컬 실행 권한은 에이전트 채팅에서 선택할 수 있습니다.
                   ZIP 설치 시 SSDStudio 폴더에서 PowerShell로{" "}
                   <code className="ss-settings-code">.\_internal\codex_cli_bin\bin\codex.exe login</code>을 실행할 수 있습니다.
                 </span>

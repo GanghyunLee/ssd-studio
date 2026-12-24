@@ -18,6 +18,7 @@ from agent_codex import _sdk, runtime
 from agent_core import ToolContext
 from agent_workspace.tools import FsReadTool
 from openai_codex.generated.v2_all import (
+    AskForApproval,
     ItemCompletedNotification,
     ItemStartedNotification,
     TurnCompletedNotification,
@@ -42,6 +43,7 @@ from .test_delegation import (
 from .test_hub import new_session
 
 SOL = "gpt-6.2-sol"
+ASTRA = "gpt-6.3-astra"
 CODEX = "providers:\n  - {id: codex, kind: codex}\n"
 CODEX_WITH_LOCAL = CODEX + PROVIDERS.split("\n", 1)[1] + OTHER_PROVIDERS
 OBJECTIVE = "Review the SMART temperature boundary."
@@ -60,6 +62,7 @@ class FakeCodex:
         self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
         self.child_calls: list[tuple[str, dict[str, Any]]] = []
         self.child_model = SOL
+        self.parent_model_override: str | None = None
         self.isolated = True
         monkeypatch.setattr(_sdk, "CodexClient", self.connect)
         monkeypatch.setattr(runtime, "find_system_cli", lambda: Path("mock-codex.exe"))
@@ -71,25 +74,26 @@ class FakeCodex:
     def connect(self, config: Any, *, approval_handler: Any) -> Mock:
         assert "features.multi_agent=false" in config.config_overrides
         assert "features.multi_agent_v2=false" in config.config_overrides
-        assert "features.shell_tool=false" in config.config_overrides
         client = Mock()
         self.clients.append(client)
         client.account_read.return_value.account.root.type = "chatgpt"
         client.model_list.return_value = SimpleNamespace(
             data=[
                 SimpleNamespace(
-                    model=SOL,
+                    model=model,
                     hidden=False,
-                    is_default=True,
-                    display_name=SOL,
-                    description="Mock Sol",
+                    is_default=model == SOL,
+                    display_name=model,
+                    description="Mock Codex",
                     supported_reasoning_efforts=[
                         SimpleNamespace(
-                            reasoning_effort=SimpleNamespace(value="medium"), description=""
+                            reasoning_effort=SimpleNamespace(value=level), description=""
                         )
+                        for level in ("medium", "high")
                     ],
                     default_reasoning_effort=SimpleNamespace(value="medium"),
                 )
+                for model in (SOL, ASTRA)
             ],
             next_cursor=None,
         )
@@ -99,13 +103,20 @@ class FakeCodex:
         def open_thread(params: dict[str, Any], existing: str | None = None) -> SimpleNamespace:
             nonlocal thread
             child = params.get("isolatedDynamicTools", False)
+            native = params["sandbox"] == "danger-full-access"
+            assert f"features.shell_tool={str(native).lower()}" in config.config_overrides
             assert config.codex_bin == ("mock-isolated-codex.exe" if child else "mock-codex.exe")
             thread = existing or f"{'child' if child else 'parent'}-{len(self.threads)}"
             self.threads.append((thread, params))
             return SimpleNamespace(
                 thread=SimpleNamespace(id=thread),
-                sandbox=SimpleNamespace(root=SimpleNamespace(type="readOnly")),
-                model=self.child_model if child else SOL,
+                approval_policy=AskForApproval.model_validate("never"),
+                sandbox=SimpleNamespace(
+                    root=SimpleNamespace(type="dangerFullAccess" if native else "readOnly")
+                ),
+                model=self.child_model
+                if child
+                else (self.parent_model_override or params["model"]),
                 isolated_dynamic_tools=child and self.isolated,
             )
 
@@ -174,7 +185,17 @@ class FakeCodex:
         def start_turn(thread_id: str, text: str, params: dict[str, Any]) -> SimpleNamespace:
             nonlocal notifications
             assert thread == thread_id
-            assert params["model"] == params["collaborationMode"]["settings"]["model"] == SOL
+            thread_params = dict(self.threads)[thread_id]
+            assert (
+                params["model"]
+                == params["collaborationMode"]["settings"]["model"]
+                == thread_params["model"]
+            )
+            assert params["effort"] == "high"
+            if thread_params["sandbox"] == "danger-full-access":
+                assert "environments" not in params
+            else:
+                assert params["environments"] == []
             self.turns.append((thread, text, params))
             turn = f"turn-{len(self.turns)}"
             notifications = events(turn)
@@ -353,6 +374,61 @@ async def test_codex_to_local_requires_current_permission_and_approval(
         await asyncio.wait_for(follow_up.start(), 10)
         assert "explicit permission" in _delegation_events(follow_up.events)[0]["content"]
         assert len(requests) == 2
+
+
+async def test_codex_workspace_defaults_to_native_and_can_select_astra(
+    world: World, codex: FakeCodex
+) -> None:
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/codex"
+        catalog = (await client.get(f"{base}/api/runtime")).raise_for_status().json()["catalog"]
+        assert {model["id"] for model in catalog["models"]} == {SOL, ASTRA}
+        assert catalog["defaults"]["model"] == SOL
+        assert catalog["defaults"]["effort"] == "high"
+        assert catalog["defaults"]["permission_mode"] == "nativeFullAccess"
+        session = await new_session(client, base)
+        path = f"{base}/api/sessions/{session}/messages"
+
+        native = studio.stream(path, {"content": "Work locally", "options": {"model": ASTRA}})
+        await asyncio.wait_for(native.start(), 10)
+        assert native.events[-1]["type"] == "run_completed"
+        parent_id, parent_params = codex.threads[0]
+        assert (parent_params["sandbox"], parent_params["approvalPolicy"]) == (
+            "danger-full-access",
+            "never",
+        )
+        assert parent_params["model"] == ASTRA
+        assert "environments" not in parent_params
+
+        grouped = studio.stream(
+            path,
+            {
+                "content": "Work on the target group",
+                "options": {"model": ASTRA},
+                "client_context": {"target_group": {"id": "group"}},
+            },
+        )
+        await asyncio.wait_for(grouped.start(), 10)
+        (grouped_id, grouped_params) = next(
+            row for row in codex.threads[1:] if row[0].startswith("parent-")
+        )
+        assert grouped_id != parent_id
+        assert grouped_params["sandbox"] == "read-only"
+        assert grouped_params["environments"] == []
+
+        codex.parent_model_override = SOL
+        turns_before = len(codex.turns)
+        fresh_session = await new_session(client, base)
+        mismatch = studio.stream(
+            f"{base}/api/sessions/{fresh_session}/messages",
+            {
+                "content": "Do not fall back",
+                "options": {"model": ASTRA, "permission_mode": "default"},
+            },
+        )
+        await asyncio.wait_for(mismatch.start(), 10)
+        assert mismatch.events[-1]["type"] == "run_failed"
+        assert len(codex.turns) == turns_before
 
 
 @pytest.mark.parametrize(

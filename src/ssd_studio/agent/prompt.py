@@ -122,9 +122,7 @@ def system_prompt(
         studio_tools = f"Propose executables with `{host}artifact_propose`."
         if kind == "claude":
             studio_tools += (
-                " Use `mcp__host__terminal_run` for device work. Studio checks built-in Bash "
-                "and PowerShell, blocks remote logins, and requires approval for flagged "
-                "destructive commands even on designated SSDs."
+                " Use `mcp__host__terminal_run` for storage device work and shared terminals."
             )
     sections = (
         load_prompt("dev" if dev else "domain"),
