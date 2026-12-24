@@ -415,7 +415,7 @@ async def test_filter_previews_are_read_only_until_apply(
     assert fake.calls[-1] == ("filter", BOOK, SHEET, {})
 
 
-async def test_followup_uses_only_displayed_rows_and_columns(
+async def test_followup_uses_all_pages_but_only_projected_columns(
     excel: tuple[ExcelService, FakeExcel],
 ) -> None:
     service, fake = excel
@@ -432,10 +432,12 @@ async def test_followup_uses_only_displayed_rows_and_columns(
     calls_before_followup = fake.calls[:]
     fake.data = [["Other"], ["changed after preview"]]
 
+    last = await service.result(source.id, offset=MAX_ROWS)
+    assert last.offset == MAX_ROWS and last.rows == [[f"item {MAX_ROWS}", MAX_ROWS]]
     aggregate = await service.plan(
         BOOK, ExcelPlan(action="query", sheet=SHEET, aggregate="count"), source_id=source.id
     )
-    assert aggregate.rows == [[MAX_ROWS]]
+    assert aggregate.rows == [[MAX_ROWS + 1]]
     metadata = await service.plan(
         BOOK, ExcelPlan(action="columns", sheet=SHEET), source_id=source.id
     )
@@ -449,6 +451,33 @@ async def test_followup_uses_only_displayed_rows_and_columns(
             BOOK, ExcelPlan(action="query", sheet=SHEET, columns=["Omitted"]), source_id=source.id
         )
     assert fake.calls == calls_before_followup
+
+
+async def test_large_snapshot_pages_and_aggregations(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, fake = excel
+    fake.data = [["Value", "Group"], *[[i, i % 2] for i in range(100_005)]]
+    source = await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET))
+    assert source.total == 100_005 and source.page_size == MAX_ROWS
+    fake.data.clear()
+    middle = await service.result(source.id, offset=99_999, limit=3)
+    assert middle.rows == [[99_999, 1], [100_000, 0], [100_001, 1]]
+    assert (await service.result(source.id, offset=100_005)).rows == []
+    grouped = await service.plan(
+        BOOK,
+        ExcelPlan(action="query", sheet=SHEET, group_by="Group", aggregate="count"),
+        source_id=source.id,
+    )
+    assert grouped.rows == [[0, 50_003], [1, 50_002]]
+
+
+async def test_long_text_reduces_page_size_without_losing_rows(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [["Value"], *[["가" * 25_000] for _ in range(23)]]
+    source = await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET))
+    assert source.page_size == 20 and len(source.rows) == 20
+    assert len((await service.result(source.id, offset=20)).rows) == 3
 
 
 async def test_applied_filter_can_feed_a_chart_on_the_original_sheet(

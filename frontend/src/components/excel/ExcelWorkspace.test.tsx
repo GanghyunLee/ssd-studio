@@ -248,7 +248,7 @@ describe("Excel Studio", () => {
     await user.click(filterDialog.getByRole("button", { name: "승인 후 필터 적용" }));
     expect(await screen.findByRole("button", { name: "필터 변경 완료" })).toBeDisabled();
     expect(calls.find(({ path }) => path === `${base}/filter`)?.body).toEqual({ book_id: "first", result_id: "result1" });
-    expect(screen.getByText("표시된 1행 사용")).toBeVisible();
+    expect(screen.getByText("전체 24행 사용")).toBeVisible();
     await user.click(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ }));
     expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).toBeChecked();
     composer.focus();

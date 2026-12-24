@@ -138,26 +138,83 @@ def test_same_name_replacement_rejected_before_any_changes(windows: Mock) -> Non
     replacement.ChartObjects.assert_not_called()
 
 
-def test_header_only_and_cell_limit(windows: Mock) -> None:
+def test_header_only_and_large_reads_in_blocks(windows: Mock) -> None:
     ws = Mock()
     client, key = setup_sheet(windows, ws)
     used = ws.UsedRange
     used.Row, used.Column, used.Areas.Count = 1, 1, 1
-    used.Rows.Count = 50001
+    used.Rows.Count = 50002
     used.Columns.Count = 2
     used.Rows.Item.return_value.Value2 = (("Year", "Price"),)
     del used.Value2
-    assert client.headers(key, "Data") == ExcelLayout(1, 1, 50001, 1, ("Year", "Price"))
+    assert client.headers(key, "Data") == ExcelLayout(1, 1, 50002, 1, ("Year", "Price"))
     used.Rows.Item.assert_called_once_with(1)
-    with pytest.raises(RuntimeError, match="10만"):
-        client.read(key, "Data")
+    used.Cells.Item.side_effect = lambda row, col: (row, col)
+    used.Worksheet.Range.side_effect = [
+        Mock(Value2=((2025, 1),) * 50000),
+        Mock(Value2=((2026, 2),)),
+    ]
+    rows = list(client.read(key, "Data").rows)
+    assert len(rows) == 50001 and rows[-1] == [2026, 2]
+    assert [c.args for c in used.Worksheet.Range.call_args_list] == [
+        ((2, 1), (50001, 2)),
+        ((50002, 1), (50002, 2)),
+    ]
+    used.Worksheet.Range.side_effect = RuntimeError("confidential cell")
+    with pytest.raises(RuntimeError, match="Excel에 연결") as error:
+        list(client.read(key, "Data").rows)
+    assert "confidential" not in str(error.value)
     used.Rows.Count = 50000
     used.Value2 = (("Year", "Price"),) + ((2025, 1),) * 49999
-    assert len(client.read(key, "Data").rows) == 49999
+    assert len(list(client.read(key, "Data").rows)) == 49999
     used.Rows.Count = used.Columns.Count = 1
     used.Rows.Item.return_value.Value2 = used.Value2 = "Title"
     assert client.headers(key, "Data") == ExcelLayout(1, 1, 1, 1, ("Title",))
     assert client.read(key, "Data").rows == []
+
+
+async def test_large_query_by_c_address_reads_only_c_and_pages_the_tail(
+    windows: Mock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_AUTOMATION", "1")
+    monkeypatch.setenv("SSD_STUDIO_EXCEL_EXPORT", "1")
+    ws = Mock()
+    client, key = setup_sheet(windows, ws)
+    used = ws.UsedRange
+    used.Row, used.Column, used.Areas.Count = 4, 2, 1
+    used.Rows.Count, used.Columns.Count = 100_002, 1_000
+    used.Rows.Item.return_value.Value2 = (tuple(f"Col{i}" for i in range(1_000)),)
+    del used.Value2
+    used.Cells.Item.side_effect = lambda row, col: (row, col)
+    used.Worksheet.Range.side_effect = [
+        Mock(Value2=((5,),) * 100_000),
+        Mock(Value2=42),
+    ]
+    service = ExcelService(lambda: client)
+    plan = ExcelPlan.model_validate(
+        {"action": "query", "sheet": "Data", "columns": [{"address": "C"}]}
+    )
+    try:
+        result = await service.plan(key, plan)
+        assert result.total == 100_001 and result.columns == ["Col1"]
+        assert result.column_addresses == ["C"] and len(result.rows) == 500
+        assert (await service.result(result.id, offset=100_000)).rows == [[42]]
+        assert [c.args for c in used.Worksheet.Range.call_args_list] == [
+            ((2, 2), (100_001, 2)),
+            ((100_002, 2), (100_002, 2)),
+        ]
+    finally:
+        await service.aclose()
+
+
+def test_partial_read_preserves_blank_cells_but_skips_blank_records() -> None:
+    used = Mock()
+    used.Worksheet.Range.side_effect = [
+        Mock(Value2=((1,), (None,), (None,), (2,))),
+        Mock(Value2=((None, None), ("record", None), ("last", 2))),
+    ]
+    assert list(excel_com._read_span(used, 1, 5, 2, 1, 2)) == [[1], [None], [2]]
+    assert used.Worksheet.Range.call_count == 2
 
 
 def _grid(*data: tuple[object, ...]) -> Mock:

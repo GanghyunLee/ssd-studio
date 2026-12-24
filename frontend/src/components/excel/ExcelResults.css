@@ -102,6 +102,50 @@
 
 .excel-result-table {
   max-height: 24rem;
+  overflow-anchor: none;
+}
+
+.excel-pages,
+.excel-pages label {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+}
+
+.excel-pages {
+  flex-wrap: wrap;
+  padding: var(--ss-space-2) var(--ss-space-4);
+  font-size: var(--ss-text-sm);
+  font-variant-numeric: tabular-nums;
+  color: var(--ss-text-muted);
+}
+
+.excel-pages select {
+  width: auto;
+}
+
+.excel-pages input {
+  width: 6.5rem;
+}
+
+.excel-result-table td.excel-scroll-space {
+  border: 0;
+  padding: 0;
+  min-width: 0;
+}
+
+.excel-result-table .excel-continuous-row td {
+  padding-block: 0;
+  height: 28px;
+  box-sizing: border-box;
+}
+
+.excel-continuous-row td > span {
+  display: block;
+  line-height: 26px;
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
 }
 
 .excel-result-table table {

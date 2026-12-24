@@ -4,6 +4,7 @@ from fastapi import APIRouter, Query
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ssd_studio.services.excel import (
+    MAX_ROWS,
     ExcelPlan,
     ExcelResult,
     ExcelRun,
@@ -59,8 +60,12 @@ def excel_router(service: ExcelService) -> APIRouter:
         return await service.plan(body.book_id, plan)
 
     @router.get("/results/{result_id}")
-    async def result(result_id: str) -> ExcelResult:
-        return await service.result(result_id)
+    async def result(
+        result_id: str,
+        offset: int = Query(0, ge=0),
+        limit: int | None = Query(None, ge=1, le=MAX_ROWS),
+    ) -> ExcelResult:
+        return await service.result(result_id, offset=offset, limit=limit)
 
     @router.post("/insert")
     async def insert(body: ApplyResult) -> dict[str, bool | UndoInfo]:

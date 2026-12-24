@@ -73,6 +73,8 @@ export interface ExcelResult {
   columns: string[];
   rows: (string | number | boolean | null)[][];
   total: number;
+  offset?: number;
+  page_size?: number | null;
   chart: "bar" | "line" | null;
   column_addresses?: (string | null)[];
   header_row?: number | null;
@@ -218,6 +220,8 @@ export function createStudioApi(http: HttpClient) {
     listExcelBooks: () => http.get<ExcelBook[]>("/excel/books"),
     getExcelResult: (id: string, signal?: AbortSignal) =>
       http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { signal }),
+    getExcelPage: (id: string, offset: number, limit: number, signal: AbortSignal) =>
+      http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { query: { offset, limit }, signal }),
     inspectExcelBook: (bookId: string, options: { sheet?: string; headerRow?: number; signal?: AbortSignal } = {}) =>
       http.post<ExcelResultRecord>("/excel/inspect", {
         book_id: bookId,

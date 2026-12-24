@@ -6,9 +6,10 @@ import asyncio
 import math
 import os
 from collections import OrderedDict
-from collections.abc import Callable
+from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
+from itertools import islice
 from typing import Annotated, Literal, Protocol, Self
 from uuid import uuid4
 
@@ -34,12 +35,11 @@ from ssd_studio.services.excel_columns import (
     resolve,
 )
 from ssd_studio.services.excel_com import ExcelCom, ExcelGrid, ExcelLayout
+from ssd_studio.services.excel_rows import MAX_ROWS, MAX_TEXT, Cell, TableRows
 
-type Cell = str | float | int | bool | None
 type Name = Annotated[str, Field(min_length=1, max_length=255)]
 type Chart = Literal["bar", "line"]
 type HeaderRow = Annotated[int, Field(strict=True, ge=0, le=1_048_576)]
-MAX_ROWS = 500
 MAX_POINTS = 100
 MAX_RESULTS = 16
 MAX_CHANGES = 16
@@ -201,6 +201,8 @@ class ExcelResult(BaseModel):
     header_row: int | None = None
     rows: list[list[Cell]]
     total: int
+    offset: int = 0
+    page_size: int | None = None
     can_reference: bool = False
     chart: Chart | None = None
     filter_action: Literal["filter", "clear_filter"] | None = None
@@ -232,6 +234,18 @@ class _Preview:
     consumed: bool = False
     auto_run: ExcelRun | None = None
     is_sheet_header: bool = False
+    table: TableRows | None = None
+
+    def page(self, offset: int, limit: int | None) -> ExcelResult:
+        result = self.result.model_copy(deep=True)
+        if result.page_size is not None:
+            count = min(limit or result.page_size, result.page_size)
+            result.offset = offset
+            if self.table is not None and (offset or count > len(result.rows)):
+                result.rows = list(self.table.read(offset, count))
+            else:
+                result.rows = result.rows[offset : offset + count]
+        return result
 
 
 def _cell(value: object) -> Cell:
@@ -257,13 +271,13 @@ def _number(value: Cell) -> float:
 
 
 def _project(
-    plan: ExcelPlan, columns: list[Column], data: list[list[Cell]]
-) -> tuple[list[Column], list[list[Cell]]]:
+    plan: ExcelPlan, columns: list[Column], data: Iterable[list[Cell]]
+) -> tuple[list[Column], Iterable[list[Cell]]]:
     if not plan.aggregate:
         indices = project_indices(columns, plan.range, plan.columns)
         if plan.chart and len(indices) != 2:
             raise InvalidRequestError("차트에는 범주와 숫자 열 두 개를 선택하세요.")
-        return [columns[i] for i in indices], [[row[i] for i in indices] for row in data]
+        return [columns[i] for i in indices], ([row[i] for i in indices] for row in data)
 
     category = resolve(columns, plan.group_by) if plan.group_by else None
     measure = resolve(columns, plan.measure) if plan.measure else None
@@ -304,6 +318,53 @@ def _project(
     return projected, rows
 
 
+def _sheet_rows(grid: ExcelGrid, plan: ExcelPlan) -> tuple[list[Column], Iterable[list[Cell]]]:
+    fields = _columns(grid.layout)
+    width = len(fields)
+    if grid.read_span and (plan.columns or plan.range):
+        needed = project_indices(fields, plan.range, plan.columns)
+        needed.extend(resolve(fields, c.ref) for c in plan.conditions)
+        first, last = min(needed), max(needed)
+        # Named endpoints cannot be removed by the blank-edge scan below.
+        if last - first + 1 < width and fields[first].name and fields[last].name:
+            rows = grid.read_span(first, last + 1)
+            return fields[first : last + 1], ([_cell(v) for v in row] for row in rows)
+
+    def validated() -> Iterable[list[Cell]]:
+        for source in grid.rows:
+            if len(source) != width:
+                raise InvalidRequestError("행의 열 수가 다릅니다.")
+            row = [_cell(item) for item in source]
+            if any(v is not None for v in row):
+                yield row
+
+    if fields[0].name and fields[-1].name:
+        return fields, validated()
+
+    # Blank edge headers may still have data in the last block. Scan once and
+    # replay a compressed snapshot so a changing worksheet is never read twice.
+    named = [i for i, field in enumerate(fields) if field.name]
+    start, stop = (named[0], named[-1] + 1) if named else (width, 0)
+
+    def measure_edges() -> Iterable[list[Cell]]:
+        nonlocal start, stop
+        for row in validated():
+            for i in range(start):
+                if row[i] not in (None, ""):
+                    start = i
+                    break
+            for i in range(width - 1, stop - 1, -1):
+                if row[i] not in (None, ""):
+                    stop = i + 1
+                    break
+            yield row
+
+    snapshot = TableRows(measure_edges(), width)
+    if start >= stop:
+        raise InvalidRequestError("데이터가 없습니다.")
+    return fields[start:stop], (row[start:stop] for row in snapshot.read())
+
+
 def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview | None) -> _Preview:
     sheet = plan.sheet
     if sheet is None:
@@ -327,7 +388,7 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
                 previous.result.columns, previous.result.column_addresses, strict=True
             )
         ]
-        sources = previous.result.rows
+        sources = previous.table.read() if previous.table else previous.result.rows
     elif plan.action == "columns":
         layout = port.headers(book_id, sheet, header_row=plan.header_row)
         fields = _columns(layout)
@@ -335,23 +396,7 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
     else:
         grid = port.read(book_id, sheet, header_row=plan.header_row)
         layout = grid.layout
-        fields = _columns(layout)
-        sources = grid.rows
-        if any(len(row) != len(fields) for row in sources):
-            raise InvalidRequestError("행의 열 수가 다릅니다.")
-        # Formatting alone can extend UsedRange. Trim only empty edges, keeping
-        # the worksheet addresses of all data columns and any interior gaps.
-        occupied = [
-            i
-            for i, field in enumerate(fields)
-            if field.name or any(row[i] not in (None, "") for row in sources)
-        ]
-        if not occupied:
-            raise InvalidRequestError("데이터가 없습니다.")
-        start, stop = occupied[0], occupied[-1] + 1
-        if start or stop != len(fields):
-            fields = fields[start:stop]
-            sources = [row[start:stop] for row in sources]
+        fields, sources = _sheet_rows(grid, plan)
 
     if plan.action == "columns":
         return _Preview(
@@ -368,26 +413,24 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
     checks = [(resolve(fields, c.ref), c) for c in plan.conditions]
     if plan.action == "filter" and len({i for i, _ in checks}) != len(checks):
         raise InvalidRequestError("필터는 같은 열에 하나의 조건만 지정할 수 있습니다.")
-    data: list[list[Cell]] = []
-    for source in sources:
-        row = [_cell(item) for item in source]
-        if (previous or any(v is not None for v in row)) and all(
-            c.matches(row[i]) for i, c in checks
-        ):
-            data.append(row)
-    columns, rows = _project(plan, fields, data)
+    data = (row for row in sources if all(c.matches(row[i]) for i, c in checks))
+    columns, projected = _project(plan, fields, data)
+    table = None
     if plan.chart:
-        if not 1 <= len(rows) <= MAX_POINTS:
+        visible = list(islice(projected, MAX_POINTS + 1))
+        if not 1 <= len(visible) <= MAX_POINTS:
             raise InvalidRequestError(
                 "차트에는 1~100개 항목이 필요합니다. 조건이나 집계를 조정하세요."
             )
-        for row in rows:
+        for row in visible:
             _number(row[1])
             if row[0] is None or not str(row[0]).strip():
                 raise InvalidRequestError("차트 범주에 빈 셀이 있습니다.")
-    visible = rows[: min(MAX_ROWS, 10000 // len(columns))]
-    if sum(len(v) for r in visible for v in r if isinstance(v, str)) > 500_000:
-        raise InvalidRequestError("표시할 텍스트가 너무 많습니다. 열이나 조건을 좁혀 주세요.")
+        if sum(len(v) for r in visible for v in r if isinstance(v, str)) > MAX_TEXT:
+            raise InvalidRequestError("표시할 텍스트가 너무 많습니다. 열이나 조건을 좁혀 주세요.")
+    else:
+        table = TableRows(projected, len(columns))
+        visible = list(table.read(limit=table.page_size))
     result = ExcelResult(
         book_id=book_id,
         sheet=sheet,
@@ -395,10 +438,12 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
         column_addresses=[field.address for field in columns],
         header_row=layout.header_row,
         rows=visible,
-        total=len(rows),
+        total=table.total if table else len(visible),
+        page_size=table.page_size if table else None,
         chart=plan.chart,
         can_reference=True,
     )
+    preview = _Preview(result, layout, table=table if result.total > len(visible) else None)
     if plan.action in ("filter", "clear_filter"):
         result.filter_action = plan.action
         criteria: dict[int, str] = {}
@@ -410,8 +455,8 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
             criteria[column_number(field.address) - layout.left + 1] = criterion
             descriptions.append(f"[{field.address}] {field.name} {criterion}")
         result.filter_description = " · ".join(descriptions) or "전체 필터 해제"
-        return _Preview(result, layout, criteria)
-    return _Preview(result, layout)
+        preview.criteria = criteria
+    return preview
 
 
 class ExcelService:
@@ -546,8 +591,10 @@ class ExcelService:
         cache.move_to_end(result_id)
         return preview
 
-    async def result(self, result_id: str) -> ExcelResult:
-        return await self._call(lambda _: self._get(result_id).result.model_copy(deep=True))
+    async def result(
+        self, result_id: str, *, offset: int = 0, limit: int | None = None
+    ) -> ExcelResult:
+        return await self._call(lambda _: self._get(result_id).page(offset, limit))
 
     async def apply(self, book_id: str, result_id: str, *, insert: bool) -> UndoInfo:
         return await self._apply(book_id, result_id, insert=insert, run=None)

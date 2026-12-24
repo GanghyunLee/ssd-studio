@@ -745,7 +745,7 @@ function ExcelConversation({
                       : current);
                   }} />
                 이 표에서 이어서 조회
-                <span className="ss-excel__policy">표시된 {result.rows.length.toLocaleString("ko-KR")}행 사용</span>
+                <span className="ss-excel__policy">전체 {result.total.toLocaleString("ko-KR")}행 사용</span>
                 {headerId && history.sourceId === result.id && <span className="ss-excel__policy">원본 헤더 선택은 잠시 제외</span>}
               </label>
             )}
@@ -763,7 +763,7 @@ function ExcelConversation({
                 </Button>
               </div>
             )}
-            <ExcelResults result={result ?? null} onInsert={() => confirmResult(tab)}
+            <ExcelResults result={result ?? null} loadPage={api.getExcelPage} onInsert={() => confirmResult(tab)}
               disabled={blocked || !!tab.error || !!tab.changeError || !result?.sheet}
               inserting={inserting !== null && inserting === result?.id}
               inserted={applied} undone={undone} />

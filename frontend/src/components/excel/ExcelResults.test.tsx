@@ -13,6 +13,60 @@ const result: ExcelResult = {
 };
 
 describe("ExcelResults", () => {
+  it("pages through a snapshot and keeps resized columns when moving or jumping", async () => {
+    const data = { ...result, chart: null, page_size: 2, total: 5, rows: result.rows.slice(0, 2) };
+    const loadPage = vi.fn(async (_id: string, offset: number) => ({
+      ...data, offset, rows: offset === 2 ? [["3월", 8], ["4월", 9]] : [["5월", 10]],
+    }));
+    render(<ExcelResults result={data} loadPage={loadPage} onInsert={vi.fn()} inserting={false} inserted={false} />);
+    const handle = screen.getByRole("separator", { name: "1열 너비 조절" });
+    fireEvent.keyDown(handle, { key: "ArrowRight" });
+    expect(screen.getByRole("button", { name: "이전" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    expect(await screen.findByText("4월")).toBeVisible();
+    expect(loadPage).toHaveBeenCalledWith("r1", 2, 2, expect.any(AbortSignal));
+    expect(handle).toHaveAttribute("aria-valuenow", "64");
+    const input = screen.getByRole("spinbutton", { name: "페이지 번호" });
+    fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.keyDown(input, { key: "Enter" });
+    expect(await screen.findByText("5월")).toBeVisible();
+    expect(screen.getByRole("button", { name: "다음" })).toBeDisabled();
+  });
+
+  it("offers continuous scrolling without rendering all rows and remembers the setting", async () => {
+    const rows = (offset: number, size: number) => Array.from({ length: size }, (_, i) => [`행-${offset + i}`]);
+    const data = { ...result, columns: ["A"], chart: null, page_size: 100, total: 100_005, rows: rows(0, 100) };
+    const loadPage = vi.fn(async (_id: string, offset: number, size: number) => ({
+      ...data, offset, rows: rows(offset, Math.min(data.total - offset, size)),
+    }));
+    const props = { result: data, loadPage, onInsert: vi.fn(), inserting: false, inserted: false };
+    const { rerender } = render(<ExcelResults {...props} />);
+    const select = screen.getByRole("combobox", { name: "표시 행" });
+    fireEvent.change(select, { target: { value: "25" } });
+    expect(screen.getAllByRole("cell")).toHaveLength(25);
+    fireEvent.change(select, { target: { value: "all" } });
+    const region = screen.getByRole("region", { name: "결과 표 스크롤 영역" });
+    fireEvent.scroll(region, { target: { scrollTop: 99_990 * 28 } });
+    expect(await screen.findByText("행-100004")).toBeVisible();
+    expect(screen.queryByText("행-0")).toBeNull();
+    expect(screen.getAllByRole("cell").length).toBeLessThan(40);
+    rerender(<ExcelResults {...props} result={{ ...data, id: "r2" }} />);
+    expect(screen.getByRole("combobox", { name: "표시 행" })).toHaveValue("all");
+    fireEvent.change(screen.getByRole("combobox"), { target: { value: "500" } });
+  });
+
+  it("reports expired result pages without substituting rows from another table", async () => {
+    const data = { ...result, chart: null, page_size: 3, total: 6 };
+    const loadPage = vi.fn().mockRejectedValueOnce(new Error("결과가 만료됐습니다."))
+      .mockResolvedValue({ ...data, offset: 3, id: "other", rows: [["외부 행"], [1], [2]] });
+    render(<ExcelResults result={data} loadPage={loadPage} onInsert={vi.fn()} inserting={false} inserted={false} />);
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    expect(await screen.findByRole("alert")).toHaveTextContent("결과가 만료됐습니다.");
+    fireEvent.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByText(/조회 결과가 일치하지 않습니다/)).toBeVisible();
+    expect(screen.queryByText("외부 행")).toBeNull();
+  });
+
   it("resizes just the dragged column and keeps widths local to the result", () => {
     const data = { ...result, column_addresses: ["A", "ALL"] };
     const actions = { onInsert: vi.fn(), inserting: false, inserted: false };

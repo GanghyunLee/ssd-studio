@@ -1,6 +1,7 @@
-﻿import { useId, useRef, useState } from "react";
-import type { KeyboardEvent, ReactNode } from "react";
+import { useId, useState } from "react";
+import type { KeyboardEvent } from "react";
 import type { ExcelResult } from "../../api/studio";
+import { ExcelTable, type LoadPage } from "./ExcelTable";
 import "./ExcelResults.css";
 
 type View = "table" | "chart";
@@ -9,6 +10,7 @@ export type { ExcelResult } from "../../api/studio";
 
 interface Props {
   result: ExcelResult | null;
+  loadPage?: LoadPage;
   onInsert: () => void;
   inserting: boolean;
   inserted: boolean;
@@ -113,77 +115,7 @@ function Chart({ kind, columns, points }: {
   );
 }
 
-const minWidth = 64;
-const maxWidth = 2048;
-
-function ResultTable({ result, children }: { result: ExcelResult; children: ReactNode }) {
-  const header = useRef<HTMLTableRowElement>(null);
-  const drag = useRef<{ pointerId: number; start: number; widths: number[] } | null>(null);
-  const [widths, setWidths] = useState<number[] | null>(null);
-
-  // Keep content-based sizing until the first resize, then lock the other columns.
-  function currentWidths() {
-    return widths ?? Array.from(header.current!.cells, (cell) => cell.getBoundingClientRect().width);
-  }
-
-  function resize(initial: number[], index: number, delta: number) {
-    const next = initial.slice();
-    next[index] = Math.max(minWidth, Math.min(maxWidth, initial[index]! + delta));
-    setWidths(next);
-  }
-
-  return (
-    <table aria-label={result.sheet ? `${result.sheet} 결과 표` : "결과 표"}
-      className={widths ? "excel-result-fixed" : undefined}
-      style={widths ? { width: widths.reduce((a, b) => a + b, 0) } : undefined}>
-      {widths && <colgroup>{widths.map((width, index) => <col key={index} style={{ width }} />)}</colgroup>}
-      <thead>
-        <tr ref={header}>{result.columns.map((column, index) => {
-          const address = result.column_addresses?.[index];
-          return (
-            <th key={index} scope="col">
-              {address && <span className="excel-result-address" title={`원본 열 ${address}`}>{address}</span>}
-              {address && column && " "}
-              {column || (!address && "이름 없음")}
-              <span className="excel-result-resizer" role="separator" aria-orientation="vertical"
-                tabIndex={0} title="드래그하거나 좌우 방향키로 열 너비 조절"
-                aria-label={`${address || index + 1}열 너비 조절`}
-                aria-valuemin={minWidth} aria-valuemax={maxWidth} aria-valuenow={widths?.[index]}
-                onPointerDown={(event) => {
-                  if (event.button !== 0 || drag.current) return;
-                  event.currentTarget.setPointerCapture(event.pointerId);
-                  drag.current = { pointerId: event.pointerId, start: event.clientX, widths: currentWidths() };
-                }}
-                onPointerMove={(event) => {
-                  const active = drag.current;
-                  if (active && active.pointerId === event.pointerId) {
-                    resize(active.widths, index, event.clientX - active.start);
-                  }
-                }}
-                onLostPointerCapture={(event) => {
-                  if (drag.current?.pointerId === event.pointerId) drag.current = null;
-                }}
-                onKeyDown={(event) => {
-                  if (event.key === "Home" || event.key === "End") {
-                    event.preventDefault();
-                    const target = event.key === "Home" ? 0 : result.columns.length - 1;
-                    header.current?.cells[target]?.querySelector<HTMLElement>(".excel-result-resizer")?.focus();
-                    return;
-                  }
-                  if (event.key !== "ArrowLeft" && event.key !== "ArrowRight") return;
-                  event.preventDefault();
-                  resize(currentWidths(), index, event.key === "ArrowLeft" ? -8 : 8);
-                }} />
-            </th>
-          );
-        })}</tr>
-      </thead>
-      {children}
-    </table>
-  );
-}
-
-function ResultView({ result, onInsert, inserting, inserted, undone, disabled }: Omit<Props, "result"> & { result: ExcelResult }) {
+function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, disabled }: Omit<Props, "result"> & { result: ExcelResult }) {
   const id = useId();
   const points = getChartPoints(result);
   const chartLabels = points ? result.columns.map((name, index) => {
@@ -196,8 +128,6 @@ function ResultView({ result, onInsert, inserting, inserted, undone, disabled }:
   const total = count.format(result.total);
   const header = result.header_row == null ? null
     : result.header_row === 0 ? "헤더 없음" : `헤더 ${count.format(result.header_row)}행`;
-  const tableLimit = Math.max(1, Math.min(1000, Math.floor(20_000 / Math.max(1, result.columns.length))));
-  const rows = result.rows.slice(0, tableLimit);
   const tabs: View[] = points ? ["table", "chart"] : ["table"];
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>) {
@@ -239,28 +169,7 @@ function ResultView({ result, onInsert, inserting, inserted, undone, disabled }:
         ))}
       </div>
       <div id={`${id}-table`} role="tabpanel" aria-labelledby={`${id}-table-tab`} hidden={view !== "table"}>
-        {rows.length < result.total && (
-          <p className="excel-result-note">전체 {total}행 중 처음 {count.format(rows.length)}행 표시</p>
-        )}
-        {rows.length === 0 && <p className="excel-result-note">표시할 행이 없습니다.</p>}
-        {result.columns.length > 0 && (
-          <div className="excel-result-scroll excel-result-table" role="region" tabIndex={0} aria-label="결과 표 스크롤 영역">
-            <ResultTable result={result}>
-              <tbody>
-                {rows.map((row, index) => (
-                  <tr key={index}>
-                    {result.columns.map((_, column) => {
-                      const value = row[column];
-                      return <td key={column} className={typeof value === "number" ? "excel-result-number" : undefined}>
-                        {value == null ? "" : String(value)}
-                      </td>;
-                    })}
-                  </tr>
-                ))}
-              </tbody>
-            </ResultTable>
-          </div>
-        )}
+        <ExcelTable result={result} loadPage={loadPage} />
       </div>
       {result.chart && points && (
         <div id={`${id}-chart`} role="tabpanel" aria-labelledby={`${id}-chart-tab`} hidden={view !== "chart"}>

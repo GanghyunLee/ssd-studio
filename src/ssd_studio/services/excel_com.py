@@ -12,6 +12,7 @@ from uuid import uuid4
 from ssd_studio.services.excel_columns import MAX_RANGE_COLUMNS
 
 _XL_SHEET_VISIBLE = -1
+_BLOCK_CELLS = 100_000
 
 
 class _ExcelError(RuntimeError):
@@ -30,7 +31,8 @@ class ExcelLayout:
 @dataclass(frozen=True)
 class ExcelGrid:
     layout: ExcelLayout
-    rows: list[list[object]]
+    rows: Iterable[list[object]]
+    read_span: Callable[[int, int], Iterable[list[object]]] | None = None
 
 
 def _matrix(value: Any) -> list[list[object]]:
@@ -50,9 +52,7 @@ def _layout(used: Any, header_row: int | None, *, read_data: bool = False) -> Ex
         raise _ExcelError(f"한 개의 직사각형 범위와 최대 {MAX_RANGE_COLUMNS}열만 지원합니다.")
     if header_row is not None and header_row != 0 and not top <= header_row <= bottom:
         raise _ExcelError("헤더 행 번호가 사용 범위를 벗어났습니다.")
-    if read_data and height * width > 100_000:
-        raise _ExcelError("조회 범위는 헤더 포함 10만 셀 이하여야 합니다.")
-    values = _matrix(used.Value2) if read_data else None
+    values = _matrix(used.Value2) if read_data and height * width <= _BLOCK_CELLS else None
     if values is not None and (len(values) != height or any(len(r) != width for r in values)):
         raise _ExcelError("사용 범위의 셀을 모두 읽을 수 없습니다.")
 
@@ -75,6 +75,12 @@ def _layout(used: Any, header_row: int | None, *, read_data: bool = False) -> Ex
         raise _ExcelError("열 이름은 255자 이하여야 합니다.")
     layout = ExcelLayout(top, left, bottom, header_row, labels)
     start = header_row - top + 1 if header_row else 0
+    if read_data and values is None:
+        return ExcelGrid(
+            layout,
+            _read_blocks(used, start, height, width),
+            lambda first, stop: _read_span(used, start, height, width, first, stop),
+        )
     return ExcelGrid(layout, values[start:] if values else [])
 
 
@@ -269,6 +275,44 @@ def _guard[**P, T](method: Callable[P, T]) -> Callable[P, T]:
         raise _ExcelError("Excel에 연결할 수 없거나 작업을 완료하지 못했습니다.")
 
     return guarded
+
+
+@_guard
+def _read_block(used: Any, start: int, end: int, width: int, first: int = 0) -> list[list[object]]:
+    # Both endpoints are relative to UsedRange, including for sheets starting below A1.
+    block = used.Worksheet.Range(
+        used.Cells.Item(start + 1, first + 1), used.Cells.Item(end, first + width)
+    )
+    rows = _matrix(block.Value2)
+    if len(rows) != end - start or any(len(row) != width for row in rows):
+        raise _ExcelError("사용 범위의 셀을 모두 읽을 수 없습니다.")
+    return rows
+
+
+def _read_blocks(used: Any, start: int, height: int, width: int) -> Iterable[list[object]]:
+    step = _BLOCK_CELLS // width
+    for index in range(start, height, step):
+        yield from _read_block(used, index, min(index + step, height), width)
+
+
+def _read_span(
+    used: Any, start: int, height: int, width: int, first: int, stop: int
+) -> Iterable[list[object]]:
+    """Read only projected columns, retaining nulls belonging to nonempty records."""
+    step = _BLOCK_CELLS // (stop - first)
+    check_start = 0
+    check: list[list[object]] = []
+    for index in range(start, height, step):
+        rows = _read_block(used, index, min(index + step, height), stop - first, first)
+        for n, row in enumerate(rows, index):
+            if all(cell is None for cell in row):
+                # Only a blank projection needs the other columns to decide row membership.
+                if n >= check_start + len(check):
+                    check_start = n
+                    check = _read_block(used, n, min(n + _BLOCK_CELLS // width, height), width)
+                if all(cell is None for cell in check[n - check_start]):
+                    continue
+            yield row
 
 
 class _Windows:

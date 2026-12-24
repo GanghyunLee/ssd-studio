@@ -1334,8 +1334,9 @@ filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 �
 문자열로의 매핑, 빈 매핑이면 해제), insert(book_id,sheet,kind,labels,values),
 close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
 
-headers(book_id,sheet,*,header_row=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다. 전체 조회 상한은
-헤더 포함 10만 셀이다. ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled를
+headers(book_id,sheet,*,header_row=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다.
+COM은 큰 범위를 한 번에 최대 10만 셀씩 나눠 읽으며 전체 셀 수를 제한하지 않는다.
+ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled, loadPage를
 받아 표·차트 보기와 명시적 삽입 버튼을 제공한다.
 
 ### 11.2 Excel 에이전트와 결과 전송
@@ -1352,7 +1353,12 @@ Claude는 §11.7의 격리된 SDK 어댑터를 사용한다. 실행 시작 시
 client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
 excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 중 하나다.
 tool_call_completed.content의 JSON에 result_id와 요약만 넣는다. Studio는 인증된
-GET /api/studio/excel/results/{result_id}로 해당 표를 가져온다. filter/clear_filter는
+GET /api/studio/excel/results/{result_id}로 해당 표를 가져온다. 데이터 표는 offset(0부터 시작,
+기본 0), limit(선택, 1~500)을 받는다. ExcelResult의 total은 전체 결과 행 수, offset은
+반환한 첫 행의 위치, page_size는 한 번에 가져올 수 있는 행 수다. 기본은 500행, 1만 셀,
+텍스트 50만 자 범위에서 열 수와 가장 긴 행에 따라 조정한다. 차트와 메타데이터는 기존대로
+한 번에 표시한다. 표는 기본 페이지 이동과 전체 연속 스크롤을 지원하며 보기 설정은 브라우저에
+저장한다. 전체 보기에서도 필요한 구간만 전송한다. filter/clear_filter는
 결과의 filter_action("filter" | "clear_filter" | null) 및 filter_description(string)으로
 미리보기를 표시하고, 사용자가 POST /api/studio/excel/filter {book_id,result_id}로
 확인하면 {applied:true,undo:UndoInfo}를 반환한다. 필터 적용 전 헤더를 다시 확인한다. 삽입·필터는
@@ -1381,8 +1387,9 @@ ExcelCom.sheet_identity(book_id,sheet)는 현재 시트의 IUnknown 참조를 �
 기본 입력은 열린 통합 문서다. 사용자가 선택한 표의 '이 표에서 이어서 조회'를 켜면
 메시지 전송 시 client_context.excel_source_id에 그 결과 id를 고정한다. 탭을 바꾸면
 참조를 해제한다. 모델은 id를 선택하거나 변경하지 못한다. 서버는 원래 통합 문서 id와
-일치하는 캐시된 조회·필터·차트 결과의 표시된 행만 새 입력으로 사용한다. 전체 건수가 더
-많으면 표시된 행 수를 알린다. 만료된 결과는 원본으로 대체하지 않는다.
+일치하는 캐시된 조회·필터·차트 결과의 전체 행과 결과 열을 새 입력으로 사용한다.
+여러 페이지에 걸친 결과는 서버 메모리에 블록별로 압축한다. 페이지 조회와 후속 집계는
+같은 결과를 사용하며 만료된 결과는 원본으로 대체하지 않는다.
 
 ExcelResult.can_reference는 이전 표 입력 지원 여부다. 참조 중 sheets는 원래 시트명,
 columns는 결과의 열 이름을 제공하며, query·chart는 이 표에만 적용된다.
@@ -1468,7 +1475,7 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   제목과 헤더를 구별하기 어려우면 행 번호를 요청한다. 헤더가 없으면 첫 데이터 행도
   보존하고 주소로만 조회한다. 헤더 없는 범위에 Excel 필터를 적용하지 않는다.
   빈 이름은 주소로만, 중복 이름은 주소로 구분한다. 중간 빈 열이 있어도 뒤 열은 밀리지
-  않는다. 사용 범위는 단일 직사각형으로 최대 1,000열이며 전체 읽기는 헤더 포함 10만 셀까지다.
+  않는다. 사용 범위는 단일 직사각형으로 최대 1,000열이다.
   기존 필터의 상태 확인과 복원에도 같은 1,000열 상한을 적용한다.
 - ExcelResult.header_row는 감지된 원본 행 번호(0은 헤더 없음, null은 시트 목록)다.
   조회 결과의 column_addresses는 출력 순서대로 원본 열 문자 또는 null을 담는다.
@@ -1479,7 +1486,9 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
 - services/excel_com.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
   headers:tuple[str,...])은 고정된 원본 범위와 헤더다. top,left,bottom은 UsedRange의
   실제 시작 행·시작 열·마지막 행이며 너비는 len(headers)다. ExcelGrid(layout:ExcelLayout,
-  rows:list[list[object]])의 rows는 헤더 아래의 데이터만 담는다. ExcelPort.headers와
+  rows:Iterable[list[object]],read_span?)의 rows는 헤더 아래 데이터이며 STA 작업자에서만 순회한다.
+  넓은 범위에서 필요한 열이 확정되면 read_span(start,stop)으로 0부터 시작하는 상대 열 구간
+  [start,stop)만 읽는다. 선택 열이 모두 비면 원본 행이 비었는지 확인해 기존 행 구성을 유지한다. ExcelPort.headers와
   read는 keyword-only header_row:int|None=None을 받아 각각 ExcelLayout과 ExcelGrid를
   반환한다. headers는 필요한 행만 읽는다. 쓰기 전 서비스에서 원본 범위와 헤더를 재확인한다.
   filter와 insert는 keyword-only expected_layout:ExcelLayout과 expected_sheet를 받아

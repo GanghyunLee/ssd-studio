@@ -201,6 +201,30 @@ async def test_excel_tool_requires_user_selected_header_for_explicit_positive_ro
         assert all(call[0] == "headers" for call in excel_port.calls)
 
 
+async def test_result_api_reads_pages_from_one_snapshot(
+    excel_studio: Studio, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
+        excel_port.calls.append(("read", book_id, sheet))
+        return ExcelGrid(LAYOUT, ([PRIVATE_LABEL, i] for i in range(1003)))
+
+    monkeypatch.setattr(excel_port, "read", read)
+    service = excel_studio.app.state.excel_hub.excel
+    result = await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET))
+    path = f"{API}/results/{result.id}"
+    async with excel_studio.client() as client:
+        first = (await client.get(path)).raise_for_status().json()
+        assert first["offset"] == 0 and first["page_size"] == len(first["rows"]) == 500
+        page = (
+            (await client.get(path, params={"offset": 999, "limit": 2})).raise_for_status().json()
+        )
+        assert page["offset"] == 999 and page["total"] == 1003
+        assert page["rows"] == [[PRIVATE_LABEL, 999], [PRIVATE_LABEL, 1000]]
+        for invalid in ({"offset": -1}, {"limit": 0}, {"limit": 501}):
+            assert (await client.get(path, params=invalid)).status_code == 422
+        assert excel_port.calls == [("read", BOOK, SHEET)]
+
+
 async def test_excel_rest_requires_authentication_and_only_inspects_metadata(
     excel_studio: Studio, excel_port: ExcelPort
 ) -> None:
