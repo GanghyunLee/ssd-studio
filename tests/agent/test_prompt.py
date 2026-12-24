@@ -195,15 +195,16 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
 def test_code_reviews_require_an_independent_subagent(kind: ProviderKind, dev: bool) -> None:
     prompt = system_prompt(kind, dev=dev)
     review = prompt.split("### Code review\n", 1)[1].split("## Proactiveness", 1)[0]
-    assert "Always delegate code reviews and pre-commit reviews" in review
+    assert "Always delegate code and pre-commit reviews" in review
     assert "an allowed subagent in a fresh context" in review
     assert "Self-review cannot substitute" in review
-    assert "may skip review unless the user requests one" in review
-    assert "read-only inspection of changes and callers without builds or tests" in review
-    assert "delegation is unavailable or review is incomplete" in review
-    assert "do not commit" in review
-    assert "fresh review" in review
-    assert "all Critical/Major findings are resolved" in review
+    assert "Docs/config/comment-only commits may skip review unless requested" in review
+    assert (
+        "Ask the subagent to inspect changes and callers without edits, builds or tests" in review
+    )
+    assert "If unable to delegate or finish the review, explain why and do not commit" in review
+    assert "fresh subagent review after fixes" in review
+    assert "Resolve all Critical/Major findings before committing" in review
 
 
 @pytest.mark.parametrize(
