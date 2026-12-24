@@ -532,7 +532,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 위 SQLite 경로에 저장한다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
-  - Run 한도는 2시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화에서는 Studio 도구 호출 50회와 Codex 자체 셸·파일 변경 합계 250회를 별도로 센다. 병렬로 실행한 명령도 각 1회로 센다. 위임·격리 실행과 대화 압축에는 자체 도구 한도를 적용하지 않는다. 승인·질문·계획 카드를 기다리는 시간도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
+  - Run 한도는 2시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화는 `codex_max_native_calls="unlimited"`로 자체 셸·파일 변경 횟수를 제한하지 않는다. Studio 도구는 Run당 50회까지 허용한다. 위임·격리 실행과 대화 압축에는 이 설정을 전달하지 않는다.
+  - Codex는 App Server의 `turn/completed` 상태로 성공과 실패를 구분한다. 사용자 중지나 시간 만료 시 진행 중인 턴에 `turn/interrupt`를 요청하고 응답이 없으면 연결을 닫는다. 승인·질문·계획 카드 대기도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
   - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. PATH의 Codex CLI와 그 CLI의 ChatGPT 로그인을 쓴다. Windows에서는 PATH의 `codex.exe` 또는 PATH의 `codex.cmd`와 함께 설치된 공식 npm 패키지의 `codex.exe`를 실행한다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.

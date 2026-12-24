@@ -1,3 +1,3 @@
 """SSD Studio: storage-domain agent workspace built on agent-loom."""
 
-__version__ = "0.0.44"
+__version__ = "0.0.45"

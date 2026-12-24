@@ -63,8 +63,6 @@ MAX_APPS = 8
 # 질문·계획 카드의 답을 기다리는 시간도 이 한도에 들어간다(별도 제한 시간 없음, docs 6.2).
 RUN_TIMEOUT = 7200.0
 MAX_STEPS = 50
-# Codex는 한 응답에서 여러 셸 명령을 병렬 실행하고 각각 별도 항목으로 보고한다.
-CODEX_MAX_NATIVE_CALLS = 250
 # Local LLM·OpenAI 호환(agent-loom Agent Loop)이 노출하는 권한 모드. 표시 이름은 agent-loom 기본값
 # ("일반", "모두 허용", "계획")이다. "계획"은 read_only 표식이 있는 Tool만 노출·실행하고, 계획을
 # 승인하면 이 목록에서 plan을 뺀 모드 중 하나로 같은 Run을 이어 간다.
@@ -267,7 +265,7 @@ def tool_profile(
             delegated_codex=delegated_codex,
             codex_native_access_only=codex,
             codex_native_access_allowed=_codex_native_access_allowed if codex else None,
-            codex_max_native_calls=CODEX_MAX_NATIVE_CALLS if codex else None,
+            codex_max_native_calls="unlimited" if codex else None,
         )
     return WebToolProfile(
         tools=ToolRegistry(tools),
