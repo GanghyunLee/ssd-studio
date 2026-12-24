@@ -81,8 +81,7 @@ export function AppShell() {
   const reviewScope = activeProject?.is_git ? scope : null;
   const [opened, setOpened] = useState<{ scope: string; view: "review" | "file" } | null>(null);
   const windows = useBootstrap().host.os.toLowerCase() === "windows";
-  const [ssdTab, setSsdTab] = useState<RightSidebarTab>("agent");
-  const rightTab = dev ? "files" : ssdTab;
+  const [rightTab, setRightTab] = useState<RightSidebarTab>("agent");
   const [files, setFiles] = useState<ReadonlyMap<string, WorkspaceFileTabs>>(() => new Map());
   const [fileSaveVersions, setFileSaveVersions] = useState<ReadonlyMap<string, number>>(() => new Map());
   const currentFiles = scope ? files.get(scope) : undefined;
@@ -96,7 +95,7 @@ export function AppShell() {
   const leftRef = usePanelRef();
   const rightRef = usePanelRef();
   const [columnWidth, setColumnWidth] = useState(() => window.innerWidth);
-  const widths = defaultColumnWidths(columnWidth, dev);
+  const widths = defaultColumnWidths(columnWidth);
   const groupRef = useGroupRef();
   const groupElement = useRef<HTMLDivElement>(null);
   const adjustedLayout = useRef(false);
@@ -109,10 +108,10 @@ export function AppShell() {
       const available = width - SEPARATOR_WIDTHS;
       if (width === previousWidth || available <= 0) return;
       previousWidth = width;
-      // Double-click resets to the current Studio's defaults even after a manual resize.
+      // Double-click resets to the viewport defaults even after a manual resize.
       setColumnWidth(width);
       if (adjustedLayout.current) return;
-      const sides = defaultColumnWidths(width, dev);
+      const sides = defaultColumnWidths(width);
       groupRef.current?.setLayout({
         left: 100 * sides.left / available,
         centre: 100 * (available - sides.left - sides.right) / available,
@@ -123,7 +122,7 @@ export function AppShell() {
     const observer = new ResizeObserver(applyDefaults);
     observer.observe(element);
     return () => observer.disconnect();
-  }, [dev, groupRef]);
+  }, [groupRef]);
   const [collapsed, setCollapsed] = useState<Record<CollapsiblePanel, boolean>>({
     left: false,
     right: false,
@@ -221,12 +220,7 @@ export function AppShell() {
   }
 
   return (
-    <ReviewTargetProvider onReveal={() => {
-      if (ssd) {
-        setSsdTab("agent");
-        rightRef.current?.expand();
-      }
-    }}>
+    <ReviewTargetProvider onReveal={() => { setRightTab("agent"); rightRef.current?.expand(); }}>
       <ShellContext.Provider value={shell}>
         <div className="ss-app">
           <TopBar
@@ -300,46 +294,23 @@ export function AppShell() {
               <Panel id="centre" className="ss-column ss-column--centre" minSize={CENTRE_MIN_WIDTH}>
                 <div id="ss-studio-panel-code" role="tabpanel"
                   aria-labelledby={`ss-studio-tab-${shellStudio}`}
-                  className="ss-code-workspace" hidden={!coding} inert={!coding} data-ssd={shellStudio === "ssd" || undefined}>
-                  <Group orientation="vertical" disabled={shellStudio === "ssd"}>
-                    <Panel id="dev-agent" className="ss-column" defaultSize="65%" minSize="30%" hidden={shellStudio === "ssd"}>
-                      {dev && edgeSuggestion && (
-                        <div className="ss-web-suggestion">
-                          <Button size="sm" variant="ghost" icon={<ExternalLink size={14} aria-hidden />}
-                            aria-haspopup="dialog" onClick={() => {
-                              setEdgeDialog({ ...edgeSuggestion, fromAgent: true });
-                              setEdgeSuggestion(null);
-                            }}>제안 주소 확인</Button>
-                          <IconButton size="sm" label="주소 제안 닫기" icon={<X size={14} aria-hidden />}
-                            onClick={clearEdgeSuggestion} />
-                        </div>
-                      )}
-                      <AgentSidebar dev selected={dev} onPreview={suggestEdgeAddress} onClearPreview={clearEdgeSuggestion}
-                        hidden={!dev} planHost={planHost} />
-                    </Panel>
-                    <Separator className="ss-separator ss-separator--horizontal" hidden={shellStudio === "ssd"}
-                      aria-label="에이전트와 터미널 높이 조절" />
-                    <Panel id="code-tools" minSize="18%">
-                      <div className="ss-centre-pane" ref={setCentrePane} data-review-open={reviewOpen || undefined}
-                        data-editor-open={fileOpen || undefined}>
-                        <TerminalWorkspace dev={shellStudio === "dev"} covered={!coding || covered} />
-                        {[...files].map(([editorScope, tabs]) => (
-                          <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={coding && fileOpen && editorScope === scope}
-                            onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal}
-                            onSaved={() => setFileSaveVersions((previous) =>
-                              new Map(previous).set(editorScope, (previous.get(editorScope) ?? 0) + 1))} />
-                        ))}
-                        {reviewOpen && activeProject && activeWorkspace && (
-                          <WorktreeReview
-                            key={reviewScope}
-                            project={activeProject}
-                            workspace={activeWorkspace}
-                            onClose={closeReview}
-                          />
-                        )}
-                      </div>
-                    </Panel>
-                  </Group>
+                  className="ss-centre-pane" ref={setCentrePane} hidden={!coding} inert={!coding} data-review-open={reviewOpen || undefined}
+                  data-editor-open={fileOpen || undefined}>
+                  <TerminalWorkspace dev={shellStudio === "dev"} covered={!coding || covered} />
+                  {[...files].map(([editorScope, tabs]) => (
+                    <WorkspaceFileEditor key={editorScope} tabs={tabs} visible={coding && fileOpen && editorScope === scope}
+                      onSelect={openFile} onClose={(path) => closeFile(editorScope, tabs, path)} onReturn={returnToTerminal}
+                      onSaved={() => setFileSaveVersions((previous) =>
+                        new Map(previous).set(editorScope, (previous.get(editorScope) ?? 0) + 1))} />
+                  ))}
+                  {reviewOpen && activeProject && activeWorkspace && (
+                    <WorktreeReview
+                      key={reviewScope}
+                      project={activeProject}
+                      workspace={activeWorkspace}
+                      onClose={closeReview}
+                    />
+                  )}
                 </div>
                 <div id="ss-studio-panel-db" role="tabpanel" aria-labelledby="ss-studio-tab-db"
                   className="ss-centre-pane" hidden={!db} inert={!db}>
@@ -366,9 +337,24 @@ export function AppShell() {
                 onResize={track("right", rightRef)}
               >
                 <div className="ss-studio-sidebar" hidden={!coding} inert={!coding}>
-                  <RightSidebar hidden={collapsed.right} filesOnly={dev} tab={rightTab} onSelect={setSsdTab}
-                    agent={<AgentSidebar selected={ssd} hidden={!ssd || collapsed.right || rightTab !== "agent"}
-                      planHost={planHost} />}
+                  {dev && edgeSuggestion && !collapsed.right && (
+                    <div className="ss-web-suggestion">
+                      <Button size="sm" variant="ghost" icon={<ExternalLink size={14} aria-hidden />}
+                        aria-haspopup="dialog" onClick={() => {
+                          setEdgeDialog({ ...edgeSuggestion, fromAgent: true });
+                          setEdgeSuggestion(null);
+                        }}>제안 주소 확인</Button>
+                      <IconButton size="sm" label="주소 제안 닫기" icon={<X size={14} aria-hidden />}
+                        onClick={clearEdgeSuggestion} />
+                    </div>
+                  )}
+                  <RightSidebar hidden={collapsed.right} dev={dev} tab={rightTab} onSelect={setRightTab}
+                    agent={<>
+                      <AgentSidebar dev selected={dev} onPreview={suggestEdgeAddress} onClearPreview={clearEdgeSuggestion}
+                        hidden={!dev || collapsed.right || rightTab !== "agent"} planHost={planHost} />
+                      <AgentSidebar selected={ssd} hidden={!ssd || collapsed.right || rightTab !== "agent"}
+                        planHost={planHost} />
+                    </>}
                     files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}
                       isGit={reviewScope !== null} savedVersion={(scope && fileSaveVersions.get(scope)) || 0}
                       visible={coding && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}

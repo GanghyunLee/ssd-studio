@@ -31,8 +31,6 @@ const routes = {
   },
   [`GET ${mainAgent}/runtime`]: { catalog: null },
   [`GET ${featureAgent}/runtime`]: { catalog: null },
-  [`GET ${mainWorkspace}/files`]: { entries: [], truncated: false },
-  [`GET ${featureWorkspace}/files`]: { entries: [], truncated: false },
   [`GET ${mainWorkspace}/files/status`]: [],
   [`GET ${featureWorkspace}/files/status`]: [],
 };
@@ -252,8 +250,10 @@ describe("AppShell", () => {
     await user.click(button);
     expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue(page);
     await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("tab", { name: "파일" }));
     preview("second", page);
-    await screen.findByRole("button", suggestion);
+    expect(await screen.findByRole("button", suggestion)).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "에이전트" }));
     await user.click(screen.getByRole("button", { name: "새 대화" }));
     expect(screen.queryByRole("button", suggestion)).toBeNull();
     await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
@@ -428,7 +428,11 @@ describe("AppShell", () => {
     const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
     const terminal = await screen.findByRole("tab", { name: /PowerShell/ });
     const xterm = FakeXTerm.last();
-    expect(screen.getByRole("tab", { name: "파일", selected: true })).toBeVisible();
+    expect(listFiles).not.toHaveBeenCalled();
+
+    screen.getByRole("tab", { name: "에이전트" }).focus();
+    await user.keyboard("{ArrowRight}");
+    expect(screen.getByRole("tab", { name: "파일" })).toHaveFocus();
     const docs = await screen.findByRole("button", { name: "docs" });
     expect(listFiles.mock.calls.map(([{ url }]) => url.searchParams.get("path"))).toEqual([""]);
     await user.click(docs);
@@ -440,7 +444,11 @@ describe("AppShell", () => {
     expect(new URLSearchParams(opened?.search).get("path")).toBe(path);
     expect(screen.queryByRole("region", { name: "터미널" })).toBeNull();
     expect(xterm.disposed).toBe(false);
+    expect(screen.queryByRole("textbox", { name: "메시지 입력" })).toBeNull();
+
+    await user.click(screen.getByRole("tab", { name: "에이전트" }));
     expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBe(composer);
+    await user.click(screen.getByRole("tab", { name: "파일" }));
     expect(docs).toHaveAttribute("aria-expanded", "true");
     await user.click(screen.getByRole("button", { name: "파일 트리 새로 고침" }));
     await waitFor(() => expect(listFiles).toHaveBeenCalledTimes(4));
@@ -623,40 +631,37 @@ describe("AppShell", () => {
     await user.click(await screen.findByRole("button", { name: "readme.md" }));
     expect(await screen.findByRole("textbox", { name: "파일 내용" })).toHaveValue("# 파일");
     expect(screen.queryByRole("region", { name: "계획 크게 보기" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "에이전트" }));
     await user.click(opener);
     expect(screen.getByRole("region", { name: "계획 크게 보기" })).toHaveTextContent("대기 중");
     expect(screen.queryByRole("region", { name: "파일 편집기" })).toBeNull();
     expect(cancelled).not.toHaveBeenCalled();
   });
 
-  it("keeps Dev chat above the shared terminal and SSD chat on the right", async () => {
+  it("uses the full centre for the shared terminal and the right sidebar for Dev and SSD chat", async () => {
     const user = userEvent.setup();
     selectMain();
     renderStudio(<AppShell />, { routes });
     const dev = screen.getByRole("tabpanel", { name: "Dev Studio" });
-    const composer = await within(dev).findByRole("textbox", { name: "메시지 입력" });
+    const terminal = within(dev).getByRole("region", { name: "터미널" });
+    expect(terminal.closest("[data-panel]")).toHaveAttribute("id", "centre");
+    expect(within(dev).queryByRole("separator")).toBeNull();
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    expect(composer.closest("[data-panel]")).toHaveAttribute("id", "right");
     await waitFor(() => expect(composer).toBeEnabled());
     composer.focus();
     await user.keyboard("draft");
     expect(composer).toHaveValue("draft");
-    const terminal = within(dev).getByRole("region", { name: "터미널" });
-    const separator = within(dev).getByRole("separator", { name: "에이전트와 터미널 높이 조절" });
-    expect(composer.closest("[data-panel]")).toHaveAttribute("id", "dev-agent");
-    expect(terminal.closest("[data-panel]")).toHaveAttribute("id", "code-tools");
-    expect(screen.getByRole("tab", { name: "파일", selected: true }).closest("[data-panel]")).toHaveAttribute("id", "right");
-    expect(screen.queryByRole("tab", { name: "에이전트" })).toBeNull();
-    await user.click(screen.getByRole("tab", { name: "파일" }));
-    await user.keyboard("{Enter}");
+
     await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
-    expect(screen.getByRole("tab", { name: "에이전트", selected: true })).toBeVisible();
-    expect(separator).not.toBeVisible();
-    expect(composer.closest("[data-panel]")).toHaveAttribute("hidden");
-    expect(screen.getByRole("complementary", { name: "에이전트" }).closest("[data-panel]")).toHaveAttribute("id", "right");
     expect(screen.getByRole("region", { name: "터미널" })).toBe(terminal);
+    const ssd = screen.getByRole("complementary", { name: "에이전트" });
+    expect(ssd.closest("[data-panel]")).toHaveAttribute("id", "right");
+    expect(ssd).not.toContainElement(composer);
+
     await user.click(screen.getByRole("tab", { name: "Dev Studio" }));
     expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBe(composer);
     expect(composer).toHaveValue("draft");
-    expect(separator).toBeVisible();
     expect(screen.getByRole("region", { name: "터미널" })).toBe(terminal);
     expect(screen.queryByRole("region", { name: "실행 파일" })).not.toBeInTheDocument();
     expect(screen.queryByRole("button", { name: /실행 파일 패널/ })).not.toBeInTheDocument();
@@ -893,9 +898,8 @@ describe("AppShell", () => {
     expect(screen.getByRole("heading", { name: "에이전트" })).toHaveFocus();
   });
 
-  it.each(["Dev", "SSD"])("keeps the socket and restores plan focus with the %s sidebar collapsed", async (studio) => {
+  it.each(["Dev", "SSD"])("keeps the terminal socket and restores focus with the %s sidebar collapsed", async (studio) => {
     const dev = studio === "Dev";
-    const sidebar = dev ? "파일" : "에이전트";
     const user = userEvent.setup();
     selectMain();
     FakeWebSocket.reset();
@@ -938,8 +942,7 @@ describe("AppShell", () => {
     expect(xterm.disposed).toBe(false);
     expect(socket!.readyState).toBe(1);
 
-    const opener = screen.getByRole("button", { name: "크게 보기" });
-    const collapse = screen.getByRole("button", { name: `${sidebar} 패널 닫기` });
+    const collapse = screen.getByRole("button", { name: "에이전트 패널 닫기" });
     collapse.focus();
     await user.keyboard("{Enter}");
     const panel = container.querySelector<HTMLDivElement>("#right[data-panel]")!;
@@ -947,9 +950,9 @@ describe("AppShell", () => {
     const notifyResize = resize.get(panel);
     expect(notifyResize).toBeDefined();
     act(() => notifyResize?.());
-    const toggle = await screen.findByRole("button", { name: `${sidebar} 패널 열기` });
+    const toggle = await screen.findByRole("button", { name: "에이전트 패널 열기" });
     await user.click(within(screen.getByRole("region", { name: "계획 크게 보기" })).getByRole("button", { name: "닫기" }));
-    expect(dev ? opener : toggle).toHaveFocus();
+    expect(toggle).toHaveFocus();
     expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
     expect(FakeXTerm.last()).toBe(xterm);
     expect(xterm.disposed).toBe(false);

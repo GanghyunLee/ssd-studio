@@ -627,14 +627,6 @@
   background: var(--ss-bg-raised);
 }
 
-.ss-code-workspace:not([data-ssd]) .ss-terminal-empty .ss-empty {
-  padding: var(--ss-space-3);
-}
-
-.ss-code-workspace:not([data-ssd]) .ss-terminal-empty .ss-empty__icon {
-  display: none;
-}
-
 .ss-quickstart {
   --ss-loc: var(--ss-loc-local);
   --ss-loc-soft: var(--ss-loc-local-soft);

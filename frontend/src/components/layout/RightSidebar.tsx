@@ -13,19 +13,18 @@ export function rightSidebarTabId(tab: RightSidebarTab): string {
   return `ss-right-tab-${tab}`;
 }
 
-export function RightSidebar({ hidden, filesOnly, tab, onSelect, agent, files }: {
+export function RightSidebar({ hidden, dev, tab, onSelect, agent, files }: {
   hidden: boolean;
-  filesOnly: boolean;
+  dev: boolean;
   tab: RightSidebarTab;
   onSelect: (tab: RightSidebarTab) => void;
   agent: ReactNode;
   files: ReactNode;
 }) {
-  const activity = useAgentActivity();
+  const activity = useAgentActivity(dev);
   const awaiting = tab === "files" && [...activity.values()].some(({ status }) => status === "awaiting_user");
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    if (filesOnly) return;
     let next: RightSidebarTab;
     switch (event.key) {
       case "ArrowLeft":
@@ -49,7 +48,7 @@ export function RightSidebar({ hidden, filesOnly, tab, onSelect, agent, files }:
   return (
     <div className="ss-right-sidebar" hidden={hidden}>
       <div className="ss-right-sidebar__tabs" role="tablist" aria-label="오른쪽 패널">
-        {tabs.map(({ id, label, Icon }) => filesOnly && id === "agent" ? null : (
+        {tabs.map(({ id, label, Icon }) => (
           <button
             key={id}
             type="button"

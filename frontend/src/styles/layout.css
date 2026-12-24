@@ -283,7 +283,6 @@
   min-height: 0;
 }
 
-.ss-code-workspace,
 .ss-panel-group {
   height: 100%;
 }
@@ -303,15 +302,6 @@
 
 .ss-column--centre {
   background: var(--ss-bg-raised);
-}
-
-#dev-agent {
-  background: var(--ss-bg);
-}
-
-/* Override the split's inline flex share without losing the user's Dev layout. */
-.ss-code-workspace[data-ssd] #code-tools {
-  flex-grow: 1 !important;
 }
 
 .ss-centre-pane {
@@ -346,10 +336,6 @@
   width: 1px;
 }
 
-.ss-separator--horizontal {
-  height: 1px;
-}
-
 .ss-separator::after {
   content: "";
   position: absolute;
@@ -360,10 +346,6 @@
 
 .ss-separator--vertical::after {
   inset: 0 -1px;
-}
-
-.ss-separator--horizontal::after {
-  inset: -1px 0;
 }
 
 .ss-separator[data-separator="hover"]::after,

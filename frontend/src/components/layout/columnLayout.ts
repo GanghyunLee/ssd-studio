@@ -3,8 +3,9 @@ export const LEFT_MIN_WIDTH = 200;
 export const RIGHT_MIN_WIDTH = 300;
 export const SEPARATOR_WIDTHS = 2; // Two 1px separators.
 
-export function defaultColumnWidths(viewport: number, dev = false) {
-  const preferred = { left: 290, right: dev ? 320 : 535 };
+const preferred = { left: 290, right: 535 };
+
+export function defaultColumnWidths(viewport: number) {
   const spare = viewport - SEPARATOR_WIDTHS - CENTRE_MIN_WIDTH - LEFT_MIN_WIDTH - RIGHT_MIN_WIDTH;
   const leftGrowth = preferred.left - LEFT_MIN_WIDTH;
   const rightGrowth = preferred.right - RIGHT_MIN_WIDTH;
