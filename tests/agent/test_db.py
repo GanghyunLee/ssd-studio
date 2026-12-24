@@ -13,7 +13,7 @@ import pytest
 from agent_core import ToolContext, ToolError
 from pydantic import SecretStr, ValidationError
 
-from ssd_studio.agent import db_network, mount
+from ssd_studio.agent import network
 from ssd_studio.agent.db import DbPlan, DbTool
 from ssd_studio.agent.prompt import db_system_prompt
 from ssd_studio.errors import UnavailableError
@@ -52,15 +52,6 @@ SOURCE = {**PROFILE, "password": PASSWORD}
 CONNECT = {"revision": 1, "password": PASSWORD}
 SAVE = {**CONNECT, "save_password": True}
 SQL = "select id from orders where qty > 1"
-
-
-@pytest.fixture(autouse=True)
-def isolated_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
-    def path() -> Path:
-        return tmp_path / "network.json"
-
-    monkeypatch.setattr(mount, "default_settings_path", path)
-    monkeypatch.setattr(db_network, "default_settings_path", path)
 
 
 @pytest.fixture(autouse=True)
@@ -1086,7 +1077,7 @@ async def test_network_ui_and_per_connection_policy(
         },
     )
     source = DbSourceInput.model_validate(SOURCE)
-    resolve = db_network.db_network
+    resolve = network.db_network
     assert resolve(source).proxy == "http://system:8080"
     for patch in ({"host": "foo.internal"}, {"host": "10.1.2.3"}, {"port": 3307}, {"host": "::1"}):
         assert resolve(source.model_copy(update=patch)).proxy is None
@@ -1169,17 +1160,18 @@ def test_system_environment_bypass_and_ca(monkeypatch: pytest.MonkeyPatch) -> No
     from agent_network import NetworkSettings
 
     source = DbSourceInput.model_validate(SOURCE)
+    monkeypatch.setattr("agent_network.system._windows_proxies", lambda: {})
     monkeypatch.delenv("https_proxy", raising=False)
     monkeypatch.delenv("no_proxy", raising=False)
     monkeypatch.setenv("HTTPS_PROXY", "http://example-proxy:3128")
     monkeypatch.setenv("NO_PROXY", "hidden.example:3306")
-    assert db_network.db_network(source).proxy is None
+    assert network.db_network(source).proxy is None
     monkeypatch.setenv("NO_PROXY", "other.example")
-    assert db_network.db_network(source).proxy == "http://example-proxy:3128"
+    assert network.db_network(source).proxy == "http://example-proxy:3128"
     context = Mock()
     monkeypatch.setattr(ssl, "create_default_context", Mock(return_value=context))
     pem = Path(certifi.where())
-    monkeypatch.setattr(db_network, "settings", lambda: NetworkSettings(ca_bundle=pem))
-    assert db_network.db_network(source).ssl_context is context
+    monkeypatch.setattr(network, "settings", lambda: NetworkSettings(ca_bundle=pem))
+    assert network.db_network(source).ssl_context is context
     context.load_default_certs.assert_called_once()
     context.load_verify_locations.assert_called_once_with(cafile=pem)

@@ -1,6 +1,5 @@
 """Only metadata and draft creation are available to DB Studio conversations."""
 
-import asyncio
 import json
 from itertools import groupby
 from pathlib import Path
@@ -11,7 +10,6 @@ from agent_server.auth import Authenticator
 from fastapi import FastAPI
 from pydantic import BaseModel, ConfigDict, Field
 
-from ssd_studio.agent import db_network
 from ssd_studio.agent.hub import LocalTargets
 from ssd_studio.agent.planner import PlannerHub
 from ssd_studio.agent.prompt import db_system_prompt
@@ -211,7 +209,6 @@ class DbHub(PlannerHub):
     ) -> FastAPI:
         make_private_dir(self._cwd)
         tool = DbTool(self._db, self._services.workspace_files, workspace)
-        network = await asyncio.to_thread(db_network.settings)
         return await self._planner_app(
-            config, label, str(self._cwd), tool, db_system_prompt(config.kind), network=network
+            config, label, str(self._cwd), tool, db_system_prompt(config.kind)
         )

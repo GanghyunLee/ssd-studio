@@ -36,6 +36,7 @@ from starlette.types import ASGIApp
 from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.delegation import CODEX_REVIEW_PROMPT, CodexDelegateTaskTool
+from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.prompt import system_prompt
 from ssd_studio.agent.providers import (
     FILE_NAME,
@@ -504,6 +505,7 @@ class AgentHub:
         services = self._services
         # Tool의 approval()이 루프에서 블로킹 탐지를 일으키지 않게 실행 환경을 미리 탐지해 둔다.
         await asyncio.to_thread(services.environments.detect)
+        network = await asyncio.to_thread(network_settings)
         scope = WorkspaceScope(
             services, project.id, workspace.id, workspace.path, self.terminal_inputs
         )
@@ -528,7 +530,7 @@ class AgentHub:
             self.providers.path,
             local_targets={id_: label for id_, (label, _) in local_targets.items()},
             codex_child_cli=codex_child_cli,
-        )
+        ).model_copy(update={"network": network})
         profile = tool_profile(
             config,
             scope,

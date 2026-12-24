@@ -1,4 +1,4 @@
-"""Adapt the shared Agent Loom network policy to native database connections."""
+"""Load the shared Studio network policy and adapt it to native database connections."""
 
 import httpx2
 from agent_network import NetworkSettings, default_settings_path, load_network_settings

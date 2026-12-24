@@ -23,12 +23,12 @@ from starlette.requests import HTTPConnection
 from starlette.types import ASGIApp, Receive, Scope, Send
 
 from ssd_studio.agent.db import DbHub
-from ssd_studio.agent.db_network import db_network
-from ssd_studio.agent.db_network import settings as network_settings
 from ssd_studio.agent.excel import ExcelHub
 from ssd_studio.agent.gateway_budget import GatewayBudget, GatewayBudgetReader
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
+from ssd_studio.agent.network import db_network
+from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
 from ssd_studio.api.db import db_router
 from ssd_studio.api.errors import error_response

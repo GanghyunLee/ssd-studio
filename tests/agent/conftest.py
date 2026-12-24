@@ -41,6 +41,7 @@ from agent_server.settings import ServerSettings
 from fastapi import FastAPI
 
 from ssd_studio.agent import hub as hub_module
+from ssd_studio.agent import mount, network
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL, install_agent
 from ssd_studio.agent.scope import WorkspaceScope
@@ -400,6 +401,15 @@ class World:
     exec: FakeExec
     environments: FakeEnvironments
     scope: WorkspaceScope
+
+
+@pytest.fixture(autouse=True)
+def isolated_network(tmp_path: Path, monkeypatch: pytest.MonkeyPatch) -> None:
+    def path() -> Path:
+        return tmp_path / "network.json"
+
+    monkeypatch.setattr(mount, "default_settings_path", path)
+    monkeypatch.setattr(network, "default_settings_path", path)
 
 
 @pytest.fixture

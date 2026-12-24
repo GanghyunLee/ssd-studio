@@ -1602,8 +1602,11 @@ GET/PUT /api/settings/network를 사용한다. 설정은 agent-loom 기본 netwo
 프록시 비밀은 반환하지 않는다. 시스템 모드가 기본이고 수동 프록시·제외 목록·직접 연결,
 시스템 CA 및 추가 PEM을 선택할 수 있다. DB는 새 연결마다 다시 읽는다. TLS에는 HTTPS,
 일반 연결에는 HTTP 경로를 우선하며 하나만 있으면 해당 프록시를 쓴다. 프록시 제외는
-실제 호스트와 포트를 기준으로 판정한다. 새 DB 에이전트의 Claude·Local·OpenAI 호환 런타임에도
-적용한다. 기존 런타임에 반영하려면 재시작한다. Codex CLI는 실행 환경의 설정을 따른다.
+실제 호스트와 포트를 기준으로 판정한다. Windows 시스템 모드에서는 프록시 서버를 환경 변수에서
+우선 선택하되, 활성 Windows 프록시의 예외 목록(ProxyOverride), 환경 변수 NO_PROXY,
+앱의 추가 제외 주소를 모두 적용한다. SSD·DB·Excel Studio에서 새 Claude·Local·OpenAI 호환
+런타임을 만들 때 같은 설정 파일을 읽는다. 기존 런타임에 반영하려면 재시작한다.
+Codex CLI는 실행 환경의 설정을 따른다.
 
 ### 12.4 실행 계획과 관계도
 

@@ -11,13 +11,13 @@ from agent_core import (
     Tool,
     ToolRegistry,
 )
-from agent_network import NetworkSettings
 from agent_openai import LocalLLMRuntime, load_local_llm_config
 from agent_server.app import create_app
 from agent_server.composition import ComposedService, WebToolProfile, build_agent_service
 from fastapi import FastAPI
 
 from ssd_studio.agent.hub import AgentHub, provider_settings
+from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.providers import (
     ClaudeProvider,
     CodexProvider,
@@ -40,8 +40,6 @@ class PlannerHub(AgentHub):
         cwd: str,
         tool: Tool[Any],
         prompt: str,
-        *,
-        network: NetworkSettings | None = None,
     ) -> FastAPI:
         tools = [tool]
         registry = ToolRegistry(tools)
@@ -49,7 +47,7 @@ class PlannerHub(AgentHub):
         settings = provider_settings(config, label, cwd, self.providers.path).model_copy(
             update={
                 "system_prompt": prompt,
-                **({"network": network} if network is not None else {}),
+                "network": await asyncio.to_thread(network_settings),
                 "interactive_tools": ["none"],
                 "tool_permission_modes": ["default"],
             }
