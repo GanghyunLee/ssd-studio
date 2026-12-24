@@ -3,6 +3,7 @@ import type { SettingsTarget } from "../settings/SettingsDialog";
 
 export interface ShellActions {
   dev?: boolean;
+  openTerminalLink?: (url: string) => void;
   openSettings: (target?: SettingsTarget) => void;
 }
 

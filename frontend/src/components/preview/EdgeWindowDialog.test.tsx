@@ -6,10 +6,10 @@ import { EdgeWindowDialog } from "./EdgeWindowDialog";
 
 const path = "/api/studio/preview/edge";
 
-function setup(suggestion?: string) {
+function setup(initialUrl = "") {
   const onClose = vi.fn();
   const post = vi.fn(() => jsonResponse(undefined, 204));
-  renderStudio(<EdgeWindowDialog suggestion={suggestion} onClose={onClose} />, {
+  renderStudio(<EdgeWindowDialog initialUrl={initialUrl} onClose={onClose} />, {
     routes: { ["POST " + path]: post },
   });
   const input = screen.getByRole("textbox", { name: "웹 주소" });

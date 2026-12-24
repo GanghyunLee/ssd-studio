@@ -502,12 +502,11 @@
   margin-top: var(--ss-space-2);
 }
 
-.ss-edge-toggle {
-  flex: none;
-}
-
-@media (max-width: 940px) {
-  .ss-edge-toggle span {
-    display: none;
-  }
+.ss-web-suggestion {
+  display: flex;
+  align-items: center;
+  justify-content: space-between;
+  padding: var(--ss-space-1) var(--ss-space-2);
+  border-bottom: 1px solid var(--ss-border);
+  background: var(--ss-bg-raised);
 }

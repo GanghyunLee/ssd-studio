@@ -2,11 +2,12 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { Unplug } from "lucide-react";
-import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Terminal } from "../../api";
 import { TerminalSocket, type TerminalConnectionState } from "../../api/terminalSocket";
 import type { ResolvedTheme } from "../../state/preferences";
 import { sessionCheckFor, useStudioDeps } from "../../state/StudioContext";
+import { ShellContext } from "../layout/shellContext";
 import { isTerminalReply, ReplayGuard } from "./terminalInput";
 import { TERMINAL_FONT_FAMILY, xtermTheme } from "./xtermTheme";
 
@@ -62,6 +63,11 @@ export interface TerminalViewProps {
 export function TerminalView(props: TerminalViewProps) {
   const { terminal, querySocketUrl, active, focusRequest, fontSize, theme } = props;
   const { api, createSocket, session } = useStudioDeps();
+  const openTerminalLink = useContext(ShellContext)?.openTerminalLink;
+  const openLink = useEffectEvent((uri: string) => {
+    if (openTerminalLink) openTerminalLink(uri);
+    else window.open(uri, "_blank", "noopener,noreferrer");
+  });
   const containerRef = useRef<HTMLDivElement>(null);
   const passwordRef = useRef<HTMLInputElement>(null);
   const hadPassword = useRef(false);
@@ -98,7 +104,7 @@ export function TerminalView(props: TerminalViewProps) {
     xterm.loadAddon(
       new WebLinksAddon((event, uri) => {
         event.preventDefault();
-        window.open(uri, "_blank", "noopener,noreferrer");
+        openLink(uri);
       }),
     );
     xterm.open(container);
@@ -225,6 +231,18 @@ export function TerminalView(props: TerminalViewProps) {
       fitRef.current = null;
     };
   }, [terminal.id, querySocketUrl, api, createSocket, session]);
+
+  // OSC 8 links (labels with a hidden destination) bypass WebLinksAddon.
+  useEffect(() => {
+    const xterm = xtermRef.current;
+    if (!xterm) return;
+    xterm.options.linkHandler = openTerminalLink ? {
+      activate: (event, uri) => {
+        event.preventDefault();
+        openTerminalLink(uri);
+      },
+    } : null;
+  }, [openTerminalLink, terminal.id, querySocketUrl, api, createSocket, session]);
 
   useEffect(() => {
     const xterm = xtermRef.current;

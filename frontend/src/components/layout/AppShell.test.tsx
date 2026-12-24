@@ -154,7 +154,7 @@ describe("AppShell", () => {
     const dev = screen.getByRole("tab", { name: "Dev Studio", selected: true });
     expect(dev.querySelector("svg.lucide-code-xml")).toBeVisible();
     expect(screen.getByRole("tabpanel", { name: "Dev Studio" })).toBeVisible();
-    expect(screen.getByRole("button", { name: "Edge 새 창" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "Edge 새 창" })).toBeNull();
     expect(document.querySelector("iframe")).toBeNull();
     const ssd = screen.getByRole("tab", { name: "SSD Studio" });
     await user.click(ssd);
@@ -241,23 +241,21 @@ describe("AppShell", () => {
     preview("failed", page, "r1", true);
     preview("first", page);
     preview("first", "http://localhost:4173/duplicate");
-    const button = screen.getByRole("button", { name: "Edge 새 창" });
-    await waitFor(() => expect(button).toHaveTextContent("제안"));
+    const suggestion = { name: "제안 주소 확인" };
+    const button = await screen.findByRole("button", suggestion);
     expect(screen.queryByRole("dialog")).toBeNull();
+    expect(screen.queryByRole("button", { name: "Edge 새 창" })).toBeNull();
     await user.click(button);
     expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue(page);
     await user.keyboard("{Escape}");
     preview("second", page);
-    await waitFor(() => expect(button).toHaveTextContent("제안"));
+    await screen.findByRole("button", suggestion);
     await user.click(screen.getByRole("button", { name: "새 대화" }));
-    expect(button).not.toHaveTextContent("제안");
-    await user.click(button);
-    expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue("");
-    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("button", suggestion)).toBeNull();
     await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
     preview("hidden", "http://localhost:4173/hidden");
     await user.click(screen.getByRole("tab", { name: "Dev Studio" }));
-    expect(screen.getByRole("button", { name: "Edge 새 창" })).not.toHaveTextContent("제안");
+    expect(screen.queryByRole("button", suggestion)).toBeNull();
   });
 
   it("keeps Dev and SSD drafts isolated and shares only the requested URL without query or hash", async () => {
@@ -265,6 +263,7 @@ describe("AppShell", () => {
     selectMain();
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
+      "GET /api/studio/terminals": [terminalFixture()],
       "GET /agent/w1/claude/api/runtime": { catalog: null },
     } });
     const composer = () => screen.getByRole("textbox", { name: "메시지 입력" });
@@ -273,15 +272,25 @@ describe("AppShell", () => {
     composer().focus();
     await user.keyboard("수정 요청");
     expect(composer()).toHaveValue("수정 요청");
-    await user.click(screen.getByRole("button", { name: "Edge 새 창" }));
-    fireEvent.change(screen.getByRole("textbox", { name: "웹 주소" }), {
-      target: { value: "https://test.example.com/app?code=secret#token" },
-    });
+    await screen.findByRole("tab", { name: /PowerShell/ });
+    const terminal = FakeXTerm.last();
+    const url = "https://test.example.com/app?code=secret#token";
+    const osc = terminal.options.linkHandler as { activate: (event: MouseEvent, url: string) => void };
+    act(() => osc.activate(new MouseEvent("click"), "https://intranet/"));
+    expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue("https://intranet/");
+    await user.keyboard("{Escape}");
+    act(() => terminal.openLink!(new MouseEvent("click"), url));
+    expect(screen.getByRole("textbox", { name: "웹 주소" })).toHaveValue(url);
     await user.click(await screen.findByRole("button", { name: "주소 첨부" }));
     expect(composer()).toHaveValue("수정 요청\n\nhttps://test.example.com/app");
     expect(calls.some(({ path }) => path.startsWith("/agent/"))).toBe(false);
     await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
     await waitFor(() => expect(composer()).toHaveValue(""));
+    expect(terminal.options.linkHandler).toBeNull();
+    const open = vi.spyOn(window, "open").mockReturnValue(null);
+    act(() => terminal.openLink!(new MouseEvent("click"), url));
+    expect(open).toHaveBeenCalledWith(url, "_blank", "noopener,noreferrer");
+    expect(screen.queryByRole("dialog")).toBeNull();
     composer().focus();
     await user.keyboard("다른 초안");
     expect(composer()).toHaveValue("다른 초안");
@@ -604,7 +613,7 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: "파일" })).toHaveFocus();
   });
 
-  it("keeps the plan and pending request across the Edge dialog and file editor", async () => {
+  it("keeps the plan and pending request across the file editor", async () => {
     const user = userEvent.setup();
     const { startPlan, cancelled } = renderPlanRun({
       [`GET ${mainWorkspace}/files`]: {
@@ -613,9 +622,6 @@ describe("AppShell", () => {
       [`GET ${mainWorkspace}/file`]: { path: "readme.md", text: "# 파일", version: "v1" },
     });
     const { opener } = await startPlan(user);
-    await user.click(screen.getByRole("button", { name: "Edge 새 창" }));
-    expect(screen.getByRole("dialog", { name: "Microsoft Edge 새 창" })).toBeVisible();
-    await user.keyboard("{Escape}");
     expect(screen.getByRole("region", { name: "계획 크게 보기" })).toBeInTheDocument();
     await user.click(screen.getByRole("tab", { name: "파일" }));
     await user.click(await screen.findByRole("button", { name: "readme.md" }));

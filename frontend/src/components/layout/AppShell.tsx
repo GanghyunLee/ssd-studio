@@ -1,4 +1,4 @@
-import { Download, ExternalLink, FilePenLine, GitCompareArrows } from "lucide-react";
+import { Download, ExternalLink, FilePenLine, GitCompareArrows, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import {
   Group,
@@ -24,8 +24,7 @@ import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { WorktreeReview } from "../review/WorktreeReview";
 import { SettingsDialog, type SettingsTarget } from "../settings/SettingsDialog";
 import { TerminalWorkspace } from "../terminal/TerminalWorkspace";
-import { Button } from "../ui/Button";
-import { useNotify } from "../ui/Toasts";
+import { Button, IconButton } from "../ui/Button";
 import { RightSidebar, rightSidebarTabId, type RightSidebarTab } from "./RightSidebar";
 import { ShellContext, type ShellActions } from "./shellContext";
 import { TopBar, type StudioTab } from "./TopBar";
@@ -70,7 +69,7 @@ export function AppShell() {
   const coding = dev || ssd;
   // Remember which shell is mounted while a specialised workspace covers it.
   const [shellStudio, setShellStudio] = useState<"dev" | "ssd">("dev");
-  const [edgeDialog, setEdgeDialog] = useState<{ scope: string | null; url?: string } | null>(null);
+  const [edgeDialog, setEdgeDialog] = useState<{ scope: string | null; url: string; fromAgent?: boolean } | null>(null);
   const [edgeSuggestion, setEdgeSuggestion] = useState<{ scope: string; url: string } | null>(null);
   const db = studio === "db";
   const excel = studio === "excel";
@@ -81,7 +80,6 @@ export function AppShell() {
     : null;
   const reviewScope = activeProject?.is_git ? scope : null;
   const [opened, setOpened] = useState<{ scope: string; view: "review" | "file" } | null>(null);
-  const notify = useNotify();
   const windows = useBootstrap().host.os.toLowerCase() === "windows";
   const [rightTab, setRightTab] = useState<RightSidebarTab>("agent");
   const [files, setFiles] = useState<ReadonlyMap<string, WorkspaceFileTabs>>(() => new Map());
@@ -135,8 +133,12 @@ export function AppShell() {
   }, [projects, workspaces]);
 
   const shell = useMemo<ShellActions>(
-    () => ({ dev, openSettings: (target = "general") => setSettings(target) }),
-    [dev],
+    () => ({
+      dev,
+      openSettings: (target = "general") => setSettings(target),
+      openTerminalLink: dev && windows ? (url) => setEdgeDialog({ scope, url }) : undefined,
+    }),
+    [dev, windows, scope],
   );
 
   function closeReview() {
@@ -149,7 +151,6 @@ export function AppShell() {
   function suggestEdgeAddress(url: string) {
     if (!dev || !scope || !windows) return;
     setEdgeSuggestion({ scope, url });
-    notify.info("에이전트가 웹 주소를 제안했습니다. 상단의 Edge 새 창에서 확인하세요.");
   }
 
   function openFile(path: string) {
@@ -227,16 +228,6 @@ export function AppShell() {
                   변경분
                 </Button>
               )}
-              {dev && windows && <Button
-                className="ss-edge-toggle" size="sm" variant={edgeSuggestion ? "primary" : "secondary"}
-                icon={<ExternalLink size={15} aria-hidden />} aria-haspopup="dialog"
-                aria-label="Edge 새 창" title={edgeSuggestion ? "에이전트가 제안한 주소 확인" : "Microsoft Edge 새 창"}
-                onClick={() => {
-                  setEdgeDialog({ scope, url: edgeSuggestion?.url });
-                  setEdgeSuggestion(null);
-                }}>
-                Edge 새 창{edgeSuggestion && " · 제안"}
-              </Button>}
               {scope && currentFiles && (
                 <Button ref={fileToggle} className="ss-editor-toggle" size="sm" variant={fileOpen ? "primary" : "secondary"}
                   icon={<FilePenLine size={15} aria-hidden />} aria-label="파일 편집기" title="파일 편집기"
@@ -317,6 +308,17 @@ export function AppShell() {
                 <div className="ss-studio-sidebar" hidden={!coding} inert={!coding}>
                   <RightSidebar hidden={collapsed.right} tab={rightTab} onSelect={setRightTab}
                     agent={<>
+                      {dev && edgeSuggestion && (
+                        <div className="ss-web-suggestion">
+                          <Button size="sm" variant="ghost" icon={<ExternalLink size={14} aria-hidden />}
+                            aria-haspopup="dialog" onClick={() => {
+                              setEdgeDialog({ ...edgeSuggestion, fromAgent: true });
+                              setEdgeSuggestion(null);
+                            }}>제안 주소 확인</Button>
+                          <IconButton size="sm" label="주소 제안 닫기" icon={<X size={14} aria-hidden />}
+                            onClick={clearEdgeSuggestion} />
+                        </div>
+                      )}
                       <AgentSidebar dev selected={dev} onPreview={suggestEdgeAddress} onClearPreview={clearEdgeSuggestion}
                         hidden={!dev || collapsed.right || rightTab !== "agent"} planHost={planHost} />
                       <AgentSidebar selected={ssd} hidden={!ssd || collapsed.right || rightTab !== "agent"}
@@ -335,7 +337,7 @@ export function AppShell() {
             </Group>
           </div>
         </div>
-        {edgeDialog && <EdgeWindowDialog suggestion={edgeDialog.url} workspaceId={activeWorkspace?.id}
+        {edgeDialog && <EdgeWindowDialog initialUrl={edgeDialog.url} fromAgent={edgeDialog.fromAgent} workspaceId={activeWorkspace?.id}
           onClose={() => setEdgeDialog(null)} />}
         {settings && <SettingsDialog initialTarget={settings} onClose={() => setSettings(null)} updates={updates} />}
       </ShellContext.Provider>

@@ -36,15 +36,16 @@ function destination(value: string): URL | string {
   }
 }
 
-export function EdgeWindowDialog({ suggestion, workspaceId, onClose }: {
-  suggestion?: string;
+export function EdgeWindowDialog({ initialUrl, fromAgent, workspaceId, onClose }: {
+  initialUrl: string;
+  fromAgent?: boolean;
   workspaceId?: string;
   onClose: () => void;
 }) {
   const api = useApi();
   const target = useReviewTarget();
   const formId = useId();
-  const [value, setValue] = useState(suggestion ?? "");
+  const [value, setValue] = useState(initialUrl);
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
   const url = destination(value);
@@ -79,7 +80,7 @@ export function EdgeWindowDialog({ suggestion, workspaceId, onClose }: {
 
   return (
     <Dialog title="Microsoft Edge 새 창" onClose={onClose} closeDisabled={busy}
-      description={suggestion
+      description={fromAgent
         ? "에이전트가 제안한 주소입니다. 연결할 서버를 확인한 뒤 여세요."
         : "로컬 개발 서버나 배포한 사이트를 설치된 Edge에서 엽니다. 사내 로그인과 팝업은 Edge에서 진행하세요."}
       footer={<>

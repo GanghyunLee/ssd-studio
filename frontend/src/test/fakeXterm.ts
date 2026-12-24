@@ -16,6 +16,7 @@ export class Terminal {
   resets = 0;
   textarea: HTMLTextAreaElement | null = null;
   disposed = false;
+  openLink?: (event: MouseEvent, url: string) => void;
   private readonly pendingCallbacks: Array<() => void> = [];
   private readonly dataListeners = new Set<Listener<string>>();
 
@@ -105,6 +106,9 @@ export class FitAddon {
 }
 
 export class WebLinksAddon {
-  activate(): void {}
+  constructor(private handler: (event: MouseEvent, url: string) => void) {}
+  activate(terminal: Terminal): void {
+    terminal.openLink = this.handler;
+  }
   dispose(): void {}
 }
