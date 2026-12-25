@@ -857,8 +857,13 @@ async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mo
             (result["child_session_id"], "running"),
             (result["child_session_id"], "completed"),
         ]
-        assert (await client.get(parent_path)).json()["subagents"] == [
-            {**subagents[-1], "label": subagents[0]["label"]}
+        saved_parent = (await client.get(parent_path)).json()
+        assert saved_parent["subagents"] == [
+            {
+                **subagents[-1],
+                "label": subagents[0]["label"],
+                "turn_id": saved_parent["messages"][0]["id"],
+            }
         ]
         assert [request["model"] for request in requests] == ["default-model", "default-model"]
         assert "PARENT_PRIVATE_CONTEXT" not in json.dumps(requests)

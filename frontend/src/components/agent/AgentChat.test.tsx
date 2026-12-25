@@ -300,6 +300,10 @@ describe("AgentChat", () => {
     expect(composer).toHaveValue(delivered.content);
     expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
     act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "allow" }));
+    const approvalRecord = await screen.findByText(/이번 호출을 허용했습니다\./);
+    expect(approvalRecord).toBeVisible();
+    expect(approvalRecord.closest(".alc-turn")).toHaveTextContent("작업해 줘");
+    expect(screen.queryByRole("dialog", { name: "도구 실행 승인 요청" })).not.toBeInTheDocument();
     await waitFor(() => expect(steer).toBeEnabled());
     await user.click(steer);
     const call = calls.find(({ path }) => path.endsWith("/steer"));
@@ -324,7 +328,8 @@ describe("AgentChat", () => {
     const paused = { source: "claude", id: "paused", label: "별도 검토", status: "paused" };
     const failed = { ...native, status: "failed" };
     const stopped = { ...paused, status: "stopped" };
-    const local = { source: "delegation", id: "child", label: "검증 모델", status: "completed" };
+    const local = { source: "delegation", id: "child", label: "검증 모델", status: "completed", turn_id: "u1" };
+    const legacy = { ...local, id: "legacy", label: "이전 검토", turn_id: undefined };
     function ChatSwitcher() {
       const [sessionId, setSessionId] = useState("live");
       return (
@@ -346,7 +351,14 @@ describe("AgentChat", () => {
         [`GET ${base}/runtime`]: { catalog: null },
         [`GET ${base}/sessions/live`]: { id: "live", created_at, messages: [] },
         [`POST ${base}/sessions/live/messages`]: () => stream.response(),
-        [`GET ${base}/sessions/saved`]: { id: "saved", created_at, messages: [], subagents: [failed, stopped, local] },
+        [`GET ${base}/sessions/saved`]: {
+          id: "saved", created_at,
+          messages: [
+            { role: "user", id: "u1", content: "검증을 맡겨 줘" },
+            { role: "user", id: "u2", content: "다른 작업을 해 줘" },
+          ],
+          subagents: [failed, stopped, local, legacy],
+        },
         [`GET ${base}/sessions/child`]: {
           id: "child", created_at,
           messages: [{ role: "assistant", id: "a1", content: "검증 완료", tool_calls: [] }],
@@ -389,7 +401,17 @@ describe("AgentChat", () => {
     expect(screen.queryByText(/진행 중/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "저장된 대화 열기" }));
-    await user.click(await screen.findByText("맡기기 1개"));
+    const log = within(screen.getByRole("log", { name: "대화 내용" }));
+    const originalTurn = (await log.findByText("검증을 맡겨 줘")).closest<HTMLElement>(".alc-turn")!;
+    expect(screen.getByText("다른 작업을 해 줘").closest(".alc-turn")).not.toHaveTextContent("맡기기");
+    const savedSummary = within(originalTurn).getByText("맡기기 1개").closest("summary")!;
+    expect(savedSummary).toHaveTextContent("맡기기 1개 · 완료 1");
+    expect(savedSummary.closest("details")).not.toHaveAttribute("open");
+    expect(savedSummary.closest(".alc-footer")).toBeNull();
+    await user.click(savedSummary);
+    const legacyGroup = screen.getByText("이전 검토").closest("details")!;
+    expect(legacyGroup.closest(".alc-turn")).toBeNull();
+    expect(legacyGroup.closest(".alc-messages")).not.toBeNull();
     expect(screen.queryByText("문서 검토")).not.toBeInTheDocument();
     expect(screen.queryByText("별도 검토")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "검증 모델 실행 기록 열기" }));
@@ -444,7 +466,10 @@ describe("AgentChat", () => {
       first.send({ type: "run_started", run_id: "r1", session_id: "parent" });
       first.send({ type: "subagent_updated", run_id: "r1", subagent: child });
     });
-    await user.click(await screen.findByText("맡기기 1개"));
+    const activeGroup = await screen.findByText("맡기기 1개");
+    expect(activeGroup.closest(".alc-footer")).not.toBeNull();
+    expect(activeGroup.closest("summary")).toHaveTextContent("맡기기 1개 · 진행 중 1");
+    await user.click(activeGroup);
     expect(screen.getByText("Studio Codex")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "경계 검토 실행 기록 열기" }));
     const dialog = within(screen.getByRole("dialog", { name: "자식 실행 기록 · 경계 검토" }));
@@ -453,11 +478,17 @@ describe("AgentChat", () => {
     act(() => {
       finished = true;
       first.send({ type: "subagent_updated", run_id: "r1", subagent: { ...child, status: "completed" } });
-      first.send({ type: "run_completed", run_id: "r1" });
     });
     expect(await dialog.findByText("로그 경계 검토 완료")).toBeInTheDocument();
     await user.keyboard("{Escape}");
 
+    const completedGroup = await screen.findByText("맡기기 1개");
+    expect(completedGroup.closest(".alc-footer")).toBeNull();
+    expect(completedGroup.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
+    expect(completedGroup.closest("summary")).toHaveTextContent("맡기기 1개 · 완료 1");
+    expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
+    act(() => first.send({ type: "run_completed", run_id: "r1" }));
+    await waitFor(() => expect(composer).toBeEnabled());
     await user.type(composer, "계속 검토해 줘{Enter}");
     await waitFor(() => expect(calls.filter(({ path: url }) => url === `${path}/messages`)).toHaveLength(2));
     expect(calls.filter(({ path: url }) => url === `${path}/messages`).at(1)?.body).not.toMatchObject({
@@ -465,6 +496,14 @@ describe("AgentChat", () => {
     });
     act(() => {
       second.send({ type: "run_started", run_id: "r2", session_id: "parent" });
+    });
+    await waitFor(() => {
+      const records = screen.getAllByText("맡기기 1개");
+      expect(records).toHaveLength(1);
+      expect(records[0]?.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
+      expect(screen.getByText("계속 검토해 줘").closest(".alc-turn")).not.toHaveTextContent("맡기기");
+    });
+    act(() => {
       second.send({ type: "run_completed", run_id: "r2" });
     });
   });
@@ -1347,7 +1386,10 @@ describe("AgentChat", () => {
       stream.send({ type: "thinking_started", run_id: "r1" });
       stream.send({ type: "thinking_delta", run_id: "r1", thinking: "빌드가 끝났다." });
     });
-    expect(await screen.findByRole("button", { name: /작업 3개.*추론 2개.*도구 1개/ })).toBe(activityGroup);
+    const nextActivity = await screen.findByRole("button", { name: /^추론 1개/ });
+    const approved = screen.getByText(/이번 호출을 허용했습니다\./).closest("details");
+    expect(approved?.previousElementSibling).toBe(activityGroup.closest(".alc-tools"));
+    expect(approved?.nextElementSibling).toBe(nextActivity.closest(".alc-tools"));
     expect(activityGroup).toHaveAttribute("aria-expanded", "false");
     act(() => {
       stream.send({ type: "thinking_completed", run_id: "r1", duration_ms: 1500, redacted: false, incomplete: false });
@@ -1375,6 +1417,7 @@ describe("AgentChat", () => {
     await waitFor(() => expect(activities.at(-1)).toBe("completed"));
     expect(await screen.findByText("빌드했어요.")).toBeInTheDocument();
     await user.click(activityGroup);
+    await user.click(nextActivity);
     expect(screen.getAllByRole("region", { name: "생각 내용" }).map((region) => region.textContent))
       .toEqual(["make all로 빌드한다.", "빌드가 끝났다."]);
   });

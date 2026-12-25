@@ -29,6 +29,8 @@ export function SubagentStatus({
   if (visibleAgents.length === 0) return null;
 
   const activeCount = visibleAgents.filter(isSubagentActive).length;
+  const completedCount = visibleAgents.filter(({ status }) => status === "completed").length;
+  const unknownCount = visibleAgents.length - activeCount - completedCount;
   return (
     <details className="alc-tools ss-subagents">
       <summary className="alc-tools-summary">
@@ -36,6 +38,8 @@ export function SubagentStatus({
         <span className="alc-tools-text">
           <span className="alc-tools-title">맡기기 {visibleAgents.length}개</span>
           {activeCount > 0 && <span className="alc-tools-names"> · 진행 중 {activeCount}</span>}
+          {completedCount > 0 && <span className="alc-tools-names"> · 완료 {completedCount}</span>}
+          {unknownCount > 0 && <span className="alc-tools-names"> · 상태 미확인 {unknownCount}</span>}
         </span>
         <ChevronRight className="alc-chevron" size={14} aria-hidden />
       </summary>
