@@ -2,6 +2,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import re
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -30,6 +31,8 @@ LAYOUT = ExcelLayout(2, 4, 5, 4, ("Category", "Value"))
 def test_excel_prompt_examples_are_valid_preview_plans() -> None:
     prompt = load_prompt("excel")
     assert prompt == agent_excel.PROMPT
+    assert not re.search("[가-힣]", prompt)
+    assert "Reply briefly in the user's language" in prompt
     plans = [
         ExcelPlan.model_validate_json(line) for line in prompt.splitlines() if line.startswith("{")
     ]

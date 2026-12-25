@@ -1177,6 +1177,8 @@ async def test_mounted_loop_steering_reaches_model_and_session_history(
         assert call.events[-1]["type"] == "run_completed"
         assert len(llm.requests) == 2 and llm.requests[-1].messages[-1].content == additional
         stored = (await client.get(session)).json()["messages"]
+        assert stored[0]["created_at"].endswith("Z")
+        assert delivered[0]["message"]["created_at"].endswith("Z")
         assert delivered[0]["message"] in stored
 
 

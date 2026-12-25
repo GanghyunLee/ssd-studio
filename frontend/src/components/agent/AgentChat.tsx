@@ -21,6 +21,7 @@ import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Terminal, Workspace } from "../../api";
+import { workspaceImageUrl } from "../../api/studio";
 import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
@@ -86,6 +87,7 @@ export interface AgentChatProps {
     sourceId?: string;
     headerId?: string;
     permission: ExcelPermission;
+    updating?: boolean;
     onResult: (resultId: string, runId: string) => void;
     onAutoApprove: (approval: ExcelAutoApproval) => void;
   };
@@ -797,6 +799,7 @@ export function AgentChat({
   );
 
   const model = runtime.catalog?.models.find((item) => item.id === runtime.options.model);
+  const resolveImageUrl = useCallback((path: string) => workspaceImageUrl(workspace, path), [workspace]);
 
   return (
     <>
@@ -805,10 +808,13 @@ export function AgentChat({
         reconnect={isCodex}
         requestPopups
         showTodos={false}
+        queueMessages
+        queueBlocked={db ? !db.canSend() : !!excel?.updating}
         steering={isDb ? undefined : runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
-        allowImagePaste={!isolated}
+        allowImagePaste
+        resolveImageUrl={isolated ? undefined : resolveImageUrl}
         composerDraft={isolated ? isolatedDraft : draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
         sessionId={sessionId}
@@ -915,6 +921,7 @@ export function AgentChat({
             key={`${child.id}:${child.running}`}
             client={client}
             sessionId={child.id}
+            resolveImageUrl={resolveImageUrl}
             theme={resolvedTheme}
             showTodos={false}
             readOnly

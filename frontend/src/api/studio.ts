@@ -188,6 +188,24 @@ export function vmGraphicsUrl(target: VmTarget, vmId: string): string {
   return websocketUrl(`${STUDIO_API_BASE}/vms/graphics${query}`);
 }
 
+/** Only the workspace image endpoint receives paths from model output. */
+export function workspaceImageUrl(workspace: Workspace, source: string): string | null {
+  const root = workspace.path.replaceAll("\\", "/").replace(/\/?$/, "/");
+  let path = source.replaceAll("\\", "/").replace(/^\.\//, "");
+  if (/^\/[a-z]:\//i.test(path)) path = path.slice(1);
+  const prefix = path.slice(0, root.length);
+  const inWorkspace = /^[a-z]:/i.test(root)
+    ? prefix.toLowerCase() === root.toLowerCase()
+    : prefix === root;
+  if (inWorkspace) path = path.slice(root.length);
+  if (path.includes(":") || !/\.(png|jpe?g|webp|gif)$/i.test(path) ||
+      path.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
+    return null;
+  }
+  const base = STUDIO_API_BASE + "/projects/" + seg(workspace.project_id) + "/workspaces/" + seg(workspace.id);
+  return base + "/image" + queryString({ path });
+}
+
 /** Typed client for every `/api/studio` route. */
 export function createStudioApi(http: HttpClient) {
   const projectPath = (projectId: string) => `/projects/${seg(projectId)}`;

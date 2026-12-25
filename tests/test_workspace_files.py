@@ -1,5 +1,6 @@
 from __future__ import annotations
 
+import base64
 import codecs
 import hashlib
 import os
@@ -57,6 +58,24 @@ def test_open_paths_launch_only_verified_projects_and_workspace_entries(
         call(repo.resolve() / "sub", "explorer", directory=True),
         call(repo.resolve() / path, "vscode", directory=False),
     ]
+
+
+def test_chat_images_are_limited_to_workspace_raster_files(make_studio, repo: Path) -> None:
+    client = make_studio().client
+    url = f"{_endpoint(client, repo)}/image"
+    png = base64.b64decode(
+        "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII="
+    )
+    path = "sub/그림 1.PNG"
+    (repo / path).write_bytes(png)
+    result = client.get(url, params={"path": path})
+    assert result.status_code == 200 and result.content == png
+    assert result.headers["content-type"] == "image/png"
+    for rejected in ("../outside.png", ".git/hidden.png", "README.md"):
+        assert client.get(url, params={"path": rejected}).status_code == 422
+    for invalid in (b"<html>", png + bytes(workspace_files.MAX_IMAGE_BYTES)):
+        (repo / path).write_bytes(invalid)
+        assert client.get(url, params={"path": path}).status_code == 422
 
 
 def test_workspace_tree_and_text_round_trip(make_studio, repo: Path) -> None:

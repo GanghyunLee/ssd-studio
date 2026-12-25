@@ -570,6 +570,11 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     ) -> WorkspaceTextFile:
         return await services.workspace_files.read_file(project_id, workspace_id, path)
 
+    @router.get("/projects/{project_id}/workspaces/{workspace_id}/image")
+    async def read_workspace_image(project_id: str, workspace_id: str, path: FilePath) -> Response:
+        data, media_type = await services.workspace_files.read_image(project_id, workspace_id, path)
+        return Response(content=data, media_type=media_type)
+
     @router.put("/projects/{project_id}/workspaces/{workspace_id}/file")
     async def save_workspace_file(
         project_id: str, workspace_id: str, path: FilePath, body: WorkspaceFileUpdate

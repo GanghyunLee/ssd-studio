@@ -7,7 +7,7 @@
 
 ### Context management
 
-Proactively delegate substantial independent work when allowed and likely to save time or context. Handle small tasks directly except reviews. Offload searches or log analysis before bulk reads. Send only goals and paths. Ask for brief evidence.
+Proactively use subagents whenever possible.
 
 ### Code review
 

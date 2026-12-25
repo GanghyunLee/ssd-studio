@@ -35,6 +35,14 @@ from ssd_studio.services import path_open
 from ssd_studio.services.projects import ProjectService
 
 MAX_FILE_BYTES = 1024 * 1024
+MAX_IMAGE_BYTES = 5 * 1024 * 1024
+_IMAGE_TYPES = {
+    ".png": ("image/png", (b"\x89PNG\r\n\x1a\n",)),
+    ".jpg": ("image/jpeg", (b"\xff\xd8\xff",)),
+    ".jpeg": ("image/jpeg", (b"\xff\xd8\xff",)),
+    ".gif": ("image/gif", (b"GIF87a", b"GIF89a")),
+    ".webp": ("image/webp", (b"RIFF",)),
+}
 MAX_PATH_LENGTH = 4096
 _MAX_ENTRIES = 5000
 _BAD_NAME_CHAR = re.compile(r"[\\:/\x00-\x1f\x7f]")
@@ -96,6 +104,10 @@ class WorkspaceFilesService:
         parts = _relative_parts(path)
         root = await self._workspace_path(project_id, workspace_id)
         return await asyncio.to_thread(_read_file, root, parts)
+
+    async def read_image(self, project_id: str, workspace_id: str, path: str) -> tuple[bytes, str]:
+        root = await self._workspace_path(project_id, workspace_id)
+        return await asyncio.to_thread(_read_image, root, path)
 
     async def save_file(
         self, project_id: str, workspace_id: str, path: str, text: str, version: str
@@ -245,6 +257,20 @@ def open_workspace_binary(root: Path, path: str) -> Iterator[BufferedReader]:
             if not (os.path.samestat(metadata, opened) and os.path.samestat(current, opened)):
                 raise _file_changed()
             yield handle
+
+
+def _read_image(root: Path, path: str) -> tuple[bytes, str]:
+    image_type = _IMAGE_TYPES.get(Path(path).suffix.lower())
+    if not image_type:
+        raise InvalidRequestError("지원하지 않는 이미지 형식입니다.")
+    media_type, signatures = image_type
+    with open_workspace_binary(root, path) as handle:
+        data = handle.read(MAX_IMAGE_BYTES + 1)
+    if len(data) > MAX_IMAGE_BYTES:
+        raise InvalidRequestError("이미지는 5 MiB까지 표시할 수 있습니다.")
+    if not data.startswith(signatures) or (media_type == "image/webp" and data[8:12] != b"WEBP"):
+        raise InvalidRequestError("파일 내용이 이미지 형식과 일치하지 않습니다.")
+    return data, media_type
 
 
 def _read_bytes(root: Path, parts: tuple[str, ...]) -> tuple[bytes, Path, os.stat_result]:

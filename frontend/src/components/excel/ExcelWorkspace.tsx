@@ -739,6 +739,7 @@ function ExcelConversation({
           activeTerminal={null} onActivity={onActivity}
           {...pickerProps}
           excel={{ bookId: book.id, sourceId: history.sourceId, headerId,
+            updating: verifyingChange || inserting !== null || updatingBook,
             permission, onResult: getResult, onAutoApprove: autoApprove }} />,
         agentHost,
       )}

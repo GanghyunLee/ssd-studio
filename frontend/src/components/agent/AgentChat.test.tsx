@@ -10,6 +10,11 @@ import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./Ag
 
 const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
 const localProvider: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };
+const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+function screenshot() {
+  return new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "screen.png", { type: "image/png" });
+}
 
 /** Waits past `AgentChat`'s workspace reload delay, so a reload scheduled before now has happened. */
 function pastReloadDelay(): Promise<void> {
@@ -63,6 +68,114 @@ function eventStream() {
 }
 
 describe("AgentChat", () => {
+  it.each([
+    { agent: provider, tool: "Read", args: { file_path: "D:\\work\\firmware\\test.png" } },
+    { agent: { id: "codex", label: "Codex", kind: "codex", available: true } as AgentProvider,
+      tool: "codex_view_image", args: { path: "/D:/work/firmware/test.png" } },
+    { agent: { id: "codex", label: "Codex", kind: "codex", available: true } as AgentProvider,
+      tool: "codex_generate_image", args: { path: "test.png" } },
+    { agent: localProvider, tool: "view_image", args: { path: "test.png" } },
+  ])("shows $agent.label images from $tool and Markdown in history", async ({ agent, tool, args }) => {
+    const base = "/agent/w1/" + agent.id + "/api";
+    const images = "/api/studio/projects/p1/workspaces/w1/image?path=";
+    renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={agent} active sessionId="saved"
+        onSessionChange={() => {}} activeTerminal={null} />,
+      { routes: {
+        ["GET " + base + "/runtime"]: { catalog: null },
+        ["GET " + base + "/sessions/saved"]: {
+          id: "saved", messages: [
+            { id: "u", role: "user", content: "확인해 줘" },
+            { id: "a", role: "assistant", content: "",
+              tool_calls: [{ id: "c", name: tool, arguments: JSON.stringify(args) }] },
+            { id: "t", role: "tool", tool_name: tool, tool_call_id: "c", content: "[image]", is_error: false },
+            { id: "answer", role: "assistant", tool_calls: [], content: [
+              "![표](./plots/chart%201.webp)", "![외부](https://example.org/file.png)",
+              "![도면](<plots/도면 2.jpg>)",
+              "![경로](../other.png)", "![다른 폴더](D:/work/firmware-old/file.png)",
+              "`![코드](literal.png)`",
+            ].join("\n") },
+          ],
+        },
+        ["GET " + base + "/sessions/saved/run"]: { run: null },
+      } },
+    );
+    expect(await screen.findByAltText("표")).toHaveAttribute("src", images + "plots%2Fchart+1.webp");
+    expect(screen.getByAltText("도면")).toHaveAttribute("src", images + "plots%2F" + encodeURIComponent("도면") + "+2.jpg");
+    const label = tool === "codex_generate_image" ? "생성한 이미지" : "확인한 이미지";
+    expect(screen.getByAltText(label + " · test.png")).toHaveAttribute("src", images + "test.png");
+    expect(screen.getAllByRole("button", { name: /이미지 크게 보기/ })).toHaveLength(3);
+  });
+
+  it.each(["db", "excel"])("accepts pasted images in %s chats without workspace image access", async (kind) => {
+    const user = userEvent.setup();
+    const base = "/" + kind + "-agent/w1/local/api";
+    const stream = eventStream();
+    const props = kind === "db"
+      ? { db: { sourceId: "db", markdown: [], onDraft: vi.fn(), canSend: () => true } }
+      : { excel: { bookId: "book", permission: "manual" as const, onResult: vi.fn(), onAutoApprove: vi.fn() } };
+    const { calls } = renderStudio(
+      <AgentChat {...props} workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />,
+      { routes: {
+        ["GET " + base + "/runtime"]: { catalog: null },
+        ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
+        ["POST " + base + "/sessions/live/messages"]: () => stream.response(),
+      } },
+    );
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(input).toBeEnabled());
+    fireEvent.paste(input, { clipboardData: { files: [screenshot()] } });
+    await screen.findByAltText("첨부 이미지 1");
+    await user.click(input);
+    await user.keyboard("{Enter}");
+    await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/messages"))?.body)
+      .toMatchObject({ images: ["data:image/png;base64," + png] }));
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      stream.send({ type: "text_delta", run_id: "r1", text: "![비공개](private.png)" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    expect(await screen.findByText("![비공개](private.png)")).toBeVisible();
+    expect(screen.queryByAltText("비공개")).toBeNull();
+  });
+
+  it.each(["db", "excel"])("keeps queued messages until %s finishes processing the previous result", async (kind) => {
+    const user = userEvent.setup();
+    const base = "/" + kind + "-agent/w1/local/api";
+    const stream = eventStream();
+    function Panel() {
+      const [blocked, setBlocked] = useState(false);
+      const props = kind === "db"
+        ? { db: { sourceId: "db", markdown: [], onDraft: vi.fn(), canSend: () => !blocked } }
+        : { excel: { bookId: "book", permission: "manual" as const, updating: blocked, onResult: vi.fn(), onAutoApprove: vi.fn() } };
+      return <>
+        <button onClick={() => setBlocked(!blocked)}>Toggle processing</button>
+        <AgentChat {...props} workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+          onSessionChange={() => {}} activeTerminal={null} />
+      </>;
+    }
+    const { calls } = renderStudio(<Panel />, { routes: {
+      ["GET " + base + "/runtime"]: { catalog: null },
+      ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
+      ["POST " + base + "/sessions/live/messages"]: vi.fn(() => eventStream().response()).mockImplementationOnce(() => stream.response()),
+    } });
+    const sent = () => calls.filter(({ path }) => path.endsWith("/messages"));
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(input).toBeEnabled());
+    await user.type(input, "first{Enter}");
+    await waitFor(() => expect(sent()).toHaveLength(1));
+    act(() => stream.send({ type: "run_started", run_id: "r1", session_id: "live" }));
+    await user.type(input, "next{Enter}");
+    const toggle = screen.getByRole("button", { name: "Toggle processing" });
+    await user.click(toggle);
+    act(() => stream.send({ type: "run_completed", run_id: "r1" }));
+    expect(await screen.findByRole("button", { name: "예약 재개" })).toBeDisabled();
+    expect(sent()).toHaveLength(1);
+    await user.click(toggle);
+    await waitFor(() => expect(sent()[1]?.body).toMatchObject({ content: "next" }));
+  });
+
   it("previews Markdown and Excel together, then sends the editable text without a bitmap", async () => {
     const user = userEvent.setup();
     const stream = eventStream();
@@ -130,8 +243,7 @@ describe("AgentChat", () => {
     await waitFor(() => expect(input).toBeEnabled());
     await user.click(input);
     if (content) await user.paste(content);
-    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
-    const file = new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "screen.png", { type: "image/png" });
+    const file = screenshot();
     fireEvent.paste(input, { clipboardData: { items: [{ kind: "file", getAsFile: () => file }] } });
     expect(await screen.findByAltText("첨부 이미지 1")).toHaveAttribute("src", "data:image/png;base64," + png);
     const copied = new File([file], "file.PNG");
@@ -267,7 +379,7 @@ describe("AgentChat", () => {
     const base = "/agent/w1/local/api";
     const stream = eventStream();
     const created_at = "2026-12-21T00:00:00Z";
-    const delivered = { role: "user", id: "u2", content: "테스트도 추가해 줘", steered: true };
+    const delivered = { role: "user", id: "u2", content: "**테스트**도 추가해 줘", steered: true, created_at };
     function ChatSwitcher() {
       const [sessionId, setSessionId] = useState("live");
       return (
@@ -307,7 +419,7 @@ describe("AgentChat", () => {
         details: "{}", expires_at: "2026-12-21T00:00:30Z",
       });
     });
-    const steer = await screen.findByRole("button", { name: "끼어들기" });
+    expect(screen.queryByRole("button", { name: "끼어들기" })).toBeNull();
     const approval = await screen.findByRole("dialog", { name: "도구 실행 승인 요청" });
     expect(approval.closest(".alc-messages")).toBeNull();
     await user.click(within(approval).getByRole("button", { name: "요청 접기" }));
@@ -320,8 +432,10 @@ describe("AgentChat", () => {
     act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a2", resolution: "expired" }));
     await waitFor(() => expect(approval).toHaveTextContent("exec_command"));
     await user.type(composer, `${delivered.content}{Enter}`);
+    const steer = await screen.findByRole("button", { name: "끼어들기" });
     expect(steer).toBeDisabled();
-    expect(composer).toHaveValue(delivered.content);
+    expect(composer).toHaveValue("");
+    expect(calls.some(({ path }) => path.endsWith("/steer"))).toBe(false);
     expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
     act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "allow" }));
     const approvalRecord = await screen.findByText(/이번 호출을 허용했습니다\./);
@@ -338,9 +452,19 @@ describe("AgentChat", () => {
       stream.send({ type: "run_steered", run_id: "r1", session_id: "live", message: delivered, client_request_id });
       stream.send({ type: "run_completed", run_id: "r1" });
     });
-    expect(await screen.findByRole("article", { name: "끼어들기" })).toHaveTextContent(delivered.content);
+    const message = await screen.findByText("테스트", { selector: "strong" });
+    expect(message.closest("article")).toHaveAccessibleName("나");
+    expect(screen.queryByText("끼어들기")).toBeNull();
+    const copy = screen.getAllByRole("button", { name: "메시지 복사" })[1]!;
+    await user.hover(message);
+    await user.click(copy);
+    expect(await navigator.clipboard.readText()).toBe(delivered.content);
+    expect(copy).toHaveAccessibleName("복사됨");
     await user.click(screen.getByRole("button", { name: "저장된 대화" }));
-    expect(await screen.findByRole("article", { name: "끼어들기" })).toHaveTextContent(delivered.content);
+    const restored = await screen.findByText("테스트", { selector: "strong" });
+    expect(restored.closest("article")).toHaveAccessibleName("나");
+    expect(screen.getAllByRole("time")).toHaveLength(1);
+    expect(screen.getByRole("time")).toHaveAttribute("datetime", new Date(created_at).toISOString());
   });
 
   it("hides failed and stopped subagents in live updates and saved sessions", async () => {
@@ -400,7 +524,8 @@ describe("AgentChat", () => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: paused });
     });
     await user.click(await screen.findByText("맡기기 2개"));
-    expect(composer).toBeDisabled();
+    expect(composer).toBeEnabled();
+    expect(screen.getByRole("button", { name: "예약" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "끼어들기" })).not.toBeInTheDocument();
     expect(screen.getByText("실행 중")).toBeVisible();
     expect(screen.getByText("별도 검토")).toBeVisible();

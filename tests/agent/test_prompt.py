@@ -56,7 +56,7 @@ def test_dev_profile_preserves_workflow_without_specialized_features(
     profile = tool_profile(config, scope, codex_delegation_available=True)
     prompt = system_prompt(config.kind, dev=True, codex_delegation_available=True)
     assert "Dev Studio" in prompt and not re.search("[가-힣]", prompt)
-    assert "Proactively delegate substantial independent work" in prompt
+    assert "Proactively use subagents whenever possible." in prompt
     assert load_prompt("system") in prompt and prompt.endswith(load_prompt("workflow"))
     assert ("mcp__host__preview_open" in prompt) == (config.kind == "claude")
     assert ("delegate_task" in prompt) == (config.kind in {"codex", "local"})
@@ -183,10 +183,7 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
         assert "Default to <10 agents" not in system
     doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
     assert doing_tasks.count("### Context management") == 1
-    assert "Proactively delegate substantial independent work" in doing_tasks
-    assert "when allowed and likely to save time or context" in doing_tasks
-    assert "Offload searches or log analysis before bulk reads" in doing_tasks
-    assert "Handle small tasks directly" in doing_tasks
+    assert "Proactively use subagents whenever possible." in doing_tasks
     assert studio.endswith(load_prompt("workflow"))
 
 

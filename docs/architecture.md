@@ -56,6 +56,8 @@ D:\work\
 
 에이전트 대화는 chat-ui의 `renderUserMarkdown`을 켠다. 입력창은 Markdown과 Excel에서 복사한 탭 구분 표를 원문 편집란 위에 미리 보여 준다. 전송한 사용자 메시지와 대화 기록도 같은 방식으로 표시한다. Excel이 이미지와 함께 제공한 표는 텍스트를 우선한다. 셀 값은 서식 없이 표시하고 클립보드 HTML은 메시지에 넣지 않는다. 기존 텍스트 전송·저장 형식을 유지한다.
 
+Dev·SSD·DB·Excel의 대화와 입력창에서 사용자가 붙여넣은 이미지와 응답에 포함된 이미지의 썸네일을 클릭하면 확대 창을 연다. Dev·SSD는 `ChatPanel.resolveImageUrl`로 Markdown 이미지와 에이전트가 읽거나 생성한 이미지 경로를 현재 Workspace의 이미지 API에 연결한다. 작업공간 경로는 파일의 현재 내용을 보여 준다. 외부 URL을 자동으로 요청하지 않는다. DB·Excel은 작업공간 이미지 파일 접근을 제공하지 않는다.
+
 에이전트 대화의 일반 메시지 입력창은 chat-ui의 `allowImagePaste`를 켠다. 클립보드의 화면 캡처 또는 복사한 이미지 파일(PNG·JPEG·WebP·GIF, 메시지당 최대 4장, 원본 합계 5 MiB)을 붙여넣으면 전송 전에 미리 보고 개별 삭제할 수 있다. 텍스트 없이도 전송한다. 실행 중 추가 지시에는 이미지를 받지 않는다. 첨부 초안은 패널 메모리에만 두고, 전송한 이미지는 세션 기록에 저장한다. 전송 형식은 agent-loom의 `images` 계약을 따른다. OpenAI 호환·로컬 모델은 이미지 입력 지원 여부가 모델과 서버에 달려 있다.
 
 에이전트 명령 고정(9.4)은 chat-ui의 Tool 호출 줄에 호스트가 정한 동작 버튼을 붙여야 한다. chat-ui는 SSD Studio를 모르므로 Tool 이름·인자·결과를 받아 버튼 목록을 돌려주는 범용 확장점을 둔다. agent-loom 구현과 함께 agent-loom `docs`와 chat-ui README에 같은 계약을 적는다.
@@ -320,7 +322,7 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 - `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
-- 실행 중 추가 프롬프트는 `POST /api/sessions/{id}/runs/{run_id}/steer`로 전송한다(6.7).
+- 실행 중 추가 입력은 대화별로 예약한다. 사용자가 끼어들기를 선택한 항목만 `POST /api/sessions/{id}/runs/{run_id}/steer`로 전송한다(6.7).
 - 없는 Workspace·Provider는 404(`not_found`, `provider_not_found`), 쓸 수 없는 Provider는 503(`provider_unavailable`, `message`가 이유)이다. 형식은 4.2와 같다.
 - 인증은 4.1과 같다. 세션이 없는 요청은 Runtime을 만들기 전에 거부한다.
 - UI는 메시지를 보낼 때 `client_context.active_terminal_id`에 사용자가 보고 있는 터미널 id를 넣는다. 서버는 이 값을 신뢰하지 않고, 그 Workspace에 실제로 있는 터미널일 때만 Context에 표시한다.
@@ -561,7 +563,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Claude는 Claude Code preset 뒤에, Local/OpenAI는 agent-loom 기본 Agent Prompt 뒤에 SSD Studio 지시를 붙인다.
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md`, `local.md`, OpenAI 호환은 `loop.md`)를 넣는다.
   - Local LLM 주 채팅의 `local.md`는 도구 검색과 호출을 분리하고, SSH 작업 요청 시 Workspace 파일 확인, 등록된 환경과 터미널 선택, 셸 준비 상태 확인, `exec_command.stdin_file` 전송과 검증, 대화형 실행과 터미널 결과 확인을 안내한다.
-  - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 규모가 있는 독립 작업은 허용된 도구로 시간이나 컨텍스트를 절약할 수 있을 때 적극적으로 위임한다. 큰 로그 분석과 넓은 저장소 탐색은 대량의 원문을 읽기 전에 맡긴다. 코드 리뷰 외의 작은 작업이나 위임할 수 없는 경우에는 먼저 검색해 필요한 부분만 읽는다.
+  - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 가능한 경우 서브에이전트를 적극 활용한다.
   - Dev·SSD의 주 에이전트는 코드 리뷰 요청과 커밋 전 변경분 검토를 반드시 별도 컨텍스트의 허용된 서브에이전트에 맡긴다. 문서·설정·주석만 바뀐 커밋은 리뷰 요청이 없으면 생략할 수 있다. 리뷰 범위와 관련 경로만 전달하며 서브에이전트는 변경분과 호출부를 읽기 전용으로 검토한다. 직접 검토로 대체할 수 없다. 위임할 수 없거나 검토가 끝나지 않으면 사유를 알리고 커밋하지 않는다. 수정분도 독립 재검토를 거쳐 Critical/Major 지적이 모두 해소된 뒤에만 커밋한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
 - 구현되지 않은 기능(VM 전원·그래픽 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
@@ -730,7 +732,10 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 ### 6.7 실행 중 끼어들기
 
-- 지원하는 Provider에서 실행 중인 대화의 입력창에 추가 프롬프트를 쓰고 `Enter` 또는 `끼어들기` 버튼으로 보낸다. `Shift+Enter`는 줄바꿈이며 `중지` 버튼도 계속 사용할 수 있다. 런타임 API가 지원 여부를 알리고, 요청에 현재 Run ID를 넣는다.
+- 일반 메시지 실행 중 `Enter` 또는 `예약`으로 텍스트를 대화별 대기열에 추가한다. 입력창 위에서 순서와 내용을 확인하고 개별 취소할 수 있다. 응답이 정상 완료될 때마다 맨 앞 항목 하나를 일반 메시지로 보낸다. 중지·실패 시 남은 예약은 보류하며 사용자가 재개할 수 있다. 예약은 열린 대화 패널의 메모리에만 유지한다. `Shift+Enter`는 줄바꿈이며 `중지` 버튼도 계속 사용할 수 있다.
+- 런타임이 지원하면 예약 항목별로 `끼어들기`를 표시한다. 사용자가 누른 항목만 예약에서 빼서 현재 Run ID로 보낸다. 승인·질문 대기 중에는 예약만 가능하다.
+- DB의 SQL 초안 조회·검토·실행과 Excel의 변경 검증·적용·되돌리기가 끝날 때까지 `queueBlocked`로 예약 발송을 보류한다.
+- 끼어들기도 일반 사용자 메시지와 동일하게 표시한다. 사용자 메시지에 마우스를 올리거나 키보드로 포커스하면 원문 복사와 전송 시각이 보인다. 시각이 없는 과거 메시지는 시간을 표시하지 않는다.
 - 추가 프롬프트는 같은 Workspace·Provider·대화·Run에 전달한다. Codex는 네이티브 `turn/steer`를 사용한다. Claude는 열린 스트림에 `priority: now`를 보내 진행 중인 단계를 전환하고, 필요한 경우 그 입력을 처리하는 Claude 응답까지 같은 Studio Run에서 읽는다. Local LLM과 OpenAI 호환 Loop는 진행 중인 모델 응답이나 도구 실행의 경계에서 적용한다. 승인과 질문 응답은 기존 카드로 처리한다. 해당 기능을 제공하지 않는 런타임에서는 끼어들기 버튼이 나타나지 않는다.
 - 보낸 입력은 전달될 때까지 `전송 중`으로 표시한다. 실패하면 이유와 입력을 보존하고 초안으로 되돌릴 수 있다. 전달된 프롬프트는 같은 Run의 대화 내역에 남으며 SSE 재연결과 저장된 대화에서 다시 볼 수 있다. 이전 Run이 끝나면 미전달 요청은 실패로 처리한다.
 - Orca는 Claude의 **지금 보내기**에 입력 우선순위와 메시지 UUID를 붙이고, Claude가 보고한 UUID로 전달을 확인한다. Studio도 전송 상태를 입력별로 표시하고 실패한 입력을 다시 처리할 수 있게 한다. [Orca 채팅 문서](https://api.onorca.dev/docs/agents/native-chat), [Claude 전송 구현](https://github.com/stablyai/orca/blob/main/src/main/claude/structured/dispatch/claude-structured-dispatch.ts)
@@ -1258,6 +1263,7 @@ Dev와 SSD는 오른쪽 패널의 `에이전트`와 `파일` 탭 선택을 공�
   - `GET /files?path=`는 한 디렉터리의 `{entries, truncated}`를 돌려준다. 빈 `path`는 루트다. 항목은 `{name, path, kind: "directory"|"file"|"unsupported"}`이고 디렉터리 우선, 이름순이다. 응답은 최대 5,000개 항목으로 제한하고 잘렸을 때 `truncated`를 표시한다.
   - Git Workspace의 `GET /files/status`는 커밋되지 않은 경로를 `[{path, status}]`로 돌려준다. `status`는 `untracked`, `added`, `modified`, `renamed`, `deleted`, `conflict` 중 하나다. 스테이징 영역과 작업 디렉터리를 함께 확인하고 무시된 미추적 항목은 제외한다. 9.7과 같은 Worktree 확인과 실행 시간·출력 제한을 적용한다.
   - `GET /file?path=`는 기존 파일의 `{path, text, version}`을 돌려준다. `PUT /file?path=`는 `{text, version}`을 받아 같은 형식의 저장 결과를 돌려준다. `version`은 읽은 원본 바이트를 식별하는 불투명한 값이다. 현재 파일이 이미 바뀌었으면 `409 file_changed`로 거부한다.
+  - `GET /image?path=`는 같은 작업공간 경로 검사를 거쳐 PNG·JPEG·GIF·WebP 파일을 최대 5 MiB까지 반환한다. 확장자와 파일 시그니처가 일치해야 한다.
 - `path`는 `/`로 구분한 Workspace 상대 경로다. 절대 경로, `.`과 `..` 구성 요소, 백슬래시, Windows의 장치 경로와 대체 데이터 스트림을 거부한다. `.git`은 목록과 파일 API에서 제외한다. 하위 심볼릭 링크, 정션 등 재분석 지점과 특수 파일은 열거나 따라가지 않는다. 파일을 읽거나 저장할 때 현재 경로를 다시 확인한다.
 - 최대 1 MiB의 UTF-8 텍스트 파일만 연다. 바이너리, 다른 인코딩, 한도를 넘은 파일에는 오류를 돌려준다. API의 `text`는 LF 줄바꿈을 사용한다. 저장 시 원본의 UTF-8 BOM과 줄바꿈 형식을 유지한다. 혼합 줄바꿈은 가장 많이 쓰인 형식으로 정리한다. 같은 디렉터리의 임시 파일로 기록하고 원본 버전을 다시 확인한 뒤 원자적으로 교체한다. Windows에서 암호화되었거나 별도 데이터 스트림이 있는 파일은 읽을 수 있고 저장하면 오류가 표시된다. 파일 생성·이동·삭제는 이 화면에서 지원하지 않는다.
 - 파일 트리는 Git 상태를 배지로 표시하고, 변경 경로를 포함한 폴더에 표시를 붙인다. 디스크에서 사라진 파일은 변경분 보기에서 확인할 수 있다. 상태는 파일 탭을 열거나 창에 다시 포커스가 올 때, 새로 고칠 때, 편집기의 저장이 성공할 때 다시 읽는다. 상태 조회가 실패해도 파일 탐색은 계속할 수 있다.
