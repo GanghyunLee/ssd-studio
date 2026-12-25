@@ -41,6 +41,7 @@ export function SubagentStatus({
           {completedCount > 0 && <span className="alc-tools-names"> · 완료 {completedCount}</span>}
           {unknownCount > 0 && <span className="alc-tools-names"> · 상태 미확인 {unknownCount}</span>}
         </span>
+        {activeCount > 0 && <span className="alc-spinner" aria-hidden="true" />}
         <ChevronRight className="alc-chevron" size={14} aria-hidden />
       </summary>
       <ul className="alc-tools-body ss-subagents__list">

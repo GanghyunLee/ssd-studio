@@ -36,6 +36,7 @@ import { Dialog } from "../ui/Dialog";
 import { useNotify } from "../ui/Toasts";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
+import { SubscriptionUsageStatus } from "./SubscriptionUsageStatus";
 import { ProviderIcon } from "./ProviderIcon";
 import { requireSavedGroup, TargetGroups, type TargetGroup } from "./TargetGroups";
 import { SubagentStatus } from "./SubagentStatus";
@@ -275,6 +276,9 @@ function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl 
   const catalog = runtime.catalog && {
     ...runtime.catalog,
     models: runtime.catalog.models.map((model) => ({ ...model, description: "" })),
+    ...(runtime.catalog.provider === "codex" && {
+      efforts: runtime.catalog.efforts.map((effort) => ({ ...effort, description: "" })),
+    }),
   };
   if (picker) {
     return (
@@ -395,6 +399,7 @@ export function AgentChat({
   const [allowLocalDelegation, setAllowLocalDelegation] = useState(false);
   const [targetGroup, setTargetGroup] = useState<TargetGroup | null>(null);
   const [composerReady, setComposerReady] = useState(false);
+  const [lastFinishedRun, setLastFinishedRun] = useState<string | null>(null);
   const planViewRef = useRef<HTMLElement>(null);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
@@ -715,6 +720,7 @@ export function AgentChat({
         case "run_failed":
         case "run_cancelled":
           currentRun.current = null;
+          setLastFinishedRun(event.run_id);
           setChild((current) => current?.running ? { ...current, running: false } : current);
           return;
         case "subagent_updated":
@@ -841,12 +847,17 @@ export function AgentChat({
             ? () => ({ ...(runtime.requestOptions() ?? runtime.options), permission_mode: claudeMode })
             : runtime.requestOptions}
         getClientContext={getClientContext}
-        composerToolbar={!isolated &&
+        composerToolbar={
           <>
-            {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
-            {!dev && <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
+            {active && provider.available && (isCodex ||
+              (provider.kind === "claude" && runtime.options.auth === "subscription" &&
+                runtime.catalog?.auth_methods.some(({ id, available }) => id === "subscription" && available !== false))) && (
+              <SubscriptionUsageStatus key={baseUrl} client={client} lastFinishedRun={lastFinishedRun} />
+            )}
+            {!isolated && active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
+            {!isolated && !dev && <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
               onChange={setTargetGroup} disabled={!composerReady} />}
-            {!targetGroup && activeTerminal && (
+            {!isolated && !targetGroup && activeTerminal && (
               <ChatChip
                 icon={<SquareTerminal size={14} aria-hidden />}
                 title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}
@@ -854,7 +865,7 @@ export function AgentChat({
                 {activeTerminal.title}
               </ChatChip>
             )}
-            {showLocalDelegation && (
+            {!isolated && showLocalDelegation && (
               <label className="ss-agent-local-delegation" title="사용할 Local LLM의 ID 또는 이름을 메시지에 적으세요. 실행 전 승인 카드가 표시됩니다.">
                 <input
                   type="checkbox"

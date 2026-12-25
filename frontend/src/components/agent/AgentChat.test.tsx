@@ -238,6 +238,30 @@ describe("AgentChat", () => {
     expect(screen.queryByText(/게이트웨이 예산|Sonnet:/)).not.toBeInTheDocument();
   });
 
+  it.each(["subscription", "api_key"])("shows Claude weekly use only for a subscription (%s)", async (auth) => {
+    const base = `/agent/w1/${provider.id}/api`;
+    const catalog = {
+      ...reasoningCatalog(), provider: "claude", label: "Claude",
+      auth_methods: [{ id: auth, label: auth, available: true }],
+      defaults: { ...reasoningCatalog().defaults, auth },
+    };
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId={undefined}
+        onSessionChange={() => {}} activeTerminal={null} />,
+      { routes: {
+        [`GET ${base}/runtime`]: { catalog },
+        [`GET ${base}/runtime/subscription-usage`]: { weekly_used_percent: 0 },
+      } },
+    );
+    await screen.findByRole("button", { name: /qwen3:8b/ });
+    if (auth === "subscription") {
+      expect(await screen.findByText("주간 사용량 0%")).toBeVisible();
+    } else {
+      expect(screen.queryByText(/주간 사용량/)).not.toBeInTheDocument();
+      expect(calls.some(({ path }) => path.endsWith("/subscription-usage"))).toBe(false);
+    }
+  });
+
   it("sends steering to the advertised runtime and restores the delivered message in history", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";
@@ -469,6 +493,7 @@ describe("AgentChat", () => {
     const activeGroup = await screen.findByText("맡기기 1개");
     expect(activeGroup.closest(".alc-footer")).not.toBeNull();
     expect(activeGroup.closest("summary")).toHaveTextContent("맡기기 1개 · 진행 중 1");
+    expect(activeGroup.closest("summary")?.querySelector(".alc-spinner")).toBeInTheDocument();
     await user.click(activeGroup);
     expect(screen.getByText("Studio Codex")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "경계 검토 실행 기록 열기" }));
@@ -486,6 +511,7 @@ describe("AgentChat", () => {
     expect(completedGroup.closest(".alc-footer")).toBeNull();
     expect(completedGroup.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
     expect(completedGroup.closest("summary")).toHaveTextContent("맡기기 1개 · 완료 1");
+    expect(completedGroup.closest("summary")?.querySelector(".alc-spinner")).toBeNull();
     expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
     act(() => first.send({ type: "run_completed", run_id: "r1" }));
     await waitFor(() => expect(composer).toBeEnabled());
@@ -1094,7 +1120,9 @@ describe("AgentChat", () => {
       models: [choice("gpt-6.2-sol", "GPT-6.2-Sol"), choice("gpt-6.3-astra", "GPT-6.3-Astra")].map((model) => ({
         ...model, efforts: ["medium", "high"], supports_fast: false, context_window: null,
       })),
-      efforts: [choice("medium", "중간"), choice("high", "높음")],
+      efforts: [choice("medium", "Medium"), {
+        ...choice("high", "High"), description: "Greater reasoning depth for complex problems",
+      }],
       defaults: { model: "gpt-6.2-sol", effort: "medium", permission_mode: "default", auth: null, fast: false, thinking: null },
     };
     const { calls } = renderStudio(
@@ -1104,6 +1132,7 @@ describe("AgentChat", () => {
       {
         routes: {
           [`GET ${base}/runtime`]: { catalog },
+          [`GET ${base}/runtime/subscription-usage`]: { weekly_used_percent: 37 },
           [`GET ${base}/sessions/s1`]: { id: "s1", messages: [{ role: "user", id: "m1", content: "이전 요청" }] },
           [`POST ${messages}`]: () => stream.response(),
           [`POST ${compact}`]: () => summary.response(),
@@ -1111,11 +1140,13 @@ describe("AgentChat", () => {
       },
     );
     const modelButton = await screen.findByRole("button", { name: /GPT-6.2-Sol/ });
+    expect(await screen.findByText("주간 사용량 37%")).toBeVisible();
     expect(screen.queryByRole("radiogroup", { name: "권한" })).not.toBeInTheDocument();
     await user.click(modelButton);
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
     await user.click(picker.getByText("GPT-6.3-Astra", { exact: true }));
-    await user.click(picker.getByRole("radio", { name: "높음" }));
+    await user.click(picker.getByRole("radio", { name: "High" }));
+    expect(picker.queryByText("Greater reasoning depth for complex problems")).not.toBeInTheDocument();
     expect(picker.queryByText("권한")).not.toBeInTheDocument();
     expect(picker.queryByRole("radiogroup", { name: "계정" })).not.toBeInTheDocument();
     await user.keyboard("{Escape}");

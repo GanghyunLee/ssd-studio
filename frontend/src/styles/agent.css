@@ -235,7 +235,8 @@
   min-height: 0;
 }
 
-.ss-agent-gateway-budget {
+.ss-agent-gateway-budget,
+.ss-agent-subscription-usage {
   color: var(--ss-text-muted);
   font-size: var(--ss-text-xs);
   font-variant-numeric: tabular-nums;
