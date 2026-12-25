@@ -1,8 +1,7 @@
-import type { AgentClient } from "@agent-loom/chat-ui";
+import { UsageMeter, type AgentClient } from "@agent-loom/chat-ui";
 import { useEffect, useState } from "react";
 
 const REFRESH_MS = 60_000;
-const percentFormatter = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1 });
 
 export function SubscriptionUsageStatus({ client, lastFinishedRun }: {
   client: AgentClient;
@@ -41,7 +40,5 @@ export function SubscriptionUsageStatus({ client, lastFinishedRun }: {
   }, [client, lastFinishedRun]);
 
   if (usedPercent === null) return null;
-  return (
-    <span className="ss-agent-subscription-usage">주간 사용량 {percentFormatter.format(usedPercent)}%</span>
-  );
+  return <UsageMeter label="주간 사용량" percent={usedPercent} />;
 }

@@ -367,7 +367,7 @@ describe("AgentChat", () => {
     );
     await screen.findByRole("button", { name: /qwen3:8b/ });
     if (auth === "subscription") {
-      expect(await screen.findByText("주간 사용량 0%")).toBeVisible();
+      expect(await screen.findByRole("meter", { name: "주간 사용량" })).toHaveAttribute("aria-valuetext", "0%");
     } else {
       expect(screen.queryByText(/주간 사용량/)).not.toBeInTheDocument();
       expect(calls.some(({ path }) => path.endsWith("/subscription-usage"))).toBe(false);
@@ -433,6 +433,7 @@ describe("AgentChat", () => {
     await waitFor(() => expect(approval).toHaveTextContent("exec_command"));
     await user.type(composer, `${delivered.content}{Enter}`);
     const steer = await screen.findByRole("button", { name: "끼어들기" });
+    expect(steer.querySelector(":scope > svg:first-child[aria-hidden='true']")).not.toBeNull();
     expect(steer).toBeDisabled();
     expect(composer).toHaveValue("");
     expect(calls.some(({ path }) => path.endsWith("/steer"))).toBe(false);
@@ -1265,7 +1266,9 @@ describe("AgentChat", () => {
       },
     );
     const modelButton = await screen.findByRole("button", { name: /GPT-6.2-Sol/ });
-    expect(await screen.findByText("주간 사용량 37%")).toBeVisible();
+    const weeklyMeter = await screen.findByRole("meter", { name: "주간 사용량" });
+    expect(weeklyMeter).toHaveTextContent("주간 사용량37%");
+    expect(weeklyMeter.querySelector(".alc-context-fill")).toHaveStyle({ width: "37%" });
     expect(screen.queryByRole("radiogroup", { name: "권한" })).not.toBeInTheDocument();
     await user.click(modelButton);
     const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
@@ -1321,6 +1324,8 @@ describe("AgentChat", () => {
     });
     expect(await screen.findByRole("heading", { name: "빌드 계획" })).toBeVisible();
     const meter = screen.getByRole("meter", { name: "컨텍스트 사용량" });
+    expect(weeklyMeter.parentElement).toBe(meter.parentElement);
+    expect(meter.parentElement?.nextElementSibling).toBe(input.closest(".alc-composer"));
     expect(meter).toHaveTextContent("컨텍스트70%");
     expect(meter.querySelector(".alc-context-fill")).toHaveStyle({ width: "70%" });
     await user.hover(meter);

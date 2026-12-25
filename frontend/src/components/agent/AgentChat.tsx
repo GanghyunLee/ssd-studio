@@ -854,13 +854,13 @@ export function AgentChat({
             ? () => ({ ...(runtime.requestOptions() ?? runtime.options), permission_mode: claudeMode })
             : runtime.requestOptions}
         getClientContext={getClientContext}
+        composerStatus={active && provider.available && (isCodex ||
+          (provider.kind === "claude" && runtime.options.auth === "subscription" &&
+            runtime.catalog?.auth_methods.some(({ id, available }) => id === "subscription" && available !== false))) && (
+          <SubscriptionUsageStatus key={baseUrl} client={client} lastFinishedRun={lastFinishedRun} />
+        )}
         composerToolbar={
           <>
-            {active && provider.available && (isCodex ||
-              (provider.kind === "claude" && runtime.options.auth === "subscription" &&
-                runtime.catalog?.auth_methods.some(({ id, available }) => id === "subscription" && available !== false))) && (
-              <SubscriptionUsageStatus key={baseUrl} client={client} lastFinishedRun={lastFinishedRun} />
-            )}
             {!isolated && active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             {!isolated && !dev && <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
               onChange={setTargetGroup} disabled={!composerReady} />}
