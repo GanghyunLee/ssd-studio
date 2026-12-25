@@ -560,7 +560,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - SSD Studio의 시스템 지시는 영어로 작성하고, 사용자에게는 사용자의 언어로 답한다. 주 에이전트의 시스템 프롬프트는 다음 순서로 구성한다.
   - Claude는 Claude Code preset 뒤에, Local/OpenAI는 agent-loom 기본 Agent Prompt 뒤에 SSD Studio 지시를 붙인다.
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md`, `local.md`, OpenAI 호환은 `loop.md`)를 넣는다.
-  - Local LLM 주 채팅의 `local.md`는 도구 검색과 호출을 분리하고, SSH 작업 요청 시 Workspace 파일 확인, 등록된 환경과 터미널 선택, 사용자 로그인 대기, `exec_command.stdin_file` 전송과 검증, 대화형 실행과 sudo 인증 후 결과 확인을 안내한다.
+  - Local LLM 주 채팅의 `local.md`는 도구 검색과 호출을 분리하고, SSH 작업 요청 시 Workspace 파일 확인, 등록된 환경과 터미널 선택, 셸 준비 상태 확인, `exec_command.stdin_file` 전송과 검증, 대화형 실행과 터미널 결과 확인을 안내한다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 규모가 있는 독립 작업은 허용된 도구로 시간이나 컨텍스트를 절약할 수 있을 때 적극적으로 위임한다. 큰 로그 분석과 넓은 저장소 탐색은 대량의 원문을 읽기 전에 맡긴다. 코드 리뷰 외의 작은 작업이나 위임할 수 없는 경우에는 먼저 검색해 필요한 부분만 읽는다.
   - Dev·SSD의 주 에이전트는 코드 리뷰 요청과 커밋 전 변경분 검토를 반드시 별도 컨텍스트의 허용된 서브에이전트에 맡긴다. 문서·설정·주석만 바뀐 커밋은 리뷰 요청이 없으면 생략할 수 있다. 리뷰 범위와 관련 경로만 전달하며 서브에이전트는 변경분과 호출부를 읽기 전용으로 검토한다. 직접 검토로 대체할 수 없다. 위임할 수 없거나 검토가 끝나지 않으면 사유를 알리고 커밋하지 않는다. 수정분도 독립 재검토를 거쳐 Critical/Major 지적이 모두 해소된 뒤에만 커밋한다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)

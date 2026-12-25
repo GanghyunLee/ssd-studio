@@ -116,8 +116,7 @@ def system_prompt(
         studio_tools = (
             f"Use `{host}preview_open` to suggest a local or deployed HTTP(S) URL without "
             "secrets. The user chooses whether to open a new Microsoft Edge window on Windows. "
-            "This does not launch a browser or grant access to page content or login state. "
-            "Leave SSO and external authentication programs to the user."
+            "This does not launch a browser or grant access to page content or login state."
         )
     else:
         studio_tools = f"Propose executables with `{host}artifact_propose`."

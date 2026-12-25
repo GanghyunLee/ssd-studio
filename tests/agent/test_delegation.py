@@ -208,10 +208,18 @@ async def test_local_model_change_keeps_session_and_replays_previous_turn(world:
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         return _completion(model, {"content": f"Reply from {model}"})
 
+    # Leave room for the full turn history so this test exercises model switching.
+    context_window = 32768
     async with (
-        _model_server(world, model_id="default-model", reply=reply) as first,
         _model_server(
-            world, config_name="next.yaml", default_model="selected-model", reply=reply
+            world, model_id="default-model", context_window=context_window, reply=reply
+        ) as first,
+        _model_server(
+            world,
+            config_name="next.yaml",
+            default_model="selected-model",
+            context_window=context_window,
+            reply=reply,
         ) as second,
         running_studio(world, PROVIDERS) as studio,
         studio.client() as client,
