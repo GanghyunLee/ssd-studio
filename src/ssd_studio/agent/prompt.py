@@ -84,23 +84,23 @@ def system_prompt(
     if kind == "codex" and codex_delegation_available:
         delegation = (
             "Use `delegate_task` without `target` for read-only Studio Codex investigation or "
-            "review. This option is unavailable for target groups. Reference workspace paths. "
+            "review. This option is unavailable for target groups. "
             "Never copy chat history, logs, or tool output."
         )
     if kind == "local":
         delegation = (
             "`delegate_task` without `target` uses this model for read-only investigation, "
-            "review, or fixture QA. Require tool evidence for passes. "
-            "Never delegate to frontier models."
+            "review, or fixture QA. Require evidence. No frontier targets. "
+            "For another project set `workspace` to its absolute root."
         )
     if kind in ("claude", "codex", "local") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
         lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
         cross_provider = (
             f"Use `{tool}` with `target` only when the current user explicitly requests or "
-            "permits Local LLM delegation. Call each target once, sequentially, through tool "
-            "approval. Continue as parent."
-            f"\nRegistered Local LLMs (ID and name):\n{lines[:1200]}"
+            "permits Local LLM delegation. Call each once per workspace in order "
+            "through tool approval."
+            f"\nRegistered Local LLMs:\n{lines[:1200]}"
         )
         if kind == "codex":
             cross_provider = (
@@ -111,6 +111,11 @@ def system_prompt(
             if not codex_delegation_available:
                 cross_provider = "Delegation requires a named Local LLM target.\n" + cross_provider
         delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
+    if delegation and kind != "local":
+        delegation += (
+            "\nReview one workspace per call. For another registered project or worktree, "
+            "set `workspace` to its absolute root."
+        )
     host = "mcp__host__" if kind == "claude" else ""
     if dev:
         studio_tools = (

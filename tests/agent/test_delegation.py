@@ -690,6 +690,7 @@ class _FakeClaude:
         self, monkeypatch: pytest.MonkeyPatch, *, targets: tuple[str | None, ...] = ("local",)
     ) -> None:
         self.targets = targets
+        self.review_workspace: str | None = None
         self.options: list[ClaudeAgentOptions] = []
         self.before_echo: asyncio.Event | None = None
 
@@ -733,6 +734,8 @@ class _FakeClaude:
                     }
                     if target is not None:
                         arguments["target"] = target
+                    if self.review_workspace:
+                        arguments.update(workspace=self.review_workspace, references=["change.py"])
                     tool_id = f"toolu_fixture_{index}"
                     yield SdkAssistantMessage(
                         content=[
@@ -821,6 +824,58 @@ async def _answer_approval(
         json={"decision": decision},
     )
     assert response.status_code == 204, response.text
+
+
+@pytest.mark.parametrize("provider", ["local", "claude"])
+async def test_cross_workspace_local_review(
+    world: World, monkeypatch: pytest.MonkeyPatch, provider: str
+) -> None:
+    other = Path(world.workspace_path).parent / "review"
+    other.mkdir()
+    (other / "change.py").write_text("EXTERNAL_CHANGE")
+    (Path(world.workspace_path) / "change.py").write_text("ORIGINAL_CHANGE")
+    world.services.projects.register(str(other))
+    claude = provider == "claude"
+    if claude:
+        _FakeClaude(monkeypatch).review_workspace = str(other)
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        if messages[-1]["role"] == "tool":
+            return _completion(model, {"content": "Reviewed."})
+        if messages[0]["content"].startswith("You are the SSD Studio QA agent."):
+            return _call(model, "fs_read", {"path": "change.py"})
+        return _call(
+            model,
+            "delegate_task",
+            {"instruction": "Review change.py", "references": [str(other / "change.py")]},
+        )
+
+    async with (
+        _model_server(
+            world, model_id="default-model" if claude else "selected-model", reply=reply
+        ) as requests,
+        running_studio(world, CLAUDE_PROVIDERS if claude else PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/{provider}"
+        parent = await new_session(client, base)
+        path = f"{base}/api/sessions/{parent}"
+        stream = studio.stream(path + "/messages", _user_message(provider))
+        task = stream.start()
+        if claude:
+            approval = await _wait_for_approval(stream)
+            assert json.loads(approval["details"])["workspace"] == str(other)
+            assert not requests
+            await _answer_approval(client, path, approval)
+        await asyncio.wait_for(task, 15)
+        result = _delegation_result(stream.events)
+        assert result["run_status"] == "completed"
+        assert result.get("target") == ("local" if claude else None)
+        child = requests[0 if claude else 1]
+        assert set(_wire_tools(child)) == {"fs_read", "fs_list", "fs_glob", "fs_grep"}
+        assert 'References: ["change.py"]' in child["messages"][-1]["content"]
+        content = requests[1 if claude else 2]["messages"][-1]["content"]
+        assert "EXTERNAL_CHANGE" in content and "ORIGINAL_CHANGE" not in content
 
 
 async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mount(

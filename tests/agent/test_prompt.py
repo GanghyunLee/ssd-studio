@@ -122,6 +122,7 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     assert "act on this local PC only" in prompt and "mcp__host__terminal_run" in prompt
     assert "fs_*" not in prompt
     assert "Prefer native Claude subagents for delegation" in prompt
+    assert "git -C <root> diff" in prompt
     assert "Delegate sparingly" not in prompt
     assert "delegate_task" not in prompt
 
@@ -129,6 +130,8 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     assert "`mcp__host__delegate_task`" in named
     assert "explicitly requests or permits Local LLM delegation" in named
     assert "through tool approval" in named
+    assert "set `workspace` to its absolute root" in named
+    assert "set `workspace` to its absolute root" in system_prompt("local")
 
 
 def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
@@ -140,6 +143,8 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert "If native tools are unavailable" in prompt
     assert "native shell for local Git operations" in prompt
     assert "Use `delegate_task` without `target` for read-only Studio Codex" in prompt
+    assert "Review one workspace per call" in prompt
+    assert "set `workspace` to its absolute root" in prompt
     assert "unavailable for target groups" in prompt
     assert "mcp__host__" not in prompt and "Lab" in prompt
     assert "user enabled Local LLM delegation for this message" in prompt

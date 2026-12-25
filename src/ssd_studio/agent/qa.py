@@ -21,7 +21,8 @@ _CASE_FUEL = 1_000_000
 
 QA_PROMPT = (
     "You are the {studio} QA agent. Perform the assigned read-only investigation in this "
-    "Workspace. Return concise findings and relevant paths. For executable checks, use "
+    "Workspace. Return concise findings and relevant paths. For cross-workspace reviews, "
+    "only read the available files. For executable checks in the original workspace, use "
     "qa_run_fixture on the supplied fixture manifest and report the observed differences. "
     "If executable verification was requested but a fixture is missing, explain what is needed. "
     "Never claim a test ran based on inspection alone."

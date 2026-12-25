@@ -18,12 +18,17 @@ from typing import Any
 from agent_claude import PermissionModeLabel
 from agent_codex import find_system_cli
 from agent_core import ContextProvider, SQLiteSessionStore, ToolRegistry
-from agent_core.tools.delegation import DelegateTaskTool
+from agent_core.delegation import DelegationRequest
 from agent_core.tools.web_config import WebToolsConfig
 from agent_openai import LocalLLMConfig, parse_local_llm_config
 from agent_server.app import create_app
 from agent_server.auth import Authenticator
-from agent_server.composition import ConfigurationError, WebToolProfile, build_agent_service
+from agent_server.composition import (
+    ChildWorkspace,
+    ConfigurationError,
+    WebToolProfile,
+    build_agent_service,
+)
 from agent_server.settings import ServerSettings
 from agent_workspace import LoadSkillTool, WorkspaceInstructions, WorkspaceRoot, workspace_tools
 from agent_workspace.memory import MarkdownMemory
@@ -34,7 +39,12 @@ from starlette.types import ASGIApp
 
 from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
-from ssd_studio.agent.delegation import CODEX_REVIEW_PROMPT, CodexDelegateTaskTool
+from ssd_studio.agent.delegation import (
+    CODEX_REVIEW_PROMPT,
+    CodexDelegateTaskTool,
+    WorkspaceDelegateTaskTool,
+    WorkspaceReview,
+)
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.preview import PreviewOpenTool
 from ssd_studio.agent.prompt import system_prompt
@@ -195,6 +205,13 @@ def _codex_native_access_allowed(context: Mapping[str, object]) -> bool:
     return "target_group" not in context
 
 
+def _child_workspace(request: DelegationRequest) -> ChildWorkspace | None:
+    if not isinstance(request, WorkspaceReview):
+        return None
+    tools = workspace_tools(request.root, read_only=True)
+    return ChildWorkspace(request.root.path, ToolRegistry(tools), policy_for(tools))
+
+
 def tool_profile(
     config: ProviderConfig,
     scope: WorkspaceScope,
@@ -224,6 +241,7 @@ def tool_profile(
             tool_policy=policy_for(qa_tools),
             context_providers=(),
             system_prompt=QA_PROMPT.format(studio=studio),
+            child_workspace=_child_workspace,
         )
         local_configs = {id_: local for id_, (_, local) in named.items()}
     labels = {id_: label for id_, (label, _) in named.items()}
@@ -236,14 +254,23 @@ def tool_profile(
             context_providers=(),
             system_prompt=CODEX_REVIEW_PROMPT.format(studio=studio),
             codex_read_only_shell=True,
+            child_workspace=_child_workspace,
             codex_max_native_calls="unlimited",
             codex_unlimited_tools=CODEX_UNLIMITED_TOOLS,
         )
     if codex and (delegated_codex is not None or named):
         assert root is not None
-        tools.append(CodexDelegateTaskTool(root, labels, allow_codex=delegated_codex is not None))
+        tools.append(
+            CodexDelegateTaskTool(
+                root,
+                labels,
+                allow_codex=delegated_codex is not None,
+                projects=scope.services.projects,
+            )
+        )
     elif delegated is not None:
-        tools.append(DelegateTaskTool(labels))
+        assert root is not None
+        tools.append(WorkspaceDelegateTaskTool(root, labels, projects=scope.services.projects))
     if not claude:
         assert root is not None
         tools += workspace_tools(root)

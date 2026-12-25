@@ -4,6 +4,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import sys
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -27,7 +28,8 @@ from openai_codex.models import Notification
 from pydantic import BaseModel
 
 from ssd_studio.agent import hub, qa
-from ssd_studio.services.projects import workspace_id_for
+from ssd_studio.errors import UnavailableError
+from ssd_studio.services.projects import ProjectService, workspace_id_for
 
 from .conftest import World, running_studio
 from .test_delegation import (
@@ -252,6 +254,210 @@ def _message(**fields: Any) -> dict[str, Any]:
         "tool_approvals": True,
         **fields,
     }
+
+
+@pytest.mark.parametrize("mount,explicit", [("dev-agent", False), ("agent", True)])
+async def test_review_registered_project_with_its_own_shell_and_files(
+    world: World, codex: FakeCodex, mount: str, explicit: bool
+) -> None:
+    current = await asyncio.to_thread(Path(world.workspace_path).resolve)
+    other = current.parent / "other project"
+    other.mkdir()
+    (other / "review.log").write_text("EXTERNAL_CHANGE")
+    (current / "review.log").write_text("ORIGINAL_CHANGE")
+    codex.child_calls = [("fs_read", {"path": "review.log"})]
+    if explicit:
+        codex.args.update(workspace=str(other))
+    else:
+        codex.args.update(references=[str(other / "review.log")])
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/{mount}/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        path = f"{base}/api/sessions/{parent}/messages"
+        project = world.services.projects.register(str(other))
+        stream = studio.stream(path, _message())
+        await asyncio.wait_for(stream.start(), 10)
+        assert _delegation_result(stream.events)["run_status"] == "completed"
+        (_, parent_params), (child, params) = codex.threads
+        assert Path(parent_params["cwd"]) == current
+        assert Path(params["cwd"]) == other
+        assert params["ephemeral"] and params["sandbox"] == "read-only"
+        assert params["model"] == SOL and params["approvalPolicy"] == "never"
+        assert {t["name"] for t in params["dynamicTools"]} == READ_TOOLS
+        assert codex.turns[1][1] == OBJECTIVE + '\n\nReferences: ["review.log"]'
+        assert "EXTERNAL_CHANGE" in json.dumps(codex.replies[child, "fs_read"])
+
+        # The cached parent must neither retain the external workspace nor stale permissions.
+        world.services.projects.unregister(project.id)
+        refused = studio.stream(path, _message())
+        await asyncio.wait_for(refused.start(), 10)
+        assert "registered Studio" in _delegation_events(refused.events)[0]["content"]
+        codex.args = {"instruction": OBJECTIVE, "references": ["review.log"]}
+        follow_up = studio.stream(path, _message())
+        await asyncio.wait_for(follow_up.start(), 10)
+        assert _delegation_result(follow_up.events)["run_status"] == "completed"
+        child, params = codex.threads[-1]
+        assert Path(params["cwd"]) == current
+        assert "ORIGINAL_CHANGE" in json.dumps(codex.replies[child, "fs_read"])
+
+
+@pytest.mark.parametrize("main", [False, True])
+async def test_review_registered_worktree(
+    world: World, codex: FakeCodex, repo: Path, git: str, main: bool
+) -> None:
+    services = world.services
+    services.projects = ProjectService(services.state, services.events, git=git)
+    project = services.projects.register(str(repo))
+    worktree = await services.projects.add_worktree(
+        project.id, "review", new_branch=True, path=str(repo / ".worktrees" / "review")
+    )
+    if main:
+        services.projects.unregister(project.id)
+        services.projects.register(worktree.path)
+        codex.args.update(workspace=str(repo), references=[])
+    else:
+        codex.args.update(references=[str(Path(worktree.path) / "README.md")])
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", _message())
+        await asyncio.wait_for(stream.start(), 15)
+        assert _delegation_result(stream.events)["run_status"] == "completed"
+        expected = await asyncio.to_thread((repo if main else Path(worktree.path)).resolve)
+        assert Path(codex.threads[-1][1]["cwd"]) == expected
+
+
+@pytest.mark.parametrize("other_parent", [False, True])
+async def test_failed_worktree_lookup_does_not_start_a_review_in_its_parent(
+    world: World,
+    codex: FakeCodex,
+    repo: Path,
+    git: str,
+    monkeypatch: pytest.MonkeyPatch,
+    other_parent: bool,
+) -> None:
+    services = world.services
+    services.projects = ProjectService(services.state, services.events, git=git)
+    project = services.projects.register(str(repo))
+    container = Path(world.workspace_path) if other_parent else repo
+    worktree = await services.projects.add_worktree(
+        project.id, "review", new_branch=True, path=str(container / ".worktrees" / "review")
+    )
+    codex.args.update(references=[str(Path(worktree.path) / "README.md")])
+
+    async def unavailable(project_id: str) -> None:
+        raise UnavailableError("Git worktree list failed")
+
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        monkeypatch.setattr(services.projects, "workspaces", unavailable)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", _message())
+        await asyncio.wait_for(stream.start(), 15)
+        result = _delegation_events(stream.events)[0]
+        assert result["is_error"] and "Cannot verify" in result["content"]
+        assert len(codex.threads) == 1
+
+
+def _link_directory(link: Path, outside: Path) -> None:
+    try:
+        link.symlink_to(outside, target_is_directory=True)
+    except OSError:
+        if sys.platform != "win32":
+            pytest.skip("No directory links available")
+        import _winapi
+
+        _winapi.CreateJunction(str(outside), str(link))
+
+
+async def test_registered_project_redirected_after_registration(
+    world: World, codex: FakeCodex, tmp_path: Path
+) -> None:
+    link = tmp_path / "registered"
+    link.mkdir()
+    world.services.projects.register(str(link))
+    link.rename(tmp_path / "original")
+    outside = tmp_path / "outside"
+    outside.mkdir()
+    _link_directory(link, outside)
+    codex.args.update(workspace=str(link))
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", _message())
+        await asyncio.wait_for(stream.start(), 15)
+        result = _delegation_events(stream.events)[0]
+        assert result["is_error"] and "real path" in result["content"]
+        assert len(codex.threads) == 1
+
+
+@pytest.mark.parametrize("redirect", ["inside", "outside", "missing"])
+async def test_worktree_subdirectory_cannot_redirect_the_review(
+    world: World, codex: FakeCodex, repo: Path, git: str, redirect: str
+) -> None:
+    services = world.services
+    services.projects = ProjectService(services.state, services.events, git=git)
+    project = services.projects.register(str(repo))
+    worktree = await services.projects.add_worktree(project.id, "review", new_branch=True)
+    services.projects.unregister(project.id)
+    (repo / "linked").mkdir()
+    services.projects.register(str(repo / "linked"))
+    target = Path(worktree.path)
+    if redirect != "missing":
+        destination = (target if redirect == "inside" else repo.parent) / "other"
+        destination.mkdir()
+        target = target / "linked"
+        _link_directory(target, destination)
+    codex.args.update(workspace=str(target))
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{parent}/messages", _message())
+        await asyncio.wait_for(stream.start(), 15)
+        result = _delegation_events(stream.events)[0]
+        expected = "subdirectory is missing" if redirect == "missing" else "real path"
+        assert result["is_error"] and expected in result["content"]
+        assert len(codex.threads) == 1
+
+
+async def test_review_rejects_mixed_unregistered_and_escaping_paths(
+    world: World, codex: FakeCodex
+) -> None:
+    current = Path(world.workspace_path)
+    other = current.parent / "other"
+    other.mkdir()
+    world.services.projects.register(str(other))
+    nested = other / "nested"
+    nested.mkdir()
+    world.services.projects.register(str(nested))
+    local_nested = current / "nested"
+    local_nested.mkdir()
+    world.services.projects.register(str(local_nested))
+    codex.parent_calls = [
+        ("delegate_task", {"instruction": OBJECTIVE, **fields})
+        for fields in [
+            {"references": [str(other / "a"), str(current / "b")]},
+            {"references": [str(other / "a"), str(nested / "b")]},
+            {"references": [str(nested / "b"), str(other / "a")]},
+            {"references": [str(local_nested / "x"), "nested/y"]},
+            {"references": ["a", "nested/y"]},
+            {"workspace": str(other), "references": ["../proj/b"]},
+            {"workspace": str(other.parent)},
+            {"workspace": "../other"},
+        ]
+    ]
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        stream = studio.stream(
+            f"{base}/api/sessions/{parent}/messages",
+            _message(client_context={"allow_local_delegation": True}),
+        )
+        await asyncio.wait_for(stream.start(), 10)
+        results = _delegation_events(stream.events)
+        assert len(results) == len(codex.parent_calls)
+        assert all(result["is_error"] for result in results)
+        assert len(codex.threads) == 1
 
 
 async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex: FakeCodex) -> None:
