@@ -146,6 +146,35 @@
   margin-inline-end: var(--ss-space-2);
 }
 
+.ss-db__export {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ss-space-3);
+  overflow-wrap: anywhere;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-db__export .ss-db__confirmation-sql {
+  margin: 0;
+  max-height: 26vh;
+}
+
+.ss-db__export-row {
+  display: flex;
+  gap: var(--ss-space-2);
+  flex-wrap: wrap;
+  align-items: end;
+}
+
+.ss-db__export-row label {
+  flex: 1 1 10rem;
+}
+
+.ss-db__export :is(input, select) {
+  min-width: 0;
+  width: 100%;
+}
+
 .ss-db__plan-option {
   display: flex;
   align-items: center;

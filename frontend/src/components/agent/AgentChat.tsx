@@ -32,6 +32,7 @@ import {
   supportsExcelAutoApproval,
   type ExcelAutoApproval,
   type ExcelPermission,
+  type ExcelToolResult,
 } from "../excel/excelApproval";
 import { Dialog } from "../ui/Dialog";
 import { useNotify } from "../ui/Toasts";
@@ -88,7 +89,7 @@ export interface AgentChatProps {
     headerId?: string;
     permission: ExcelPermission;
     updating?: boolean;
-    onResult: (resultId: string, runId: string) => void;
+    onResult: (result: ExcelToolResult, runId: string) => void;
     onAutoApprove: (approval: ExcelAutoApproval) => void;
   };
   workspace: Workspace;
@@ -742,7 +743,7 @@ export function AgentChat({
               if (draftId) db.onDraft(draftId);
             } else if (excel) {
               const result = excelToolResult(event);
-              if (result) excel.onResult(result.resultId, event.run_id);
+              if (result) excel.onResult(result, event.run_id);
             }
             return;
           }

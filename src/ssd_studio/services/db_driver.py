@@ -37,6 +37,7 @@ from ssd_studio.services.db_sql import MAX_ROWS, check_oracle_references, valida
 _CONNECT_TIMEOUT = 10
 _ORACLE_TEST_TIMEOUT = 12
 _CALL_TIMEOUT = 30
+_EXPORT_CALL_TIMEOUT = 180
 _MAX_CELL = 4096
 _MAX_CHARS = 2_000_000
 
@@ -76,7 +77,13 @@ def _tunnel(source: DbSourceInput, proxy: SplitResult) -> socket.socket:
         raise
 
 
-def _connect(source: DbSourceInput, network: DbNetwork, *, async_oracle: bool = False) -> Any:
+def _connect(
+    source: DbSourceInput,
+    network: DbNetwork,
+    *,
+    async_oracle: bool = False,
+    read_timeout: int = _CALL_TIMEOUT,
+) -> Any:
     proxy = urlsplit(network.proxy) if network.proxy else None
     if proxy and (proxy.scheme != "http" or not proxy.hostname):
         raise InvalidRequestError("DB 연결에는 HTTP CONNECT 프록시를 사용하세요.")
@@ -96,7 +103,7 @@ def _connect(source: DbSourceInput, network: DbNetwork, *, async_oracle: bool = 
             ssl=context,
             ssl_disabled=not source.tls,
             connect_timeout=_CONNECT_TIMEOUT,
-            read_timeout=_CALL_TIMEOUT,
+            read_timeout=read_timeout,
             write_timeout=_CALL_TIMEOUT,
             cursorclass=pymysql.cursors.SSCursor,
             local_infile=False,
@@ -127,21 +134,37 @@ def _connect(source: DbSourceInput, network: DbNetwork, *, async_oracle: bool = 
 
 
 @contextmanager
-def _cursor(source: DbSourceInput, network: DbNetwork) -> Iterator[Any]:
+def _cursor(source: DbSourceInput, network: DbNetwork, *, export: bool = False) -> Iterator[Any]:
+    timeout = _EXPORT_CALL_TIMEOUT if export else _CALL_TIMEOUT
+    abandon = False
     try:
-        with closing(_connect(source, network)) as connection:
+        with closing(_connect(source, network, read_timeout=timeout)) as connection:
             try:
                 if source.engine == "oracle":
-                    connection.call_timeout = _CALL_TIMEOUT * 1000
+                    connection.call_timeout = timeout * 1000
                 with closing(connection.cursor()) as cursor:
                     if source.engine == "mysql":
-                        cursor.execute(f"SET SESSION MAX_EXECUTION_TIME = {_CALL_TIMEOUT * 1000}")
+                        if not export:
+                            cursor.execute(
+                                f"SET SESSION MAX_EXECUTION_TIME = {_CALL_TIMEOUT * 1000}"
+                            )
                         cursor.execute("START TRANSACTION READ ONLY")
                     else:
                         cursor.execute("SET TRANSACTION READ ONLY")
-                    yield cursor
+                    try:
+                        yield cursor
+                    except BaseException:
+                        if export and source.engine == "mysql":
+                            # SSCursor.close and rollback otherwise drain every remaining row.
+                            # Discard this private connection and let disconnect roll it back.
+                            abandon = True
+                            result = getattr(cursor, "_result", None)
+                            if result is not None:
+                                result.unbuffered_active = False
+                        raise
             finally:
-                connection.rollback()
+                if not abandon:
+                    connection.rollback()
     except StudioError:
         raise
     except Exception:
@@ -616,6 +639,20 @@ def _oracle_columns(cursor: Any, names: list[str]) -> dict[str, set[str]]:
     for table, column in cursor.fetchmany(64_000):
         tables.setdefault(table, set()).add(column)
     return tables
+
+
+@contextmanager
+def export_cursor(source: DbSourceInput, network: DbNetwork, sql: str) -> Iterator[Any]:
+    if validate_sql(source.engine, sql, export=True) != sql:
+        raise InvalidRequestError("내보내기 SQL을 다시 확인하세요.")
+    with _cursor(source, network, export=True) as cursor:
+        if source.engine == "oracle":
+            check_oracle_references(sql, lambda names: _oracle_columns(cursor, names))
+            cursor.arraysize = 32
+            cursor.execute(sql, fetch_decimals=True, fetch_lobs=True)
+        else:
+            cursor.execute(sql)
+        yield cursor
 
 
 def execute_query(

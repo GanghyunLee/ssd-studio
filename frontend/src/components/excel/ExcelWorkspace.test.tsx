@@ -268,6 +268,12 @@ describe("Excel Studio", () => {
     expect(messageCalls()[1]?.body).toHaveProperty("client_context", { excel_book_id: "first", excel_source_id: "result1" });
     act(() => {
       send({ type: "run_started", run_id: "r2", session_id: "s1" });
+      send(metadataCompleted("r2", "previous-columns", "columns"));
+    });
+    expect(await screen.findByText("시트 구조를 확인하고 있습니다…")).toBeVisible();
+    expect(first).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).toBeChecked();
+    act(() => {
       send({ type: "tool_call_completed", run_id: "r2", call_id: "c2", tool_name: "excel_plan",
         content: JSON.stringify({ result_id: "result2" }), is_error: false });
       send({ type: "run_completed", run_id: "r2" });
@@ -377,6 +383,10 @@ const toolCompleted = (run_id: string, result: string, change = false, is_error 
   type: "tool_call_completed", run_id, call_id: result, tool_name: "excel_plan", is_error,
   content: JSON.stringify({ result_id: result, ...(change ? { change: true } : {}) }),
 });
+const metadataCompleted = (runId: string, id: string, preview: "sheets" | "columns", show = false) => ({
+  ...toolCompleted(runId, id),
+  content: JSON.stringify({ result_id: id, preview, show_metadata: show }),
+});
 
 function useFixtureWorkspace() {
   window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
@@ -390,6 +400,42 @@ async function sendMessage(user: ReturnType<typeof userEvent.setup>, message: st
   expect(composer).toHaveValue(message);
   await user.click(screen.getByRole("button", { name: "보내기" }));
 }
+
+it("keeps discovery out of result tabs and shows an explicitly requested mapping", async () => {
+  useFixtureWorkspace();
+  const user = userEvent.setup();
+  const events = stagedEvents();
+  const { calls } = renderStudio(<AppShell />, { routes: {
+    ...routes,
+    [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+    [`GET ${excelAgent}/sessions`]: { sessions: [] },
+    [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+    [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
+    [`GET ${base}/results/mapping`]: {
+      id: "mapping", book_id: "first", sheet: "Summary", columns: ["열 이름", "주소"],
+      rows: [["Amount", "C"]], total: 1, chart: null, header_row: 3,
+    },
+  } });
+  await openExcel(user);
+  await sendMessage(user, "Show sales");
+  await waitFor(() => expect(events.streams).toHaveLength(1));
+  events.send(0, runStarted("r1"), metadataCompleted("r1", "sheets", "sheets"),
+    { ...metadataCompleted("r1", "columns", "columns"), tool_name: "mcp__host__excel_plan" });
+  const status = await screen.findByText("시트 구조를 확인하고 있습니다…");
+  expect(screen.queryByRole("tablist", { name: "Excel 실행 결과" })).toBeNull();
+  events.send(0, { type: "run_completed", run_id: "r1" });
+  events.close(0);
+  await waitFor(() => expect(status).not.toBeInTheDocument());
+  expect(calls.some(({ path }) => path.startsWith(`${base}/results/`))).toBe(false);
+  await sendMessage(user, "Show column addresses");
+  await waitFor(() => expect(events.streams).toHaveLength(2));
+  events.send(1, runStarted("r2"), metadataCompleted("r2", "mapping", "columns", true),
+    { type: "run_completed", run_id: "r2" });
+  events.close(1);
+  expect(await screen.findByRole("cell", { name: "Amount" })).toBeVisible();
+  expect(screen.getByRole("cell", { name: "C" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "결과 1 · Summary" })).toBeVisible();
+});
 
 describe("Excel change permission", () => {
   it("auto-applies a completed final change once, then exposes the matching undo", { timeout: 15_000 }, async () => {
@@ -420,12 +466,13 @@ describe("Excel change permission", () => {
     await user.selectOptions(permission(), "auto");
     await sendMessage(user, "Apply the filter");
     await waitFor(() => expect(events.streams).toHaveLength(1));
-    events.send(0, runStarted("r1"));
+    events.send(0, runStarted("r1"), metadataCompleted("r1", "headers", "columns"));
     expect(permission()).toHaveValue("auto");
     await waitFor(() => expect(permission()).toBeDisabled());
     const autoCalls = () => calls.filter(({ path }) => path === `${base}/auto-apply`);
     events.send(0, toolCompleted("r1", "earlier", true));
     expect(await screen.findByRole("cell", { name: "20" })).toBeVisible();
+    expect(screen.queryByText("시트 구조를 확인하고 있습니다…")).toBeNull();
     expect(autoCalls()).toHaveLength(0);
     events.send(0, toolCompleted("r1", "change", true), { type: "run_completed", run_id: "r1" });
     events.close(0);
@@ -458,6 +505,7 @@ describe("Excel change permission", () => {
     ["cancelled run", "auto", "run_cancelled", true, null, false, "first"],
     ["failed final plan", "auto", "run_completed", true, null, true, "first"],
     ["query after an intermediate change", "auto", "run_completed", true, null, false, "first"],
+    ["inspection after an intermediate change", "auto", "run_completed", true, null, false, "first"],
     ["stale session events", "auto", "run_completed", true, null, false, "first"],
     ["stale workbook result", "auto", "run_completed", true, null, false, "second"],
   ] as const)("does not auto-apply for %s", async (label, mode, end, change, chart, finalError, resultBook) => {
@@ -491,6 +539,7 @@ describe("Excel change permission", () => {
     if (resultBook === "second") await screen.findByText("선택한 통합 문서의 결과를 찾을 수 없습니다.");
     if (finalError) events.send(0, toolCompleted("r1", "failed", false, true));
     if (label === "query after an intermediate change") events.send(0, toolCompleted("r1", "final-query"));
+    if (label === "inspection after an intermediate change") events.send(0, metadataCompleted("r1", "headers", "columns"));
     events.send(0, { type: end, run_id: "r1", error: { code: "test", message: "Stopped" } });
     events.close(0);
     await waitFor(() => expect(permission).toBeEnabled());

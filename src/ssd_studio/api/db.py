@@ -4,6 +4,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from ssd_studio.services.db import DbDraft, DbService, DbSource
+from ssd_studio.services.db_export import ExportFormat, ExportStatus
 from ssd_studio.services.db_models import (
     DbColumns,
     DbIndexes,
@@ -38,10 +39,18 @@ class _Draft(_Target):
     sql: str = Field(min_length=1, max_length=16000)
 
 
-class _Execution(_Target):
+class _Approval(_Target):
     draft_id: str
     confirmed: StrictBool
+
+
+class _Execution(_Approval):
     include_plan: StrictBool = False
+
+
+class _Export(_Approval):
+    format: ExportFormat
+    folder: str = Field(min_length=1, max_length=32767)
 
 
 def db_router(db: DbService) -> APIRouter:
@@ -113,5 +122,28 @@ def db_router(db: DbService) -> APIRouter:
         return await db.execute(
             body.source_id, body.draft_id, confirmed=body.confirmed, include_plan=body.include_plan
         )
+
+    @router.post("/export-drafts")
+    async def export_draft(body: _Draft) -> DbDraft:
+        return await db.draft(body.source_id, body.sql, export=True)
+
+    @router.post("/exports", status_code=202)
+    async def start_export(body: _Export) -> ExportStatus:
+        return db.start_export(
+            body.source_id,
+            body.draft_id,
+            confirmed=body.confirmed,
+            format=body.format,
+            folder=body.folder,
+        )
+
+    @router.get("/sources/{source_id}/export")
+    async def export_status(source_id: str, response: Response) -> ExportStatus | None:
+        response.headers["Cache-Control"] = "no-store"
+        return db.export_status(source_id)
+
+    @router.post("/exports/{job_id}/cancel")
+    async def cancel_export(job_id: str) -> ExportStatus:
+        return db.cancel_export(job_id)
 
     return router

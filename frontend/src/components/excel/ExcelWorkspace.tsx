@@ -12,7 +12,7 @@ import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useS
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
-import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission } from "./excelApproval";
+import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission, type ExcelToolResult } from "./excelApproval";
 import { ExcelResults } from "./ExcelResults";
 import "./ExcelWorkspace.css";
 
@@ -429,6 +429,7 @@ function ExcelConversation({
     tabs: [], latestNumber: 0, selected: "",
   });
   const [runningRun, setRunningRun] = useState(false);
+  const [inspecting, setInspecting] = useState(false);
   const [verifyingChange, setVerifyingChange] = useState(false);
   const [inserting, setInserting] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ runId: string; result: ExcelResultRecord } | null>(null);
@@ -468,11 +469,13 @@ function ExcelConversation({
   const onActivity = useCallback((activity: AgentActivity) => {
     running.current = isBusy(activity);
     setRunningRun(running.current);
+    if (activity !== "running") setInspecting(false);
     reportBusy(running.current || mutating.current);
   }, [reportBusy]);
 
-  const getResult = useCallback((resultId: string, runId: string) => {
-    if (closedRun.current === runId) return;
+  const getResult = useCallback(({ resultId, internal }: ExcelToolResult, runId: string) => {
+    setInspecting(internal);
+    if (internal || closedRun.current === runId) return;
     const revision = ++eventNumber.current;
     const controller = new AbortController();
     requests.current.add(controller);
@@ -668,7 +671,8 @@ function ExcelConversation({
           </p>
         </div>
       )}
-      {!history.tabs.length && <EmptyState icon={<ChartColumn size={22} aria-hidden />}
+      {inspecting && <p role="status" className="ss-excel__policy">시트 구조를 확인하고 있습니다…</p>}
+      {!inspecting && !history.tabs.length && <EmptyState icon={<ChartColumn size={22} aria-hidden />}
         title="표와 차트 미리보기"
         description="오른쪽 에이전트에 시트 탐색, 조건 조회, 필터 또는 차트를 요청하세요." />}
       {selected && (

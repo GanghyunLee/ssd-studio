@@ -15,13 +15,24 @@ export function supportsExcelAutoApproval(kind: string) {
 
 type ExcelToolEvent = Extract<AgentEvent, { type: "tool_call_completed" }>;
 
-export function excelToolResult(event: ExcelToolEvent): { resultId: string; change: boolean } | null {
+export interface ExcelToolResult {
+  resultId: string;
+  change: boolean;
+  internal: boolean;
+}
+
+export function excelToolResult(event: ExcelToolEvent): ExcelToolResult | null {
   if (event.is_error || (event.tool_name !== "excel_plan" && event.tool_name !== "mcp__host__excel_plan")) return null;
   try {
     const payload: unknown = JSON.parse(event.content);
     if (payload && typeof payload === "object" && "result_id" in payload &&
       typeof payload.result_id === "string" && payload.result_id.length > 0) {
-      return { resultId: payload.result_id, change: "change" in payload && payload.change === true };
+      const metadata = "preview" in payload && (payload.preview === "sheets" || payload.preview === "columns");
+      return {
+        resultId: payload.result_id,
+        change: !metadata && "change" in payload && payload.change === true,
+        internal: metadata && !("show_metadata" in payload && payload.show_metadata === true),
+      };
     }
   } catch {
     // An invalid tool result cannot authorize a change.

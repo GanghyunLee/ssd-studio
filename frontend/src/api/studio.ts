@@ -166,6 +166,18 @@ export interface DbDraft {
   id: string;
   source_id: string;
   sql: string;
+  input_sql?: string;
+}
+
+export interface DbExportStatus {
+  id: string;
+  source_id: string;
+  format: "csv" | "jsonl";
+  state: "running" | "cancelling" | "cancelled" | "completed" | "failed";
+  rows: number;
+  bytes: number;
+  path: string | null;
+  error: string | null;
 }
 
 export interface DbGrid {
@@ -275,6 +287,13 @@ export function createStudioApi(http: HttpClient) {
     createDbDraft: (sourceId: string, sql: string, signal?: AbortSignal) =>
       http.post<DbDraft>("/db/drafts", { source_id: sourceId, sql }, { signal }),
     getDbDraft: (id: string, signal?: AbortSignal) => http.get<DbDraft>(`/db/drafts/${seg(id)}`, { signal }),
+    createDbExportDraft: (sourceId: string, sql: string, signal?: AbortSignal) =>
+      http.post<DbDraft>("/db/export-drafts", { source_id: sourceId, sql }, { signal }),
+    startDbExport: (sourceId: string, draftId: string, format: DbExportStatus["format"], folder: string) =>
+      http.post<DbExportStatus>("/db/exports", { source_id: sourceId, draft_id: draftId, confirmed: true, format, folder }),
+    getDbExport: (sourceId: string, signal?: AbortSignal) =>
+      http.get<DbExportStatus | null>(`/db/sources/${seg(sourceId)}/export`, { signal }),
+    cancelDbExport: (id: string) => http.post<DbExportStatus>(`/db/exports/${seg(id)}/cancel`, {}),
     executeDbDraft: (sourceId: string, draftId: string, includePlan = false) =>
       http.post<DbResult>("/db/execute", {
         source_id: sourceId, draft_id: draftId, confirmed: true, ...(includePlan && { include_plan: true }),

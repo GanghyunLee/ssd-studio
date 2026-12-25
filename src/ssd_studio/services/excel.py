@@ -141,6 +141,7 @@ class ExcelPlan(BaseModel):
     aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
     chart: Chart | None = None
     insert_chart: bool = False
+    show_metadata: bool = False
 
     @model_validator(mode="after")
     def validate_plan(self) -> Self:
@@ -154,6 +155,8 @@ class ExcelPlan(BaseModel):
             raise ValueError("Only chart requests require chart type")
         if self.insert_chart and self.action != "chart":
             raise ValueError("insert_chart requires a chart")
+        if self.show_metadata and self.action not in ("sheets", "columns"):
+            raise ValueError("show_metadata requires sheets or columns")
         if self.action not in {"query", "chart"} and (
             self.range or self.columns or self.group_by or self.measure or self.aggregate
         ):

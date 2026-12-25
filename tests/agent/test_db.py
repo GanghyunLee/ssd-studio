@@ -68,6 +68,103 @@ async def _register(client: httpx.AsyncClient, settings: dict[str, Any] = SOURCE
     return (await client.post(SOURCES, json=settings)).raise_for_status().json()["id"]
 
 
+async def test_cancel_queued_export_releases_source_before_a_slot_opens(
+    world: World, tmp_path: Path
+) -> None:
+    network = Mock()
+    db = DbService(network, world.services.state)
+    key = db.register(DbSourceInput.model_validate(SOURCE)).id
+    draft = await db.draft(key, SQL, export=True)
+    db._slots = asyncio.Semaphore(0)
+    try:
+        job = db.start_export(key, draft.id, confirmed=True, format="csv", folder=str(tmp_path))
+        await asyncio.sleep(0)
+        assert db.cancel_export(job.id).state == "cancelling"
+        async with asyncio.timeout(3):
+            await asyncio.gather(*db._export_tasks)
+        result = db.export_status(key)
+        assert result and result.state == "cancelled"
+        db.remove(key)
+        network.assert_not_called()
+    finally:
+        db._slots.release()
+        await db.aclose()
+
+
+@pytest.mark.parametrize("cancel", [False, True])
+async def test_export_only_runs_approved_draft_and_locks_source(
+    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path, cancel: bool
+) -> None:
+    started, release = Event(), Event()
+    folder = tmp_path / "export"
+    folder.mkdir()
+
+    def records():
+        started.set()
+        assert release.wait(10)
+        for i in range(2005):
+            yield (i,)
+
+    connect = MagicMock()
+    cursor = connect.return_value.cursor.return_value
+    cursor.description = [("id",)]
+    cursor.__iter__.return_value = records()
+    monkeypatch.setattr(db_driver, "_connect", connect)
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client)
+        status = f"{SOURCES}/{key}/export"
+        assert (await client.get(status)).json() is None
+        data = {"source_id": key, "sql": SQL}
+        ordinary = (await client.post(f"{API}/drafts", json=data)).raise_for_status().json()
+        assert ordinary["input_sql"] == SQL and ordinary["sql"].endswith("LIMIT 1001")
+        draft = (await client.post(f"{API}/export-drafts", json=data)).raise_for_status().json()
+        assert "LIMIT" not in draft["sql"]
+        target = {"source_id": key, "draft_id": draft["id"], "confirmed": True}
+        assert (await client.post(f"{API}/execute", json=target)).status_code == 404
+        body = {**target, "format": "csv", "folder": str(folder)}
+        url = f"{API}/exports"
+        for invalid in (
+            {"confirmed": False},
+            {"confirmed": "true"},
+            {"folder": "relative"},
+            {"format": "exe"},
+            {"draft_id": ordinary["id"]},
+            {"sql": SQL},
+        ):
+            assert (await client.post(url, json={**body, **invalid})).status_code in (409, 422)
+        connect.assert_not_called()
+        response = await client.post(url, json=body)
+        assert response.status_code == 202
+        job = response.json()
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert not list(folder.glob("*.csv"))
+            assert (await client.delete(f"{SOURCES}/{key}")).status_code == 409
+            assert (await client.post(url, json=body)).status_code == 409
+            assert (await client.get(status)).json()["state"] == "running"
+            if cancel:
+                stopped = await client.post(f"{url}/{job['id']}/cancel")
+                assert stopped.json()["state"] == "cancelling"
+        finally:
+            release.set()
+        async with asyncio.timeout(5):
+            while True:
+                result = (await client.get(status)).json()
+                if result["state"] not in ("running", "cancelling"):
+                    break
+                await asyncio.sleep(0.01)
+        cursor.execute.assert_called_with(draft["sql"])
+        assert result["id"] == job["id"] and result["error"] is None
+        if cancel:
+            assert result["state"] == "cancelled" and result["path"] is None
+            assert not list(folder.iterdir())
+        else:
+            assert result["state"] == "completed" and result["rows"] == 2005
+            assert (await asyncio.to_thread(Path(result["path"]).stat)).st_size == result["bytes"]
+        assert (await client.post(url, json=body)).status_code == 409
+        assert (await client.delete(f"{SOURCES}/{key}")).status_code == 204
+
+
 async def test_edit_registered_source_without_exposing_or_redirecting_password(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -907,6 +1004,7 @@ async def test_wire_prepares_serial_number_inspection_and_defect_history(
             "id": draft_id,
             "source_id": source_id,
             "sql": db_driver.validate_sql("mysql", sql),
+            "input_sql": sql,
         }
         execute.assert_not_called()
 

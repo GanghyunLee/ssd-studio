@@ -6,7 +6,7 @@ from functools import partial
 from typing import Any, Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, SecretStr
+from pydantic import BaseModel, ConfigDict, Field, SecretStr
 
 from ssd_studio.errors import (
     ConflictError,
@@ -17,6 +17,7 @@ from ssd_studio.errors import (
 )
 from ssd_studio.services import db_driver
 from ssd_studio.services.credentials import DbCredentials
+from ssd_studio.services.db_export import ExportFormat, ExportJob, ExportStatus
 from ssd_studio.services.db_models import (
     DbColumns,
     DbEngine,
@@ -49,6 +50,7 @@ class DbDraft(BaseModel):
     id: str
     source_id: str
     sql: str
+    input_sql: str | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DbService:
@@ -61,12 +63,15 @@ class DbService:
         self._sources: dict[str, DbSourceInput] = {}
         self._session_passwords: set[str] = set()
         self._drafts: dict[str, DbDraft] = {}
+        self._export_drafts: dict[str, DbDraft] = {}
+        self._exports: dict[str, ExportJob] = {}
+        self._export_tasks: set[asyncio.Task[None]] = set()
         self._slots = asyncio.Semaphore(4)
         self._pending: dict[asyncio.Task[Any], DbSourceInput] = {}
 
     @property
     def has_active_work(self) -> bool:
-        return bool(self._pending)
+        return bool(self._pending or self._export_tasks)
 
     @staticmethod
     def _source_id(source: StoredDbSource) -> str:
@@ -157,6 +162,9 @@ class DbService:
         source: DbSourceInput | None,
     ) -> None:
         previous_key = self._source_id(previous) if previous else None
+        job = self._exports.get(previous_key) if previous_key else None
+        if job and job.active:
+            raise ConflictError("내보내기가 끝난 뒤 다시 시도하세요.")
         active = self._sources.get(previous_key) if previous_key else None
         if active is not None and any(current is active for current in self._pending.values()):
             raise ConflictError("사용 중인 DB 소스입니다. 작업이 끝난 뒤 다시 시도하세요.")
@@ -208,6 +216,10 @@ class DbService:
             self._sources.pop(previous_key, None)
             self._session_passwords.discard(previous_key)
             self._drafts = {k: v for k, v in self._drafts.items() if v.source_id != previous_key}
+            self._export_drafts = {
+                k: v for k, v in self._export_drafts.items() if v.source_id != previous_key
+            }
+            self._exports.pop(previous_key, None)
         if stored and source:
             key = self._source_id(stored)
             self._sources[key] = source
@@ -226,7 +238,11 @@ class DbService:
         return self._sources[key]
 
     async def _call[T](
-        self, source: DbSourceInput, operation: Callable[[DbSourceInput, DbNetwork], T]
+        self,
+        source: DbSourceInput,
+        operation: Callable[[DbSourceInput, DbNetwork], T],
+        *,
+        export: ExportJob | None = None,
     ) -> T:
         def run() -> T:
             try:
@@ -246,6 +262,8 @@ class DbService:
             nonlocal started
             async with self._slots:
                 started = True
+                if export is not None:
+                    export.waiter = None
                 return await asyncio.to_thread(run)
 
         def finished(task: asyncio.Task[T]) -> None:
@@ -254,6 +272,8 @@ class DbService:
                 task.exception()  # A disconnected client may no longer be awaiting it.
 
         task = asyncio.create_task(dispatch())
+        if export is not None and not started:
+            export.waiter = task
         self._pending[task] = source
         task.add_done_callback(finished)
         try:
@@ -311,21 +331,30 @@ class DbService:
             self._source(source_id), partial(db_driver.inspect_relations, table=table)
         )
 
-    async def draft(self, source_id: str, sql: str) -> DbDraft:
+    async def draft(self, source_id: str, sql: str, *, export: bool = False) -> DbDraft:
         source = self._source(source_id)
         if not sql.strip() or len(sql) > 16000:
             raise InvalidRequestError("SQL은 1~16,000자로 입력하세요.")
         try:
-            checked = await asyncio.to_thread(db_driver.validate_sql, source.engine, sql)
+            validate = (
+                partial(db_driver.validate_sql, export=True) if export else db_driver.validate_sql
+            )
+            checked = await asyncio.to_thread(validate, source.engine, sql)
         except StudioError:
             raise
         except Exception:
             raise InvalidRequestError("SQL을 확인할 수 없습니다.") from None
         self._source(source_id)
-        draft = DbDraft(id=uuid4().hex, source_id=source_id, sql=checked)
-        if len(self._drafts) >= 64:
-            del self._drafts[next(iter(self._drafts))]
-        self._drafts[draft.id] = draft
+        draft = DbDraft(
+            id=uuid4().hex,
+            source_id=source_id,
+            sql=checked,
+            input_sql=sql if not export and checked != sql else None,
+        )
+        drafts = self._export_drafts if export else self._drafts
+        if len(drafts) >= 64:
+            del drafts[next(iter(drafts))]
+        drafts[draft.id] = draft
         return draft
 
     def get_draft(self, draft_id: str) -> DbDraft:
@@ -347,8 +376,66 @@ class DbService:
             source, partial(db_driver.execute_query, sql=draft.sql, include_plan=include_plan)
         )
 
+    def start_export(
+        self, source_id: str, draft_id: str, *, confirmed: bool, format: ExportFormat, folder: str
+    ) -> ExportStatus:
+        if confirmed is not True:
+            raise InvalidRequestError("데이터 소스와 내보내기 SQL을 확인하세요.")
+        source = self._source(source_id)
+        draft = self._export_drafts.get(draft_id)
+        if draft is None or draft.source_id != source_id:
+            raise ConflictError("선택한 소스의 내보내기 SQL을 다시 검토하세요.")
+        current = self._exports.get(source_id)
+        if current and current.active:
+            raise ConflictError("이 소스에서 이미 내보내기가 진행 중입니다.")
+        job = ExportJob(source_id, format, folder)
+        del self._export_drafts[draft_id]
+        self._exports[source_id] = job
+
+        async def run() -> None:
+            if job.stop.is_set():
+                job.state = "cancelled"
+                return
+            try:
+                job.path = await self._call(source, partial(job.run, sql=draft.sql), export=job)
+                job.state = "completed"
+            except asyncio.CancelledError:
+                if not job.stop.is_set():
+                    raise
+                job.state = "cancelled"
+            except StudioError as exc:
+                if exc.code == "export_cancelled":
+                    job.state = "cancelled"
+                else:
+                    job.state = "failed"
+                    job.error = exc.message
+            finally:
+                job.waiter = None
+
+        task = asyncio.create_task(run())
+        self._export_tasks.add(task)
+        task.add_done_callback(self._export_tasks.discard)
+        return job.status()
+
+    def export_status(self, source_id: str) -> ExportStatus | None:
+        self._stored(source_id)
+        job = self._exports.get(source_id)
+        return job.status() if job else None
+
+    def cancel_export(self, job_id: str) -> ExportStatus:
+        for job in self._exports.values():
+            if job.id == job_id:
+                job.cancel()
+                return job.status()
+        raise NotFoundError("내보내기 작업을 찾을 수 없습니다.")
+
     async def aclose(self) -> None:
+        for job in self._exports.values():
+            job.cancel()
+        await asyncio.gather(*self._export_tasks, return_exceptions=True)
         await asyncio.gather(*self._pending, return_exceptions=True)
         self._sources.clear()
         self._session_passwords.clear()
         self._drafts.clear()
+        self._export_drafts.clear()
+        self._exports.clear()

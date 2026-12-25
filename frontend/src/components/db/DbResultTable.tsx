@@ -49,7 +49,7 @@ async function download(result: DbGrid) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function DbResultTable({ result }: { result: DbResult }) {
+export function DbResultTable({ result, previewTable }: { result: DbResult; previewTable?: string }) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>(null);
 
@@ -75,6 +75,8 @@ export function DbResultTable({ result }: { result: DbResult }) {
         {saveError !== null && <InlineError title="CSV를 저장하지 못했습니다" error={saveError} />}
         {result.truncated && <p role="status" className="ss-db__warning">
           행 수(최대 1,000행), 셀 또는 전체 크기 제한으로 일부 데이터가 잘렸습니다. CSV에는 표시된 데이터가 저장됩니다.
+          {previewTable ? `전체 테이블은 스키마에서 ${previewTable}의 ‘테이블 내보내기’를 선택하세요.`
+            : "‘SQL 결과 내보내기’는 현재 편집기의 SQL을 다시 실행합니다."}
         </p>}
         <GridTable grid={result} label="결과 표" />
         {result.rows.length === 0 && <p className="ss-db__hint">조건에 일치하는 행이 없습니다.</p>}

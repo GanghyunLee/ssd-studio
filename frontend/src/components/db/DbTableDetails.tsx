@@ -1,4 +1,4 @@
-import { Copy, Table2 } from "lucide-react";
+import { Copy, Download, Table2 } from "lucide-react";
 import { useEffect, useRef } from "react";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -6,6 +6,7 @@ import { Button, IconButton } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 import { useNotify } from "../ui/Toasts";
 import { DbIndexes } from "./DbIndexes";
+import type { ExportTable } from "./DbExport";
 import { DbRelations } from "./DbRelations";
 
 interface Props {
@@ -14,9 +15,10 @@ interface Props {
   column?: string;
   locked: boolean;
   onPreview: (table: string) => void;
+  onExport?: (table: ExportTable) => void;
 }
 
-export function DbTableDetails({ sourceId, table, column, locked, onPreview }: Props) {
+export function DbTableDetails({ sourceId, table, column, locked, onPreview, onExport }: Props) {
   const { api } = useStudioDeps();
   const notify = useNotify();
   const fields = useResource(table, (signal) => api.inspectDbSchema(sourceId, table, signal));
@@ -43,8 +45,12 @@ export function DbTableDetails({ sourceId, table, column, locked, onPreview }: P
         <dt>테이블 설명</dt>
         <dd className="ss-db__comment">{schema.table_comment}</dd>
       </dl>}
-      <Button size="sm" icon={<Table2 size={14} aria-hidden />} disabled={locked}
-        onClick={() => onPreview(table)}>50행 미리보기</Button>
+      <div className="ss-db__toolbar-actions">
+        <Button size="sm" icon={<Table2 size={14} aria-hidden />} disabled={locked}
+          onClick={() => onPreview(table)}>50행 미리보기</Button>
+        {onExport && <Button size="sm" icon={<Download size={14} aria-hidden />} disabled={locked || !schema}
+          onClick={() => schema && onExport({ name: table, columns: schema.columns })}>테이블 내보내기</Button>}
+      </div>
       {fields.status === "loading" && <p className="ss-db__hint" role="status">열 불러오는 중…</p>}
       {column && schema && !schema.columns.some(({ name }) => name === column) &&
         <p className="ss-db__hint ss-db__comment" role="status">{column} 열이 현재 상세 목록에 없습니다.</p>}

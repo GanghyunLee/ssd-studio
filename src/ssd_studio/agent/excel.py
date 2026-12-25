@@ -34,7 +34,8 @@ class ExcelTool(Tool[ExcelPlan]):
     name = "excel_plan"
     description = (
         "Preview sheets, columns, query, filter, clear_filter or chart. Give exact sheet except "
-        "for sheets. Conditions are AND, numeric for ordering, one per column for Excel filters. "
+        "for sheets. Set show_metadata only when the user asks to see the sheet list or "
+        "column mapping. Conditions are AND, numeric for ordering, one per Excel filter column. "
         "Project range (A:Z or B,D) then columns. Strings are exact names, {address:'D'} "
         "is an absolute worksheet column. Conditions use column OR address. "
         "header_row: omit for auto, 0 for no header. For bar/line chart select two columns "
@@ -62,7 +63,7 @@ class ExcelTool(Tool[ExcelPlan]):
             raise ToolError("참조할 헤더를 다시 선택하세요.")
         if args.header_row and not header_id:
             raise ToolError(
-                "특정 행은 '모델 없이 확인'에서 열을 확인한 뒤 '이 헤더 사용'을 선택하세요."
+                "특정 행은 '시트·헤더 확인'에서 열을 확인한 뒤 '이 헤더 사용'을 선택하세요."
             )
         run = ExcelRun(ctx.session_id, ctx.run_id) if self.supports_auto_apply else None
         try:
@@ -78,9 +79,9 @@ class ExcelTool(Tool[ExcelPlan]):
         if args.requests_change:
             summary["change"] = True
         if args.action in ("sheets", "columns"):
+            summary["show_metadata"] = args.show_metadata
             summary["source"] = "previous_table" if source_id is not None else "workbook"
-            # Keep JSON parseable under the agent tool output cap. The Studio table
-            # still gets the separate, unabridged metadata response.
+            # Limit the tool summary only. Explicit previews fetch the full result separately.
             names: list[str] = []
             addresses: list[str | None] = []
             remaining = 12_000

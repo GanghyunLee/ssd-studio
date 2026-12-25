@@ -237,8 +237,8 @@ def check_oracle_references(sql: str, load: Callable[[list[str]], dict[str, set[
         outputs[scope] = _oracle_scope(scope, tables, outputs)
 
 
-def validate_sql(engine: DbEngine, sql: str) -> str:
-    """Return the exact statement to display and run, including the overflow probe."""
+def validate_sql(engine: DbEngine, sql: str, *, export: bool = False) -> str:
+    """Only interactive grids need the overflow probe. Keep explicit export limits."""
     if len(sql) > 16_384:
         raise _invalid()
     try:
@@ -249,7 +249,16 @@ def validate_sql(engine: DbEngine, sql: str) -> str:
         count = limit and (limit.args.get("count") or limit.expression)
         if limit and not (isinstance(count, exp.Literal) and count.is_int):
             raise _invalid()
-        if not count or int(count.this) > MAX_ROWS + 1:
+        if (
+            export
+            and engine == "mysql"
+            and any(
+                node.args.get("offset") and not node.args.get("limit")
+                for node in query.find_all(exp.Select, exp.Subquery)
+            )
+        ):
+            raise _invalid()
+        if not export and (not count or int(count.this) > MAX_ROWS + 1):
             query = query.limit(MAX_ROWS + 1)
         rendered = query.sql(dialect=engine, unsupported_level=sqlglot.ErrorLevel.RAISE)
         # Dialect generators can rewrite expressions. Recheck the actual bytes

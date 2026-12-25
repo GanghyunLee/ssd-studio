@@ -1410,8 +1410,14 @@ ExcelCom.sheet_identity(book_id,sheet)는 현재 시트의 IUnknown 참조를 �
 
 ### 11.5 결과 탭과 이전 표 참조
 
-같은 Workspace·통합 문서·제공자의 대화에서 실행마다 최신 결과를 별도 탭에 누적한다.
-같은 run_id 안의 중간 탐색 결과는 해당 탭에서 최종 결과로 교체한다. 현재 탭의 표/차트 보기,
+excel_plan의 sheets와 columns는 기본적으로 내부 탐색이다. 사용자가 시트 목록이나 열 이름·주소
+매핑 자체를 요청할 때만 도구 입력에 show_metadata=true를 지정한다(기본 false).
+도구는 두 작업의 요약에 show_metadata를 담는다. UI는 preview가 sheets 또는 columns이고
+show_metadata가 true가 아니면 결과를 가져오지 않고 탐색 중 안내만 표시한다. 결과 탭과 이전 표
+선택은 유지한다. 자동 승인 판단에는 내부 탐색도 포함한다. **시트·헤더 확인**은 그대로 표시한다.
+
+같은 Workspace·통합 문서·제공자의 대화에서 실행마다 최신 표시 결과를 별도 탭에 누적한다.
+같은 run_id 안의 표시 결과는 해당 탭에서 최신 결과로 교체한다. 현재 탭의 표/차트 보기,
 적용 완료 여부를 독립적으로 유지하고 닫을 수 있다. 메모리에 최근 16개 탭까지 유지한다.
 기본 입력은 열린 통합 문서다. 사용자가 선택한 표의 '이 표에서 이어서 조회'를 켜면
 메시지 전송 시 client_context.excel_source_id에 그 결과 id를 고정한다. 탭을 바꾸면
@@ -1577,7 +1583,8 @@ Source는 {id,name,engine,tls,credential_status:"saved"|"session"|"missing"}이�
   rows:(string|null)[][],truncated:boolean}. 사용자가 소스와 SQL을 확인한 후에만 호출한다.
   서버 메모리의 해당 소스 초안을 한 번 소비하고 새 읽기 전용 트랜잭션에서 실행한 뒤
   롤백·닫는다. 조회 전용 계정을 사용한다. 최대 1,000행, 잘림을 알린다. UI가 표시한
-  결과를 수식 실행 방지 처리한 UTF-8 CSV로 저장한다. 실행 계획과 ERD는 §12.4를 따른다.
+  결과를 수식 실행 방지 처리한 UTF-8 CSV로 저장한다. 전체 결과 내보내기는 §12.9를 따른다.
+  실행 계획과 ERD는 §12.4를 따른다.
 
 services/db_driver.py의 동기 함수 test_connection(source,network), inspect_schema(source,
 network,table: str | None,search: str | None = None) → DbSchema, execute_query(source,network,sql) → DbResult와
@@ -1745,3 +1752,32 @@ indexes 응답은 기본 키, 고유 제약 조건, 인덱스 순으로 온전�
 {"action":"indexes","table":"ORDER_ITEMS"}
 {"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}
 ```
+
+### 12.9 DB 전체 결과 내보내기
+
+테이블 상세에서 전체 또는 날짜·시각 열의 연도 범위(해당 연도 1월 1일 이상, 다음 연도
+1월 1일 미만)를 선택하거나 SQL 편집기의 SELECT를 사용한다. 일반 Draft는 화면 조회용
+sql과 입력이 다를 때 input_sql을 함께 반환한다. 편집기에 입력을 유지하고 실행 확인에는
+실제 제한된 SQL을 표시한다. db_plan은 여전히 일반 초안만 만들며 파일과 실행에 접근하지 못한다.
+
+- 인증된 /api/studio/db 아래 POST /export-drafts {source_id,sql} → {id,source_id,sql}.
+  validate_sql(engine,sql,*,export=True)는 동일한 검증을 거치고 사용자가 명시한 행 제한을
+  보존한다. 화면용 1,001행 제한은 추가하지 않는다. MySQL은 OFFSET에 LIMIT이 필요하다.
+  일반 실행과 내보내기 초안은 교환할 수 없다.
+- 소스, SQL, 형식, 저장 폴더를 확인하고 POST /exports
+  {source_id,draft_id,confirmed:true,format:"csv"|"jsonl",folder}로 한 번만 시작한다.
+  서버 PC의 기존 절대 경로에 고유 이름으로 저장한다. Windows에서는 기존 폴더 선택 창도 사용한다.
+  GET /sources/{source_id}/export → 소스별 최신 상태 또는 null. POST /exports/{id}/cancel은
+  취소를 요청한다. 시작·조회·취소의 상태는 {id,source_id,format,state,rows,bytes,path,error}다.
+  state는 running, cancelling, cancelled, completed, failed 중 하나이며 성공할 때만 path를 반환한다.
+- DbService는 소스당 한 작업을 서버 메모리에 유지한다. 화면 연결과 독립적으로 기존 DB 작업자
+  제한과 소스 잠금을 적용하고 종료 시 취소한다. 슬롯 대기는 즉시 취소하고 실행 중인 작업은
+  작업자가 파일과 연결을 정리할 때까지 기다린다. 읽기 전용 연결에서 승인 SQL을 재검증하고
+  단일 커서를 순차 처리한다. MySQL은 비버퍼 커서, Oracle은 기존 참조 검사와 제한된 일괄 읽기를
+  사용한다. MySQL은 서버의 기본 실행 시간 제한을 유지한다. MySQL 읽기와 Oracle 호출의 개별
+  제한 시간은 180초다. 행 수에 비례하는 메모리나 브라우저 전송이 없다. 임시 파일에 기록 후 동기화하고
+  성공 시에만 최종 이름을 게시한다. 취소·오류 시 임시 파일을 정리한다.
+- CSV는 UTF-8 BOM, 헤더, 수식 방지, NULL은 빈 칸이다. JSONL은 UTF-8 한 행 한 객체로
+  값은 문자열 또는 null이며 중복 열 이름은 거절한다. 바이너리는 0x 접두어의 16진수다.
+  표시용 셀 잘림을 적용하지 않는다. 외부 파일, 객체형 등 지원하지 않는 값과 지원 범위를
+  넘는 대형 셀은 명시적으로 실패한다.

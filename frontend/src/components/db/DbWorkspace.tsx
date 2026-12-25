@@ -1,4 +1,4 @@
-import { Database, FileCode2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
+import { Database, Download, FileCode2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
 import { useCallback, useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
@@ -12,6 +12,7 @@ import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useS
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
+import { DbExportDialog, DbExportProgress, useDbExport, type ExportTable } from "./DbExport";
 import { DbMarkdown } from "./DbMarkdown";
 import { DbResultTable } from "./DbResultTable";
 import { DbSchemaPanel } from "./DbSchemaPanel";
@@ -184,7 +185,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 }
 
 type DraftOperation = "draft" | "review" | "preview";
-type QueryOperation = DraftOperation | "execute";
+type QueryOperation = DraftOperation | "execute" | "export";
 
 function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging,
   reportLock, markdown, onMarkdownChange,
@@ -205,6 +206,8 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   const { api } = useStudioDeps();
   const [sql, setSql] = useState("");
   const [draft, setDraft] = useState<DbDraft | null>(null);
+  const [exportTable, setExportTable] = useState<ExportTable | null>(null);
+  const exportJob = useDbExport(source.id);
   const [confirmation, setConfirmation] = useState<{ draft: DbDraft; table?: string } | null>(null);
   const [includePlan, setIncludePlan] = useState(false);
   const [result, setResult] = useState<{ data: DbResult; table: string | undefined } | null>(null);
@@ -258,7 +261,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
         }
         setConfirmation({ draft: next, table: input });
       } else {
-        setSql(next.sql);
+        setSql(next.input_sql ?? next.sql);
         setDraft(next);
         if (kind === "review") setConfirmation({ draft: next });
       }
@@ -271,7 +274,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
 
   function review() {
     if (agentRunning.current || currentOperation.current || !sql.trim() || sourceChanging || confirmation) return;
-    if (draft && draft.sql === sql) {
+    if (draft && (draft.input_sql ?? draft.sql) === sql) {
       setIncludePlan(false);
       setConfirmation({ draft });
     } else void loadDraft("review", sql);
@@ -282,7 +285,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
       currentOperation.current || sourceChanging) return;
     const { draft: approved, table } = confirmation;
     if (table === undefined) {
-      if (approved !== draft || sql !== approved.sql) return;
+      if (approved !== draft || sql !== (approved.input_sql ?? approved.sql)) return;
       setDraft(null);
     }
     setConfirmation(null);
@@ -299,11 +302,18 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
     }
   }
 
+  function openExport(table: ExportTable | null) {
+    if (locked || agentRunning.current || currentOperation.current || exportJob.busy) return;
+    setExportTable(table);
+    updateOperation("export");
+  }
+
   return (
     <>
       <div className="ss-db__body">
         <aside className="ss-db__inspector" aria-label="데이터베이스 탐색">
-          <DbSchemaPanel sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)} />
+          <DbSchemaPanel sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
+            onExport={exportJob.busy ? undefined : openExport} />
           <DbMarkdown key={key} workspace={workspace === standalone ? null : workspace} paths={markdown} locked={locked} active={active}
             onChange={onMarkdownChange} />
         </aside>
@@ -326,15 +336,25 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
                   : operation === "preview" ? "미리보기 SQL 검증 중…"
                   : draft ? "검증된 SQL 초안" : "한 문장의 SELECT를 검토하고 실행합니다."}
               </span>
-              <Button variant="primary" busy={operation === "review"} disabled={locked || !sql.trim()}
-                onClick={review}>실행 검토</Button>
+              <div className="ss-db__toolbar-actions">
+                <Button icon={<Download size={15} aria-hidden />} disabled={locked || !sql.trim() || exportJob.busy}
+                  onClick={() => openExport(null)}>SQL 결과 내보내기</Button>
+                <Button variant="primary" busy={operation === "review"} disabled={locked || !sql.trim()}
+                  onClick={review}>실행 검토</Button>
+              </div>
             </div>
           </section>
           {error !== null && <InlineError error={error} />}
+          <DbExportProgress {...exportJob} />
           {result?.table && <p className="ss-db__hint ss-db__confirmation-source">{result.table} 미리보기 · 최대 50행</p>}
-          {result && <DbResultTable result={result.data} />}
+          {result && <DbResultTable result={result.data} previewTable={result.table} />}
         </div>
       </div>
+      {active && operation === "export" && <DbExportDialog source={source} label={label} table={exportTable} sql={sql}
+        onClose={() => updateOperation(null)} onStartError={exportJob.reload} onStarted={(job) => {
+          exportJob.started(job);
+          updateOperation(null);
+        }} />}
       {active && confirmation && <Dialog title="SQL 실행 확인" size="lg" onClose={() => setConfirmation(null)}
         initialFocusRef={cancel} footer={<>
           <Button ref={cancel} variant="ghost" onClick={() => setConfirmation(null)}>취소</Button>

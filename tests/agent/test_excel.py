@@ -37,6 +37,9 @@ def test_excel_prompt_examples_are_valid_preview_plans() -> None:
         ExcelPlan.model_validate_json(line) for line in prompt.splitlines() if line.startswith("{")
     ]
     assert {"query", "filter", "chart"} <= {plan.action for plan in plans}
+    assert {plan.action for plan in plans if plan.show_metadata} == {"sheets", "columns"}
+    with pytest.raises(ValueError, match="show_metadata"):
+        ExcelPlan(action="query", sheet=SHEET, show_metadata=True)
 
 
 class ExcelPort:
@@ -166,6 +169,33 @@ async def run_plan(
     ]
     assert completed["tool_name"] == "excel_plan"
     return completed, call.text
+
+
+@pytest.mark.parametrize("show", [False, True])
+async def test_excel_metadata_is_internal_unless_requested(
+    excel_studio: Studio, builds: FakeBuilds, show: bool
+) -> None:
+    options = {"show_metadata": True} if show else {}
+    builds.script = lambda: [
+        tool_call_response("excel_plan", {"action": "sheets", **options}, "sheets"),
+        text_response("Ready."),
+        tool_call_response(
+            "excel_plan", {"action": "columns", "sheet": SHEET, **options}, "columns"
+        ),
+        text_response("Ready."),
+    ]
+    async with excel_studio.client() as client:
+        sid = await session(client, excel_studio)
+        for action in ("sheets", "columns"):
+            event, _ = await run_plan(excel_studio, sid, selected=BOOK)
+            summary = json.loads(event["content"])
+            assert summary["preview"] == action
+            assert summary["show_metadata"] is show
+            if action == "columns":
+                assert summary["names"] == ["Category", "Value"]
+                assert summary["addresses"] == ["D", "E"]
+            else:
+                assert summary["names"] == [SHEET]
 
 
 async def test_excel_tool_requires_user_selected_header_for_explicit_positive_row(

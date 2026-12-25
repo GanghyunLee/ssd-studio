@@ -36,7 +36,14 @@ async function selectPreviewTable(user: ReturnType<typeof userEvent.setup>) {
   return screen.getByRole("button", { name: "50행 미리보기" });
 }
 
+const noExports = {
+  [`GET ${base}/sources/sales/export`]: null,
+  [`GET ${base}/sources/orders/export`]: null,
+  [`GET ${base}/sources/updated/export`]: null,
+};
+
 const previewRoutes = {
+  ...noExports,
   [`GET ${base}/sources`]: [first, second],
   [`POST ${base}/schema`]: ({ body }: { body: { source_id: string; table?: string } }) => ({
     engine: body.source_id === first.id ? "mysql" : "oracle",
@@ -46,6 +53,94 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("asks to refresh when the export source no longer exists", async () => {
+    const user = userEvent.setup();
+    renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`GET ${base}/sources/sales/export`]: jsonResponse({ error: { code: "not_found", message: "missing" } }, 404),
+    } });
+    await selectSource(user);
+    expect(await screen.findByRole("alert")).toHaveTextContent("소스 목록을 새로 고친 뒤 다시 선택하세요.");
+  });
+
+  it.each([first, second])("exports a selected year after reviewing the full $engine query", async (source) => {
+    const user = userEvent.setup();
+    const quote = source.engine === "mysql" ? "`" : '"';
+    const select = `SELECT * FROM ${quote}ORDERS${quote}`;
+    const field = `${quote}CREATED${quote}`;
+    const expected = `${select} WHERE ${field} >= DATE '2024-01-01' AND ${field} < DATE '2025-01-01'`;
+    const folder = "D:\\reports";
+    const job = { id: "exp1", source_id: source.id, format: "jsonl", state: "running", rows: 0, bytes: 0, path: null, error: null };
+    let started = false;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/schema`]: { tables: ["ORDERS"], columns: [{ name: "CREATED", type: "TIMESTAMP(6)" }] },
+      [`POST ${base}/export-drafts`]: ({ body }: { body: { sql: string } }) =>
+        ({ id: body.sql === expected ? "year" : "all", source_id: source.id, sql: body.sql }),
+      "POST /api/studio/dialogs/folder": { path: folder },
+      [`POST ${base}/exports`]: () => { started = true; return job; },
+      [`GET ${base}/sources/${source.id}/export`]: () => !started ? null : {
+        ...job, state: "completed", rows: 500001, bytes: 7654321, path: folder + "\\result.jsonl",
+      },
+    } });
+    const picker = await selectSource(user, source.id);
+    await selectPreviewTable(user);
+    const open = screen.getByRole("button", { name: "테이블 내보내기" });
+    await waitFor(() => expect(open).toBeEnabled());
+    await user.click(open);
+    const dialog = within(screen.getByRole("dialog", { name: "데이터 내보내기" }));
+    expect(picker).toBeDisabled();
+    expect(await dialog.findByText(select)).toBeVisible();
+    const start = dialog.getByRole("button", { name: "내보내기 시작" });
+    expect(start).toBeDisabled();
+    await user.selectOptions(dialog.getByLabelText("내보낼 범위"), "CREATED");
+    const year = dialog.getByLabelText("연도");
+    await user.clear(year);
+    await user.type(year, "2024");
+    expect(await dialog.findByText(expected)).toBeVisible();
+    await user.selectOptions(dialog.getByLabelText("파일 형식"), "jsonl");
+    await user.click(dialog.getByRole("button", { name: "찾아보기…" }));
+    await waitFor(() => expect(start).toBeEnabled());
+    expect(started).toBe(false);
+    await user.click(start);
+    expect(await screen.findByText("내보내기 완료 · JSONL")).toBeVisible();
+    expect(screen.getByText("500,001행 · 7,654,321바이트")).toBeVisible();
+    expect(screen.getByText(folder + "\\result.jsonl")).toBeVisible();
+    expect(calls.find(({ path }) => path === `${base}/exports`)?.body).toEqual({
+      source_id: source.id, draft_id: "year", confirmed: true, folder, format: "jsonl",
+    });
+    expect(calls.some(({ path }) => path === `${base}/execute`)).toBe(false);
+  });
+
+  it("retains the input after grid review and cancels a background SQL export", async () => {
+    const user = userEvent.setup();
+    const sql = "SELECT * FROM orders LIMIT 50000";
+    const job = { id: "session", source_id: first.id, format: "csv", state: "running", rows: 5, bytes: 40, path: null, error: null };
+    let latest: typeof job | null = null;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/drafts`]: { id: "grid", source_id: first.id, sql: "SELECT * FROM orders LIMIT 1001", input_sql: sql },
+      [`POST ${base}/export-drafts`]: { id: "full", source_id: first.id, sql },
+      [`POST ${base}/exports`]: () => (latest = job),
+      [`GET ${base}/sources/sales/export`]: () => latest,
+      [`POST ${base}/exports/session/cancel`]: () => (latest = { ...job, state: "cancelled" }),
+    } });
+    await selectSource(user);
+    const editor = screen.getByRole("textbox", { name: "SQL" });
+    await user.type(editor, sql);
+    await user.click(screen.getByRole("button", { name: "실행 검토" }));
+    await user.click(await screen.findByRole("button", { name: "조회 실행" }));
+    await screen.findByRole("cell", { name: "42" });
+    expect(editor).toHaveValue(sql);
+    await user.click(screen.getByRole("button", { name: "SQL 결과 내보내기" }));
+    await user.type(await screen.findByLabelText("저장 폴더"), "D:\\reports");
+    expect(calls.find(({ path }) => path === `${base}/export-drafts`)?.body).toEqual({ source_id: first.id, sql });
+    await user.click(screen.getByRole("button", { name: "내보내기 시작" }));
+    await user.click(await screen.findByRole("button", { name: "내보내기 취소" }));
+    expect(await screen.findByText("내보내기 취소됨 · CSV")).toBeVisible();
+    expect(screen.getByRole("cell", { name: "42" })).toBeVisible();
+  });
+
   it("tests registered source edits without saving and replaces the selected source only after success", async () => {
     const user = userEvent.setup();
     const details = { name: "Orders", engine: "oracle", host: "db.example", port: 1621, database: "orders",
@@ -54,6 +149,7 @@ describe("DB Studio", () => {
     let attempts = 0;
     const { calls } = renderStudio(<DbHarness />, { routes: {
       [`GET ${base}/sources`]: [first, { ...second, tls: false }],
+      ...noExports,
       [`GET ${path}`]: details,
       [`POST ${path}/test`]: { ok: true },
       [`PUT ${path}`]: () => ++attempts === 1
@@ -126,6 +222,7 @@ describe("DB Studio", () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<DbHarness />, { routes: {
       [`GET ${base}/sources`]: [], [`POST ${base}/test`]: { ok: true }, [`POST ${base}/sources`]: second,
+      ...noExports,
     } });
     await user.click(await screen.findByRole("button", { name: "소스 등록" }));
     const dialog = screen.getByRole("dialog", { name: "데이터 소스 등록" });
@@ -151,6 +248,7 @@ describe("DB Studio", () => {
     const path = `${base}/sources/${first.id}`;
     const { calls } = renderStudio(<DbHarness />, { routes: {
       [`GET ${base}/sources`]: [{ ...first, credential_status: "missing" }],
+      ...noExports,
       [`GET ${path}`]: { name: "Sales", engine: "mysql", host: "db.example", port: 3306,
         database: "sales", username: "reader", tls: true },
       [`PUT ${path}`]: { ...first, id: "restored" },
@@ -173,6 +271,7 @@ describe("DB Studio", () => {
     const finished = new Promise<void>((resolve) => { finish = resolve; });
     const { calls } = renderStudio(<DbHarness project />, { routes: {
       [`GET ${base}/sources`]: [first, second],
+      ...noExports,
       [`POST ${base}/schema`]: ({ body }: { body: { table?: string } }) => body.table ? {
         engine: "mysql", tables: [], columns: [{ name: "amount", type: "DECIMAL" }], truncated: false,
       } : { engine: "mysql", tables: ["sales"], columns: [], truncated: false },
@@ -231,6 +330,7 @@ describe("DB Studio", () => {
     const pending = new Promise<void>((resolve) => { finish = resolve; });
     const { calls } = renderStudio(<DbHarness />, { routes: {
       ...previewRoutes,
+      [`POST ${base}/execute`]: { columns: ["amount"], rows: [["42"]], truncated: true },
       [`POST ${base}/preview`]: async () => {
         await pending;
         return { id: "preview", source_id: source.id, sql };
@@ -252,6 +352,7 @@ describe("DB Studio", () => {
     await user.click(within(dialog).getByRole("button", { name: "조회 실행" }));
     expect(await screen.findByRole("cell", { name: "42" })).toBeVisible();
     expect(screen.getByText(/ORDERS 미리보기/)).toBeVisible();
+    expect(screen.getByText(/ORDERS의 ‘테이블 내보내기’/)).toBeVisible();
     expect(editor).toHaveValue("select 1");
     expect(calls.filter(({ path }) => path === `${base}/execute`).map(({ body }) => body)).toEqual([
       { source_id: source.id, draft_id: "preview", confirmed: true },
@@ -328,6 +429,7 @@ describe("DB Studio", () => {
     window.localStorage.setItem("ssd-studio.run-options.db.codex", JSON.stringify({ model: "gpt-6.2-astra" }));
     const { calls } = renderStudio(<DbHarness project />, { routes: {
       [`GET ${base}/sources`]: [first, second],
+      ...noExports,
       "GET /api/studio/projects/p1/workspaces/w1/files": { entries: [
         { name: "schema.md", path: "schema.md", kind: "file" }, { name: "raw.csv", path: "raw.csv", kind: "file" },
       ], truncated: false },

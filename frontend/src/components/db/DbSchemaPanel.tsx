@@ -5,18 +5,20 @@ import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 import { DbTableDetails } from "./DbTableDetails";
+import type { ExportTable } from "./DbExport";
 
 interface DbSchemaPanelProps {
   sourceId: string;
   locked: boolean;
   onPreview: (table: string) => void;
+  onExport?: (table: ExportTable) => void;
 }
 
 export function DbSchemaPanel(props: DbSchemaPanelProps) {
   return <SchemaBrowser key={props.sourceId} {...props} />;
 }
 
-function SchemaBrowser({ sourceId, locked, onPreview }: DbSchemaPanelProps) {
+function SchemaBrowser({ sourceId, locked, onPreview, onExport }: DbSchemaPanelProps) {
   const { api } = useStudioDeps();
   const [mode, setMode] = useState<"table" | "column">("table");
   const [search, setSearch] = useState<string | null>(null);
@@ -120,7 +122,7 @@ function SchemaBrowser({ sourceId, locked, onPreview }: DbSchemaPanelProps) {
         </p>}
       </>}
       {selection && <DbTableDetails key={selection.table} sourceId={sourceId} locked={locked}
-        table={selection.table} column={selection.column} onPreview={onPreview} />}
+        table={selection.table} column={selection.column} onPreview={onPreview} onExport={onExport} />}
     </section>
   );
 }
