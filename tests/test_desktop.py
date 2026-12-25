@@ -6,6 +6,7 @@ import sys
 from pathlib import Path
 from threading import Event
 from types import SimpleNamespace
+from unittest.mock import MagicMock, Mock
 
 import pytest
 import uvicorn
@@ -132,6 +133,53 @@ def test_only_studio_stays_in_main_window_and_external_links_need_user_gesture(m
         shell.on_new_window(None, popup)
         assert popup.Handled
     assert opened == [preview, "https://github.com/"]
+
+
+@pytest.mark.parametrize("startup_timeout_ms", [None, 20_000])
+def test_webview_navigation_timeout_respects_shared_startup_budget(startup_timeout_ms) -> None:
+    shell = desktop._DesktopWindow(
+        BOOTSTRAP,
+        lambda: None,
+        lambda: False,
+        lambda: None,
+        startup_timeout_ms=startup_timeout_ms,
+    )
+    core = MagicMock()
+    timer = Mock(Interval=startup_timeout_ms or desktop._INITIALIZATION_TIMEOUT_MS)
+    close = Mock()
+    shell.timer = timer
+    shell.form = SimpleNamespace(Visible=True, Close=close)
+
+    shell.configure_core(core)
+
+    if startup_timeout_ms is None:
+        assert timer.Interval == desktop._NAVIGATION_TIMEOUT_MS
+        timer.Stop.assert_called_once()
+        timer.Start.assert_called_once()
+        failure = "화면을 여는 데"
+    else:
+        assert timer.Interval == startup_timeout_ms
+        timer.Stop.assert_not_called()
+        timer.Start.assert_not_called()
+        failure = "SSD Studio를 시작하는 데"
+    core.Navigate.assert_called_once_with(BOOTSTRAP)
+    shell.on_timeout()
+    assert shell.failure is not None and failure in shell.failure
+    close.assert_called_once()
+
+
+def test_webview_initialization_error_preserves_only_safe_diagnostics() -> None:
+    shell = desktop._DesktopWindow(BOOTSTRAP, lambda: None, lambda: False, lambda: None)
+    shell.timer = Mock()
+    shell.form = SimpleNamespace(Visible=True, Close=Mock())
+    error = Mock(HResult=-2147024891, Message=BOOTSTRAP)
+    error.GetType.return_value.Name = "UnauthorizedAccessException"
+
+    shell.fail_initialization(error)
+
+    assert shell.failure is not None
+    assert "UnauthorizedAccessException, HRESULT 0x80070005" in shell.failure
+    assert BOOTSTRAP not in shell.failure
 
 
 def test_desktop_fallback_uses_ready_server_and_separate_browser_bootstrap(

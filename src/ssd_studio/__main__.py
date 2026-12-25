@@ -44,6 +44,7 @@ DEFAULT_PORT = 8765
 FRONTEND_DIST_ENV = "SSD_STUDIO_FRONTEND_DIST"
 _REDIRECT_PAGE = "open.html"
 _REDIRECT_PAGE_TTL = 120.0
+_UPDATE_DESKTOP_STARTUP_TIMEOUT_MS = 20_000
 _LOG = logging.getLogger(__name__)
 
 
@@ -355,7 +356,15 @@ def _serve_desktop(
             if trial is None:
                 show_window(desktop_url, profile, stop, lambda: not worker.is_alive())
             else:
-                show_window(desktop_url, profile, stop, lambda: not worker.is_alive(), trial.ready)
+                # The update worker in the previously installed version owns the process deadline.
+                show_window(
+                    desktop_url,
+                    profile,
+                    stop,
+                    lambda: not worker.is_alive(),
+                    trial.ready,
+                    startup_timeout_ms=_UPDATE_DESKTOP_STARTUP_TIMEOUT_MS,
+                )
         except DesktopUnavailable as exc:
             _LOG.warning("내장 창을 열 수 없다: %s", exc)
             if trial is not None:
