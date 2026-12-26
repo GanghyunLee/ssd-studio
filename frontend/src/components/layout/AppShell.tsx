@@ -19,6 +19,7 @@ import { DbWorkspace } from "../db/DbWorkspace";
 import { ExcelWorkspace } from "../excel/ExcelWorkspace";
 import { WorkspaceFileEditor, type WorkspaceFileTabs } from "../files/WorkspaceFileEditor";
 import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
+import { GitWorkspace } from "../git/GitWorkspace";
 import { EdgeWindowDialog } from "../preview/EdgeWindowDialog";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { WorktreeReview } from "../review/WorktreeReview";
@@ -72,6 +73,8 @@ export function AppShell() {
   const [edgeDialog, setEdgeDialog] = useState<{ scope: string | null; url: string; fromAgent?: boolean } | null>(null);
   const [edgeSuggestion, setEdgeSuggestion] = useState<{ scope: string; url: string } | null>(null);
   const db = studio === "db";
+  const git = studio === "git";
+  const [gitHost, setGitHost] = useState<HTMLElement | null>(null);
   const excel = studio === "excel";
   const [dbAgentHost, setDbAgentHost] = useState<HTMLElement | null>(null);
   const [excelAgentHost, setExcelAgentHost] = useState<HTMLElement | null>(null);
@@ -232,7 +235,7 @@ export function AppShell() {
             }}
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
-            rightPanelLabel={!coding || rightTab === "agent" ? "에이전트" : "파일"}
+            rightPanelLabel={git ? "변경 사항" : !coding || rightTab === "agent" ? "에이전트" : "파일"}
             onToggleLeft={() => { adjustedLayout.current = true; toggle(leftRef); }}
             onToggleRight={() => { adjustedLayout.current = true; toggle(rightRef); }}
             agentToggleRef={agentToggle}
@@ -312,6 +315,11 @@ export function AppShell() {
                     />
                   )}
                 </div>
+                <div id="ss-studio-panel-git" role="tabpanel" aria-labelledby="ss-studio-tab-git"
+                  className="ss-centre-pane" hidden={!git} inert={!git}>
+                  <GitWorkspace key={scope} active={git} workspace={scope ? activeWorkspace : null}
+                    isGit={!!reviewScope} host={gitHost} />
+                </div>
                 <div id="ss-studio-panel-db" role="tabpanel" aria-labelledby="ss-studio-tab-db"
                   className="ss-centre-pane" hidden={!db} inert={!db}>
                   <DbWorkspace workspace={scope ? activeWorkspace : null} active={db}
@@ -360,6 +368,8 @@ export function AppShell() {
                       visible={coding && !collapsed.right && rightTab === "files"} selectedPath={currentFiles?.activePath ?? null}
                       onOpen={openFile} />} />
                 </div>
+                <aside className="ss-git-host" aria-label="Git 변경 사항" ref={setGitHost}
+                  hidden={!git || collapsed.right} inert={!git || collapsed.right} />
                 <aside className="ss-agent" aria-label="DB 에이전트" ref={setDbAgentHost}
                   hidden={!db || collapsed.right} inert={!db || collapsed.right} />
                 <aside className="ss-agent" aria-label="Excel 에이전트" ref={setExcelAgentHost}

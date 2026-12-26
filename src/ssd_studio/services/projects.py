@@ -31,7 +31,14 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.models import Project, Workspace
-from ssd_studio.services._proc import NO_WINDOW, ProtectedEnv, child_env, decode_output
+from ssd_studio.services._proc import (
+    NO_WINDOW,
+    TREE_SPAWN_FLAGS,
+    ProcessTree,
+    ProtectedEnv,
+    child_env,
+    decode_output,
+)
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.state import StateStore, StoredProject, StudioState
 
@@ -206,6 +213,32 @@ class ProjectService:
         if result.returncode != 0:
             raise UnavailableError(_git_message(result, args[0]))
         return result.stdout
+
+    async def run_git_action(
+        self,
+        project_id: str,
+        root: Path,
+        *args: str,
+        network: bool = False,
+        data: bytes | None = None,
+    ) -> str:
+        try:
+            result = await self._run_git(
+                str(root),
+                *args,
+                review_limit=_REVIEW_GIT_OUTPUT,
+                data=data,
+                action=True,
+                network=network,
+            )
+        finally:
+            # Failed merges can still change the checkout.
+            self._publish(project_id)
+        output = decode_output(result.stdout + result.stderr).strip()
+        output = mask_git_urls(output)
+        if result.returncode:
+            raise GitError(output or "Git 작업에 실패했습니다.")
+        return output
 
     async def _review_common_dir(self, cwd: Path) -> str:
         output = await self.run_review_git(cwd, "rev-parse", "--git-common-dir")
@@ -421,7 +454,13 @@ class ProjectService:
         return worktrees, prefix
 
     async def _run_git(
-        self, cwd: str, *args: str, review_limit: int | None = None, data: bytes | None = None
+        self,
+        cwd: str,
+        *args: str,
+        review_limit: int | None = None,
+        data: bytes | None = None,
+        action: bool = False,
+        network: bool = False,
     ) -> subprocess.CompletedProcess[bytes]:
         git = self._require_git()
         extra = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
@@ -435,15 +474,34 @@ class ProjectService:
                 GIT_NO_LAZY_FETCH="1",
                 GIT_ALLOW_PROTOCOL="",
             )
+            if action:
+                # Stash invokes clean with its own magic pathspec. Only file commands
+                # and submodule paths accept a user-selected path.
+                if args[0] not in ("add", "reset", "restore", "rm", "submodule"):
+                    del extra["GIT_LITERAL_PATHSPECS"]
+                extra.update(GIT_EDITOR="true", GIT_MERGE_AUTOEDIT="no", GCM_INTERACTIVE="Never")
+                if network:
+                    del extra["GIT_ALLOW_PROTOCOL"]
         env = child_env(extra, unset)
         try:
             if review_limit is not None:
                 return await _run_bounded_git(
-                    [git, "--no-pager", "-c", "core.fsmonitor=false", *args],
+                    [
+                        git,
+                        "--no-pager",
+                        "-c",
+                        "core.fsmonitor=false",
+                        "-c",
+                        "submodule.recurse=false",
+                        "-c",
+                        "fetch.recurseSubmodules=false",
+                        *args,
+                    ],
                     cwd,
                     env,
                     review_limit,
                     data,
+                    seconds=120 if action else _REVIEW_GIT_TIMEOUT,
                 )
             return await asyncio.to_thread(
                 subprocess.run,
@@ -457,7 +515,7 @@ class ProjectService:
                 check=False,
             )
         except TimeoutError as exc:
-            raise UnavailableError("Git 검토 명령의 실행 시간 제한을 넘었다.") from exc
+            raise UnavailableError("Git 명령의 실행 시간 제한을 넘었다.") from exc
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise UnavailableError(f"git을 실행하지 못했다: {exc}") from exc
 
@@ -499,7 +557,13 @@ class ProjectService:
 
 
 async def _run_bounded_git(
-    args: list[str], cwd: str, env: dict[str, str], limit: int, data: bytes | None
+    args: list[str],
+    cwd: str,
+    env: dict[str, str],
+    limit: int,
+    data: bytes | None,
+    *,
+    seconds: int = _REVIEW_GIT_TIMEOUT,
 ) -> subprocess.CompletedProcess[bytes]:
     process = await asyncio.create_subprocess_exec(
         *args,
@@ -508,25 +572,44 @@ async def _run_bounded_git(
         stdin=subprocess.DEVNULL if data is None else subprocess.PIPE,
         stdout=subprocess.PIPE,
         stderr=subprocess.PIPE,
-        creationflags=NO_WINDOW,
+        creationflags=TREE_SPAWN_FLAGS,
+        start_new_session=os.name != "nt",
     )
-    if data is not None:
-        assert process.stdin is not None
-        process.stdin.write(data)
-        process.stdin.close()
+    try:
+        tree = ProcessTree(process.pid, require_job=True)
+    except OSError:
+        with suppress(ProcessLookupError, TimeoutError):
+            process.kill()
+            await asyncio.wait_for(process.wait(), 2)
+        raise
     assert process.stdout is not None and process.stderr is not None
     capture = asyncio.gather(
         _read_git_output(process.stdout, limit + 1), _read_git_output(process.stderr, 4096)
     )
     try:
-        async with asyncio.timeout(_REVIEW_GIT_TIMEOUT):
+        async with asyncio.timeout(seconds):
+            if data is not None:
+                assert process.stdin is not None
+                process.stdin.write(data)
+                process.stdin.close()
             stdout, stderr = await asyncio.shield(capture)
             returncode = await process.wait()
     finally:
-        if process.returncode is None:
-            with suppress(ProcessLookupError):
-                process.kill()
-        await asyncio.gather(capture, process.wait(), return_exceptions=True)
+        try:
+            if process.returncode is None:
+                await asyncio.to_thread(tree.kill)
+        finally:
+            # Git may have exited while an SSH helper still owns the pipes.
+            tree.close()
+            try:
+                await asyncio.wait_for(
+                    asyncio.gather(capture, process.wait(), return_exceptions=True), 2
+                )
+            except TimeoutError:
+                # asyncio.Process has no public close method for its read pipes.
+                transport = getattr(process, "_transport", None)
+                if transport is not None:
+                    transport.close()
     if len(stdout) > limit:
         raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
     return subprocess.CompletedProcess(args, returncode, stdout, stderr)
@@ -595,8 +678,16 @@ def _workspace_path(worktree_path: str, prefix: str) -> str:
     return worktree_path
 
 
+def mask_git_urls(text: str) -> str:
+    def mask(match: re.Match[str]) -> str:
+        url = match.group().split("?", 1)[0].split("#", 1)[0]
+        return re.sub(r"(?<=://)[^/]*@", "***@", url)
+
+    return re.sub(r"(?<![\w+.-])(?:[a-zA-Z][\w+.-]*://|[\w.-]+@[\w.-]+:)\S+", mask, text)
+
+
 def _git_message(result: subprocess.CompletedProcess[bytes], command: str) -> str:
-    return decode_output(result.stderr).strip() or f"git {command} 실패"
+    return mask_git_urls(decode_output(result.stderr).strip()) or f"git {command} 실패"
 
 
 def _remove_empty_dir(path: str) -> str | None:

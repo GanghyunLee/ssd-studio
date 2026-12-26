@@ -11,6 +11,7 @@ import { BrandMark } from "./BrandMark";
 const studios = [
   { id: "dev", label: "Dev Studio", icon: <CodeXml size={16} aria-hidden /> },
   { id: "ssd", label: "SSD Studio", icon: <BrandMark size={17} /> },
+  { id: "git", label: "Git Studio", icon: <GitBranch size={15} aria-hidden /> },
   { id: "db", label: "DB Studio", icon: <Database size={14} aria-hidden /> },
   { id: "excel", label: "Excel Studio", icon: <FileSpreadsheet size={14} aria-hidden /> },
 ] as const;

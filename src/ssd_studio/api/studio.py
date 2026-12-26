@@ -59,6 +59,15 @@ from ssd_studio.services.freeze_dry import (
     Replay,
     Revision,
 )
+from ssd_studio.services.git_studio import (
+    GitAction,
+    GitDiff,
+    GitDiffQuery,
+    GitQuery,
+    GitRepository,
+    GitStatus,
+    GitStudioService,
+)
 from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
 from ssd_studio.services.path_open import PathApp
 from ssd_studio.services.projects import WorktreeRemoval
@@ -585,6 +594,24 @@ def create_studio_router(services: StudioServices) -> APIRouter:
 
     def review_service() -> WorktreeReviewService:
         return WorktreeReviewService(projects, services.state)
+
+    git_studio = GitStudioService(projects)
+
+    @router.get("/projects/{project_id}/workspaces/{workspace_id}/git/repositories")
+    async def git_repositories(project_id: str, workspace_id: str) -> list[GitRepository]:
+        return await git_studio.repositories(project_id, workspace_id)
+
+    @router.post("/projects/{project_id}/workspaces/{workspace_id}/git/status")
+    async def git_status(project_id: str, workspace_id: str, body: GitQuery) -> GitStatus:
+        return await git_studio.status(project_id, workspace_id, body)
+
+    @router.post("/projects/{project_id}/workspaces/{workspace_id}/git/diff")
+    async def git_diff(project_id: str, workspace_id: str, body: GitDiffQuery) -> GitDiff:
+        return await git_studio.diff(project_id, workspace_id, body)
+
+    @router.post("/projects/{project_id}/workspaces/{workspace_id}/git/action")
+    async def git_action(project_id: str, workspace_id: str, body: GitAction) -> dict[str, str]:
+        return await git_studio.action(project_id, workspace_id, body)
 
     @router.get("/projects/{project_id}/workspaces/{workspace_id}/changes")
     async def workspace_changes(project_id: str, workspace_id: str) -> WorkspaceChanges:

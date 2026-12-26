@@ -160,7 +160,8 @@ describe("AppShell", () => {
     await user.click(ssd);
     const db = screen.getByRole("tab", { name: "DB Studio" });
     const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
-    expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([dev, ssd, db, excel]);
+    const git = screen.getByRole("tab", { name: "Git Studio" });
+    expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([dev, ssd, git, db, excel]);
     function expectStudioIcons() {
       expect(screen.getByRole("button", { name: "설정" })).toBeVisible();
       expect(ssd.querySelector("svg.ss-brand-mark")).toBeVisible();
@@ -174,6 +175,10 @@ describe("AppShell", () => {
     await user.keyboard("{ArrowRight}");
     expect(files).toHaveFocus();
     ssd.focus();
+    await user.keyboard("{ArrowRight}");
+    expect(git).toHaveFocus();
+    expect(screen.getByRole("tabpanel", { name: "Git Studio" })).toBeVisible();
+    expect(screen.getByRole("complementary", { name: "Git 변경 사항" })).toBeVisible();
     await user.keyboard("{ArrowRight}");
 
     expect(db).toHaveFocus();

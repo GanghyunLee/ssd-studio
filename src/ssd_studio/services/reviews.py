@@ -304,6 +304,30 @@ class WorktreeReviewService:
         )
 
 
+def checked_git_path(root: Path, name: str) -> Path:
+    """Validate a worktree path, including existing ancestors of a new file."""
+    try:
+        relative = _relative_path(name.encode())
+        _probe(root, relative)
+        return root / relative
+    except (OSError, _FileWithoutLines, ValueError) as exc:
+        raise ConflictError("안전하게 접근할 수 없는 Git 경로입니다.") from exc
+
+
+def untracked_patch(root: Path, name: str) -> str:
+    try:
+        relative = _relative_path(name.encode())
+        metadata = _probe(root, relative)
+        if metadata is None:
+            raise _FileWithoutLines("deleted")
+        data = _read_file(root, relative, metadata)
+        if b"\0" in data:
+            return "바이너리 파일"
+        return "\n".join("+" + line for line in data.decode().splitlines())
+    except (OSError, _FileWithoutLines, ValueError):
+        return "파일이 변경됐거나 미리 볼 수 없는 형식 또는 크기입니다."
+
+
 def _relative_path(raw: bytes) -> Path:
     try:
         name = raw.decode("utf-8")

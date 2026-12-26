@@ -170,19 +170,32 @@ class ProcessTree:
     POSIX: `start_new_session=True`로 띄운 프로세스 그룹 전체에 SIGKILL을 보낸다.
     """
 
-    def __init__(self, pid: int, *, suspended: bool = True) -> None:
+    def __init__(self, pid: int, *, suspended: bool = True, require_job: bool = False) -> None:
         """Windows에서 일시 중지로 시작한 프로세스만 재개한다. 재개하지 못하면 OSError."""
         self.pid = pid
+        self._job_lock = threading.RLock()
+        self._closed = False
         self._job: int | None = None
         if sys.platform == "win32":
             self._job = _win_job_for(pid)
+            if require_job and self._job is None:
+                raise OSError("프로세스 트리를 Windows Job에 할당하지 못했습니다.")
             if suspended:
-                _win_resume(pid)
+                try:
+                    _win_resume(pid)
+                except OSError:
+                    self.close()
+                    raise
 
     def kill(self) -> None:
         if sys.platform == "win32":
-            if self._job is not None:
-                _win_terminate_job(self._job)
+            with self._job_lock:
+                if self._closed:
+                    return
+                if self._job is not None:
+                    if not _win_terminate_job(self._job):
+                        self.close()
+                    return
             try:
                 run_quiet(["taskkill", "/T", "/F", "/PID", str(self.pid)], timeout=15)
             except (OSError, subprocess.TimeoutExpired):
@@ -193,10 +206,13 @@ class ProcessTree:
 
     def close(self) -> None:
         """핸들을 닫는다. Windows에서는 Job에 남은 프로세스도 이때 종료된다."""
-        if sys.platform == "win32" and self._job is not None:
-            _win_close(self._job)
-            self._job = None
-        elif sys.platform != "win32":
+        if sys.platform == "win32":
+            with self._job_lock:
+                self._closed = True
+                if self._job is not None:
+                    _win_close(self._job)
+                    self._job = None
+        else:
             # 명령이 끝난 뒤 남은 백그라운드 자손도 정리해 Windows와 동작을 맞춘다.
             with contextlib.suppress(ProcessLookupError, PermissionError):
                 os.killpg(self.pid, signal.SIGKILL)
@@ -289,8 +305,8 @@ if sys.platform == "win32":
         if status < 0:
             raise OSError(f"NtResumeProcess 실패 (0x{status & 0xFFFFFFFF:08x})")
 
-    def _win_terminate_job(job: int) -> None:
-        _kernel32.TerminateJobObject(job, 1)
+    def _win_terminate_job(job: int) -> bool:
+        return bool(_kernel32.TerminateJobObject(job, 1))
 
     def _win_close(handle: int) -> None:
         _kernel32.CloseHandle(handle)
