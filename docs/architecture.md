@@ -208,7 +208,7 @@ Artifact    { id, project_id, name, kind: "program"|"command", path?, command?, 
 ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 DiskInventory { environment_id, machine, platform: "linux"|"windows"|null, version: int,
               fetched_at?, disks: Disk[], stacked: StackedDevice[], warnings: string[],
-              error?, note?, last_good?: DiskInventory }        (5.4)
+              error?, note?, last_good?: DiskInventory, previous_success?: DiskInventory } (5.4)
             machine: 목록을 공유하는 단위. "local"(Studio 서버 기계. Windows의 PowerShell·CMD·Git
             Bash가 공유), "wsl:<배포판>", "ssh:<host_id>". version: machine별로 조회할 때마다 오른다
             (서버 시작 시 0, 첫 조회가 1). error가 있으면 disks·stacked는 비어 있고, 그 machine에서
@@ -272,7 +272,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | POST | `/projects/{id}/worktrees` | `{branch, new_branch, base?, path?}` → `Workspace` |
 | DELETE | `/projects/{id}/worktrees/{workspace_id}` | `?force=&close_terminals=` → `{removed, already_removed, leftover_path}`. main worktree는 거부(409 `main_worktree`). 실행 중인 터미널이 있으면 409 `worktree_in_use`(`close_terminals=true`면 그 Workspace의 터미널을 닫고 진행). Git 등록이 지워졌으면 폴더 삭제에 실패해도 성공으로 보고 남은 폴더를 `leftover_path`로 알린다(빈 폴더만 지우고 재귀 삭제하지 않음). 이미 제거한 Workspace 재요청은 `already_removed: true` |
 | GET | `/environments?refresh=` | `Environment[]`. `refresh=true`면 로컬 셸을 다시 탐지한다 |
-| GET | `/environments/{id}/disks?refresh=` | `DiskInventory`(5.4). 캐시가 없거나 `refresh=true`면 조회한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
+| GET | `/environments/{id}/disks?refresh=&compare=` | `DiskInventory`(5.4). 캐시가 없거나 `refresh=true`면 조회한다. `compare=true`면 성공 응답에 직전 성공 목록(`previous_success`)도 포함한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
 | GET/POST | `/ssh-hosts` | `SshHost[]` / 생성 |
 | PUT/DELETE | `/ssh-hosts/{id}` | 수정 / 삭제 |
 | GET | `/ssh-hosts/discovered` | `~/.ssh/config`의 Host 항목 |
@@ -429,6 +429,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 - 같은 PC에서 NVMe 서브시스템·컨트롤러, Linux multipath 부모 경로, WWN 또는 모델과 일련번호가 같은 항목을 묶어 표시한다. 모델·일련번호 일치는 추정으로 구분한다. 각 디스크 경로를 유지하고 네임스페이스와 컨트롤러 경로는 최대 한 단계 들여쓴다. 이 묶음은 화면 표시 전용이며 장치 동일성이나 쓰기 승인에 사용하지 않는다.
 - 각 `system` 행에 시스템 디스크 표시와 `system_reasons`를 붙이고 해당 그룹에도 포함 사실을 표시한다. 조회 경고를 유지하고 디스크가 있는데 시스템 디스크를 찾지 못했으면 판별 불가를 표시한다.
+- 서버 세션 메모리에 machine별로 서로 다른 version의 최근 성공 목록 두 건만 유지한다. 최초 성공은 기준만 만든다. 대시보드를 닫아도 다른 화면과 SSH 로그인 조회 등의 성공을 반영한다. 캐시 재조회, 실패, 공유 SSH 로그인에 따른 캐시 무효화는 기준을 바꾸지 않는다. SSH 접속 설정 변경·삭제 시 해당 기록도 폐기한다. `previous_success`는 요청한 성공 버전 바로 전의 성공 목록 한 단계만 담으며 실패 응답의 `last_good`과 독립적이다. 대시보드는 기존 이벤트로 캐시를 다시 읽고 낮은 버전으로 되돌아가지 않는다.
+- 변경 건수는 OS 디스크 경로 단위다. 양쪽 전체에서 유일한 WWN(Windows UniqueId 포함)을 먼저 대응시키고 WWN이 부족하면 유일한 모델·일련번호 쌍으로 추정한다. 경로 맞교환도 각각 경로 변경이다. 남은 같은 경로에서 비교 가능한 식별자가 달라지면 교체다. 중복·식별 불가 시 교체나 이동을 단정하지 않는다. 네임스페이스와 multipath 경로를 그룹·컨트롤러만으로 대응시키지 않는다. 남은 새 경로는 신규, 사라진 경로는 제거로 별도 표시한다. PC별 요약과 변경 내용만 보기는 표시 전용이며 허용 디스크·쓰기 승인·VM 충돌 판정에 쓰지 않는다.
 
 **Linux 스크립트**(POSIX sh, `LC_ALL=C`). 구획 표식(`@@lsblk` 등) 뒤에 출력을 이어 쓰고 서버가 나눠 읽는다. 일부 구획이 실패하면 나머지로 만든 목록과 `warnings`를 낸다. lsblk가 없거나 JSON을 지원하지 않으면(util-linux 2.27 미만) `error`다. nvme-cli에 의존하지 않는다.
 

@@ -5,7 +5,7 @@ export interface DiskGroup {
   inferred: boolean;
 }
 
-function usableId(value: string | null | undefined) {
+export function usableId(value: string | null | undefined) {
   const id = value?.trim();
   return id && !/^(?:unknown|none|null|n\/a|default string|(?:0x)?0+|[-_. ]+)$/i.test(id) ? id : null;
 }

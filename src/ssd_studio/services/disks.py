@@ -572,6 +572,8 @@ class DiskService:
         self._terminals = terminals
         self._events = events
         self._cache: dict[str, DiskInventory] = {}
+        # Dashboard only. Keep the raw snapshots free of recursive history.
+        self._successes: dict[str, tuple[DiskInventory | None, DiskInventory]] = {}
         self._versions: dict[str, int] = {}
         self._running: dict[str, asyncio.Task[DiskInventory]] = {}
         self._interactive: set[str] = set()
@@ -582,7 +584,9 @@ class DiskService:
 
     # --- 조회 ---
 
-    async def inventory(self, environment_id: str, *, refresh: bool = False) -> DiskInventory:
+    async def inventory(
+        self, environment_id: str, *, refresh: bool = False, compare: bool = False
+    ) -> DiskInventory:
         """그 실행 환경 machine의 목록. 캐시가 없거나 `refresh`면 조회한다(같은 machine은 한
         조회를 함께 기다린다). 없는 실행 환경은 `NotFoundError`."""
         self._environments.get(environment_id)
@@ -602,7 +606,14 @@ class DiskService:
         good = inventory.last_good and inventory.last_good.model_copy(
             update={"environment_id": environment_id}
         )
-        return inventory.model_copy(update={"environment_id": environment_id, "last_good": good})
+        result = inventory.model_copy(update={"environment_id": environment_id, "last_good": good})
+        if compare and inventory.error is None:
+            pair = self._successes.get(machine)
+            if pair and pair[1] is inventory and pair[0] is not None:
+                result.previous_success = pair[0].model_copy(
+                    update={"environment_id": environment_id}
+                )
+        return result
 
     def last_query(self, environment_id: str) -> str:
         inventory = self._cache.get(machine_of(environment_id))
@@ -766,6 +777,9 @@ class DiskService:
         inventory.version = version
         inventory.fetched_at = datetime.now(UTC)
         self._cache[machine] = inventory
+        if inventory.error is None:
+            pair = self._successes.get(machine)
+            self._successes[machine] = (pair[1] if pair else None, inventory)
         self._indexes = {k: v for k, v in self._indexes.items() if k[0] != machine}
         self._events.publish({"type": "disks_changed", "machine": machine})
         if inventory.error is None:
@@ -778,6 +792,7 @@ class DiskService:
         machine = machine_of(environment_id)
         self._cache.pop(machine, None)
         if not login:
+            self._successes.pop(machine, None)
             self._vm_paths.pop(machine, None)
         self._indexes = {k: v for k, v in self._indexes.items() if k[0] != machine}
         self._versions[machine] = self._versions.get(machine, 0) + 1

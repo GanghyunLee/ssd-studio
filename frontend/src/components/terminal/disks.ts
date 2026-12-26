@@ -10,7 +10,7 @@ export interface DiskIndex {
   system: (name: string) => Disk[];
 }
 
-const windowsKey = (name: string) =>
+export const windowsKey = (name: string) =>
   name.trim().toLowerCase().replace(/\//g, "\\").replace(/^\\\\\?\\/, "\\\\.\\");
 const posixKey = (name: string) => name.trim();
 

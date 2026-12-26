@@ -371,6 +371,34 @@ async def test_failures_are_cached_inventories_with_an_error(
 FAILED = ExecResult(exit_code=1, stdout="", stderr="x", duration_ms=1)
 
 
+async def test_dashboard_compares_consecutive_successes_per_machine(bench: Bench) -> None:
+    inventory = bench.service.inventory
+    first = await inventory("bash", compare=True)
+    assert first.previous_success is None
+    await inventory("ssh:lab")
+    second = await inventory("gitbash", refresh=True)
+    assert second.previous_success is None
+    for _ in range(2):
+        cached = await inventory("bash", compare=True)
+        assert cached.version == second.version
+        assert cached.previous_success == first
+    bench.exec.output = FAILED
+    for _ in range(2):
+        failed = await inventory("bash", refresh=True, compare=True)
+        assert failed.error and failed.previous_success is None
+        assert failed.last_good and failed.last_good.previous_success is None
+    bench.exec.output = ok(NVME)
+    recovered = await inventory("gitbash", refresh=True, compare=True)
+    assert recovered.previous_success == second
+    assert (await inventory("ssh:lab", compare=True)).previous_success is None
+    bench.service.forget("ssh:lab", login=True)
+    logged_in = await inventory("ssh:lab", compare=True)
+    assert logged_in.previous_success and logged_in.previous_success.version == 1
+    bench.service.forget("ssh:lab")
+    assert (await inventory("ssh:lab", compare=True)).previous_success is None
+    assert (await inventory("gitbash", compare=True)) == recovered
+
+
 async def test_failed_query_keeps_the_last_good_list(bench: Bench) -> None:
     bench.terminals.add("t1", "bash")
     listed = await bench.service.inventory("bash")
@@ -849,6 +877,16 @@ def test_get_disks(studio: Studio, query: FakeExec) -> None:
     good = failed.json()["last_good"]
     assert (good["version"], good["environment_id"], good["last_good"]) == (1, env, None)
     assert [d["path"] for d in good["disks"]] == ["/dev/sda", "/dev/sdb"]
+
+
+def test_get_disks_dashboard_comparison(studio: Studio, query: FakeExec) -> None:
+    url = f"{API}/environments/{_local(studio)}/disks"
+    first = studio.client.get(url).json()
+    second = studio.client.get(url, params={"refresh": True, "compare": True}).json()
+    assert second["previous_success"] == first
+    assert studio.client.get(url, params={"compare": True}).json() == second
+    assert studio.client.get(url).json()["previous_success"] is None
+    assert len(query.calls) == 2
 
 
 def test_get_disks_needs_the_session(studio: Studio, query: FakeExec) -> None:

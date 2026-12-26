@@ -78,7 +78,15 @@
   cursor: wait;
 }
 
-.ss-pc-disks__toolbar button,
+.ss-pc-disks__toolbar label {
+  display: inline-flex;
+  align-items: center;
+  gap: 6px;
+  cursor: pointer;
+  accent-color: var(--ss-accent);
+}
+
+.ss-pc-disks__toolbar label,
 .ss-pc-disks__size,
 .ss-pc-disks time,
 .ss-pc-disks header span + button {
@@ -107,6 +115,25 @@
 .ss-pc-disks h3 {
   font-size: var(--ss-text-md);
 }
+
+.ss-pc-disks__summary {
+  color: var(--ss-accent-strong);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-pc-disks section > .ss-pc-disks__removed {
+  border-top: 1px dashed var(--ss-border-strong);
+  padding: 0;
+}
+
+.ss-pc-disks__change {
+  background: color-mix(in srgb, currentColor 14%, transparent);
+}
+
+.ss-pc-disks__change[data-kind="added"] { color: var(--ss-success); }
+.ss-pc-disks__change[data-kind="removed"] { color: var(--ss-danger); }
+.ss-pc-disks__change[data-kind="replaced"] { color: color-mix(in srgb, var(--ss-warning) 60%, var(--ss-danger)); }
+.ss-pc-disks__change[data-kind="moved"] { color: var(--ss-loc-local); }
 
 .ss-pc-disks ul {
   list-style: none;

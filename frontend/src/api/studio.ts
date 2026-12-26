@@ -367,9 +367,9 @@ export function createStudioApi(http: HttpClient) {
         signal: options.signal,
       }),
     /** Answers from the server's cache unless `refresh`. A failed query is a 200 with `error`. */
-    getEnvironmentDisks: (environmentId: string, options: { refresh?: boolean; signal?: AbortSignal } = {}) =>
+    getEnvironmentDisks: (environmentId: string, options: { refresh?: boolean; compare?: boolean; signal?: AbortSignal } = {}) =>
       http.get<DiskInventory>(`/environments/${seg(environmentId)}/disks`, {
-        query: options.refresh ? { refresh: true } : undefined,
+        query: { refresh: options.refresh || undefined, compare: options.compare || undefined },
         signal: options.signal,
       }),
     listSshHosts: (signal?: AbortSignal) => http.get<SshHost[]>("/ssh-hosts", { signal }),

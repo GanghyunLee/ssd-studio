@@ -14,6 +14,7 @@ import {
 } from "../../test/harness";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 import { groupDisks } from "./diskGroups";
+import { diskChanges } from "./diskChanges";
 
 // The terminal socket's `state` frames reach the workspace through TerminalView's `onState`; the
 // double keeps that callback so a test can play a frame.
@@ -315,7 +316,59 @@ function inventoryFixture(overrides: Partial<DiskInventory> = {}): DiskInventory
   };
 }
 
+describe("disk changes by OS path", () => {
+  const a = diskFixture({ path: "/dev/a", wwn: "0xAa", model: "SSD", serial: "123" });
+  const b = diskFixture({ path: "/dev/b", wwn: "BB", model: "SSD", serial: "456" });
+  function compare(before: Disk[], disks: Disk[]) {
+    return diskChanges(inventoryFixture({ disks, previous_success: inventoryFixture({ version: 2, disks: before }) }));
+  }
+
+  it("starts silently, ignores metadata and supports an empty successful inventory", () => {
+    expect(diskChanges(inventoryFixture()).size).toBe(0);
+    expect(compare([a], [{ ...a, system: true, wwn: "aa", serial: null }]).size).toBe(0);
+    expect(compare([], [a]).get(a)).toEqual({ kind: "added" });
+    expect(compare([a], []).get(a)).toEqual({ kind: "removed" });
+    const changed = { ...a, wwn: "cc" };
+    expect(compare([a], [changed]).get(changed)).toEqual({ kind: "replaced", before: a, inferred: false });
+  });
+
+  it("matches namespaces before paths, including swaps within a multi-controller subsystem", () => {
+    const nvme = inventoryFixture().disks[1]!.nvme!;
+    const both = { ...nvme, controllers: [...nvme.controllers, { ...nvme.controllers[0]!, path: "/dev/nvme9" }] };
+    const ns1 = { ...a, path: "/dev/nvme1n1", nvme: both };
+    const ns2 = { ...ns1, path: "/dev/nvme1n2", wwn: "bb" };
+    const swapped = [{ ...ns2, path: ns1.path }, { ...ns1, path: ns2.path }];
+    expect([...compare([ns1, ns2], swapped).values()]).toEqual([
+      { kind: "moved", before: ns2, inferred: false }, { kind: "moved", before: ns1, inferred: false },
+    ]);
+    const path = { ...ns1, path: "/dev/nvme3n1" };
+    const changed = compare([ns1, ns2], [path, ns2, { ...ns1 }]);
+    expect([...changed.values()]).toEqual([{ kind: "added" }]);
+    expect([...compare([ns1, path], [path]).values()]).toEqual([{ kind: "removed" }]);
+  });
+
+  it("distinguishes estimates and refuses to resolve missing or duplicate ids", () => {
+    const unknown = { ...a, wwn: null };
+    const moved = { ...unknown, path: b.path };
+    expect(compare([a], [moved]).get(moved)).toMatchObject({ kind: "moved", inferred: true });
+    const replacement = { ...unknown, serial: "new" };
+    expect(compare([unknown], [replacement]).get(replacement)).toMatchObject({ kind: "replaced", inferred: true });
+    expect(compare([{ ...unknown, serial: "NEW" }], [replacement]).get(replacement))
+      .toMatchObject({ kind: "replaced", inferred: true });
+    expect(compare([unknown, moved], [replacement, moved]).size).toBe(0);
+    expect(compare([{ ...a, wwn: "eui.0000", serial: "unknown" }], [replacement]).size).toBe(0);
+    const zero = { ...unknown, wwn: "0000_0000_0000_0000." };
+    expect(compare([zero], [{ ...zero, serial: "new" }]).values().next().value)
+      .toMatchObject({ kind: "replaced", inferred: true });
+    const duplicate = { ...b, wwn: a.wwn };
+    expect(compare([a, duplicate], [{ ...b, path: a.path }, duplicate]).size).toBe(0);
+    expect([...compare([a, duplicate], [{ ...a, path: "c" }, duplicate]).values()])
+      .toEqual([{ kind: "added" }, { kind: "removed" }]);
+  });
+});
+
 describe("PC disk dashboard", () => {
+  beforeEach(() => FakeWebSocket.reset());
   const ssh = environmentFixture({ id: "ssh:lab", kind: "ssh", location: "remote", label: "lab", detail: "qa@lab" });
   const path = "/api/studio/environments/ssh%3Alab/disks";
   const localPath = "/api/studio/environments/powershell/disks";
@@ -369,10 +422,133 @@ describe("PC disk dashboard", () => {
     expect(within(group).getByText("/dev/nvme4")).toBeVisible();
     expect(calls.filter((call) => call.path.endsWith("/disks")).map((call) => call.path).sort()).toEqual([localPath, path]);
     await user.click(panel.getByRole("button", { name: "전체 새로고침" }));
-    expect(calls.filter((call) => call.search === "?refresh=true").map((call) => call.path).sort()).toEqual([localPath, path]);
+    expect(calls.filter((call) => call.search === "?refresh=true&compare=true").map((call) => call.path).sort()).toEqual([localPath, path]);
     await user.keyboard("{Escape}");
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(calls.some((call) => call.method !== "GET")).toBe(false);
+  });
+
+  it("filters changes, preserves the previous rows across reopen and isolates a changed SSH host", async () => {
+    const user = userEvent.setup();
+    const boot = diskFixture({ path: "PhysicalDrive0", system: true });
+    const old = diskFixture({ path: "PhysicalDrive1", model: "Old", serial: "123" });
+    const local = inventoryFixture({ platform: "windows", machine: "local", disks: [boot, old] });
+    const previous = inventoryFixture({ machine: ssh.id, stacked: [
+      { type: "mpath", path: "mpath0", kname_path: "dm-0", aliases: [], parents: ["/dev/sda", "/dev/sdb"], mountpoints: [] },
+    ] });
+    const next = inventoryFixture({ machine: ssh.id, version: 4, previous_success: previous, disks: [
+      previous.disks[0]!, { ...previous.disks[1]!, path: "/dev/nvme4n1" }, diskFixture({ path: "/dev/sdc" }),
+    ] });
+    let host = { ...ssh, connection_version: "v1" };
+    let remote = previous;
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "GET /api/studio/environments": () => [environmentFixture(), host],
+      [`GET ${localPath}`]: { ...local, version: 4, previous_success: local, disks: [boot, { ...old, serial: "456" }] },
+      [`GET ${path}`]: () => remote,
+    }) });
+    const open = await screen.findByRole("button", { name: "PC 통합 대시보드" });
+    await user.click(open);
+    expect(await screen.findByText("최초 조회")).toBeVisible();
+    expect(screen.getByText("교체 (추정)").closest("li")).toHaveTextContent("Old · S/N 123 → Old · S/N 456");
+    remote = next;
+    await user.click(screen.getByRole("button", { name: "lab (qa@lab) 새로고침" }));
+    expect(await screen.findByText("신규 1 · 제거 1 · 경로 변경 1")).toBeVisible();
+    expect(screen.getByText("경로 변경").closest("li")).toHaveTextContent("/dev/nvme1n1 →/dev/nvme4n1");
+    expect(screen.getByText("제거됨").closest("li")).toHaveTextContent("SanDisk Ultra");
+    expect(screen.queryByText("시스템 디스크 포함")).toBeNull();
+    await user.click(screen.getByRole("checkbox", { name: "변경 내용만 보기" }));
+    expect(screen.queryByText("PhysicalDrive0")).toBeNull();
+    expect(screen.getByText("신규")).toBeVisible();
+    await user.keyboard("{Escape}");
+    await user.click(open);
+    expect(await screen.findByText("제거됨")).toBeVisible();
+    const filter = screen.getByRole("checkbox", { name: "변경 내용만 보기" });
+    await user.click(filter);
+    host = { ...host, connection_version: "v2" };
+    remote = { ...previous, version: 6, disks: [diskFixture({ path: "/dev/new-host" })] };
+    act(() => eventsSocket().receive({ type: "environments_changed" }));
+    expect(await screen.findByText("최초 조회")).toBeVisible();
+    expect(screen.getByRole("checkbox", { name: "변경 내용만 보기" })).toBeChecked();
+    await user.click(screen.getByRole("checkbox", { name: "변경 내용만 보기" }));
+    expect(screen.getByText("/dev/new-host")).toBeVisible();
+    expect(screen.queryByText("제거됨")).toBeNull();
+    expect(screen.getByText("교체 1")).toBeVisible();
+    expect(calls.filter((call) => call.path.endsWith("/disks")).every((call) => call.search.includes("compare=true"))).toBe(true);
+  });
+
+  it("uses the highest version even when a refresh and duplicate events resolve out of order", async () => {
+    const user = userEvent.setup();
+    const first = inventoryFixture({ machine: ssh.id, disks: [] });
+    const second = { ...first, version: 4, previous_success: first, disks: [diskFixture({ path: "/dev/new" })] };
+    let finish!: (list: DiskInventory) => void;
+    let answer: DiskInventory | Promise<DiskInventory> = first;
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "GET /api/studio/environments": [ssh],
+      [`GET ${path}`]: () => answer,
+    }) });
+    await user.click(await screen.findByRole("button", { name: "PC 통합 대시보드" }));
+    await screen.findByText("최초 조회");
+    answer = new Promise((resolve) => { finish = resolve; });
+    await user.click(screen.getByRole("button", { name: "전체 새로고침" }));
+    const event = () => eventsSocket().receive({ type: "disks_changed", machine: ssh.id });
+    answer = first;
+    await act(async () => { event(); event(); });
+    expect(screen.getByText("디스크 조회 중…")).toBeVisible();
+    await act(async () => finish(second));
+    expect(await screen.findByText("신규 1")).toBeVisible();
+    await act(async () => event());
+    expect(screen.getByText("/dev/new")).toBeVisible();
+    answer = second;
+    await act(async () => event());
+    expect(screen.getByText("신규 1")).toBeVisible();
+    let fail!: () => void;
+    answer = new Promise((_, reject) => { fail = () => reject(new Error("offline")); });
+    await user.click(screen.getByRole("button", { name: "전체 새로고침" }));
+    answer = second;
+    await act(async () => event());
+    answer = new Promise((resolve) => { finish = resolve; });
+    await act(async () => event());
+    await act(async () => fail());
+    expect(await screen.findByText(/디스크 조회 실패/)).toBeVisible();
+    await act(async () => finish(second));
+    expect(screen.getByText(/디스크 조회 실패/)).toBeVisible();
+    expect(screen.queryByText("제거됨")).toBeNull();
+    answer = second;
+    await act(async () => event());
+    expect(screen.getByText("신규 1")).toBeVisible();
+  });
+
+  it("accepts a newer refresh after a cache error and fences off pre-reconnect requests", async () => {
+    const user = userEvent.setup();
+    const first = inventoryFixture({ machine: ssh.id, disks: [] });
+    const next = { ...first, version: 4, previous_success: first, disks: [diskFixture({ path: "/dev/new" })] };
+    let finish!: (list: DiskInventory) => void;
+    let answer: DiskInventory | Promise<DiskInventory> | Response = first;
+    renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "GET /api/studio/environments": [ssh],
+      [`GET ${path}`]: () => answer,
+    }) });
+    await user.click(await screen.findByRole("button", { name: "PC 통합 대시보드" }));
+    await screen.findByText("최초 조회");
+    const refresh = screen.getByRole("button", { name: "전체 새로고침" });
+    answer = new Promise((resolve) => { finish = resolve; });
+    await user.click(refresh);
+    answer = jsonResponse({ error: { code: "offline", message: "offline" } }, 503);
+    await act(async () => eventsSocket().receive({ type: "disks_changed", machine: ssh.id }));
+    await act(async () => finish(next));
+    expect(await screen.findByText("신규 1")).toBeVisible();
+    answer = new Promise((resolve) => { finish = resolve; });
+    await user.click(refresh);
+    answer = { ...first, version: 1 };
+    await act(async () => eventsSocket().open());
+    expect(await screen.findByText("최초 조회")).toBeVisible();
+    expect(refresh).not.toHaveAttribute("aria-disabled", "true");
+    await act(async () => finish({ ...next, version: 5 }));
+    expect(await screen.findByText("최초 조회")).toBeVisible();
+    expect(screen.queryByText("/dev/new")).toBeNull();
   });
 
   it("keeps unavailable and failed hosts distinct from empty disks and allows a separate login", async () => {
@@ -391,7 +567,7 @@ describe("PC disk dashboard", () => {
     await user.click(screen.getByRole("button", { name: "SSH로 로그인해 조회" }));
     expect(screen.getByTestId("xterm-ssh-disk-query:ssh:lab")).toHaveAttribute("data-query-url", expect.stringContaining(path + "/ssh/ws"));
     await user.keyboard("{Escape}");
-    inventory = { ...last, disks: [last.disks[1]!], warnings: ["루트 장치 누락"] };
+    inventory = { ...last, version: 4, disks: [last.disks[1]!], warnings: ["루트 장치 누락"] };
     await user.click(screen.getByRole("button", { name: "lab (qa@lab) 새로고침" }));
     expect(await screen.findByText("시스템 디스크를 확인하지 못했습니다.")).toBeVisible();
     expect(screen.getByText("루트 장치 누락")).toBeVisible();

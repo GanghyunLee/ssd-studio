@@ -436,6 +436,8 @@ export interface DiskInventory {
   note: string | null;
   /** With `error`: the last successful list, still used for system-disk detection. */
   last_good?: DiskInventory | null;
+  /** Dashboard only. Previous successful version of this machine, without nested history. */
+  previous_success?: DiskInventory | null;
 }
 
 export interface Disk {

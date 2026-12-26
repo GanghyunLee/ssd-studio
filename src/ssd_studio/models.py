@@ -306,6 +306,8 @@ class DiskInventory(_Model):
     note: str | None = None
     last_good: DiskInventory | None = None
     """error가 있고 그 machine에 앞서 성공한 조회가 있으면 그 목록(그 안의 last_good은 None)."""
+    previous_success: DiskInventory | None = None
+    """대시보드 비교 요청의 성공 응답에만 붙이는 직전 성공 목록."""
 
 
 class CommandResult(_Model):
