@@ -100,7 +100,7 @@ def create_app(
         dependencies=guard,
     )
     app.include_router(
-        create_terminal_router(services.terminals, services.disks),
+        create_terminal_router(services.terminals, services.disks, services.vms.check_host_disks),
         prefix=API_PREFIX,
         dependencies=guard,
     )

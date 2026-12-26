@@ -695,6 +695,7 @@ export type TestDevicesClearedReason =
   | "remote_hop"
   | "exited"
   | "device_changed"
+  | "disk_in_use"
   | "host_changed";
 
 /** `/api/studio/events` message. Extra fields (e.g. ids) may accompany the type. */

@@ -24,12 +24,13 @@ from starlette.types import Message
 from starlette.websockets import WebSocketDisconnect
 
 from ssd_studio.api.studio import VmIsoUploadQuery, _upload_iso
-from ssd_studio.errors import InvalidRequestError
+from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import Environment, ExecResult, LaunchSpec, Terminal
 from ssd_studio.services import vm_host
 from ssd_studio.services.environments import SshHostSpec, _Detected, _LocalShell
 from ssd_studio.services.exec import ExecPipe, ExecService
-from ssd_studio.services.vms import _windows_bootstrap
+from ssd_studio.services.state import StateStore
+from ssd_studio.services.vms import VmService, _windows_bootstrap
 from ssd_studio.terminal.pty_pipe import PipeBackend
 
 API = "/api/studio/vms"
@@ -473,6 +474,158 @@ PHYSICAL = {
     "size": 2**32,
     "blocked_reason": None,
 }
+
+
+def test_physical_disk_excludes_host_designation_and_rechecks_before_start(vm_api, monkeypatch):
+    studio, env, run = vm_api
+    target = _target(vm_api)
+    disk = dict(
+        PHYSICAL,
+        controllers=[dict(id="c" * 64, path="/dev/nvme3")],
+        alternate_paths=[dict(id="b" * 64, path="/dev/sdc")],
+    )
+    payload = dict(target, machine_id=MACHINE_ID, physical_disk_ids=["c" * 64], confirmed=True)
+    run.return_value = reply({"disks": [disk]})
+    designated = Mock(return_value=True)
+    monkeypatch.setattr(studio.services.disks, "host_designated", designated)
+    refresh = AsyncMock()
+    monkeypatch.setattr(studio.services.disks, "inventory", refresh)
+    listed = studio.client.get(f"{API}/physical-disks", params=target)
+    assert "허용 디스크" in listed.json()["disks"][0]["blocked_reason"]
+    designated.assert_called_with(env, frozenset({"/dev/sdb", "/dev/sdc", "/dev/nvme3"}))
+    denied = studio.client.post(f"{API}/machines/start", json=payload)
+    assert denied.status_code == 409
+    refresh.assert_awaited_once_with(env, refresh=True)
+    assert _host_action(run.await_args.args[0])[0] == "physical_disks"
+    run.return_value = reply({"disks": []})
+    assert studio.client.post(f"{API}/machines/start", json=payload).status_code == 409
+    assert _host_action(run.await_args.args[0])[0] == "physical_disks"
+
+    designated.return_value = False
+    track = Mock()
+    monkeypatch.setattr(studio.services.disks, "set_vm_paths", track)
+    run.return_value = reply(dict(RUNNING, image=None, machine_id=MACHINE_ID, physical_disk=disk))
+    assert studio.client.post(f"{API}/machines/start", json=payload).status_code == 200
+    assert track.call_args_list[0].args == (env, None)
+    track.assert_called_with(env, frozenset({"/dev/sdb", "/dev/sdc", "/dev/nvme3"}))
+    run.return_value = reply(dict(RUNNING, state="stopped", vm_id=None, image=None))
+    assert studio.client.get(f"{API}/status", params=target).status_code == 200
+    track.assert_called_with(env, frozenset())
+
+
+async def test_ssh_key_change_preserves_vm_check_until_requery_or_deletion(vm_api, monkeypatch):
+    studio, env, run = vm_api
+    services = studio.services
+    target = _target(vm_api)
+    run.return_value = reply(
+        dict(RUNNING, image=None, machine_id=MACHINE_ID, physical_disk=PHYSICAL)
+    )
+    assert studio.client.get(f"{API}/status", params=target).status_code == 200
+    host_id = env.removeprefix("ssh:")
+    host = services.environments.get_ssh_host(host_id)
+    spec = SshHostSpec(**host.model_dump(exclude={"id", "identity_file"}), identity_file="new-key")
+    services.environments.update_ssh_host(host_id, spec)
+    assert services.state.snapshot().vm_disk_checks
+    refresh = AsyncMock()
+    monkeypatch.setattr(services.disks, "inventory", refresh)
+    await services.vms.check_host_disks(env, True)
+    refresh.assert_awaited_once_with(env, refresh=True)
+    services.environments.delete_ssh_host(host_id)
+    assert services.state.snapshot().vm_disk_checks
+    new_env = "ssh:" + services.environments.create_ssh_host(spec).id
+    run.return_value = reply({"error": "disconnected"})
+    with pytest.raises(ConflictError, match="VM"):
+        await services.vms.check_host_disks(new_env)
+    run.return_value = reply(dict(RUNNING, state="stopped", vm_id=None, image=None))
+    await services.vms.check_host_disks(new_env)
+    assert not services.state.snapshot().vm_disk_checks
+
+
+async def test_same_ssh_endpoint_shares_vm_and_shell_disk_checks(vm_api, monkeypatch):
+    studio, env, run = vm_api
+    services = studio.services
+    target = _target(vm_api)
+    duplicate = services.environments.create_ssh_host(
+        SshHostSpec(name="second", host="LINUX.INVALID", port=2202, user="guest")
+    )
+    peer = f"ssh:{duplicate.id}"
+    refresh = AsyncMock()
+    monkeypatch.setattr(services.disks, "inventory", refresh)
+    selected = Mock(side_effect=lambda host, paths=None: host == peer)
+    monkeypatch.setattr(services.disks, "host_designated", selected)
+    run.return_value = reply({"disks": [PHYSICAL]})
+    payload = dict(target, machine_id=MACHINE_ID, physical_disk_id=PHYSICAL["id"], confirmed=True)
+    assert studio.client.post(f"{API}/machines/start", json=payload).status_code == 409
+    refresh.assert_awaited_once_with(peer, refresh=True)
+    assert _host_action(run.await_args.args[0])[0] == "physical_disks"
+
+    selected.side_effect = None
+    selected.return_value = False
+    track = Mock()
+    monkeypatch.setattr(services.disks, "set_vm_paths", track)
+    run.return_value = reply(
+        dict(RUNNING, image=None, machine_id=MACHINE_ID, physical_disk=PHYSICAL)
+    )
+    assert studio.client.post(f"{API}/machines/start", json=payload).status_code == 200
+    track.assert_any_call(peer, None)
+    track.assert_any_call(peer, frozenset({"/dev/sdb"}))
+    services.environments.delete_ssh_host(env.removeprefix("ssh:"))
+    run.return_value = reply({"error": "disconnected"})
+    with pytest.raises(ConflictError, match="VM"):
+        await services.vms.check_host_disks(peer)
+
+
+async def test_vm_check_survives_switch_to_another_ssh_endpoint_and_back(vm_api):
+    studio, env, run = vm_api
+    services = studio.services
+    host_id = env.removeprefix("ssh:")
+    original = services.environments.get_ssh_host(host_id).model_dump(exclude={"id"})
+    run.return_value = reply(
+        dict(RUNNING, image=None, machine_id=MACHINE_ID, physical_disk=PHYSICAL)
+    )
+    await services.vms.status(env)
+    checks = services.state.snapshot().vm_disk_checks
+    assert len(checks) == 1
+    services.environments.update_ssh_host(host_id, SshHostSpec(**{**original, "host": "b.invalid"}))
+    run.return_value = reply(dict(RUNNING, state="stopped", vm_id=None, image=None))
+    await services.vms.status(env)
+    assert services.state.snapshot().vm_disk_checks == checks
+    services.environments.update_ssh_host(host_id, SshHostSpec(**original))
+    run.return_value = reply({"error": "disconnected"})
+    with pytest.raises(ConflictError, match="VM"):
+        await services.vms.check_host_disks(env)
+
+
+async def test_restart_restores_vm_disk_check_before_host_designation(vm_api, monkeypatch):
+    studio, env, run = vm_api
+    services = studio.services
+    target = _target(vm_api)
+    payload = dict(machine_id=MACHINE_ID, physical_disk_id=PHYSICAL["id"], confirmed=True)
+    run.return_value = reply(
+        dict(RUNNING, image=None, machine_id=MACHINE_ID, physical_disk=PHYSICAL)
+    )
+    assert (
+        studio.client.post(f"{API}/machines/start", json={**target, **payload}).status_code == 200
+    )
+    state = StateStore(services.state.path)
+    (check,) = state.snapshot().vm_disk_checks
+    assert check.endpoint.startswith("ssh:") and check.endpoint != env
+    track = Mock()
+    monkeypatch.setattr(services.disks, "set_vm_paths", track)
+    restored = VmService(
+        services.environments, services.terminals, services.exec, disks=services.disks, state=state
+    )
+    track.assert_called_once_with(env, None)
+    await restored.check_host_disks(env)
+    track.assert_called_with(env, frozenset({"/dev/sdb"}))
+    run.return_value = reply({"error": "disconnected"})
+    with pytest.raises(ConflictError, match="VM"):
+        await restored.check_host_disks(env)
+    assert state.snapshot().vm_disk_checks
+    run.return_value = reply(dict(RUNNING, state="stopped", vm_id=None, image=None))
+    await restored.check_host_disks(env)
+    assert not StateStore(state.path).snapshot().vm_disk_checks
+    track.assert_called_with(env, frozenset())
 
 
 def test_physical_disk_ssh_selection_and_start(vm_api) -> None:

@@ -521,6 +521,113 @@ async def test_designation_from_the_list_allows_aliases_at_once(bench: Bench) ->
     assert not bench.service.aliases_allowed("other", 1)
 
 
+async def test_host_and_ssh_guest_cannot_designate_the_same_disk(bench: Bench) -> None:
+    service = bench.service
+    bench.terminals.add("host", "bash")
+    bench.terminals.add("guest", "ssh:win")
+    await service.inventory("bash")
+    bench.exec.output = ok(
+        WINDOWS.replace('"Number": 1', '"Number": 1, "UniqueId": "500A0751E5F1A2B3"')
+    )
+    await service.inventory("ssh:win")
+    service.set_test_devices("host", [CT_BY_ID], version=0, disks_version=1)
+    for name in ("disk:1", " E: "):
+        with pytest.raises(ConflictError) as conflict:
+            service.set_test_devices("guest", [name], version=0)
+        assert conflict.value.code == "disk_in_use"
+        assert bench.terminals.test_devices("guest") == ((), 0)
+    service.set_test_devices("host", [], version=1)
+    service.set_test_devices("guest", ["E:"], version=0, disks_version=1)
+    with pytest.raises(ConflictError, match="ssh:win"):
+        service.set_test_devices("host", ["/dev/sdb1"], version=2, disks_version=1)
+    with pytest.raises(ConflictError, match="ssh:win"):
+        service.set_test_devices("host", ["/dev/sdb99"], version=2)
+    bench.terminals.clear_test_devices("guest", "exited")
+    service.set_test_devices("host", ["/dev/sdb1"], version=2)
+
+
+async def test_guest_designation_identified_later_conflicts_with_host_controller(
+    bench: Bench,
+) -> None:
+    service = bench.service
+    bench.terminals.add("host", "bash")
+    bench.terminals.add("guest", "ssh:lab")
+    bench.exec.output = ok(NVME)
+    await service.inventory("bash")
+    service.set_test_devices("host", ["/dev/nvme1"], version=0, disks_version=1)
+    service.set_test_devices("guest", ["/dev/nvme1n1"], version=0)
+    await service.inventory("ssh:lab")
+    assert bench.terminals.cleared == [("guest", "disk_in_use")]
+    assert bench.terminals.test_devices("host") == (("/dev/nvme1",), 1)
+
+
+async def test_vm_attachment_excludes_host_and_releases_on_confirmed_stop(bench: Bench) -> None:
+    service = bench.service
+    bench.terminals.add("host", "bash")
+    await service.inventory("bash")
+    service.set_test_devices("host", [CT_BY_ID], version=0)
+    assert service.host_designated("bash", frozenset({"/dev/sdb"}))
+    assert not service.host_designated("bash", frozenset({"/dev/sda"}))
+    service.set_vm_paths("bash", frozenset({"/dev/sdb"}))
+    assert bench.terminals.cleared == [("host", "disk_in_use")]
+    with pytest.raises(ConflictError) as conflict:
+        service.set_test_devices("host", ["/dev/sdb1"], version=2)
+    assert conflict.value.code == "disk_in_use"
+    service.set_test_devices("host", ["/dev/sda"], version=2)
+    service.set_vm_paths("bash", None)
+    service.set_test_devices("host", [], version=3)
+    with pytest.raises(ConflictError, match="VM"):
+        service.set_test_devices("host", ["/dev/sda"], version=4)
+    service.set_vm_paths("bash", frozenset())
+    service.set_test_devices("host", [CT_BY_ID], version=4)
+
+
+async def test_no_controller_metadata_still_checks_namespace_ownership(bench: Bench) -> None:
+    service = bench.service
+    bench.terminals.add("host", "bash")
+    bench.terminals.add("guest", "ssh:lab")
+    bench.exec.output = ok(NVME.split("@@nvme")[0] + "@@end\n")
+    await service.inventory("bash")
+    await service.inventory("ssh:lab")
+    service.set_test_devices("guest", ["/dev/nvme1n1"], version=0)
+    with pytest.raises(ConflictError, match="ssh:lab"):
+        service.set_test_devices("host", ["/dev/nvme1"], version=0)
+
+
+async def test_vm_alias_conflicts_survive_ssh_cache_invalidation(bench: Bench) -> None:
+    service = bench.service
+    env = "ssh:lab"
+    bench.terminals.add("host", env)
+    await service.inventory(env)
+    service.set_test_devices("host", [CT_BY_ID], version=0, disks_version=1)
+    service.ssh_connected(env)
+    paths = frozenset({"/dev/sdb"})
+    assert service.host_designated(env, paths)
+    service.set_test_devices("host", [], version=1)
+    service.set_vm_paths(env, paths)
+    with pytest.raises(ConflictError, match="VM"):
+        service.set_test_devices("host", [CT_BY_ID], version=2)
+    await service.inventory(env)
+    with pytest.raises(ConflictError, match="VM"):
+        service.set_test_devices("host", ["/dev/disk/by-id/unresolved"], version=2)
+    service.set_test_devices("host", ["/dev/sda"], version=2)
+
+
+async def test_interactive_query_cannot_supply_cached_vm_conflict_checks(bench: Bench) -> None:
+    service = bench.service
+    env = "ssh:lab"
+    bench.terminals.add("host", env)
+    await service.inventory(env)
+    service.set_vm_paths(env, frozenset({"/dev/sda"}))
+    service._interactive.add(env)
+    with pytest.raises(ConflictError) as attachment:
+        service.host_designated(env, frozenset({"/dev/sdb"}))
+    assert attachment.value.code == "disks_busy"
+    with pytest.raises(ConflictError) as direct:
+        service.set_test_devices("host", [CT_BY_ID], version=0)
+    assert direct.value.code == "disks_busy"
+
+
 async def test_stale_disks_version_is_refused(bench: Bench) -> None:
     bench.terminals.add("t1", "bash")
     await bench.service.inventory("bash")

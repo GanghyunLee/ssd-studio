@@ -113,6 +113,14 @@ _MAX_DEPTH = 16  # 장치 트리 깊이 한도(순환 방지)
 
 Identity = tuple[tuple[str, str], ...]
 """장치 식별값: 그 이름 아래 디스크(또는 컨트롤러)마다 (모델, 일련번호·WWN)."""
+PhysicalId = tuple[str, ...]
+
+
+def _identifier(value: str | None) -> str:
+    value = (value or "").strip().casefold()
+    if re.fullmatch(r"unknown|none|null|n/a|default string|(?:0x)?0+|[-_. ]+", value):
+        return ""
+    return value
 
 
 class DiskIndex:
@@ -256,6 +264,42 @@ class DiskIndex:
             )
             return next(found, None)
         return next((self._system[d] for d in sorted(self._bases(key)) if d in self._system), None)
+
+    def physical_bases(self, name: str) -> set[str]:
+        """중복 거부용 상위 장치. 조회 후 추가된 파티션도 기존 디스크와 대조한다."""
+        bases: set[str] = set()
+        for candidate in self._block_names(name):
+            if key := self.key(candidate):
+                bases.update(self._bases(key))
+                continue
+            if match := _PARTITION_KEY.fullmatch(self._norm(candidate)):
+                if parent := self.key(f"disk:{match.group(1)}"):
+                    bases.update(self._bases(parent))
+                continue
+            for alias, base in self._names.items():
+                if base not in self._disks:
+                    continue
+                if _covers_one(alias, candidate) or (
+                    _NVME_CTRL.fullmatch(candidate) and covers(candidate, alias, self)
+                ):
+                    bases.add(base)
+        return bases
+
+    def physical_ids(self, name: str) -> frozenset[PhysicalId]:
+        """PC 간 중복 지정 거부에만 쓴다. 경로·번호는 PC마다 다를 수 있다."""
+        ids: set[PhysicalId] = set()
+        for base in self.physical_bases(name):
+            disk = self._disks[base]
+            if wwn := _identifier(disk.wwn):
+                ids.add(("wwn", wwn.removeprefix("0x")))
+            devices: list[Disk | NvmeController] = [disk]
+            if disk.nvme:
+                devices.extend(disk.nvme.controllers)
+            for device in devices:
+                model, serial = _identifier(device.model), _identifier(device.serial)
+                if model and serial and not serial.startswith("ssd-studio-data"):
+                    ids.add(("serial", model, serial))
+        return frozenset(ids)
 
     def identity(self, name: str) -> Identity | None:
         """그 이름의 식별값(docs 7.4). 찾지 못했거나 식별값이 없는 디스크가 있으면 None."""

@@ -14,6 +14,7 @@ export const TEST_DEVICES_CLEARED_MESSAGES: Record<TestDevicesClearedReason, str
   remote_hop: "다른 호스트로 접속하는 산출물을 실행해 허용 디스크 지정을 해제했습니다",
   exited: "셸이 종료되어 허용 디스크 지정을 해제했습니다",
   device_changed: "조회한 장치가 바뀌거나 없어져 허용 디스크 지정을 해제했습니다",
+  disk_in_use: "다른 PC나 VM과 디스크가 겹치거나 중복 여부를 확인할 수 없어 허용 디스크 지정을 해제했습니다",
   host_changed: "SSH 접속 설정이 바뀌어 허용 디스크 지정을 해제했습니다. 새 터미널을 열어 지정하세요",
 };
 
@@ -174,7 +175,7 @@ export function AllowedDisks({ terminal, disks, onRefreshDisks, onReloadDisks, o
         onSshSettings={basicSsh ? () => openSettings({ sshHostId: terminal.environment.id.slice("ssh:".length) }) : undefined}
       />
       {sshQueryOpen && (
-        <SshDiskQueryDialog terminal={terminal} onFinished={onReloadDisks} onClose={() => setSshQueryOpen(false)} />
+        <SshDiskQueryDialog target={terminal.environment} onFinished={onReloadDisks} onClose={() => setSshQueryOpen(false)} />
       )}
     </section>
   );

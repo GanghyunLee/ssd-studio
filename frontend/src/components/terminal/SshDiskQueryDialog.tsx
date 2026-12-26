@@ -1,5 +1,5 @@
 import { useState } from "react";
-import type { Terminal } from "../../api";
+import type { Environment } from "../../api";
 import { websocketUrl } from "../../api/socket";
 import { STUDIO_API_BASE } from "../../api/studio";
 import { usePreferences } from "../../state/preferences";
@@ -8,8 +8,8 @@ import { Dialog } from "../ui/Dialog";
 import { useNotify } from "../ui/Toasts";
 import { TerminalView } from "./TerminalView";
 
-export function SshDiskQueryDialog({ terminal, onFinished, onClose }: {
-  terminal: Terminal;
+export function SshDiskQueryDialog({ target, onFinished, onClose }: {
+  target: Environment;
   onFinished: () => void;
   onClose: () => void;
 }) {
@@ -17,7 +17,6 @@ export function SshDiskQueryDialog({ terminal, onFinished, onClose }: {
   const notify = useNotify();
   const [result, setResult] = useState<"success" | "failed" | null>(null);
   const [connected, setConnected] = useState(false);
-  const target = terminal.environment;
   const url = websocketUrl(`${STUDIO_API_BASE}/environments/${encodeURIComponent(target.id)}/disks/ssh/ws`);
 
   async function copySetupRequest() {
@@ -49,7 +48,7 @@ export function SshDiskQueryDialog({ terminal, onFinished, onClose }: {
     >
       <div className="ss-ssh-disk-query__terminal">
         <TerminalView
-          terminal={{ ...terminal, id: `ssh-disk-query:${target.id}`, title: "SSH 디스크 조회" }}
+          terminal={{ id: `ssh-disk-query:${target.id}` }}
           querySocketUrl={url}
           active
           focusRequest={connected ? 1 : 0}

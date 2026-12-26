@@ -26,8 +26,10 @@ from ssd_studio.models import Environment, LaunchSpec, Terminal
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.exec import ExecPipe, ExecService
 from ssd_studio.services.freeze_dry import Profile, ProfileRef, ProfileService
+from ssd_studio.services.state import StateStore, StudioState, VmDiskCheck
 
 if TYPE_CHECKING:
+    from ssd_studio.services.disks import DiskService
     from ssd_studio.terminal.service import TerminalService
 
 MIN_ISO_BYTES = 512
@@ -191,6 +193,21 @@ class VmNvmeControllers(BaseModel):
     controllers: list[VmNvmeController]
 
 
+def _device_paths(device: VmPhysicalDisk | VmNvmeController) -> frozenset[str]:
+    if isinstance(device, VmPhysicalDisk):
+        return frozenset(
+            [
+                device.path,
+                *(p.path for p in device.alternate_paths),
+                *(p.path for p in device.controllers),
+            ]
+        )
+    paths = {"/dev/" + ns.name.removeprefix("/dev/") for ns in device.namespaces}
+    if device.controller:
+        paths.add("/dev/" + device.controller.removeprefix("/dev/"))
+    return frozenset(paths)
+
+
 class VmRun(BaseModel):
     ssd_profile: ProfileRef | None = None
     nvme_controller: VmNvmeController | None = None
@@ -335,9 +352,20 @@ class VmService:
         executor: ExecService | None = None,
         *,
         profiles: ProfileService | None = None,
+        disks: DiskService | None = None,
+        state: StateStore | None = None,
     ) -> None:
         self._profiles = profiles
+        self._disks = disks
+        self._state = state
         self._environments = environments
+        self._marked = {c.endpoint for c in state.snapshot().vm_disk_checks} if state else set()
+        if disks:
+            for endpoint in self._marked:
+                for peer in self._peers(endpoint):
+                    disks.set_vm_paths(peer, None)
+        self._attaching: set[str] = set()
+        self._device_generation: dict[str, int] = {}
         self._terminals = terminals
         self._exec = executor or ExecService(environments)
         self._versions: dict[str, str] = {}
@@ -347,9 +375,62 @@ class VmService:
     def _forget_host(self, environment_id: str) -> None:
         self._versions.pop(environment_id, None)
         self._last_check.pop(environment_id, None)
+        endpoint = self._endpoint(environment_id)
+        # Deleting even the last registration does not stop a remote VM.
+        if endpoint in self._marked and self._disks:
+            self._disks.set_vm_paths(environment_id, None)
 
     def last_check(self, environment_id: str) -> str:
         return self._last_check.get(environment_id, "not checked")
+
+    def _ssh_endpoints(self) -> dict[str, str]:
+        endpoints: dict[str, str] = {}
+        for host in self._environments.list_ssh_hosts():
+            address = json.dumps([host.host.casefold(), host.port, host.user])
+            endpoints[f"ssh:{host.id}"] = "ssh:" + hashlib.sha256(address.encode()).hexdigest()
+        return endpoints
+
+    def _endpoint(self, env: str) -> str | None:
+        return self._ssh_endpoints().get(env) if env.startswith("ssh:") else env
+
+    def _peers(self, endpoint: str) -> list[str]:
+        if not endpoint.startswith("ssh:"):
+            return [endpoint]
+        return [e for e, key in self._ssh_endpoints().items() if key == endpoint]
+
+    def _mark_host(self, env: str, active: bool) -> None:
+        endpoint = self._endpoint(env)
+        if self._state is None or endpoint is None or active == (endpoint in self._marked):
+            return
+        marked = self._marked | {endpoint} if active else self._marked - {endpoint}
+
+        def save(state: StudioState) -> None:
+            state.vm_disk_checks = [VmDiskCheck(endpoint=key) for key in sorted(marked)]
+
+        try:
+            self._state.update(save)
+        except OSError as exc:
+            raise UnavailableError("VM의 물리 디스크 확인 기록을 저장하지 못했습니다.") from exc
+        self._marked = marked
+
+    async def check_host_disks(self, environment_id: str, direct_input: bool = False) -> None:
+        """Restore the VM paths after a restart and notice guest-initiated shutdown."""
+        env = "powershell" if environment_id in ("cmd", "gitbash") else environment_id
+        key = self._endpoint(env)
+        if key in self._attaching:
+            raise ConflictError("VM에 장치를 연결하고 있습니다.", code="disk_in_use")
+        if key in self._marked:
+            if self._disks:
+                self._disks.check_vm_inventory_idle(env)
+            status = await self.status(env, self._version(env))
+            if status.state == "unknown":
+                raise ConflictError(
+                    "VM의 물리 디스크 연결을 확인할 수 없습니다. VM 상태를 다시 조회하세요.",
+                    code="disk_in_use",
+                )
+            if direct_input and self._disks and key in self._marked:
+                self._disks.check_vm_inventory_idle(env)
+                await self._disks.inventory(env, refresh=True)
 
     def _version(self, environment_id: str) -> str | None:
         if not environment_id.startswith("ssh:"):
@@ -555,7 +636,10 @@ class VmService:
     ) -> VmNvmeControllers:
         try:
             data = await self._exchange(environment_id, "nvme_controllers", "", target_version)
-            return VmNvmeControllers.model_validate(data)
+            inventory = VmNvmeControllers.model_validate(data)
+            for controller in inventory.controllers:
+                self._check_host_disk(environment_id, controller)
+            return inventory
         except ValueError as exc:
             raise UnavailableError("NVMe 목록을 확인할 수 없습니다.") from exc
 
@@ -564,9 +648,39 @@ class VmService:
     ) -> VmPhysicalDisks:
         try:
             data = await self._exchange(environment_id, "physical_disks", "", target_version)
-            return VmPhysicalDisks.model_validate(data)
+            inventory = VmPhysicalDisks.model_validate(data)
+            for disk in inventory.disks:
+                self._check_host_disk(environment_id, disk)
+            return inventory
         except ValueError as exc:
             raise UnavailableError("실행 대상의 실제 디스크 목록을 확인할 수 없습니다.") from exc
+
+    def _check_host_disk(
+        self, environment_id: str, device: VmPhysicalDisk | VmNvmeController
+    ) -> None:
+        if (
+            not device.blocked_reason
+            and self._disks
+            and any(
+                self._disks.host_designated(peer, _device_paths(device))
+                for peer in self._peers(self._endpoint(environment_id) or environment_id)
+            )
+        ):
+            device.blocked_reason = "호스트 터미널의 허용 디스크 지정을 먼저 해제하세요."
+
+    def _record_disks(self, status: VmStatus) -> None:
+        if not self._disks or status.state == "unknown":
+            return
+        paths = frozenset(
+            path
+            for run in status.instances
+            for device in [*run.physical_disks, *run.nvme_controllers]
+            for path in _device_paths(device)
+        )
+        env = status.environment_id
+        for peer in self._peers(self._endpoint(env) or env):
+            self._disks.set_vm_paths(peer, paths)
+        self._mark_host(status.environment_id, bool(paths))
 
     async def _request(
         self,
@@ -576,6 +690,8 @@ class VmService:
         target_version: str | None = None,
     ) -> VmStatus:
         record = action == "status" and environment_id.startswith("ssh:")
+        endpoint = self._endpoint(environment_id) or environment_id
+        generation = self._device_generation.get(endpoint, 0)
         version = self._version(environment_id) if record else None
         outcome = "failed"
         try:
@@ -621,6 +737,10 @@ class VmService:
                 raise ValueError
             if status.state != "unknown":
                 outcome = "succeeded"
+                if endpoint not in self._attaching and generation == self._device_generation.get(
+                    endpoint, 0
+                ):
+                    self._record_disks(status)
             return status
         except UnavailableError as exc:
             # Only pass local diagnostic categories to the agent, never the host response.
@@ -712,7 +832,58 @@ class VmService:
                 raise ConflictError(
                     "VM의 직접 연결 조건과 인수를 다시 확인하세요.", code="vm_conflict"
                 )
-        return await self._request(environment_id, "machine_start", value, target_version)
+        physical = value.get("physical_disk_ids") or value.get("physical_disk_id")
+        direct = value.get("nvme_controller_ids") or value.get("nvme_controller_id")
+        if not self._disks or not (physical or direct):
+            return await self._request(environment_id, "machine_start", value, target_version)
+
+        # The host still independently validates the entire selection. Here we check only
+        # conflicts with live Studio designations, including those added since the dialog opened.
+        endpoint = self._endpoint(environment_id) or environment_id
+        peers = self._peers(endpoint)
+        if any(self._disks.host_designated(peer) for peer in peers):
+            if target_version != self._version(environment_id):
+                raise _environment_changed()
+            for peer in peers:
+                if self._disks.host_designated(peer):
+                    await self._disks.inventory(peer, refresh=True)
+            if physical:
+                inventory = await self.physical_disks(environment_id, target_version)
+                ids = physical if isinstance(physical, list) else [physical]
+                choices = [
+                    (choice.id, disk.blocked_reason)
+                    for disk in inventory.disks
+                    for choice in disk.controllers or [disk]
+                ]
+            else:
+                controllers = await self.nvme_controllers(environment_id, target_version)
+                ids = direct if isinstance(direct, list) else [direct]
+                choices = [(c.id, c.blocked_reason) for c in controllers.controllers]
+            known = {key for key, _ in choices}
+            if any(i not in known for i in ids) or any(
+                reason and key in ids for key, reason in choices
+            ):
+                raise ConflictError(
+                    "호스트의 디스크 지정과 연결 조건을 다시 확인하세요.", code="disk_in_use"
+                )
+        if endpoint in self._attaching:
+            raise ConflictError("다른 VM에 장치를 연결하고 있습니다.", code="vm_conflict")
+        # Validate the target before reserving it. An older status reply must not release it.
+        self._launch(environment_id, "machine_start", value, target_version)
+        self._mark_host(environment_id, True)
+        self._attaching.add(endpoint)
+        generation = self._device_generation.get(endpoint, 0) + 1
+        self._device_generation[endpoint] = generation
+        for peer in self._peers(endpoint):
+            self._disks.set_vm_paths(peer, None)
+        try:
+            status = await self._request(environment_id, "machine_start", value, target_version)
+            if generation == self._device_generation.get(endpoint):
+                self._record_disks(status)
+            return status
+        finally:
+            self._attaching.discard(endpoint)
+            self._device_generation[endpoint] += 1
 
     async def power(
         self, environment_id: str, value: VmPayload, target_version: str | None = None

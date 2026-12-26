@@ -451,6 +451,16 @@ def test_windows_single_items_and_old_serialization(payload: dict[str, Any]) -> 
     assert [p.drive_letter for p in disk.partitions] == ["E:"]
 
 
+def test_windows_partition_flags_alone_identify_system_disks() -> None:
+    parts = [_part(0, 1, boot=True), dict(_part(2, 1), IsSystem=True)]
+    disks, _, _ = parse_windows(_windows([DISK0, dict(DISK0, Number=2)], parts))
+    assert all(d.system for d in disks)
+    assert [d.system_reasons for d in disks] == [
+        ["부팅 디스크(IsBoot)"],
+        ["시스템 디스크(IsSystem)"],
+    ]
+
+
 def test_windows_missing_drive_letters() -> None:
     parts = [_part(0, 1, None), _part(0, 2, "\u0000"), _part(0, 3, " ")]
     (disk,), _, _ = parse_windows(_windows([DISK0], parts))

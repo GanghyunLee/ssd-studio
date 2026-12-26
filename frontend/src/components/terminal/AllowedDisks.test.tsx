@@ -13,6 +13,7 @@ import {
   workspaceFixture,
 } from "../../test/harness";
 import { TerminalWorkspace } from "./TerminalWorkspace";
+import { groupDisks } from "./diskGroups";
 
 // The terminal socket's `state` frames reach the workspace through TerminalView's `onState`; the
 // double keeps that callback so a test can play a frame.
@@ -313,6 +314,90 @@ function inventoryFixture(overrides: Partial<DiskInventory> = {}): DiskInventory
     ...overrides,
   };
 }
+
+describe("PC disk dashboard", () => {
+  const ssh = environmentFixture({ id: "ssh:lab", kind: "ssh", location: "remote", label: "lab", detail: "qa@lab" });
+  const path = "/api/studio/environments/ssh%3Alab/disks";
+  const localPath = "/api/studio/environments/powershell/disks";
+
+  it("infers missing topology only when the model and serial have one known subsystem", () => {
+    const disk = inventoryFixture().disks[1]!;
+    const missing = { ...disk, path: "/dev/nvme2n1", wwn: null, nvme: null };
+    const other = { ...disk, path: "/dev/nvme3n1", wwn: null,
+      nvme: { subsystem: "nvme-subsys3", subsysnqn: null, controllers: [] } };
+    const disks = [disk, missing];
+    expect(groupDisks(inventoryFixture({ disks }))).toEqual([{ disks, inferred: true }]);
+    expect(groupDisks(inventoryFixture({ disks: [...disks, other] }))).toHaveLength(3);
+  });
+
+  it("groups multipath links and matching drive identifiers but never just a model or placeholder", () => {
+    const disks = ["a", "b", "c", "d", "e", "f", "g", "h"].map((path, i) => diskFixture({
+      path, model: "NVMe", serial: i < 2 ? "S12345" : "0000", wwn: i === 3 || i === 5 ? "0x123" : null,
+    }));
+    const groups = groupDisks(inventoryFixture({ disks, stacked: [
+      { type: "mpath", path: "mpath0", kname_path: "dm-0", aliases: [], parents: ["e", "h"], mountpoints: [] },
+    ] }));
+    expect(groups.map((g) => g.disks.map((d) => d.path))).toEqual([["a", "b"], ["c"], ["d", "f"], ["e", "h"], ["g"]]);
+    expect(groups.map((g) => g.inferred)).toEqual([true, false, false, false, false]);
+  });
+
+  it("queries one local shell and registered PCs on demand, keeping the system namespace visible", async () => {
+    const user = userEvent.setup();
+    const nvme = inventoryFixture().disks[1]!.nvme!;
+    const second = { ...nvme.controllers[0]!, path: "/dev/nvme4" };
+    const disks = [
+      diskFixture({ path: "/dev/nvme1n1", nvme: { ...nvme, controllers: [...nvme.controllers, second] } }),
+      diskFixture({ path: "/dev/nvme1n2", nvme, system: true, system_reasons: ["/ ← /dev/nvme1n2p1"] }),
+    ];
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "GET /api/studio/environments": [environmentFixture(), environmentFixture({ id: "cmd", kind: "cmd" }), rig, ssh],
+      [`GET ${localPath}`]: inventoryFixture({ machine: "local", platform: "windows", note: null,
+        disks: [diskFixture({ path: "PhysicalDrive0", system: true, system_reasons: ["부팅 디스크(IsBoot, C:)"] })] }),
+      [`GET ${path}`]: inventoryFixture({ machine: ssh.id, note: null, disks }),
+    }) });
+    const open = await screen.findByRole("button", { name: "PC 통합 대시보드" });
+    expect(calls.some((call) => call.path.endsWith("/disks"))).toBe(false);
+    await user.click(open);
+    const panel = within(await screen.findByRole("dialog", { name: "PC 통합 대시보드" }));
+    await panel.findByText("/dev/nvme1n2");
+    expect(panel.getByText("부팅 디스크(IsBoot, C:)")).toBeVisible();
+    expect(panel.getAllByText("시스템 디스크")).toHaveLength(2);
+    const group = panel.getByText("시스템 디스크 포함").closest("li")!;
+    expect(within(group).getByText("/dev/nvme1n1").closest("li")).not.toHaveTextContent("시스템 디스크");
+    expect(within(group).getByText("/dev/nvme1n2").closest("li")).toHaveTextContent("/ ← /dev/nvme1n2p1");
+    expect(within(group).getByText("/dev/nvme4")).toBeVisible();
+    expect(calls.filter((call) => call.path.endsWith("/disks")).map((call) => call.path).sort()).toEqual([localPath, path]);
+    await user.click(panel.getByRole("button", { name: "전체 새로고침" }));
+    expect(calls.filter((call) => call.search === "?refresh=true").map((call) => call.path).sort()).toEqual([localPath, path]);
+    await user.keyboard("{Escape}");
+    expect(screen.queryByRole("dialog")).toBeNull();
+    expect(calls.some((call) => call.method !== "GET")).toBe(false);
+  });
+
+  it("keeps unavailable and failed hosts distinct from empty disks and allows a separate login", async () => {
+    const user = userEvent.setup();
+    const last = inventoryFixture({ machine: ssh.id, note: null });
+    let inventory = inventoryFixture({ machine: ssh.id, error: "인증 실패", last_good: last, disks: [] });
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [],
+      "GET /api/studio/environments": [ssh, { ...ssh, id: "ssh:b", detail: "qa@b", available: false }],
+      [`GET ${path}`]: () => inventory,
+    }) });
+    await user.click(await screen.findByRole("button", { name: "PC 통합 대시보드" }));
+    expect(await screen.findByText(/인증 실패/)).toBeVisible();
+    expect(screen.getByText(/사용할 수 없는 실행 환경/)).toBeVisible();
+    expect(screen.queryByText("/dev/sda")).toBeNull();
+    await user.click(screen.getByRole("button", { name: "SSH로 로그인해 조회" }));
+    expect(screen.getByTestId("xterm-ssh-disk-query:ssh:lab")).toHaveAttribute("data-query-url", expect.stringContaining(path + "/ssh/ws"));
+    await user.keyboard("{Escape}");
+    inventory = { ...last, disks: [last.disks[1]!], warnings: ["루트 장치 누락"] };
+    await user.click(screen.getByRole("button", { name: "lab (qa@lab) 새로고침" }));
+    expect(await screen.findByText("시스템 디스크를 확인하지 못했습니다.")).toBeVisible();
+    expect(screen.getByText("루트 장치 누락")).toBeVisible();
+    expect(calls.filter((call) => call.path.endsWith("/disks")).map((call) => call.path)).toEqual([path, path]);
+  });
+});
 
 describe("test SSD disk list", () => {
   beforeEach(() => {

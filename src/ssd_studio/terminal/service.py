@@ -43,7 +43,9 @@ MAX_TEST_DEVICE_CHARS = 256
 # 허용 디스크 지정이 사용자 아닌 이유로 지워진 까닭(`test_devices_cleared`의 `reason`, docs 7.4):
 # 셸이 끝남, 에이전트가 컨테이너·VM 셸로 들어감, 원격 접속 산출물을 공유 터미널에서 실행함,
 # 디스크 목록을 다시 조회했더니 지정한 장치가 없어졌거나 바뀜.
-ClearedReason = Literal["exited", "container_hop", "remote_hop", "device_changed", "host_changed"]
+ClearedReason = Literal[
+    "exited", "container_hop", "remote_hop", "device_changed", "host_changed", "disk_in_use"
+]
 # (터미널 id, 사유)
 TestDevicesCleared = Callable[[str, str], None]
 

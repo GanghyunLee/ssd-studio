@@ -311,7 +311,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 `Terminal.state_version`은 세션 상태가 바뀔 때마다 오른다. 목록과 동작의 REST 응답이 WebSocket보다 늦게 도착하면 UI는 같은 터미널의 최신 버전을 유지한다.
 
-`/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다. 허용 디스크 지정이 사용자 조작 밖에서 지워지면 `{type: "test_devices_cleared", terminal_id, reason: "exited"|"container_hop"|"remote_hop"|"device_changed"|"host_changed"}`를 보낸다(7.4). 디스크 목록을 새로 조회하면 `{type: "disks_changed", machine}`을 보낸다(5.4). UI는 그 machine의 목록을 캐시로 다시 읽는다(`refresh` 없이).
+`/api/studio/events`: S→C `{type: "projects_changed"|"terminals_changed"|"artifacts_changed"|"environments_changed", ...}`. UI는 수신 시 해당 목록을 다시 조회한다. 허용 디스크 지정이 사용자 조작 밖에서 지워지면 `{type: "test_devices_cleared", terminal_id, reason: "exited"|"container_hop"|"remote_hop"|"device_changed"|"host_changed"|"disk_in_use"}`를 보낸다(7.4). 디스크 목록을 새로 조회하면 `{type: "disks_changed", machine}`을 보낸다(5.4). UI는 그 machine의 목록을 캐시로 다시 읽는다(`refresh` 없이).
 
 ### 4.4 Agent
 
@@ -425,6 +425,11 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - 공유 셸의 쓰기 승인 생략을 확인하는 조회는 캐시 대신 비대화형 조회를 사용한다. 같은 machine의 진행 중인 비대화형 조회를 기다릴 수 있다. 대화형 SSH 조회와 겹치면 캐시로 대체하지 않고 승인 카드에 사유를 표시한다(7.5).
 - 사용자가 화면에서 조회·새로고침할 때와 공유 셸 쓰기의 승인 생략을 확인할 때 조회한다. 허용 디스크 화면이 처음 보일 때 캐시가 없으면 한 번 조회한다.
 
+**PC 통합 대시보드.** SSD Studio의 PC 목록에서 열면 로컬 셸 하나와 등록된 SSH 환경별로 위 목록을 읽는다. WSL 가상 디스크와 등록이 해제된 세션은 제외한다. 터미널이나 에이전트 대상 선택과 독립적이며, 조회 시각을 표시하고 전체 또는 PC별로 새로고침한다. 실패한 PC에는 이전 목록을 현재 장치로 표시하지 않는다. SSH 로그인 조회는 기존 사용자 전용 소켓을 사용한다.
+
+- 같은 PC에서 NVMe 서브시스템·컨트롤러, Linux multipath 부모 경로, WWN 또는 모델과 일련번호가 같은 항목을 묶어 표시한다. 모델·일련번호 일치는 추정으로 구분한다. 각 디스크 경로를 유지하고 네임스페이스와 컨트롤러 경로는 최대 한 단계 들여쓴다. 이 묶음은 화면 표시 전용이며 장치 동일성이나 쓰기 승인에 사용하지 않는다.
+- 각 `system` 행에 시스템 디스크 표시와 `system_reasons`를 붙이고 해당 그룹에도 포함 사실을 표시한다. 조회 경고를 유지하고 디스크가 있는데 시스템 디스크를 찾지 못했으면 판별 불가를 표시한다.
+
 **Linux 스크립트**(POSIX sh, `LC_ALL=C`). 구획 표식(`@@lsblk` 등) 뒤에 출력을 이어 쓰고 서버가 나눠 읽는다. 일부 구획이 실패하면 나머지로 만든 목록과 `warnings`를 낸다. lsblk가 없거나 JSON을 지원하지 않으면(util-linux 2.27 미만) `error`다. nvme-cli에 의존하지 않는다.
 
 | 구획 | 명령 | 쓰는 곳 |
@@ -445,7 +450,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 **시스템 디스크.** `system_reasons`에 근거를 적는다.
 
 - Linux: `/`, `/boot`, `/boot/efi`, `/efi`에 마운트된 장치와 스왑 장치에서 `parents`를 따라 올라가 닿는 디스크 전부(LVM, md, dm-crypt를 거친다). 예: "`/` ← /dev/mapper/vg-root ← /dev/sda3". WSL은 배포판의 루트 VHD가 여기에 걸린다. 이 마운트 위치의 장치를 목록에서 찾지 못하면(ZFS 등) 경고("`/`의 장치 X를 목록에서 찾지 못해 시스템 디스크를 판별하지 못했다")를, 찾았지만 부모를 따라 디스크에 닿지 못하면(loop 위의 `/` 등) "…를 디스크까지 따라가지 못해 …" 경고를 내고 그 근거는 빠진다. zram·ram 스왑은 디스크가 없으므로 경고하지 않는다.
-- Windows: `IsBoot` 또는 `IsSystem`인 디스크. 근거는 "부팅 디스크(IsBoot, C:)", "시스템 디스크(IsSystem)".
+- Windows: 디스크 또는 소속 파티션에 `IsBoot` 또는 `IsSystem`이 표시된 디스크. 근거는 "부팅 디스크(IsBoot, C:)", "시스템 디스크(IsSystem)".
 
 ### 5.5 격리된 QEMU 가상 머신
 
@@ -481,7 +486,11 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 #### 5.5.3 실행별 실제 데이터 디스크
 
-- 사용자 전용 `GET /api/studio/vms/physical-disks?environment_id=…&target_version=…`는 실행 대상에서 새로 조사한 `{disks: VmPhysicalDisk[]}`를 반환한다. `VmPhysicalDisk = {id: string, path: string, model: string, serial: string, size: int, blocked_reason?: string|null}`의 size는 바이트, id는 대상 장치 식별 정보의 SHA-256 소문자 64자리다. `blocked_reason`이 있으면 선택할 수 없고 서버도 거부한다. 로컬과 SSH에서 같은 검사를 수행하고 SSH 설정 버전을 검사한다. WSL은 Windows 측 사용 상태를 검증할 수 없어 제외한다. 셸의 허용 목록이나 캐시를 사용하지 않는다.
+- Studio가 관리하는 VM의 물리 장치 연결과 같은 호스트의 허용 디스크 지정은 상호 배타적이다. 호스트별로 VM 실행 응답에서 실제 디스크·대체 경로·컨트롤러와 PCIe 직접 할당 경로를 기록한다. 게스트의 합성 일련번호로 호스트를 추정하지 않는다. 허용 목록과 겹치는 선택은 `blocked_reason`으로 표시하고 시작 직전에 다시 확인한다. 연결 요청 중에는 호스트의 허용 디스크 추가를 막고, 연결 결과를 확인할 수 없으면 VM 상태를 다시 확인할 때까지 차단한다. VM 상태 복구 시 겹치는 허용 지정은 해제한다.
+- 같은 데이터 디렉터리에서 시작하거나 확인한 VM이 대상이다. 연결 요청 전에 `studio.json`의 `vm_disk_checks`에 로컬 실행 환경 ID 또는 SSH 접속 대상(호스트·포트·계정)의 해시를 저장한다. 물리 연결이 없다고 확인된 대상의 기록만 제거한다. 호스트명(대소문자 무시)·포트·계정이 같은 등록은 VM 연결과 충돌 검사 상태를 공유한다. SSH 등록을 모두 삭제해도 원격 VM은 계속 실행될 수 있어 해제 확인 전까지 대상 해시를 유지한다. 같은 대상을 재등록하면 허용 지정 전에 다시 확인한다. 서버 재시작이나 SSH 접속 설정 변경 후에는 기존 장치 경로를 버리고 대상별 재조회 표시를 유지한다. 이 PC에서 허용 디스크를 추가하면 새 설정으로 VM 상태를 먼저 재조회한다. 대화형 SSH 디스크 조회 중에는 VM 충돌 검사에서 기존 목록을 대신 사용하지 않고 409 `disks_busy`로 거부한다.
+- 허용 지정이 있는 호스트에서 VM에 장치를 연결할 때는 디스크 목록을 갱신하고 선택 ID 전부와 각 ID에 연결되는 모든 장치의 사용 가능 여부를 확인한다. VM 연결 중 직접 입력으로 지정할 때도 디스크 목록을 다시 읽는다. 유효한 목록이나 상위 디스크를 확인할 수 없으면 중복 가능성이 있어 거부한다. 목록에 아직 없는 파티션이나 컨트롤러는 경로와 multipath 관계로 확인한 부모 장치도 중복 거부에만 사용한다.
+
+- 사용자 전용 `GET /api/studio/vms/physical-disks?environment_id=…&target_version=…`는 실행 대상에서 새로 조사한 `{disks: VmPhysicalDisk[]}`를 반환한다. `VmPhysicalDisk = {id: string, path: string, model: string, serial: string, size: int, blocked_reason?: string|null}`의 size는 바이트, id는 대상 장치 식별 정보의 SHA-256 소문자 64자리다. `blocked_reason`이 있으면 선택할 수 없고 서버도 거부한다. 로컬과 SSH에서 같은 검사를 수행하고 SSH 설정 버전을 검사한다. WSL은 Windows 측 사용 상태를 검증할 수 없어 제외한다. 셸의 허용 목록은 추가 차단에만 사용한다.
 - Linux의 `GET /vms/physical-disks`는 `disks` 외에 `unmapped_controllers?: {path,model,serial,blocked_reason}[]`를 반환한다. `/sys/class/nvme`에서 발견했지만 블록 디스크와 대응되지 않은 컨트롤러다. 공개된 네임스페이스가 없는 경우와 경로를 확인하지 못한 경우를 구분해 표시한다. 선택 ID는 발급하지 않으며 시작 요청과 실행 기록에서 제외한다.
 - 정지된 영구 VM을 시작할 때만 `POST /vms/machines/start`에 선택적으로 `physical_disk_ids: string[]`와 `confirmed: true`를 함께 보낸다. 중복 없는 호스트 발급 선택 ID 1~64개를 받는다. Linux 호스트에서는 네임스페이스 전개 후 최대 128개다. Windows 게스트는 시스템과 ISO 포트를 제외한 SATA 1·3·4·5부터 채우고 이후 6포트 AHCI를 추가한다. Windows 11은 블록 연결에서 제외한다. 단건 `physical_disk_id`도 호환하며 두 형식을 섞을 수 없다. 임의 경로를 받지 않는다. 가상 시스템 디스크와 ISO 설정은 유지한다. 게스트 쓰기가 원본에 반영되므로 선택이 바뀔 때마다 전체 장치와 위험을 확인받는다. 실행과 단일 실행 상태에 `physical_disks[]`를 반환하고 `physical_disk`는 첫 장치 또는 null이다. VM 설정에 저장하지 않으며 실행 중 콘솔 연결·재연결은 장치를 변경하지 않는다.
 - Linux NVMe에는 sysfs로 확인한 `controllers: {path,id}[]`를 각 장치에 추가한다. 예를 들어 /dev/nvme0을 선택하면 이 경로와 전체 공개 네임스페이스의 모든 블록 경로 신원에 묶인 선택 ID를 보낸다. 서버는 각 선택을 다시 전개하고 공유 네임스페이스는 게스트에 한 번만 연결한다. 하나라도 차단되거나 재조회 시 구성이 다르면 전체 시작을 거부한다. 네이티브 multipath의 단일 블록 장치는 서브시스템 소속과 컨트롤러별 경로로 대응한다. Windows 호스트는 PhysicalDrive 단위다.
@@ -906,12 +915,14 @@ def system_disk(target: str, disks: DiskIndex | None) -> str | None   # 시스�
 
 ### 7.4 터미널별 허용 디스크
 
+- 서로 다른 PC(로컬 및 등록 SSH, WSL 제외)에서 같은 물리 디스크의 허용 지정을 동시에 유지할 수 없다. 호스트와 SSH 게스트가 공유하는 WWN·UniqueId 또는 모델과 일련번호로 판정한다. 파티션, 별칭, 컨트롤러, 하위 장치는 연결된 전체 디스크를 확인한다. 다른 PC에 이미 지정된 장치를 추가하면 409 `disk_in_use`로 거부한다. 허용 디스크를 꺼도 지정 목록이 남으므로 기존 지정을 해제하거나 셸을 닫아야 다른 PC로 옮길 수 있다. 직접 입력 등으로 나중에 충돌이 확인되면 새로 식별된 쪽의 지정을 해제한다(`disk_in_use`). 식별자가 없거나 가상화 계층이 변경한 경우 PC 간 동일성을 확인할 수 없다. 이 비교로 쓰기 승인을 생략하지 않는다.
+
 - 사용자는 하단 도크의 **허용 디스크** 화면에서 활성 셸의 목록을 바꾼다. 새 셸에서 허용 디스크를 처음 켜도 **디스크 목록 확인**은 꺼져 있다(`require_disk_inventory=false`). 사용자가 직접 켠 설정은 같은 셸에서 허용 디스크를 껐다 켜도 유지한다. 목록과 설정은 터미널 세션에 저장하며 브라우저 WebSocket이 재접속해도 유지한다. 새 셸에는 이전 목록을 넘기지 않는다.
 - `PUT /terminals/{id}/test-devices`에서 `devices`와 `version`을 보낸다. 설정을 바꿀 때는 `disk_allowlist_enabled` 또는 `require_disk_inventory`를 함께 보내고, 성공한 목록에서 새 항목을 고를 때는 화면이 본 `disks_version`을 함께 보낸다. 지정·해제·설정 변경은 같은 버전을 올린다. 오래된 터미널 버전(`test_devices_changed`)이나 조회 버전(`disks_changed`)은 409다.
 - 앞뒤 공백을 제거하고 중복을 없앤다. 빈 값, 제어 문자, 256자 초과는 `invalid_test_device`, 32개 초과는 `too_many_test_devices`로 거부한다. 산출물 터미널은 `not_shell_terminal`, 접속 설정을 바꾸기 전에 연 SSH 셸은 `environment_changed`, 종료된 터미널은 `terminal_exited`로 거부한다.
 - 각 허용 장치에 대해 모델과 일련번호 또는 WWN·UniqueId로 식별 정보를 기록한다. 파티션·하위 장치는 아래 디스크 전부를 사용한다. 컨트롤러는 자체 식별 정보를 사용한다. 조회 성공 목록을 보고 추가한 이름에 식별 정보가 있으면 목록 확인용으로 기록한다. 목록 확인을 끄고 경로를 직접 입력한 기존 항목을 확인된 항목으로 바꾸려면 목록에서 다시 선택한다.
 - 직접 입력한 새 경로의 식별 정보는 다음 조회에서 채운다. 직전 설정에서 남긴 이름의 기록은 이어받는다. 삭제와 스위치 변경은 기록을 유지한다. 별칭 대응에는 성공한 현재 목록이 필요하다. 목록 확인을 켰다면 조회 진행 중에도 승인을 생략하지 않는다.
-- 새 목록에서 이전에 식별한 장치가 없어지거나 식별 정보가 달라지면 허용 목록을 지운다. 셸 종료(`exited`), 컨테이너 셸 진입(`container_hop`), 공유 터미널에서 원격 접속 산출물 실행(`remote_hop`), SSH 접속 설정 변경(`host_changed`), 장치 변경(`device_changed`) 시 `test_devices_cleared` 이벤트를 보낸다.
+- 새 목록에서 이전에 식별한 장치가 없어지거나 식별 정보가 달라지면 허용 목록을 지운다. 셸 종료(`exited`), 컨테이너 셸 진입(`container_hop`), 공유 터미널에서 원격 접속 산출물 실행(`remote_hop`), SSH 접속 설정 변경(`host_changed`), 장치 변경(`device_changed`), 물리 장치 중복 지정(`disk_in_use`) 시 `test_devices_cleared` 이벤트를 보낸다.
 - 도크에는 조회 시각, 경로·모델·일련번호·크기·파티션·NVMe 컨트롤러, 시스템 디스크와 근거를 표시한다. 시스템 디스크는 경고를 한 번 더 확인한 뒤 지정할 수 있다. 성공 목록을 고를 수 없을 때도 마지막 성공 목록이 있으면 시스템 디스크 판단에는 사용한다. SSH는 사용자 로그인 조회(5.4)를 지원한다.
 - `terminal_list`는 셸의 허용 디스크, 캐시된 장치 식별 정보, 목록 확인 설정을 표시한다. 지정과 설정 변경은 인증된 사용자 API에서만 제공한다.
 

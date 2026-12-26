@@ -109,7 +109,11 @@ _client_message = TypeAdapter[_ClientMessage](
 )
 
 
-def create_terminal_router(terminals: TerminalService, disks: DiskService) -> APIRouter:
+def create_terminal_router(
+    terminals: TerminalService,
+    disks: DiskService,
+    check_host_disks: Callable[[str, bool], Awaitable[None]] | None = None,
+) -> APIRouter:
     router = APIRouter()
 
     @router.get("/terminals")
@@ -156,6 +160,10 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
     async def set_test_devices(terminal_id: str, body: TestDevicesUpdate) -> Terminal:
         # 사용자만 지정한다: 이 경로는 세션 쿠키와 Host·Origin 검사(라우터 의존성)를 거친다.
         # 에이전트 Tool에는 지정 API가 없다.
+        if check_host_disks and body.devices:
+            terminal = terminals.get(terminal_id)
+            if not terminal.host_changed and set(body.devices) - set(terminal.test_devices):
+                await check_host_disks(terminal.environment.id, body.disks_version is None)
         return disks.set_test_devices(
             terminal_id,
             body.devices,

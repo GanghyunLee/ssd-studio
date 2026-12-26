@@ -37,7 +37,7 @@ export function rejectedReasonText(reason: string): string {
 }
 
 export interface TerminalViewProps {
-  terminal: Terminal;
+  terminal: Pick<Terminal, "id" | "ssh_password_attempt" | "ssh_password_can_save">;
   /** A one-shot user-only SSH query socket. */
   querySocketUrl?: string;
   /** The visible tab. Hidden views stay mounted (scrollback and state survive tab switches). */

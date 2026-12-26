@@ -30,7 +30,7 @@ from ssd_studio.models import (
     StackedDevice,
     Terminal,
 )
-from ssd_studio.safety.devices import DiskIndex, Identity
+from ssd_studio.safety.devices import DiskIndex, Identity, PhysicalId, covers
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.exec import ExecService
@@ -448,6 +448,7 @@ def parse_windows(text: str) -> Parsed:
         raise DiskParseError("Get-Disk 출력을 해석하지 못했다") from None
     partitions: dict[int, list[DiskPartition]] = {}
     boot_letters: dict[int, list[str]] = {}
+    system_partitions: set[int] = set()
     for item in _array(data.get("partitions")):
         if not isinstance(item, dict):
             continue
@@ -456,8 +457,12 @@ def parse_windows(text: str) -> Parsed:
             continue
         letter = str(item.get("DriveLetter") or "").strip("\x00 ")
         drive = f"{letter.upper()}:" if len(letter) == 1 and letter.isalpha() else None
-        if drive and _flag(item.get("IsBoot")):
-            boot_letters.setdefault(disk, []).append(drive)
+        if _flag(item.get("IsBoot")):
+            letters = boot_letters.setdefault(disk, [])
+            if drive:
+                letters.append(drive)
+        if _flag(item.get("IsSystem")):
+            system_partitions.add(disk)
         partitions.setdefault(disk, []).append(
             DiskPartition(
                 path=f"disk:{disk}:p{number}",
@@ -476,10 +481,10 @@ def parse_windows(text: str) -> Parsed:
         if number is None:
             continue
         reasons: list[str] = []
-        if _flag(item.get("IsBoot")):
-            letters = ", ".join(boot_letters.get(number, []))
-            reasons.append(f"부팅 디스크(IsBoot{', ' + letters if letters else ''})")
-        if _flag(item.get("IsSystem")):
+        if _flag(item.get("IsBoot")) or number in boot_letters:
+            drive_names = ", ".join(boot_letters.get(number, []))
+            reasons.append(f"부팅 디스크(IsBoot{', ' + drive_names if drive_names else ''})")
+        if _flag(item.get("IsSystem")) or number in system_partitions:
             reasons.append("시스템 디스크(IsSystem)")
         disks.append(
             Disk(
@@ -519,6 +524,8 @@ class _Binding:
     min_version: int  # 별칭 대응에 쓸 수 있는 최소 목록 버전
     identities: dict[str, Identity | None]  # None: 아직 모름(다음 성공한 조회에서 기록)
     confirmed: frozenset[str]  # 선택할 때 성공 목록에서 식별한 장치 이름
+    physical: dict[str, frozenset[PhysicalId]]
+    owner: str
     cleared: tuple[int, str] | None = None  # 지정이 해제된 조회 버전과 사유
 
 
@@ -570,6 +577,8 @@ class DiskService:
         self._interactive: set[str] = set()
         self._indexes: dict[tuple[str, bool], DiskIndex | None] = {}
         self._bindings: dict[str, _Binding] = {}
+        # None means a VM attachment is in flight or its outcome is still unknown.
+        self._vm_paths: dict[str, frozenset[str] | None] = {}
 
     # --- 조회 ---
 
@@ -768,6 +777,8 @@ class DiskService:
         식별 기록은 남기고 다음 성공한 조회가 확인한다."""
         machine = machine_of(environment_id)
         self._cache.pop(machine, None)
+        if not login:
+            self._vm_paths.pop(machine, None)
         self._indexes = {k: v for k, v in self._indexes.items() if k[0] != machine}
         self._versions[machine] = self._versions.get(machine, 0) + 1
         event = {"type": "disks_changed", "machine": machine}
@@ -798,6 +809,74 @@ class DiskService:
 
     # --- 허용 디스크 지정의 장치 식별 (docs 7.4) ---
 
+    def _live(self, tid: str, binding: _Binding) -> bool:
+        try:
+            return self._terminals.test_devices(tid)[1] == binding.version
+        except StudioError:
+            return False
+
+    def _overlap(self, machine: str, gitbash: bool, name: str, paths: frozenset[str]) -> bool:
+        if not paths:
+            return False
+        current = self._cache.get(machine)
+        if current is None or current.error is not None:
+            return True
+        index = self._index(machine, gitbash)
+        if index is None or not (bases := index.physical_bases(name)):
+            return True
+        if covers(paths, name, index, aliases=True):
+            return True
+        ids = index.physical_ids(name)
+        return any(
+            covers(name, path, index, aliases=True)
+            or bool(bases & index.physical_bases(path))
+            or bool(ids & index.physical_ids(path))
+            for path in paths
+        )
+
+    def check_vm_inventory_idle(self, environment_id: str) -> None:
+        if machine_of(environment_id) in self._interactive:
+            raise ConflictError("SSH 디스크 조회가 진행 중입니다", code="disks_busy")
+
+    def host_designated(self, environment_id: str, paths: frozenset[str] | None = None) -> bool:
+        machine = machine_of(environment_id)
+        self.check_vm_inventory_idle(environment_id)
+        return any(
+            b.machine == machine
+            and self._live(tid, b)
+            and (
+                paths is None
+                or any(self._overlap(machine, b.gitbash, n, paths) for n in b.identities)
+            )
+            for tid, b in self._bindings.items()
+        )
+
+    def set_vm_paths(self, environment_id: str, paths: frozenset[str] | None) -> None:
+        machine = machine_of(environment_id)
+        self._vm_paths[machine] = paths
+        if not paths:
+            return
+        for tid, b in list(self._bindings.items()):
+            if (
+                b.machine == machine
+                and self._live(tid, b)
+                and any(self._overlap(machine, b.gitbash, n, paths) for n in b.identities)
+            ):
+                del self._bindings[tid]
+                self._terminals.clear_test_devices(tid, "disk_in_use")
+
+    def _other_pc(self, machine: str, ids: frozenset[PhysicalId]) -> str | None:
+        if not ids or machine.startswith("wsl:"):
+            return None
+        for tid, binding in self._bindings.items():
+            if binding.machine == machine or binding.machine.startswith("wsl:"):
+                continue
+            if not any(ids & other for other in binding.physical.values()):
+                continue
+            if self._live(tid, binding):
+                return binding.owner
+        return None
+
     def set_test_devices(
         self,
         terminal_id: str,
@@ -817,6 +896,26 @@ class DiskService:
             ):
                 message = "그사이 디스크 목록이 바뀌었다. 목록을 다시 읽고 다시 고르라"
                 raise ConflictError(message, code="disks_changed")
+            # 터미널 버전 검사와 저장 사이에 await 없이 확인한다. 직접 입력도 같은 검사 대상이다.
+            env = terminal.environment.id
+            index = self.index_for(env)
+            machine = machine_of(env)
+            paths = self._vm_paths.get(machine, frozenset())
+            for name in {device.strip() for device in devices} - set(terminal.test_devices):
+                if paths:
+                    self.check_vm_inventory_idle(env)
+                if paths is None or self._overlap(machine, env == "gitbash", name, paths):
+                    raise ConflictError(
+                        "VM에 연결됐거나 중복 여부를 확인할 수 없습니다. "
+                        "VM 상태와 디스크 목록을 다시 조회하세요.",
+                        code="disk_in_use",
+                    )
+                if index and (other := self._other_pc(machine, index.physical_ids(name))):
+                    raise ConflictError(
+                        f"같은 물리 디스크가 다른 PC({other})에 지정되어 있습니다. "
+                        "먼저 해당 터미널에서 지정을 해제하세요.",
+                        code="disk_in_use",
+                    )
 
         terminal = self._terminals.set_test_devices(
             terminal_id,
@@ -856,8 +955,23 @@ class DiskService:
             minimum = previous.min_version
         else:
             minimum = self._versions.get(machine, 0) + 1
+        detection = self.index_for(environment_id)
+        prior = previous.physical if previous else {}
+        physical = {
+            n: detection.physical_ids(n) if detection else prior.get(n, frozenset())
+            for n in terminal.test_devices
+        }
+        env = terminal.environment
+        pc = "이 PC" if machine == "local" else env.label
         self._bindings[terminal.id] = _Binding(
-            terminal.test_devices_version, machine, gitbash, minimum, identities, confirmed
+            terminal.test_devices_version,
+            machine,
+            gitbash,
+            minimum,
+            identities,
+            confirmed,
+            physical,
+            f"{pc} · {terminal.title}",
         )
 
     def confirmed_devices(self, terminal_id: str, designation_version: int) -> frozenset[str]:
@@ -948,7 +1062,16 @@ class DiskService:
             if changed:
                 reason = _DEVICE_CHANGED if any(found[n] for n in changed) else _UNIDENTIFIED
                 self._clear_changed(terminal_id, binding, self._versions[machine], reason)
+                continue
+            physical = {n: index.physical_ids(n) for n in found}
+            paths = self._vm_paths.get(machine)
+            if any(self._other_pc(machine, ids) for ids in physical.values()) or (
+                paths and any(self._overlap(machine, binding.gitbash, n, paths) for n in found)
+            ):
+                del self._bindings[terminal_id]
+                self._terminals.clear_test_devices(terminal_id, "disk_in_use")
             else:
+                binding.physical = physical
                 binding.identities = {n: old or found[n] for n, old in binding.identities.items()}
 
     def _clear_changed(

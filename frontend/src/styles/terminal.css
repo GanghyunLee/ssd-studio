@@ -43,6 +43,123 @@
   border-bottom: 1px solid var(--ss-border);
 }
 
+.ss-pcs__dashboard {
+  margin: 7px 6px 2px;
+  flex: none;
+}
+
+.ss-dialog.ss-pc-disks {
+  width: min(1000px, 100%);
+  height: min(760px, 100%);
+  max-height: 100%;
+  font-size: var(--ss-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ss-pc-disks__toolbar,
+.ss-pc-disks__line,
+.ss-pc-disks__controllers {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 5px 10px;
+}
+
+.ss-pc-disks__toolbar {
+  position: sticky;
+  top: calc(-1 * var(--ss-space-3));
+  z-index: 1;
+  background: var(--ss-bg-raised);
+  padding: 5px 0;
+}
+
+.ss-pc-disks button[aria-disabled="true"] {
+  opacity: 0.55;
+  cursor: wait;
+}
+
+.ss-pc-disks__toolbar button,
+.ss-pc-disks__size,
+.ss-pc-disks time,
+.ss-pc-disks header span + button {
+  margin-left: auto;
+}
+
+.ss-pc-disks section {
+  flex: none;
+  border: 1px solid var(--ss-border-strong);
+  border-radius: var(--ss-radius);
+  background: var(--ss-bg);
+}
+
+.ss-pc-disks section > :is(header, p, div),
+.ss-pc-disks__disk,
+.ss-pc-disks__group {
+  padding: 8px 12px;
+}
+
+.ss-pc-disks section > header {
+  background: var(--ss-accent-soft);
+  border-radius: var(--ss-radius) var(--ss-radius) 0 0;
+  padding-block: 5px;
+}
+
+.ss-pc-disks h3 {
+  font-size: var(--ss-text-md);
+}
+
+.ss-pc-disks ul {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+}
+
+.ss-pc-disks li + li {
+  border-top: 1px solid var(--ss-border);
+}
+
+.ss-pc-disks__group ul,
+.ss-pc-disks__controllers[data-indent] {
+  margin: 5px 0 0 7px;
+  border-left: 1px solid var(--ss-border-strong);
+  padding-left: 12px;
+}
+
+.ss-pc-disks__disk[data-system] {
+  box-shadow: inset 3px 0 var(--ss-danger);
+  background: var(--ss-danger-soft);
+}
+
+.ss-pc-disks__reason {
+  color: var(--ss-danger);
+  margin-top: 3px;
+}
+
+.ss-pc-disks__warning {
+  color: var(--ss-warning);
+}
+
+.ss-pc-disks__controllers,
+.ss-pc-disks__toolbar span,
+.ss-pc-disks header :is(span, time),
+.ss-pc-disks__size {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-xs);
+}
+
+.ss-pc-disks__controllers {
+  margin-top: 4px;
+}
+
+.ss-pc-disks__controllers[data-indent] {
+  flex-direction: column;
+  align-items: flex-start;
+}
+
+.ss-pc-disks code {
+  font-family: var(--ss-font-mono);
+}
+
 .ss-pcs__list {
   flex: 1;
   min-height: 58px;

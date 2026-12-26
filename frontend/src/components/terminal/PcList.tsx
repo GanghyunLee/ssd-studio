@@ -1,4 +1,4 @@
-import { Monitor, Plus, SquareTerminal } from "lucide-react";
+import { HardDrive, Monitor, Plus, SquareTerminal } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { Environment } from "../../api";
 import { useEnvironments } from "../../state/catalog";
@@ -7,6 +7,7 @@ import { useShell } from "../layout/shellContext";
 import { Button, IconButton } from "../ui/Button";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
+import { PcDiskDashboard } from "./PcDiskDashboard";
 
 const MAX_TARGETS = 32;
 
@@ -20,6 +21,7 @@ export function PcList({ onOpenSelected, busy, unread }: {
   busy: boolean;
 }) {
   const { pcs, selectedPc, selectPc, activeWorkspace } = useSelection();
+  const [dashboard, setDashboard] = useState(false);
   const { pcTargets, stale, setPcTargets, locked } = usePcTargets(activeWorkspace?.id ?? "");
   const { openSettings } = useShell();
   const targets = pcTargets ?? [];
@@ -39,6 +41,11 @@ export function PcList({ onOpenSelected, busy, unread }: {
         <IconButton size="sm" label="SSH 호스트 추가" icon={<Plus size={15} aria-hidden />}
           onClick={() => openSettings("ssh-add")} />
       </div>
+      <Button size="sm" className="ss-pcs__dashboard" icon={<HardDrive size={14} aria-hidden />}
+        title="이 PC와 등록된 SSH 호스트의 디스크 목록" onClick={() => setDashboard(true)}>
+        PC 통합 대시보드
+      </Button>
+      {dashboard && <PcDiskDashboard onClose={() => setDashboard(false)} />}
       <div className="ss-pcs__actions">
         <Button size="sm" variant="ghost" disabled={!available.length || tooMany || busy || locked}
           title={tooMany ? `최대 ${MAX_TARGETS}대까지 선택할 수 있습니다` : "사용 가능한 SSH 호스트 전체 선택"}

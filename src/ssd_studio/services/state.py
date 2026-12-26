@@ -44,6 +44,10 @@ class StoredReviewComment(ReviewCommentCreate):
     workspace_id: str
 
 
+class VmDiskCheck(BaseModel):
+    endpoint: str
+
+
 class StudioState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -53,6 +57,7 @@ class StudioState(BaseModel):
     db_sources: list[StoredDbSource] = []
     artifacts: list[Artifact] = []
     review_comments: list[StoredReviewComment] = []
+    vm_disk_checks: list[VmDiskCheck] = []
 
 
 _ITEM_MODELS: dict[str, type[BaseModel]] = {
@@ -61,6 +66,7 @@ _ITEM_MODELS: dict[str, type[BaseModel]] = {
     "db_sources": StoredDbSource,
     "artifacts": Artifact,
     "review_comments": StoredReviewComment,
+    "vm_disk_checks": VmDiskCheck,
 }
 
 

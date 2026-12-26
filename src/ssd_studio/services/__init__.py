@@ -47,7 +47,14 @@ class StudioServices:
 
     def __post_init__(self) -> None:
         self.profiles = ProfileService(self.data_dir)
-        self.vms = VmService(self.environments, self.terminals, self.exec, profiles=self.profiles)
+        self.vms = VmService(
+            self.environments,
+            self.terminals,
+            self.exec,
+            profiles=self.profiles,
+            disks=self.disks,
+            state=self.state,
+        )
         self.workspace_files = WorkspaceFilesService(self.projects)
         self.deployments = DeploymentService(
             self.artifacts, self.environments, self.exec, self.terminals
