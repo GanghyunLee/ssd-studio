@@ -431,8 +431,16 @@ describe("AgentChat", () => {
     expect(await screen.findByRole("dialog", { name: "도구 실행 승인 요청" })).toHaveTextContent("make test");
     act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a2", resolution: "expired" }));
     await waitFor(() => expect(approval).toHaveTextContent("exec_command"));
-    await user.type(composer, `${delivered.content}{Enter}`);
-    const steer = await screen.findByRole("button", { name: "끼어들기" });
+    await user.type(composer, "원래 예약 내용{Enter}");
+    const edit = screen.getByRole("button", { name: "1번 예약 수정" });
+    expect(edit.nextElementSibling).toBe(screen.getByRole("button", { name: "끼어들기" }));
+    await user.click(edit);
+    const editor = screen.getByRole("textbox", { name: "1번 예약 내용" });
+    expect(editor).toHaveValue("원래 예약 내용");
+    await user.clear(editor);
+    await user.type(editor, delivered.content);
+    await user.click(within(editor.closest("li")!).getByRole("button", { name: "저장" }));
+    const steer = screen.getByRole("button", { name: "끼어들기" });
     expect(steer.querySelector(":scope > svg:first-child[aria-hidden='true']")).not.toBeNull();
     expect(steer).toBeDisabled();
     expect(composer).toHaveValue("");
