@@ -1,7 +1,9 @@
 import {
   createContext,
+  useCallback,
   useContext,
   useEffect,
+  useId,
   useMemo,
   useReducer,
   useState,
@@ -37,7 +39,9 @@ export interface VmTab {
 type TerminalView = "terminal" | "pc" | "manager" | "create" | VmTab;
 
 interface PcGroup {
-  host: Environment;
+  id: string;
+  registered: boolean;
+  host: Environment | null;
   terminals: Terminal[];
 }
 
@@ -54,14 +58,58 @@ interface SelectionContextValue {
   selectedPc: PcGroup | null;
   selectPc: (environmentId: string) => void;
   activeTerminal: Terminal | null;
-  selectTerminal: (terminalId: string) => void;
+  selectTerminal: (terminal: Terminal) => void;
 }
 
 const SelectionContext = createContext<SelectionContextValue | null>(null);
 
+type PcTarget = { id: string; version: string | null };
+type PcSelections = Record<string, PcTarget[] | null>;
+const PcTargetsContext = createContext<{
+  selections: PcSelections;
+  setSelections: Dispatch<React.SetStateAction<PcSelections>>;
+  pending: Map<string, string>;
+  setPending: Dispatch<React.SetStateAction<Map<string, string>>>;
+} | null>(null);
+
+export function usePcTargets(workspaceId: string) {
+  const context = useContext(PcTargetsContext);
+  const environments = useEnvironments();
+  const panel = useId();
+  const setPending = context?.setPending;
+  const setOutstanding = useCallback((outstanding: boolean) => {
+    setPending?.((prev) => {
+      if (outstanding ? prev.get(panel) === workspaceId : !prev.has(panel)) return prev;
+      const next = new Map(prev);
+      if (outstanding) next.set(panel, workspaceId);
+      else next.delete(panel);
+      return next;
+    });
+  }, [panel, setPending, workspaceId]);
+  if (!context) throw new Error("usePcTargets must be used inside SelectionProvider");
+  const locked = [...context.pending.values()].includes(workspaceId);
+  const { selections, setSelections } = context;
+  const pcTargets = selections[workspaceId] ?? null;
+  const stale = !!pcTargets?.some(({ id, version }) =>
+    environments.status !== "ready" || !environments.data?.some((host) =>
+      host.kind === "ssh" && host.available && host.id === id && (host.connection_version ?? null) === version));
+  function setPcTargets(targets: PcTarget[] | null) {
+    if (locked) return;
+    setSelections((previous) => ({ ...previous, [workspaceId]: targets }));
+  }
+  return { pcTargets, stale, setPcTargets, locked, setOutstanding };
+}
+
+function pcIdFor(terminal: Terminal) {
+  return terminal.environment.kind === "ssh" ? terminal.environment.id : "local";
+}
+
 export function SelectionProvider({ children }: { children: ReactNode }) {
   // A VM view must never supply a background shell to the agent.
-  const [terminalView, setTerminalView] = useState<TerminalView>("terminal");
+  const [terminalView, setTerminalView] = useState<TerminalView>("pc");
+  const [selections, setSelections] = useState<PcSelections>({});
+  const [pending, setPending] = useState(() => new Map<string, string>());
+  const targets = useMemo(() => ({ selections, setSelections, pending, setPending }), [selections, pending]);
   const [state, dispatch] = useReducer(
     selectionReducer,
     undefined,
@@ -110,28 +158,33 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
   const tab = pickActiveTerminal(visibleTerminals, state.terminalByScope[scope]);
   const pcs = useMemo(() => {
     const groups = new Map<string, PcGroup>();
+    groups.set("local", { id: "local", registered: true, host: null, terminals: [] });
     for (const host of environments ?? []) {
-      if (host.kind === "ssh") groups.set(host.id, { host, terminals: [] });
+      if (host.kind === "ssh") groups.set(host.id, { id: host.id, registered: true, host, terminals: [] });
     }
-    for (const terminal of visibleTerminals) groups.get(terminal.environment.id)?.terminals.push(terminal);
+    for (const terminal of visibleTerminals) {
+      const id = pcIdFor(terminal);
+      const group = groups.get(id);
+      if (group) group.terminals.push(terminal);
+      else groups.set(id, { id, registered: false, host: terminal.environment, terminals: [terminal] });
+    }
     return [...groups.values()];
   }, [environments, visibleTerminals]);
-  const selectedPc = pcs.find(({ host }) => host.id === (hostByScope[scope] ?? tab?.environment.id)) ?? pcs[0] ?? null;
-  const pcId = selectedPc?.host.id;
+  const selectedPc = pcs.find(({ id }) => id === hostByScope[scope])
+    ?? pcs.find(({ id }) => tab && id === pcIdFor(tab)) ?? pcs[0]!;
+  const pcId = selectedPc.id;
   const pcKey = `${scope}/${pcId}`;
-  const activeTerminal = terminalView === "terminal" ? tab
-    : terminalView === "pc" && selectedPc
-      ? pickActiveTerminal(selectedPc.terminals, terminalByPc[pcKey] ?? tab?.id)
-      : null;
+  const activeTerminal = terminalView === "pc"
+    ? pickActiveTerminal(selectedPc.terminals, terminalByPc[pcKey] ?? tab?.id)
+    : null;
 
-  // Remember implicit selections too, including the first visit and fallback after a close.
   useEffect(() => {
-    if (terminalView !== "pc" || !pcId) return;
+    if (!activeTerminal) return;
     if (hostByScope[scope] !== pcId) setHostByScope((previous) => ({ ...previous, [scope]: pcId }));
-    if (activeTerminal && terminalByPc[pcKey] !== activeTerminal.id) {
+    if (terminalByPc[pcKey] !== activeTerminal.id) {
       setTerminalByPc((previous) => ({ ...previous, [pcKey]: activeTerminal.id }));
     }
-  }, [terminalView, pcId, scope, hostByScope, activeTerminal, pcKey, terminalByPc]);
+  }, [pcId, scope, hostByScope, activeTerminal, pcKey, terminalByPc]);
 
   const value = useMemo<SelectionContextValue>(
     () => ({
@@ -142,22 +195,27 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
       visibleTerminals,
       pcs,
       selectedPc,
-      selectPc: (id) => setHostByScope((previous) => ({ ...previous, [scope]: id })),
+      selectPc: (id) => {
+        setTerminalView("pc");
+        setHostByScope((previous) => ({ ...previous, [scope]: id }));
+      },
       activeTerminal,
       terminalView,
       setTerminalView,
-      selectTerminal: (terminalId) => {
-        if (terminalView === "pc") {
-          setTerminalByPc((previous) => ({ ...previous, [pcKey]: terminalId }));
-          return;
-        }
-        setTerminalView("terminal");
-        dispatch({ type: "selectTerminal", scope, terminalId });
+      selectTerminal: (terminal) => {
+        const id = pcIdFor(terminal);
+        setTerminalView("pc");
+        setHostByScope((previous) => ({ ...previous, [scope]: id }));
+        setTerminalByPc((previous) => ({ ...previous, [`${scope}/${id}`]: terminal.id }));
       },
     }),
-    [state, activeProject, activeWorkspace, visibleTerminals, pcs, selectedPc, pcKey, activeTerminal, terminalView, scope],
+    [state, activeProject, activeWorkspace, visibleTerminals, pcs, selectedPc, activeTerminal, terminalView, scope],
   );
-  return <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>;
+  return (
+    <PcTargetsContext.Provider value={targets}>
+      <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>
+    </PcTargetsContext.Provider>
+  );
 }
 
 /** Dev shows the same shell in the tab strip, header and chat, without losing SSD's VM selection. */
@@ -167,17 +225,11 @@ export function useSelection(dev = false): SelectionContextValue {
     if (!context) throw new Error("useSelection must be used inside SelectionProvider");
     if (!dev) return context;
     const visibleTerminals = context.visibleTerminals.filter((terminal) => terminal.vm_id == null);
-    const pcs = context.pcs.map(({ host, terminals }) => ({
-      host,
-      terminals: terminals.filter((terminal) => terminal.vm_id == null),
-    }));
-    const selectedPc = pcs.find(({ host }) => host.id === context.selectedPc?.host.id) ?? null;
-    const terminalView = context.terminalView === "pc" ? "pc" : "terminal";
     const scope = terminalScope(context.activeWorkspace?.id ?? null);
-    const activeTerminal = pickActiveTerminal(
-      terminalView === "pc" ? selectedPc?.terminals ?? [] : visibleTerminals,
-      context.activeTerminal?.id ?? context.state.terminalByScope[scope],
-    );
-    return { ...context, visibleTerminals, pcs, selectedPc, terminalView, activeTerminal };
+    const activeTerminal = pickActiveTerminal(visibleTerminals, context.state.terminalByScope[scope]);
+    return {
+      ...context, visibleTerminals, terminalView: "terminal", activeTerminal,
+      selectTerminal: (terminal) => context.dispatch({ type: "selectTerminal", scope, terminalId: terminal.id }),
+    };
   }, [context, dev]);
 }

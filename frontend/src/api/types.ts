@@ -599,6 +599,7 @@ export interface DiscoveredSshHost {
 
 export interface CreateTerminalInput {
   environment_id: string;
+  connection_version?: string;
   workspace_id?: string;
   /**
    * Start directory as a Windows path; the server converts it for WSL / Git Bash and ignores it

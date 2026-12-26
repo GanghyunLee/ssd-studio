@@ -111,6 +111,7 @@ class TerminalService:
         self,
         environment_id: str,
         *,
+        connection_version: str | None = None,
         workspace_id: str | None = None,
         cwd: str | None = None,
         title: str | None = None,
@@ -149,6 +150,11 @@ class TerminalService:
             raise UnavailableError("명령 터미널을 열 수 없다", code="unsupported")
         else:
             environment, spec = self._resolve_command_launch(environment_id, command, cwd)
+        if connection_version is not None and environment.connection_version != connection_version:
+            raise ConflictError(
+                "SSH 호스트 설정이 바뀌었습니다. PC를 다시 선택하세요.",
+                code="environment_changed",
+            )
         scope = secrets.token_hex(8)
         integration = None
         if self._resolve_integration is not None and deployment is None:

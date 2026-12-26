@@ -333,7 +333,7 @@ describe("test SSD disk list", () => {
   });
 
   /** Renders with a PUT that applies the body, and opens the rig tab and its disk list. */
-  async function openList(overrides: Record<string, unknown> = {}) {
+  async function openList(overrides: Record<string, unknown> = {}, ssh = false) {
     const user = userEvent.setup();
     const puts: unknown[] = [];
     let version = 1;
@@ -348,6 +348,7 @@ describe("test SSD disk list", () => {
         ...overrides,
       }),
     });
+    if (ssh) await user.click(await screen.findByRole("button", { name: /PowerShell.*1개/ }));
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
     const bar = screen.getByRole("region", { name: "허용 디스크 관리" });
     const panel = within(bar).getByRole("region", { name: "디스크 목록" });
@@ -393,7 +394,7 @@ describe("test SSD disk list", () => {
       "GET /api/studio/environments/ssh%3Arig/disks": inventoryFixture({
         machine: environment.id, environment_id: environment.id, disks: [], error: "공유 로그인 대기 중",
       }),
-    });
+    }, true);
     await within(panel).findByText(/공유 로그인 대기 중/);
     expect(within(panel).queryByRole("button", { name: "SSH로 로그인해 조회" })).toBeNull();
     expect(within(panel).queryByRole("button", { name: "SSH 호스트 설정" })).toBeNull();
@@ -410,6 +411,7 @@ describe("test SSD disk list", () => {
         "GET /api/studio/environments/ssh%3Arig/disks": inventoryFixture({ machine: environment.id }),
       }),
     });
+    await user.click(await screen.findByRole("button", { name: /PowerShell.*1개/ }));
     await user.click(await screen.findByRole("tab", { name: /rig/ }));
     expect(calls.some((call) => call.path.endsWith("ssh%3Arig/disks"))).toBe(false);
     await user.click(screen.getByRole("button", { name: "새 SSH 터미널 열기" }));
@@ -427,7 +429,7 @@ describe("test SSD disk list", () => {
       "GET /api/studio/terminals": [devShell, { ...testShell, environment }],
       "GET /api/studio/environments": [environmentFixture(), environment],
       "GET /api/studio/environments/ssh%3Arig/disks": () => ++requests === 1 ? beforeLogin : inventory,
-    });
+    }, true);
     expect(requests).toBe(1);
     act(() => eventsSocket().receive({ type: "disks_changed", machine: environment.id, invalidated: true }));
     expect(await within(panel).findByText("/dev/sda")).toBeInTheDocument();
@@ -446,7 +448,7 @@ describe("test SSD disk list", () => {
       "GET /api/studio/terminals": [devShell, shell],
       "GET /api/studio/environments": [environmentFixture(), environment],
       [`GET ${sshDisksPath}`]: () => list,
-    });
+    }, true);
     await within(panel).findByText(/SSH 키 인증 실패/);
     await user.click(within(panel).getByRole("button", { name: "SSH 호스트 설정" }));
     expect(openSettings).toHaveBeenCalledWith({ sshHostId: "rig" });
@@ -456,7 +458,8 @@ describe("test SSD disk list", () => {
     expect(dialog.getByTestId(`xterm-${queryId}`)).toHaveAttribute(
       "data-query-url", expect.stringContaining(`${sshDisksPath}/ssh/ws`),
     );
-    expect(screen.getAllByRole("tab")).toHaveLength(2);
+    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(screen.getByRole("tab", { name: /rig/ })).toHaveAttribute("aria-selected", "true");
 
     list = inventoryFixture({ machine: environment.id, environment_id: environment.id, version: 4 });
     act(() => onStateByTerminal.get(queryId)?.({ ...shell, status: "exited", exit_code: 0 }));

@@ -54,6 +54,7 @@ class _Request(BaseModel):
 
 class CreateTerminalRequest(_Request):
     environment_id: Annotated[str, Field(min_length=1)]
+    connection_version: str | None = None
     workspace_id: str | None = None
     cwd: str | None = None
     title: Title | None = None
@@ -122,6 +123,7 @@ def create_terminal_router(terminals: TerminalService, disks: DiskService) -> AP
     async def create_terminal(body: CreateTerminalRequest) -> Terminal:
         return await terminals.create(
             body.environment_id,
+            connection_version=body.connection_version,
             workspace_id=body.workspace_id,
             cwd=body.cwd,
             title=body.title,

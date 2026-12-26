@@ -17,7 +17,7 @@ import {
   type RuntimeProviderSwitch,
   type UseRuntimeOptionsResult,
 } from "@agent-loom/chat-ui";
-import { RotateCw, Sparkles, SquareTerminal } from "lucide-react";
+import { Monitor, RotateCw, Sparkles, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Terminal, Workspace } from "../../api";
@@ -25,6 +25,7 @@ import { workspaceImageUrl } from "../../api/studio";
 import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
+import { usePcTargets } from "../../state/selection";
 import { useStudioDeps } from "../../state/StudioContext";
 import {
   excelToolResult,
@@ -34,6 +35,7 @@ import {
   type ExcelPermission,
   type ExcelToolResult,
 } from "../excel/excelApproval";
+import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { useNotify } from "../ui/Toasts";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
@@ -643,17 +645,12 @@ export function AgentChat({
     setLocalPlan(false);
   }, [workspace.id, provider.id]);
 
-  // Read at send time: what the user is looking at right now.
-  const context = useRef<ClientContext>({});
-  useLayoutEffect(() => {
-    context.current = {
-      active_workspace_id: workspace.id,
-      active_terminal_id: targetGroup ? null : activeTerminal?.id ?? null,
-      ...(targetGroup && { target_group: targetGroup }),
-    };
-  });
-  const showLocalDelegation = !isolated && !targetGroup && isCodex && localDelegationAvailable;
-  const getClientContext = useCallback(() => {
+  // Background conversations can send queued messages for a different workspace.
+  const selectionTargets = usePcTargets(workspace.id);
+  const pcTargets = dev || isolated ? null : selectionTargets.pcTargets;
+  const pcBlocked = pcTargets !== null && (!pcTargets.length || selectionTargets.stale);
+  const showLocalDelegation = !isolated && !pcTargets && !targetGroup && isCodex && localDelegationAvailable;
+  const getClientContext = useCallback((): ClientContext => {
     if (db) return {
       db_source_id: db.sourceId,
       ...(db.markdown.length > 0 && { db_markdown: [...db.markdown] }),
@@ -663,12 +660,17 @@ export function AgentChat({
       ...(excel.sourceId ? { excel_source_id: excel.sourceId }
         : excel.headerId ? { excel_header_id: excel.headerId } : {}),
     };
-    if (targetGroup) requireSavedGroup(workspace.id, targetGroup);
+    if (pcBlocked) throw new Error("대상 PC를 다시 선택하거나 PC 선택을 종료하세요.");
+    if (!pcTargets && targetGroup) requireSavedGroup(workspace.id, targetGroup);
+    const group = pcTargets ? { name: "선택한 PC", environments: pcTargets, consoles: [] } : targetGroup;
     setAllowLocalDelegation(false);
-    return showLocalDelegation && allowLocalDelegation
-      ? { ...context.current, allow_local_delegation: true }
-      : context.current;
-  }, [db, excel, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id]);
+    return {
+      active_workspace_id: workspace.id,
+      active_terminal_id: group ? null : activeTerminal?.id ?? null,
+      ...(group && { target_group: group }),
+      ...(showLocalDelegation && allowLocalDelegation && { allow_local_delegation: true }),
+    };
+  }, [db, excel, pcBlocked, pcTargets, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id, activeTerminal?.id]);
   useEffect(() => {
     setAllowLocalDelegation(false);
   }, [showLocalDelegation, sessionId]);
@@ -684,9 +686,11 @@ export function AgentChat({
     setDraftReady(ready);
     setComposerReady(ready);
   }, [setDraftReady]);
+  const { setOutstanding } = selectionTargets;
   const handleSteeringOutstandingChange = useCallback((outstanding: boolean) => {
+    if (!dev && !isolated) setOutstanding(outstanding);
     if (panelKey) onSteeringOutstandingChange?.(panelKey, outstanding);
-  }, [panelKey, onSteeringOutstandingChange]);
+  }, [dev, isolated, setOutstanding, panelKey, onSteeringOutstandingChange]);
   const { onToolCompleted, actionFor, cards, dialog: artifactDialog } = useArtifactProposal(projectId, sessionId);
   function changeOptions(patch: Partial<RunOptions>) {
     if (workspaceClaude && patch.permission_mode) {
@@ -809,9 +813,9 @@ export function AgentChat({
         reconnect={isCodex}
         requestPopups
         showTodos={false}
-        queueMessages
-        queueBlocked={db ? !db.canSend() : !!excel?.updating}
-        steering={isDb ? undefined : runtime.steering}
+        queueMessages={!pcBlocked}
+        queueBlocked={db ? !db.canSend() : !!excel?.updating || pcBlocked}
+        steering={isDb || pcBlocked ? undefined : runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
         allowImagePaste
@@ -862,9 +866,18 @@ export function AgentChat({
         composerToolbar={
           <>
             {!isolated && active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
-            {!isolated && !dev && <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
+            {pcTargets && <span className="ss-target-groups">
+              <ChatChip icon={<Monitor size={14} aria-hidden />} className={pcBlocked ? "alc-chip--warning" : undefined}
+                title={pcBlocked ? "대상 PC를 다시 선택하거나 PC 선택을 종료하세요." :
+                  `다음 요청 대상 · ${pcTargets.map(({ id }) => id).join(", ")}`}>
+                선택한 PC {pcTargets.length}대{pcBlocked && " · 재선택 필요"}
+              </ChatChip>
+              <IconButton size="sm" label="PC 선택 종료" disabled={selectionTargets.locked} icon={<X size={13} />}
+                onClick={() => selectionTargets.setPcTargets(null)} />
+            </span>}
+            {!isolated && !dev && !pcTargets && <TargetGroups key={workspace.id} workspaceId={workspace.id} selected={targetGroup}
               onChange={setTargetGroup} disabled={!composerReady} />}
-            {!isolated && !targetGroup && activeTerminal && (
+            {!isolated && !pcTargets && !targetGroup && activeTerminal && (
               <ChatChip
                 icon={<SquareTerminal size={14} aria-hidden />}
                 title={`에이전트는 지금 보고 있는 터미널(${activeTerminal.title})을 함께 전달받습니다`}

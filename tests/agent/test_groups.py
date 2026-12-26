@@ -1,7 +1,7 @@
 """Group selection is per message and cannot turn a VM into its host."""
 
 from typing import Any
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from agent_core import ToolContext, ToolError
@@ -22,10 +22,11 @@ from ssd_studio.agent.tools import (
     TerminalSendInputInput,
     TerminalSendInputTool,
 )
-from ssd_studio.models import CommandResult
+from ssd_studio.models import CommandResult, LaunchSpec
 from ssd_studio.services.artifacts import ArtifactSpec
+from ssd_studio.terminal import TerminalService
 
-from .conftest import World, approval_of
+from .conftest import ENVIRONMENTS, World, approval_of
 from .test_context import context
 
 
@@ -62,6 +63,31 @@ async def test_group_targets_and_ordinary_turn_are_independent(
     await remote.run(opened, ctx)
     assert world.terminals.commands == [("linux", "hostname", 900)]
     assert "unselected" in await TerminalListTool(world.scope).run(NoInput(), tool_ctx)
+
+
+async def test_group_terminal_open_rechecks_resolved_ssh_target(
+    world: World, tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host, family = ENVIRONMENTS["ssh:lab"]
+    selected = host.model_copy(update={"connection_version": "selected"})
+    monkeypatch.setitem(ENVIRONMENTS, host.id, (selected, family))
+    ctx = grouped(tool_ctx, host.id)
+    group: Any = ctx.run_client_context["target_group"]
+    group["environments"][0]["version"] = selected.connection_version
+
+    # Simulate a host edit during asynchronous SSH configuration resolution.
+    changed = selected.model_copy(update={"connection_version": "changed"})
+    resolve = AsyncMock(return_value=(changed, LaunchSpec(["ssh", "other"], family)))
+    backend = Mock()
+    service = TerminalService(Mock(), resolve_user_launch=resolve, backend=backend)
+    monkeypatch.setattr(world.terminals, "create", service.create)
+    tool = TerminalOpenTool(world.scope)
+    args = TerminalOpenInput(environment_id=host.id)
+    approval_of(tool, args, ctx)
+    with pytest.raises(ToolError, match="SSH 호스트 설정"):
+        await tool.run(args, ctx)
+    resolve.assert_awaited_once()
+    backend.spawn.assert_not_called()
 
 
 async def test_group_cannot_run_outside_targets(world: World, tool_ctx: ToolContext) -> None:

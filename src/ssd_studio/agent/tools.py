@@ -1221,6 +1221,9 @@ class TerminalOpenTool(_StudioTool[TerminalOpenInput]):
             environment = scope.services.environments.get(args.environment_id)
             terminal = await scope.services.terminals.create(
                 args.environment_id,
+                connection_version=(
+                    group.environments[args.environment_id].connection_version if group else None
+                ),
                 workspace_id=scope.workspace_id,
                 cwd=self._default_cwd(environment),
                 title=args.title or None,

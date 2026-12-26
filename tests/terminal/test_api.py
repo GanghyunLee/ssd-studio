@@ -11,6 +11,7 @@ from contextlib import asynccontextmanager, contextmanager
 from dataclasses import dataclass
 from functools import partial
 from typing import TYPE_CHECKING, Any, cast
+from unittest.mock import Mock
 
 import pytest
 from fastapi import FastAPI
@@ -203,6 +204,35 @@ def test_rest_lifecycle(api: Api) -> None:
         client.get(f"{PREFIX}/terminals/{terminal_id}/output"),
     ):
         assert error_code(response) == (404, "terminal_not_found")
+
+
+def test_rest_checks_connection_version_before_spawn(
+    api: Api, tracking_backend: PtyBackend, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = Environment(
+        id="ssh:lab", kind="ssh", label="Lab", location="remote", connection_version="current"
+    )
+
+    async def resolve_user(
+        environment_id: str, cwd: str | None, openssh: bool
+    ) -> tuple[Environment, LaunchSpec]:
+        assert environment_id == host.id
+        return host, api.shell.spec
+
+    monkeypatch.setattr(api.service, "_resolve_user_launch", resolve_user)
+    spawn = Mock(wraps=tracking_backend.spawn)
+    monkeypatch.setattr(tracking_backend, "spawn", spawn)
+    response = api.client.post(
+        f"{PREFIX}/terminals",
+        json={"environment_id": host.id, "connection_version": "previous"},
+    )
+    assert error_code(response) == (409, "environment_changed")
+    spawn.assert_not_called()
+    assert api.listed() == []
+
+    created = api.create(environment_id=host.id, connection_version=host.connection_version)
+    assert created["environment"]["connection_version"] == host.connection_version
+    spawn.assert_called_once()
 
 
 def test_rest_rejects_invalid_requests(api: Api) -> None:

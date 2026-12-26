@@ -5,6 +5,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentProvider } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
+import { usePcTargets } from "../../state/selection";
 import { environmentFixture, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./AgentChat";
 
@@ -264,6 +265,113 @@ describe("AgentChat", () => {
       stream.send({ type: "run_completed", run_id: "r1" });
     });
     await waitFor(() => expect(input).toBeEnabled());
+  });
+
+  it.each(["ssd", "dev"])("only applies checked PCs to the next SSD request in %s", async (studio) => {
+    const user = userEvent.setup();
+    const dev = studio === "dev";
+    const base = dev ? "/dev-agent/w1/local/api" : "/agent/w1/local/api";
+    const stream = eventStream();
+    const targets = [{ id: "ssh:a", version: "v1" }, { id: "ssh:b", version: "v2" }];
+    function Panel() {
+      const { setPcTargets } = usePcTargets("w1");
+      return <>
+        <button onClick={() => setPcTargets(targets)}>두 대 선택</button>
+        <button onClick={() => setPcTargets([])}>마지막 체크 해제</button>
+        <button onClick={() => setPcTargets([{ id: "ssh:a", version: "old" }])}>이전 접속 설정</button>
+        <AgentChat dev={dev} workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+          onSessionChange={() => {}} activeTerminal={terminalFixture()} />
+      </>;
+    }
+    const { calls } = renderStudio(<Panel />, { routes: {
+      "GET /api/studio/environments": targets.map(({ id, version }) => environmentFixture({
+        id, kind: "ssh", location: "remote", label: id, connection_version: version,
+      })),
+      [`GET ${base}/runtime`]: { catalog: null },
+      [`GET ${base}/sessions/live`]: { id: "live", messages: [] },
+      [`POST ${base}/sessions/live/messages`]: () => stream.response(),
+    } });
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(input).toBeEnabled());
+    if (!dev) {
+      await user.click(screen.getByRole("button", { name: "환경 그룹" }));
+      await user.type(screen.getByLabelText("그룹 이름"), "기존 그룹");
+      await user.click(screen.getByRole("checkbox", { name: /ssh:a/ }));
+      await user.click(screen.getByRole("button", { name: "저장하고 선택" }));
+    }
+    await user.click(screen.getByText("마지막 체크 해제"));
+    if (!dev) {
+      expect(input).toBeDisabled();
+      expect(screen.getByText("선택한 PC 0대 · 재선택 필요")).toBeVisible();
+      await user.click(screen.getByText("이전 접속 설정"));
+      expect(input).toBeDisabled();
+      expect(screen.getByText("선택한 PC 1대 · 재선택 필요")).toBeVisible();
+      await user.click(screen.getByRole("button", { name: "PC 선택 종료" }));
+      expect(screen.getByRole("button", { name: /기존 그룹 · 1개/ })).toBeVisible();
+    }
+    await user.click(screen.getByText("두 대 선택"));
+    expect(input).toBeEnabled();
+    expect(screen.queryByText("기존 그룹 · 1개")).toBeNull();
+    if (dev) expect(screen.queryByText("선택한 PC 2대")).toBeNull();
+    else expect(screen.getByText("선택한 PC 2대")).toBeVisible();
+    await user.type(input, "hostname{Enter}");
+    const context = dev ? { active_workspace_id: "w1", active_terminal_id: "t1" } : {
+      active_workspace_id: "w1", active_terminal_id: null,
+      target_group: { name: "선택한 PC", environments: targets, consoles: [] },
+    };
+    await waitFor(() => expect(calls.find(({ path }) => path.endsWith("/messages"))?.body)
+      .toHaveProperty("client_context", context));
+    act(() => stream.send({ type: "run_started", run_id: "r1", session_id: "live" }));
+    if (!dev) {
+      await user.type(input, "다음 작업{Enter}");
+      const cancel = await screen.findByRole("button", { name: "1번 예약 취소" });
+      const exit = screen.getByRole("button", { name: "PC 선택 종료" });
+      expect(exit).toBeDisabled();
+      await user.click(screen.getByText("마지막 체크 해제"));
+      expect(screen.getByText("선택한 PC 2대")).toBeVisible();
+      await user.click(cancel);
+      expect(exit).toBeEnabled();
+    }
+    act(() => stream.send({ type: "run_completed", run_id: "r1" }));
+  });
+
+  it("locks PC selection per workspace until every chat has sent or cancelled its queue", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const chats = ["a", "b"].map((id) => ({ id, stream: eventStream() }));
+    function Panel() {
+      const first = usePcTargets("w1");
+      const other = usePcTargets("w2");
+      return <>
+        <button disabled={first.locked}>현재 선택</button>
+        <button disabled={other.locked}>다른 선택</button>
+        {chats.map(({ id }) => <AgentChat key={id} workspace={workspaceFixture()} provider={localProvider}
+          active sessionId={id} onSessionChange={() => {}} activeTerminal={null} />)}
+      </>;
+    }
+    const { calls } = renderStudio(<Panel />, { routes: {
+      [`GET ${base}/runtime`]: { catalog: null },
+      ...Object.fromEntries(chats.flatMap(({ id, stream }) => [
+        [`GET ${base}/sessions/${id}`, { id, messages: [] }],
+        [`POST ${base}/sessions/${id}/messages`, vi.fn(() => eventStream().response())
+          .mockImplementationOnce(() => stream.response())],
+      ])),
+    } });
+    const inputs = screen.getAllByRole("textbox", { name: "메시지 입력" });
+    for (const [index, { id, stream }] of chats.entries()) {
+      const input = inputs[index]!;
+      await waitFor(() => expect(input).toBeEnabled());
+      await user.type(input, "first{Enter}");
+      await waitFor(() => expect(calls.some(({ path }) => path.endsWith(`/${id}/messages`))).toBe(true));
+      act(() => stream.send({ type: "run_started", run_id: id, session_id: id }));
+      await user.type(input, "next{Enter}");
+    }
+    expect(screen.getByText("다른 선택")).toBeEnabled();
+    await user.click(screen.getAllByRole("button", { name: "1번 예약 취소" })[0]!);
+    expect(screen.getByText("현재 선택")).toBeDisabled();
+    act(() => chats[1]!.stream.send({ type: "run_completed", run_id: "b" }));
+    await waitFor(() => expect(calls.filter(({ path }) => path.endsWith("/b/messages"))).toHaveLength(2));
+    expect(screen.getByText("현재 선택")).toBeEnabled();
   });
 
   it("selects a saved mixed group instead of the active tab and keeps other workspaces private", async () => {

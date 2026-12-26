@@ -207,7 +207,7 @@ describe("TerminalWorkspace focus", () => {
     expect(sentInput(socket)).toEqual(["한글"]);
   });
 
-  it("keeps one live SSH socket and xterm while a command prints across view and host switches", async () => {
+  it("keeps one live SSH socket and xterm while a command prints across host switches", async () => {
     const user = userEvent.setup();
     const environment = environmentFixture({ id: "ssh:a", kind: "ssh", location: "remote", label: "Lab A" });
     const terminal = terminalFixture({ title: "running", environment, controller: "agent", agent_command: "make" });
@@ -225,12 +225,11 @@ describe("TerminalWorkspace focus", () => {
       socket.receive({ type: "state", terminal });
       socket.receive({ type: "output", data: "start\r\n" });
     });
-    await user.click(screen.getByRole("button", { name: "PC 보기" }));
     expect(screen.getByRole("button", { name: /Lab A/ })).toHaveAttribute("aria-pressed", "true");
     await user.click(screen.getByRole("button", { name: /Lab B/ }));
     expect(screen.queryByRole("status", { name: "에이전트 실행 중" })).toBeNull();
     act(() => socket.receive({ type: "output", data: "working\r\n" }));
-    await user.click(screen.getByRole("button", { name: "탭 보기" }));
+    await user.click(screen.getByRole("button", { name: /Lab A/ }));
     expect(screen.getByRole("status", { name: "에이전트 실행 중" })).toHaveTextContent("make");
     act(() => socket.receive({ type: "output", data: "done\r\n" }));
     expect(terminalSocket(terminal.id)).toBe(socket);

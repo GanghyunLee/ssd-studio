@@ -7,6 +7,7 @@ import { useSelection } from "../../state/selection";
 import { useApi } from "../../state/StudioContext";
 import { ArtifactEditor } from "../artifacts/ArtifactEditor";
 import { artifactCommandSummary, artifactCommandText } from "../artifacts/artifactText";
+import { useShell } from "../layout/shellContext";
 import { EnvironmentBadge } from "../terminal/environment";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
@@ -24,7 +25,8 @@ type Editing = { artifact: Artifact | null } | null;
 export function ArtifactsSettings() {
   const api = useApi();
   const notify = useNotify();
-  const { activeProject, activeTerminal } = useSelection();
+  const { dev } = useShell();
+  const { activeProject, activeTerminal } = useSelection(dev);
   const environments = useEnvironments();
   const projectId = activeProject?.id ?? null;
   const artifacts = useArtifacts(projectId);

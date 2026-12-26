@@ -286,6 +286,7 @@ class FakeTerminals:
         self,
         environment_id: str,
         *,
+        connection_version: str | None = None,
         workspace_id: str | None = None,
         cwd: str | None = None,
         title: str | None = None,

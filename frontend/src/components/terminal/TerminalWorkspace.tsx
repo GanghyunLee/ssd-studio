@@ -53,7 +53,8 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
     terminalView: view, setTerminalView: setView, selectedPc,
   } = useSelection(dev);
   const pcView = view === "pc";
-  const tabs = pcView ? selectedPc?.terminals ?? [] : visibleTerminals;
+  const tabs = dev ? visibleTerminals : selectedPc?.terminals ?? [];
+  const [openingSelected, setOpeningSelected] = useState(false);
   const vmOpen = !pcView && view !== "terminal";
   const vmTab = typeof view === "object" ? view : undefined;
   const { workspaces } = useProjects();
@@ -96,12 +97,13 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
   const detection = inventory?.error ? inventory.last_good : inventory;
   const activeId = activeTerminal?.id ?? null;
   const activeIdRef = useRef(activeId);
-  const currentView = useRef({ view, workspaceId: activeWorkspace?.id });
+  const pcId = pcView ? selectedPc?.id : undefined;
+  const currentView = useRef({ view, pcId, workspaceId: activeWorkspace?.id });
   // The latest list, for steps that run after an await.
   const terminalsRef = useRef(terminals.terminals);
   useEffect(() => {
     activeIdRef.current = activeId;
-    currentView.current = { view, workspaceId: activeWorkspace?.id };
+    currentView.current = { view, pcId, workspaceId: activeWorkspace?.id };
     terminalsRef.current = terminals.terminals;
   });
 
@@ -139,9 +141,9 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
   }, []);
 
   const select = useCallback(
-    (terminalId: string, focusTerminal: boolean) => {
-      selectTerminal(terminalId);
-      if (focusTerminal) requestFocus(terminalId);
+    (terminal: Terminal, focusTerminal: boolean) => {
+      selectTerminal(terminal);
+      if (focusTerminal) requestFocus(terminal.id);
     },
     [selectTerminal, requestFocus],
   );
@@ -165,9 +167,9 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
         ...(lastSize.current ?? {}),
       });
       // A slow boot should not pull the user away from a different workspace, view or tab.
-      if (opening && (currentView.current.workspaceId !== workspaceId || currentView.current.view !== view ||
-        (activeIdRef.current !== activeId && activeIdRef.current !== terminal.id))) return;
-      select(terminal.id, true);
+      if (currentView.current.workspaceId !== workspaceId || currentView.current.view !== view ||
+        currentView.current.pcId !== pcId || (activeIdRef.current !== activeId && activeIdRef.current !== terminal.id)) return;
+      select(terminal, true);
     } catch (error) {
       notify.error(`${environment.label} 터미널을 열지 못했습니다`, error);
     } finally {
@@ -178,10 +180,31 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
     }
   }
 
+  async function openSelected(hosts: Environment[]) {
+    if (openingSelected) return;
+    setOpeningSelected(true);
+    try {
+      await Promise.all(hosts.map(async (host) => {
+        try {
+          await terminals.create({
+            environment_id: host.id,
+            connection_version: host.connection_version ?? undefined,
+            workspace_id: activeWorkspace?.id,
+            ...(lastSize.current ?? {}),
+          });
+        } catch (error) {
+          notify.error(`${host.label} (${host.detail}) 터미널을 열지 못했습니다`, error);
+        }
+      }));
+    } finally {
+      setOpeningSelected(false);
+    }
+  }
+
   function openSshForVm(target: VmTab["target"]) {
     const terminal = visibleTerminals.find((item) => item.environment.id === target.id
       && item.environment.shared_login && canManageDisks(item) && !item.host_changed);
-    if (terminal) select(terminal.id, true);
+    if (terminal) select(terminal, true);
     else void openTerminal({ id: target.id, label: target.label, location: "remote" });
   }
 
@@ -205,7 +228,7 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
 
   async function openVmConsole(environmentId: string, vmId: string, version?: string | null) {
     const terminal = await terminals.openVmConsole(environmentId, vmId, activeWorkspace?.id, version);
-    select(terminal.id, true);
+    select(terminal, true);
   }
 
   /** Runs an artifact in a new artifact terminal and shows its tab. Resolves whether it started. */
@@ -215,7 +238,7 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
         ...(workspaceId ? { workspace_id: workspaceId } : {}),
         ...(lastSize.current ?? {}),
       });
-      select(terminal.id, true);
+      select(terminal, true);
       return true;
     } catch (error) {
       notify.error("실행 파일을 실행하지 못했습니다", error);
@@ -234,7 +257,7 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
       ...input,
       ...(lastSize.current ?? {}),
     });
-    if (result.terminal) select(result.terminal.id, true);
+    if (result.terminal) select(result.terminal, true);
     return result;
   }
 
@@ -345,8 +368,6 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
       aria-label="터미널" aria-hidden={covered || undefined} inert={covered || undefined}>
       <TerminalTabs
         dev={dev}
-        pcView={pcView}
-        onChangeView={setView}
         terminals={tabs}
         activeId={vmTab?.id ?? activeId}
         unread={unread}
@@ -354,19 +375,21 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
         onSelect={(id, focus) => {
           const tab = vmTabs.find((item) => item.id === id);
           if (tab) setView(tab);
-          else select(id, focus);
+          else {
+            const terminal = tabs.find((item) => item.id === id);
+            if (terminal) select(terminal, focus);
+          }
         }}
-        vmTabs={dev || pcView ? [] : vmTabs}
+        vmTabs={dev ? [] : vmTabs}
         onCloseVm={closeVm}
         vmOpen={vmOpen && !vmTab}
-        onToggleVm={!dev && features.vm && !pcView ? () => setView(vmOpen && !vmTab ? "terminal" : "manager") : undefined}
+        onToggleVm={!dev && features.vm ? () => setView(vmOpen && !vmTab ? "pc" : "manager") : undefined}
         onRename={rename}
         onClose={requestClose}
         artifactName={(artifactId) => artifactNames.get(artifactId)}
-        newTerminal={pcView ? (
-          selectedPc && tabs.length > 0 &&
-            <PcOpenButton key={selectedPc.host.id} host={selectedPc.host} onOpen={openTerminal} compact />
-        ) : (
+        newTerminal={<>
+          {pcView && selectedPc?.host && selectedPc.registered && tabs.length > 0 &&
+            <PcOpenButton key={selectedPc.id} host={selectedPc.host} onOpen={openTerminal} compact />}
           <NewTerminalMenu
             dev={dev}
             openingWsl={openingWsl}
@@ -376,9 +399,9 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
             onRunArtifact={runFromMenu}
             onDeployArtifact={deployFromMenu}
           />
-        )}
+        </>}
       />
-      {pcView && <PcList dev={dev} />}
+      {pcView && <PcList onOpenSelected={openSelected} busy={openingSelected} unread={unread} />}
       <div className="ss-terminal-stack" hidden={vmOpen}>
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;
@@ -439,7 +462,7 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
               <LoadingBlock>터미널 세션을 불러오는 중…</LoadingBlock>
             ) : terminals.status === "error" ? (
               <InlineError title="터미널 목록을 불러오지 못했습니다" error={terminals.error} onRetry={terminals.reload} />
-            ) : pcView ? (
+            ) : pcView && selectedPc?.host ? (
               <PcEmpty onOpen={openTerminal} />
             ) : (
               <QuickStart hasWorkspace={activeWorkspace != null} openingWsl={openingWsl}

@@ -330,7 +330,7 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 #### 실행 환경 그룹
 
 - 채팅의 **환경 그룹**에서 이름과 대상 1~32개를 저장·수정·삭제한다. 브라우저의 Workspace별 저장소에 보관하고 대화마다 그룹을 고르고 선택을 해제하거나 패널을 닫을 때까지 유지한다. agent-loom의 Loop·Claude 호스트·Codex는 시작 요청의 client_context를 ToolContext.run_client_context에 전달한다. 끼어들기는 실행 중인 그룹을 변경하지 않는다. 현재 탭 대신 `client_context.target_group = {name, environments: [{id, version}], consoles: [{id, vm_id}]}`를 보낸다. SSH의 version은 Environment.connection_version(저장된 접속 설정의 지문), 나머지는 null이다. 콘솔 id는 열려 있는 터미널 ID다. 탭이 여러 개여도 환경당 한 대상이다.
-- 서버는 환경과 Workspace의 VM 시리얼을 다시 확인한다. 대상이 사라지거나 접속 설정이 바뀌면 그룹 요청의 Studio 명령을 거부한다. Runtime Context에 선택을 우선 표시하며 terminal_list로 전체 대상을 확인한다. 에이전트가 대상별로 기존 도구를 호출해 결과와 실패를 구분해 알린다. 일괄 승인이나 원자적 실행은 제공하지 않는다.
+- 서버는 환경과 Workspace의 VM 시리얼을 다시 확인한다. 대상이 사라지거나 접속 설정이 바뀌면 그룹 요청의 Studio 명령을 거부한다. 그룹의 `terminal_open`은 SSH 설정 해석이 끝난 뒤 셸을 시작하기 전에도 선택한 접속 버전을 확인한다. Runtime Context에 선택을 우선 표시하며 terminal_list로 전체 대상을 확인한다. 에이전트가 대상별로 기존 도구를 호출해 결과와 실패를 구분해 알린다. 일괄 승인이나 원자적 실행은 제공하지 않는다.
 - 그룹이 전달된 Studio 터미널 도구와 exec_command·artifact_run은 해당 대상만 허용한다. Claude의 자체 Bash·PowerShell은 그룹 요청에서 거부한다. 파일 접근 등 다른 도구를 격리하는 샌드박스가 아니다. 시스템 지시는 그룹 명령에 Studio 도구만 사용하도록 한다.
 
 ## 5. Terminal
@@ -351,9 +351,11 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 #### 터미널 탐색
 
 - WSL 셸 생성 요청 중에는 현재 Workspace와 배포판에 대해 열기 진행 상태를 표시한다. 빠른 시작, + 메뉴와 종료된 탭에서 같은 요청을 중복 전송하지 않는다. 다른 Workspace나 배포판은 독립적이고, 성공하거나 실패하면 다시 열 수 있다. 기다리던 중 다른 탭이나 보기로 이동했으면 완료 시 현재 선택을 유지한다.
-- 기본 **탭 보기**는 기존 탭 줄과 + 메뉴, VM 화면을 유지한다. **PC 보기**는 왼쪽에 실행 환경 목록의 모든 SSH 호스트(이름·접속 대상·열린 탭 수)를 표시한다. 오른쪽에는 선택한 호스트의 터미널 탭과 해당 환경에 새 터미널을 여는 버튼을 둔다. 별도 등록이나 접속 검사는 하지 않는다.
-- 두 보기 모두 `terminalsForWorkspace`로 범위를 정한다. PC별 개수와 탭은 이 목록에서 `environment.id`가 호스트 환경 ID(`ssh:<host_id>`)와 같은 세션이다. 종료 후 닫지 않은 탭도 포함한다. 열기는 같은 `POST /terminals`와 SSH 인증 흐름을 사용한다.
-- `SelectionProvider`의 `terminalView`에 `"pc"`를 추가한다. 탭 보기 선택과 별도로 화면이 열린 동안 Workspace별 마지막 호스트와 호스트별 마지막 터미널을 기억한다. 처음에는 현재 SSH 탭을 우선하고, 선택이 사라지면 목록의 첫 항목으로 돌아간다. PC 보기의 `activeTerminal`은 실제 보이는 탭이며 빈 호스트에서는 null이다. 호스트 선택만으로 에이전트에 새 대상을 전달하지 않는다.
+- Dev Studio는 탭 줄과 + 메뉴만, SSD Studio는 PC 목록과 해당 PC의 세션 탭만 제공한다. 보기 전환 버튼은 없다. SSD Studio의 **이 PC**에는 로컬과 WSL을 모은다. 등록된 SSH 호스트는 환경 ID별로 나누고, 등록이 사라진 세션도 닫을 수 있게 유지한다. VM 관리와 실행 파일 메뉴는 SSD Studio에서 유지한다.
+- 두 Studio 모두 `terminalsForWorkspace`로 범위를 정하고 종료 후 닫지 않은 탭도 포함한다. `SelectionProvider`는 Dev 탭과 별도로 Workspace별 마지막 PC와 PC별 마지막 세션을 화면이 열린 동안 기억한다. `activeTerminal`은 실제 보이는 탭이며 빈 PC와 VM 화면에서는 null이다.
+- SSD Studio에서 PC 행은 탐색용이다. 별도 체크박스로 사용 가능한 SSH 호스트를 최대 32개 선택한다. 선택한 PC에 각각 터미널을 열 때는 기존 `POST /terminals`와 SSH 인증을 사용한다. 선택 당시의 `connection_version`을 선택 필드로 받아 실제 실행 환경과 다르면 시작 전에 409로 거부한다. 일반 키 입력은 보이는 세션에만 보낸다.
+- `SelectionProvider`의 `pcTargets`는 Workspace별 임시 선택이다. null은 일반 요청, 배열은 체크 시점의 `{id, version}` 목록이다. SSD 채팅의 새 요청은 선택 중에 저장 그룹이나 현재 탭 대신 위 환경 그룹 계약을 사용한다. 선택이 비거나 대상이 바뀌면 새 요청을 막고 다시 선택하거나 명시적으로 선택 모드를 끝내야 한다. 실행 중인 요청과 다른 Studio에는 적용하지 않는다.
+- SSD 채팅에 전송 대기 중인 예약 메시지나 확인되지 않은 끼어들기가 있으면 같은 Workspace에서 PC 선택 변경과 종료를 잠근다. 마지막 대기 항목이 전송되거나 취소되면 해제한다. 빈 선택이나 만료된 선택으로 새 메시지를 예약할 수 없다.
 - 보기와 호스트를 바꿔도 같은 세션의 xterm과 WebSocket을 유지한다. 입력 중재와 허용 디스크는 기존 세션 규칙을 따른다.
 
 ### 5.1 입력 중재
