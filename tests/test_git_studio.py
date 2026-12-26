@@ -1,14 +1,17 @@
 import asyncio
 import io
 import os
+import shutil
+import subprocess
 import sys
 from pathlib import Path
 from typing import Any
 
 import pytest
 
-from ssd_studio.services import git_studio
-from ssd_studio.services.projects import _run_bounded_git, mask_git_urls, workspace_id_for
+from ssd_studio.errors import UnavailableError
+from ssd_studio.services import git_studio, projects
+from ssd_studio.services.projects import GitError, _run_bounded_git, mask_git_urls, workspace_id_for
 from tests.conftest import GitRunner, StudioFactory
 
 
@@ -266,6 +269,848 @@ def test_protect_ignored(make_studio: StudioFactory, repo: Path, run_git: GitRun
         )
         assert response.status_code == 409
         assert (repo / "local").read_bytes() == b"private"
+
+
+@pytest.mark.parametrize(
+    ("mode", "index", "working"),
+    [
+        ("soft", "staged", b"working\n"),
+        ("mixed", "hello", b"working\n"),
+        ("hard", "hello", b"hello\n"),
+    ],
+)
+def test_reset_modes(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    mode: str,
+    index: str,
+    working: bytes,
+) -> None:
+    configure(repo, run_git)
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    readme = repo / "README.md"
+    readme.write_bytes(b"committed\n")
+    run_git(repo, "commit", "-qam", "next")
+    readme.write_bytes(b"staged\n")
+    run_git(repo, "add", "README.md")
+    readme.write_bytes(b"working\n")
+    (repo / "local").write_bytes(b"untracked")
+    if mode == "hard":
+        run_git(repo, "update-index", "--assume-unchanged", "README.md")
+
+    git = GitClient(make_studio, repo)
+    if mode == "hard":
+        version = git.post("status")["version"]
+        readme.write_bytes(b"modified after confirmation\n")
+        assert git.post("status")["version"] != version
+    git.act("reset", target, mode)
+
+    status = git.post("status")
+    assert status["branch"] == "main" and status["head"] == target
+    assert run_git(repo, "show", ":README.md").strip() == index
+    assert readme.read_bytes().replace(b"\r\n", b"\n") == working
+    assert (repo / "local").read_bytes() == b"untracked"
+
+
+def test_reset_protects_untracked_paths(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner
+) -> None:
+    configure(repo, run_git)
+    path = repo / "local"
+    path.write_bytes(b"tracked")
+    run_git(repo, "add", "local")
+    run_git(repo, "commit", "-qm", "track local")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "rm", "local")
+    run_git(repo, "commit", "-qm", "remove local")
+    path.mkdir()
+    (path / "private").write_bytes(b"local contents")
+
+    git = GitClient(make_studio, repo)
+    for ignored in (False, True):
+        if ignored:
+            (repo / ".git/info/exclude").write_bytes(b"local/\n")
+        status = git.post("status")
+        response = git.client.post(
+            git.url + "/action",
+            json={
+                "version": status["version"],
+                "action": "reset",
+                "target": target,
+                "value": "hard",
+            },
+        )
+        assert response.status_code == 409, response.text
+        assert (path / "private").read_bytes() == b"local contents"
+        assert git.post("status")["head"] == status["head"]
+
+
+def test_reset_protects_submodule_checkout(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, tmp_path: Path
+) -> None:
+    configure(repo, run_git)
+    source = tmp_path / "source"
+    run_git(tmp_path, "clone", "--quiet", str(repo), str(source))
+    path = repo / "lib"
+    path.write_bytes(b"file")
+    run_git(repo, "add", "lib")
+    run_git(repo, "commit", "-qm", "track file")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "rm", "lib")
+    run_git(repo, "-c", "protocol.file.allow=always", "submodule", "add", str(source), "lib")
+    run_git(repo, "commit", "-qm", "track module")
+    pin = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "commit", "--allow-empty", "-qm", "next")
+    (path / "README.md").write_bytes(b"local module change")
+
+    git = GitClient(make_studio, repo)
+    git.act("reset", pin, "hard")
+    status = git.post("status")
+    assert status["head"] == pin
+    response = git.client.post(
+        git.url + "/action",
+        json={"version": status["version"], "action": "reset", "target": target, "value": "hard"},
+    )
+    assert response.status_code == 409, response.text
+    assert (path / "README.md").read_bytes() == b"local module change"
+    assert git.post("status")["head"] == pin
+
+
+def test_hard_reset_protects_file_created_at_checkout(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    path = repo / "local"
+    path.write_bytes(b"tracked")
+    run_git(repo, "add", "local")
+    run_git(repo, "commit", "-qm", "track local")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "rm", "local")
+    run_git(repo, "commit", "-qm", "remove local")
+    (repo / "README.md").write_bytes(b"working edit")
+    (repo / ".git/info/exclude").write_bytes(b"local\n")
+    run_action = git_studio.ProjectService.run_git_action
+
+    async def write_before_checkout(self, project_id, root, *args, **kwargs):
+        if "checkout" in args:
+            path.write_bytes(b"late local data")
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", write_before_checkout)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    request = {"version": status["version"], "action": "reset", "target": target, "value": "hard"}
+    index = repo / ".git/index"
+    original_index = index.read_bytes()
+    branch_lock = repo / ".git/refs/heads/main.lock"
+    branch_lock.touch()
+    response = client.client.post(client.url + "/action", json=request)
+    assert response.status_code == 409, response.text
+    assert not path.exists()
+    branch_lock.unlink()
+
+    response = client.client.post(client.url + "/action", json=request)
+    assert response.status_code == 409, response.text
+    assert path.read_bytes() == b"late local data"
+    assert (repo / "README.md").read_bytes() == b"working edit"
+    assert client.post("status")["head"] == status["head"]
+    assert index.read_bytes() == original_index
+    assert not index.with_suffix(".lock").exists()
+
+
+def test_hard_reset_checks_edits_saved_during_snapshot(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    readme = repo / "README.md"
+    readme.write_bytes(b"committed\n")
+    run_git(repo, "commit", "-qam", "next")
+    original_snapshot = git_studio.GitStudioService._reset_snapshot
+
+    async def save_during_snapshot(self, root, head, index):
+        readme.write_bytes(b"edit saved after confirmation")
+        return await original_snapshot(self, root, head, index)
+
+    monkeypatch.setattr(git_studio.GitStudioService, "_reset_snapshot", save_during_snapshot)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "reset", "target": target, "value": "hard"},
+    )
+    assert response.status_code == 409, response.text
+    assert client.post("status")["head"] == status["head"]
+    assert readme.read_bytes() == b"edit saved after confirmation"
+
+
+def test_hard_reset_keeps_backup_if_commit_acknowledgement_is_lost(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    readme = repo / "README.md"
+    readme.write_bytes(b"committed\n")
+    run_git(repo, "commit", "-qam", "next")
+    readme.write_bytes(b"working\n")
+    run_action = git_studio.ProjectService.run_git_action
+    unreachable = False
+
+    async def interrupt(self, project_id, root, *args, **kwargs):
+        callback = kwargs.get("before_ref_commit")
+        if unreachable and args[0] == "update-ref":
+            raise UnavailableError("Recovery ref unavailable")
+        if callback is not None:
+
+            async def abort():
+                nonlocal unreachable
+                await callback()
+                unreachable = True
+                kwargs["ref_receipt"].submitted = True
+                raise GitError("Missing acknowledgement")
+
+            kwargs["before_ref_commit"] = abort
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", interrupt)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "reset", "target": target, "value": "hard"},
+    )
+    assert response.status_code == 409, response.text
+    (saved,) = list((repo / ".git").glob("ssd-reset-recovery-*"))
+    assert (saved / "README.md").read_bytes() == b"working\n"
+    assert len(list((repo / ".git").glob("ssd-reset-index-*"))) == 1
+    assert run_git(repo, "rev-parse", "HEAD").strip() == status["head"]
+
+
+@pytest.mark.parametrize("mode", ["mixed", "hard"])
+def test_reset_keeps_staged_index_when_rollback_cannot_replace_it(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    mode: str,
+) -> None:
+    configure(repo, run_git)
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    readme = repo / "README.md"
+    readme.write_bytes(b"committed\n")
+    run_git(repo, "commit", "-qam", "next")
+    readme.write_bytes(b"staged\n")
+    run_git(repo, "add", "README.md")
+    readme.write_bytes(b"working\n")
+    index = repo / ".git/index"
+    original = index.read_bytes()
+    replace = os.replace
+    run_action = git_studio.ProjectService.run_git_action
+
+    def lock_index_during_rollback(source, destination):
+        if Path(destination) == index:
+            if Path(source).name.startswith("ssd-reset-index-"):
+                raise PermissionError("Active index is in use")
+            (backup,) = list(index.parent.glob("ssd-reset-index-*"))
+            assert backup.read_bytes() == original
+        replace(source, destination)
+
+    async def interrupt(self, project_id, root, *args, **kwargs):
+        callback = kwargs.get("before_ref_commit")
+        if callback is not None:
+
+            async def abort():
+                await callback()
+                raise GitError("Abort before changing HEAD")
+
+            kwargs["before_ref_commit"] = abort
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(os, "replace", lock_index_during_rollback)
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", interrupt)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "reset", "target": target, "value": mode},
+    )
+    assert response.status_code == 409, response.text
+    (saved,) = list((repo / ".git").glob("ssd-reset-index-*"))
+    assert saved.name in response.json()["error"]["message"]
+    assert saved.read_bytes() == original
+    assert run_git(repo, "rev-parse", "HEAD").strip() == status["head"]
+    assert readme.read_bytes().replace(b"\r\n", b"\n") == (
+        b"hello\n" if mode == "hard" else b"working\n"
+    )
+
+
+@pytest.mark.parametrize(
+    "interruption",
+    [
+        "checkout",
+        "reference",
+        "reference_external",
+        "rollback_edit",
+        "rollback_pre_edit",
+        "rollback_delete",
+        "rollback_late_delete",
+        "stale_reflog",
+    ],
+)
+def test_hard_reset_rolls_back_before_reference_commit(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    interruption: str,
+) -> None:
+    configure(repo, run_git)
+    new = repo / "only-in-target"
+    new.write_bytes(b"target entry")
+    run_git(repo, "add", "only-in-target")
+    run_git(repo, "commit", "-qm", "track extra file")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "rm", "only-in-target")
+    readme = repo / "README.md"
+    readme.write_bytes(b"committed\n")
+    run_git(repo, "commit", "-qam", "next")
+    base = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "config", "core.autocrlf", "true")
+    readme.write_bytes(b"staged\n")
+    run_git(repo, "add", "README.md")
+    readme.write_bytes(b"working\n")
+    original_index = (repo / ".git/index").read_bytes()
+    run_action = git_studio.ProjectService.run_git_action
+    checkout_aborted = False
+
+    async def abort_after_checkout(self, project_id, root, *args, **kwargs):
+        nonlocal checkout_aborted
+        if "checkout" in args:
+            result = await run_action(self, project_id, root, *args, **kwargs)
+            if interruption == "checkout" and not checkout_aborted:
+                assert new.exists(), result
+                checkout_aborted = True
+                raise GitError("Checkout interrupted after writing target entries")
+            return result
+        callback = kwargs.get("before_ref_commit")
+        if interruption != "checkout" and callback is not None:
+
+            async def abort():
+                await callback()
+                assert readme.read_bytes().replace(b"\r\n", b"\n") == b"hello\n"
+                if interruption == "rollback_pre_edit":
+                    assert readme.read_bytes() == b"hello\r\n"
+                    readme.write_bytes(b"hello\n")
+                if interruption == "rollback_delete":
+                    readme.unlink()
+                raise GitError("Abort before committing references")
+
+            kwargs["before_ref_commit"] = abort
+        try:
+            return await run_action(self, project_id, root, *args, **kwargs)
+        except GitError:
+            if interruption == "reference_external" and callback is not None:
+                run_git(repo, "update-ref", "refs/heads/main", target)
+            if interruption == "rollback_edit":
+                readme.write_bytes(b"later worktree edit\n")
+            if interruption == "rollback_late_delete":
+                readme.unlink()
+            if interruption == "stale_reflog" and callback is not None:
+                receipt = kwargs["ref_receipt"]
+                receipt.submitted = True
+                run_git(repo, "update-ref", "-m", receipt.message, "HEAD", target, base)
+                run_git(repo, "update-ref", "HEAD", base, target)
+            raise
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", abort_after_checkout)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "reset", "target": target, "value": "hard"},
+    )
+    assert response.status_code == 409, response.text
+    expected = {
+        "rollback_edit": b"later worktree edit\n",
+        "rollback_pre_edit": b"hello\n",
+    }.get(interruption, b"hello\r\n")
+    (saved,) = list((repo / ".git").glob("ssd-reset-recovery-*"))
+    assert (saved / "README.md").read_bytes() == b"working\n"
+    if interruption in ("rollback_delete", "rollback_late_delete"):
+        assert not readme.exists()
+    else:
+        assert readme.read_bytes() == expected
+    assert new.read_bytes() == b"target entry"
+    if interruption == "stale_reflog":
+        (saved_index,) = list((repo / ".git").glob("ssd-reset-index-*"))
+        assert saved_index.read_bytes() == original_index
+        assert run_git(repo, "show", ":README.md").strip() == "hello"
+    else:
+        assert run_git(repo, "show", ":README.md").strip() == "staged"
+    assert client.post("status")["head"] == (
+        target if interruption == "reference_external" else status["head"]
+    )
+    assert not (repo / ".git/index.lock").exists()
+    assert not (repo / ".git/HEAD.lock").exists()
+    assert not (repo / ".git/refs/heads/main.lock").exists()
+
+
+def test_hard_reset_abort_never_recreates_deleted_symlink(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "config", "core.symlinks", "true")
+    path = repo / "link"
+    try:
+        path.symlink_to("checkout-target")
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    run_git(repo, "add", "link")
+    run_git(repo, "commit", "-qm", "first link")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    path.unlink()
+    path.symlink_to("original-target")
+    run_git(repo, "commit", "-qam", "second link")
+    run_action = git_studio.ProjectService.run_git_action
+
+    async def delete_after_checkout(self, project_id, root, *args, **kwargs):
+        callback = kwargs.get("before_ref_commit")
+        if callback is not None:
+
+            async def abort():
+                await callback()
+                assert os.readlink(path) == "checkout-target"
+                path.unlink()
+                raise GitError("Abort after external symlink deletion")
+
+            kwargs["before_ref_commit"] = abort
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", delete_after_checkout)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "reset", "target": target, "value": "hard"},
+    )
+    assert response.status_code == 409, response.text
+    assert not os.path.lexists(path)
+    assert run_git(repo, "show", ":link").strip() == "original-target"
+
+
+@pytest.mark.parametrize("operation", ["merge", "soft", "mixed"])
+def test_git_action_locks_out_switch_to_branch_at_same_head(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    git: str,
+    monkeypatch: pytest.MonkeyPatch,
+    operation: str,
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "branch", "other")
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    base = run_git(repo, "rev-parse", "HEAD").strip()
+    run_action = git_studio.ProjectService.run_git_action
+    if operation == "merge":
+        hook = repo / ".git/hooks/post-merge"
+        hook.write_bytes(b"#!/bin/sh\nprintf forwarded > .git/test-merge-hook\n")
+        hook.chmod(0o755)
+        install = git_studio._install_index
+
+        def try_symbolic_switch_at_publication(alternate: Path, index: Path) -> None:
+            result = subprocess.run(
+                [git, "-C", str(repo), "symbolic-ref", "HEAD", "refs/heads/other"],
+                capture_output=True,
+                check=False,
+            )
+            assert result.returncode and b"HEAD.lock" in result.stderr
+            install(alternate, index)
+
+        monkeypatch.setattr(git_studio, "_install_index", try_symbolic_switch_at_publication)
+
+    async def switch_before_merge(self, project_id, root, *args, **kwargs):
+        if args[0] == "merge" or kwargs.get("before_ref_commit") is not None:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [git, "-C", str(repo), "switch", "other"],
+                capture_output=True,
+                check=False,
+            )
+            assert result.returncode and b"index.lock" in result.stderr
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", switch_before_merge)
+    client = GitClient(make_studio, repo)
+    if operation == "merge":
+        client.act("merge", target)
+    else:
+        client.act("reset", target, operation)
+    assert run_git(repo, "symbolic-ref", "--short", "HEAD").strip() == "main"
+    assert run_git(repo, "rev-parse", "HEAD").strip() == target
+    assert run_git(repo, "rev-parse", "other").strip() == base
+    if operation == "merge":
+        assert (repo / "feature").read_bytes() == b"feature"
+        assert (repo / ".git/test-merge-hook").read_text() == "forwarded"
+    else:
+        assert not (repo / "feature").exists()
+    assert not (repo / ".git/index.lock").exists()
+
+
+@pytest.mark.parametrize("concurrent", [False, True])
+def test_merge_restores_only_its_own_ref_change_when_index_publication_fails(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    concurrent: bool,
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    external = run_git(repo, "commit-tree", "HEAD^{tree}", "-m", "external change").strip()
+    index = repo / ".git/index"
+    original_index = index.read_bytes()
+
+    def fail_publication(_alternate: Path, _index: Path) -> None:
+        raise PermissionError("Index open in another application")
+
+    recover_merge = git_studio.GitStudioService._recover_merge
+
+    async def change_ref_before_recovery(self, project, root, state, alternate, reflog):
+        run_git(repo, "update-ref", "refs/heads/main", external, target)
+        await recover_merge(self, project, root, state, alternate, reflog)
+
+    if concurrent:
+        monkeypatch.setattr(
+            git_studio.GitStudioService, "_recover_merge", change_ref_before_recovery
+        )
+    monkeypatch.setattr(git_studio, "_install_index", fail_publication)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "merge", "target": target},
+    )
+    assert response.status_code == 409, response.text
+    after = client.post("status")
+    assert after["head"] == (external if concurrent else status["head"])
+    assert after["branch"] == "main"
+    assert not after["operation"]
+    assert index.read_bytes() == original_index
+    assert (repo / "feature").read_bytes() == b"feature"
+    assert not (repo / ".git/index.lock").exists()
+    assert list((repo / ".git").glob("ssd-merge-index-*"))
+
+
+def test_named_merge_pins_the_annotated_tag_when_its_ref_moves(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    run_git(repo, "-c", "tag.gpgsign=false", "tag", "-a", "reviewed", "-m", "reviewed")
+    tag = run_git(repo, "rev-parse", "refs/tags/reviewed").strip()
+    selected = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "commit", "--allow-empty", "-qm", "unreviewed")
+    newer = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    run_action = git_studio.ProjectService.run_git_action
+
+    async def update_source_before_merge(self, project_id, root, *args, **kwargs):
+        if args[0] == "merge":
+            assert args[-1] == tag
+            run_git(repo, "update-ref", "refs/tags/reviewed", newer)
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", update_source_before_merge)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "merge", "target": "refs/tags/reviewed"},
+    )
+    assert response.status_code == 200, response.text
+    ancestors = run_git(repo, "rev-list", "HEAD").splitlines()
+    assert selected in ancestors
+    assert newer not in ancestors
+    assert (repo / "feature").read_bytes() == b"feature"
+
+
+def test_detached_merge_recovery_does_not_rewind_a_newly_attached_branch(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "--detach", "main")
+    recover = git_studio.GitStudioService._recover_merge
+
+    def fail_publication(_alternate: Path, _index: Path) -> None:
+        raise PermissionError("Index open in another application")
+
+    async def attach_before_recovery(self, project, root, state, alternate, reflog):
+        run_git(repo, "symbolic-ref", "HEAD", "refs/heads/topic")
+        await recover(self, project, root, state, alternate, reflog)
+
+    monkeypatch.setattr(git_studio, "_install_index", fail_publication)
+    monkeypatch.setattr(git_studio.GitStudioService, "_recover_merge", attach_before_recovery)
+    client = GitClient(make_studio, repo)
+    state = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": state["version"], "action": "merge", "target": target},
+    )
+    assert response.status_code == 409, response.text
+    assert run_git(repo, "symbolic-ref", "--short", "HEAD").strip() == "topic"
+    assert run_git(repo, "rev-parse", "topic").strip() == target
+    assert list((repo / ".git").glob("ssd-merge-index-*"))
+
+
+@pytest.mark.parametrize("phase", ["checkout", "publish"])
+def test_merge_rejects_ref_only_receiver_move(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    phase: str,
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    base = run_git(repo, "rev-parse", "HEAD").strip()
+    external = run_git(
+        repo, "commit-tree", "HEAD^{tree}", "-p", base, "-m", "external change"
+    ).strip()
+    run_action = git_studio.ProjectService.run_git_action
+
+    async def move_receiver(self, project_id, root, *args, **kwargs):
+        if phase == "checkout" and args[0] == "merge":
+            run_git(repo, "update-ref", "refs/heads/main", external, base)
+        if phase == "publish" and b"verify HEAD " in (kwargs.get("data") or b""):
+            run_git(repo, "update-ref", "refs/heads/main", external, target)
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(git_studio.ProjectService, "run_git_action", move_receiver)
+    client = GitClient(make_studio, repo)
+    status = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": status["version"], "action": "merge", "target": target},
+    )
+    assert response.status_code == 409, response.text
+    assert client.post("status")["head"] == external
+    assert (repo / "feature").exists() == (phase == "publish")
+    assert not run_git(repo, "ls-files", "feature").strip()
+
+
+def test_merge_keeps_old_index_when_existing_hook_vetoes_fast_forward(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    hook = repo / ".git/hooks/reference-transaction"
+    hook.write_bytes(
+        b'#!/bin/sh\nif test "$1" = prepared; then\n'
+        b"  while read -r old new ref; do\n"
+        b'    if test "$ref" = refs/heads/main; then exit 1; fi\n'
+        b"  done\nfi\nexit 0\n"
+    )
+    hook.chmod(0o755)
+    client = GitClient(make_studio, repo)
+    state = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": state["version"], "action": "merge", "target": target},
+    )
+    assert response.status_code == 409, response.text
+    assert client.post("status")["head"] == state["head"]
+    assert (repo / "feature").read_bytes() == b"feature"
+    assert not run_git(repo, "ls-files", "feature").strip()
+    assert list((repo / ".git").glob("ssd-merge-index-*"))
+
+
+@pytest.mark.parametrize("failure", ["none", "publication", "concurrent", "retarget"])
+def test_unborn_merge_prepares_receiver_before_checkout(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    git: str,
+    monkeypatch: pytest.MonkeyPatch,
+    failure: str,
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "branch", "topic")
+    target = run_git(repo, "rev-parse", "topic").strip()
+    run_git(repo, "switch", "--orphan", "unborn")
+
+    def fail_publication(_alternate: Path, _index: Path) -> None:
+        raise PermissionError("Index open in another application")
+
+    run_action = git_studio.ProjectService.run_git_action
+
+    async def create_before_prepare(self, project_id, root, *args, **kwargs):
+        if failure == "concurrent" and b"update HEAD " in (kwargs.get("data") or b""):
+            run_git(repo, "update-ref", "refs/heads/unborn", target)
+        if failure == "retarget" and "checkout" in args:
+            result = await asyncio.to_thread(
+                subprocess.run,
+                [git, "-C", str(repo), "symbolic-ref", "HEAD", "refs/heads/other-unborn"],
+                capture_output=True,
+                check=False,
+            )
+            assert result.returncode and b"HEAD.lock" in result.stderr
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    if failure == "publication":
+        monkeypatch.setattr(git_studio, "_install_index", fail_publication)
+    if failure in ("concurrent", "retarget"):
+        monkeypatch.setattr(git_studio.ProjectService, "run_git_action", create_before_prepare)
+    client = GitClient(make_studio, repo)
+    state = client.post("status")
+    assert not state["head"]
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": state["version"], "action": "merge", "target": "refs/heads/topic"},
+    )
+    assert response.status_code == (200 if failure in ("none", "retarget") else 409), response.text
+    assert client.post("status")["head"] == ("" if failure == "publication" else target)
+    assert run_git(repo, "symbolic-ref", "--short", "HEAD").strip() == "unborn"
+    assert (repo / "README.md").exists() == (failure != "concurrent")
+
+
+def test_merge_respects_reference_transaction_executable_on_windows(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner
+) -> None:
+    where = shutil.which("where.exe") if os.name == "nt" else None
+    if where is None:
+        pytest.skip("Windows executable hook unavailable")
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    # where.exe rejects the hook phase because it cannot find a file by that name.
+    hook = repo / ".git/hooks/reference-transaction.exe"
+    shutil.copyfile(where, hook)
+    client = GitClient(make_studio, repo)
+    state = client.post("status")
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": state["version"], "action": "merge", "target": target},
+    )
+    assert response.status_code == 409, response.text
+    assert client.post("status")["head"] == state["head"]
+    assert not (repo / "feature").exists()
+
+    for phase in ("preparing", "prepared", "committed"):
+        (repo / phase).touch()
+    state = client.post("status")
+    result = client.post("action", version=state["version"], action="merge", target=target)
+    assert str(repo / "prepared") in result["output"]
+    assert client.post("status")["head"] == target
+
+
+def test_merge_publishes_index_when_successful_summary_exceeds_output_limit(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    configure(repo, run_git)
+    filename = "feature-with-a-name-long-enough-to-exceed-the-output-limit.txt"
+    path = repo / filename
+    middle = "".join(f"line {number}\n" for number in range(20))
+    path.write_text(f"first\n{middle}last\n", encoding="utf-8")
+    run_git(repo, "add", filename)
+    run_git(repo, "commit", "-qm", "common")
+    run_git(repo, "switch", "-c", "topic")
+    path.write_text(f"first\n{middle}topic\n", encoding="utf-8")
+    run_git(repo, "commit", "-qam", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    path.write_text(f"main\n{middle}last\n", encoding="utf-8")
+    run_git(repo, "commit", "-qam", "main change")
+    run_git(repo, "config", "branch.main.mergeOptions", "--no-commit")
+    bounded_git = projects._run_bounded_git
+
+    async def cap_merge_output(args, cwd, env, limit, data, **kwargs):
+        return await bounded_git(args, cwd, env, 32 if "merge" in args else limit, data, **kwargs)
+
+    monkeypatch.setattr(projects, "_run_bounded_git", cap_merge_output)
+    client = GitClient(make_studio, repo)
+    before = client.post("status")
+    result = client.post("action", version=before["version"], action="merge", target=target)
+    after = client.post("status")
+    assert "Auto-merging" in result["output"] and filename not in result["output"]
+    assert after["head"] == before["head"]
+    assert after["operation"] == "merge"
+    assert run_git(repo, "show", f":{filename}") == f"main\n{middle}topic\n"
+
+
+def test_merge_preview_and_selected_commit(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    for name in ("feature", "docs", "later"):
+        (repo / f"{name}.txt").write_text(name, encoding="utf-8")
+        run_git(repo, "add", ".")
+        run_git(repo, "commit", "-qm", f"Add {name}")
+    target = run_git(repo, "rev-parse", "HEAD^").strip()
+    run_git(repo, "switch", "main")
+    (repo / "README.md").write_bytes(b"main change\n")
+    run_git(repo, "commit", "-qam", "Main change")
+
+    git = GitClient(make_studio, repo)
+    status = git.post("status")
+    compare = {"kind": "merge", "base": status["head"], "oid": target}
+    preview = git.post("diff", **compare)
+    assert preview["files"] == ["docs.txt", "feature.txt"]
+    assert {line.split("\t", 1)[1] for line in preview["message"].splitlines()} == {
+        "Add feature",
+        "Add docs",
+    }
+    patch = git.post("diff", **compare, path="feature.txt")["patch"]
+    assert "+feature" in patch and "docs.txt" not in patch
+    sequencer = repo / ".git/sequencer"
+    sequencer.mkdir()
+    response = git.client.post(
+        git.url + "/action",
+        json={"version": status["version"], "action": "merge", "target": target},
+    )
+    assert response.status_code == 409, response.text
+    sequencer.rmdir()
+    git.post("action", action="merge", target=target, version=status["version"])
+    assert run_git(repo, "rev-parse", "HEAD^2").strip() == target
+    assert (repo / "README.md").read_text().strip() == "main change"
+    assert not (repo / "later.txt").exists()
+    assert not git.post("diff", kind="merge", base=git.post("status")["head"], oid=target)[
+        "message"
+    ]
 
 
 def test_merge_with_multiple_bases(
@@ -565,6 +1410,16 @@ def test_resolve_and_continue(make_studio: StudioFactory, repo: Path, run_git: G
     conflict = git.post("status")
     assert git.repositories()[0]["conflicts"] == 1
     assert conflict["operation"] == "merge" and conflict["files"][0]["conflict"]
+    response = git.client.post(
+        git.url + "/action",
+        json={
+            "version": conflict["version"],
+            "action": "reset",
+            "target": status["head"],
+            "value": "hard",
+        },
+    )
+    assert response.status_code == 409
     git.act("theirs", "README.md")
     git.act("stage", "README.md")
     git.act("continue")

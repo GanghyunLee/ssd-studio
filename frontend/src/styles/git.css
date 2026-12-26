@@ -181,6 +181,17 @@
 .gs-compose { padding: 12px; border-top: 1px solid var(--ss-border); background: var(--ss-surface); }
 .gs-form { gap: 14px; overflow-wrap: anywhere; }
 .gs-form code { white-space: pre-wrap; }
+.gs-merge-preview ul { margin-block: 5px 0; padding-inline-start: 20px; max-height: 20vh; overflow: auto; }
+.gs-merge-patch {
+  background: var(--ss-bg);
+  border: 1px solid var(--ss-border);
+  font: 12px/1.6 var(--ss-font-mono);
+  margin: 0;
+  max-height: 32vh;
+  overflow: auto;
+  padding: 8px;
+  tab-size: 4;
+}
 .gs-filter, .gs-bar input[type="search"], .gs-compose textarea, .gs-form input, .gs-form select {
   background: var(--ss-bg);
   color: var(--ss-text);

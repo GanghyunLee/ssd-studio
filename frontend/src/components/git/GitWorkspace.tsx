@@ -9,6 +9,7 @@ import { Button, IconButton } from "../ui/Button";
 import { GitDialog, labels, type Request, type Run } from "./GitActions";
 import { GitChanges } from "./GitChanges";
 import { GitHistory, GitPatch } from "./GitHistory";
+import { GitMergeDialog } from "./GitMergeDialog";
 import { References, Stashes, Submodules } from "./GitRepositories";
 import { RepositoryTabs } from "./RepositoryTabs";
 import "../../styles/git.css";
@@ -112,6 +113,7 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
   const defaultOid = view === "history" ? state?.commits[0]?.oid : undefined;
   const current: DiffSelection | null = selection ?? (defaultOid ? { kind: "commit", oid: defaultOid } : null);
   const root = state?.root ?? workspace.path;
+  const closeDialog = () => setRequest(null);
   const props = { ask, select: (s: DiffSelection) => { setOverview(false); setSelection(s); }, busy };
   const changes = state?.modules.filter((m) => m.dirty || m.index !== m.head ||
     state.files.some((f) => f.path === m.path && f.staged)).length ?? 0;
@@ -172,6 +174,8 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
           <Separator className="gs-divider" />
           <Panel minSize={85}>
             {active && <GitPatch {...props} run={run} key={JSON.stringify([current, state.version, refresh])}
+              showMerge={view === "history"} head={state.head}
+              canChangeHead={!!state.head && !state.operation && !state.files.some((file) => file.conflict)}
               selection={current} workspace={workspace} repo={repo} />}
           </Panel>
         </>}
@@ -182,6 +186,9 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
       name={repo.join("/") || workspace.path.split(/[\\/]/).pop() || root}
       enter={enter} draft={draft} onDraft={onDraft} selection={current} writing={!!running} /> :
       <div className="gs-empty">{busy ? "저장소 읽는 중…" : "Git 저장소를 선택하세요."}</div>, host)}
-    {active && request && <GitDialog request={request} state={state} root={root} onClose={() => setRequest(null)} run={run} />}
+    {active && request && (request.action === "merge" && !request.target.startsWith("refs/") && state
+      ? <GitMergeDialog key={JSON.stringify([state.version, request.target])} workspace={workspace} repo={repo}
+        state={state} oid={request.target} onClose={closeDialog} run={run} />
+      : <GitDialog request={request} state={state} root={root} onClose={closeDialog} run={run} />)}
   </div>;
 }

@@ -12,7 +12,7 @@ export const labels: Record<GitAction, string> = {
   ours: "현재 버전 사용", theirs: "상대 버전 사용", commit: "커밋", amend: "마지막 커밋 수정",
   switch: "브랜치 전환", branch: "브랜치 만들기", track: "추적 브랜치 만들기",
   "delete-branch": "브랜치 삭제", merge: "현재 브랜치에 병합", abort: "작업 중단",
-  continue: "계속 진행", "cherry-pick": "체리픽", revert: "되돌리기 커밋 생성",
+  continue: "계속 진행", "cherry-pick": "체리픽", revert: "되돌리기 커밋 생성", reset: "리셋",
   tag: "태그 추가", "delete-tag": "태그 삭제", stash: "변경 보관", apply: "보관 내용 적용",
   pop: "적용 후 보관 해제", drop: "보관 내용 삭제", fetch: "Fetch", pull: "Pull", push: "Push",
   "add-remote": "원격 추가", "add-module": "서브모듈 추가", sync: "URL 동기화",
@@ -39,6 +39,7 @@ const notes: Partial<Record<GitAction, string>> = {
   abort: "현재 작업을 취소합니다. 충돌 해결 중 편집한 내용이 사라질 수 있습니다.",
   continue: "스테이징된 충돌 해결 내용을 포함해 작업을 계속합니다.",
   revert: "이 커밋의 변경을 반대로 적용한 새 커밋을 만듭니다.",
+  reset: "현재 브랜치 또는 분리된 HEAD를 선택한 커밋으로 이동합니다.",
   "cherry-pick": "선택한 커밋의 변경을 현재 HEAD에 적용하고 커밋합니다.",
   stash: "미추적 파일을 포함해 변경을 보관하고 작업 폴더를 정리합니다. 서브모듈 내부 변경은 따로 보관하세요.",
   apply: "현재 작업 폴더에 보관한 변경을 적용합니다.",
@@ -52,6 +53,12 @@ const notes: Partial<Record<GitAction, string>> = {
   "add-module": "지정한 경로에 복제하고 .gitmodules와 서브모듈 포인터를 스테이징합니다.",
 };
 
+const resetModes = [
+  { value: "soft", label: "Soft · HEAD만 이동", description: "스테이징한 내용과 작업 파일을 유지합니다." },
+  { value: "mixed", label: "Mixed · 인덱스도 리셋", description: "작업 파일은 유지합니다. 작업 파일과 다르게 스테이징한 내용은 사라질 수 있습니다." },
+  { value: "hard", label: "Hard · 작업 파일까지 리셋", description: "추적 파일을 대상 커밋으로 덮어씁니다. 커밋하지 않은 변경은 사라집니다." },
+] as const;
+
 export type Run = (action: GitAction, target?: string, value?: string) => void;
 export interface Request { action: GitAction; target: string; value: string }
 
@@ -64,14 +71,16 @@ export function GitDialog({ request, state, root, onClose, run }: {
   const defaultRemote = remote ? (state?.remotes.includes(remote) ? remote : "") : state?.remotes[0] || "";
   const [target, setTarget] = useState(network ? defaultRemote : request.target);
   const [value, setValue] = useState(network ? state?.upstream_branch || state?.branch || ""
-    : action === "track" ? request.target.split("/").slice(3).join("/") : request.value);
+    : action === "track" ? request.target.split("/").slice(3).join("/")
+    : action === "reset" ? "mixed" : request.value);
+  const resetMode = action === "reset" ? resetModes.find((mode) => mode.value === value) : undefined;
   const deletesFile = (action === "ours" || action === "theirs") &&
     state?.files.some((file) => file.path === target && (file.deleted_side === action || file.deleted_side === "both"));
   const targetLabel = ({ branch: "브랜치 이름", tag: "태그 이름", clone: "저장소 URL",
     "add-module": "새 폴더 경로", "add-remote": "원격 이름" } as Partial<Record<GitAction, string>>)[action];
   const valueLabel = ({ "add-module": "저장소 URL", "add-remote": "저장소 URL", "set-remote": "새 저장소 URL", track: "로컬 브랜치 이름",
     pull: "원격 브랜치", push: "원격 브랜치", stash: "메모 (선택)" } as Partial<Record<GitAction, string>>)[action];
-  const danger = ["discard", "drop", "delete-branch", "delete-tag", "abort", "ours", "theirs", "remove-remote"].includes(action);
+  const danger = resetMode?.value === "hard" || ["discard", "drop", "delete-branch", "delete-tag", "abort", "ours", "theirs", "remove-remote"].includes(action);
   const disabled = ((network || targetLabel) && !target.trim()) || (valueLabel && action !== "stash" && !value.trim());
   const description = deletesFile ? "선택한 쪽에서 삭제된 파일입니다. 작업 파일을 삭제하고 삭제를 스테이징합니다." : notes[action];
   return <Dialog title={labels[action]} description={description} onClose={onClose} size="sm"
@@ -88,9 +97,15 @@ export function GitDialog({ request, state, root, onClose, run }: {
         {!defaultRemote && <option value="">원격 선택</option>}
         {state?.remotes.map((name) => <option key={name}>{name}</option>)}</select></label>
         : targetLabel ? <label>{targetLabel}<input required value={target} onChange={(e) => setTarget(e.target.value)} /></label>
+        : action === "reset" ? <code>{state?.branch || "HEAD"} {state?.head.slice(0, 10)} → {target}</code>
         : target ? <code>{target}</code> : ["update", "update-remote", "sync"].includes(action) && <strong>전체 서브모듈</strong>}
       {(network || action === "set-remote" || action === "remove-remote") && <code>{state?.remote_urls[target]?.join("\n")}</code>}
-      {valueLabel ? <label>{valueLabel}<input value={value} onChange={(e) => setValue(e.target.value)}
+      {resetMode ? <>
+        <label>리셋 방식<select value={value} onChange={(e) => setValue(e.target.value)} aria-describedby="git-reset-effect">
+          {resetModes.map((mode) => <option key={mode.value} value={mode.value}>{mode.label}</option>)}
+        </select></label>
+        <span id="git-reset-effect" className={danger ? "gs-warn" : undefined}>{resetMode.description}</span>
+      </> : valueLabel ? <label>{valueLabel}<input value={value} onChange={(e) => setValue(e.target.value)}
         placeholder={valueLabel.includes("URL") ? "HTTPS / SSH" : undefined} /></label> : value && <code>
           {["pop", "apply", "drop"].includes(action) ? "stash@{" + value + "}" : value}
         </code>}

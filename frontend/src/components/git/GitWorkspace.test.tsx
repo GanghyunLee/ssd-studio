@@ -2,7 +2,7 @@ import { screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { GitRepository, GitStatus } from "../../api/git";
-import { renderStudio, workspaceFixture } from "../../test/harness";
+import { renderStudio, workspaceFixture, type RouteHandler } from "../../test/harness";
 import { GitWorkspace } from "./GitWorkspace";
 
 const base = "/api/studio/projects/p1/workspaces/w1/git";
@@ -21,7 +21,8 @@ const root: GitRepository = {
   upstream: "origin/main", ahead: 0, behind: 0, staged: 0, working: 0, changed: 0, conflicts: 0, untracked: 0,
 };
 
-function setup(repositories: GitRepository[] = [root], details: GitStatus = status) {
+function setup(repositories: GitRepository[] = [root], details: GitStatus = status,
+  diff: RouteHandler = () => ({ patch: "+text", message: "", files: [] })) {
   const host = document.createElement("aside");
   document.body.append(host);
   onTestFinished(() => host.remove());
@@ -29,7 +30,7 @@ function setup(repositories: GitRepository[] = [root], details: GitStatus = stat
     routes: {
       ["GET " + base + "/repositories"]: repositories,
       ["POST " + base + "/status"]: details,
-      ["POST " + base + "/diff"]: { patch: "+text", message: "", files: [] },
+      ["POST " + base + "/diff"]: diff,
       ["POST " + base + "/action"]: { output: "done" },
     },
   });
@@ -102,6 +103,55 @@ describe("Git Studio", () => {
     await user.click(panel.getByLabelText("notes 스테이징"));
     expect(calls.find((call) => call.path.endsWith("/action"))?.body).toMatchObject({
       repo: [], version: "v1", action: "stage", target: "notes",
+    });
+  });
+
+  it("confirms a selected commit and reset mode before refreshing the checkout", async () => {
+    const previous = { ...status.commits[0]!, oid: "1234", subject: "Previous commit" };
+    const { calls, user } = setup([root], { ...status, commits: [...status.commits, previous] });
+    await user.click(await screen.findByText("Previous commit"));
+    await user.click(screen.getByRole("button", { name: "리셋" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "취소" }));
+    expect(calls.some((call) => call.path.endsWith("/action"))).toBe(false);
+
+    await user.click(screen.getByRole("button", { name: "리셋" }));
+    const dialog = within(screen.getByRole("dialog"));
+    expect(dialog.getByText(/abcd → 1234/)).toBeVisible();
+    const mode = dialog.getByRole("combobox", { name: "리셋 방식" });
+    expect(mode).toHaveValue("mixed");
+    await user.selectOptions(mode, "hard");
+    expect(mode).toHaveAccessibleDescription(/커밋하지 않은 변경은 사라집니다/);
+    await user.click(dialog.getByRole("button", { name: "리셋" }));
+    expect(calls.find((call) => call.path.endsWith("/action"))?.body).toMatchObject({
+      repo: [], version: "v1", action: "reset", target: "1234", value: "hard",
+    });
+    await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/status"))).toHaveLength(2));
+  });
+
+  it("previews incoming commits and file changes before merging the selected commit from History", async () => {
+    const target = { ...status.commits[0]!, oid: "1234", subject: "Finish topic" };
+    const { calls, user } = setup([root], {
+      ...status, commits: [...status.commits, target], refs: [{ name: "refs/heads/topic", oid: target.oid }],
+    }, ({ body }) => {
+      const query = body as { kind: string; path?: string };
+      return query.kind === "merge" && !query.path
+        ? { message: "1234\tFinish topic\n0123\tAdd feature", files: ["feature.txt"], patch: "" }
+        : { message: "", files: [], patch: query.path ? "+incoming change" : "+selected commit" };
+    });
+    await user.click(await screen.findByText("Finish topic"));
+    await user.click(screen.getByRole("button", { name: "병합" }));
+    const dialog = within(screen.getByRole("dialog", { name: "병합 미리보기" }));
+    expect(await dialog.findByText("Add feature")).toBeVisible();
+    expect(dialog.getByText("topic")).toBeVisible();
+    await user.selectOptions(dialog.getByRole("combobox", { name: /변경 파일/ }), "feature.txt");
+    expect(await dialog.findByText("+incoming change")).toBeVisible();
+    expect(calls.findLast((call) => call.path.endsWith("/diff"))?.body).toMatchObject({
+      kind: "merge", base: "abcd", oid: "1234", path: "feature.txt",
+    });
+    expect(calls.some((call) => call.path.endsWith("/action"))).toBe(false);
+    await user.click(dialog.getByRole("button", { name: "병합" }));
+    expect(calls.find((call) => call.path.endsWith("/action"))?.body).toMatchObject({
+      repo: [], version: "v1", action: "merge", target: "1234",
     });
   });
 

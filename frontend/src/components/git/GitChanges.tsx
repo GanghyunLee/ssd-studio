@@ -33,11 +33,11 @@ export function GitChanges({ name, state, selection, select, run, ask, enter, dr
       <Button size="sm" disabled={busy || conflict || !state.files.length} onClick={() => ask("stash")}>Stash</Button>
     </div>
     {state.operation && <div className="gs-bar gs-warn">
-      <strong className="gs-grow">{state.operation} 진행 중</strong>
-      <>
+      <strong className="gs-grow">{state.operation === "sequencer" ? "체리픽·되돌리기" : state.operation} 진행 중</strong>
+      {state.operation !== "sequencer" && <>
         <Button size="sm" disabled={busy} onClick={() => ask("abort")}>중단</Button>
         <Button size="sm" disabled={busy || conflict} onClick={() => ask("continue")}>계속</Button>
-      </>
+      </>}
     </div>}
     <input className="gs-filter" type="search" placeholder="파일 필터" aria-label="파일 필터" value={filter} onChange={(e) => setFilter(e.target.value)} />
     <div className="gs-scroll">

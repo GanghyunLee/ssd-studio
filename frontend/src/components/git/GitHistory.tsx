@@ -64,8 +64,9 @@ export function GitHistory({ state, oid, select, more, limit }: {
   </div>;
 }
 
-export function GitPatch({ selection, workspace, repo, select, ask, busy, run }: {
+export function GitPatch({ selection, workspace, repo, select, ask, busy, run, head, canChangeHead, showMerge }: {
   selection: DiffSelection; workspace: Workspace; repo: string[]; select: (s: DiffSelection) => void; ask: Run; busy: boolean; run: Run;
+  head: string; canChangeHead: boolean; showMerge: boolean;
 }) {
   const api = useApi();
   const [data, setData] = useState<GitDiff>();
@@ -94,6 +95,9 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run }:
         <Button size="sm" disabled={busy} onClick={() => ask("tag", "", oid)}>태그</Button>
         <Button size="sm" disabled={busy} onClick={() => ask("cherry-pick", oid)}>체리픽</Button>
         <Button size="sm" disabled={busy} onClick={() => ask("revert", oid)}>되돌리기</Button>
+        {showMerge && <Button size="sm" disabled={busy || !canChangeHead || !oid || oid === head}
+          onClick={() => ask("merge", oid)}>병합</Button>}
+        <Button size="sm" disabled={busy || !canChangeHead || !oid} onClick={() => ask("reset", oid)}>리셋</Button>
       </>}
     </div>
     {error ? <div role="alert" className="gs-empty">{error}</div> : !data ? <div className="gs-empty">변경 읽는 중…</div> : <>

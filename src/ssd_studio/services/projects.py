@@ -17,6 +17,7 @@ import shutil
 import subprocess
 import time
 from collections import OrderedDict
+from collections.abc import Awaitable, Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
@@ -69,6 +70,21 @@ def workspace_id_for(path: str | os.PathLike[str]) -> str:
 
 class GitError(ConflictError):
     code = "git_error"
+
+
+@dataclass
+class GitRefReceipt:
+    message: str
+    submitted: bool = False
+    committed: bool = False
+
+
+@dataclass(frozen=True)
+class GitMergeGuard:
+    hooks: Path
+    original_hooks: Path
+    head: str
+    branch_ref: str
 
 
 class WorktreeRemoval(BaseModel):
@@ -207,9 +223,22 @@ class ProjectService:
         raise NotFoundError(f"Workspace를 찾을 수 없다: {workspace_id}")
 
     async def run_review_git(
-        self, root: Path, *args: str, limit: int = _REVIEW_GIT_OUTPUT, data: bytes | None = None
+        self,
+        root: Path,
+        *args: str,
+        limit: int = _REVIEW_GIT_OUTPUT,
+        data: bytes | None = None,
+        index_file: Path | None = None,
+        truncate_output: bool = False,
     ) -> bytes:
-        result = await self._run_git(str(root), *args, review_limit=limit, data=data)
+        result = await self._run_git(
+            str(root),
+            *args,
+            review_limit=limit,
+            data=data,
+            index_file=index_file,
+            truncate_output=truncate_output,
+        )
         if result.returncode != 0:
             raise UnavailableError(_git_message(result, args[0]))
         return result.stdout
@@ -221,6 +250,11 @@ class ProjectService:
         *args: str,
         network: bool = False,
         data: bytes | None = None,
+        index_file: Path | None = None,
+        reflog_action: str | None = None,
+        before_ref_commit: Callable[[], Awaitable[None]] | None = None,
+        ref_receipt: GitRefReceipt | None = None,
+        merge_guard: GitMergeGuard | None = None,
     ) -> str:
         try:
             result = await self._run_git(
@@ -230,6 +264,11 @@ class ProjectService:
                 data=data,
                 action=True,
                 network=network,
+                index_file=index_file,
+                reflog_action=reflog_action,
+                before_ref_commit=before_ref_commit,
+                ref_receipt=ref_receipt,
+                merge_guard=merge_guard,
             )
         finally:
             # Failed merges can still change the checkout.
@@ -238,6 +277,8 @@ class ProjectService:
         output = mask_git_urls(output)
         if result.returncode:
             raise GitError(output or "Git 작업에 실패했습니다.")
+        if ref_receipt is not None and not ref_receipt.committed:
+            raise GitError("Git 참조 갱신 완료 응답을 확인할 수 없습니다.")
         return output
 
     async def _review_common_dir(self, cwd: Path) -> str:
@@ -461,6 +502,12 @@ class ProjectService:
         data: bytes | None = None,
         action: bool = False,
         network: bool = False,
+        truncate_output: bool = False,
+        index_file: Path | None = None,
+        reflog_action: str | None = None,
+        before_ref_commit: Callable[[], Awaitable[None]] | None = None,
+        ref_receipt: GitRefReceipt | None = None,
+        merge_guard: GitMergeGuard | None = None,
     ) -> subprocess.CompletedProcess[bytes]:
         git = self._require_git()
         extra = {"GIT_TERMINAL_PROMPT": "0", "GIT_OPTIONAL_LOCKS": "0"}
@@ -474,6 +521,21 @@ class ProjectService:
                 GIT_NO_LAZY_FETCH="1",
                 GIT_ALLOW_PROTOCOL="",
             )
+            if index_file is not None:
+                extra["GIT_INDEX_FILE"] = str(index_file)
+            if reflog_action is not None:
+                extra["GIT_REFLOG_ACTION"] = reflog_action
+            if merge_guard is not None:
+                extra.update(
+                    GIT_CONFIG_COUNT="1",
+                    GIT_CONFIG_KEY_0="core.hooksPath",
+                    GIT_CONFIG_VALUE_0=merge_guard.hooks.as_posix(),
+                    SSD_STUDIO_MERGE_HOOKS=merge_guard.hooks.as_posix(),
+                    SSD_STUDIO_ORIGINAL_HOOKS=merge_guard.original_hooks.as_posix(),
+                    SSD_STUDIO_MERGE_HEAD=merge_guard.head,
+                    SSD_STUDIO_MERGE_BRANCH=merge_guard.branch_ref,
+                    SSD_STUDIO_HOOK_SUFFIX=".exe" if os.name == "nt" else "",
+                )
             if action:
                 # Stash invokes clean with its own magic pathspec. Only file commands
                 # and submodule paths accept a user-selected path.
@@ -495,6 +557,12 @@ class ProjectService:
                         "submodule.recurse=false",
                         "-c",
                         "fetch.recurseSubmodules=false",
+                        *(["-c", "core.splitIndex=false"] if index_file is not None else []),
+                        *(
+                            ["-c", "core.logAllRefUpdates=always"]
+                            if reflog_action is not None
+                            else []
+                        ),
                         *args,
                     ],
                     cwd,
@@ -502,6 +570,9 @@ class ProjectService:
                     review_limit,
                     data,
                     seconds=120 if action else _REVIEW_GIT_TIMEOUT,
+                    before_ref_commit=before_ref_commit,
+                    ref_receipt=ref_receipt,
+                    truncate_output=truncate_output or (action and args[0] == "merge"),
                 )
             return await asyncio.to_thread(
                 subprocess.run,
@@ -564,6 +635,9 @@ async def _run_bounded_git(
     data: bytes | None,
     *,
     seconds: int = _REVIEW_GIT_TIMEOUT,
+    before_ref_commit: Callable[[], Awaitable[None]] | None = None,
+    ref_receipt: GitRefReceipt | None = None,
+    truncate_output: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     process = await asyncio.create_subprocess_exec(
         *args,
@@ -583,24 +657,38 @@ async def _run_bounded_git(
             await asyncio.wait_for(process.wait(), 2)
         raise
     assert process.stdout is not None and process.stderr is not None
-    capture = asyncio.gather(
-        _read_git_output(process.stdout, limit + 1), _read_git_output(process.stderr, 4096)
+    stdout_reader = (
+        _read_git_ref_transaction(process, limit + 1, before_ref_commit, ref_receipt)
+        if before_ref_commit is not None
+        else _read_git_output(process.stdout, limit + 1)
     )
+    capture = asyncio.gather(stdout_reader, _read_git_output(process.stderr, 4096))
     try:
         async with asyncio.timeout(seconds):
             if data is not None:
                 assert process.stdin is not None
                 process.stdin.write(data)
-                process.stdin.close()
+                if before_ref_commit is None:
+                    process.stdin.close()
+                else:
+                    await process.stdin.drain()
             stdout, stderr = await asyncio.shield(capture)
             returncode = await process.wait()
     finally:
+        if ref_receipt is not None and ref_receipt.submitted and not capture.done():
+            with suppress(TimeoutError):
+                await asyncio.wait_for(asyncio.shield(capture), 2)
+        if before_ref_commit is not None and not capture.done():
+            capture.cancel()
         try:
             if process.returncode is None:
                 await asyncio.to_thread(tree.kill)
         finally:
             # Git may have exited while an SSH helper still owns the pipes.
             tree.close()
+            if before_ref_commit is not None:
+                # The checkout callback can have its own Git process to stop before rollback.
+                await asyncio.gather(capture, return_exceptions=True)
             try:
                 await asyncio.wait_for(
                     asyncio.gather(capture, process.wait(), return_exceptions=True), 2
@@ -611,8 +699,50 @@ async def _run_bounded_git(
                 if transport is not None:
                     transport.close()
     if len(stdout) > limit:
-        raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
+        if not truncate_output:
+            raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
+        stdout = stdout[:limit]
     return subprocess.CompletedProcess(args, returncode, stdout, stderr)
+
+
+async def _read_git_ref_transaction(
+    process: asyncio.subprocess.Process,
+    limit: int,
+    before_commit: Callable[[], Awaitable[None]],
+    receipt: GitRefReceipt | None,
+) -> bytes:
+    assert process.stdout is not None and process.stdin is not None
+    try:
+        started = await process.stdout.readline()
+        if started.rstrip() == b"start: ok":
+            prepared = await process.stdout.readline()
+            if prepared.rstrip() == b"prepare: ok":
+                # Git holds the reference locks until it receives commit or EOF.
+                try:
+                    await before_commit()
+                except BaseException:
+                    with suppress(OSError):
+                        process.stdin.write(b"abort\n")
+                        await process.stdin.drain()
+                        await process.stdout.readline()
+                    raise
+                process.stdin.write(b"commit\n")
+                if receipt is not None:
+                    receipt.submitted = True
+                await process.stdin.drain()
+                committed = await process.stdout.readline()
+                if committed.rstrip() == b"commit: ok":
+                    if receipt is not None:
+                        receipt.committed = True
+                elif committed:
+                    raise GitError("Git 참조 갱신 응답을 확인할 수 없습니다.")
+            elif prepared:
+                raise GitError("Git 참조 갱신 준비 응답을 확인할 수 없습니다.")
+        elif started:
+            raise GitError("Git 참조 갱신 시작 응답을 확인할 수 없습니다.")
+    finally:
+        process.stdin.close()
+    return await _read_git_output(process.stdout, limit)
 
 
 async def _read_git_output(stream: asyncio.StreamReader, limit: int) -> bytes:

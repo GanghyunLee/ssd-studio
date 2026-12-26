@@ -71,6 +71,8 @@ export interface DiffSelection {
   oid?: string;
 }
 
+export type GitDiffQuery = DiffSelection | { kind: "merge"; base: string; oid: string; path?: string };
+
 export interface GitDiff {
   files: string[];
   hunks: string[];
@@ -81,6 +83,6 @@ export interface GitDiff {
 export type GitAction = "init" | "clone" | "stage" | "unstage" | "stage-all" | "unstage-all"
   | "stage-hunk" | "unstage-hunk" | "stage-modules" | "rebase"
   | "discard" | "ours" | "theirs" | "commit" | "amend" | "switch" | "branch" | "track"
-  | "delete-branch" | "merge" | "abort" | "continue" | "cherry-pick" | "revert" | "tag"
+  | "delete-branch" | "merge" | "abort" | "continue" | "cherry-pick" | "revert" | "reset" | "tag"
   | "delete-tag" | "stash" | "apply" | "pop" | "drop" | "fetch" | "pull" | "push"
   | "add-remote" | "set-remote" | "remove-remote" | "add-module" | "sync" | "update" | "update-remote";

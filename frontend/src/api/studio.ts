@@ -1,6 +1,6 @@
 import { queryString, type HttpClient, type UploadOptions } from "./http";
 import { websocketUrl } from "./socket";
-import type { DiffSelection, GitAction, GitDiff, GitRepository, GitStatus } from "./git";
+import type { GitAction, GitDiff, GitDiffQuery, GitRepository, GitStatus } from "./git";
 import type {
   AgentProviderCatalog,
   Artifact,
@@ -236,7 +236,7 @@ export function createStudioApi(http: HttpClient) {
       http.get<GitRepository[]>(`${workspacePath(ws.project_id, ws.id)}/git/repositories`, { signal }),
     gitStatus: (ws: Workspace, repo: string[], limit: number, signal: AbortSignal) =>
       http.post<GitStatus>(`${workspacePath(ws.project_id, ws.id)}/git/status`, { repo, limit }, { signal }),
-    gitDiff: (ws: Workspace, repo: string[], selection: DiffSelection, signal: AbortSignal) =>
+    gitDiff: (ws: Workspace, repo: string[], selection: GitDiffQuery, signal: AbortSignal) =>
       http.post<GitDiff>(`${workspacePath(ws.project_id, ws.id)}/git/diff`, { repo, ...selection }, { signal }),
     gitAction: (ws: Workspace, repo: string[], version: string, action: GitAction, target: string, value: string) =>
       http.post<{ output: string }>(`${workspacePath(ws.project_id, ws.id)}/git/action`, { repo, version, action, target, value }),
