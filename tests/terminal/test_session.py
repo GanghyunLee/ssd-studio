@@ -942,6 +942,14 @@ async def test_output_without_start_marker_is_returned_for_diagnosis(fx: Fixture
     assert result.timed_out and "Password:" in result.output
 
 
+async def test_blank_lines_are_trimmed_only_at_command_output_edges(fx: Fixture) -> None:
+    terminal, process = await fx.open()
+    process.reply = shell_reply("\r\n" * 10_000 + "  first\r\n\r\n  last\r\n  \r\n")
+    result = await fx.service.run_command(terminal.id, "echo")
+    assert result.output == "  first\n\n  last"
+    assert not result.truncated
+
+
 async def test_long_output_keeps_head_and_tail(
     fx: Fixture, monkeypatch: pytest.MonkeyPatch
 ) -> None:

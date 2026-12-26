@@ -45,11 +45,12 @@ from ssd_studio.models import (
     ShellFamily,
     Terminal,
 )
+from ssd_studio.terminal._command import TrackedCommand
 from ssd_studio.terminal.integration import parse_marker
 from ssd_studio.terminal.pty import PtyProcess
 from ssd_studio.terminal.pty_ssh import SshPtyProcess
 from ssd_studio.terminal.screen import ScreenText
-from ssd_studio.terminal.sentinel import END_ABRUPT, CommandScript, build_script, new_nonce
+from ssd_studio.terminal.sentinel import build_script, new_nonce
 
 logger = logging.getLogger(__name__)
 
@@ -85,9 +86,7 @@ _SUDO_QUIET = 0.15  # Wait for a split newline / END before treating output as a
 _OUTPUT_MERGE_CHARS = 65_536
 _PUMP_HIGH_WATER = 1 << 20  # 루프가 처리하지 못한 출력이 이만큼 쌓이면 reader를 멈춘다
 _PUMP_SLICE = 16 * 1024  # 짧은 줄이 쏟아질 때도 입력과 WebSocket 처리가 끼어들 수 있게 한다.
-_HEAD_CAPTURE_LINES = 400
 _SCAN_PIECE_CHARS = 4096  # 한 조각의 줄 수가 화면 히스토리 한도보다 훨씬 작아야 한다
-_OMITTED = "\n… [출력 {count}자 생략] …\n"
 
 # 사용자가 줄을 끝냈다고 볼 입력의 끝: Enter, Ctrl-C, Ctrl-U
 _LINE_END = ("\r", "\n", "\x03", "\x15")
@@ -321,64 +320,6 @@ class _OutputPump:
             self._on_exit(exit_info[0])
 
 
-class _AgentCommand:
-    """터미널에 전송한 Studio 명령 하나의 추적 상태."""
-
-    def __init__(
-        self,
-        script: CommandScript,
-        mark: int,
-        done: asyncio.Future[None],
-        *,
-        nonce: str,
-        prompt_id: int | None,
-        artifact: bool = False,
-    ) -> None:
-        self.script = script
-        self.mark = mark  # 명령을 입력한 시점의 커서 줄
-        self.scan_from = mark
-        self.out_start: int | None = None  # START 표식 다음 줄
-        self.end: tuple[int, int] | None = None  # END 표식의 (줄, 열)
-        self.exit_code: int | None = None
-        self.abrupt = False  # END는 나왔지만 exit code가 없다
-        self.typed = False  # 명령을 터미널에 쓰기 시작했다(`_write`가 쓰기 직전에 켠다)
-        self.interrupted = False
-        self.head: str | None = None  # 출력이 히스토리 한도를 넘을 때를 대비한 앞부분
-        self.done = done
-        self.handoff: asyncio.Future[None] | None = None
-        self.sudo_prompt = False
-        self.prompt_timer: asyncio.TimerHandle | None = None
-        self.prompt_seen = asyncio.Event()
-        self.nonce = nonce
-        self.prompt_id = prompt_id
-        self.artifact = artifact
-        self.cancel_requested = False
-        self.osc_started = False
-        self.osc_code: int | None = None
-        self.osc_end: tuple[int, int] | None = None
-        self.returned = False
-        self.sentinel_completed = False
-
-    @property
-    def handed_off(self) -> bool:
-        return self.handoff is not None and self.handoff.done()
-
-    def finish(self) -> None:
-        if self.prompt_timer is not None:
-            self.prompt_timer.cancel()
-            self.prompt_timer = None
-        self.sudo_prompt = False
-        if not self.done.done():
-            self.done.set_result(None)
-
-    def rebase(self, screen_top: int) -> None:
-        """화면의 줄이 다시 나뉘었다(reflow). 화면에 있던 줄 번호는 버리고 다시 찾게 한다."""
-        self.mark = min(self.mark, screen_top)
-        self.scan_from = min(self.scan_from, screen_top)
-        if self.out_start is not None and self.out_start > screen_top:
-            self.out_start = None
-
-
 class TerminalSession:
     def __init__(
         self,
@@ -450,8 +391,8 @@ class TerminalSession:
         self._agent_command: str | None = None
         self._agent_busy = False
         self._takeovers = 0  # 사용자가 제어권을 가져간 횟수
-        self._command: _AgentCommand | None = None
-        self._lingering: _AgentCommand | None = None  # 시한을 넘겨 제어권만 놓은 명령
+        self._command: TrackedCommand | None = None
+        self._lingering: TrackedCommand | None = None  # 시한을 넘겨 제어권만 놓은 명령
         # 셸이 프롬프트로 돌아왔는지 확인되지 않음. 에이전트 명령이 끝 표식과 함께 정상 종료해야
         # 풀린다. 시한 초과·중단·에이전트 입력·사용자 입력 뒤에는 터미널이 다른 프로그램(원격 셸
         # 포함) 안에 있을 수 있다. 허용 디스크 지정은 이 값이 거짓일 때만 적용한다.
@@ -707,7 +648,7 @@ class TerminalSession:
         if _CURSOR_QUERY in text:
             self._answer_cursor_query()
 
-    def _check_sudo_prompt(self, tracked: _AgentCommand) -> None:
+    def _check_sudo_prompt(self, tracked: TrackedCommand) -> None:
         if tracked.prompt_timer is not None:
             tracked.prompt_timer.cancel()
             tracked.prompt_timer = None
@@ -726,7 +667,7 @@ class TerminalSession:
             tracked.sudo_prompt = False
             self._emit_state()
 
-    def _yield_sudo(self, tracked: _AgentCommand) -> None:
+    def _yield_sudo(self, tracked: TrackedCommand) -> None:
         tracked.prompt_timer = None
         if (
             self._status != "running"
@@ -860,9 +801,7 @@ class TerminalSession:
             if marker.kind == "C" and not tracked.osc_started and not tracked.returned:
                 tracked.osc_started = True
                 tracked.out_start = self._screen.cursor_line
-                if tracked is self._command and not tracked.artifact and not tracked.done.done():
-                    self._shell_command = ShellCommand(source="agent", status="running")
-                    self._emit_state()
+                self._on_command_started(tracked)
             elif marker.kind == "D" and tracked.osc_started and tracked.osc_end is None:
                 tracked.osc_end = (self._screen.cursor_line, self._screen.cursor[1])
                 tracked.osc_code = marker.code
@@ -871,7 +810,7 @@ class TerminalSession:
                     tracked.end = tracked.osc_end
                     tracked.finish()
 
-    def _on_prompt(self, prompt_id: int, tracked: _AgentCommand | None) -> None:
+    def _on_prompt(self, prompt_id: int, tracked: TrackedCommand | None) -> None:
         if self._prompt_id is None and prompt_id != 1:
             return
         if self._prompt_id is not None and prompt_id <= self._prompt_id:
@@ -906,6 +845,14 @@ class TerminalSession:
             if self._lingering is tracked:
                 self._finish_lingering()
         self._emit_state()
+
+    def _on_command_started(self, tracked: TrackedCommand) -> None:
+        if tracked is self._command and not tracked.artifact and not tracked.done.done():
+            self._shell_command = ShellCommand(source="agent", status="running")
+            self._emit_state()
+
+    def _scan(self, tracked: TrackedCommand) -> bool:
+        return tracked.scan(self._screen, self._on_command_started, MAX_OUTPUT_CHARS)
 
     def _scan_commands(self) -> None:
         tracked = self._command
@@ -1021,9 +968,9 @@ class TerminalSession:
         data: str,
         *,
         agent_turn: int | None = None,
-        command: _AgentCommand | None = None,
+        command: TrackedCommand | None = None,
         guard: WriteGuard | None = None,
-        answering: _AgentCommand | None = None,
+        answering: TrackedCommand | None = None,
     ) -> bool:
         """PTY에 쓴다. 썼으면 True.
 
@@ -1128,7 +1075,7 @@ class TerminalSession:
         except OSError:
             logger.debug("터미널 %s 쓰기 실패(종료 중)", self.id)
 
-    async def _settle_after_interrupt(self, tracked: _AgentCommand) -> None:
+    async def _settle_after_interrupt(self, tracked: TrackedCommand) -> None:
         interrupted_at = self._interrupted_at
         if interrupted_at is None:
             return
@@ -1227,7 +1174,7 @@ class TerminalSession:
     def _artifact_idle() -> ConflictError:
         return ConflictError("실행 중인 산출물에만 입력할 수 있다", code="artifact_idle")
 
-    def _artifact_input_target(self) -> _AgentCommand | None:
+    def _artifact_input_target(self) -> TrackedCommand | None:
         if self._artifact_rerun() != "same_tab":
             return None
         run = self._command or self._lingering
@@ -1366,13 +1313,13 @@ class TerminalSession:
 
     # ---- 공유 명령 실행 ----
 
-    def _prepare_command(self, line: str, *, artifact: bool = False) -> _AgentCommand:
+    def _prepare_command(self, line: str, *, artifact: bool = False) -> TrackedCommand:
         self._nonce = (self._nonce + 1) & 0xFFFFFFFF
         nonce = f"{self._nonce:08x}"
         script = build_script(
             self.shell_family, line, nonce, scope=self._integration_scope, artifact=artifact
         )
-        return _AgentCommand(
+        return TrackedCommand(
             script,
             self._screen.cursor_line,
             self._loop.create_future(),
@@ -1399,7 +1346,7 @@ class TerminalSession:
         self._artifact_task = self._loop.create_task(self._run_artifact(tracked))
         self._emit_state()
 
-    async def _run_artifact(self, tracked: _AgentCommand) -> None:
+    async def _run_artifact(self, tracked: TrackedCommand) -> None:
         status: Literal["completed", "cancelled", "timed_out", "shell_exited", "unknown"]
         try:
             tracked.scan_from = self._screen.screen_line
@@ -1602,7 +1549,7 @@ class TerminalSession:
             # Never fall back to serial scrollback when guest command markers are absent.
             output, truncated = "", False
         else:
-            output, truncated = self._collect_output(tracked)
+            output, truncated = tracked.collect_output(self._screen, MAX_OUTPUT_CHARS)
         return CommandResult(
             output=output,
             exit_code=None if timed_out or tracked.interrupted else tracked.exit_code,
@@ -1612,93 +1559,10 @@ class TerminalSession:
             shell_exited=shell_exited,
         )
 
-    async def _settle_abrupt_end(self, tracked: _AgentCommand) -> None:
+    async def _settle_abrupt_end(self, tracked: TrackedCommand) -> None:
         """exit code 없이 끝난 명령이 셸을 끝낸 것인지(`exit`) 확인한다. 아니면 실패(1)로 본다."""
         try:
             async with asyncio.timeout(EXIT_AFTER_END_WAIT):
                 await self._exited.wait()
         except TimeoutError:
             tracked.exit_code = 1
-
-    def _scan(self, tracked: _AgentCommand) -> bool:
-        """새로 그려진 줄에서 표식을 찾는다. END를 찾으면 True."""
-        screen = self._screen
-        lines = screen.logical_lines(tracked.scan_from)
-        if tracked.out_start is None:
-            for _, end, text in lines:
-                if tracked.script.start.search(text):
-                    tracked.out_start = end
-                    if (
-                        tracked is self._command
-                        and not tracked.artifact
-                        and not tracked.done.done()
-                    ):
-                        self._shell_command = ShellCommand(source="agent", status="running")
-                        self._emit_state()
-                    break
-        # END는 START 아래쪽에서만, START를 본 뒤에만 찾지 않는다. 명령이 커서를 화면 위로 옮겨
-        # 다시 그리면 END가 START보다 위에 찍히거나 START 줄이 덮어쓰인다. 숫자까지 채워진 END는
-        # 이 명령의 실제 출력에만 있으므로(되울림에는 없다) 어디에 있든 명령이 끝난 것이다.
-        for begin, _, text in lines:
-            found = tracked.script.end.search(text)
-            if found:
-                tracked.end = (begin, found.start())
-                if found.group(1) == END_ABRUPT:
-                    tracked.abrupt = True
-                else:
-                    if tracked.osc_code is None:
-                        tracked.exit_code = int(found.group(1))
-                    tracked.sentinel_completed = True
-                return True
-        # 화면에 있는 줄은 아직 쓰이는 중이거나 다시 그려질 수 있어 다음에 다시 본다. 화면 위로 걸친
-        # 줄의 앞부분은 logical_lines가 거슬러 올라가 붙여 준다.
-        tracked.scan_from = screen.screen_line
-        if (
-            tracked.head is None
-            and tracked.out_start is not None
-            and screen.cursor_line - tracked.out_start >= _HEAD_CAPTURE_LINES
-        ):
-            head_lines = screen.logical_lines(tracked.out_start, limit=_HEAD_CAPTURE_LINES)
-            tracked.head = "\n".join(text for _, _, text in head_lines)[: MAX_OUTPUT_CHARS // 4]
-        return False
-
-    def _collect_output(self, tracked: _AgentCommand) -> tuple[str, bool]:
-        screen = self._screen
-        texts: list[str] = []
-        start = tracked.out_start
-        end = tracked.end
-        if end is not None and (start is None or end[0] < start):
-            # START 줄이 덮어쓰였거나 END가 그 위에 찍혔다. 명령이 화면을 위에서부터 다시 그린
-            # 경우다. 지금 화면에서 END 위쪽이 남은 출력이다.
-            start = min(screen.screen_line, end[0])
-        if start is None:
-            # START도 END도 나오지 않았다(셸이 다른 프로그램을 실행 중이거나 아직 준비되지 않음).
-            # 원인을 알 수 있게 명령을 입력한 뒤의 화면을 그대로 돌려준다.
-            texts = [text for _, _, text in screen.logical_lines(tracked.mark)]
-        else:
-            for begin, _, text in screen.logical_lines(start):
-                if begin < start:
-                    continue
-                if end is not None and begin >= end[0]:
-                    if begin == end[0]:
-                        texts.append(text[: end[1]])
-                    break
-                texts.append(text)
-        while texts and not texts[-1].strip():
-            texts.pop()
-        while texts and not texts[0].strip():
-            texts.pop(0)
-        output = "\n".join(texts)
-        truncated = False
-        if tracked.out_start is not None and tracked.out_start < screen.first_line:
-            # 출력이 히스토리 한도를 넘어 앞부분이 밀려났다.
-            truncated = True
-            if tracked.head:
-                output = tracked.head + "\n… [중간 출력 생략] …\n" + output
-        if len(output) > MAX_OUTPUT_CHARS:
-            head = MAX_OUTPUT_CHARS // 4
-            tail = MAX_OUTPUT_CHARS - head
-            omitted = len(output) - MAX_OUTPUT_CHARS
-            output = output[:head] + _OMITTED.format(count=omitted) + output[-tail:]
-            truncated = True
-        return output, truncated

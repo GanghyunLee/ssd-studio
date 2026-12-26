@@ -1563,6 +1563,40 @@ describe("AgentChat", () => {
     expect(workspaceLoads()).toBe(1);
   });
 
+  it("keeps the same stream and title when the panel replaces its activity listener", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/local/api";
+    const stream = eventStream();
+    const first = vi.fn();
+    const second = vi.fn();
+    function Panel() {
+      const [changed, setChanged] = useState(false);
+      return <>
+        <button onClick={() => setChanged(true)}>Replace listener</button>
+        <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId={undefined}
+          onSessionChange={() => {}} activeTerminal={null} onActivity={changed ? second : first} />
+      </>;
+    }
+    const { calls } = renderStudio(<Panel />, {
+      routes: {
+        [`GET ${base}/runtime`]: { catalog: null },
+        [`GET ${base}/sessions`]: { sessions: [] },
+        [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
+        [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "테스트{Enter}");
+    await waitFor(() => expect(first).toHaveBeenCalledWith("running", "테스트"));
+    await user.click(screen.getByRole("button", { name: "Replace listener" }));
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(second).toHaveBeenCalledWith("completed", "테스트"));
+    expect(first).toHaveBeenLastCalledWith("running", "테스트");
+    expect(calls.filter(({ path }) => path === `${base}/runtime`)).toHaveLength(1);
+  });
+
   it("shows reasoning without changing approval waits or workspace reloads", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";

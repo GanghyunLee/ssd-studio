@@ -1,11 +1,7 @@
 import {
   ChatChip,
   ChatPanel,
-  createHttpAgentClient,
   isSubagentActive,
-  RuntimePicker,
-  useRuntimeOptions,
-  type AgentClient,
   type AgentEvent,
   type ClientContext,
   type PlanOpenHandler,
@@ -15,10 +11,9 @@ import {
   type ToolCallActionTarget,
   type RuntimePickerFocus,
   type RuntimeProviderSwitch,
-  type UseRuntimeOptionsResult,
 } from "@agent-loom/chat-ui";
-import { Monitor, RotateCw, Sparkles, SquareTerminal, X } from "lucide-react";
-import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
+import { Monitor, SquareTerminal, X } from "lucide-react";
+import { useCallback, useEffect, useLayoutEffect, useMemo, useRef, useState, type RefObject } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Terminal, Workspace } from "../../api";
 import { workspaceImageUrl } from "../../api/studio";
@@ -26,10 +21,8 @@ import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
 import { usePcTargets } from "../../state/selection";
-import { useStudioDeps } from "../../state/StudioContext";
 import {
   excelToolResult,
-  followExcelApproval,
   supportsExcelAutoApproval,
   type ExcelAutoApproval,
   type ExcelPermission,
@@ -47,6 +40,10 @@ import { SubagentStatus } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useReviewDraft } from "./reviewTarget";
+import { useAgentChatClient } from "./useAgentChatClient";
+import { runOptionsStorageKey, useAgentRuntime, useRuntimeActions } from "./useAgentRuntime";
+
+export { runOptionsStorageKey };
 
 /** Tools that cannot change the repository. */
 const READ_ONLY_TOOL =
@@ -69,11 +66,6 @@ export const WORKSPACE_RELOAD_DELAY_MS = 500;
 /** agent-loom API mounted per (workspace, provider) (architecture.md §4.4). */
 export function agentBaseUrl(workspaceId: string, providerId: string, dev = false): string {
   return `/${dev ? "dev-agent" : "agent"}/${encodeURIComponent(workspaceId)}/${encodeURIComponent(providerId)}`;
-}
-
-/** Where chat-ui's `useRuntimeOptions` keeps a provider's model selection. */
-export function runOptionsStorageKey(providerId: string): string {
-  return `ssd-studio.run-options.${providerId}`;
 }
 
 export interface AgentChatProps {
@@ -132,78 +124,6 @@ export interface AgentChatProps {
   onPickerOpenChange?: (open: boolean) => void;
 }
 
-interface PickerControl {
-  providers: RuntimeProviderSwitch;
-  open?: boolean;
-  focus?: RuntimePickerFocus;
-  onOpenChange?: (open: boolean) => void;
-}
-
-/** The auth layer's 403 (`{error: {code: "forbidden"}}`), as opposed to an agent-level denial. */
-async function isForbidden(response: Response): Promise<boolean> {
-  try {
-    const body = (await response.clone().json()) as { error?: { code?: unknown } } | null;
-    return body?.error?.code === "forbidden";
-  } catch {
-    return false;
-  }
-}
-
-/** Each stream owns its waits and outcome. A late close after cancellation cannot update a newer run. */
-async function* trackStream(
-  events: AsyncIterable<AgentEvent>,
-  signal: AbortSignal | undefined,
-  publish: (status: AgentActivity) => void,
-): AsyncGenerator<AgentEvent> {
-  const waits = new Set<string>();
-  let ended = false;
-  const finish = (status: "completed" | "failed" | "cancelled") => {
-    if (ended) return;
-    ended = true;
-    publish(status);
-  };
-  const cancel = () => finish("cancelled");
-  if (signal?.aborted) return;
-  signal?.addEventListener("abort", cancel);
-  publish("running");
-  try {
-    for await (const event of events) {
-      if (ended) return;
-      switch (event.type) {
-        case "tool_approval_requested":
-        case "user_input_requested":
-          waits.add(`${event.type}:${event.request_id}`);
-          publish("awaiting_user");
-          break;
-        case "tool_approval_resolved":
-        case "user_input_resolved": {
-          const request = event.type === "tool_approval_resolved" ? "tool_approval_requested" : "user_input_requested";
-          waits.delete(`${request}:${event.request_id}`);
-          if (!waits.size) publish("running");
-          break;
-        }
-        case "run_completed":
-          finish("completed");
-          break;
-        case "run_failed":
-          finish("failed");
-          break;
-        case "run_cancelled":
-          finish("cancelled");
-          break;
-      }
-      yield event;
-    }
-  } finally {
-    signal?.removeEventListener("abort", cancel);
-    // EOF or transport error without a terminal event.
-    finish("failed");
-  }
-}
-
-const asText = (value: unknown) => (typeof value === "string" ? value : undefined);
-const asFlag = (value: unknown) => (typeof value === "boolean" ? value : undefined);
-
 function readDelegation(result: string | null, codexParent: boolean) {
   if (result === null) return null;
   try {
@@ -215,7 +135,7 @@ function readDelegation(result: string | null, codexParent: boolean) {
     } | null;
     const id = value?.child_session_id;
     if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
-    const target = asText(value?.target);
+    const target = typeof value?.target === "string" ? value.target : undefined;
     const codexChild = codexParent && !target;
     const status = value?.run_status === "cancelled" ? "취소됨"
       : value?.run_status === "failed" ? "실행 실패"
@@ -228,117 +148,6 @@ function readDelegation(result: string | null, codexParent: boolean) {
   } catch {
     return null;
   }
-}
-
-/**
- * How each saved run option is read; `undefined` means not chosen. Every `RunOptions` field must
- * be here (a field chat-ui adds fails to compile until it is), and the fields compared below come
- * from the same map. Mapped over `Required<RunOptions>` rather than with `-?` so that
- * `RUN_OPTION_READERS[field]` keeps its per-field type for a generic `field`.
- */
-type RunOptionReaders = { [K in keyof Required<RunOptions>]: (value: unknown) => RunOptions[K] | undefined };
-const RUN_OPTION_READERS: RunOptionReaders = {
-  model: asText,
-  effort: asText,
-  permission_mode: asText,
-  auth: asText,
-  fast: asFlag,
-  thinking: asFlag,
-};
-const RUN_OPTION_FIELDS = Object.keys(RUN_OPTION_READERS) as readonly (keyof RunOptions)[];
-
-function readRunOption<K extends keyof RunOptions>(target: Partial<RunOptions>, field: K, value: unknown): void {
-  target[field] = RUN_OPTION_READERS[field](value);
-}
-
-/**
- * The saved selection as a complete patch (unset fields `undefined`), read like chat-ui does:
- * anything unreadable or malformed counts as not chosen, and so does `null` (chat-ui also treats
- * a `null` field as not chosen).
- */
-function readStoredRunOptions(storageKey: string): Partial<RunOptions> {
-  let parsed: Record<string, unknown> = {};
-  try {
-    const value: unknown = JSON.parse(window.localStorage.getItem(storageKey) ?? "null");
-    if (typeof value === "object" && value !== null && !Array.isArray(value)) parsed = value as Record<string, unknown>;
-  } catch {
-    // Unreadable: nothing chosen.
-  }
-  const stored: Partial<RunOptions> = {};
-  for (const field of RUN_OPTION_FIELDS) readRunOption(stored, field, parsed[field]);
-  return stored;
-}
-
-function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean {
-  return RUN_OPTION_FIELDS.every((field) => (a[field] ?? null) === (b[field] ?? null));
-}
-
-/**
- * Model picker. With provider tabs it always shows (loading, failed and option-less states
- * included). Without them: its loading/failed chip, or nothing when the provider takes no options.
- */
-function runtimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl | null): ReactNode {
-  const catalog = runtime.catalog && {
-    ...runtime.catalog,
-    models: runtime.catalog.models.map((model) => ({ ...model, description: "" })),
-    ...(runtime.catalog.provider === "codex" && {
-      efforts: runtime.catalog.efforts.map((effort) => ({ ...effort, description: "" })),
-    }),
-  };
-  if (picker) {
-    return (
-      <RuntimePicker
-        catalog={catalog}
-        status={runtime.status}
-        error={runtime.error}
-        onRetry={runtime.reload}
-        onRefresh={runtime.refresh}
-        refreshing={runtime.refreshing}
-        options={runtime.options}
-        onChange={runtime.setOptions}
-        // Opening re-reads the options (login state), but not while the first load is in flight
-        // (a panel shown by a provider switch opens as it mounts) nor after a failure: there the
-        // dialog shows why, with its own retry.
-        onOpen={runtime.status === "ready" || runtime.status === "unsupported" ? runtime.reload : undefined}
-        providers={picker.providers}
-        open={picker.open}
-        onOpenChange={picker.onOpenChange}
-        focusOnOpen={picker.focus}
-      />
-    );
-  }
-  if (runtime.status === "ready" && catalog) {
-    return (
-      <RuntimePicker
-        catalog={catalog}
-        options={runtime.options}
-        onChange={runtime.setOptions}
-        onOpen={runtime.reload}
-        onRefresh={runtime.refresh}
-        refreshing={runtime.refreshing}
-      />
-    );
-  }
-  if (runtime.status === "loading") {
-    return (
-      <ChatChip icon={<Sparkles size={14} aria-hidden />} disabled onClick={() => {}}>
-        모델 설정 불러오는 중…
-      </ChatChip>
-    );
-  }
-  if (runtime.status === "error") {
-    return (
-      <ChatChip
-        className="alc-chip--warning"
-        icon={<RotateCw size={14} aria-hidden />}
-        title={runtime.error?.message}
-        onClick={runtime.refresh}
-      >
-        모델 설정을 불러오지 못했어요 · 다시 시도
-      </ChatChip>
-    );
-  }
-  return undefined;
 }
 
 /**
@@ -382,7 +191,6 @@ export function AgentChat({
   const baseUrl = isolated
     ? `/${isDb ? "db" : "excel"}-agent/${encodeURIComponent(workspace.id)}/${encodeURIComponent(provider.id)}`
     : agentBaseUrl(workspace.id, provider.id, dev);
-  const { fetch: fetchOverride, session } = useStudioDeps();
   const { resolvedTheme } = usePreferences();
   const isCodex = provider.kind === "codex";
   const workspaceClaude = !isolated && provider.kind === "claude";
@@ -447,189 +255,13 @@ export function AgentChat({
     setPreview(null);
   }, [preview, sessionId, restorePlanFocus]);
 
-  const onActivityRef = useRef(onActivity);
-  const onSessionListRef = useRef(onSessionList);
-  const runTitle = useRef<string | undefined>(undefined);
-  useLayoutEffect(() => {
-    onActivityRef.current = onActivity;
-    return () => { onActivityRef.current = undefined; };
-  }, [onActivity]);
-  useLayoutEffect(() => {
-    onSessionListRef.current = onSessionList;
-  }, [onSessionList]);
-
-  const currentRun = useRef<{
-    session: string;
-    id?: string;
-    handledCalls?: Set<string>;
-  } | null>(null);
-  const excelApproval = useRef<{
-    bookId: string;
-    sessionId?: string;
-    approve: (approval: ExcelAutoApproval) => void;
-  } | null>(null);
-  const autoApprovedRuns = useRef(new Set<string>());
-  const notify = useNotify();
-  const fetchAgent = useMemo(() => {
-    const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
-    // A 401/403 from the agent mount comes from the same session check as the REST API
-    // (`auth.protect`), so it means the same thing: the browser session is over.
-    const fetchWithSession: typeof fetch = async (input, init) => {
-      const response = await baseFetch(input, init);
-      if (response.status === 401) session.expire("expired");
-      else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
-      return response;
-    };
-    return fetchWithSession;
-  }, [fetchOverride, session]);
-  const client = useMemo<AgentClient>(() => {
-    const { compact, ...base } = createHttpAgentClient({
-      baseUrl,
-      fetch: fetchAgent,
-    });
-    const publish = (status: AgentActivity) => {
-      if (status === "completed" || status === "cancelled" || status === "failed") currentRun.current = null;
-      onActivityRef.current?.(status, runTitle.current);
-    };
-    // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
-    // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
-    const client: AgentClient = {
-      ...base,
-      // Keep the panel even if the user switches away before the first session is ready.
-      async createSession(signal) {
-        runTitle.current = undefined;
-        const cancel = () => publish("cancelled");
-        signal?.addEventListener("abort", cancel);
-        publish("running");
-        try {
-          return await base.createSession(signal);
-        } catch (error) {
-          if (!signal?.aborted) publish("failed");
-          throw error;
-        } finally {
-          signal?.removeEventListener("abort", cancel);
-        }
-      },
-      sendMessage(id, input, signal) {
-        runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
-          (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
-        currentRun.current = {
-          session: id,
-          ...(isolated && { handledCalls: new Set<string>() }),
-        };
-        const approval = excelApproval.current;
-        excelApproval.current = null;
-        const events = base.sendMessage(id, input, signal);
-        const eligible = approval && (!approval.sessionId || approval.sessionId === id) &&
-          input.clientContext?.excel_book_id === approval.bookId;
-        const stream = eligible ? followExcelApproval(events, signal, id, (resultId, runId) => {
-          const key = JSON.stringify([id, runId]);
-          if (autoApprovedRuns.current.has(key)) return;
-          autoApprovedRuns.current.add(key);
-          approval.approve({ bookId: approval.bookId, resultId, sessionId: id, runId });
-        }) : events;
-        return trackStream(stream, signal, publish);
-      },
-    };
-    // Isolated conversations are bound to the workbook or source selected by the workspace.
-    if (isolated) delete client.listSessions;
-    if (isDb) {
-      delete client.steer;
-      delete client.decideToolApproval;
-      delete client.respondToUserInput;
-    }
-    const getRuntime = base.getRuntime;
-    if ((isolated || isCodex) && getRuntime) {
-      client.getRuntime = async (signal) => {
-        const info = await getRuntime(signal);
-        const { catalog } = info;
-        if (!catalog) return info;
-        return {
-          ...info,
-          catalog: {
-            ...catalog,
-            models: pinnedModel ? catalog.models.filter((model) => model.id === pinnedModel) : catalog.models,
-            ...(pinnedModel && { model_discovery: [] }),
-            permission_modes: [],
-            defaults: {
-              ...catalog.defaults,
-              ...(pinnedModel && { model: pinnedModel }),
-              permission_mode: null,
-            },
-          },
-        };
-      };
-    }
-    if (!isolated && compact) {
-      client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
-    }
-    const resumeRun = base.resumeRun;
-    if (resumeRun) {
-      client.resumeRun = (id, runId, input, signal) => {
-        if (isolated) currentRun.current = { session: id, id: runId, handledCalls: new Set() };
-        return trackStream(resumeRun(id, runId, input, signal), signal, publish);
-      };
-    }
-    const listSessions = base.listSessions;
-    if (!isolated && listSessions) {
-      client.listSessions = async (signal) => {
-        const list = await listSessions(signal);
-        if (!signal?.aborted && Array.isArray(list?.sessions)) onSessionListRef.current?.(list.sessions);
-        return list;
-      };
-    }
-    return client;
-  }, [fetchAgent, baseUrl, isolated, isDb, isCodex, pinnedModel]);
-
-  const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
-  const runtime = useRuntimeOptions({ client, storageKey });
-  const { reload, selection, setOptions } = runtime;
-
-  // Settings reloads the provider list even when only YAML contents changed. Model discovery
-  // refreshes existing IDs only. A full runtime read also picks up added/removed IDs and defaults.
-  const loadedProvider = useRef<AgentProvider | null>(provider);
-  useEffect(() => {
-    if (provider.kind !== "local") return;
-    if (!active || (runtime.refreshing && runtime.catalog?.model_discovery?.length)) {
-      loadedProvider.current = null;
-    } else if (loadedProvider.current !== provider && !runtimeBusy && !runtime.refreshing) {
-      loadedProvider.current = provider;
-      reload();
-    }
-  }, [provider, active, runtimeBusy, runtime.refreshing, runtime.catalog?.model_discovery?.length, reload]);
-
-  const lastCatalog = useRef(runtime.catalog);
-  useLayoutEffect(() => {
-    const next = runtime.catalog;
-    if (provider.kind !== "local" || !active || !next || next === lastCatalog.current) return;
-    const previous = lastCatalog.current;
-    lastCatalog.current = next;
-    const oldDefault = previous?.defaults.model;
-    const removed = selection.model && !next.models.some((model) => model.id === selection.model);
-    const followedDefault = oldDefault && oldDefault !== next.defaults.model &&
-      (!selection.model || selection.model === oldDefault);
-    if (removed || followedDefault) {
-      setOptions({ model: undefined, effort: undefined, thinking: undefined, fast: undefined });
-    }
-  }, [active, provider.kind, runtime.catalog, selection, setOptions]);
-
-  // Coming back to the window picks up login and provider setting changes (the visible panel).
-  useEffect(() => {
-    if (!active) return undefined;
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, [active, reload]);
-
-  // Another panel of the same provider may have changed the model while this one was hidden.
-  const selectionRef = useRef(selection);
-  useEffect(() => {
-    selectionRef.current = selection;
+  const { client, currentRun, excelApproval } = useAgentChatClient({
+    baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionList,
   });
-  useEffect(() => {
-    if (!active) return;
-    const stored = readStoredRunOptions(storageKey);
-    if (!sameSelection(stored, selectionRef.current)) setOptions(stored);
-  }, [active, storageKey, setOptions]);
+  const notify = useNotify();
+  const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
+  const runtime = useAgentRuntime({ client, storageKey, provider, active, runtimeBusy });
+  const { setOptions } = runtime;
 
   // Keep the selection when the first message creates this conversation.
   const previousSession = useRef(sessionId);
@@ -803,7 +435,20 @@ export function AgentChat({
     [isCodex, workspaceClaude, setOptions],
   );
 
-  const model = runtime.catalog?.models.find((item) => item.id === runtime.options.model);
+  const composerActions = useRuntimeActions(
+    {
+      ...runtime,
+      options: workspaceClaude ? { ...runtime.options, permission_mode: claudeMode } : runtime.options,
+      setOptions: changeOptions,
+    },
+    providerSwitch
+      ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
+      : null,
+  );
+  const model = useMemo(
+    () => runtime.catalog?.models.find((item) => item.id === runtime.options.model),
+    [runtime.catalog, runtime.options.model],
+  );
   const resolveImageUrl = useCallback((path: string) => workspaceImageUrl(workspace, path), [workspace]);
 
   return (
@@ -898,16 +543,7 @@ export function AgentChat({
             )}
           </>
         }
-        composerActions={runtimeActions(
-          {
-            ...runtime,
-            options: workspaceClaude ? { ...runtime.options, permission_mode: claudeMode } : runtime.options,
-            setOptions: changeOptions,
-          },
-          providerSwitch
-            ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
-            : null,
-        )}
+        composerActions={composerActions}
         getToolCallActions={isolated ? undefined : getToolCallActions}
         reloadHistoryOnCancel={provider.kind === "local" || provider.kind === "claude" || isCodex}
         onOpenPlan={planHost ? openPlan : undefined}

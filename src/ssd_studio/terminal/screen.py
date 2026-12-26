@@ -128,9 +128,14 @@ class ScreenText:
         floor = max(first, start - _MAX_WALK_BACK)
         while start > floor and self._row_at(start - 1)[1]:
             start -= 1
-        # 보통 끝부분만 읽는다. deque는 앞에서부터 세면 느리므로 뒤에서 필요한 만큼만 꺼낸다.
-        count = len(self._history) - (start - first)
-        history_part = list(islice(reversed(self._history), count))[::-1] if count > 0 else ()
+        # 가까운 쪽에서 시작한다. 앞쪽은 limit까지만 순회하고 뒤쪽은 필요한 행만 뒤집는다.
+        count = self._committed - start
+        if count <= 0:
+            history_part = ()
+        elif start - first <= count:
+            history_part = islice(self._history, start - first, None)
+        else:
+            history_part = reversed(list(islice(reversed(self._history), count)))
         screen_part = self._screen[max(0, start - self._committed) :]
         result: list[tuple[int, int, str]] = []
         parts: list[str] = []

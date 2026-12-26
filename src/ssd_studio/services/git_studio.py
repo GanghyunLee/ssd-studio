@@ -20,14 +20,25 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
 
-from pydantic import BaseModel, ConfigDict, Field, field_validator
-
 from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError, UnavailableError
+from ssd_studio.services import git_parsing
+from ssd_studio.services.git_models import (
+    GitAction,
+    GitDiff,
+    GitDiffQuery,
+    GitFile,
+    GitModule,
+    GitQuery,
+    GitRepository,
+    GitScope,
+    GitStatus,
+)
+from ssd_studio.services.git_models import GitCommit as GitCommit
+from ssd_studio.services.git_models import GitRef as GitRef
 from ssd_studio.services.projects import (
     GitMergeGuard,
     GitRefReceipt,
     ProjectService,
-    mask_git_urls,
     workspace_id_for,
 )
 from ssd_studio.services.reviews import checked_git_path, untracked_patch
@@ -69,154 +80,6 @@ if test -f "$original" && test -x "$original"; then
     "$original" "$@" < "$records"
 fi
 """
-
-
-class GitScope(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-    repo: list[str] = Field(default_factory=list, max_length=24)
-
-    @field_validator("repo")
-    @classmethod
-    def valid_repo(cls, repo: list[str]) -> list[str]:
-        if any(not part or len(part) > 4096 or "\0" in part for part in repo):
-            raise ValueError("잘못된 서브모듈 경로")
-        return repo
-
-
-class GitQuery(GitScope):
-    limit: int = Field(default=150, ge=1, le=2000)
-
-
-class GitDiffQuery(GitScope):
-    kind: Literal["staged", "working", "commit", "stash", "merge"]
-    path: str = Field(default="", max_length=4096)
-    oid: str = Field(default="", max_length=64)
-    base: str = Field(default="", max_length=64)
-
-
-class GitAction(GitScope):
-    version: str = Field(max_length=64)
-    action: Literal[
-        "init",
-        "clone",
-        "stage",
-        "unstage",
-        "stage-hunk",
-        "unstage-hunk",
-        "stage-all",
-        "stage-modules",
-        "unstage-all",
-        "discard",
-        "ours",
-        "theirs",
-        "commit",
-        "amend",
-        "switch",
-        "branch",
-        "track",
-        "delete-branch",
-        "merge",
-        "rebase",
-        "abort",
-        "continue",
-        "cherry-pick",
-        "revert",
-        "reset",
-        "tag",
-        "delete-tag",
-        "stash",
-        "apply",
-        "pop",
-        "drop",
-        "fetch",
-        "pull",
-        "push",
-        "add-remote",
-        "set-remote",
-        "remove-remote",
-        "add-module",
-        "sync",
-        "update",
-        "update-remote",
-    ]
-    target: str = Field(default="", max_length=4096)
-    value: str = Field(default="", max_length=16384)
-
-
-class GitFile(BaseModel):
-    path: str
-    staged: str = ""
-    working: str = ""
-    conflict: bool = False
-    deleted_side: str = ""
-    sub: str = ""
-
-
-class GitModule(BaseModel):
-    path: str
-    index: str
-    head: str = ""
-    branch: str = ""
-    dirty: bool = False
-    error: str = ""
-
-
-class GitRepository(GitScope):
-    index: str = ""
-    initialized: bool = False
-    error: str = ""
-    head: str = ""
-    branch: str = ""
-    upstream: str = ""
-    ahead: int = 0
-    behind: int = 0
-    staged: int = 0
-    working: int = 0
-    untracked: int = 0
-    conflicts: int = 0
-    changed: int = 0
-
-
-class GitCommit(BaseModel):
-    oid: str
-    parents: list[str]
-    author: str
-    date: str
-    subject: str
-
-
-class GitRef(BaseModel):
-    name: str
-    oid: str
-    object_oid: str = Field(default="", exclude=True)
-
-
-class GitStatus(BaseModel):
-    root: str
-    version: str
-    head: str
-    branch: str
-    upstream: str
-    upstream_remote: str
-    upstream_branch: str
-    ahead: int
-    behind: int
-    operation: str
-    files: list[GitFile]
-    modules: list[GitModule]
-    refs: list[GitRef]
-    remotes: list[str]
-    remote_urls: dict[str, list[str]]
-    stashes: list[GitRef]
-    commits: list[GitCommit] = []
-    more: bool = False
-
-
-class GitDiff(BaseModel):
-    files: list[str] = []
-    hunks: list[str] = []
-    patch: str
-    message: str = ""
 
 
 class _MergeIndexError(ConflictError):
@@ -377,86 +240,6 @@ def _hunks(patch: bytes) -> dict[str, bytes]:
     return {f"{digest}-{i}": header + chunk for i, chunk in enumerate(chunks[1:])}
 
 
-def _parse_status(raw: str) -> tuple[dict[str, str], list[GitFile]]:
-    headers: dict[str, str] = {}
-    changes: dict[str, GitFile] = {}
-    for row in raw.split("\0"):
-        if not row:
-            continue
-        if row.startswith("# "):
-            key, _, headers_value = row[2:].partition(" ")
-            headers[key] = headers_value
-        elif row.startswith("? "):
-            path = row[2:]
-            changes.setdefault(path, GitFile(path=path)).working = "?"
-        elif row[0] in ("1", "u"):
-            conflict = row[0] == "u"
-            _, xy, sub, *fields, path = row.split(" ", 10 if conflict else 8)
-            deleted_side = ""
-            if conflict:
-                if fields[1] == fields[2] == "000000":
-                    deleted_side = "both"
-                elif fields[1] == "000000":
-                    deleted_side = "ours"
-                elif fields[2] == "000000":
-                    deleted_side = "theirs"
-            changes[path] = GitFile(
-                path=path,
-                staged="" if conflict else xy[0].strip("."),
-                working="U" if conflict else xy[1].strip("."),
-                conflict=conflict,
-                deleted_side=deleted_side,
-                sub=sub if sub.startswith("S") else "",
-            )
-    return headers, list(changes.values())
-
-
-def _summarize(row: GitRepository, raw: bytes, staged: bytes) -> None:
-    info, files = _parse_status(raw.decode())
-    head = info.get("branch.oid", "")
-    branch = info.get("branch.head", "")
-    row.head = "" if head == "(initial)" else head
-    row.branch = "" if branch == "(detached)" else branch
-    row.upstream = info.get("branch.upstream", "")
-    ahead, behind = info.get("branch.ab", "+0 -0").split()
-    row.ahead, row.behind = int(ahead), abs(int(behind))
-    # --ignore-submodules=all also hides staged gitlinks. Read those changes
-    # from HEAD vs. index only, without opening a child's working directory.
-    records = staged.removesuffix(b"\0").split(b"\0")
-    pointers = {
-        path.decode()
-        for meta, path in zip(records[::2], records[1::2], strict=False)
-        if b"160000" in meta.split()[:2] or meta.startswith(b":160000 ")
-    }
-    for file in files:
-        if file.sub and not file.conflict:
-            continue
-        pointers.discard(file.path)
-        row.changed += 1
-        if file.conflict:
-            row.conflicts += 1
-            continue
-        if file.staged:
-            row.staged += 1
-        if file.working == "?":
-            row.untracked += 1
-        elif file.working:
-            row.working += 1
-    row.staged += len(pointers)
-    row.changed += len(pointers)
-
-
-def _links(data: bytes) -> dict[str, str]:
-    result: dict[str, str] = {}
-    for row in data.split(b"\0"):
-        if row.startswith(b"160000 "):
-            meta, path = row.split(b"\t", 1)
-            _, oid, stage = meta.split()
-            if stage == b"0":
-                result[path.decode()] = oid.decode()
-    return result
-
-
 def _url(url: str) -> str:
     if not re.fullmatch(
         r"(?:https://|ssh://(?:[\w.-]+@)?)[\w.-]+(?::\d+)?/\S+|[\w.-]+@[\w.-]+:\S+", url
@@ -595,18 +378,6 @@ def _worktree_version(root: Path, files: list[GitFile], deadline: float) -> byte
     return digest.digest()
 
 
-def _remote_urls(data: bytes) -> dict[str, list[str]]:
-    result: dict[str, list[str]] = {}
-    for line in data.decode(errors="replace").splitlines():
-        name, tab, detail = line.partition("\t")
-        if not tab:
-            continue
-        url, _, mode = detail.rpartition(" ")
-        masked = mask_git_urls(url.split("?", 1)[0].split("#", 1)[0])
-        result.setdefault(name, []).append(f"{mode} {masked}")
-    return result
-
-
 def _name(name: str) -> str:
     if not name or name.startswith("-") or re.search(r"[\s\x00-\x1f:~^?*\\\[]|@\{|\.\.", name):
         raise InvalidRequestError("이름이 올바르지 않습니다.")
@@ -706,8 +477,8 @@ class GitStudioService:
                         limit=8_000_000,
                     ),
                 )
-                _summarize(row, raw, staged)
-                links = _links(index)
+                git_parsing.summarize(row, raw, staged)
+                links = git_parsing.parse_index(index).links
             except (ConflictError, UnavailableError, OSError, ValueError, RuntimeError) as exc:
                 row.error = str(exc)
                 return [row]
@@ -726,7 +497,7 @@ class GitStudioService:
     async def _root(self, project: str, workspace: str, scope: GitScope) -> Path:
         _, root, _ = await self.projects.review_workspace(project, workspace)
         for path in scope.repo:
-            if path not in _links(await self._index(root)):
+            if path not in git_parsing.parse_index(await self._index(root)).links:
                 raise InvalidRequestError("등록된 서브모듈이 아닙니다.")
             child = await self._child(root, path)
             if child is None:
@@ -734,14 +505,12 @@ class GitStudioService:
             root, _ = child
         return root
 
-    async def _verify_links(self, root: Path, index: bytes, depth: int = 0) -> dict[str, Path]:
+    async def _verify_links(
+        self, root: Path, index: git_parsing.GitIndex, depth: int = 0
+    ) -> dict[str, Path]:
         # Validate even unmerged entries before Git may recurse via status,
         # diff, sync or update. Never hold a probe slot during recursion.
-        paths = {
-            line.split(b"\t", 1)[1].decode()
-            for line in index.split(b"\0")
-            if line.startswith(b"160000 ")
-        }
+        paths = index.module_paths()
         if not paths:
             return {}
         if depth >= 24:
@@ -757,7 +526,7 @@ class GitStudioService:
                     return
                 children[path] = child[0]
                 nested_index = await self._index(child[0])
-            await self._verify_links(child[0], nested_index, depth + 1)
+            await self._verify_links(child[0], git_parsing.parse_index(nested_index), depth + 1)
 
         try:
             await asyncio.gather(*(check(path) for path in paths))
@@ -784,8 +553,7 @@ class GitStudioService:
     async def _snapshot(self, root: Path) -> GitStatus:
         git = self.projects.run_review_git
         flagged = await git(root, "ls-files", "--stage", "-v", "-z", limit=32_000_000)
-        entries = flagged.split(b"\0")[:-1]
-        index = b"".join(entry[2:] + b"\0" for entry in entries)
+        index = git_parsing.parse_index(flagged, flagged=True)
         children = await self._verify_links(root, index)
         raw, refs, remotes, stashes, git_dir = await asyncio.gather(
             git(
@@ -813,22 +581,11 @@ class GitStudioService:
             git(root, "rev-parse", "--absolute-git-dir"),
         )
         try:
-            info, files = _parse_status(raw.decode())
-            links = _links(index)
-            hidden = [
-                GitFile(path=entry.split(b"\t", 1)[1].decode(), working="M")
-                for entry in entries
-                if entry[:1].islower()
-            ]
+            info, files = git_parsing.parse_status(raw.decode())
+            hidden = [GitFile(path=path.decode(), working="M") for path in index.hidden]
         except UnicodeError as exc:
             raise ConflictError("UTF-8로 읽을 수 없는 파일 이름이 있습니다.") from exc
-        head = info.get("branch.oid", "")
-        branch = info.get("branch.head", "")
-        if head == "(initial)":
-            head = ""
-        if branch == "(detached)":
-            branch = ""
-        ahead, behind = info.get("branch.ab", "+0 -0").split()
+        tracking = git_parsing.branch_info(info)
         directory = Path(git_dir.decode().rstrip("\n"))
         operation = next(
             (op for marker, op in _OPERATIONS.items() if (directory / marker).exists()), ""
@@ -838,26 +595,17 @@ class GitStudioService:
         version = hashlib.sha256()
         for item in (raw, flagged, refs, remotes, stashes, operation.encode()):
             version.update(item)
-        ref_list: list[GitRef] = []
-        upstream_remote = upstream_branch = ""
-        for line in refs.decode(errors="replace").split("\n"):
-            if line:
-                name, oid, peeled, sym, remote, source = line.split("\0")
-                if name == "refs/heads/" + branch and source.startswith("refs/heads/"):
-                    upstream_remote = remote
-                    upstream_branch = source.removeprefix("refs/heads/")
-                if not sym:
-                    ref_list.append(GitRef(name=name, oid=peeled or oid, object_oid=oid))
+        ref_list, upstream_remote, upstream_branch = git_parsing.parse_refs(refs, tracking.branch)
         dirty = {f.path for f in files if f.sub and f.sub[2:] != ".."}
         modules = await asyncio.gather(
             *(
                 self._module(children.get(path), path, oid, path in dirty)
-                for path, oid in links.items()
+                for path, oid in index.links.items()
             )
         )
         for module in modules:
             version.update(module.head.encode())
-        urls = _remote_urls(remotes)
+        urls = git_parsing.remote_urls(remotes)
         try:
             deadline = time.monotonic() + 15
             async with asyncio.timeout(deadline - time.monotonic()):
@@ -871,24 +619,20 @@ class GitStudioService:
         return GitStatus(
             root=str(root),
             version=version.hexdigest(),
-            head=head,
-            branch=branch,
-            upstream=info.get("branch.upstream", ""),
+            head=tracking.head,
+            branch=tracking.branch,
+            upstream=tracking.upstream,
             upstream_remote=upstream_remote,
             upstream_branch=upstream_branch,
-            ahead=int(ahead),
-            behind=abs(int(behind)),
+            ahead=tracking.ahead,
+            behind=tracking.behind,
             operation=operation,
             files=files,
             modules=modules,
             refs=ref_list,
             remotes=list(urls),
             remote_urls=urls,
-            stashes=[
-                GitRef(oid=line.partition("\0")[0], name=line.partition("\0")[2])
-                for line in stashes.decode(errors="replace").split("\n")
-                if line
-            ],
+            stashes=git_parsing.parse_stashes(stashes),
         )
 
     async def status(self, project: str, workspace: str, query: GitQuery) -> GitStatus:
@@ -910,18 +654,7 @@ class GitStudioService:
                 "--",
                 limit=5_000_000,
             )
-            parts = iter(raw.decode(errors="replace").removesuffix("\0").split("\0"))
-            for oid, parents, author, date, subject in zip(
-                parts, parts, parts, parts, parts, strict=False
-            ):
-                if len(status.commits) == query.limit:
-                    status.more = True
-                    break
-                status.commits.append(
-                    GitCommit(
-                        oid=oid, parents=parents.split(), author=author, date=date, subject=subject
-                    )
-                )
+            status.commits, status.more = git_parsing.parse_history(raw, query.limit)
         return status
 
     async def diff(self, project: str, workspace: str, query: GitDiffQuery) -> GitDiff:
@@ -983,7 +716,7 @@ class GitStudioService:
                 patch=patch.decode(errors="replace"),
                 message=message.decode(errors="replace").strip(),
             )
-        await self._verify_links(root, await self._index(root))
+        await self._verify_links(root, git_parsing.parse_index(await self._index(root)))
         raw = await git(
             root,
             "status",
@@ -995,7 +728,7 @@ class GitStudioService:
             "--",
             path,
         )
-        _, files_changed = _parse_status(raw.decode(errors="replace"))
+        _, files_changed = git_parsing.parse_status(raw.decode(errors="replace"))
         file = next((f for f in files_changed if f.path == path), None)
         if file is None:
             raise ConflictError("변경 파일을 다시 선택하세요.")
@@ -1126,7 +859,7 @@ class GitStudioService:
     ) -> str:
         # A checkout can introduce a new .gitmodules. Let Git handle one
         # level at a time and re-discover the next level after the checkout.
-        paths = _links(await self._index(root))
+        paths = git_parsing.parse_index(await self._index(root)).links
         if not paths:
             return ""
         if depth >= 24:
@@ -1222,7 +955,7 @@ class GitStudioService:
                         limit=8_000_000,
                     )
                     try:
-                        _, current = _parse_status(latest.decode())
+                        _, current = git_parsing.parse_status(latest.decode())
                     except UnicodeError as exc:
                         raise ConflictError("UTF-8로 읽을 수 없는 파일 이름이 있습니다.") from exc
                     if {f.path for f in current if f.working == "?"} != {

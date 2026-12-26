@@ -28,6 +28,7 @@ from agent_core import (
 )
 
 from ssd_studio.agent import command_policy as command_policy_module
+from ssd_studio.agent import command_tool, terminal_input
 from ssd_studio.agent import tools as tools_module
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.terminal_input import CLEAN_LINE, TerminalInputs, TerminalLine
@@ -445,7 +446,7 @@ async def test_a_forced_command_is_not_run_when_input_was_typed_after_approval(
 async def test_evicted_approval_records_only_run_calls_that_need_no_question(
     world: World, ws: str, tool_ctx: ToolContext, risks: Any, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    monkeypatch.setattr(tools_module, "_MAX_APPROVED", 2)
+    monkeypatch.setattr(command_tool, "_MAX_APPROVED", 2)
     tool = TerminalRunTool(world.scope)
     logged = TerminalRunInput(terminal_id="t1", command=LOGGED)
     echo = TerminalRunInput(terminal_id="t1", command="echo hi")
@@ -556,6 +557,17 @@ async def test_input_that_may_not_have_been_sent_makes_the_terminal_unknown(
     assert request.force is True and request.details["사유"] == [LINE_CANCELLED]
 
 
+async def test_exec_skips_terminal_snapshots_when_no_input_is_tracked(
+    world: World, tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def unexpected_list() -> None:
+        pytest.fail("No terminal input to prune")
+
+    monkeypatch.setattr(world.terminals, "list", unexpected_list)
+    tool = ExecCommandTool(world.scope)
+    await approved_run(tool, ExecCommandInput(environment_id="ssh:lab", command="echo"), tool_ctx)
+
+
 async def test_input_sent_to_closed_terminals_is_forgotten(
     world: World, ws: str, tool_ctx: ToolContext
 ) -> None:
@@ -595,6 +607,7 @@ def test_terminal_inputs_distrust_every_terminal_when_they_overflow(
     # 넘치면 어느 것도 골라 버릴 수 없다(버린 터미널을 깨끗한 줄로 잘못 보게 된다). 모두 알 수 없는
     # 것으로 보고, 비워도 되돌리지 않는다.
     inputs.set_line("c", TerminalLine("abc"))
+    assert not inputs.has_lines
     assert "한도(2)" in caplog.text
     for terminal_id in ("a", "c", "z"):
         assert inputs.line(terminal_id).unknown is not None
@@ -866,7 +879,7 @@ async def test_sent_input_longer_than_the_limit_is_asked(world: World, ws: str) 
     ],
 )
 def test_input_units(text: str, units: list[str]) -> None:
-    assert tools_module._input_units(text) == units
+    assert terminal_input._input_units(text) == units
 
 
 @pytest.mark.parametrize(
@@ -877,6 +890,10 @@ def test_input_units(text: str, units: list[str]) -> None:
         (CLEAN_LINE, "ls\n\r", "ls\n\n", None, TerminalLine("ls\n\n")),
         (CLEAN_LINE, "ls\r\n", "ls\n", None, TerminalLine("ls\n")),
         (CLEAN_LINE, "ls", "ls", None, TerminalLine("ls")),
+        (CLEAN_LINE, "한\r\r\n글", "한\n\n글", None, TerminalLine("한\n\n글")),
+        (TerminalLine("a", "x"), "", "a", None, TerminalLine("a", "x")),
+        (CLEAN_LINE, "a\x9fb", "ab", LINE_MIXED, TerminalLine("ab", LINE_AFTER_MIXED)),
+        (CLEAN_LINE, "a\x0bb", "ab", LINE_MIXED, TerminalLine("ab", LINE_AFTER_MIXED)),
         (
             TerminalLine("cat a >\\\n"),
             "x\r",
@@ -927,13 +944,13 @@ def test_input_units(text: str, units: list[str]) -> None:
 def test_compose_input(
     before: TerminalLine, text: str, classified: str, reason: str | None, after: TerminalLine
 ) -> None:
-    composed = tools_module._compose_input(before, text)
+    composed = terminal_input.compose_input(before, text)
     assert (composed.text, composed.unknown, composed.after) == (classified, reason, after)
 
 
 def test_compose_input_keeps_the_tail_of_input_over_the_limit() -> None:
     sent = "a" * 4000 + "b" * 200
-    composed = tools_module._compose_input(TerminalLine("a" * 4000), "b" * 200)
+    composed = terminal_input.compose_input(TerminalLine("a" * 4000), "b" * 200)
     assert (composed.text, composed.unknown) == (sent, LINE_TOO_LONG)
     assert composed.after == TerminalLine(sent[-4096:], LINE_TOO_LONG)
 

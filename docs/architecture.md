@@ -372,6 +372,8 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 
 ### 5.2 공유 명령 실행
 
+`terminal/session.py`는 터미널 제어권과 명령의 실행 수명을 관리한다. `terminal/_command.py`의 `TrackedCommand`는 명령 하나의 시작·종료 표식을 추적하고 `terminal/screen.py`의 화면 이력에서 출력을 수집한다.
+
 `TerminalService.run_command(terminal_id, command, timeout)`은 `{output, exit_code, timed_out, interrupted, truncated, shell_exited, needs_user_input}`를 반환한다. `needs_user_input`은 sudo 인증 대기로 도구가 먼저 반환한 경우다. 이때 종료 코드는 없으며 타임아웃이나 취소로 처리하지 않는다. 원래 명령은 계속 추적하고 같은 명령을 재실행하지 않는다. terminal_read는 sudo 인증 대기 상태에서 추가 출력을 기다리지 않으며, 사용자가 제어 중인 에이전트 명령의 최근 상태와 확인된 종료 코드를 함께 보여 준다. `interrupted`는 명령을 입력한 뒤 사용자가 제어권을 가져간 경우다. `shell_exited`는 셸이 실행 결과를 내기 전에 끝났음을 나타낸다. 쓰기 전에 제어권을 회수하거나 셸이 끝나면 각각 `user_takeover`와 `terminal_exited` 오류를 낸다. PTY는 stdout과 stderr를 합친다. 산출물 탭은 `run_command`를 거부한다(`not_shell_terminal`).
 
 Studio가 시작한 셸의 OSC 133 통합은 `A`(프롬프트), `C`(명령 시작), `D`(종료와 가능한 경우 종료 코드)를 읽는다. `sds` 속성으로 셸과 실행을 연결한다. 프롬프트 훅의 순번과 Studio가 입력한 명령의 실행 ID를 구별한다. 범위가 맞지 않는 표식, 이미 지난 프롬프트와 실행, 시작이 확인되지 않은 종료는 실행 결과로 쓰지 않는다. 화면 파서는 BEL과 ST 종결 및 PTY 청크 분할을 처리한다. `Terminal.shell_command`는 확인한 사용자 또는 Studio 명령의 출처, 상태, 종료 코드를 WebSocket `state`와 REST에서 제공한다. 시한 초과·제어권 회수 이후의 표식은 이미 보고한 결과를 바꾸지 않는다.
@@ -541,6 +543,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 ## 6. Agent 연동
 
+`frontend/src/components/agent/AgentChat.tsx`는 대화 패널을 구성한다. 같은 디렉터리의 `useAgentChatClient.ts`는 HTTP 요청과 실행 이벤트를 처리하고, `useAgentRuntime.tsx`는 제공자별 모델 목록과 저장된 실행 옵션을 동기화한다.
+
 - `이번 대화 $`는 같은 워크스페이스·제공자의 같은 대화에서 agent-loom이 보고한 비용을 누적한다. SQLite에 비용 이벤트를 먼저 저장해 재시작 후 복원하고, 재연결 시 이미 저장된 비용은 다시 더하지 않는다. 비용을 보고하지 않는 실행은 기존 합계를 유지한다.
 - Claude 채팅에는 대화 비용과 별도로 GatewayCLI 사용액과 한도를 `$12.34/$50.00(25%)` 형식으로 표시한다. 인증된 `GET /api/studio/agent/gateway-budget`는 Windows Studio 서버에 설치된 `C:\Program Files\GatewayCLI\statusline.exe`에 빈 JSON 객체를 보내고, 상태줄에서 이 형식으로 단독 표시된 필드만 읽어 `{used_usd, limit_usd, used_percent}`로 돌려준다. 파일이 없거나 해당 필드를 읽지 못하면 `null`이며 화면에는 표시하지 않는다. 실행 경로와 입력은 고정이며 상태줄 원문은 노출하지 않는다. 조회 결과는 서버 프로세스에서 15초 재사용하며, 활성 Claude 채팅은 열릴 때와 30초 간격으로 조회한다.
 - 채팅 입력창 위의 컨텍스트 표시에는 agent-loom의 공통 미터를 사용한다. 주 모델의 최근 호출 사용량과 한도(`context_usage` 또는 모델 설정), Local LLM의 입력 예산이 있으면 해당 기준의 사용 비율을 막대와 백분율로 표시한다. 마우스를 올리면 `컨텍스트 35.7k 토큰`처럼 사용량을 보여 준다. 한도를 알 수 없으면 토큰 수만 표시한다. Codex는 SDK가 보고한 한도를 쓰며 보조 요약 호출은 반영하지 않는다. Claude는 SDK 결과에 주 모델의 한도가 없으면 같은 턴의 `Stop` 훅에 실린 한도를 쓴다.
@@ -597,6 +601,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - Codex와 Claude는 에이전트와 대화의 헤더, 작업 메뉴, 모델 선택에서 브랜드 아이콘을 표시한다. 아이콘은 로컬 에셋으로 제공하며, 이름과 실행 상태도 텍스트로 표시한다. chat-ui의 `ChatPanel.titleIcon`과 `RuntimeProviderGroup.icon`·`RuntimeProviderChoice.icon`은 호스트에서 선택적으로 전달하는 장식 이미지다. [Codex 앱 아이콘 출처](https://github.com/errhythm/ccswap/blob/main/docs/provider-logos.md), [Anthropic 미디어 자료](https://www.anthropic.com/press-kit)
 
 ### 6.1 Agent Tool
+
+`agent/tools.py`는 도구 등록과 개별 입력·실행을 담당한다. `agent/command_tool.py`의 `CommandTool`은 승인과 실행 직전에 같은 방식으로 `CommandCall`을 구성하고 `command_policy.py`의 판정을 적용한다. 공유 터미널 입력의 누적·제어 키 해석은 `agent/terminal_input.py`에 둔다. 승인 판정 시 `TerminalInputs.has_lines`가 참일 때만 종료된 터미널의 입력 기록을 정리한다. 기록 한도를 초과한 경우에는 정리 여부와 무관하게 모든 줄을 계속 알 수 없는 상태로 본다(7.6).
 
 `terminal_run`, `exec_command`, `artifact_run`의 `timeout_seconds`는 1~3,600초다. 생략하거나 `null`이면 대상 실행 환경이 WSL일 때 900초, 그 밖에는 120초다. 도구 실행의 바깥 한도는 결과 수집을 포함해 3,660초다. 터미널에서 시한을 넘긴 명령은 계속 실행될 수 있고 비대화형 캡처는 시한에 로컬 프로세스 종료 또는 SSH 채널 닫기를 시도한다.
 
@@ -1352,6 +1358,8 @@ DB와 Excel은 작업 대상을 선택하면 SSD와 같은 우선순위로 사�
 선택한 탭 또는 행의 초점을 이어 간다. 직접 조회는 중앙 작업 화면에서 수행한다.
 
 ### Git Studio
+
+`services/git_studio.py`는 저장소 경계를 확인하고 Git을 실행한다. 출력 해석은 `services/git_parsing.py`, API에 전달하는 모델은 `services/git_models.py`에 둔다. 서브모듈 경계를 검증할 때는 충돌 중인 인덱스 항목도 포함하고, 체크아웃 대상은 stage 0 항목에서만 찾는다.
 
 기존 프로젝트·Worktree 선택에 연결한다. 중앙에 저장소 경로와 원격 작업, 커밋 그래프와 파일별 diff,
 브랜치·태그·stash·서브모듈을 표시한다. 오른쪽은 변경 파일과 커밋 전용이며 에이전트는 연결하지 않는다.

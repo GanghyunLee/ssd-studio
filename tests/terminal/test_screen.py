@@ -133,6 +133,13 @@ def test_scrolling_moves_lines_to_history_and_numbers_stay_stable() -> None:
     assert dict((b, t) for b, _, t in screen.logical_lines(3, limit=1)) == {3: "line 3"}
 
 
+def test_limited_reads_preserve_wraps_across_history_and_screen() -> None:
+    screen = ScreenText(4, 2, max_history=8)
+    screen.feed("skip\r\n" * 10 + "abcdefgh\r\none\r\ntwo\r\n12345678\r\nend")
+    assert screen.logical_lines(11, limit=2) == [(10, 12, "abcdefgh"), (12, 13, "one")]
+    assert screen.logical_lines(15, limit=2) == [(14, 16, "12345678"), (16, 17, "end")]
+
+
 def test_history_is_bounded() -> None:
     screen = ScreenText(20, 4, max_history=50)
     for index in range(500):
