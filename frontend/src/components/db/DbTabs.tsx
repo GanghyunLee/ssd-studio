@@ -1,0 +1,127 @@
+import { Copy, Plus, X } from "lucide-react";
+import { useEffect, useRef, useState } from "react";
+import type { DbDraft, DbResult } from "../../api/studio";
+import { Button, IconButton } from "../ui/Button";
+import { ConfirmDialog } from "../ui/Dialog";
+import type { DbParametersMap } from "./DbParameters";
+
+const MAX_TABS = 8;
+
+export function fitsResultBudget(results: DbResult[]) {
+  let units = 0;
+  let cells = 0;
+  for (const result of results) {
+    for (const grid of [result, result.plan]) {
+      if (!grid) continue;
+      for (const column of grid.columns) units += column.length;
+      for (const row of grid.rows) {
+        cells += row.length;
+        for (const cell of row) units += cell?.length ?? 0;
+      }
+      if (cells > 1_200_000 || units > 20_000_000) return false;
+    }
+  }
+  return true;
+}
+
+interface QueryTab {
+  id: number;
+  sql: string;
+  values: DbParametersMap;
+  draft: DbDraft | null;
+  error: unknown;
+  result: {
+    draftId: string;
+    data: DbResult;
+    table?: string;
+    executedSql: string;
+    edited: boolean;
+    previous?: boolean;
+  } | null;
+}
+
+function newTab(id: number, sql = "", draft: DbDraft | null = null): QueryTab {
+  return { id, sql, draft, values: {}, error: null, result: null };
+}
+
+export function useDbTabs() {
+  const nextId = useRef(2);
+  const [tabs, setTabs] = useState(() => [newTab(1)]);
+  const [selected, select] = useState(1);
+  const [pending, setPending] = useState("");
+  const tab = tabs.find((item) => item.id === selected)!;
+
+  // An async response belongs to the original tab, even after a re-render.
+  function update(patch: Partial<Omit<QueryTab, "id">>) {
+    setTabs((current) => current.map((item) => item.id === selected ? { ...item, ...patch } : item));
+  }
+
+  function open(sql = "", draft: DbDraft | null = null) {
+    if (tabs.length >= MAX_TABS) {
+      if (draft) {
+        setPending(sql);
+        return;
+      }
+      update({ error: new Error(`SQL 탭은 최대 ${MAX_TABS}개입니다. 다른 탭을 닫고 다시 시도하세요.`) });
+      return;
+    }
+    const added = newTab(nextId.current++, sql, draft);
+    setTabs((current) => [...current, added]);
+    select(added.id);
+  }
+
+  function close(id: number) {
+    const index = tabs.findIndex((item) => item.id === id);
+    const remaining = tabs.filter((item) => item.id !== id);
+    if (!remaining.length) remaining.push(newTab(nextId.current++));
+    if (selected === id) select((remaining[index] ?? remaining.at(-1)!).id);
+    setTabs(remaining);
+  }
+
+  return { tabs, tab, open, close, select, update, pending, setPending };
+}
+
+export function DbTabs({ model, locked, active }: {
+  model: ReturnType<typeof useDbTabs>;
+  locked: boolean;
+  active: boolean;
+}) {
+  const { tabs, tab, open, close, select, pending, setPending } = model;
+  const [closing, setClosing] = useState<number | null>(null);
+  const current = useRef<HTMLButtonElement>(null);
+  useEffect(() => {
+    if (active) current.current?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
+  }, [tab.id, active]);
+
+  return <>
+    {pending && <div className="ss-db__toolbar-actions">
+      <span className="ss-db__hint" role="status">
+        최근 에이전트 초안이 대기 중입니다.{tabs.length >= MAX_TABS && " 탭을 하나 닫아 주세요."}
+      </span>
+      <Button size="sm" disabled={locked || tabs.length >= MAX_TABS} onClick={() => {
+        open(pending);
+        setPending("");
+      }}>대기 초안 열기</Button>
+    </div>}
+    <div className="ss-db-tabs">
+      <div className="ss-db-tabs__list" role="group" aria-label="SQL 탭">
+        {tabs.map((item) => <div key={item.id} className="ss-db-tabs__item" data-selected={tab.id === item.id}>
+          <button type="button" aria-pressed={tab.id === item.id} disabled={locked}
+            ref={tab.id === item.id ? current : null} onClick={() => select(item.id)}
+            title={item.sql.slice(0, 160) || "빈 SQL 탭"}>
+            SQL {item.id}
+            {item.result && <span>{item.result.data.rows.length.toLocaleString("ko-KR")}행</span>}
+          </button>
+          <IconButton size="sm" disabled={locked} label={`SQL ${item.id} 닫기`} icon={<X size={13} aria-hidden />}
+            onClick={() => item.sql.trim() || item.result ? setClosing(item.id) : close(item.id)} />
+        </div>)}
+      </div>
+      <IconButton label="새 SQL 탭" disabled={locked} icon={<Plus size={16} aria-hidden />} onClick={() => open()} />
+      <IconButton label="SQL 복제" title="SQL만 새 탭으로 복제" disabled={locked || !tab.sql.trim()}
+        icon={<Copy size={15} aria-hidden />} onClick={() => open(tab.sql)} />
+      {active && closing !== null && <ConfirmDialog title={`SQL ${closing} 닫기`} tone="danger"
+        message="이 탭의 SQL과 입력값, 조회 결과를 지울까요? 저장한 즐겨찾기는 유지됩니다."
+        confirmLabel="탭 닫기" onConfirm={() => { if (!locked) close(closing); }} onClose={() => setClosing(null)} />}
+    </div>
+  </>;
+}

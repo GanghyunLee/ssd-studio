@@ -21,14 +21,18 @@ from ssd_studio.services.db_export import ExportFormat, ExportJob, ExportStatus
 from ssd_studio.services.db_models import (
     DbColumns,
     DbEngine,
+    DbFavorite,
+    DbFavoriteInput,
     DbIndexes,
     DbNetwork,
+    DbParameter,
     DbRelations,
     DbResult,
     DbSchema,
     DbSourceEdit,
     DbSourceInput,
     DbSourceSettings,
+    StoredDbFavorite,
     StoredDbSource,
 )
 from ssd_studio.services.state import StateStore, StudioState
@@ -155,6 +159,60 @@ class DbService:
     def remove(self, key: str) -> None:
         self._persist(self._stored(key), None, None)
 
+    def favorites(self, key: str) -> list[DbFavorite]:
+        source = self._stored(key)
+        return [
+            item.favorite
+            for item in self._state.snapshot().db_favorites
+            if item.source_id == source.id
+        ]
+
+    def save_favorite(
+        self, key: str, body: DbFavoriteInput, favorite_id: str | None = None
+    ) -> DbFavorite:
+        source = self._stored(key)
+        favorite = DbFavorite(id=favorite_id or uuid4().hex, **body.model_dump())
+
+        def mutate(state: StudioState) -> None:
+            count = 0
+            index = None
+            for i, item in enumerate(state.db_favorites):
+                if item.source_id != source.id:
+                    continue
+                count += 1
+                current = item.favorite
+                if current.id == favorite_id:
+                    index = i
+                elif (
+                    current.name.casefold() == body.name.casefold()
+                    and current.folder.casefold() == body.folder.casefold()
+                ):
+                    raise ConflictError("이 폴더에 같은 이름의 즐겨찾기가 있습니다.")
+            record = StoredDbFavorite(source_id=source.id, favorite=favorite)
+            if index is not None:
+                state.db_favorites[index] = record
+            elif favorite_id is not None:
+                raise NotFoundError("즐겨찾기를 찾을 수 없습니다.")
+            elif count >= 200:
+                raise ConflictError("소스별로 즐겨찾기를 최대 200개까지 저장할 수 있습니다.")
+            else:
+                state.db_favorites.append(record)
+
+        self._state.update(mutate)
+        return favorite
+
+    def remove_favorite(self, key: str, favorite_id: str) -> None:
+        source = self._stored(key)
+
+        def mutate(state: StudioState) -> None:
+            for index, item in enumerate(state.db_favorites):
+                if item.source_id == source.id and item.favorite.id == favorite_id:
+                    state.db_favorites.pop(index)
+                    return
+            raise NotFoundError("즐겨찾기를 찾을 수 없습니다.")
+
+        self._state.update(mutate)
+
     def _persist(
         self,
         previous: StoredDbSource | None,
@@ -198,6 +256,10 @@ class DbService:
                     self._credentials.delete(previous)
                     removed = old_password
                 sources.pop(index)
+                if stored is None:
+                    state.db_favorites = [
+                        item for item in state.db_favorites if item.source_id != previous.id
+                    ]
             if stored:
                 sources.insert(index, stored)
 
@@ -331,7 +393,14 @@ class DbService:
             self._source(source_id), partial(db_driver.inspect_relations, table=table)
         )
 
-    async def draft(self, source_id: str, sql: str, *, export: bool = False) -> DbDraft:
+    async def draft(
+        self,
+        source_id: str,
+        sql: str,
+        *,
+        export: bool = False,
+        parameters: dict[str, DbParameter] | None = None,
+    ) -> DbDraft:
         source = self._source(source_id)
         if not sql.strip() or len(sql) > 16000:
             raise InvalidRequestError("SQL은 1~16,000자로 입력하세요.")
@@ -339,6 +408,8 @@ class DbService:
             validate = (
                 partial(db_driver.validate_sql, export=True) if export else db_driver.validate_sql
             )
+            if parameters:
+                validate = partial(validate, parameters=parameters)
             checked = await asyncio.to_thread(validate, source.engine, sql)
         except StudioError:
             raise
@@ -349,7 +420,7 @@ class DbService:
             id=uuid4().hex,
             source_id=source_id,
             sql=checked,
-            input_sql=sql if not export and checked != sql else None,
+            input_sql=sql if parameters or (not export and checked != sql) else None,
         )
         drafts = self._export_drafts if export else self._drafts
         if len(drafts) >= 64:

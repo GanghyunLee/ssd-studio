@@ -68,6 +68,70 @@ async def _register(client: httpx.AsyncClient, settings: dict[str, Any] = SOURCE
     return (await client.post(SOURCES, json=settings)).raise_for_status().json()["id"]
 
 
+async def test_favorites_scoped_to_registered_source(world: World) -> None:
+    async with running_studio(world) as studio, studio.client() as client:
+        source = await _register(client)
+        other = await _register(client, SOURCE | {"name": "Orders"})
+        path = f"{SOURCES}/{source}/favorites"
+        second = f"{SOURCES}/{other}/favorites"
+        body = {"name": "Serial", "folder": "QA", "sql": "SELECT * FROM orders WHERE id=:id"}
+        async with studio.client(login=False) as anonymous:
+            assert (await anonymous.get(path)).status_code == 401
+            assert (await anonymous.post(path, json=body)).status_code == 401
+        for bad in ({"name": " "}, {"sql": "\t"}, {"sql": "x" * 16001}, {"parameters": {}}):
+            assert (await client.post(path, json=body | bad)).status_code == 422
+        first = (await client.post(path, json=body)).raise_for_status().json()
+        assert first == {**body, "id": first["id"]}
+        assert (await client.post(path, json=body | {"name": " serial "})).status_code == 409
+        assert (await client.get(second)).json() == []
+        invalid = f"{second}/{first['id']}"
+        assert (await client.put(invalid, json=body)).status_code == 404
+        assert (await client.delete(invalid)).status_code == 404
+        edited = body | {"name": "ID", "folder": "", "sql": SQL}
+        result = await client.put(f"{path}/{first['id']}", json=edited)
+        assert result.json() == {**edited, "id": first["id"]}
+        saved = DbService(Mock(), StateStore(world.services.state.path))
+        assert [item.model_dump() for item in saved.favorites(source)] == [result.json()]
+        rename = await client.put(f"{SOURCES}/{source}", json=SETTINGS | {"name": "Reports"})
+        updated = rename.raise_for_status().json()["id"]
+        assert (await client.get(path)).status_code == 404
+        current = f"{SOURCES}/{updated}/favorites"
+        listing = await client.get(current)
+        assert listing.headers["cache-control"] == "no-store"
+        assert listing.json() == [result.json()]
+        extra = (await client.post(second, json=body)).raise_for_status().json()
+        assert (await client.delete(f"{SOURCES}/{updated}")).status_code == 204
+        assert (await client.get(second)).json() == [extra]
+        assert (await client.delete(f"{second}/{extra['id']}")).status_code == 204
+        assert not StateStore(world.services.state.path).snapshot().db_favorites
+
+
+async def test_parameterized_drafts_keep_the_template_and_execute_only_the_approved_sql(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    execute = Mock(return_value=DbResult(columns=["id"], rows=[["123"]], truncated=False))
+    monkeypatch.setattr(db_driver, "execute_query", execute)
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client)
+        sql = "SELECT id FROM orders WHERE code = :code"
+        body = {
+            "source_id": key,
+            "sql": sql,
+            "parameters": {"code": {"type": "text", "value": "001"}},
+        }
+        draft = (await client.post(f"{API}/drafts", json=body)).raise_for_status().json()
+        export = (await client.post(f"{API}/export-drafts", json=body)).raise_for_status().json()
+        execute.assert_not_called()
+        assert draft["input_sql"] == export["input_sql"] == sql
+        assert export["sql"] == "SELECT id FROM orders WHERE code = '001'"
+        assert draft["sql"] == export["sql"] + " LIMIT 1001"
+        approval = {"source_id": key, "draft_id": draft["id"], "confirmed": True}
+        (await client.post(f"{API}/execute", json=approval)).raise_for_status()
+        assert execute.call_args.kwargs["sql"] == draft["sql"]
+        assert (await client.post(f"{API}/execute", json=approval)).status_code == 404
+        execute.assert_called_once()
+
+
 async def test_cancel_queued_export_releases_source_before_a_slot_opens(
     world: World, tmp_path: Path
 ) -> None:

@@ -1,0 +1,38 @@
+.ss-db-library__tools {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+}
+
+.ss-db-library__tools > :first-child {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ss-db-library__tools select {
+  max-width: min(13rem, 100%);
+}
+
+.ss-db-library__list {
+  list-style: none;
+  padding: 0;
+  margin: 0;
+  min-height: 0;
+  overflow: auto;
+}
+
+.ss-db-library__list li + li {
+  margin-top: var(--ss-space-4);
+}
+
+.ss-db-library__list pre {
+  margin-top: var(--ss-space-1);
+  max-height: 7em;
+}
+
+.ss-db-library__sql {
+  font-family: var(--ss-font-mono);
+  resize: vertical;
+}

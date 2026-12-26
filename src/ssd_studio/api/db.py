@@ -7,7 +7,10 @@ from ssd_studio.services.db import DbDraft, DbService, DbSource
 from ssd_studio.services.db_export import ExportFormat, ExportStatus
 from ssd_studio.services.db_models import (
     DbColumns,
+    DbFavorite,
+    DbFavoriteInput,
     DbIndexes,
+    DbParameter,
     DbRelations,
     DbResult,
     DbSchema,
@@ -37,6 +40,7 @@ class _Table(_Target):
 
 class _Draft(_Target):
     sql: str = Field(min_length=1, max_length=16000)
+    parameters: dict[str, DbParameter] | None = Field(default=None, max_length=32)
 
 
 class _Approval(_Target):
@@ -84,6 +88,24 @@ def db_router(db: DbService) -> APIRouter:
         db.remove(source_id)
         return Response(status_code=204)
 
+    @router.get("/sources/{source_id}/favorites")
+    async def favorites(source_id: str, response: Response) -> list[DbFavorite]:
+        response.headers["Cache-Control"] = "no-store"
+        return db.favorites(source_id)
+
+    @router.post("/sources/{source_id}/favorites")
+    async def add_favorite(source_id: str, body: DbFavoriteInput) -> DbFavorite:
+        return db.save_favorite(source_id, body)
+
+    @router.put("/sources/{source_id}/favorites/{favorite_id}")
+    async def edit_favorite(source_id: str, favorite_id: str, body: DbFavoriteInput) -> DbFavorite:
+        return db.save_favorite(source_id, body, favorite_id)
+
+    @router.delete("/sources/{source_id}/favorites/{favorite_id}", status_code=204)
+    async def delete_favorite(source_id: str, favorite_id: str) -> Response:
+        db.remove_favorite(source_id, favorite_id)
+        return Response(status_code=204)
+
     @router.post("/test")
     async def test(body: DbSourceInput) -> dict[str, bool]:
         await db.test(body)
@@ -111,10 +133,11 @@ def db_router(db: DbService) -> APIRouter:
 
     @router.post("/drafts")
     async def draft(body: _Draft) -> DbDraft:
-        return await db.draft(body.source_id, body.sql)
+        return await db.draft(body.source_id, body.sql, parameters=body.parameters)
 
     @router.get("/drafts/{draft_id}")
-    async def get_draft(draft_id: str) -> DbDraft:
+    async def get_draft(draft_id: str, response: Response) -> DbDraft:
+        response.headers["Cache-Control"] = "no-store"
         return db.get_draft(draft_id)
 
     @router.post("/execute")
@@ -125,7 +148,7 @@ def db_router(db: DbService) -> APIRouter:
 
     @router.post("/export-drafts")
     async def export_draft(body: _Draft) -> DbDraft:
-        return await db.draft(body.source_id, body.sql, export=True)
+        return await db.draft(body.source_id, body.sql, export=True, parameters=body.parameters)
 
     @router.post("/exports", status_code=202)
     async def start_export(body: _Export) -> ExportStatus:

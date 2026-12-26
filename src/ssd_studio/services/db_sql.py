@@ -2,14 +2,17 @@
 
 import re
 from collections.abc import Callable
+from datetime import date
+from typing import ClassVar
 
 import sqlglot
-from sqlglot import exp
+from sqlglot import TokenType, exp
+from sqlglot.generators.oracle import OracleGenerator
 from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from ssd_studio.errors import InvalidRequestError
-from ssd_studio.services.db_models import DbEngine
+from ssd_studio.services.db_models import DbEngine, DbParameter
 
 MAX_ROWS = 1_000
 # Prefer a short, explicit grammar over categorizing every vendor extension.
@@ -89,14 +92,82 @@ def _invalid() -> InvalidRequestError:
     )
 
 
-def _parse(engine: DbEngine, sql: str) -> exp.Select:
+def _literal(parameter: DbParameter) -> exp.Expr:
+    value = parameter.value
+    if parameter.type == "text":
+        return exp.Literal.string(value)
+    if parameter.type == "date":
+        if not re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", value):
+            raise _invalid()
+        date.fromisoformat(value)
+        return exp.DateStrToDate(this=exp.Literal.string(value))
+    if len(value) > 64 or not re.fullmatch(r"-?[0-9]+(?:\.[0-9]+)?", value):
+        raise _invalid()
+    magnitude = exp.Literal.number(value.removeprefix("-"))
+    return exp.Neg(this=magnitude) if value.startswith("-") else magnitude
+
+
+def _placeholders(
+    engine: DbEngine, sql: str, parameters: dict[str, DbParameter]
+) -> tuple[str, dict[str, DbParameter]]:
+    """Rename only tokens, never strings. Keyword names like :from must parse too."""
+    replacements: dict[str, DbParameter] = {}
+    used: set[str] = set()
+    chunks: list[str] = []
+    start = 0
+    value_chars = 0
+    for token in sqlglot.tokenize(sql, read=engine):
+        if token.token_type != TokenType.COLON:
+            continue
+        match = re.match(r"[A-Za-z_][A-Za-z_0-9]*", sql[token.end + 1 :])
+        if not match or len(name := match.group()) > 64 or name not in parameters:
+            raise _invalid()
+        used.add(name)
+        value_chars += len(parameters[name].value)
+        if value_chars > 16_384:
+            raise _invalid()
+        key = f"dbp{len(replacements)}"
+        replacements[key] = parameters[name]
+        chunks.extend((sql[start : token.end + 1], key))
+        start = token.end + 1 + len(name)
+    if used != parameters.keys() or len(used) > 32:
+        raise _invalid()
+    chunks.append(sql[start:])
+    return "".join(chunks), replacements
+
+
+def _bind(query: exp.Select, replacements: dict[str, DbParameter]) -> None:
+    # Identifiers, table names, aliases and structural arguments must never be supplied.
+    for node in list(query.find_all(exp.Placeholder)):
+        value: exp.Expr = node
+        while isinstance(value.parent, exp.Paren):
+            value = value.parent
+        if not (
+            isinstance(value.parent, (exp.Binary, exp.Between, exp.In, exp.Neg, exp.Func))
+            or (isinstance(value.parent, exp.Select) and value.arg_key == "expressions")
+            or (isinstance(value.parent, exp.Alias) and value.arg_key == "this")
+        ):
+            raise _invalid()
+        node.replace(_literal(replacements.pop(node.name)))
+    if replacements:
+        raise _invalid()
+
+
+def _parse(
+    engine: DbEngine, sql: str, parameters: dict[str, DbParameter] | None = None
+) -> exp.Select:
     if not re.match(r"(?i)^(select|with)\b", sql) or any(
         mark in sql for mark in (";", "/*", "--", "#", "\\", "\x00")
     ):
         raise _invalid()
+    replacements: dict[str, DbParameter] = {}
+    if parameters:
+        sql, replacements = _placeholders(engine, sql, parameters)
     statements = sqlglot.parse(sql, read=engine)
     if len(statements) != 1 or not isinstance(query := statements[0], exp.Select):
         raise _invalid()
+    if replacements:
+        _bind(query, replacements)
     for node in query.walk():
         if node.key not in _ALLOWED or node.comments:
             raise _invalid()
@@ -135,6 +206,29 @@ def _parse(engine: DbEngine, sql: str) -> exp.Select:
     return query
 
 
+class _OracleGenerator(OracleGenerator):
+    # Keep ANSI DATE literals independent of the session's NLS_CALENDAR.
+    TRANSFORMS: ClassVar = {
+        **OracleGenerator.TRANSFORMS,
+        exp.DateStrToDate: lambda self, node: f"DATE {self.sql(node, 'this')}",
+    }
+
+
+def _dual_constant(value: exp.Expr) -> bool:
+    value = value.unnest()
+    if isinstance(value, exp.Literal):
+        return True
+    if isinstance(value, exp.Neg):
+        operand = value.this.unnest()
+        return isinstance(operand, exp.Literal) and operand.is_number
+    if isinstance(value, exp.DateStrToDate) and isinstance(value.this, exp.Literal):
+        literal = value.this
+        if literal.is_string and re.fullmatch(r"[0-9]{4}-[0-9]{2}-[0-9]{2}", literal.this):
+            date.fromisoformat(literal.this)
+            return True
+    return False
+
+
 def _oracle_dual(query: exp.Select) -> None:
     """A single constant SELECT may use Oracle's own DUAL, never a local synonym."""
     for table in query.find_all(exp.Table):
@@ -145,10 +239,7 @@ def _oracle_dual(query: exp.Select) -> None:
                 or query.args.get("joins")
                 or query.args.get("with_")
                 or query.find(exp.Column, exp.Star, exp.Subquery)
-                or any(
-                    not isinstance(projection.unalias(), exp.Literal)
-                    for projection in query.expressions
-                )
+                or any(not _dual_constant(item.unalias()) for item in query.expressions)
             ):
                 raise _invalid()
             table.set("db", exp.to_identifier("SYS"))
@@ -237,12 +328,18 @@ def check_oracle_references(sql: str, load: Callable[[list[str]], dict[str, set[
         outputs[scope] = _oracle_scope(scope, tables, outputs)
 
 
-def validate_sql(engine: DbEngine, sql: str, *, export: bool = False) -> str:
+def validate_sql(
+    engine: DbEngine,
+    sql: str,
+    *,
+    export: bool = False,
+    parameters: dict[str, DbParameter] | None = None,
+) -> str:
     """Only interactive grids need the overflow probe. Keep explicit export limits."""
     if len(sql) > 16_384:
         raise _invalid()
     try:
-        query = _parse(engine, sql.strip().removesuffix(";").strip())
+        query = _parse(engine, sql.strip().removesuffix(";").strip(), parameters)
         if engine == "oracle":
             _oracle_dual(query)
         limit = query.args.get("limit")
@@ -260,7 +357,14 @@ def validate_sql(engine: DbEngine, sql: str, *, export: bool = False) -> str:
             raise _invalid()
         if not export and (not count or int(count.this) > MAX_ROWS + 1):
             query = query.limit(MAX_ROWS + 1)
-        rendered = query.sql(dialect=engine, unsupported_level=sqlglot.ErrorLevel.RAISE)
+        if engine == "oracle":
+            rendered = _OracleGenerator(
+                dialect=engine, unsupported_level=sqlglot.ErrorLevel.RAISE
+            ).generate(query)
+        else:
+            rendered = query.sql(dialect=engine, unsupported_level=sqlglot.ErrorLevel.RAISE)
+        if len(rendered) > 16_384:
+            raise _invalid()
         # Dialect generators can rewrite expressions. Recheck the actual bytes
         # to be submitted, including generated identifiers and function calls.
         _parse(engine, rendered)

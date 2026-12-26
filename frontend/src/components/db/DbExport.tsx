@@ -9,6 +9,7 @@ import { cleanPath } from "../paths";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
+import type { DbParametersMap } from "./DbParameters";
 
 export interface ExportTable {
   name: string;
@@ -25,11 +26,12 @@ function tableSql(source: DbSource, table: ExportTable, column: string, year: st
   return `${select} WHERE ${field} >= DATE '${year}-01-01' AND ${field} < DATE '${Number(year) + 1}-01-01'`;
 }
 
-export function DbExportDialog({ source, label, table, sql, onClose, onStarted, onStartError }: {
+export function DbExportDialog({ source, label, table, sql, parameters, onClose, onStarted, onStartError }: {
   source: DbSource;
   label: string;
   table: ExportTable | null;
   sql: string;
+  parameters?: DbParametersMap;
   onClose: () => void;
   onStarted: (job: DbExportStatus) => void;
   onStartError: () => void;
@@ -48,7 +50,7 @@ export function DbExportDialog({ source, label, table, sql, onClose, onStarted, 
   const dates = table?.columns.filter(({ type }) => /^(date|datetime|timestamp)\b/i.test(type)) ?? [];
   const input = table ? tableSql(source, table, column, year) : sql;
   const draft = useResource(input, async (signal) => {
-    const next = await api.createDbExportDraft(source.id, input!, signal);
+    const next = await api.createDbExportDraft(source.id, input!, signal, parameters);
     if (next.source_id !== source.id) throw new Error("선택한 소스의 SQL을 다시 확인하세요.");
     return next;
   });

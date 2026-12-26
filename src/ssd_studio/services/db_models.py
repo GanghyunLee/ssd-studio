@@ -12,6 +12,13 @@ DbEngine = Literal["mysql", "oracle"]
 DbPassword = Annotated[SecretStr, Field(max_length=4096)]
 
 
+class DbParameter(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    type: Literal["text", "number", "date"]
+    value: str = Field(min_length=1, max_length=2000, repr=False)
+
+
 class DbSourceSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -56,6 +63,37 @@ class DbSourceSettings(BaseModel):
 class StoredDbSource(DbSourceSettings):
     id: str = Field(min_length=1)
     revision: int = Field(ge=1, strict=True)
+
+
+class DbFavoriteInput(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    name: str = Field(min_length=1, max_length=128)
+    folder: str = Field(max_length=128)
+    sql: str = Field(min_length=1, max_length=16000, repr=False)
+
+    @field_validator("name", "folder")
+    @classmethod
+    def _label(cls, value: str) -> str:
+        if value and (not value.isprintable() or not value.strip()):
+            raise ValueError("이름과 폴더를 확인하세요.")
+        return value.strip()
+
+    @field_validator("sql")
+    @classmethod
+    def _sql(cls, value: str) -> str:
+        if not value.strip() or "\0" in value:
+            raise ValueError("SQL을 확인하세요.")
+        return value
+
+
+class DbFavorite(DbFavoriteInput):
+    id: str = Field(min_length=1)
+
+
+class StoredDbFavorite(BaseModel):
+    source_id: str = Field(min_length=1)
+    favorite: DbFavorite
 
 
 class DbSourceInput(DbSourceSettings):

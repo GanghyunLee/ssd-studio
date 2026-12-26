@@ -34,6 +34,7 @@
 0.0.2부터 Codex SDK 채팅과 Worktree 변경분 검토를 지원한다. Windows 내장 창, `sds` 조회 CLI와 [격리된 QEMU 가상 머신](#격리된-qemu-가상-머신)도 제공한다. [SSD 동결건조](#ssd-동결건조)로 NVMe 관리 명령 응답을 저장하고 재현할 수 있다.
 
 **[DB Studio](docs/db-studio.md)**에서 프로젝트 없이도 MySQL·Oracle 테이블을 이름이나 열 이름으로 찾고 설명, 키, 인덱스와 외래 키 관계를 확인할 수 있다. SQL은 검토 후 승인하면 읽기 전용으로 실행된다. Windows ZIP에 두 드라이버가 포함된다.
+[여러 SQL 탭](docs/db-studio.md#sql-탭과-자주-쓰는-조회)에서 이력과 즐겨찾기를 열고 파라미터를 입력해 조회한다. 결과를 탭끼리 비교하거나 막대 차트·피벗·통계로 볼 수 있다.
 
 **Excel Studio는 실험 중이다.** Windows에서 사용자가 이미 열어 둔 통합 문서를 대상으로 한다.
 Excel 탭에서 **열린 문서 찾기**를 눌러 연결한다. [사용 방법과 사내 DRM 검증 절차](docs/excel-studio.md)를 참고한다.

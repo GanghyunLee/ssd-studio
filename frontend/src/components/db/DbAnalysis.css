@@ -1,0 +1,64 @@
+.ss-db-analysis {
+  display: grid;
+  grid-template-columns: minmax(0, 1fr);
+  gap: var(--ss-space-3);
+  font-size: var(--ss-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ss-db-analysis .ss-select {
+  width: 100%;
+  min-width: 0;
+}
+
+.ss-db-analysis__keys {
+  display: flex;
+  flex-wrap: wrap;
+  gap: var(--ss-space-2) var(--ss-space-3);
+  align-items: center;
+  padding: var(--ss-space-2);
+  max-height: 120px;
+  overflow: auto;
+  background: var(--ss-bg);
+  border-radius: var(--ss-radius);
+}
+
+.ss-db-analysis__keys label {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-1);
+}
+
+.ss-db-analysis [data-change="추가"] { color: var(--ss-success); }
+.ss-db-analysis [data-change="삭제"] { color: var(--ss-danger); }
+.ss-db-analysis [data-change="변경"] { color: var(--ss-accent); }
+.ss-db-analysis__changed { background: var(--ss-accent-soft); }
+.ss-db-analysis__changed del { color: var(--ss-text-muted); }
+.ss-db-analysis__changed ins { font-weight: 650; }
+.ss-db-analysis .ss-db__result-table th { z-index: 1; }
+
+.ss-db-analysis .ss-db-analysis__bars {
+  width: 55%;
+  min-width: 12ch;
+  vertical-align: middle;
+}
+
+.ss-db-analysis__bars div {
+  position: relative;
+  height: 1.15em;
+}
+
+.ss-db-analysis__bars span,
+.ss-db-analysis__bars i {
+  position: absolute;
+  height: 100%;
+  border-radius: 2px;
+  background: var(--ss-accent);
+}
+
+.ss-db-analysis__bars span {
+  width: 1px;
+  background: var(--ss-text-muted);
+}
+
+.ss-db-analysis__bars i[data-negative="true"] { background: var(--ss-warning); }

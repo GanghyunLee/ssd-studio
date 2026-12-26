@@ -101,6 +101,13 @@ interface ExcelUndoStatus {
 
 export type DbEngine = "mysql" | "oracle";
 
+export interface DbFavorite {
+  id: string;
+  name: string;
+  folder: string;
+  sql: string;
+}
+
 export interface DbSource {
   id: string;
   credential_status: "saved" | "session" | "missing";
@@ -162,6 +169,8 @@ export interface DbRelations {
   relations: { table: string; column: string; referenced_table: string; referenced_column: string }[];
   truncated: boolean;
 }
+
+export type DbParametersMap = Record<string, { type: "text" | "number" | "date"; value: string }>;
 
 export interface DbDraft {
   id: string;
@@ -283,6 +292,14 @@ export function createStudioApi(http: HttpClient) {
     updateDbSource: (id: string, input: DbSourceEdit) =>
       http.put<DbSource>(`/db/sources/${seg(id)}`, input),
     deleteDbSource: (id: string) => http.delete(`/db/sources/${seg(id)}`),
+    listDbFavorites: (id: string, signal?: AbortSignal) =>
+      http.get<DbFavorite[]>(`/db/sources/${seg(id)}/favorites`, { signal }),
+    addDbFavorite: (id: string, input: Omit<DbFavorite, "id">) =>
+      http.post<DbFavorite>(`/db/sources/${seg(id)}/favorites`, input),
+    editDbFavorite: (id: string, favoriteId: string, input: Omit<DbFavorite, "id">) =>
+      http.put<DbFavorite>(`/db/sources/${seg(id)}/favorites/${seg(favoriteId)}`, input),
+    deleteDbFavorite: (id: string, favoriteId: string) =>
+      http.delete(`/db/sources/${seg(id)}/favorites/${seg(favoriteId)}`),
     inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal, search?: string) =>
       http.post<DbSchema>("/db/schema", { source_id: sourceId, table, search }, { signal }),
     searchDbColumns: (sourceId: string, search: string, signal?: AbortSignal) =>
@@ -293,11 +310,11 @@ export function createStudioApi(http: HttpClient) {
       http.post<DbDraft>("/db/preview", { source_id: sourceId, table }, { signal }),
     inspectDbRelations: (sourceId: string, signal?: AbortSignal) =>
       http.post<DbRelations>("/db/relations", { source_id: sourceId }, { signal }),
-    createDbDraft: (sourceId: string, sql: string, signal?: AbortSignal) =>
-      http.post<DbDraft>("/db/drafts", { source_id: sourceId, sql }, { signal }),
+    createDbDraft: (sourceId: string, sql: string, signal?: AbortSignal, parameters?: DbParametersMap) =>
+      http.post<DbDraft>("/db/drafts", { source_id: sourceId, sql, parameters }, { signal }),
     getDbDraft: (id: string, signal?: AbortSignal) => http.get<DbDraft>(`/db/drafts/${seg(id)}`, { signal }),
-    createDbExportDraft: (sourceId: string, sql: string, signal?: AbortSignal) =>
-      http.post<DbDraft>("/db/export-drafts", { source_id: sourceId, sql }, { signal }),
+    createDbExportDraft: (sourceId: string, sql: string, signal?: AbortSignal, parameters?: DbParametersMap) =>
+      http.post<DbDraft>("/db/export-drafts", { source_id: sourceId, sql, parameters }, { signal }),
     startDbExport: (sourceId: string, draftId: string, format: DbExportStatus["format"], folder: string) =>
       http.post<DbExportStatus>("/db/exports", { source_id: sourceId, draft_id: draftId, confirmed: true, format, folder }),
     getDbExport: (sourceId: string, signal?: AbortSignal) =>

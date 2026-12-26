@@ -1,9 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { useAgentProviders } from "../../state/catalog";
 import { jsonResponse, renderStudio, workspaceFixture } from "../../test/harness";
+import { fitsResultBudget, useDbTabs } from "./DbTabs";
 import { DbWorkspace } from "./DbWorkspace";
 
 const base = "/api/studio/db";
@@ -53,6 +54,153 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("retains the latest agent template for fresh validation when all tabs are occupied", () => {
+    const { result } = renderHook(useDbTabs);
+    for (let i = 1; i < 8; i++) act(() => result.current.open("SELECT 1"));
+    const draft = { id: "one-use", source_id: first.id, sql: "SELECT 2" };
+    act(() => result.current.open(draft.sql, draft));
+    expect(result.current.tabs).toHaveLength(8);
+    expect(result.current.tab.sql).toBe("SELECT 1");
+    expect(result.current.pending).toBe("SELECT 2");
+    act(() => result.current.close(2));
+    act(() => result.current.open(result.current.pending));
+    expect(result.current.tab.sql).toBe("SELECT 2");
+    expect(result.current.tab.draft).toBeNull();
+  });
+
+  it("budgets both result and plan cells across tabs", () => {
+    const grid = { columns: ["note"], rows: Array.from({ length: 1000 }, () => ["x".repeat(2000)]), truncated: false };
+    const large = { ...grid, plan: grid };
+    expect(fitsResultBudget(Array(4).fill(large))).toBe(true);
+    expect(fitsResultBudget(Array(6).fill(large))).toBe(false);
+    const wide = { ...grid, rows: Array(1000).fill(Array(256).fill(null)) };
+    expect(fitsResultBudget(Array(3).fill({ ...wide, plan: wide }))).toBe(false);
+  });
+
+  it("keeps the last successful result on failure and refuses a ninth tab", async () => {
+    const user = userEvent.setup();
+    let id = 0;
+    renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/drafts`]: () => ({ id: String(++id), source_id: first.id, sql: "SELECT 42" }),
+      [`POST ${base}/execute`]: () => id === 1 ? { columns: ["id"], rows: [["42"]], truncated: false }
+        : jsonResponse({ error: { code: "db_error", message: "조회 실패" } }, 503),
+    } });
+    await selectSource(user);
+    const button = (name: string) => screen.getByRole("button", { name });
+    await user.type(screen.getByRole("textbox", { name: "SQL" }), "SELECT 42");
+    for (let i = 0; i < 2; i++) {
+      await user.click(button("실행 검토"));
+      await user.click(await screen.findByRole("button", { name: "조회 실행" }));
+    }
+    expect(await screen.findByRole("alert")).toHaveTextContent("조회 실패");
+    expect(screen.getByText(/이전 조회 결과를 표시/)).toBeVisible();
+    expect(screen.getByRole("cell", { name: "42" })).toBeVisible();
+    const add = button("새 SQL 탭");
+    for (let i = 0; i < 8; i++) await user.click(add);
+    expect(screen.getByRole("alert")).toHaveTextContent("최대 8개");
+    expect(button("SQL 8")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.queryByRole("button", { name: "SQL 9" })).toBeNull();
+  });
+
+  it("keeps approved results, SQL and pending drafts in separate tabs and confirms close", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/drafts`]: ({ body }: { body: { sql: string } }) =>
+        ({ id: body.sql, source_id: first.id, sql: body.sql }),
+      [`POST ${base}/execute`]: ({ body }: { body: { draft_id: string } }) =>
+        ({ columns: ["amount"], rows: [[body.draft_id.slice(7)]], truncated: false }),
+    } });
+    await selectSource(user);
+    const button = (name: string | RegExp) => screen.getByRole("button", { name });
+    const editor = () => screen.getByRole("textbox", { name: "SQL" });
+    await user.type(editor(), "SELECT 10");
+    await user.keyboard("{Control>}{Enter}{/Control}");
+    await screen.findByRole("dialog", { name: "SQL 실행 확인" });
+    expect(button("새 SQL 탭")).toBeDisabled();
+    await user.click(button("취소"));
+    await user.click(button("SQL 복제"));
+    expect(editor()).toHaveValue("SELECT 10");
+    await user.clear(editor());
+    await user.type(editor(), "SELECT 20");
+    await user.click(button("실행 검토"));
+    await user.click(await screen.findByRole("button", { name: "조회 실행" }));
+    await screen.findByRole("cell", { name: "20" });
+    await user.click(button("SQL 1"));
+    expect(editor()).toHaveValue("SELECT 10");
+    expect(screen.queryByRole("cell")).toBeNull();
+    await user.click(button("실행 검토"));
+    await user.click(button("조회 실행"));
+    await screen.findByRole("cell", { name: "10" });
+    await user.click(button("결과 비교"));
+    const comparison = screen.getByRole("dialog", { name: "결과 비교" });
+    expect(comparison).toHaveTextContent("SQL 2");
+    expect(comparison).toHaveTextContent("추가 1행");
+    expect(comparison).toHaveTextContent("삭제 1행");
+    await user.keyboard("{Escape}");
+    expect(calls.filter(({ path }) => path === `${base}/drafts`)).toHaveLength(2);
+    expect(calls.filter(({ path }) => path === `${base}/execute`).map(({ body }) => body)).toEqual([
+      { source_id: first.id, draft_id: "SELECT 20", confirmed: true },
+      { source_id: first.id, draft_id: "SELECT 10", confirmed: true },
+    ]);
+    await user.click(button("SQL 1 닫기"));
+    await user.click(button("탭 닫기"));
+    expect(editor()).toHaveValue("SELECT 20");
+    expect(screen.getByRole("cell", { name: "20" })).toBeVisible();
+    await user.click(button("새 SQL 탭"));
+    expect(editor()).toHaveValue("");
+    expect(screen.queryByRole("cell")).toBeNull();
+  });
+
+  it("invalidates a draft on parameter changes and records only the template for its source", async () => {
+    const user = userEvent.setup();
+    const sql = "SELECT :serial";
+    const makeDraft = ({ body }: { body: { parameters: { serial: { value: string } } } }) => ({
+      id: body.parameters.serial.value, source_id: first.id, sql: `SELECT '${body.parameters.serial.value}'`, input_sql: sql,
+    });
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes, [`POST ${base}/drafts`]: makeDraft, [`POST ${base}/export-drafts`]: makeDraft,
+    } });
+    const picker = await selectSource(user);
+    const button = (name: string) => screen.getByRole("button", { name });
+    const editor = () => screen.getByRole("textbox", { name: "SQL" });
+    await user.type(editor(), sql);
+    const input = screen.getByLabelText(":serial 값");
+    await user.type(input, "SN1");
+    await user.click(button("실행 검토"));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("SELECT 'SN1'");
+    await user.click(button("취소"));
+    await user.type(input, "2");
+    await user.click(button("실행 검토"));
+    expect(await screen.findByRole("dialog")).toHaveTextContent("SELECT 'SN12'");
+    await user.click(button("조회 실행"));
+    await screen.findByRole("cell", { name: "42" });
+    expect(editor()).toHaveValue(sql);
+    await user.click(button("SQL 결과 내보내기"));
+    const dialog = within(await screen.findByRole("dialog"));
+    await dialog.findByText("SELECT 'SN12'");
+    expect(calls.find(({ path }) => path === `${base}/export-drafts`)?.body).toEqual({
+      source_id: first.id, sql, parameters: { serial: { type: "text", value: "SN12" } },
+    });
+    await user.click(dialog.getByRole("button", { name: "취소" }));
+    await user.click(button("SQL 복제"));
+    expect(screen.getByLabelText(":serial 값")).toHaveValue("");
+    await user.selectOptions(picker, second.id);
+    expect(editor()).toHaveValue("");
+    await user.click(button("SQL 이력"));
+    expect(screen.getByRole("dialog")).not.toHaveTextContent(sql);
+    await user.keyboard("{Escape}");
+    await user.selectOptions(picker, first.id);
+    await user.click(button("SQL 이력"));
+    expect(screen.getByRole("dialog")).toHaveTextContent(sql);
+    expect(screen.getByRole("dialog")).not.toHaveTextContent("SN12");
+    await user.click(button("새 탭에서 열기"));
+    expect(editor()).toHaveValue(sql);
+    expect(screen.getByLabelText(":serial 값")).toHaveValue("");
+    expect(calls.filter(({ path }) => path === `${base}/execute`)).toHaveLength(1);
+  });
+
   it("asks to refresh when the export source no longer exists", async () => {
     const user = userEvent.setup();
     renderStudio(<DbHarness />, { routes: {

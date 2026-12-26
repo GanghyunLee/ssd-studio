@@ -4,6 +4,7 @@ import { isAbortError } from "../../api";
 import type { DbGrid, DbResult } from "../../api/studio";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
+import { DbAnalysis } from "./DbAnalysis";
 
 function csvField(value: string | null) {
   const cell = value ?? "";
@@ -49,7 +50,14 @@ async function download(result: DbGrid) {
   setTimeout(() => URL.revokeObjectURL(url), 0);
 }
 
-export function DbResultTable({ result, previewTable }: { result: DbResult; previewTable?: string }) {
+export function DbResultTable({ result, previewTable, active = true, others = [], executedSql, edited }: {
+  result: DbResult;
+  previewTable?: string;
+  active?: boolean;
+  others?: { id: number; label: string; result: DbResult }[];
+  executedSql?: string;
+  edited?: boolean;
+}) {
   const [saving, setSaving] = useState(false);
   const [saveError, setSaveError] = useState<unknown>(null);
 
@@ -70,8 +78,15 @@ export function DbResultTable({ result, previewTable }: { result: DbResult; prev
       <section className="ss-db__panel ss-db__results" aria-label="조회 결과">
         <header className="ss-db__panel-header">
           <h3><Table2 size={16} aria-hidden /> 조회 결과 <span>{result.rows.length.toLocaleString("ko-KR")}행</span></h3>
-          <Button size="sm" busy={saving} icon={<Download size={14} aria-hidden />} onClick={() => void save()}>CSV 저장</Button>
+          <div className="ss-db__toolbar-actions">
+            <DbAnalysis result={result} others={others} active={active} />
+            <Button size="sm" busy={saving} icon={<Download size={14} aria-hidden />} onClick={() => void save()}>CSV 저장</Button>
+          </div>
         </header>
+        {executedSql && <details className="ss-db__hint">
+          <summary>실행한 SQL{edited && " · 조회 후 편집기가 변경되었습니다"}</summary>
+          <pre className="ss-db__confirmation-sql">{executedSql}</pre>
+        </details>}
         {saveError !== null && <InlineError title="CSV를 저장하지 못했습니다" error={saveError} />}
         {result.truncated && <p role="status" className="ss-db__warning">
           행 수(최대 1,000행), 셀 또는 전체 크기 제한으로 일부 데이터가 잘렸습니다. CSV에는 표시된 데이터가 저장됩니다.

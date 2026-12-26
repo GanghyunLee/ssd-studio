@@ -124,8 +124,54 @@
   font-size: var(--ss-text-sm);
 }
 
-.ss-db__editor textarea {
-  min-height: 190px;
+.ss-db-tabs,
+.ss-db-tabs__list,
+.ss-db-tabs__item,
+.ss-db-tabs__item > button:first-child {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-1);
+}
+
+.ss-db-tabs__list {
+  flex: 1;
+  min-width: 0;
+  overflow-x: auto;
+  padding: 2px;
+}
+
+.ss-db-tabs__item {
+  padding-inline-end: var(--ss-space-1);
+  border-radius: var(--ss-radius);
+  border: 1px solid var(--ss-border);
+  background: var(--ss-bg);
+}
+
+.ss-db-tabs__item[data-selected="true"] {
+  background: var(--ss-accent-soft);
+  border-color: var(--ss-accent-border);
+  color: var(--ss-accent);
+}
+
+.ss-db-tabs__item > button:first-child {
+  padding: var(--ss-space-2);
+  font-size: var(--ss-text-sm);
+  white-space: nowrap;
+  font-weight: 600;
+  color: inherit;
+  cursor: pointer;
+  background: transparent;
+  border: none;
+}
+
+.ss-db-tabs__item > button:first-child:hover { color: var(--ss-accent); }
+.ss-db-tabs__item > button:first-child:disabled { cursor: default; opacity: .65; }
+.ss-db-tabs__item span { font-size: var(--ss-text-xs); color: var(--ss-text-muted); }
+.ss-db__results summary { cursor: pointer; }
+
+.ss-db__editor textarea.ss-db__sql {
+  min-height: 130px;
+  height: clamp(130px, 18vh, 220px);
   width: 100%;
   resize: vertical;
   background: var(--ss-bg);
