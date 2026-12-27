@@ -5,7 +5,6 @@
 
 from __future__ import annotations
 
-import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -169,103 +168,66 @@ async def test_workspace_batch_edit_uses_one_studio_approval(
 
 
 @pytest.mark.parametrize("bypass", [False, True])
-async def test_workspace_scoped_edit_approval_and_retry(
+async def test_workspace_edit_approval_and_retry(
     world: Any, tool_ctx: ToolContext, bypass: bool
 ) -> None:
     profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "nested.py"
-    original = b"x = 1\r\nif flag:\r\n    x = 1\r\n    run(x)\r\n"
-    target.write_bytes(original)
+    original = "name = “old”\r\nif flag:\r\n    x = 1  \r\n    run(x)\t\r\n"
+    target.write_bytes(original.encode())
     edits = [
-        {"old_string": "x = 1", "new_string": "x = 2", "start_line": 1},
-        {
-            "old_string": "x = 1\nrun(x)",
-            "new_string": "x = 3\nrun(x)",
-            "match_indent": True,
-            "start_line": 3,
-        },
+        {"old_string": '"old"', "new_string": '"new"'},
+        {"old_string": "    x = 1\n    run(x)", "new_string": "    x = 3\n    run(x)"},
     ]
     args = json.dumps({"path": target.name, "edits": edits})
-    call = ToolCall(id="scoped", name="fs_edit", arguments=args)
+    call = ToolCall(id="batch", name="fs_edit", arguments=args)
     channel = RecordingChannel(answer=False)
     result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
-    assert result.is_error and target.read_bytes() == original
+    assert result.is_error and target.read_bytes() == original.encode()
     [(_, details)] = channel.requests
-    assert details["start_lines"] == [1, 3]
-    assert details["match_indent"] == [False, True]
-    assert "indentation" in details["indent_note"]
+    assert details["occurrences"] == 2
     first, second = details["diff"].split("[2/2]")
-    assert "-x = 1\n+x = 2" in first and "-    x = 1\n+    x = 3\n     run(x)" in second
+    assert '-“old”\n+"new"' in first
+    assert "-    x = 1  \n-    run(x)\t\n+    x = 3\n+    run(x)" in second
     retry = RecordingChannel(answer=True)
     gate = ToolApprovalGate(mode="bypass" if bypass else "ask", approvals=retry)
     result = await executor.execute(call, tool_ctx, gate=gate)
     assert not result.is_error, result.content
     assert retry.requests == ([] if bypass else channel.requests)
-    assert target.read_bytes() == b"x = 2\r\nif flag:\r\n    x = 3\r\n    run(x)\r\n"
+    assert target.read_bytes() == b'name = "new"\r\nif flag:\r\n    x = 3\r\n    run(x)\r\n'
 
 
-async def test_workspace_revision_guards_approval_and_batch_retry(
-    world: Any, tool_ctx: ToolContext
-) -> None:
+async def test_workspace_batch_conflict_and_retry(world: Any, tool_ctx: ToolContext) -> None:
     profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "settings.ini"
-    original = b"mode   = debug\r\nworkers = 2\r\n"
-    external = original + b"extra = on\r\n"
+    original = b"mode = debug\r\nworkers = 2\r\n"
     target.write_bytes(original)
+    edits = [
+        {"old_string": "workers = 2", "new_string": "workers = 4"},
+        {"old_string": "mode = debug", "new_string": "# prod\nmode = release"},
+    ]
 
     class ConcurrentChange(RecordingChannel):
         async def request(self, tool_name: str, details: str) -> bool:
-            target.write_bytes(external)
+            target.write_bytes(original + b"extra = on\r\n")
             return await super().request(tool_name, details)
 
-    for channel, expected in [
-        (ConcurrentChange(True), original),
-        (RecordingChannel(True), external),
-    ]:
-        read = ToolCall(
-            id="read",
-            name="fs_read",
-            arguments=json.dumps({"path": target.name, "limit": 1, "include_revision": True}),
-        )
-        snapshot = await executor.execute(read, tool_ctx)
-        revision = hashlib.sha256(expected).hexdigest()
-        assert snapshot.content.startswith(f"[revision={revision}]\n")
-        arguments = {
-            "path": target.name,
-            "expected_revision": revision,
-            "edits": [
-                {"old_string": "workers = 2", "new_string": "workers = 4"},
-                {
-                    "old_string": "mode = debug",
-                    "new_string": "# prod\nmode = release",
-                    "match_whitespace": True,
-                },
-            ],
-        }
-        call = ToolCall(id="edit", name="fs_edit", arguments=json.dumps(arguments))
-        result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
-        [(name, details)] = channel.requests
-        assert name == "fs_edit" and details["expected_revision"] == revision
-        assert details["match_whitespace"] == [False, True]
-        assert "inside strings" in details["whitespace_note"]
-        if expected == original:
-            assert result.is_error and "Revision mismatch" in result.content
-            assert target.read_bytes() == external
-        else:
-            assert not result.is_error and "2->3, 1->1" in result.content
-            assert (
-                target.read_bytes() == b"# prod\r\nmode = release\r\nworkers = 4\r\nextra = on\r\n"
-            )
-            assert result.content.endswith(
-                f"[revision={hashlib.sha256(target.read_bytes()).hexdigest()}]"
-            )
+    call = ToolCall(
+        id="edit", name="fs_edit", arguments=json.dumps({"path": target.name, "edits": edits})
+    )
+    channel = ConcurrentChange(True)
+    result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
+    assert result.is_error and "Revision mismatch" in result.content
+    assert target.read_bytes() == original + b"extra = on\r\n"
+    retry = RecordingChannel(True)
+    result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=retry))
+    assert not result.is_error and len(retry.requests) == 1
+    assert target.read_bytes() == b"# prod\r\nmode = release\r\nworkers = 4\r\nextra = on\r\n"
 
 
-async def test_workspace_edit_binds_preview_to_original_without_explicit_revision(
-    world: Any, tool_ctx: ToolContext
-) -> None:
+async def test_workspace_edit_binds_preview_to_original(world: Any, tool_ctx: ToolContext) -> None:
     profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "flags.txt"
