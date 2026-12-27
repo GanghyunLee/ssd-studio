@@ -406,19 +406,22 @@ describe("PC disk dashboard", () => {
       "GET /api/studio/terminals": [],
       "GET /api/studio/environments": [environmentFixture(), environmentFixture({ id: "cmd", kind: "cmd" }), rig, ssh],
       [`GET ${localPath}`]: inventoryFixture({ machine: "local", platform: "windows", note: null,
-        disks: [diskFixture({ path: "PhysicalDrive0", system: true, system_reasons: ["부팅 디스크(IsBoot, C:)"] })] }),
+        disks: [diskFixture({ path: "PhysicalDrive0", system: true,
+          system_reasons: ["부팅 디스크(IsBoot, C:)", "시스템 디스크(IsSystem)"] })] }),
       [`GET ${path}`]: inventoryFixture({ machine: ssh.id, note: null, disks }),
     }) });
     const open = await screen.findByRole("button", { name: "PC 통합 대시보드" });
     expect(calls.some((call) => call.path.endsWith("/disks"))).toBe(false);
     await user.click(open);
     const panel = within(await screen.findByRole("dialog", { name: "PC 통합 대시보드" }));
-    await panel.findByText("/dev/nvme1n2");
-    expect(panel.getByText("부팅 디스크(IsBoot, C:)")).toBeVisible();
-    expect(panel.getAllByText("시스템 디스크")).toHaveLength(2);
+    const localDisk = (await panel.findByText("PhysicalDrive0")).closest("li")!;
+    const sshDisk = (await panel.findByText("/dev/nvme1n2")).closest("li")!;
+    expect(panel.queryByText(/IsBoot|IsSystem/)).not.toBeInTheDocument();
+    expect(panel.queryByText("/ ← /dev/nvme1n2p1")).not.toBeInTheDocument();
+    expect(within(localDisk).getByText("시스템 디스크")).toBeVisible();
+    expect(within(sshDisk).getByText("시스템 디스크")).toBeVisible();
     const group = panel.getByText("시스템 디스크 포함").closest("li")!;
     expect(within(group).getByText("/dev/nvme1n1").closest("li")).not.toHaveTextContent("시스템 디스크");
-    expect(within(group).getByText("/dev/nvme1n2").closest("li")).toHaveTextContent("/ ← /dev/nvme1n2p1");
     expect(within(group).getByText("/dev/nvme4")).toBeVisible();
     expect(calls.filter((call) => call.path.endsWith("/disks")).map((call) => call.path).sort()).toEqual([localPath, path]);
     await user.click(panel.getByRole("button", { name: "전체 새로고침" }));

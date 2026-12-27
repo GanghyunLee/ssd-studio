@@ -157,11 +157,6 @@
   background: var(--ss-danger-soft);
 }
 
-.ss-pc-disks__reason {
-  color: var(--ss-danger);
-  margin-top: 3px;
-}
-
 .ss-pc-disks__warning {
   color: var(--ss-warning);
 }

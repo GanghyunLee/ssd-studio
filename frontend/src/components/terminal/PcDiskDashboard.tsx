@@ -46,8 +46,6 @@ function DiskRow({ disk, grouped, change }: { disk: Disk; grouped: boolean; chan
           : deviceName(disk)}</span>
         <span className="ss-pc-disks__size">{[disk.bus, formatSize(disk.size)].filter(Boolean).join(" · ")}</span>
       </div>
-      {disk.system && disk.system_reasons.length > 0 &&
-        <p className="ss-pc-disks__reason">{disk.system_reasons.join(" · ")}</p>}
       {controllers.length > 0 && (
         <div className="ss-pc-disks__controllers" data-indent={(!grouped && controllers.length > 1) || undefined}>
           {controllers.map((controller) => (
