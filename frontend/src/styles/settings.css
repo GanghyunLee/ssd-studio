@@ -387,6 +387,29 @@
   white-space: nowrap;
 }
 
+.ss-settings-gestures {
+  display: grid;
+  gap: var(--ss-space-2);
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-settings-gestures div {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+}
+
+.ss-settings-gestures svg {
+  color: var(--ss-accent);
+}
+
+.ss-settings-gestures strong {
+  margin-left: auto;
+  color: var(--ss-text);
+  font-weight: 500;
+}
+
 .ss-settings-font {
   display: grid;
   grid-template-columns: 140px minmax(0, 1fr);

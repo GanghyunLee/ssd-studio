@@ -16,9 +16,10 @@ export const TERMINAL_FONT_SIZES = [11, 12, 13, 14, 15, 16, 18, 20] as const;
 export interface Preferences {
   theme: ThemePreference;
   terminalFontSize: number;
+  mouseGestures: boolean;
 }
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: "dark", terminalFontSize: 13 };
+export const DEFAULT_PREFERENCES: Preferences = { theme: "dark", terminalFontSize: 13, mouseGestures: true };
 
 export function parsePreferences(value: unknown): Preferences | null {
   if (!isRecord(value)) return null;
@@ -29,7 +30,8 @@ export function parsePreferences(value: unknown): Preferences | null {
   const size = value.terminalFontSize;
   const terminalFontSize =
     typeof size === "number" && size >= 9 && size <= 32 ? Math.round(size) : DEFAULT_PREFERENCES.terminalFontSize;
-  return { theme, terminalFontSize };
+  const mouseGestures = typeof value.mouseGestures === "boolean" ? value.mouseGestures : DEFAULT_PREFERENCES.mouseGestures;
+  return { theme, terminalFontSize, mouseGestures };
 }
 
 interface PreferencesContextValue extends Preferences {

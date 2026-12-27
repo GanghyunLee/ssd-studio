@@ -1,6 +1,6 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
-import { beforeEach, describe, expect, it } from "vitest";
+import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
 import type { AgentPanelActivity } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
@@ -8,6 +8,7 @@ import { isWorkspaceGone, type WorkspaceList } from "../../state/projects";
 import type { Resource } from "../../state/useResource";
 import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
+import { GeneralSettings } from "../settings/GeneralSettings";
 import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels } from "./AgentSidebar";
 import claudeIcon from "./brands/claude.svg";
 import codexIcon from "./brands/codex.png";
@@ -233,6 +234,102 @@ describe("AgentSidebar", () => {
     expect(messages()).toHaveLength(2);
     expect(controls()).toHaveLength(3);
   }, 15000);
+
+  it("previews right drags and applies them only on release to the visible conversation", async () => {
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "saved" }));
+    const { calls } = renderStudio(<><AgentSidebar hidden={false} /><GeneralSettings /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", {
+          "GET /agent/w1/claude/api/sessions/saved": {
+            id: "saved", messages: [{ role: "assistant", id: "m1", content: "저장된 답변", tool_calls: [] }],
+          },
+        }),
+      },
+    });
+    const panel = screen.getByRole("complementary", { name: "에이전트" });
+    const answer = await within(panel).findByText("저장된 답변");
+    const list = within(panel).getByRole("log").parentElement!;
+    Object.defineProperty(list, "scrollHeight", { value: 700 });
+    const start = () => fireEvent.mouseDown(answer, { button: 2, buttons: 2, clientX: 50, clientY: 50 });
+    const move = (clientX: number, clientY: number) => fireEvent.mouseMove(list, { buttons: 2, clientX, clientY });
+    const release = (clientX: number, clientY: number) => {
+      fireEvent.mouseUp(list, { button: 2, clientX, clientY });
+      return fireEvent.contextMenu(panel, { button: 2 });
+    };
+    // chat-ui mounts the full-screen image viewer inside the chat panel.
+    const viewer = document.createElement("dialog");
+    viewer.open = true;
+    list.parentElement!.append(viewer);
+    fireEvent.mouseDown(viewer, { button: 2, buttons: 2, clientX: 50, clientY: 50 });
+    fireEvent.mouseMove(viewer, { buttons: 2, clientX: 50, clientY: 110 });
+    fireEvent.mouseUp(viewer, { button: 2, clientX: 110, clientY: 110 });
+    expect(fireEvent.contextMenu(viewer, { button: 2 })).toBe(true);
+    expect(answer).toBeVisible();
+    viewer.remove();
+
+    start();
+    move(52, 53);
+    expect(release(52, 53)).toBe(true);
+    start();
+    move(95, 95);
+    release(140, 140);
+    start();
+    move(50, 110);
+    move(100, 110);
+    release(58, 110);
+    start();
+    move(52, 110);
+    move(110, 110);
+    const composer = within(panel).getByRole("textbox", { name: "메시지 입력" });
+    const handleKey = vi.fn();
+    composer.addEventListener("keydown", handleKey, { once: true });
+    expect(fireEvent.keyDown(composer, { key: "Escape" })).toBe(false);
+    expect(handleKey).not.toHaveBeenCalled();
+    release(110, 110);
+    fireEvent.keyDown(composer, { key: "Escape" });
+    expect(handleKey).toHaveBeenCalledOnce();
+    start();
+    move(50, 110);
+    fireEvent.mouseLeave(panel);
+    release(110, 110);
+    expect(answer).toBeVisible();
+    expect(list.scrollTop).toBe(0);
+
+    start();
+    move(58, 110);
+    move(72, 230);
+    expect(within(panel).getByText("최신 메시지로 이동")).toBeInTheDocument();
+    expect(list.scrollTop).toBe(0);
+    expect(release(72, 230)).toBe(false);
+    expect(list.scrollTop).toBe(700);
+    list.scrollTop = 0;
+
+    const toggle = screen.getByRole("checkbox", { name: "마우스 제스처" });
+    expect(toggle).toBeChecked();
+    fireEvent.click(toggle);
+    expect(JSON.parse(window.localStorage.getItem("ssd-studio.preferences")!)).toMatchObject({ mouseGestures: false });
+    start();
+    move(50, 110);
+    expect(release(110, 110)).toBe(true);
+    expect(answer).toBeVisible();
+    fireEvent.click(toggle);
+
+    start();
+    move(53, 98);
+    move(57, 107);
+    move(75, 110);
+    move(116, 109);
+    expect(within(panel).getByText("새 대화")).toBeInTheDocument();
+    expect(answer).toBeVisible();
+    expect(release(118, 109)).toBe(false);
+    expect(list.scrollTop).toBe(0);
+    expect(answer).not.toBeVisible();
+    expect(within(panel).getByRole("button", { name: "새 대화" })).toBeDisabled();
+    expect(calls.some(({ method }) => method === "POST")).toBe(false);
+  });
 
   it("reopens a completed chat after eviction and keeps it available after /clear", async () => {
     const user = userEvent.setup();

@@ -1,4 +1,4 @@
-import { MonitorCog, Moon, Sun, type LucideIcon } from "lucide-react";
+import { ArrowDown, CornerDownRight, MonitorCog, Moon, Sun, type LucideIcon } from "lucide-react";
 import { useId } from "react";
 import { TERMINAL_FONT_SIZES, usePreferences, type ThemePreference } from "../../state/preferences";
 import { Field } from "../ui/Field";
@@ -13,6 +13,7 @@ const THEMES: { id: ThemePreference; label: string; description: string; Icon: L
 export function GeneralSettings() {
   const preferences = usePreferences();
   const themeLabelId = useId();
+  const gestureHintId = useId();
 
   return (
     <>
@@ -39,6 +40,20 @@ export function GeneralSettings() {
               </span>
             </label>
           ))}
+        </div>
+      </section>
+
+      <section className="ss-settings-group">
+        <h4 className="ss-settings-group__title">에이전트</h4>
+        <label className="ss-check">
+          <input type="checkbox" checked={preferences.mouseGestures} aria-describedby={gestureHintId}
+            onChange={(event) => preferences.update({ mouseGestures: event.currentTarget.checked })} />
+          마우스 제스처
+        </label>
+        <div className="ss-settings-gestures" id={gestureHintId}>
+          <p>에이전트 영역에서 마우스 오른쪽 버튼을 누른 채 그린 뒤 놓으세요. Esc로 취소할 수 있습니다.</p>
+          <div><CornerDownRight size={16} aria-hidden /> 아래로 그은 뒤 오른쪽으로 <strong>새 대화 (/clear)</strong></div>
+          <div><ArrowDown size={16} aria-hidden /> 아래로 곧게 <strong>최신 메시지로 이동</strong></div>
         </div>
       </section>
 

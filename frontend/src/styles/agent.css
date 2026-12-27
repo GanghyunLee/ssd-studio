@@ -4,10 +4,40 @@
  */
 
 .ss-agent {
+  position: relative;
   display: flex;
   flex-direction: column;
   height: 100%;
   min-height: 0;
+}
+
+.ss-agent-gesture {
+  position: absolute;
+  inset: 0;
+  z-index: 5;
+  pointer-events: none;
+}
+
+.ss-agent-gesture polyline {
+  fill: none;
+  stroke: var(--ss-accent);
+  stroke-width: 3;
+  stroke-linecap: round;
+  stroke-linejoin: round;
+}
+
+.ss-agent-gesture span {
+  position: absolute;
+  top: 20%;
+  left: 50%;
+  transform: translateX(-50%);
+  padding: var(--ss-space-1) var(--ss-space-3);
+  border-radius: var(--ss-radius);
+  background: var(--ss-accent);
+  color: var(--ss-accent-text);
+  box-shadow: var(--ss-shadow-pop);
+  font-weight: 600;
+  white-space: nowrap;
 }
 
 .ss-agent__bar {
