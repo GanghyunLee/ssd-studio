@@ -73,24 +73,24 @@ interface ChatClientOptions {
   isCodex: boolean;
   pinnedModel?: string;
   onActivity?: (activity: AgentActivity, title?: string) => void;
-  onSessionList?: (sessions: readonly SessionSummary[]) => void;
+  onSessionListStart?: () => (sessions: readonly SessionSummary[]) => void;
 }
 
 /** Keep the HTTP client stable through panel updates, including callback changes during a run. */
 export function useAgentChatClient({
-  baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionList,
+  baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionListStart,
 }: ChatClientOptions) {
   const { fetch: fetchOverride, session } = useStudioDeps();
   const onActivityRef = useRef(onActivity);
-  const onSessionListRef = useRef(onSessionList);
+  const onSessionListStartRef = useRef(onSessionListStart);
   const runTitle = useRef<string | undefined>(undefined);
   useLayoutEffect(() => {
     onActivityRef.current = onActivity;
     return () => { onActivityRef.current = undefined; };
   }, [onActivity]);
   useLayoutEffect(() => {
-    onSessionListRef.current = onSessionList;
-  }, [onSessionList]);
+    onSessionListStartRef.current = onSessionListStart;
+  }, [onSessionListStart]);
 
   const currentRun = useRef<{
     session: string;
@@ -206,8 +206,9 @@ export function useAgentChatClient({
     const listSessions = base.listSessions;
     if (!isolated && listSessions) {
       client.listSessions = async (signal) => {
+        const publishList = onSessionListStartRef.current?.();
         const list = await listSessions(signal);
-        if (!signal?.aborted && Array.isArray(list?.sessions)) onSessionListRef.current?.(list.sessions);
+        if (!signal?.aborted && Array.isArray(list?.sessions)) publishList?.(list.sessions);
         return list;
       };
     }

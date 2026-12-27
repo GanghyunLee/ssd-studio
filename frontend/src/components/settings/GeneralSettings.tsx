@@ -1,4 +1,4 @@
-import { ArrowDown, CornerDownRight, MonitorCog, Moon, Sun, type LucideIcon } from "lucide-react";
+import { ArrowDown, ArrowLeft, ArrowRight, CornerDownRight, MonitorCog, Moon, Sun, type LucideIcon } from "lucide-react";
 import { useId } from "react";
 import { TERMINAL_FONT_SIZES, usePreferences, type ThemePreference } from "../../state/preferences";
 import { Field } from "../ui/Field";
@@ -54,6 +54,8 @@ export function GeneralSettings() {
           <p>에이전트 영역에서 마우스 오른쪽 버튼을 누른 채 그린 뒤 놓으세요. Esc로 취소할 수 있습니다.</p>
           <div><CornerDownRight size={16} aria-hidden /> 아래로 그은 뒤 오른쪽으로 <strong>새 대화 (/clear)</strong></div>
           <div><ArrowDown size={16} aria-hidden /> 아래로 곧게 <strong>최신 메시지로 이동</strong></div>
+          <div><ArrowLeft size={16} aria-hidden /> 왼쪽으로 <strong>이전 대화</strong> (Dev·SSD)</div>
+          <div><ArrowRight size={16} aria-hidden /> 오른쪽으로 <strong>다음 대화</strong> (Dev·SSD)</div>
         </div>
       </section>
 

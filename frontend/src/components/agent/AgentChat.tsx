@@ -99,13 +99,14 @@ export interface AgentChatProps {
   isolatedDraft?: { value: string; onChange: (value: string) => void };
   claudePlanChoice?: { enabled: boolean; onChange: (enabled: boolean) => void };
   onDraftChange?: (key: string, hasDraft: boolean) => void;
+  onImageDraftChange?: (key: string, attached: boolean) => void;
   onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
   onNewConversation?: () => void;
   onOpenConversation?: (sessionId: string) => void;
   onConversationDeleted?: (sessionId: string) => void;
-  onSessionList?: (sessions: readonly SessionSummary[]) => void;
+  onSessionListStart?: () => (sessions: readonly SessionSummary[]) => void;
   activeTerminal: Terminal | null;
   localDelegationAvailable?: boolean;
   planHost?: PlanViewHost | null;
@@ -166,13 +167,14 @@ export function AgentChat({
   isolatedDraft,
   claudePlanChoice,
   onDraftChange,
+  onImageDraftChange,
   onSteeringOutstandingChange,
   sessionId,
   onSessionChange,
   onNewConversation,
   onOpenConversation,
   onConversationDeleted,
-  onSessionList,
+  onSessionListStart,
   activeTerminal: selectedTerminal,
   localDelegationAvailable = false,
   planHost: workspacePlanHost,
@@ -256,7 +258,7 @@ export function AgentChat({
   }, [preview, sessionId, restorePlanFocus]);
 
   const { client, currentRun, excelApproval } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionList,
+    baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionListStart,
   });
   const notify = useNotify();
   const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
@@ -319,6 +321,9 @@ export function AgentChat({
     setComposerReady(ready);
   }, [setDraftReady]);
   const { setOutstanding } = selectionTargets;
+  const handleImageDraftChange = useCallback((attached: boolean) => {
+    if (panelKey) onImageDraftChange?.(panelKey, attached);
+  }, [panelKey, onImageDraftChange]);
   const handleSteeringOutstandingChange = useCallback((outstanding: boolean) => {
     if (!dev && !isolated) setOutstanding(outstanding);
     if (panelKey) onSteeringOutstandingChange?.(panelKey, outstanding);
@@ -464,6 +469,7 @@ export function AgentChat({
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
         allowImagePaste
+        onImageDraftChange={handleImageDraftChange}
         resolveImageUrl={isolated ? undefined : resolveImageUrl}
         composerDraft={isolated ? isolatedDraft : draft.composerDraft}
         onComposerReadyChange={handleComposerReady}

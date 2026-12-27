@@ -62,6 +62,16 @@ function agentRoutes(workspaceId: string, extra: Record<string, unknown> = {}, p
   };
 }
 
+function swipeConversation(direction: "left" | "right") {
+  const log = screen.getByRole("log", { name: "대화 내용" });
+  const clientX = direction === "left" ? 30 : 170;
+  fireEvent.mouseDown(log, { button: 2, buttons: 2, clientX: 100, clientY: 50 });
+  fireEvent.mouseMove(log, { buttons: 2, clientX, clientY: 50 });
+  const hint = document.querySelector(".ss-agent-gesture span")?.textContent;
+  fireEvent.mouseUp(log, { button: 2, clientX, clientY: 50 });
+  return hint;
+}
+
 describe("AgentSidebar", () => {
   beforeEach(() => {
     FakeWebSocket.reset();
@@ -234,6 +244,131 @@ describe("AgentSidebar", () => {
     expect(messages()).toHaveLength(2);
     expect(controls()).toHaveLength(3);
   }, 15000);
+
+  it("navigates adjacent history entries in server order and returns to the unsent draft", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api/sessions";
+    const time = "2026-12-18T00:00:00Z";
+    const history = ["20", "3"].map((id) => ({
+      id, title: null, created_at: time, updated_at: time, message_count: 1,
+    }));
+    let requests = 0;
+    let finishOlderRequest!: () => void;
+    const { calls } = renderStudio(
+      <ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>,
+      { routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", {
+          [`GET ${base}`]: () => ++requests === 2
+            ? new Promise((resolve) => { finishOlderRequest = () => resolve({ sessions: [] }); })
+            : { sessions: history },
+          ...Object.fromEntries(history.map(({ id }) => [`GET ${base}/${id}`, {
+            id, messages: [{ id, role: "user", content: `대화 본문 ${id}` }],
+          }])),
+        }),
+      } },
+    );
+    const input = () => screen.getByRole("textbox", { name: "메시지 입력" });
+    const log = () => within(screen.getByRole("log", { name: "대화 내용" }));
+    await waitFor(() => expect(input()).toBeEnabled());
+    await user.type(input(), "미전송 초안");
+    expect(swipeConversation("right")).toBeUndefined();
+    expect(swipeConversation("left")).toBe("이전 대화");
+    expect(await log().findByText("대화 본문 20")).toBeVisible();
+    expect(swipeConversation("left")).toBe("이전 대화");
+    expect(await log().findByText("대화 본문 3")).toBeVisible();
+    // The hidden panel's stale list must not replace the newer visible panel's list.
+    expect(requests).toBe(3);
+    await act(async () => finishOlderRequest());
+    expect(swipeConversation("left")).toBeUndefined();
+    expect(log().getByText("대화 본문 3")).toBeVisible();
+    expect(swipeConversation("right")).toBe("다음 대화");
+    expect(log().getByText("대화 본문 20")).toBeVisible();
+    expect(swipeConversation("right")).toBe("다음 대화");
+    expect(input()).toHaveValue("미전송 초안");
+    expect(screen.getByRole("heading", { name: "에이전트" })).toHaveFocus();
+    expect(calls.filter(({ path }) => path === `${base}/20`)).toHaveLength(1);
+    expect(calls.some(({ method, path }) => method === "POST" && path.startsWith(base))).toBe(false);
+  });
+
+  it("keeps draft order across eviction and preserves an image-only draft", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api/sessions";
+    const time = "2026-12-18T00:00:00Z";
+    const saved = { id: "saved", title: "기준 대화", created_at: time, updated_at: time, message_count: 1 };
+    renderStudio(<ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", {
+          [`GET ${base}`]: { sessions: [saved] },
+          [`GET ${base}/saved`]: { id: "saved", messages: [{ id: "msg", role: "user", content: saved.title }] },
+        }),
+      },
+    });
+    const input = () => screen.getByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(input()).toBeEnabled());
+    const first = input();
+    for (const value of ["A", "B", "C", "D"]) {
+      await user.type(input(), value);
+      await user.click(screen.getByRole("button", { name: "대화 기록" }));
+      const dialog = within(screen.getByRole("dialog", { name: "대화 기록" }));
+      await user.click(await dialog.findByRole("button", { name: /기준 대화.*메시지/ }));
+      await user.click(screen.getByRole("button", { name: "새 대화" }));
+    }
+    expect(first).not.toBeInTheDocument();
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const file = new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "screen.png", { type: "image/png" });
+    fireEvent.paste(input(), { clipboardData: { files: [file] } });
+    const image = await screen.findByAltText("첨부 이미지 1");
+    for (const value of ["D", "C", "B", "A"]) {
+      expect(swipeConversation("left")).toBe("이전 대화");
+      expect(input()).toHaveValue(value);
+    }
+    expect(image).not.toBeVisible();
+    for (const value of ["B", "C", "D", ""]) {
+      expect(swipeConversation("right")).toBe("다음 대화");
+      expect(input()).toHaveValue(value);
+    }
+    expect(image).toBeVisible();
+    expect(swipeConversation("right")).toBeUndefined();
+  }, 15000);
+
+  it("keeps a running panel when its provider becomes unavailable and its neighbor is idle", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api/sessions";
+    const stream = eventStream();
+    let catalog = providers;
+    const { calls } = renderStudio(<><AgentSidebar hidden={false} /><ReloadProviders /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": () => catalog,
+        ...agentRoutes("w1", {
+          [`GET ${base}`]: { sessions: [{ id: "older", title: "예전 대화" }] },
+          [`POST ${base}/s-w1/messages`]: () => stream.response(),
+        }),
+        ...providerRoutes("w1", "codex"),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "진행 중인 작업{Enter}");
+    await waitFor(() => expect(calls.some(({ path }) => path.endsWith("/messages"))).toBe(true));
+    act(() => stream.send({ type: "run_started", run_id: "r", session_id: "s-w1" }));
+    await screen.findByRole("button", { name: /에이전트 작업 1개/ });
+    catalog = { ...providers, providers: [
+      { ...providers.providers[0]!, available: false },
+      { id: "codex", label: "Codex", kind: "codex", available: true },
+    ] };
+    await user.click(screen.getByRole("button", { name: "reload providers" }));
+    expect(swipeConversation("left")).toBeUndefined();
+    expect(within(screen.getByRole("log")).getByText("진행 중인 작업")).toBeVisible();
+    expect(calls.some(({ path }) => path.includes("/codex/") || path.endsWith("/older"))).toBe(false);
+    expect(stream.state.cancelled).toBe(false);
+    act(() => stream.close());
+  });
 
   it("previews right drags and applies them only on release to the visible conversation", async () => {
     window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "saved" }));
@@ -432,6 +567,12 @@ describe("AgentSidebar", () => {
     });
     await screen.findByRole("button", { name: "에이전트 작업 2개 · 실행 중 1개 · 응답 대기 1개" });
 
+    expect(swipeConversation("right")).toBe("다음 대화");
+    expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeVisible();
+    expect(swipeConversation("left")).toBe("이전 대화");
+    expect(visibleLog().getByText("질문이 있어")).toBeVisible();
+    expect(sends().every((call) => !call.signal?.aborted)).toBe(true);
+
     await user.click(screen.getByRole("button", { name: "대화 기록" }));
     const dialog = screen.getByRole("dialog", { name: "대화 기록" });
     await user.click(await within(dialog).findByRole("button", { name: /빌드해 줘.*메시지/ }));
@@ -578,6 +719,9 @@ describe("AgentSidebar", () => {
       { id: "keep", title: "보관할 대화", created_at: time, updated_at: time, message_count: 1 },
       { id: "remove", title: "삭제할 대화", created_at: time, updated_at: time, message_count: 1 },
     ];
+    const stale = { sessions: [...history] };
+    let holdList = false;
+    let finishList!: () => void;
     window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "keep", "w1/claude/old-blank": "" }));
     renderStudio(<ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>, {
       routes: {
@@ -585,7 +729,9 @@ describe("AgentSidebar", () => {
         "GET /api/studio/projects/p1/workspaces": [main],
         "GET /api/studio/agent/providers": providers,
         ...agentRoutes("w1", {
-          [`GET ${base}`]: () => ({ sessions: history }),
+          [`GET ${base}`]: () => holdList
+            ? new Promise((resolve) => { finishList = () => resolve(stale); })
+            : { sessions: history },
           [`DELETE ${base}/remove`]: () => {
             history.pop();
             return new Response(null, { status: 204 });
@@ -609,14 +755,19 @@ describe("AgentSidebar", () => {
     await openSession("삭제할 대화");
     await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "삭제할 초안");
     await openSession("보관할 대화");
+    holdList = true;
     await user.click(screen.getByRole("button", { name: "새 대화" }));
-    await openSession("보관할 대화");
+    holdList = false;
+    expect(swipeConversation("left")).toBe("이전 대화");
+    expect(within(screen.getByRole("log")).getByText("보관할 대화")).toBeVisible();
 
     const dialog = await openHistory();
     await user.click(await dialog.findByRole("button", { name: "삭제할 대화 삭제" }));
     await user.click(within(dialog.getByRole("group", { name: "삭제할 대화 삭제" })).getByRole("button", { name: "삭제" }));
     await waitFor(() => expect(dialog.queryByRole("button", { name: /삭제할 대화.*메시지/ })).not.toBeInTheDocument());
     await user.click(dialog.getByRole("button", { name: "닫기" }));
+    await act(async () => finishList());
+    expect(swipeConversation("left")).toBeUndefined();
 
     await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
     const menu = within(screen.getByRole("menu"));

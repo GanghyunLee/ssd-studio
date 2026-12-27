@@ -1,17 +1,24 @@
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useEffectEvent, useRef, useState } from "react";
 
 interface Point { x: number; y: number }
-type Gesture = "latest" | "new";
+export interface ConversationNavigation {
+  previous?: () => void;
+  next?: () => void;
+}
 
-const MIN_DOWN = 32;
+const labels = { latest: "최신 메시지로 이동", new: "새 대화", previous: "이전 대화", next: "다음 대화" };
+type Gesture = keyof typeof labels;
+
+const MIN_STROKE = 32;
 const MIN_LEG = 22;
 const JITTER = 14;
 
-// Use the same checks for both directions, swapping the axes on the rightward leg.
+// Project each leg onto its direction of travel so the same checks work to the left.
 function followsLeg(points: Point[], first: number, last: number, horizontal: boolean) {
   const start = points[first]!;
   const end = points[last]!;
-  const length = horizontal ? end.x - start.x : end.y - start.y;
+  const direction = horizontal && end.x < start.x ? -1 : 1;
+  const length = horizontal ? Math.abs(end.x - start.x) : end.y - start.y;
   const slope = (horizontal ? end.y - start.y : end.x - start.x) / length;
   const tolerance = Math.min(MIN_LEG, Math.max(JITTER, length * 0.2));
   let low = 0;
@@ -20,7 +27,7 @@ function followsLeg(points: Point[], first: number, last: number, horizontal: bo
   let minus = 0;
   for (let i = first + 1; i <= last; i++) {
     const p = points[i]!;
-    const along = horizontal ? p.x - start.x : p.y - start.y;
+    const along = horizontal ? direction * (p.x - start.x) : p.y - start.y;
     const cross = horizontal ? p.y - start.y : p.x - start.x;
     // Allow a tilted or rounded stroke, but reject zigzags across its center line.
     const deviation = cross - along * slope;
@@ -56,7 +63,12 @@ function recognize(points: Point[]): Gesture | null {
     return followsLeg(points, 0, split, false) && followsLeg(points, split, points.length - 1, true) ? "new" : null;
   }
   const height = end.y - start.y;
-  if (height < MIN_DOWN || across > JITTER || Math.abs(end.x - start.x) > Math.max(JITTER, height * 0.3)) return null;
+  const width = Math.abs(end.x - start.x);
+  if (width >= MIN_STROKE && Math.abs(height) <= Math.max(JITTER, width * 0.3)) {
+    if (!followsLeg(points, 0, points.length - 1, true)) return null;
+    return end.x < start.x ? "previous" : "next";
+  }
+  if (height < MIN_STROKE || across > JITTER || width > Math.max(JITTER, height * 0.3)) return null;
   return followsLeg(points, 0, points.length - 1, false) ? "latest" : null;
 }
 
@@ -69,7 +81,8 @@ function newConversation(chat: HTMLElement) {
   return chat.querySelector<HTMLButtonElement>(':scope > header button[aria-label="새 대화"]:enabled');
 }
 
-export function AgentMouseGestures() {
+export function AgentMouseGestures({ navigation }: { navigation?: ConversationNavigation }) {
+  const getAction = useEffectEvent((direction: keyof ConversationNavigation) => navigation?.[direction]);
   const overlay = useRef<HTMLDivElement>(null);
   const [trail, setTrail] = useState<{ path: string; gesture: Gesture | null } | null>(null);
 
@@ -112,6 +125,7 @@ export function AgentMouseGestures() {
         return null;
       }
       const gesture = recognize(points);
+      if (gesture === "previous" || gesture === "next") return getAction(gesture) ? gesture : null;
       return gesture === "new" && !newConversation(chat) ? null : gesture;
     }
 
@@ -128,7 +142,8 @@ export function AgentMouseGestures() {
       const gesture = sample(event);
       cancel();
       if (!gesture || chat !== currentChat(panel)) return;
-      if (gesture === "new") newConversation(chat)?.click();
+      if (gesture === "previous" || gesture === "next") getAction(gesture)?.();
+      else if (gesture === "new") newConversation(chat)?.click();
       else {
         const list = chat.querySelector<HTMLElement>(".alc-messages");
         if (list) list.scrollTop = list.scrollHeight;
@@ -156,7 +171,7 @@ export function AgentMouseGestures() {
     <div className="ss-agent-gesture" ref={overlay} aria-hidden>
       {trail && <>
         <svg width="100%" height="100%"><polyline points={trail.path} /></svg>
-        {trail.gesture && <span>{trail.gesture === "new" ? "새 대화" : "최신 메시지로 이동"}</span>}
+        {trail.gesture && <span>{labels[trail.gesture]}</span>}
       </>}
     </div>
   );

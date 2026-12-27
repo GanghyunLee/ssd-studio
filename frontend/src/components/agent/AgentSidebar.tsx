@@ -29,6 +29,7 @@ import { EmptyState, InlineError } from "../ui/Feedback";
 import { MenuButton } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
 import { AgentChat } from "./AgentChat";
+import type { ConversationNavigation } from "./AgentMouseGestures";
 import { AgentPanelHeader } from "./AgentPanelHeader";
 import type { PlanViewHost } from "./AgentPlanView";
 import { ProviderIcon } from "./ProviderIcon";
@@ -40,6 +41,26 @@ import { useProviderDraftTransfer } from "./reviewTarget";
  * are never let go, so the count can exceed this while they are busy.
  */
 export const MAX_KEPT_PANELS = 4;
+
+interface ConversationHistory {
+  version: number;
+  // Preserve the server's newest-first order, including untitled conversations.
+  titles: ReadonlyMap<string, string | undefined>;
+}
+
+function usePanelFlags() {
+  const [keys, setKeys] = useState(() => new Set<string>());
+  const report = useCallback((key: string, enabled: boolean) => {
+    setKeys((previous) => {
+      if (previous.has(key) === enabled) return previous;
+      const next = new Set(previous);
+      if (enabled) next.add(key);
+      else next.delete(key);
+      return next;
+    });
+  }, []);
+  return [keys, report] as const;
+}
 
 /** Keep the user's choice when available. Default to Codex, then follow catalog order. */
 export function pickProvider(providers: AgentProvider[], remembered: string | undefined): AgentProvider | null {
@@ -225,7 +246,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const [providerByKind, setProviderByKind] = usePersistentState(`${storage}.providerByKind`, {}, parseStringRecord);
   const [sessions, setSessions] = usePersistentState(`${storage}.sessions`, {}, parseStringRecord);
   const [selectedConversations, setSelectedConversations] = usePersistentState(`${storage}.selectedConversations`, {}, parseStringRecord);
-  const [historyTitles, setHistoryTitles] = useState<Record<string, Record<string, string>>>({});
+  const [histories, setHistories] = useState<Record<string, ConversationHistory>>({});
+  const historyVersion = useRef(0);
   // Keep an explicit plan choice with the conversation even when its idle panel is evicted.
   const [claudePlans, setClaudePlans] = useState(() => new Set<string>());
   const changeClaudePlan = (key: string, enabled: boolean) => {
@@ -237,32 +259,16 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       return next;
     });
   };
-  const [draftKeys, setDraftKeys] = useState(() => new Set<string>());
+  const [draftKeys, reportDraft] = usePanelFlags();
+  const [imageKeys, reportImages] = usePanelFlags();
+  const [steeringKeys, reportSteering] = usePanelFlags();
   const transferDraft = useProviderDraftTransfer(dev, sessions);
-  const reportDraft = useCallback((key: string, hasDraft: boolean) => {
-    setDraftKeys((previous) => {
-      if (previous.has(key) === hasDraft) return previous;
-      const next = new Set(previous);
-      if (hasDraft) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  }, []);
-  const [steeringKeys, setSteeringKeys] = useState(() => new Set<string>());
-  const reportSteering = useCallback((key: string, outstanding: boolean) => {
-    setSteeringKeys((previous) => {
-      if (previous.has(key) === outstanding) return previous;
-      const next = new Set(previous);
-      if (outstanding) next.add(key);
-      else next.delete(key);
-      return next;
-    });
-  }, []);
 
   // Every visited conversation keeps its chat mounted, hidden while another is shown:
   // unmounting a chat cancels its run and drops its pending approval requests. First-visit order
   // (not recency), so a shown panel is never moved in the DOM.
   const [panels, setPanels] = useState<Panel[]>([]);
+  const [firstOpened, setFirstOpened] = useState<string[]>([]);
 
   const [creating, setCreating] = useState<{ project: Project; provider: AgentProvider } | null>(null);
   const workspaceId = selected ? activeWorkspace?.id : undefined;
@@ -300,6 +306,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   if (picker && picker.key !== activeKey) setPicker(null);
 
   if (activeKey && activeWorkspace && provider && !panels.some((panel) => panel.key === activeKey)) {
+    if (!firstOpened.includes(activeKey)) setFirstOpened([...firstOpened, activeKey]);
     setPanels([...panels, { key: activeKey, projectId: activeWorkspace.project_id, workspace: activeWorkspace, provider }]);
   }
 
@@ -314,6 +321,15 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   useEffect(() => {
     if (activeKey) shownAt.current.set(activeKey, performance.now());
   }, [activeKey]);
+
+  // Keep the order of restorable drafts even after their panels leave the cache.
+  useEffect(() => {
+    const retained = new Set([...panels.map(({ key }) => key), ...activity.keys(), ...draftKeys, ...imageKeys]);
+    setFirstOpened((previous) => {
+      const next = previous.filter((key) => retained.has(key));
+      return next.length === previous.length ? previous : next;
+    });
+  }, [panels, activity, draftKeys, imageKeys]);
 
   // A panel goes only when its workspace is really gone (worktree removed, project unregistered)
   // or, once idle, its provider (e.g. a Local LLM deleted in Settings); never because a list
@@ -330,11 +346,11 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       prunePanels(previous, {
         activeKey,
         isGone: (panel) => gone(panel.key, panel.projectId, panel.workspace.id, panel.provider.id),
-        isBusy: (key) => busy(key) || steeringKeys.has(key),
+        isBusy: (key) => busy(key) || steeringKeys.has(key) || imageKeys.has(key),
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, steeringKeys]);
+  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, steeringKeys, imageKeys]);
 
   const changeSession = (key: string, sessionId: string | null) => {
     if (sessionId) {
@@ -344,6 +360,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     if (key === activeKey) onClearPreview?.();
     reportActivity(key, null);
     reportDraft(key, false);
+    reportImages(key, false);
     changeClaudePlan(key, false);
     setSessions((previous) => {
       if (!(key in previous)) return previous;
@@ -388,11 +405,18 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 
   const removeConversation = (workspace: Workspace, chosen: AgentProvider, sessionId: string) => {
     const scope = sessionKey(workspace.id, chosen.id);
+    const version = ++historyVersion.current;
+    setHistories((previous) => {
+      const titles = new Map(previous[scope]?.titles);
+      titles.delete(sessionId);
+      return { ...previous, [scope]: { version, titles } };
+    });
     const key = conversationInScope(scope, sessionId);
     if (!key) return;
     if (key === activeKey) onClearPreview?.();
     reportActivity(key, null);
     reportDraft(key, false);
+    reportImages(key, false);
     changeClaudePlan(key, false);
     setSessions((previous) => {
       if (previous[key] !== sessionId) return previous;
@@ -411,10 +435,53 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     });
   };
 
-  const rememberTitles = (scope: string, summaries: readonly SessionSummary[]) => {
-    const titles = Object.fromEntries(summaries.flatMap((item) =>
-      typeof item?.id === "string" && typeof item.title === "string" && item.title ? [[item.id, item.title]] : []));
-    setHistoryTitles((previous) => ({ ...previous, [scope]: titles }));
+  const beginHistoryLoad = (scope: string) => {
+    // Multiple panels in the same scope can finish loading in a different order.
+    const version = ++historyVersion.current;
+    return (summaries: readonly SessionSummary[]) => {
+      const titles = new Map<string, string | undefined>();
+      for (const item of summaries) {
+        if (typeof item?.id === "string" && item.id) {
+          titles.set(item.id, typeof item.title === "string" && item.title ? item.title : undefined);
+        }
+      }
+      setHistories((previous) => (previous[scope]?.version ?? 0) > version
+        ? previous
+        : { ...previous, [scope]: { version, titles } });
+    };
+  };
+
+  const conversationNavigation = (workspace: Workspace, chosen: AgentProvider, key: string): ConversationNavigation => {
+    const scope = sessionKey(workspace.id, chosen.id);
+    const history = histories[scope]?.titles;
+    // An unavailable provider is retained only while the selected panel is busy.
+    const available = catalog?.providers.some((entry) => entry.id === chosen.id && entry.available);
+    // Drafts and just-started runs can predate their entry in the server's history.
+    const local = firstOpened.filter((panelKey) => {
+      if (!activity.has(panelKey) && !draftKeys.has(panelKey) && !imageKeys.has(panelKey)) return false;
+      const session = sessions[panelKey];
+      return inConversationScope(panelKey, scope) && (available || isBusy(activity.get(panelKey)?.status))
+        && (!session || !history?.has(session));
+    }).reverse();
+    const saved = Array.from(history?.keys() ?? []).filter((session) => {
+      if (available) return true;
+      const panelKey = conversationInScope(scope, session);
+      return panelKey && isBusy(activity.get(panelKey)?.status);
+    });
+    const id = sessions[key];
+    const savedIndex = id ? saved.indexOf(id) : -1;
+    const index = savedIndex >= 0 ? local.length + savedIndex : local.indexOf(key);
+    const action = (position: number) => {
+      if (position < 0) return undefined;
+      const panelKey = local[position];
+      if (panelKey) return () => {
+        focusAfterSwitch.current = panelKey;
+        showPanel(workspace, chosen, panelKey);
+      };
+      const target = saved[position - local.length];
+      return target ? () => openConversation(workspace, chosen, target) : undefined;
+    };
+    return { previous: action(index + 1), next: action(index - 1) };
   };
 
   // The provider is chosen in the model picker's tabs (the panel header has no control for it).
@@ -427,7 +494,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     let key = rememberedConversation(scope, selectedConversations);
     if (key !== activeKey && draftKeys.has(activeKey)) {
       // Never overwrite a draft or turn it into an instruction for an ongoing run.
-      if (draftKeys.has(key) || isBusy(activity.get(key)?.status)) {
+      if (draftKeys.has(key) || imageKeys.has(key) || isBusy(activity.get(key)?.status)) {
         key = `${scope}/${crypto.randomUUID()}`;
         setSelectedConversations((previous) => ({ ...previous, [scope]: key }));
       }
@@ -478,12 +545,12 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     const branch = workspace.head && !workspace.branch
       ? `${basename(workspace.path)} · ${workspaceLabel(workspace)}` : workspaceLabel(workspace);
     const id = sessions[key];
-    const titles = historyTitles[sessionKey(workspace.id, chosen.id)];
+    const titles = histories[sessionKey(workspace.id, chosen.id)]?.titles;
     return {
       key,
       status,
       place: project ? `${project.name} · ${branch}` : branch,
-      title: title ?? (id ? (titles?.[id] ?? `대화 ${id.slice(0, 8)}`) : "새 대화"),
+      title: title ?? (id ? (titles?.get(id) ?? `대화 ${id.slice(0, 8)}`) : "새 대화"),
       workspace,
       provider: chosen,
       unavailable: !catalog?.providers.some((entry) => entry.id === chosen.id && entry.available) && !isBusy(status),
@@ -497,7 +564,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     const chosen = catalog?.providers.find((entry) => entry.id === item.providerId) ?? panel?.provider;
     return workspace && chosen ? [taskItem(key, workspace, chosen, item.status, item.title)] : [];
   });
-  const idleKeys = new Set([...Object.keys(sessions).filter((key) => sessions[key]), ...draftKeys]);
+  const idleKeys = new Set([...Object.keys(sessions).filter((key) => sessions[key]), ...draftKeys, ...imageKeys]);
   const idleConversations = [...idleKeys].flatMap((key) => {
     const [workspaceId, providerId] = key.split("/");
     if (!activeWorkspace || workspaceId !== activeWorkspace.id || activity.has(key)) return [];
@@ -513,6 +580,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   return (
     <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
       <AgentPanelHeader kind={provider?.kind} titleRef={titleRef} scopeTitle={activeWorkspace?.path}
+        navigation={activeWorkspace && provider && activeKey ? conversationNavigation(activeWorkspace, provider, activeKey) : undefined}
         scope={activeWorkspace ? `${activeProject?.name} · ${workspaceLabel(activeWorkspace)}` : undefined}>
         <AgentTasks
           items={tasks}
@@ -549,13 +617,14 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                   onChange: (enabled) => changeClaudePlan(panel.key, enabled),
                 }}
                 onDraftChange={reportDraft}
+                onImageDraftChange={reportImages}
                 onSteeringOutstandingChange={reportSteering}
                 sessionId={sessions[panel.key] || undefined}
                 onSessionChange={(id) => changeSession(panel.key, id)}
                 onNewConversation={() => openConversation(workspace, currentProvider(panel))}
                 onOpenConversation={(id) => openConversation(workspace, currentProvider(panel), id)}
                 onConversationDeleted={(id) => removeConversation(workspace, currentProvider(panel), id)}
-                onSessionList={(summaries) => rememberTitles(sessionKey(workspace.id, panel.provider.id), summaries)}
+                onSessionListStart={() => beginHistoryLoad(sessionKey(workspace.id, panel.provider.id))}
                 onActivity={(status, title) => reportActivity(panel.key, {
                   status,
                   title,
