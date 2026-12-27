@@ -167,6 +167,43 @@ async def test_workspace_batch_edit_uses_one_studio_approval(
         assert target.read_bytes() == (b"two\r\nthree\r\nfour\r\n" if allow else b"one\r\ntwo\r\n")
 
 
+@pytest.mark.parametrize("bypass", [False, True])
+async def test_workspace_scoped_edit_approval_and_retry(
+    world: Any, tool_ctx: ToolContext, bypass: bool
+) -> None:
+    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
+    target = Path(world.workspace_path) / "nested.py"
+    original = b"x = 1\r\nif flag:\r\n    x = 1\r\n    run(x)\r\n"
+    target.write_bytes(original)
+    edits = [
+        {"old_string": "x = 1", "new_string": "x = 2", "start_line": 1},
+        {
+            "old_string": "x = 1\nrun(x)",
+            "new_string": "x = 3\nrun(x)",
+            "match_indent": True,
+            "start_line": 3,
+        },
+    ]
+    args = json.dumps({"path": target.name, "edits": edits})
+    call = ToolCall(id="scoped", name="fs_edit", arguments=args)
+    channel = RecordingChannel(answer=False)
+    result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
+    assert result.is_error and target.read_bytes() == original
+    [(_, details)] = channel.requests
+    assert details["start_lines"] == [1, 3]
+    assert details["match_indent"] == [False, True]
+    assert "indentation" in details["indent_note"]
+    first, second = details["diff"].split("[2/2]")
+    assert "-x = 1\n+x = 2" in first and "-x = 1\n+x = 3\n run(x)" in second
+    retry = RecordingChannel(answer=True)
+    gate = ToolApprovalGate(mode="bypass" if bypass else "ask", approvals=retry)
+    result = await executor.execute(call, tool_ctx, gate=gate)
+    assert not result.is_error, result.content
+    assert retry.requests == ([] if bypass else channel.requests)
+    assert target.read_bytes() == b"x = 2\r\nif flag:\r\n    x = 3\r\n    run(x)\r\n"
+
+
 def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) -> None:
     openai = OpenAIProvider.model_validate(
         {"id": "o", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
