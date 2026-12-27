@@ -52,6 +52,8 @@ D:\work\
 | Workspace 파일 Tool | 루트 디렉터리에 갇힌 read/write/edit/list/search Tool (Loop/Local용 범용 코딩 Tool) |
 | 세션 목록 | `SessionStore.list`, `GET /api/sessions`, chat-ui 대화 기록 UI |
 
+Workspace의 `fs_edit`는 agent-loom의 계약을 따른다. `path`와 단일 `old_string`·`new_string`(선택 `replace_all`) 또는 `edits` 배열을 받는다. 배열은 같은 파일의 원본에서 각 위치를 찾고 전부 적용하거나 전부 거부한다. 승인 게이트가 `ask`이면 배열 전체에 한 번만 승인을 요청하고, `bypass`이면 일반 파일 편집의 승인 절차를 생략한다. 기본은 줄바꿈을 통일한 정확 일치다. `flexible=true`는 정확 일치 실패 시 인쇄용 따옴표·대시·공백과 줄 끝 공백 차이를 허용하며 전체 치환과 함께 쓰지 않는다. 승인 미리보기는 입력으로만 만들고 저장 직전에 원본 변경을 검사한다. Claude 자체 도구와 읽기 전용 위임에는 적용하지 않는다.
+
 ### 2.3 agent-loom에 필요한 확장
 
 에이전트 대화는 chat-ui의 `renderUserMarkdown`을 켠다. 입력창은 Markdown과 Excel에서 복사한 탭 구분 표를 원문 편집란 위에 미리 보여 준다. 전송한 사용자 메시지와 대화 기록도 같은 방식으로 표시한다. Excel이 이미지와 함께 제공한 표는 텍스트를 우선한다. 셀 값은 서식 없이 표시하고 클립보드 HTML은 메시지에 넣지 않는다. 기존 텍스트 전송·저장 형식을 유지한다.

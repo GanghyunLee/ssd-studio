@@ -142,6 +142,31 @@ def test_loop_providers_also_get_workspace_file_tools(world: Any) -> None:
     assert "web.read" not in loop.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
 
 
+async def test_workspace_batch_edit_uses_one_studio_approval(
+    world: Any, tool_ctx: ToolContext
+) -> None:
+    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
+    target = Path(world.workspace_path) / "change.txt"
+    target.write_bytes(b"one\r\ntwo\r\n")
+    arguments = {
+        "path": target.name,
+        "edits": [
+            {"old_string": "one", "new_string": "two"},
+            {"old_string": "two", "new_string": "three\nfour"},
+        ],
+    }
+    call = ToolCall(id="call", name="fs_edit", arguments=json.dumps(arguments))
+    for allow in (False, True):
+        channel = RecordingChannel(answer=allow)
+        output = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
+        assert output.is_error is not allow
+        [(name, details)] = channel.requests
+        assert name == "fs_edit" and details["edit_count"] == 2
+        assert "-one" in details["diff"] and "+four" in details["diff"]
+        assert target.read_bytes() == (b"two\r\nthree\r\nfour\r\n" if allow else b"one\r\ntwo\r\n")
+
+
 def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) -> None:
     openai = OpenAIProvider.model_validate(
         {"id": "o", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
