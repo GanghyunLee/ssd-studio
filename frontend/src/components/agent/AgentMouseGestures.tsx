@@ -3,36 +3,61 @@ import { useEffect, useRef, useState } from "react";
 interface Point { x: number; y: number }
 type Gesture = "latest" | "new";
 
-const MIN_STROKE = 32;
+const MIN_DOWN = 32;
+const MIN_LEG = 22;
 const JITTER = 14;
+
+// Use the same checks for both directions, swapping the axes on the rightward leg.
+function followsLeg(points: Point[], first: number, last: number, horizontal: boolean) {
+  const start = points[first]!;
+  const end = points[last]!;
+  const length = horizontal ? end.x - start.x : end.y - start.y;
+  const slope = (horizontal ? end.y - start.y : end.x - start.x) / length;
+  const tolerance = Math.min(MIN_LEG, Math.max(JITTER, length * 0.2));
+  let low = 0;
+  let high = 0;
+  let plus = 0;
+  let minus = 0;
+  for (let i = first + 1; i <= last; i++) {
+    const p = points[i]!;
+    const along = horizontal ? p.x - start.x : p.y - start.y;
+    const cross = horizontal ? p.y - start.y : p.x - start.x;
+    // Allow a tilted or rounded stroke, but reject zigzags across its center line.
+    const deviation = cross - along * slope;
+    low = Math.min(low, deviation);
+    high = Math.max(high, deviation);
+    if (Math.abs(deviation) > tolerance || high - low > 2 * JITTER) return false;
+
+    // Both diagonal projections advance on a single leg. A significant drop
+    // in either one means the mouse reversed or started another stroke.
+    const slack = JITTER * Math.SQRT2;
+    if (along + cross < plus - slack || along - cross < minus - slack) return false;
+    plus = Math.max(plus, along + cross);
+    minus = Math.max(minus, along - cross);
+  }
+  return true;
+}
 
 function recognize(points: Point[]): Gesture | null {
   const start = points[0];
   const end = points.at(-1);
-  if (!start || !end || end.y - start.y < MIN_STROKE) return null;
+  if (!start || !end) return null;
 
-  // The bottom-left corner maximizes y - x. Allow drift and rounded turns,
-  // but reject diagonals, backtracking and extra strokes.
+  // The bottom-left corner maximizes y - x, even on a rounded turn.
   const corner = points.reduce((best, p) => p.y - p.x > best.y - best.x ? p : best);
   const down = corner.y - start.y;
   const across = end.x - corner.x;
-  const driftX = Math.max(JITTER, down * 0.2);
-  const driftY = Math.max(JITTER, across * 0.2);
-  let horizontal = false;
-  let bottom = start.y;
-  let right = corner.x;
-  for (const p of points) {
-    if (!horizontal) {
-      if (Math.abs(p.x - start.x) > driftX || p.y < bottom - JITTER) return null;
-      bottom = Math.max(bottom, p.y);
-      horizontal = p === corner;
-    } else {
-      if (Math.abs(p.y - corner.y) > driftY || p.x < right - JITTER) return null;
-      right = Math.max(right, p.x);
-    }
+  const driftX = corner.x - start.x;
+  const driftY = end.y - corner.y;
+  // Judge the two legs independently. A rising finish can end near the start height.
+  if (down >= MIN_LEG && across >= MIN_LEG
+    && Math.abs(driftX) <= down * 0.5 && Math.abs(driftY) <= across * 0.5) {
+    const split = points.indexOf(corner);
+    return followsLeg(points, 0, split, false) && followsLeg(points, split, points.length - 1, true) ? "new" : null;
   }
-  if (across >= MIN_STROKE && down >= MIN_STROKE) return "new";
-  return across <= JITTER && Math.abs(end.x - start.x) <= driftX ? "latest" : null;
+  const height = end.y - start.y;
+  if (height < MIN_DOWN || across > JITTER || Math.abs(end.x - start.x) > Math.max(JITTER, height * 0.3)) return null;
+  return followsLeg(points, 0, points.length - 1, false) ? "latest" : null;
 }
 
 function currentChat(panel: HTMLElement) {
