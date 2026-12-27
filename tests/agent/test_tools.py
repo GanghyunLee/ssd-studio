@@ -5,6 +5,7 @@
 
 from __future__ import annotations
 
+import hashlib
 import json
 from pathlib import Path
 from typing import Any
@@ -202,6 +203,64 @@ async def test_workspace_scoped_edit_approval_and_retry(
     assert not result.is_error, result.content
     assert retry.requests == ([] if bypass else channel.requests)
     assert target.read_bytes() == b"x = 2\r\nif flag:\r\n    x = 3\r\n    run(x)\r\n"
+
+
+async def test_workspace_revision_guards_approval_and_batch_retry(
+    world: Any, tool_ctx: ToolContext
+) -> None:
+    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
+    target = Path(world.workspace_path) / "settings.ini"
+    original = b"mode   = debug\r\nworkers = 2\r\n"
+    external = original + b"extra = on\r\n"
+    target.write_bytes(original)
+
+    class ConcurrentChange(RecordingChannel):
+        async def request(self, tool_name: str, details: str) -> bool:
+            target.write_bytes(external)
+            return await super().request(tool_name, details)
+
+    for channel, expected in [
+        (ConcurrentChange(True), original),
+        (RecordingChannel(True), external),
+    ]:
+        read = ToolCall(
+            id="read",
+            name="fs_read",
+            arguments=json.dumps({"path": target.name, "limit": 1, "include_revision": True}),
+        )
+        snapshot = await executor.execute(read, tool_ctx)
+        revision = hashlib.sha256(expected).hexdigest()
+        assert snapshot.content.startswith(f"[revision={revision}]\n")
+        arguments = {
+            "path": target.name,
+            "expected_revision": revision,
+            "edits": [
+                {"old_string": "workers = 2", "new_string": "workers = 4"},
+                {
+                    "old_string": "mode = debug",
+                    "new_string": "# prod\nmode = release",
+                    "match_whitespace": True,
+                },
+            ],
+        }
+        call = ToolCall(id="edit", name="fs_edit", arguments=json.dumps(arguments))
+        result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
+        [(name, details)] = channel.requests
+        assert name == "fs_edit" and details["expected_revision"] == revision
+        assert details["match_whitespace"] == [False, True]
+        assert "inside strings" in details["whitespace_note"]
+        if expected == original:
+            assert result.is_error and "Revision mismatch" in result.content
+            assert target.read_bytes() == external
+        else:
+            assert not result.is_error and "2->3, 1->1" in result.content
+            assert (
+                target.read_bytes() == b"# prod\r\nmode = release\r\nworkers = 4\r\nextra = on\r\n"
+            )
+            assert result.content.endswith(
+                f"[revision={hashlib.sha256(target.read_bytes()).hexdigest()}]"
+            )
 
 
 def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) -> None:
