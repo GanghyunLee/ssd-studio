@@ -17,7 +17,9 @@ import pytest
 
 from ssd_studio.models import Terminal
 from ssd_studio.services.environments import EnvironmentService
+from ssd_studio.services.shell import quote_powershell
 from ssd_studio.terminal import StateEvent, TerminalService
+from ssd_studio.terminal.integration import powershell_init
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows 전용")
 WAIT = 60.0
@@ -61,6 +63,64 @@ async def integrated_terminals(environments: EnvironmentService) -> AsyncIterato
         yield service
     finally:
         await service.aclose()
+
+
+@windows_only
+async def test_powershell_history_does_not_start_a_command(
+    integrated_terminals: TerminalService, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    history = tmp_path / "history.txt"
+    history.write_text("Write-Output previous\n", encoding="utf-8")
+
+    def init(scope: str, *, artifact: bool) -> str:
+        # Reproduce PSReadLine 2.0's history callback on the first read even on newer versions.
+        setup = r"""
+Set-PSReadLineOption -HistorySavePath @history@ -AddToHistoryHandler { $false }
+$global:testReadLine = (Get-Item Function:PSConsoleHostReadLine).ScriptBlock
+$global:testHistoryLoaded = $false
+function global:PSConsoleHostReadLine {
+    if (-not $global:testHistoryLoaded) {
+        $global:testHistoryLoaded = $true
+        $options = Get-PSReadLineOption
+        $saved = Get-Content -LiteralPath $options.HistorySavePath
+        if ($saved -eq 'Write-Output previous') {
+            try { $null = $options.AddToHistoryHandler.Invoke($saved) }
+            finally { [Console]::WriteLine('history-loaded') }
+        }
+    }
+    & $global:testReadLine
+}
+"""
+        return setup.replace("@history@", quote_powershell(str(history))) + powershell_init(
+            scope, artifact=artifact
+        )
+
+    monkeypatch.setattr("ssd_studio.services.environments.powershell_init", init)
+    service = integrated_terminals
+    terminal = await service.create("powershell", cwd=str(tmp_path))
+    async with asyncio.timeout(WAIT):
+        await _wait_screen(service, terminal.id, "history-loaded")
+    assert service.get(terminal.id).shell_command is None
+    result = await service.run_command(terminal.id, "Write-Output ('first-' + 'ok')", timeout=WAIT)
+    assert result.exit_code == 0 and result.output == "first-ok"
+
+    subscription = service.subscribe(terminal.id)
+    try:
+        await service.write_user_input(terminal.id, "Write-Output ('user-' + 'ok')\r")
+        async with asyncio.timeout(WAIT):
+            async for event in subscription:
+                if not isinstance(event, StateEvent):
+                    continue
+                command = event.terminal.shell_command
+                if command and command.source == "user" and command.status == "completed":
+                    assert command.exit_code == 0
+                    break
+            else:
+                raise AssertionError(service.read_output(terminal.id))
+    finally:
+        subscription.close()
+    assert "user-ok" in service.read_output(terminal.id)
+    assert history.read_text(encoding="utf-8") == "Write-Output previous\n"
 
 
 async def _wait_ready(service: TerminalService, terminal_id: str) -> Terminal:

@@ -67,16 +67,19 @@ $global:__sdsOriginalPrompt = (Get-Item Function:prompt).ScriptBlock
 function global:__sdsOsc([string]$body) {
     [Console]::Write(([string][char]27 + ']133;' + $body + [char]7))
 }
-try {
-    $global:__sdsHistoryHandler = (Get-PSReadLineOption -ErrorAction Stop).AddToHistoryHandler
-    Set-PSReadLineOption -ErrorAction Stop -AddToHistoryHandler {
-        param($line)
-        $global:__sdsStarted = $true
-        $global:__sdsBeforeCode = $LASTEXITCODE
-        __sdsOsc "C;sds=@:p$global:__sdsPromptId"
-        if ($global:__sdsHistoryHandler) { & $global:__sdsHistoryHandler $line } else { $true }
+# PSReadLine 2.0 also calls AddToHistoryHandler while loading saved history.
+if (Test-Path Function:PSConsoleHostReadLine) {
+    $global:__sdsOriginalReadLine = (Get-Item Function:PSConsoleHostReadLine).ScriptBlock
+    function global:PSConsoleHostReadLine {
+        $sdsLine = & $global:__sdsOriginalReadLine
+        if (-not [string]::IsNullOrWhiteSpace($sdsLine)) {
+            $global:__sdsStarted = $true
+            $global:__sdsBeforeCode = $LASTEXITCODE
+            __sdsOsc "C;sds=@:p$global:__sdsPromptId"
+        }
+        $sdsLine
     }
-} catch {}
+}
 function global:prompt {
     $sdsOk = $?
     if ($global:__sdsStarted) {

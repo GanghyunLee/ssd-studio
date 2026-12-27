@@ -382,7 +382,7 @@ Studio가 시작한 셸의 OSC 133 통합은 `A`(프롬프트), `C`(명령 시�
 |---|---|
 | 로컬 Bash·Git Bash | 세션 시작 시 Bash `PS0`와 `PROMPT_COMMAND`에 훅 설치. 프로필과 시작 파일은 읽기만 한다 |
 | WSL | 기본 Bash 셸에 같은 훅을 설치. 다른 기본 셸은 기존 실행과 POSIX sentinel 사용 |
-| 로컬 PowerShell | 세션의 `prompt`와 사용 가능한 PSReadLine 입력 훅을 감싼다. 직접 입력한 명령의 정확한 종료 코드를 알 수 없으면 비워 둔다 |
+| 로컬 PowerShell | 세션의 `prompt`와 사용 가능한 `PSConsoleHostReadLine`을 감싼다. 입력 함수가 비어 있지 않은 명령을 반환할 때 시작을 기록하고, PSReadLine의 기록 로딩과 저장은 그대로 둔다. 직접 입력한 명령의 정확한 종료 코드를 알 수 없으면 비워 둔다 |
 | CMD | 고유 sentinel. 직접 입력 이벤트와 프롬프트 복귀는 확인할 수 없다 |
 | SSH | 시스템 SSH와 설정한 원격 셸 문법의 sentinel. 인증·기본 셸·원격 훅을 확인할 수 없는 연결에서는 통합을 설치하지 않는다 |
 
