@@ -52,7 +52,7 @@ D:\work\
 | Workspace 파일 Tool | 루트 디렉터리에 갇힌 read/write/edit/list/search Tool (Loop/Local용 범용 코딩 Tool) |
 | 세션 목록 | `SessionStore.list`, `GET /api/sessions`, chat-ui 대화 기록 UI |
 
-Workspace의 `fs_edit`는 agent-loom의 계약을 따른다. `path`와 단일 `old_string`·`new_string` 또는 `edits` 배열을 받는다. 배열은 같은 파일의 원본에서 각 위치를 찾고 전부 적용하거나 전부 거부한다. 승인 게이트가 `ask`이면 배열 전체에 한 번만 승인을 요청하고, `bypass`이면 일반 파일 편집의 승인 절차를 생략한다. 승인 카드에는 실제 치환 범위의 변경 요약을 표시한다. 승인 대기 중 원본이 바뀌거나 저장 직전 변경이 감지되면 거부한다. Claude 자체 도구와 읽기 전용 위임에는 적용하지 않는다.
+Workspace의 `fs_edit`는 agent-loom의 계약을 따른다. `path`와 단일 `old_string`·`new_string` 또는 `edits` 배열을 받는다. 배열은 같은 파일의 원본에서 각 위치를 찾고 전부 적용하거나 전부 거부한다. 승인 게이트가 `ask`이면 배열 전체에 한 번만 승인을 요청하고, `bypass`이면 일반 파일 편집의 승인 절차를 생략한다. 승인 카드에는 실제 치환 범위의 변경 요약을 표시한다. 승인 대기 중 원본이 바뀌거나 저장 직전 변경이 감지되면 거부한다. 검색 실패 시 승인 게이트를 통과하고 같은 작업 공간의 `fs_read`도 허용된 경우에만 OpenCode 방식으로 가까운 원문이나 이미 적용되었을 가능성을 안내한다. 이 안내는 치환 범위에 영향을 주지 않는다. 검색 오류에는 중복 일치 수나 검색에 실패한 `edits` 항목의 위치를 표시한다. Claude 자체 도구와 읽기 전용 위임에는 적용하지 않는다.
 
 - 단일·일괄 모두 [OpenCode](https://github.com/anomalyco/opencode/blob/9161ad38e2d982a393acfc00117d74e246364631/packages/core/src/tool/plugin/edit.ts)처럼 줄바꿈을 통일한 정확 일치 → 따옴표·대시·특수 공백 변형 → 전체 줄의 끝 공백 차이 순으로 찾는다. 처음 성공한 단계의 겹치지 않는 일치만 센다. 단일 치환에서 `replace_all=true`를 지정하면 그 단계의 모든 일치를 바꾼다. 승인 카드에는 전체 일치 수와 실제로 바뀌는 첫 구간의 예시만 표시한다. 나머지 구간은 예시와 따옴표나 공백이 다를 수 있다. 두 문자열이 CR 문자만 다르면 원문의 줄바꿈을 직접 치환한다.
 - [Pi](https://github.com/earendil-works/pi/blob/295ba95efc37a1096fe9aea1f6ee518447968008/packages/coding-agent/src/core/tools/edit-diff.ts)처럼 배열의 각 항목은 원본에서 유일해야 하고 서로 겹치면 안 된다. 반복 구간은 양쪽 문자열에 문맥을 추가해 구별한다. 일치 범위 안은 입력한 새 텍스트로 바꾸며 범위 밖의 표기와 줄바꿈은 유지한다.

@@ -11,6 +11,7 @@ from typing import Any
 
 import pytest
 from agent_core import (
+    CapabilityToolPolicy,
     RunLimits,
     Tool,
     ToolApprovalGate,
@@ -18,6 +19,7 @@ from agent_core import (
     ToolContext,
     ToolError,
     ToolExecutor,
+    ToolOutput,
     ToolRegistry,
 )
 from agent_openai import parse_local_llm_config
@@ -196,6 +198,53 @@ async def test_workspace_edit_approval_and_retry(
     assert not result.is_error, result.content
     assert retry.requests == ([] if bypass else channel.requests)
     assert target.read_bytes() == b'name = "new"\r\nif flag:\r\n    x = 3\r\n    run(x)\r\n'
+
+
+async def test_workspace_edit_miss_and_exact_retry(world: Any, tool_ctx: ToolContext) -> None:
+    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
+    target = Path(world.workspace_path) / "nested.py"
+    original = b"feature_enabled = False\r\nif ready:\r\n    run(1)\r\n    done()\r\n"
+    target.write_bytes(original)
+    edits = [
+        {"old_string": "feature_enabled = False", "new_string": "feature_enabled = True"},
+        {"old_string": "if ready:\n\trun(1)", "new_string": "if ready:\n    run(2)"},
+    ]
+
+    async def submit(allow: bool, runner: ToolExecutor = executor) -> ToolOutput:
+        call = ToolCall(
+            id="batch",
+            name="fs_edit",
+            arguments=json.dumps({"path": target.name, "edits": edits}),
+        )
+        channel = RecordingChannel(answer=allow)
+        result = await runner.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
+        [(_, details)] = channel.requests
+        assert ("diff" in details) == (not result.is_error)
+        assert "done()" not in json.dumps(details) and "done()" not in result.content
+        return result
+
+    denied = await submit(False)
+    assert denied.is_error and "run(1)" not in denied.content
+    write_only = ToolExecutor(
+        profile.tools,
+        CapabilityToolPolicy(allowed_capabilities=frozenset({FS_WRITE_CAPABILITY})),
+        RunLimits(),
+    )
+    hidden = await submit(True, write_only)
+    assert hidden.is_error and "edits[1]" in hidden.content and "run(1)" not in hidden.content
+    failure = await submit(True)
+    assert failure.is_error and "edits[1]" in failure.content
+    assert "     2\tif ready:\n     3\t    run(1)" in failure.content
+    assert target.read_bytes() == original
+    edits[1]["old_string"] = "if ready:\n    run(1)"
+    assert not (await submit(True)).is_error
+    expected = original.replace(b"False", b"True").replace(b"run(1)", b"run(2)")
+    assert target.read_bytes() == expected
+    repeated = await submit(True)
+    assert repeated.is_error and "edits[0]" in repeated.content
+    assert "already" in repeated.content
+    assert target.read_bytes() == expected
 
 
 async def test_workspace_batch_conflict_and_retry(world: Any, tool_ctx: ToolContext) -> None:
