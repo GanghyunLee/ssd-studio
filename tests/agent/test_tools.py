@@ -196,7 +196,7 @@ async def test_workspace_scoped_edit_approval_and_retry(
     assert details["match_indent"] == [False, True]
     assert "indentation" in details["indent_note"]
     first, second = details["diff"].split("[2/2]")
-    assert "-x = 1\n+x = 2" in first and "-x = 1\n+x = 3\n run(x)" in second
+    assert "-x = 1\n+x = 2" in first and "-    x = 1\n+    x = 3\n     run(x)" in second
     retry = RecordingChannel(answer=True)
     gate = ToolApprovalGate(mode="bypass" if bypass else "ask", approvals=retry)
     result = await executor.execute(call, tool_ctx, gate=gate)
@@ -261,6 +261,37 @@ async def test_workspace_revision_guards_approval_and_batch_retry(
             assert result.content.endswith(
                 f"[revision={hashlib.sha256(target.read_bytes()).hexdigest()}]"
             )
+
+
+async def test_workspace_edit_binds_preview_to_original_without_explicit_revision(
+    world: Any, tool_ctx: ToolContext
+) -> None:
+    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
+    target = Path(world.workspace_path) / "flags.txt"
+    original = b"a=off;b=off;c=off\r\n"
+    external = original + b"more"
+    target.write_bytes(original)
+    args = {"path": target.name, "old_string": "b=off", "new_string": "b=on"}
+    call = ToolCall(id="edit", name="fs_edit", arguments=json.dumps(args))
+
+    class ConcurrentChange(RecordingChannel):
+        async def request(self, tool_name: str, details: str) -> bool:
+            assert target.read_bytes() == original
+            target.write_bytes(external)
+            return await super().request(tool_name, details)
+
+    channel = ConcurrentChange(True)
+    result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=channel))
+    assert result.is_error and "Revision mismatch" in result.content
+    assert target.read_bytes() == external
+    [(_, details)] = channel.requests
+    assert details["occurrences"] == 1 and "-b=off\n+b=on" in details["diff"]
+    retry = RecordingChannel(answer=True)
+    result = await executor.execute(call, tool_ctx, gate=ToolApprovalGate(approvals=retry))
+    [(name, _)] = retry.requests
+    assert name == "fs_edit"
+    assert not result.is_error and target.read_bytes() == external.replace(b"b=off", b"b=on")
 
 
 def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) -> None:
