@@ -200,9 +200,6 @@ export function AgentChat({
   const [localPlan, setLocalPlan] = useState(false);
   const claudePlan = claudePlanChoice?.enabled ?? localPlan;
   const claudeMode = claudePlan ? "plan" : "bypassPermissions";
-  const pinnedModel = isolated
-    ? provider.kind === "claude" ? "claude-haiku-5-5" : isCodex ? "gpt-6.2-sol" : undefined
-    : undefined;
   const planHost = isCodex || isDb ? null : workspacePlanHost;
   const [preview, setPreview] = useState<PlanViewState | null>(null);
   const [child, setChild] = useState<{
@@ -258,7 +255,7 @@ export function AgentChat({
   }, [preview, sessionId, restorePlanFocus]);
 
   const { client, currentRun, excelApproval } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionListStart,
+    baseUrl, isolated, isDb, isCodex, onActivity, onSessionListStart,
   });
   const notify = useNotify();
   const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
@@ -487,27 +484,25 @@ export function AgentChat({
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}
         modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
-        getRunOptions={isolated ? () => {
+        getRunOptions={isolated || isCodex ? () => {
           excelApproval.current = null;
           if (db && !db.canSend()) throw new Error("SQL 검토 또는 실행이 끝난 뒤 다시 시도하세요.");
-          if (pinnedModel && (runtime.status !== "ready" ||
-            !runtime.catalog?.models.some((item) => item.id === pinnedModel && item.available !== false))) {
-            throw new Error(`${provider.label}에서 ${pinnedModel}을 확인한 뒤 다시 시도하세요.`);
-          }
           const options = { ...(runtime.requestOptions() ?? runtime.options), permission_mode: null };
-          if (pinnedModel) options.model = pinnedModel;
+          if (isCodex || provider.kind === "claude") {
+            const selected = options.model ?? runtime.options.model;
+            if (runtime.status !== "ready" ||
+              !runtime.catalog?.models.some((item) => item.id === selected && item.available !== false)) {
+              throw new Error(`${provider.label}에서 사용할 모델을 확인한 뒤 다시 시도하세요.`);
+            }
+            options.model = selected;
+          }
           if (excel?.permission === "auto" && supportsExcelAutoApproval(provider.kind)) {
             excelApproval.current = { bookId: excel.bookId, sessionId, approve: excel.onAutoApprove };
           }
           return options;
-        } : isCodex
-          ? () => {
-            const requested = runtime.requestOptions() ?? runtime.options;
-            return { ...requested, permission_mode: null, model: requested.model ?? runtime.catalog?.defaults.model ?? "gpt-6.2-sol" };
-          }
-          : workspaceClaude
-            ? () => ({ ...(runtime.requestOptions() ?? runtime.options), permission_mode: claudeMode })
-            : runtime.requestOptions}
+        } : workspaceClaude
+          ? () => ({ ...(runtime.requestOptions() ?? runtime.options), permission_mode: claudeMode })
+          : runtime.requestOptions}
         getClientContext={getClientContext}
         composerStatus={active && provider.available && (isCodex ||
           (provider.kind === "claude" && runtime.options.auth === "subscription" &&
@@ -516,7 +511,7 @@ export function AgentChat({
         )}
         composerToolbar={
           <>
-            {!isolated && active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
+            {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             {pcTargets && <span className="ss-target-groups">
               <ChatChip icon={<Monitor size={14} aria-hidden />} className={pcBlocked ? "alc-chip--warning" : undefined}
                 title={pcBlocked ? "대상 PC를 다시 선택하거나 PC 선택을 종료하세요." :

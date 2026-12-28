@@ -6,7 +6,6 @@ import { useAgentProviders } from "../../state/catalog";
 import { useShell } from "../layout/shellContext";
 import { pickProvider, providerGroups } from "./AgentSidebar";
 
-const supportedKinds = new Set(["codex", "claude", "local", "openai"]);
 const noActivity: AgentActivitySnapshot = new Map();
 
 export function useStudioAgentPicker({ scope, visible, locked, operationLocked, pinnedProvider }: {
@@ -24,7 +23,7 @@ export function useStudioAgentPicker({ scope, visible, locked, operationLocked, 
   if (draft.scope !== scope) setDraft({ scope, value: "" });
   const [preferredByKind, setPreferredByKind] = useState<Record<string, string>>({});
   const [picker, setPicker] = useState<{ scope: string; providerId: string; focus: RuntimePickerFocus } | null>(null);
-  const providers = (catalog.data?.providers ?? []).filter(({ kind }) => supportedKinds.has(kind));
+  const providers = catalog.data?.providers ?? [];
   const provider = pinnedProvider ?? pickProvider(providers, providerId) ?? undefined;
   const open = !!picker && visible && picker.scope === scope && picker.providerId === provider?.id;
   if (picker && !open) setPicker(null);
@@ -51,7 +50,7 @@ export function useStudioAgentPicker({ scope, visible, locked, operationLocked, 
 
   return {
     provider,
-    providers: { ...catalog, data: catalog.data && { ...catalog.data, providers } },
+    providers: catalog,
     pickerProps: {
       isolatedDraft: {
         value: draft.scope === scope ? draft.value : "",

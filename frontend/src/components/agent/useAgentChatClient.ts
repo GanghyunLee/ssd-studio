@@ -71,14 +71,13 @@ interface ChatClientOptions {
   isolated: boolean;
   isDb: boolean;
   isCodex: boolean;
-  pinnedModel?: string;
   onActivity?: (activity: AgentActivity, title?: string) => void;
   onSessionListStart?: () => (sessions: readonly SessionSummary[]) => void;
 }
 
 /** Keep the HTTP client stable through panel updates, including callback changes during a run. */
 export function useAgentChatClient({
-  baseUrl, isolated, isDb, isCodex, pinnedModel, onActivity, onSessionListStart,
+  baseUrl, isolated, isDb, isCodex, onActivity, onSessionListStart,
 }: ChatClientOptions) {
   const { fetch: fetchOverride, session } = useStudioDeps();
   const onActivityRef = useRef(onActivity);
@@ -181,12 +180,9 @@ export function useAgentChatClient({
           ...info,
           catalog: {
             ...catalog,
-            models: pinnedModel ? catalog.models.filter((model) => model.id === pinnedModel) : catalog.models,
-            ...(pinnedModel && { model_discovery: [] }),
             permission_modes: [],
             defaults: {
               ...catalog.defaults,
-              ...(pinnedModel && { model: pinnedModel }),
               permission_mode: null,
             },
           },
@@ -213,7 +209,7 @@ export function useAgentChatClient({
       };
     }
     return client;
-  }, [fetchAgent, baseUrl, isolated, isDb, isCodex, pinnedModel]);
+  }, [fetchAgent, baseUrl, isolated, isDb, isCodex]);
 
   return { client, currentRun, excelApproval };
 }

@@ -239,3 +239,11 @@ export function renderStudio(ui: ReactNode, { routes, shell, bootstrap = bootstr
   );
   return { ...result, calls, session, shell: shellActions };
 }
+
+export function runtimeFixture(kind: string, selected: string, models = [selected]) {
+  return { catalog: {
+    provider: kind, label: kind, auth_methods: [], permission_modes: [], efforts: [],
+    defaults: { model: selected, effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
+    models: models.map((id) => ({ id, label: id, available: true, efforts: [], supports_fast: false })),
+  } };
+}

@@ -6,7 +6,7 @@ import { describe, expect, it, vi } from "vitest";
 import type { AgentProvider } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
 import { usePcTargets } from "../../state/selection";
-import { environmentFixture, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
+import { environmentFixture, projectFixture, renderStudio, runtimeFixture, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./AgentChat";
 
 const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
@@ -700,7 +700,7 @@ describe("AgentChat", () => {
         onSessionChange={() => {}} activeTerminal={null} localDelegationAvailable />,
       {
         routes: {
-          "GET /agent/w1/codex/api/runtime": { catalog: null },
+          "GET /agent/w1/codex/api/runtime": runtimeFixture("codex", "gpt-6.2-sol"),
           [`GET ${path}/run`]: { run: null },
           [`GET ${path}`]: { id: "parent", created_at, messages: [] },
           [`POST ${path}/messages`]: () => (finished ? second : first).response(),

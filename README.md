@@ -157,7 +157,9 @@ uv run --group build python packaging/build_exe.py
 
 새 설치는 Codex가 기본이다. 기존 선택과 대화는 유지한다. 이전 기본 파일은 불러올 때 Codex를 자동으로 추가한다. 설정을 직접 수정했거나 기존 로컬 모델·기록이 같은 ID를 사용한다면 아래처럼 `providers`에 사용하지 않는 ID로 `kind: codex`를 추가한다.
 
-SSD·Dev Studio의 Codex 기본 모델은 **GPT‑6.2‑Sol**이다. 계정에서 지원하면 모델 설정에서 **GPT‑6.3‑Astra**도 선택할 수 있다. 모델이 지원하는 경우 기본 추론 강도는 **High**다. 실제 검증 시 Codex는 Sol, Claude는 최저 등급 Haiku만 사용하며 전송 전에 모델을 확인한다([AGENTS.md](AGENTS.md)).
+Local LLM, Claude, Codex가 대화 컨텍스트를 자동으로 압축하면 채팅에 **컨텍스트를 자동으로 압축했어요**가 표시된다. 원래 대화 기록은 화면에 남는다.
+
+Dev·SSD·DB·Excel Studio의 Codex 기본 모델은 **GPT‑6.2‑Sol**이다. 계정에서 지원하면 모델 설정에서 **GPT‑6.3‑Astra**도 선택할 수 있다. 모델이 지원하는 경우 기본 추론 강도는 **High**다. 실제 검증 시 Codex는 Sol, Claude는 최저 등급 Haiku만 사용하며 전송 전에 모델을 확인한다([AGENTS.md](AGENTS.md)).
 
 ```yaml
 providers:

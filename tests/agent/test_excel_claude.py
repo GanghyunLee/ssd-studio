@@ -2,57 +2,113 @@
 
 from collections.abc import AsyncIterator
 from pathlib import Path
-from types import SimpleNamespace
 from unittest.mock import AsyncMock, Mock
 
 import claude_agent_sdk as sdk
 import pytest
-from agent_claude import CLAUDE_MODELS, ClaudeCodeRuntime
+from agent_claude import AccountStatus, ClaudeCodeRuntime, CliAccountProbe, CliStatus, CliVerifier
+from agent_claude import runtime as claude_runtime
+from agent_claude._models import DiscoveredModels
 from agent_core import (
     Conversation,
     LLMError,
+    ModelChoice,
     Principal,
     RunContext,
     RunOptions,
-    RuntimeCatalog,
     ToolRegistry,
     UserMessage,
 )
+from agent_server.composition import WebToolProfile, build_agent_service
 
 from ssd_studio.agent.excel import PROMPT, ExcelTool
 from ssd_studio.agent.hub import provider_settings
-from ssd_studio.agent.planner_claude import PLANNER_CLAUDE_MODEL, _client, planner_claude_runtime
 from ssd_studio.agent.providers import ClaudeProvider
 from ssd_studio.agent.tools import policy_for
 
-MODEL = PLANNER_CLAUDE_MODEL
+from .conftest import World, running_studio
+
+URL = "https://gateway.test/anthropic"
+MODEL = "custom"
 TOOL = "mcp__host__excel_plan"
 
 
 @pytest.fixture
+def gateway(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
+    """Mock the CLI boundary and keep gateway detection and catalog construction real."""
+    monkeypatch.setenv("ANTHROPIC_BASE_URL", URL)
+    monkeypatch.setenv("ANTHROPIC_MODEL", "gateway-default")
+    monkeypatch.setattr(CliVerifier, "check", AsyncMock(return_value=CliStatus(path="fake-cli")))
+    monkeypatch.setattr(
+        CliAccountProbe, "status", AsyncMock(return_value=AccountStatus(logged_in=False))
+    )
+    monkeypatch.setattr(claude_runtime, "read_stored_login", lambda: None)
+    monkeypatch.setattr(claude_runtime, "read_user_settings", dict)
+    discover = AsyncMock(
+        return_value=DiscoveredModels(
+            models=tuple(
+                ModelChoice(id=m, label=m) for m in ("gateway-default", "haiku", "custom")
+            ),
+            resolved_models={"haiku": "gateway-haiku", "custom": "custom-version"},
+        )
+    )
+    monkeypatch.setattr(claude_runtime, "discover_models", discover)
+    return discover
+
+
+async def test_studios_share_gateway_catalog_and_planners_require_explicit_model(
+    world: World, gateway: AsyncMock, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.delenv("SSD_STUDIO_EXCEL_AUTOMATION", raising=False)
+    monkeypatch.delenv("SSD_STUDIO_EXCEL_EXPORT", raising=False)
+    connect = AsyncMock(side_effect=AssertionError("No real Claude calls"))
+    monkeypatch.setattr(ClaudeCodeRuntime, "run", connect)
+    providers = "providers:\n  - {id: claude, kind: claude}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        for mount_name in ("agent", "dev-agent", "excel-agent", "db-agent"):
+            path = f"/{mount_name}/{world.workspace_id}/claude/api/runtime"
+            actual = (await client.get(path)).raise_for_status().json()["catalog"]
+            assert [m["id"] for m in actual["models"]] == ["gateway-default", "haiku", "custom"]
+            assert actual["defaults"]["model"] == "gateway-default"
+            assert actual["defaults"]["auth"] == "gateway"
+        assert gateway.await_count == 4
+        assert all(
+            call.args[0].env["ANTHROPIC_BASE_URL"] == URL for call in gateway.await_args_list
+        )
+        base = f"/excel-agent/{world.workspace_id}/claude/api/sessions"
+        sid = (await client.post(base)).raise_for_status().json()["id"]
+        for options in ({}, {"model": "other"}):
+            response = await client.post(
+                f"{base}/{sid}/messages",
+                json={
+                    "content": "data",
+                    "options": options,
+                    "client_context": {"excel_book_id": "test-book"},
+                },
+            )
+            assert response.status_code in (400, 422), response.text
+        connect.assert_not_called()
+
+
+@pytest.fixture
 async def runtime(
-    monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+    monkeypatch: pytest.MonkeyPatch, tmp_path: Path, gateway: AsyncMock
 ) -> AsyncIterator[ClaudeCodeRuntime]:
     settings = provider_settings(
         ClaudeProvider(id="claude", kind="claude"), "Claude", str(tmp_path)
     )
     tools = [ExcelTool(Mock())]
-    instance = planner_claude_runtime(
-        settings, ToolRegistry(tools), policy_for(tools), PROMPT, "excel_plan"
+    composed = build_agent_service(
+        settings.model_copy(update={"system_prompt": PROMPT}),
+        profile=WebToolProfile(
+            tools=ToolRegistry(tools),
+            tool_policy=policy_for(tools),
+            context_providers=(),
+            isolated_read_only=True,
+        ),
     )
-    catalog = RuntimeCatalog(
-        provider="claude",
-        label="Claude",
-        models=tuple(m.model_copy(update={"efforts": ()}) for m in CLAUDE_MODELS),
-        defaults=RunOptions(model=MODEL),
-    )
-    snapshot = SimpleNamespace(
-        cli=SimpleNamespace(path="fake-cli", verified=True),
-        catalog=catalog,
-        forwarded={},
-        account=SimpleNamespace(email=None),
-    )
-    monkeypatch.setattr(instance, "_snapshot", AsyncMock(return_value=snapshot))
+    instance = composed.service._runtime
+    assert isinstance(instance, ClaudeCodeRuntime)
     monkeypatch.setattr(sdk.ClaudeSDKClient, "connect", AsyncMock())
     monkeypatch.setattr(sdk.ClaudeSDKClient, "disconnect", AsyncMock())
     monkeypatch.setattr(
@@ -61,23 +117,25 @@ async def runtime(
     try:
         yield instance
     finally:
-        await instance.aclose()
+        await composed.aclose()
+        assert not instance._config.cwd.exists()
 
 
-async def test_haiku_only_host_tool_and_in_memory_turns(
+async def test_selected_alias_only_host_tool_and_in_memory_turns(
     runtime: ClaudeCodeRuntime,
     monkeypatch: pytest.MonkeyPatch,
     tmp_path: Path,
 ) -> None:
     catalog = await runtime.catalog()
-    assert [model.id for model in catalog.models] == [MODEL]
-    assert catalog.defaults.model == MODEL
-    info = {"models": [{"value": "haiku", "resolvedModel": MODEL}]}
+    assert [model.id for model in catalog.models] == ["gateway-default", "haiku", MODEL]
+    assert catalog.defaults.model == "gateway-default"
+    info = {"models": [{"value": MODEL, "resolvedModel": "custom-version"}]}
     monkeypatch.setattr(sdk.ClaudeSDKClient, "get_server_info", AsyncMock(return_value=info))
     prompts: list[str] = []
 
-    async def send(client: sdk.ClaudeSDKClient, prompt: str, session_id: str) -> None:
+    async def send(client: sdk.ClaudeSDKClient, prompt: str) -> None:
         options = client.options
+        assert options.env["ANTHROPIC_BASE_URL"] == URL
         assert options.model == MODEL and options.fallback_model is None
         assert options.allowed_tools == [TOOL] and options.tools == []
         assert options.strict_mcp_config and isinstance(options.mcp_servers, dict)
@@ -103,7 +161,7 @@ async def test_haiku_only_host_tool_and_in_memory_turns(
             run_id=text,
             session_id="studio",
             principal=Principal(user_id="test"),
-            options=RunOptions(model=MODEL, auth="subscription", permission_mode="default"),
+            options=RunOptions(model=MODEL, auth="gateway", permission_mode="default"),
         )
         conversation.append(UserMessage(content=text))
         events = [event async for event in runtime.run(ctx, conversation)]
@@ -119,47 +177,26 @@ async def test_haiku_only_host_tool_and_in_memory_turns(
     "rows",
     [
         [],
-        [{"value": "haiku"}],
+        [{"value": "other"}],
         [{"value": MODEL, "available": False}],
-        [{"value": MODEL, "resolvedModel": "other"}, {"value": "haiku", "resolvedModel": MODEL}],
+        [{"value": MODEL, "resolvedModel": "unexpected"}],
     ],
 )
 async def test_unverified_model_never_sends_text(
-    rows: list[dict[str, object]], monkeypatch: pytest.MonkeyPatch
+    rows: list[dict[str, object]], runtime: ClaudeCodeRuntime, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     send = AsyncMock()
     monkeypatch.setattr(sdk.ClaudeSDKClient, "query", send)
     monkeypatch.setattr(
         sdk.ClaudeSDKClient, "get_server_info", AsyncMock(return_value={"models": rows})
     )
-    options = sdk.ClaudeAgentOptions(
-        model=MODEL,
-        permission_mode="default",
-        allowed_tools=[TOOL],
-        mcp_servers={"host": sdk.create_sdk_mcp_server("host")},
+    ctx = RunContext(
+        run_id="run",
+        session_id="studio",
+        principal=Principal(user_id="test"),
+        options=RunOptions(model=MODEL, auth="gateway", permission_mode="default"),
     )
     with pytest.raises(LLMError):
-        await _client(options, PROMPT, "excel_plan").query("never send")
+        async for _ in runtime.run(ctx, Conversation([UserMessage(content="never send")])):
+            pass
     send.assert_not_called()
-
-
-def test_wrong_model_or_unexpected_tool_configuration_is_rejected() -> None:
-    options = sdk.ClaudeAgentOptions(
-        model="other",
-        permission_mode="default",
-        allowed_tools=[TOOL],
-        mcp_servers={"host": sdk.create_sdk_mcp_server("host")},
-    )
-    with pytest.raises(LLMError):
-        _client(options, PROMPT, "excel_plan")
-    options.model = MODEL
-    options.allowed_tools.append("Read")
-    with pytest.raises(LLMError):
-        _client(options, PROMPT, "excel_plan")
-    options.allowed_tools = [TOOL]
-    options.mcp_servers = {
-        "host": sdk.create_sdk_mcp_server("host"),
-        "other": sdk.create_sdk_mcp_server("other"),
-    }
-    with pytest.raises(LLMError):
-        _client(options, PROMPT, "excel_plan")

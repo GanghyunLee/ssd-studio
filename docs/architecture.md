@@ -566,8 +566,10 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. PATH의 Codex CLI와 그 CLI의 ChatGPT 로그인을 쓴다. Windows에서는 PATH의 `codex.exe` 또는 PATH의 `codex.cmd`와 함께 설치된 공식 npm 패키지의 `codex.exe`를 실행한다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
   - Claude는 `cli_path`가 있으면 지정한 CLI를, 생략하면 PATH 또는 Claude Code 기본 설치 위치에서 찾은 CLI를 쓴다. 계정 조회와 모델 조회, Run은 검증한 CLI 경로를 사용한다. Studio는 소스 실행과 Windows 배포 모두 agent-loom의 시스템 CLI 전용 모드를 사용한다. 설치된 CLI를 찾을 수 없으면 Provider에서 그 이유를 표시한다.
   - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
-  - SSD·Dev의 Codex 기본 모델은 GPT-6.2-Sol이다. App Server 계정 목록에 있는 GPT-6.3-Astra도 직접 선택할 수 있다. 메시지와 압축은 선택한 모델 ID를 명시하고, 스레드에서 확인한 모델로만 턴을 시작한다. 선택한 모델이 없으면 중단한다. 기본 추론 강도는 모델이 지원하는 경우 High다. Excel·DB와 읽기 전용 자식은 GPT-6.2-Sol을 고정으로 사용한다.
+  - Dev·SSD·Excel·DB의 Codex 기본 모델은 GPT-6.2-Sol이다. App Server 계정 목록에 있는 GPT-6.3-Astra도 직접 선택할 수 있다. 메시지와 압축은 선택한 모델 ID를 명시하고, 스레드에서 확인한 모델로만 턴을 시작한다. 선택한 모델이 없으면 중단한다. 기본 추론 강도는 모델이 지원하는 경우 High다. 위임한 읽기 전용 Codex 자식은 GPT-6.2-Sol을 고정으로 사용한다.
   - SSD·Dev의 Codex 권한은 서버에서 `로컬 전체 권한`으로 고정한다. 카탈로그에는 권한 선택지가 없고 저장된 권한은 요청에서 제외한다. 일반 Workspace 작업에서 App Server의 샌드박스를 해제하고 자체 셸·파일 편집을 승인 없이 사용한다. 공유 터미널 및 등록된 WSL·SSH 작업과 대상 그룹 명령은 Studio 도구로 처리한다. 대상 그룹이 지정되면 자체 실행 환경 대신 일반 승인 모드에서 Studio 도구를 실행한다. Studio 도구는 로컬 전체 권한에서도 강제 승인을 유지한다. 자체 셸 실행과 파일 변경은 채팅의 도구 기록에 표시한다. Codex 자식과 Local LLM 대상의 위임 조건은 6.4를 따른다.
+  - 네 Studio가 같은 ProviderCatalog, provider_settings, agent-loom의 build_agent_service와 AgentChat을 사용한다. 모델 목록·기본값·인증은 Provider의 런타임 카탈로그에서 정한다. 각 Studio의 저장된 선택과 대화는 분리하고, 도구 프로필에 따라 권한 선택만 숨긴다. 파생 앱은 WebToolProfile.allowed_providers로 조립할 수 있는 제공자 종류를 제한하고 같은 목록으로 선택기를 구성할 수 있다.
+  - 채팅은 agent-loom의 자동 압축 표시를 공통으로 사용한다. Local LLM이 입력 한도 때문에 이력 체크포인트를 갱신하거나 Claude·Codex가 해당 대화의 압축 완료를 알리면 응답 중에도 대화 안에 ‘컨텍스트를 자동으로 압축했어요’를 표시한다. 저장한 대화도 같은 위치에 표시한다. 기존 /compact 수동 요약과 구분하며 토큰 사용률만으로 추정하지 않는다.
   - 실제 모델을 쓰는 Studio 검증은 Codex에서는 GPT Sol, Claude에서는 가장 낮은 등급의 Haiku만 사용한다. 전송 전 모델 ID를 확인할 수 없으면 중단한다(AGENTS.md).
   - Claude 인증: 처음 선택되는 인증은 아래 `auth`(생략하면 `auto`)다. `api_key_env`에 환경 변수 이름을 적으면 채팅의 인증 선택에서 "API 키"를 고를 수 있다(처음 선택은 `auth`를 따른다). 적어 둔 변수가 없으면 그 Provider는 `available: false`다. agent-loom의 `AGENT_CLAUDE_API_KEY`는 읽지 않는다.
   - Claude API 키 모드는 `api_key_env`가 가리키는 키를 `ANTHROPIC_API_KEY`로 CLI에 전달한다. Anthropic 호환 게이트웨이는 Studio 프로세스 환경의 `ANTHROPIC_BASE_URL`로 지정한다. agent-loom은 구독 모드에서 이 URL을 비우고, API 키 모드에서는 `ANTHROPIC_AUTH_TOKEN`을 비운다.
@@ -1507,8 +1509,8 @@ ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disa
 
 /agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
 AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. Codex는 격리된 동적 도구를
-지원하는 CLI에서만 고정 Sol을 쓴다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
-Claude는 §11.7의 격리된 SDK 어댑터를 사용한다. 실행 시작 시
+지원하는 CLI에서만 사용한다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
+Excel과 DB는 §11.7의 격리 프로필을 사용한다. 실행 시작 시
 client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
 excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 중 하나다.
 tool_call_completed.content의 JSON에 result_id와 요약만 넣는다. Studio는 인증된
@@ -1615,12 +1617,11 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   기존 apply와 같은 STA에서 대상·정책·1회 실행·저장 보호·되돌리기를 적용한다.
 - Claude는 ClaudeCodeRuntime의 격리된 SDK 요청에 한해 허용한다. Claude 기본 도구,
   외부 MCP, 사용자·프로젝트 설정 파일의 도구 및 대화형 도구를 열지 않는다.
-  mcp__host__excel_plan 하나만 제공하고 Excel 프롬프트를 쓴다. Excel Claude는
-  claude-haiku-5-5, Codex는 gpt-6.2-sol을 명시한다. 확인 불가 시 중단한다.
-  Excel 전용 임시 디렉터리에서 CLI 세션 저장을 끄고 대화는 메모리에서 이어 간다.
-  인증·취소·메시지 추가를 유지하기 위해 agent-loom 내부의 ClientQuery와 런타임의
-  세션 매핑을 사용한다. 이 의존성이 변경되면 모의 SDK 테스트로 도구·모델과 두 번째
-  요청의 기록 전달을 다시 확인한다.
+  mcp__host__excel_plan 하나만 제공하고 Excel 프롬프트를 쓴다.
+  PlannerHub는 WebToolProfile(isolated_read_only=True)과 메모리 저장소를 사용한다.
+  Claude와 Codex는 공통 카탈로그에서 선택한 모델 ID를 요청에 명시하고 확인할 수 없으면 중단한다.
+  Claude는 게이트웨이 모델과 CLI 별칭을 유지한다. agent-loom이 전용 임시 디렉터리에서
+  CLI 세션 저장을 끄고 두 번째 요청부터 메모리 대화 기록을 전달한다.
 
 ### 11.8 Excel 원본 열 주소와 헤더
 

@@ -6,7 +6,7 @@ import type { AgentPanelActivity } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
 import { isWorkspaceGone, type WorkspaceList } from "../../state/projects";
 import type { Resource } from "../../state/useResource";
-import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { GeneralSettings } from "../settings/GeneralSettings";
 import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels } from "./AgentSidebar";
@@ -826,7 +826,7 @@ describe("AgentSidebar", () => {
           "GET /api/studio/agent/providers": {
             ...providers, providers: [{ id: kind, label: kind, kind, available: true }],
           },
-          [`GET ${base}/runtime`]: { catalog: null, steering: true },
+          [`GET ${base}/runtime`]: { ...runtimeFixture(kind, "test-model"), steering: true },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "parent", created_at: "2026-12-18T00:00:00Z" },
           [`POST ${path}`]: () => (++sends === 1 ? review : followup).response(),

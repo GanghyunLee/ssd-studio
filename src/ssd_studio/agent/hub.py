@@ -17,7 +17,7 @@ from typing import Any
 
 from agent_claude import PermissionModeLabel
 from agent_codex import find_system_cli
-from agent_core import ContextProvider, SQLiteSessionStore, ToolRegistry
+from agent_core import ContextProvider, SessionStore, SQLiteSessionStore, ToolRegistry
 from agent_core.delegation import DelegationRequest
 from agent_core.tools.web_config import WebToolsConfig
 from agent_openai import LocalLLMConfig, parse_local_llm_config
@@ -126,7 +126,6 @@ def provider_settings(
     local_targets: Mapping[str, str] | None = None,
     codex_child_cli: Path | None = None,
     dev: bool = False,
-    isolated: bool = False,
 ) -> ServerSettings:
     """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
     values: dict[str, Any] = {
@@ -148,7 +147,7 @@ def provider_settings(
             "codex_system_cli_only": True,
             "codex_child_cli_path": codex_child_cli,
             "codex_model": "gpt-6.2-sol",
-            "codex_additional_models": None if isolated else ["gpt-6.3-astra"],
+            "codex_additional_models": ["gpt-6.3-astra"],
             "codex_effort": "high",
             "codex_require_explicit_model": True,
             "reconnect_grace": 30.0,
@@ -590,6 +589,11 @@ class AgentHub:
         sessions = SQLiteSessionStore(
             self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"
         )
+        return self._compose_app(settings, profile, sessions)
+
+    def _compose_app(
+        self, settings: ServerSettings, profile: WebToolProfile, sessions: SessionStore
+    ) -> FastAPI:
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
         app = create_app(composed, self._authenticator, settings)
         app.state.has_active_runs = composed.service.has_active_runs

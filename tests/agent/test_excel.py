@@ -8,7 +8,7 @@ from typing import Any
 
 import httpx
 import pytest
-from agent_core import InMemorySessionStore
+from agent_codex import CodexRuntime
 from agent_core.testing import text_response, tool_call_response
 
 from ssd_studio.agent import excel as agent_excel
@@ -115,17 +115,11 @@ class ExcelPort:
 
 
 @pytest.fixture
-def excel_port(monkeypatch: pytest.MonkeyPatch, builds: FakeBuilds) -> ExcelPort:
+def excel_port(monkeypatch: pytest.MonkeyPatch) -> ExcelPort:
     port = ExcelPort()
     monkeypatch.delenv("SSD_STUDIO_EXCEL_AUTOMATION", raising=False)
     monkeypatch.delenv("SSD_STUDIO_EXCEL_EXPORT", raising=False)
     monkeypatch.setattr(mount, "ExcelService", lambda: ExcelService(lambda: port))
-
-    def build(settings: Any, *, profile: Any, sessions: Any = None) -> Any:
-        assert settings.interactive_tools == ["none"]
-        return builds(settings, profile=profile, sessions=sessions or InMemorySessionStore())
-
-    monkeypatch.setattr(planner, "build_agent_service", build)
     return port
 
 
@@ -590,7 +584,7 @@ async def test_excel_local_wire_exposes_only_preview(
             assert not excel_port.changes
 
 
-async def test_excel_codex_requires_isolation_and_explicit_sol(
+async def test_excel_codex_requires_isolation_and_explicit_model(
     world: World, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     # Construct the runtime but never connect to a CLI, even on an unexpected model.
@@ -599,8 +593,8 @@ async def test_excel_codex_requires_isolation_and_explicit_sol(
     monkeypatch.setattr("agent_codex.find_system_cli", lambda: world.data_dir)
     monkeypatch.setattr(planner, "find_isolated_system_cli", lambda: None)
     connect = AsyncMock(side_effect=AssertionError("No real CLI"))
-    monkeypatch.setattr(planner.CodexRuntime, "catalog", AsyncMock(return_value=None))
-    monkeypatch.setattr(planner.CodexRuntime, "run", connect)
+    monkeypatch.setattr(CodexRuntime, "catalog", AsyncMock(return_value=None))
+    monkeypatch.setattr(CodexRuntime, "run", connect)
     providers = "providers:\n  - {id: codex, kind: codex}\n"
     async with running_studio(world, providers) as studio, studio.client() as client:
         base = f"/excel-agent/{world.workspace_id}/codex/api/sessions"
@@ -608,48 +602,6 @@ async def test_excel_codex_requires_isolation_and_explicit_sol(
         monkeypatch.setattr(planner, "find_isolated_system_cli", lambda: world.data_dir)
         sid = (await client.post(base)).raise_for_status().json()["id"]
         for options in ({}, {"model": "other"}):
-            response = await client.post(
-                f"{base}/{sid}/messages",
-                json={
-                    "content": "data",
-                    "options": options,
-                    "client_context": {"excel_book_id": BOOK},
-                },
-            )
-            assert response.status_code in (400, 422), response.text
-        connect.assert_not_called()
-        assert not excel_port.calls
-
-
-async def test_excel_claude_requires_explicit_haiku_before_run(
-    world: World, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
-) -> None:
-    from types import SimpleNamespace
-    from unittest.mock import AsyncMock
-
-    from agent_claude import CLAUDE_MODELS, ClaudeCodeRuntime
-    from agent_core import RunOptions, RuntimeCatalog
-
-    from ssd_studio.agent.providers import ProviderCatalog
-
-    # No CLI discovery, SDK connection, or external model request.
-    connect = AsyncMock(side_effect=AssertionError("No real Claude calls"))
-    monkeypatch.setattr(ProviderCatalog, "_claude_reason", AsyncMock(return_value=None))
-    catalog = RuntimeCatalog(
-        provider="claude",
-        label="Claude",
-        models=tuple(m.model_copy(update={"efforts": ()}) for m in CLAUDE_MODELS),
-        defaults=RunOptions(model="claude-haiku-5-5"),
-    )
-    monkeypatch.setattr(
-        ClaudeCodeRuntime, "_snapshot", AsyncMock(return_value=SimpleNamespace(catalog=catalog))
-    )
-    monkeypatch.setattr(ClaudeCodeRuntime, "run", connect)
-    providers = "providers:\n  - {id: claude, kind: claude}\n"
-    async with running_studio(world, providers) as studio, studio.client() as client:
-        base = f"/excel-agent/{world.workspace_id}/claude/api/sessions"
-        sid = (await client.post(base)).raise_for_status().json()["id"]
-        for options in ({}, {"model": "haiku"}, {"model": "other"}):
             response = await client.post(
                 f"{base}/{sid}/messages",
                 json={

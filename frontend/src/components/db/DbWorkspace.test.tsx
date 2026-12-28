@@ -3,7 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { useAgentProviders } from "../../state/catalog";
-import { jsonResponse, renderStudio, workspaceFixture } from "../../test/harness";
+import { jsonResponse, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { fitsResultBudget, useDbTabs } from "./DbTabs";
 import { DbWorkspace } from "./DbWorkspace";
 
@@ -561,20 +561,16 @@ describe("DB Studio", () => {
     expect(calls.some(({ path }) => path === `${base}/execute`)).toBe(false);
   });
 
-  it("pins the source, workspace and model for agent drafting and accepts only that source's draft", async () => {
+  it("keeps the selected model, source and workspace for agent drafting and accepts only that source's draft", async () => {
     const user = userEvent.setup();
     const agent = "/db-agent/w1/codex/api";
     const sendToAgent = `${agent}/sessions/s1/messages`;
     let stream!: ReadableStreamDefaultController<Uint8Array>;
     const encoder = new TextEncoder();
     const send = (event: object) => act(() => stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)));
-    const catalog = {
-      provider: "codex", label: "Codex", auth_methods: [], permission_modes: [], efforts: [],
-      models: [{ id: "gpt-6.2-sol", label: "Sol", available: true, efforts: [], supports_fast: false }],
-      defaults: { model: "gpt-6.2-sol", effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
-    };
+    const { catalog } = runtimeFixture("codex", "gpt-6.2-sol", ["gpt-6.2-sol", "codex-alt"]);
     let providerAvailable = true;
-    window.localStorage.setItem("ssd-studio.run-options.db.codex", JSON.stringify({ model: "gpt-6.2-astra" }));
+    window.localStorage.setItem("ssd-studio.run-options.db.codex", JSON.stringify({ model: "codex-alt" }));
     const { calls } = renderStudio(<DbHarness project />, { routes: {
       [`GET ${base}/sources`]: [first, second],
       ...noExports,
@@ -616,7 +612,7 @@ describe("DB Studio", () => {
     expect(sidebar.getByRole("textbox", { name: "메시지 입력" })).toHaveValue("Draft a query");
     await user.click(screen.getByRole("button", { name: "보내기" }));
     await waitFor(() => expect(calls.find(({ path }) => path === sendToAgent)?.body).toMatchObject({
-      options: { model: "gpt-6.2-sol" }, client_context: { db_source_id: first.id, db_markdown: ["schema.md"] },
+      options: { model: "codex-alt" }, client_context: { db_source_id: first.id, db_markdown: ["schema.md"] },
     }));
     expect(source).toBeDisabled();
     expect(screen.getByRole("button", { name: "소스 등록" })).toBeDisabled();

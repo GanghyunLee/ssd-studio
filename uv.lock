@@ -101,7 +101,6 @@ version = "0.1.0"
 source = { editable = "../agent-loom/apps/server" }
 dependencies = [
     { name = "agent-loom-claude" },
-    { name = "agent-loom-codex" },
     { name = "agent-loom-core" },
     { name = "agent-loom-network" },
     { name = "agent-loom-openai" },
@@ -113,7 +112,7 @@ dependencies = [
 [package.metadata]
 requires-dist = [
     { name = "agent-loom-claude", editable = "../agent-loom/packages/agent-claude" },
-    { name = "agent-loom-codex", editable = "../agent-loom/packages/agent-codex" },
+    { name = "agent-loom-codex", marker = "extra == 'codex'", editable = "../agent-loom/packages/agent-codex" },
     { name = "agent-loom-core", editable = "../agent-loom/packages/agent-core" },
     { name = "agent-loom-network", editable = "../agent-loom/packages/agent-network" },
     { name = "agent-loom-openai", editable = "../agent-loom/packages/agent-openai" },
@@ -121,6 +120,7 @@ requires-dist = [
     { name = "pydantic-settings", specifier = ">=2.16.4" },
     { name = "uvicorn", extras = ["standard"], specifier = ">=0.57.0" },
 ]
+provides-extras = ["codex"]
 
 [[package]]
 name = "agent-loom-workspace"
@@ -1552,7 +1552,7 @@ wheels = [
 
 [[package]]
 name = "ssd-studio"
-version = "0.0.61"
+version = "0.0.62"
 source = { editable = "." }
 dependencies = [
     { name = "agent-loom-claude" },

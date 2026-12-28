@@ -1,7 +1,7 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
-import { jsonResponse, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { jsonResponse, projectFixture, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { AppShell } from "../layout/AppShell";
 
 vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
@@ -352,14 +352,6 @@ describe("Excel Studio", () => {
   });
 });
 
-function runtimeFixture(kind: string, selected: string, models = [selected]) {
-  return { catalog: {
-    provider: kind, label: kind, auth_methods: [], permission_modes: [], efforts: [],
-    defaults: { model: selected, effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
-    models: models.map((id) => ({ id, label: id, available: true, efforts: [], supports_fast: false })),
-  } };
-}
-
 function stagedEvents() {
   const streams: ReadableStreamDefaultController<Uint8Array>[] = [];
   const encoder = new TextEncoder();
@@ -566,12 +558,34 @@ describe("Excel change permission", () => {
     expect(screen.queryByRole("combobox", { name: "Excel 변경 권한" })).toBeNull();
   });
 
+  it("blocks a stale gateway selection instead of silently switching models", async () => {
+    useFixtureWorkspace();
+    const user = userEvent.setup();
+    const agent = "/excel-agent/w1/claude/api";
+    window.localStorage.setItem("ssd-studio.run-options.excel.claude", JSON.stringify({ model: "removed" }));
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      "GET /api/studio/agent/providers": { providers: [
+        { id: "claude", kind: "claude", label: "Claude", available: true },
+      ], config_path: "" },
+      "GET /api/studio/agent/gateway-budget": { used_usd: 2, limit_usd: 10, used_percent: 20 },
+      [`GET ${agent}/runtime`]: runtimeFixture("claude", "gateway-default"),
+      [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+    } });
+    await openExcel(user);
+    const sidebar = within(screen.getByRole("complementary", { name: "Excel 에이전트" }));
+    expect(await sidebar.findByText("$2.00/$10.00(20%)")).toBeVisible();
+    await sendMessage(user, "Show data");
+    expect(await sidebar.findByText(/사용할 모델을 확인/)).toBeVisible();
+    expect(calls.some(({ path }) => path === `${agent}/sessions/s1/messages`)).toBe(false);
+  });
+
   it.each([
-    ["claude", "Claude", "claude-haiku-5-5", "claude-sonnet", "valid"],
-    ["codex", "Codex", "gpt-6.2-sol", "gpt-6.2-astra", "valid"],
-    ["claude", "Claude", "claude-haiku-5-5", "claude-sonnet", "wrong workbook"],
-    ["codex", "Codex", "gpt-6.2-sol", "gpt-6.2-astra", "failed"],
-  ] as const)("%s pins %s to %s with default %s and a delayed %s preview", async (kind, label, expected, defaultModel, outcome) => {
+    ["claude", "Claude", "gateway-custom", "gateway-default", "valid"],
+    ["codex", "Codex", "codex-alt", "gpt-6.2-sol", "valid"],
+    ["claude", "Claude", "haiku", "haiku", "wrong workbook"],
+    ["codex", "Codex", "gpt-6.2-sol", "gpt-6.2-sol", "failed"],
+  ] as const)("%s sends the %s selection %s with default %s and a delayed %s preview", async (kind, label, expected, defaultModel, outcome) => {
     useFixtureWorkspace();
     const user = userEvent.setup();
     const agent = `/excel-agent/w1/${kind}/api`;
@@ -584,7 +598,7 @@ describe("Excel change permission", () => {
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
       "GET /api/studio/agent/providers": { providers: [provider], config_path: "" },
-      [`GET ${agent}/runtime`]: runtimeFixture(kind, defaultModel, [defaultModel, expected]),
+      [`GET ${agent}/runtime`]: runtimeFixture(kind, defaultModel, [...new Set([defaultModel, expected])]),
       [`GET ${agent}/sessions`]: { sessions: [] },
       [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
       [`POST ${agent}/sessions/s1/messages`]: events.response,
@@ -593,7 +607,16 @@ describe("Excel change permission", () => {
     } });
     await openExcel(user);
     await user.selectOptions(screen.getByRole("combobox", { name: "Excel 변경 권한" }), "auto");
-    await waitFor(() => expect(calls.some(({ path }) => path === `${agent}/runtime`)).toBe(true));
+    const sidebar = within(screen.getByRole("complementary", { name: "Excel 에이전트" }));
+    const chip = await sidebar.findByRole("button", { name: new RegExp(defaultModel) });
+    if (expected !== defaultModel) {
+      await user.click(chip);
+      const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+      expect(picker.queryByText("권한")).toBeNull();
+      await user.pointer({ keys: "[MouseLeft]", target: picker.getByText(expected, { exact: true }),
+        coords: { clientX: 100, clientY: 100 } });
+      await user.keyboard("{Escape}");
+    }
     await sendMessage(user, "Show data");
     await waitFor(() => expect(events.streams).toHaveLength(1));
     expect(calls.find(({ path }) => path === `${agent}/sessions/s1/messages`)?.body)

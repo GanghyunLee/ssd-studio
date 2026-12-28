@@ -1,11 +1,11 @@
-"""System routing and saved network policy across the three Studio entry points."""
+"""System routing and saved network policy across the Studio entry points."""
 
 import sys
 
 import pytest
 from agent_network import system
 
-from ssd_studio.agent import network, planner
+from ssd_studio.agent import network
 from ssd_studio.services.db_models import DbSourceInput
 
 from .conftest import FakeBuilds, World, running_studio
@@ -47,7 +47,6 @@ async def test_all_studios_read_the_saved_network_policy(
 ) -> None:
     monkeypatch.delenv("SSD_STUDIO_EXCEL_AUTOMATION", raising=False)
     monkeypatch.delenv("SSD_STUDIO_EXCEL_EXPORT", raising=False)
-    monkeypatch.setattr(planner, "build_agent_service", builds)
     async with running_studio(world) as studio, studio.client() as client:
         saved = await client.put(
             "/api/settings/network",
@@ -56,11 +55,12 @@ async def test_all_studios_read_the_saved_network_policy(
         saved.raise_for_status()
         for base in (
             studio.base,
+            f"/dev-agent/{world.workspace_id}/mock",
             f"/excel-agent/{world.workspace_id}/mock",
             "/db-agent/_standalone/mock",
         ):
             response = await client.post(f"{base}/api/sessions")
             assert response.status_code == 201, response.text
-        assert len(builds.settings) == 3
+        assert len(builds.settings) == 4
         assert all(settings.network == network.settings() for settings in builds.settings)
         assert network.settings().no_proxy == "extra.test"
