@@ -636,16 +636,20 @@ async def test_codex_parent_and_child_can_read_past_fifty_calls(
             assert RAW_LOG in json.dumps(codex.replies[thread, "fs_read"])
 
 
-async def test_codex_still_limits_other_studio_tools(world: World, codex: FakeCodex) -> None:
+@pytest.mark.parametrize("mount", ["agent", "dev-agent"])
+async def test_codex_can_use_studio_tools_past_fifty_calls(
+    world: World, codex: FakeCodex, mount: str
+) -> None:
     codex.parent_calls = [("terminal_list", {})] * 51
     async with running_studio(world, CODEX) as studio, studio.client() as client:
-        base = f"/agent/{world.workspace_id}/codex"
+        base = f"/{mount}/{world.workspace_id}/codex"
         session = await new_session(client, base)
         stream = studio.stream(f"{base}/api/sessions/{session}/messages", _message())
         await asyncio.wait_for(stream.start(), 20)
-        assert stream.events[-1]["type"] == "run_failed"
-        assert "max_steps_exceeded" in stream.text
-        assert sum(e["type"] == "tool_call_completed" for e in stream.events) == 50
+        assert stream.events[-1]["type"] == "run_completed", stream.events[-1]
+        calls = [e for e in stream.events if e["type"] == "tool_call_completed"]
+        assert len(calls) == 51
+        assert all(e["tool_name"] == "terminal_list" and not e["is_error"] for e in calls)
 
 
 async def test_dev_codex_can_use_studio_tools_after_fifty_native_commands(
