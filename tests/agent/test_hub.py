@@ -1308,6 +1308,90 @@ async def test_mounted_ollama_uses_the_chat_api_and_reports_rejections(
         assert private_detail not in call.text
 
 
+@pytest.mark.parametrize("mode", ["continue", "final", "empty"])
+async def test_ollama_qwen_recovers_thinking_only(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    model = "qwen3.5:9b"
+    answer = "연결 성공"
+    sample = Path(world.workspace_path, "sample.txt")
+    await asyncio.to_thread(sample.write_text, "sample result", encoding="utf-8")
+    sent: list[dict[str, Any]] = []
+
+    def respond(request: httpx2.Request) -> httpx2.Response:
+        if request.url.path == "/v1/models":
+            return httpx2.Response(200, json={"data": [{"id": model}]})
+        if request.url.path == "/api/ps":
+            return httpx2.Response(200, json={"models": []})
+        assert request.url.path == "/v1/chat/completions"
+        sent.append(json.loads(request.content))
+        message: dict[str, Any] = {"reasoning": "점검 중", "content": ""}
+        if mode == "continue" and len(sent) == 2:
+            message = {
+                "reasoning": "파일 확인",
+                "tool_calls": [
+                    {
+                        "id": "read",
+                        "type": "function",
+                        "function": {"name": "fs_read", "arguments": '{"path":"sample.txt"}'},
+                    }
+                ],
+            }
+        elif len(sent) == 3 and mode != "empty":
+            message = {"content": answer}
+        return httpx2.Response(
+            200,
+            json={"model": model, "choices": [{"message": message, "finish_reason": "stop"}]},
+        )
+
+    monkeypatch.setattr(
+        "agent_openai.provider.create_http_client",
+        lambda *args, **kwargs: httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
+    )
+    world.data_dir.mkdir(parents=True, exist_ok=True)
+    (world.data_dir / "ollama.yaml").write_text(
+        "providers:\n  ollama:\n    base_url: http://mock.test:11434/v1\n"
+        f"    server_type: ollama\n    models: [{{id: '{model}', context_window: 131072}}]\n",
+        encoding="utf-8",
+    )
+    providers = "providers:\n  - {id: ollama, kind: local, config: ollama.yaml}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/ollama"
+        session = f"{base}/api/sessions/{await new_session(client, base)}"
+        call = studio.stream(
+            f"{session}/messages", {"content": "연결 확인", "options": {"model": model}}
+        )
+        await call.start()
+        stored = (await client.get(session)).raise_for_status().json()["messages"]
+
+    first, continuation, last = sent
+    assert all(body["model"] == model for body in sent)
+    assert first["tools"] and continuation["tools"] == first["tools"]
+    assert continuation["messages"][-1] == {
+        "role": "assistant",
+        "content": "\n",
+        "reasoning": "점검 중",
+    }
+    assert "점검 중" not in json.dumps([last, stored], ensure_ascii=False)
+    if mode == "continue":
+        assert last["messages"][-2]["reasoning"] == "파일 확인"
+        assert "sample result" in last["messages"][-1]["content"]
+        assert [m["role"] for m in stored] == ["user", "assistant", "tool", "assistant"]
+    else:
+        assert "tools" not in last and "tool_choice" not in last
+        assert last["reasoning_effort"] == "none"
+    terminal = call.events[-1]
+    if mode != "empty":
+        assert terminal["type"] == "run_completed" and answer in call.text
+        assert stored[-1]["content"] == answer
+        assert not stored[-1].get("thinking")
+    else:
+        assert terminal["type"] == "run_failed"
+        assert terminal["error"]["code"] == "llm_invalid_response"
+        assert "답변 본문" in terminal["error"]["message"]
+        assert not any(message["role"] == "assistant" for message in stored)
+
+
 async def test_claude_provider_is_built_by_agent_loom_in_the_workspace(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:

@@ -699,7 +699,7 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
   - `AgentChat`이 일으키는 Workspace 목록 새로 고침은 `READ_ONLY_TOOL`에 없는 Tool의 `tool_call_completed`로만 일어난다.
 - 백엔드: 바꾸지 않는다. 마운트(4.4)는 이벤트를 거르지 않고 그대로 중계한다. 추론은 세션 DB의 어시스턴트 메시지(`thinking`)에 함께 저장되고, 그전에 저장된 메시지는 추론 없이 읽힌다.
 - 추론은 표시 전용이다.
-  - Studio와 agent-loom은 추론을 모델에 다시 보내지 않는다. 예외는 Local YAML의 `replay: current_turn`(아래)이다.
+  - 추론은 Local YAML의 `replay: current_turn`에서만 같은 모델의 현재 턴에 재전송한다. Ollama Qwen 3.5는 이 설정이 기본이다(아래).
   - Claude는 Claude Code CLI가 서명된 사고를 자기 이력에 보존해 다음 요청에 직접 보낸다(agent-loom 13.2 F8). Studio가 보내는 것이 아니다.
   - 새 실행 경로가 아니므로 안전 정책(7장)과 무관하다.
   - 모델이 읽은 경로·값이 본문처럼 추론에 보일 수 있다. 추론은 마스킹하지 않는다.
@@ -719,8 +719,10 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - Local YAML의 `server_type: ollama`에서는 agent-loom이 도구가 있는 요청에만 `tool_choice: auto`를 보낸다. `supports_tools: false`는 도구 자체를 끄므로 도구가 필요한 모델에는 생략한다. 서버가 선택 필드를 명시적으로 거부하면 도구 목록은 유지하고 해당 필드만 제외한다(agent-loom 16.7.4).
 - Local Ollama에서 서버가 구조화하지 못한 호출은 agent-loom이 본문 전체의 Qwen XML 문법과 제공한 도구의 인자를 검증한 뒤 기존 승인·실행 경로로 보낸다. 모델 항목의 `tool_parser` 기본값 `auto`는 Qwen 3.5 이름을 인식한다(예: `Qwen3.5-35B-A3B:latest`). 별칭에는 `qwen3_xml`, 서버 호출만 쓰려면 `native`로 설정한다. 추론 속 XML은 실행하지 않는다. 도구 실행 후 중복·인자 오류로 거부된 호출 묶음은 아래 답변 복구를 거친다.
 - 도구 결과를 보낸 뒤 새 호출 없이 추론이 Qwen 태그로 끝나고 본문이 비거나 본문에 태그 하나만 남으면 Local Ollama가 입력 예산 안에서 최종 답변을 한 번 더 요청한다(`stop`만 해당, agent-loom 13.7). 이때 기존 결과는 유지하고 도구 실행은 차단한다. Dev·SSD·Excel·DB Studio 모두 같은 처리를 쓴다.
+- Ollama Qwen 3.5(별칭은 `tool_parser: qwen3_xml`)는 컨텍스트 한도를 알면 현재 턴의 완료된 추론을 입력 예산 안에서 도구 결과와 함께 다시 보낸다. `reasoning: {replay: none}`으로 끌 수 있다.
+- Ollama Qwen 3.5에서 새 호출 없이 본문이 비거나 `(empty content)`만 있는 정상 종료, 종료 사유가 불명확한 추론 전용 응답은 agent-loom 13.7에 따라 복구한다. 도구 작업은 같은 도구와 결과로 한 번 더 이어간다. 가능하면 임시 assistant 메시지로 추론 다음부터 이어 쓴다. 같은 호출을 재실행하지 않으며 새 호출은 기존 승인 절차를 거친다. 진전이 없으면 추론과 도구를 끄고 최종 답변을 한 번만 요청한다. 반복 추론·잘못된 도구 태그는 바로 최종 답변 단계로 보낸다. 출력 한도와 콘텐츠 필터로 끝난 응답은 재요청하지 않는다. 복구해도 본문 없이 정상 종료하면 응답 오류로 알린다.
 - 첫 출력 전 Local 요청이 HTTP 400·422로 거절되면 채팅에 HTTP 상태와 확인된 거절 분류를 표시한다. 고정 분류는 `local_first_output` 로그의 `rejection_hint`에서도 확인할 수 있다. HTTP 404는 API 주소와 모델 ID 확인을 안내한다. 서버 응답 원문은 표시하거나 기록하지 않는다.
-- Local YAML `reasoning`(agent-loom 13.8): 최상위에 두면 모든 모델의 기본값이고, 모델 항목에 두면 그 모델은 최상위 값을 통째로 대체한다.
+- Local YAML `reasoning`(agent-loom 13.8)은 모델별 설정이 최상위 기본값을 대체한다. 단, 최상위에서 `replay: none`을 명시하면 모델별로 `replay: current_turn`을 지정해야 재전송이 켜진다.
   - 추론 모델에는 `reasoning: {selectable: true}`를 넣어 모델 선택에서 켜고 끌 수 있게 한다. 서버에서 자동으로 알아내지 않는다.
   - 컨텍스트가 작은 모델은 추론이 출력 한도를 다 쓰기 쉽다. 그대로 켜 두면 답 없이 끝나고 "출력 한도에 걸려 답을 끝내지 못했어요"가 보이기 쉽다. Ollama에서 `qwen3:8b`는 기본으로 추론한다.
     - agent-loom 예제(`examples/local-llm.example.yaml`)처럼 기본을 꺼 둔다. 예제는 `qwen3:8b`(`context_window` 4096, `max_output_tokens` 768)에 `reasoning: {selectable: true, enabled: false}`를 둔다.

@@ -183,6 +183,8 @@ Claude 채팅에서 일반과 모두 허용 사이의 변경은 실행 중인 �
 
 추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다(`docs/architecture.md` 6.3).
 
+Ollama에서 Qwen 3.5를 쓰면 도구 결과를 보낼 때 같은 턴의 추론도 입력 한도 안에서 함께 보낸다. 서버에서 한도를 조회할 수 없으면 모델 항목에 실제 `context_window`를 지정한다. 추론을 다시 보내지 않으려면 `reasoning: {replay: none}`을 지정한다. 새 도구 호출 없이 본문이 비어 정상 종료하면 가능한 경우 도구 작업을 이어가고, 여전히 답이 없으면 추론과 도구를 끄고 최종 답변을 요청한다. 각 단계는 최대 한 번 시도한다.
+
 같은 모델로 대화하다가 간헐적으로 거부되면 오류 시각에 맞춰 Studio 로그와 모델 서버 로그를 비교한다. Studio 로그에서 `local_models`는 모델 목록 조회, `local_first_output`은 채팅 요청이며 `http_status`에 응답 코드가 남는다.
 
 - `401`이면 서버가 요구하는 인증 방식과 Studio를 실행한 환경의 `api_key_env` 설정을 확인한다. [Ollama의 기본 로컬 API](https://docs.ollama.com/api/authentication)는 키 없이 쓸 수 있다.
