@@ -129,6 +129,8 @@ class DbService:
         return self._view(stored)
 
     def _edited_source(self, previous: StoredDbSource, edit: DbSourceEdit) -> DbSourceInput:
+        if "tls" not in edit.model_fields_set:
+            edit = edit.model_copy(update={"tls": previous.tls})
         password = edit.password
         if password is None:
             local = {"name", "oracle_scope"}

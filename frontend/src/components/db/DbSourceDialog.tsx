@@ -38,7 +38,7 @@ export function DbSourceDialog({ onClose, onCreated, editing }: DbSourceDialogPr
   const [engine, setEngine] = useState<DbEngine>(initial?.engine ?? "mysql");
   const [port, setPort] = useState(String(initial?.port ?? dbDefaultPort[engine]));
   const [sid, setSid] = useState(initial?.oracle_sid ?? false);
-  const [tls, setTls] = useState(initial?.tls ?? true);
+  const [tls, setTls] = useState(initial?.tls ?? false);
   const [clearPassword, setClearPassword] = useState(false);
   const [pending, setPending] = useState<"test" | "submit" | null>(null);
   const request = useRef(false);

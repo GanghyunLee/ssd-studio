@@ -1734,7 +1734,7 @@ Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 �
 인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 등록한 소스는
 서버를 다시 시작해도 선택할 수 있다. 소스 id는 설정 또는 비밀번호가 변경될 때 새로 발급한다.
 등록·검사 요청 SourceInput은 {name,engine:"mysql"|"oracle",host,port,database,username,
-password,tls:boolean,oracle_sid?:boolean,oracle_scope?:OracleSelection[]}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
+password,tls?:boolean,oracle_sid?:boolean,oracle_scope?:OracleSelection[]}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
 Oracle에서 oracle_sid가 true이면 database를 SID로 사용한다. 기본값 false는 저장과 응답에서
 생략해 기존 자격 증명 키를 유지한다. Oracle은 TLS 선택에 따라 TCPS 또는 TCP로
 접속한다. SID 선택으로 프로토콜을 바꾸거나 실패 시 다른 방식으로 재시도하지 않는다.
@@ -1745,7 +1745,8 @@ oracle_scoped는 조회 범위를 직접 선택한 경우에만 반환한다.
 - GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
   소스 편집은 GET /sources/{id} → SourceSettings로 비밀번호를 제외한 값을
   읽는다(Cache-Control: no-store). PUT /sources/{id} → Source와 POST /sources/{id}/test
-  → {ok:true} 본문은 SourceInput에서 password만 선택 사항이다. 생략 시 이름·Oracle 조회 범위 외 접속
+  → {ok:true} 본문은 SourceInput에서 password도 선택 사항이다. 편집과 편집 중 연결 테스트에서는
+  tls를 생략하면 저장된 TLS 설정을 유지한다. password를 생략하면 이름·Oracle 조회 범위 외 접속
   정보가 같을 때만 기존 비밀번호를 사용한다. 접속 정보가 바뀌거나 기존 비밀번호를 사용할
   수 없으면 다시 입력한다. 빈 문자열은 비밀번호가 없는 계정을 뜻한다.
   연결 테스트는 저장하지 않는다. 변경 없이 저장하면 같은 소스를 반환한다. 변경 시 사용 중인
@@ -1775,7 +1776,10 @@ network,table: str | None,search: str | None = None) → DbSchema, execute_query
 validate_sql(engine,sql) → str을 사용한다. services/db_models.py의 DbSourceInput(password는
 SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSLContext)를
 공유한다. 네트워크 정책은 조합 계층에서 연결마다 agent-network의 Studio 설정과 시스템
-프록시·NO_PROXY·인증서 설정을 해석해 주입한다. TLS는 기본 사용하며 호스트 검증을 유지한다.
+프록시·NO_PROXY·인증서 설정을 해석해 주입한다. 새 MySQL·Oracle 소스 등록과
+연결 테스트에서 TLS는 기본으로 꺼져 있다. SourceInput의 tls를 생략하면 false다.
+기존 소스는 저장된 TLS 설정을 유지하고, tls가 없는 구버전 저장 자료는 기존 기본값 true로 읽는다.
+TLS를 켜면 호스트 검증을 유지한다.
 프록시는 HTTP CONNECT를 사용하고 지원하지 않는 조합은 직접 연결로 우회하지 않는다.
 데이터 소스의 연결 테스트는 대기열과 네트워크 준비를 포함해 15초 내에 응답한다.
 Oracle 테스트는 작업자에서 취소 가능한 Thin 비동기 연결을 사용해 연결과 확인 쿼리를

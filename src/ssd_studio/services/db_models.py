@@ -139,6 +139,8 @@ class StoredDbFavorite(BaseModel):
 
 
 class DbSourceInput(DbSourceSettings):
+    # Only new connections default to TCP. Legacy saved settings keep their TLS default.
+    tls: bool = Field(default=False, strict=True)
     password: DbPassword = Field(repr=False)
 
 

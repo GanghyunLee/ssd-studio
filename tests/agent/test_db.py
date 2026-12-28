@@ -30,6 +30,7 @@ from ssd_studio.services.db_models import (
     DbResult,
     DbSchema,
     DbSourceInput,
+    StoredDbSource,
 )
 from ssd_studio.services.state import StateStore
 
@@ -66,6 +67,22 @@ def credentials(monkeypatch: pytest.MonkeyPatch) -> dict[str, SecretStr]:
 
 async def _register(client: httpx.AsyncClient, settings: dict[str, Any] = SOURCE) -> str:
     return (await client.post(SOURCES, json=settings)).raise_for_status().json()["id"]
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+async def test_tls_defaults_off_only_for_new_sources(world: World, engine: str) -> None:
+    settings = {k: v for k, v in SETTINGS.items() if k != "tls"} | {"engine": engine}
+    legacy = StoredDbSource.model_validate(settings | {"id": "legacy", "revision": 1})
+    assert legacy.tls is True
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client, settings | {"password": PASSWORD})
+        assert (await client.get(f"{SOURCES}/{key}")).json()["tls"] is False
+        secure = await _register(client, SOURCE | {"name": "Secure", "engine": engine})
+        assert (await client.get(f"{SOURCES}/{secure}")).json()["tls"] is True
+        for source_id, tls in [(key, False), (secure, True)]:
+            edit = settings | {"name": f"Renamed {source_id}"}
+            changed = await client.put(f"{SOURCES}/{source_id}", json=edit)
+            assert changed.raise_for_status().json()["tls"] is tls
 
 
 async def test_favorites_scoped_to_registered_source(world: World) -> None:

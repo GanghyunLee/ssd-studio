@@ -466,9 +466,7 @@ describe("DB Studio", () => {
     const dialog = within(screen.getByRole("dialog", { name: "데이터 소스 등록" }));
     await user.selectOptions(dialog.getByLabelText("엔진"), "oracle");
     await user.selectOptions(dialog.getByLabelText("접속 방식"), "sid");
-    expect(dialog.getByLabelText("TLS 사용")).toBeChecked();
-    expect(dialog.getByText(/JDBC 주소에 프로토콜이 없으면 기본은 TCP/)).toBeVisible();
-    await user.click(dialog.getByLabelText("TLS 사용"));
+    expect(dialog.getByLabelText("TLS 사용")).not.toBeChecked();
     expect(dialog.queryByText(/JDBC 주소에 프로토콜이 없으면 기본은 TCP/)).not.toBeInTheDocument();
     await user.clear(dialog.getByLabelText("포트"));
     await user.type(dialog.getByLabelText("포트"), "1621");
@@ -495,7 +493,12 @@ describe("DB Studio", () => {
     } });
     await user.click(await screen.findByRole("button", { name: "소스 등록" }));
     const dialog = screen.getByRole("dialog", { name: "데이터 소스 등록" });
+    const tls = within(dialog).getByLabelText("TLS 사용");
+    expect(tls).not.toBeChecked();
     await user.selectOptions(within(dialog).getByRole("combobox", { name: "엔진" }), "oracle");
+    expect(tls).not.toBeChecked();
+    await user.click(tls);
+    expect(within(dialog).getByText(/JDBC 주소에 프로토콜이 없으면 기본은 TCP/)).toBeVisible();
     expect(within(dialog).getByRole("spinbutton", { name: "포트" })).toHaveValue(1521);
     await user.type(within(dialog).getByRole("textbox", { name: "이름" }), "Orders");
     await user.type(within(dialog).getByRole("textbox", { name: "호스트" }), "oracle.example");
@@ -529,6 +532,7 @@ describe("DB Studio", () => {
     expect(screen.queryByRole("textbox", { name: "SQL" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "선택한 소스 편집" }));
     await user.type(await screen.findByLabelText("비밀번호"), "fixture-password");
+    expect(screen.getByLabelText("TLS 사용")).toBeChecked();
     await user.click(screen.getByRole("button", { name: "저장" }));
     expect(await screen.findByRole("textbox", { name: "SQL" })).toBeVisible();
     expect(picker).toHaveValue("restored");
