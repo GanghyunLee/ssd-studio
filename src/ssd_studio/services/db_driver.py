@@ -470,18 +470,28 @@ def inspect_column_names(
         return f"CONCAT('_', {expr}, '_')" if mysql else f"('_' || {expr} || '_')"
 
     name = lower("c.COLUMN_NAME")
-    matches, exact, words = [], [], []
+
+    def compact(expr: str) -> str:
+        return f"REPLACE(REPLACE(REPLACE({expr}, '_', ''), ' ', ''), '-', '')"
+
+    matches, exact, equivalents, words = [], [], [], []
     for i, term in enumerate(terms):
         key = f"term{i}"
         params[key] = term
         value = lower(f"%({key})s" if mysql else f":{key}")
+        # Preserve punctuation-only literal searches. Empty normalized terms
+        # would otherwise match every MySQL catalog entry.
         matches.append(f"INSTR({name}, {value}) > 0")
+        if term.translate(str.maketrans("", "", " _-")):
+            matches.append(f"INSTR({compact(name)}, {compact(value)}) > 0")
+            equivalents.append(f"{compact(name)} = {compact(value)}")
         exact.append(f"{name} = {value}")
         words.append(f"INSTR({padded(name)}, {padded(value)}) > 0")
     sql = (
         f"{prefix}SELECT {table}, c.COLUMN_NAME{catalog} AND ({' OR '.join(matches)}) "
         f"ORDER BY CASE WHEN {' OR '.join(exact)} THEN 0 "
-        f"WHEN {' OR '.join(words)} THEN 1 ELSE 2 END, {order}{limit}"
+        f"WHEN {' OR '.join(equivalents) or '1 = 0'} THEN 1 "
+        f"WHEN {' OR '.join(words)} THEN 2 ELSE 3 END, {order}{limit}"
     )
     with _cursor(source, network) as cursor:
         cursor.execute(sql, params)

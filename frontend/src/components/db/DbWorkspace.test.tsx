@@ -147,11 +147,18 @@ describe("DB Studio", () => {
     act(() => result.current.open(draft.sql, draft));
     expect(result.current.tabs).toHaveLength(8);
     expect(result.current.tab.sql).toBe("SELECT 1");
-    expect(result.current.pending).toBe("SELECT 2");
+    expect(result.current.pending?.sql).toBe("SELECT 2");
     act(() => result.current.close(2));
-    act(() => result.current.open(result.current.pending));
+    act(() => result.current.openPending());
     expect(result.current.tab.sql).toBe("SELECT 2");
     expect(result.current.tab.draft).toBeNull();
+    const template = "SELECT * FROM orders WHERE qty > :p1";
+    const parameters = { p1: { type: "number" as const, value: "10" } };
+    act(() => result.current.open(template, { ...draft, parameters, input_sql: template }));
+    act(() => result.current.close(3));
+    act(() => result.current.openPending());
+    expect(result.current.tab).toMatchObject({ sql: template, draft: null, values: parameters });
+    expect(result.current.pending).toBeNull();
   });
 
   it("budgets both result and plan cells across tabs", () => {
@@ -696,7 +703,9 @@ describe("DB Studio", () => {
     const user = userEvent.setup();
     const agent = "/db-agent/w1/codex/api";
     const initialSql = "SELECT * FROM orders";
-    const sql = initialSql + " WHERE qty > 1";
+    const parameters = timing === "reversed drafts" ? { p1: { type: "number", value: "1" } } : undefined;
+    const sql = initialSql + (parameters ? " WHERE qty > :p1" : " WHERE qty > 1");
+    const checked = initialSql + " WHERE qty > 1";
     let release!: () => void;
     const delayed = new Promise<void>((resolve) => { release = resolve; });
     const { catalog } = runtimeFixture("codex", "gpt-6.2-sol", ["gpt-6.2-sol"]);
@@ -724,10 +733,10 @@ describe("DB Studio", () => {
       },
       [`GET ${base}/drafts/proposed`]: async () => {
         if (timing === "late draft") await delayed;
-        return { id: "proposed", source_id: first.id, sql: sql + " LIMIT 1001",
-          input_sql: sql, export_format: "jsonl" };
+        return { id: "proposed", source_id: first.id, sql: checked + " LIMIT 1001",
+          input_sql: sql, parameters, export_format: "jsonl" };
       },
-      [`POST ${base}/export-drafts`]: { id: "full", source_id: first.id, sql },
+      [`POST ${base}/export-drafts`]: { id: "full", source_id: first.id, sql: checked },
       [`POST ${base}/exports`]: { id: "exp", source_id: first.id, state: "running", format: "jsonl", rows: 0, bytes: 0 },
     } });
     await selectSource(user);
@@ -762,10 +771,10 @@ describe("DB Studio", () => {
       return;
     }
     const dialog = within(await screen.findByRole("dialog", { name: "데이터 내보내기" }));
-    expect(await dialog.findByText(sql)).toBeVisible();
+    expect(await dialog.findByText(checked)).toBeVisible();
     expect(dialog.getByLabelText("파일 형식")).toHaveValue("jsonl");
     expect(dialog.getByLabelText("저장 폴더")).toHaveValue(workspaces[0]!.path);
-    expect(calls.find((c) => c.path === `${base}/export-drafts`)?.body).toEqual({ source_id: first.id, sql });
+    expect(calls.find((c) => c.path === `${base}/export-drafts`)?.body).toEqual({ source_id: first.id, sql, parameters });
     expect(calls.some((c) => c.path === `${base}/execute` || c.path === `${base}/exports`)).toBe(false);
     await user.click(dialog.getByRole("button", { name: "내보내기 시작" }));
     expect(calls.find((c) => c.path === `${base}/exports`)?.body).toEqual({

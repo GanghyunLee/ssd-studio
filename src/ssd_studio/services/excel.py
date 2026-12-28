@@ -3,9 +3,10 @@
 from __future__ import annotations
 
 import asyncio
+import heapq
 import math
 import os
-from collections import OrderedDict
+from collections import Counter, OrderedDict
 from collections.abc import Awaitable, Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
@@ -22,6 +23,18 @@ from ssd_studio.errors import (
     NotFoundError,
     StudioError,
     UnavailableError,
+)
+from ssd_studio.services.data_plan import (
+    Aggregate,
+    Limit,
+    Name,
+    Operand,
+    Operator,
+    Order,
+    Terms,
+    name_rank,
+    validate_operand,
+    validate_query,
 )
 from ssd_studio.services.excel_columns import (
     MAX_COLUMN,
@@ -42,12 +55,13 @@ from ssd_studio.services.excel_rows import MAX_ROWS as MAX_ROWS
 from ssd_studio.services.excel_rows import MAX_TEXT, Cell, TableRows
 from ssd_studio.services.excel_scope import Binding, ExcelScopes, Scope, SheetPick
 
-type Name = Annotated[str, Field(min_length=1, max_length=255)]
 type Chart = Literal["bar", "line"]
 type HeaderRow = Annotated[int, Field(strict=True, ge=0, le=1_048_576)]
 MAX_POINTS = 100
 MAX_RESULTS = 16
 MAX_CHANGES = 16
+MAX_SORT_CELLS = 2_000_000
+MAX_SORT_TEXT = 16_000_000
 
 
 class ExcelPort(Protocol):
@@ -105,17 +119,14 @@ class Condition(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True, allow_inf_nan=False)
     column: Name | None = None
     address: Address | None = None
-    op: Literal["eq", "ne", "gt", "gte", "lt", "lte", "contains"]
-    value: Annotated[str, Field(max_length=240)] | float | int
+    op: Operator
+    value: Operand
 
     @model_validator(mode="after")
     def validate_operand(self) -> Self:
         if (self.column is None) == (self.address is None):
             raise ValueError("Specify exactly one column name or address")
-        if self.op == "contains" and (not isinstance(self.value, str) or not self.value):
-            raise ValueError("contains needs nonempty text")
-        if self.op in {"gt", "gte", "lt", "lte"} and isinstance(self.value, str):
-            raise ValueError("Ordering requires a number")
+        validate_operand(self.op, self.value)
         return self
 
     @property
@@ -126,8 +137,10 @@ class Condition(BaseModel):
         return self.column
 
     def matches(self, value: Cell) -> bool:
+        if self.value == "":
+            return (value in (None, "")) == (self.op == "eq")
         if isinstance(self.value, str):
-            text = "" if value is None else str(value).casefold()
+            text = value.casefold() if isinstance(value, str) else ""
             needle = self.value.casefold()
             if self.op == "contains":
                 return needle in text
@@ -159,9 +172,10 @@ class ExcelPlan(BaseModel):
     sheets: list[Name] | None = Field(default=None, min_length=2)
     target_sheet: Name | None = None
     offset: int = Field(default=0, ge=0)
+    terms: Terms | None = None
     header_row: HeaderRow | None = None
     range: ProjectionRange | None = None
-    columns: list[ColumnRef] = Field(default_factory=list, max_length=64)
+    columns: list[ColumnRef] = Field(default_factory=list, min_length=1, max_length=64)
     conditions: list[Condition] = Field(default_factory=list, max_length=12)
     any_of: list[Annotated[list[Condition], Field(min_length=1, max_length=12)]] = Field(
         default_factory=list, max_length=12
@@ -169,15 +183,23 @@ class ExcelPlan(BaseModel):
     document_title: Name | None = None
     group_by: ColumnRef | None = None
     measure: ColumnRef | None = None
-    aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
+    aggregate: Aggregate | None = None
+    order_by: ColumnRef | None = None
+    order: Order | None = None
+    limit: Limit | None = None
     chart: Chart | None = None
     insert_chart: bool = False
     show_metadata: bool = False
 
     @model_validator(mode="after")
     def validate_plan(self) -> Self:
-        if self.offset and self.action != "sheets":
-            raise ValueError("Use offset only with sheets")
+        if self.model_fields_set & {"terms", "offset"} and self.action not in ("sheets", "columns"):
+            raise ValueError("Use terms and offset only with sheets or columns")
+        if self.model_fields_set & {"order_by", "order", "limit"} and self.action not in (
+            "query",
+            "chart",
+        ):
+            raise ValueError("Sorting and limits require query or chart")
         if self.target_sheet and self.action != "chart":
             raise ValueError("Only a chart can have an insertion target")
         if self.sheets:
@@ -185,11 +207,15 @@ class ExcelPlan(BaseModel):
                 raise ValueError("Specify one source worksheet for insertion")
             if self.target_sheet and self.target_sheet not in self.sheets:
                 raise ValueError("Choose a target among the source worksheets")
-            if self.action not in ("query", "chart") or self.sheet or self.header_row is not None:
-                raise ValueError("Use sheets instead of sheet for multi-sheet queries and charts")
+            if (
+                self.action not in ("columns", "query", "chart")
+                or self.sheet
+                or self.header_row is not None
+            ):
+                raise ValueError("Use sheets alone for combined columns, query or chart")
             if len(set(self.sheets)) != len(self.sheets):
                 raise ValueError("Duplicate sheet")
-            refs = [*self.columns, self.group_by, self.measure]
+            refs = [*self.columns, self.group_by, self.measure, self.order_by]
             if (
                 self.range
                 or any(isinstance(ref, ColumnAddress) for ref in refs)
@@ -198,8 +224,10 @@ class ExcelPlan(BaseModel):
                 raise ValueError("Use common exact column names across worksheets")
             if self.chart and (not self.aggregate or self.group_by):
                 raise ValueError("Compare one aggregate per sheet")
-        elif (self.action == "sheets") != (self.sheet is None):
-            raise ValueError("Specify a sheet except when listing sheets")
+        elif self.requests_change and self.sheet is None:
+            raise ValueError("Specify the worksheet for a change")
+        elif self.action == "sheets" and self.sheet is not None:
+            raise ValueError("Omit sheet when listing sheets")
         if self.action == "sheets" and self.header_row is not None:
             raise ValueError("Listing sheets does not use a header row")
         if self.header_row == 0 and self.action in ("filter", "clear_filter"):
@@ -220,8 +248,17 @@ class ExcelPlan(BaseModel):
             self.columns or self.group_by or self.measure or self.aggregate or self.any_of
         ):
             raise ValueError("Projection and aggregation require query or chart")
-        if len(self.conditions) + sum(map(len, self.any_of)) > 12:
-            raise ValueError("Supply at most 12 conditions in total")
+        validate_query(
+            columns=self.columns,
+            conditions=self.conditions,
+            any_of=self.any_of,
+            group_by=self.group_by,
+            aggregate=self.aggregate,
+            measure=self.measure,
+            order_by=self.order_by,
+            order=self.order,
+            limit=self.limit,
+        )
         if self.action in {"sheets", "columns", "clear_filter"} and self.conditions:
             raise ValueError("Unexpected conditions")
         if self.action == "filter":
@@ -231,18 +268,12 @@ class ExcelPlan(BaseModel):
             if any(len(c.criterion()) > 255 for c in self.conditions):
                 raise ValueError("Excel filter criterion too long")
         if self.aggregate:
-            if self.range or self.columns or (self.aggregate != "count") != bool(self.measure):
-                raise ValueError("Omit columns. Supply measure except for row count")
+            if self.range:
+                raise ValueError("Omit range for aggregation")
             if self.chart and not self.group_by and not self.sheets:
                 raise ValueError("Group chart values by a category")
-        elif (
-            self.group_by
-            or self.measure
-            or (self.chart and not self.range and len(self.columns) != 2)
-        ):
+        elif self.chart and not self.range and len(self.columns) != 2:
             raise ValueError("For raw charts supply columns [category, numeric value]")
-        if len(set(self.columns)) != len(self.columns):
-            raise ValueError("Duplicate projection")
         return self
 
     @property
@@ -370,7 +401,7 @@ def _project(
         values = groups.setdefault((isinstance(key, bool), key), [])
         if measure is None:
             values.append(1)
-        elif row[measure] is not None:
+        elif row[measure] not in (None, ""):
             values.append(_number(row[measure]))
     rows: list[list[Cell]] = []
     for (_, key), values in groups.items():
@@ -501,7 +532,15 @@ def _describe_conditions(plan: ExcelPlan) -> str:
     if plan.any_of:
         groups = [" 그리고 ".join(map(describe, group)) for group in plan.any_of]
         clauses.append("(" + " 또는 ".join(groups) + ")")
-    return " 그리고 ".join(clauses)
+    parts = [" 그리고 ".join(clauses)] if clauses else []
+    if plan.order_by or plan.order:
+        key = plan.order_by
+        field = f"{key.address}열" if isinstance(key, ColumnAddress) else key or "집계값"
+        direction = "내림차순" if plan.order == "desc" else "오름차순"
+        parts.append(f"{field} {direction}")
+    if plan.limit:
+        parts.append(f"최대 {plan.limit}행")
+    return " · ".join(parts)
 
 
 def _column_preview(
@@ -521,6 +560,18 @@ def _column_preview(
     )
 
 
+def _search_metadata(result: ExcelResult, terms: list[str] | None) -> None:
+    if not terms:
+        return
+    # Only rank names after restriction to selected sheets, columns or a prior result.
+    ranked = [
+        (rank, row) for row in result.rows if (rank := name_rank(str(row[0]), terms)) is not None
+    ]
+    ranked.sort(key=lambda item: item[0])
+    result.rows = [row for _, row in ranked]
+    result.total = len(ranked)
+
+
 def _filtered(
     plan: ExcelPlan,
     fields: list[Column],
@@ -530,16 +581,32 @@ def _filtered(
     alternatives = [[(resolve(fields, c.ref), c) for c in group] for group in plan.any_of]
     if plan.action == "filter" and len({i for i, _ in checks}) != len(checks):
         raise InvalidRequestError("필터는 같은 열에 하나의 조건만 지정할 수 있습니다.")
-    data = (
-        row
-        for row in sources
-        if all(c.matches(row[i]) for i, c in checks)
-        and (
-            not alternatives
-            or any(all(c.matches(row[i]) for i, c in group) for group in alternatives)
-        )
-    )
-    return checks, data
+    operands = [
+        (i, isinstance(c.value, str))
+        for group in [checks, *alternatives]
+        for i, c in group
+        if c.value != ""
+    ]
+
+    def data() -> Iterable[list[Cell]]:
+        for row in sources:
+            # Check every branch before short circuiting. A numeric-looking string stays text.
+            for index, text in operands:
+                cell = row[index]
+                if cell not in (None, "") and (
+                    isinstance(cell, bool) or isinstance(cell, str) != text
+                ):
+                    raise InvalidRequestError(
+                        "조건과 열의 값 형식이 다릅니다. 숫자와 문자를 구분하세요.",
+                        code="type_mismatch",
+                    )
+            if all(c.matches(row[i]) for i, c in checks) and (
+                not alternatives
+                or any(all(c.matches(row[i]) for i, c in group) for group in alternatives)
+            ):
+                yield row
+
+    return checks, data()
 
 
 def _read_sheet(
@@ -636,6 +703,62 @@ def _preview(
     return preview
 
 
+def _ordered_rows(
+    plan: ExcelPlan,
+    columns: list[Column],
+    rows: Iterable[list[Cell]],
+    cancelled: Event,
+) -> Iterable[list[Cell]]:
+    if not (plan.order_by or plan.order or plan.limit):
+        return rows
+
+    def checked() -> Iterable[list[Cell]]:
+        text = 0
+        longest: list[int] = []
+        for n, row in enumerate(rows, 1):
+            if cancelled.is_set():
+                raise UnavailableError("Excel 조회를 취소했습니다.")
+            if plan.order_by or plan.order:
+                size = sum(len(cell) for cell in row if isinstance(cell, str))
+                # Bound any possible top N by the N longest rows seen so far.
+                if plan.limit:
+                    if len(longest) < plan.limit:
+                        heapq.heappush(longest, size)
+                    else:
+                        size -= heapq.heappushpop(longest, size)
+                text += size
+                if text > MAX_SORT_TEXT or (not plan.limit and n * len(columns) > MAX_SORT_CELLS):
+                    raise InvalidRequestError(
+                        "정렬할 데이터가 너무 많습니다. 열이나 limit을 줄이세요."
+                    )
+            yield row
+
+    if not plan.order_by and not plan.order:
+        # Exhaust input even when only the first rows are requested. Later sheets still
+        # need to pass their identity, schema and type checks.
+        assert plan.limit
+        return (row for i, row in enumerate(checked()) if i < plan.limit)
+    index = resolve(columns, plan.order_by) if plan.order_by else len(columns) - 1
+    descending = plan.order == "desc"
+    kind: type | None = None
+
+    def key(row: list[Cell]) -> tuple[bool, str | int | float]:
+        nonlocal kind
+        value = row[index]
+        if value in (None, ""):
+            return not descending, 0
+        current = float if type(value) in (int, float) else type(value)
+        if kind is not None and current != kind:
+            raise InvalidRequestError("정렬할 열의 값 형식이 다릅니다.", code="type_mismatch")
+        kind = current
+        return descending, value
+
+    if plan.limit:
+        take = heapq.nlargest if descending else heapq.nsmallest
+        return take(plan.limit, checked(), key=key)
+    return sorted(checked(), key=key, reverse=descending)
+
+
 def _finish(
     book_id: str,
     sheet: str,
@@ -645,6 +768,7 @@ def _finish(
     layout: ExcelLayout | None,
     cancelled: Event,
 ) -> _Preview:
+    projected = _ordered_rows(plan, columns, projected, cancelled)
     table = None
     if plan.chart:
         visible = list(islice(projected, MAX_POINTS + 1))
@@ -751,7 +875,7 @@ def _combine(
     types: dict[str, type] = {}
 
     def check_type(name: str, value: Cell) -> None:
-        if value is None:
+        if value in (None, ""):
             return
         kind = float if type(value) in (float, int) else type(value)
         if types.setdefault(name, kind) != kind:
@@ -808,6 +932,31 @@ def _verify_sheets(port: ExcelPort, book_id: str, origins: Scope, cancelled: Eve
         raise ConflictError("선택한 시트가 교체됐습니다. 다시 선택하세요.")
 
 
+def _common_columns(port: ExcelPort, book_id: str, origins: Scope, cancelled: Event) -> _Preview:
+    common: dict[str, str | None] | None = None
+    for binding in origins.values():
+        if cancelled.is_set():
+            raise UnavailableError("Excel 조회를 취소했습니다.")
+        binding.verify(port, headers=True)
+        fields = _columns(binding.layout)
+        if binding.indices is not None:
+            fields = [fields[i] for i in binding.indices]
+        counts = Counter(field.name for field in fields)
+        unique = {f.name: f.address for f in fields if f.name and counts[f.name] == 1}
+        if common is None:
+            common = unique
+        else:
+            common = {
+                name: address if address == unique[name] else None
+                for name, address in common.items()
+                if name in unique
+            }
+    assert common is not None
+    return _column_preview(
+        book_id, "공통 열", None, [Column(name, address) for name, address in common.items()]
+    )
+
+
 def _scoped_preview(
     port: ExcelPort,
     book_id: str,
@@ -829,6 +978,8 @@ def _scoped_preview(
             raise InvalidRequestError("참조 중인 표의 시트와 열만 사용할 수 있습니다.")
         origins = previous.origins
         _verify_sheets(port, book_id, origins, cancelled)
+        if plan.action != "sheets" and plan.sheet is None:
+            plan = plan.model_copy(update={"sheet": previous.result.sheet})
         preview = _preview(port, book_id, plan, previous, cancelled, None, None)
     elif plan.action == "sheets":
         names = list(scope)
@@ -846,11 +997,20 @@ def _scoped_preview(
             None,
         )
     else:
+        if not plan.sheets and plan.sheet is None:
+            if len(scope) != 1:
+                raise InvalidRequestError(
+                    "시트가 여러 개입니다. sheet 또는 sheets를 지정하세요.",
+                    code="ambiguous_sheet",
+                )
+            plan = plan.model_copy(update={"sheet": next(iter(scope))})
         names = plan.sheets or [plan.sheet or ""]
         if any(name not in scope for name in names):
             raise InvalidRequestError("적용된 시트만 지정할 수 있습니다.")
         origins = {name: scope[name] for name in names}
-        if plan.sheets:
+        if plan.sheets and plan.action == "columns":
+            preview = _common_columns(port, book_id, origins, cancelled)
+        elif plan.sheets:
             preview = _combine(port, book_id, plan, origins, cancelled)
         else:
             preview = _bound_preview(port, origins[names[0]], plan, cancelled)
@@ -974,6 +1134,14 @@ class ExcelService:
         finally:
             await self._call(lambda _: resolved.clear())
 
+    def _invalidate_auto(self, session_id: str) -> None:
+        for cached in self._results.values():
+            if cached.auto_run and cached.auto_run.session_id == session_id:
+                cached.auto_run = None
+
+    async def invalidate_auto(self, session_id: str) -> None:
+        await self._call(lambda _: self._invalidate_auto(session_id))
+
     async def plan(
         self,
         book_id: str,
@@ -991,9 +1159,7 @@ class ExcelService:
             if run is not None:
                 # A newer plan (even a metadata probe or a failed plan) supersedes
                 # any pending automatic change in the same conversation.
-                for cached in self._results.values():
-                    if cached.auto_run and cached.auto_run.session_id == run.session_id:
-                        cached.auto_run = None
+                self._invalidate_auto(run.session_id)
             if scope_id is not None:
                 if header_id is not None or column_scope is not None:
                     raise InvalidRequestError("조회 범위와 이전 헤더를 함께 지정할 수 없습니다.")
@@ -1002,6 +1168,7 @@ class ExcelService:
                 if source and source.scope_id != scope_id:
                     raise ConflictError("현재 적용 범위의 결과만 참조할 수 있습니다.")
                 scoped = _scoped_preview(port, book_id, applied, plan, source, cancelled)
+                _search_metadata(scoped.result, plan.terms)
                 if cancelled.is_set():
                     raise UnavailableError("Excel 조회를 취소했습니다.")
                 scoped.scope_id = scope_id
@@ -1046,8 +1213,8 @@ class ExcelService:
                         raise InvalidRequestError(
                             "필터를 적용하려면 헤더 아래 데이터 행을 선택하세요."
                         )
-                if plan.sheet is not None:
-                    effective = plan.model_copy(update={"header_row": row})
+                if plan.action != "sheets":
+                    effective = plan.model_copy(update={"sheet": pin, "header_row": row})
             if previous:
                 if plan.header_row is not None:
                     raise InvalidRequestError("이전 표의 헤더 행을 변경할 수 없습니다.")
@@ -1058,6 +1225,10 @@ class ExcelService:
                 pin = previous.result.sheet
                 if plan.sheet and plan.sheet != pin:
                     raise InvalidRequestError("참조 중인 표의 시트만 지정할 수 있습니다.")
+                if plan.action != "sheets":
+                    effective = plan.model_copy(update={"sheet": pin})
+            if plan.action != "sheets" and not pin:
+                raise InvalidRequestError("조회할 시트를 지정하세요.")
             identity = port.sheet_identity(book_id, pin) if pin else None
             origin = previous or header
             if origin and identity != origin.sheet_identity:
@@ -1081,20 +1252,23 @@ class ExcelService:
                 port,
                 book_id,
                 effective,
-                origin if not plan.sheet else previous,
+                origin if plan.action == "sheets" else previous,
                 cancelled,
                 scope,
                 header.layout if header else None,
             )
             if cancelled.is_set():
                 raise UnavailableError("Excel 조회를 취소했습니다.")
-            if plan.action == "sheets" and origin is None:
+            _search_metadata(preview.result, plan.terms)
+            if plan.action == "sheets" and origin is None and not plan.terms:
                 names = [str(row[0]) for row in preview.result.rows]
                 identities = port.sheet_identities(book_id, names, cancelled)
                 self._scopes.remember_catalog(
                     preview.result.id, book_id, dict(zip(names, identities, strict=True))
                 )
-            preview.is_sheet_header = plan.action == "columns" and not previous
+            preview.is_sheet_header = (
+                plan.action == "columns" and origin is None and not plan.terms and not plan.range
+            )
             if pin:
                 if identity != port.sheet_identity(book_id, pin):
                     raise ConflictError("조회 도중 시트가 교체됐습니다. 다시 요청하세요.")
@@ -1132,7 +1306,7 @@ class ExcelService:
         cache = self._metadata if result_id in self._metadata else self._results
         preview = cache.get(result_id)
         if preview is None:
-            raise NotFoundError("결과가 만료됐습니다. 다시 요청하세요.")
+            raise NotFoundError("결과가 만료됐습니다. 다시 요청하세요.", code="expired_result")
         cache.move_to_end(result_id)
         return preview
 

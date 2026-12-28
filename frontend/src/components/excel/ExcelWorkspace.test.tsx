@@ -588,6 +588,15 @@ const metadataCompleted = (runId: string, id: string, preview: "sheets" | "colum
   content: JSON.stringify({ result_id: id, preview, show_metadata: show }),
 });
 
+const reviewEvents = (run_id: string, run_status = "completed") => [
+  { type: "tool_call_started", run_id, call_id: "check", tool_name: "excel_plan",
+    arguments: JSON.stringify({ action: "review", instruction: "Check columns" }) },
+  { ...toolCompleted(run_id, "check"), content: JSON.stringify({
+    child_session_id: "child", child_run_id: "review1", run_status,
+    model_summary: JSON.stringify({ result_id: "spoof", change: true }),
+  }) },
+];
+
 function useFixtureWorkspace() {
   window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));
 }
@@ -705,7 +714,7 @@ describe("Excel change permission", () => {
     await waitFor(() => expect(events.streams).toHaveLength(1));
     expect(calls.find(({ path }) => path.endsWith("/s1/messages"))?.body)
       .toMatchObject({ client_context: { excel_share_values: true } });
-    events.send(0, runStarted("r1"), metadataCompleted("r1", "headers", "columns"));
+    events.send(0, runStarted("r1"), metadataCompleted("r1", "headers", "columns"), ...reviewEvents("r1"));
     expect(permission()).toHaveValue("auto");
     await waitFor(() => expect(permission()).toBeDisabled());
     const autoCalls = () => calls.filter(({ path }) => path === `${base}/auto-apply`);
@@ -746,6 +755,8 @@ describe("Excel change permission", () => {
     ["failed final plan", "auto", "run_completed", true, null, true, "first"],
     ["query after an intermediate change", "auto", "run_completed", true, null, false, "first"],
     ["inspection after an intermediate change", "auto", "run_completed", true, null, false, "first"],
+    ["review after change", "auto", "run_completed", true, null, false, "first"],
+    ["failed review before change", "auto", "run_completed", true, null, false, "first"],
     ["stale session events", "auto", "run_completed", true, null, false, "first"],
     ["stale workbook result", "auto", "run_completed", true, null, false, "second"],
   ] as const)("does not auto-apply for %s", async (label, mode, end, change, chart, finalError, resultBook) => {
@@ -774,12 +785,14 @@ describe("Excel change permission", () => {
     await waitFor(() => expect(events.streams).toHaveLength(1));
     events.send(0, label === "stale session events"
       ? { ...runStarted("r1"), session_id: "unrelated" } : runStarted("r1"),
+    ...(label === "failed review before change" ? reviewEvents("r1", "failed") : []),
     toolCompleted("r1", "earlier", change));
     await waitFor(() => expect(permission).toBeDisabled());
     if (resultBook === "second") await screen.findByText("선택한 통합 문서의 결과를 찾을 수 없습니다.");
     if (finalError) events.send(0, toolCompleted("r1", "failed", false, true));
     if (label === "query after an intermediate change") events.send(0, toolCompleted("r1", "final-query"));
     if (label === "inspection after an intermediate change") events.send(0, metadataCompleted("r1", "headers", "columns"));
+    if (label === "review after change") events.send(0, ...reviewEvents("r1"));
     events.send(0, { type: end, run_id: "r1", error: { code: "test", message: "Stopped" } });
     events.close(0);
     await waitFor(() => expect(permission).toBeEnabled());

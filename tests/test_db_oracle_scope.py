@@ -176,6 +176,10 @@ def test_ranked_column_names_across_large_selected_catalog() -> None:
             ("LOG.A0000", "SNAPSHOT"),
         ]
         assert driver.inspect_column_names(spec, network(), terms, 100)[0] == first[-1]
+        for phrase in ["serial no", "Serial-No", "SerialNo"]:
+            assert driver.inspect_column_names(spec, network(), [phrase], 0) == [
+                ("LOG.ZZ", "SERIAL_NO")
+            ]
         assert not driver.inspect_column_names(spec, network(), ["%_"], 0)
         assert not driver.inspect_column_names(
             spec.model_copy(update={"oracle_scope": ()}), network(), terms, 0

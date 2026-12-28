@@ -14,6 +14,7 @@ from ssd_studio.errors import (
     NotFoundError,
     UnavailableError,
 )
+from ssd_studio.services.data_plan import ColumnError
 from ssd_studio.services.excel import (
     MAX_POINTS,
     MAX_RESULTS,
@@ -620,8 +621,9 @@ async def test_followup_rejects_wrong_targets_filters_and_unusable_sources(
 
     with pytest.raises(ConflictError):
         await service.plan("different-book", query, source_id=source.id)
-    with pytest.raises(NotFoundError):
+    with pytest.raises(NotFoundError) as expired:
         await service.plan(BOOK, query, source_id="expired")
+    assert expired.value.code == "expired_result"
     with pytest.raises(InvalidRequestError):
         await service.plan(BOOK, query, source_id=metadata.id)
     with pytest.raises(InvalidRequestError):
@@ -1366,3 +1368,213 @@ async def test_combined_count_rejects_mixed_condition_only_columns(
         await service.plan(BOOK, plan, scope_id=scope)
     count = ExcelPlan(action="query", sheets=names, aggregate="count")
     assert (await service.plan(BOOK, count, scope_id=scope)).rows == [[n, 1] for n in names]
+
+
+@pytest.mark.parametrize(
+    "args",
+    [
+        {"action": "query", "columns": []},
+        {"action": "query", "terms": ["firmware"]},
+        {"action": "query", "limit": True},
+        {"action": "query", "limit": 0},
+        {"action": "query", "limit": 1001},
+        {"action": "query", "order": "desc"},
+        {"action": "query", "aggregate": "sum"},
+        {"action": "query", "aggregate": "count", "measure": "Cost"},
+        {"action": "query", "aggregate": "count", "group_by": "Model", "order_by": "Cost"},
+        {"action": "columns", "terms": [" "]},
+        {"action": "columns", "order_by": "Model"},
+        {"action": "filter", "conditions": [{"address": "A", "op": "eq", "value": "ok"}]},
+        {"action": "clear_filter"},
+        {"action": "clear_filter", "sheet": SHEET, "limit": 1},
+        {"action": "chart", "chart": "bar", "columns": ["Region", "Value"], "insert_chart": True},
+        {"action": "query", "sheets": ["A", "B"], "order_by": {"address": "A"}},
+    ],
+)
+def test_plan_rejects_ambiguous_and_incompatible_options(args: dict[str, object]) -> None:
+    with pytest.raises(ValidationError):
+        ExcelPlan.model_validate(args)
+
+
+async def test_scoped_search_hides_fields_even_in_corrections_and_cannot_rebind(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [
+        ["FirmwareVersion", "SecretFirmware", "Firmware", "FW_FIRMWARE", "Other"],
+        ["a", "hidden", "b", "c", "d"],
+    ]
+    header = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET))
+    pick = SheetPick(sheet=SHEET, header_id=header.id, columns=["A", "C", "D", "E"])
+    scope = await service.create_scope(BOOK, [pick])
+    plan = ExcelPlan(action="columns", terms=["firmware", "firmware version"])
+    matched = await service.plan(BOOK, plan, scope_id=scope)
+    assert matched.rows == [["Firmware", "C"], ["FirmwareVersion", "A"], ["FW_FIRMWARE", "D"]]
+    assert matched.restricted_columns == 4 and matched.total == 3
+    with pytest.raises(ColumnError) as error:
+        await service.plan(BOOK, ExcelPlan(action="query", columns=["firmware"]), scope_id=scope)
+    assert error.value.code == "unknown_column"
+    assert error.value.candidates == ["Firmware", "FW_FIRMWARE", "FirmwareVersion"]
+    with pytest.raises(InvalidRequestError):
+        await service.plan(
+            BOOK, ExcelPlan(action="query", order_by="SecretFirmware"), scope_id=scope
+        )
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, ExcelPlan(action="query"))
+    legacy = await service.plan(BOOK, plan, header_id=header.id, column_scope=["C"])
+    assert legacy.rows == [["Firmware", "C"]]
+    for preview in (matched, legacy):
+        with pytest.raises(ConflictError):
+            await service.create_scope(
+                BOOK, [SheetPick(sheet=SHEET, header_id=preview.id, columns=None)]
+            )
+        with pytest.raises(ConflictError):
+            await service.plan(BOOK, ExcelPlan(action="query"), header_id=preview.id)
+    previous = await service.plan(
+        BOOK, ExcelPlan(action="query", columns=["Firmware"]), scope_id=scope
+    )
+    search = await service.plan(BOOK, plan, scope_id=scope, source_id=previous.id)
+    assert search.rows == [["Firmware", "C"]]
+
+
+async def test_common_columns_ignore_missing_duplicates_and_unselected_fields(
+    excel: tuple[ExcelService, FakeExcel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, fake = excel
+    names = ["Sales2025", "Sales"]
+    monkeypatch.setattr(fake, "sheets", lambda _: [*names, "Unselected"])
+    fake.data = [["Model", "Price", "Private", "Value", "Value", "Only"], [1, 2, 3, 4, 5, 6]]
+    headers = fake.headers
+
+    def layout(book: str, sheet: str, **kwargs: object) -> ExcelLayout:
+        if sheet == "Sales":
+            return ExcelLayout(1, 1, 2, 1, ("Price", "Model", "Private", "Value", "Other", ""))
+        return headers(book, sheet)
+
+    monkeypatch.setattr(fake, "headers", layout)
+    picks = []
+    for name in names:
+        header = await service.plan(BOOK, ExcelPlan(action="columns", sheet=name))
+        allowed = ["A", "B", "D", "E", "F"] if name == "Sales" else None
+        picks.append(SheetPick(sheet=name, header_id=header.id, columns=allowed))
+    token = await service.create_scope(BOOK, picks)
+    search = ExcelPlan(action="sheets", terms=["sales", "unselected"])
+    assert (await service.plan(BOOK, search, scope_id=token)).rows == [["Sales"], ["Sales2025"]]
+    common = ExcelPlan(action="columns", sheets=names)
+    result = await service.plan(BOOK, common, scope_id=token)
+    assert result.rows == [["Model", None], ["Price", None]] and not result.can_reference
+    ranked = ExcelPlan(action="columns", sheets=names, terms=["pri"])
+    assert (await service.plan(BOOK, ranked, scope_id=token)).rows == [["Price", None]]
+    for bad in [
+        ExcelPlan(action="query"),
+        ExcelPlan(action="columns"),
+        ExcelPlan(action="columns", sheets=["Sales", "Unselected"]),
+    ]:
+        with pytest.raises(InvalidRequestError):
+            await service.plan(BOOK, bad, scope_id=token)
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, ExcelPlan(action="query"), scope_id=token, source_id=result.id)
+    with pytest.raises(ConflictError):
+        await service.create_scope(
+            BOOK, [SheetPick(sheet=SHEET, header_id=result.id, columns=None)]
+        )
+    assert all(call[0] != "read" for call in fake.calls)
+    fake.identity = object()
+    with pytest.raises(ConflictError):
+        await service.plan(BOOK, common, scope_id=token)
+
+
+async def test_sort_and_limit_after_projection_grouping_and_combination(
+    excel: tuple[ExcelService, FakeExcel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, fake = excel
+    names = [SHEET, "Archive"]
+    monkeypatch.setattr(fake, "sheets", lambda _: names)
+    listing = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    picks = [
+        SheetPick(sheet=name, catalog_id=listing.id, header_id=None, columns=None) for name in names
+    ]
+    token = await service.create_scope(BOOK, picks)
+    top = ExcelPlan(
+        action="query",
+        sheets=names,
+        columns=["Region", "Value"],
+        order_by="Value",
+        order="desc",
+        limit=3,
+    )
+    result = await service.plan(BOOK, top, scope_id=token)
+    assert result.rows == [[SHEET, "East", 10], ["Archive", "East", 10], [SHEET, "East", 4]]
+    assert "내림차순" in result.query_description and "3행" in result.query_description
+    follow = ExcelPlan(
+        action="query",
+        aggregate="sum",
+        measure="Value",
+        group_by="원본 시트",
+        order="desc",
+        limit=1,
+    )
+    assert (await service.plan(BOOK, follow, scope_id=token, source_id=result.id)).rows == [
+        [SHEET, 14]
+    ]
+    chart = ExcelPlan(
+        action="chart",
+        chart="bar",
+        sheets=names,
+        aggregate="sum",
+        measure="Value",
+        order="desc",
+        limit=1,
+    )
+    assert (await service.plan(BOOK, chart, scope_id=token)).rows == [[SHEET, 12]]
+    address = ExcelPlan.model_validate(
+        {"action": "query", "sheet": SHEET, "range": "B", "order_by": {"address": "B"}}
+    )
+    assert (await service.plan(BOOK, address, scope_id=token)).rows == [[-2], [4], [10], [None]]
+    missing = ExcelPlan(action="query", sheet=SHEET, columns=["Region"], order_by="Value")
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, missing, scope_id=token)
+
+
+async def test_blank_comparison_sort_and_aggregate_on_numeric_columns(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [["ID", "Amount"], ["A", ""], ["B", None], ["C", 0], ["D", 2]]
+    for op, expected in [("eq", [["A", ""], ["B", None]]), ("ne", [["C", 0], ["D", 2]])]:
+        plan = ExcelPlan.model_validate(
+            {
+                "action": "query",
+                "sheet": SHEET,
+                "conditions": [{"column": "Amount", "op": op, "value": ""}],
+            }
+        )
+        assert (await service.plan(BOOK, plan)).rows == expected
+    order = ExcelPlan(action="query", sheet=SHEET, order_by="Amount", limit=1)
+    assert (await service.plan(BOOK, order)).rows == [["C", 0]]
+    avg = ExcelPlan(action="query", sheet=SHEET, aggregate="avg", measure="Amount")
+    assert (await service.plan(BOOK, avg)).rows == [[1]]
+
+
+async def test_limit_and_short_circuit_do_not_hide_bad_condition_or_sort_types(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.data = [["Model", "Amount"], ["A", 5], ["A", "5"]]
+    plans = [
+        ExcelPlan(action="query", sheet=SHEET, order_by="Amount", limit=1),
+        ExcelPlan(
+            action="query",
+            sheet=SHEET,
+            limit=1,
+            any_of=[
+                [Condition(column="Model", op="eq", value="A")],
+                [Condition(column="Amount", op="eq", value=5)],
+            ],
+        ),
+    ]
+    for plan in plans:
+        with pytest.raises(InvalidRequestError, match="형식"):
+            await service.plan(BOOK, plan)

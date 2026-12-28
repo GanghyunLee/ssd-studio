@@ -9,6 +9,7 @@ from typing import Annotated
 from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 
 from ssd_studio.errors import InvalidRequestError
+from ssd_studio.services.data_plan import column_error
 
 MAX_COLUMN = 16_384
 MAX_RESULT_COLUMNS = 1_000
@@ -84,11 +85,11 @@ def resolve(columns: list[Column], ref: ColumnRef) -> int:
                 return index
         raise InvalidRequestError("선택한 데이터에 해당 열 주소가 없습니다.")
     name = ref.strip()
-    matches = [i for i, col in enumerate(columns) if name and col.name == name]
-    if not matches:
-        raise InvalidRequestError("열 이름을 확인하세요. 이름이 없으면 원본 열 주소를 지정하세요.")
-    if len(matches) > 1:
-        raise InvalidRequestError("중복된 열 이름입니다. 원본 열 주소를 지정하세요.")
+    if not name:
+        raise InvalidRequestError("빈 이름 대신 원본 열 주소를 지정하세요.", code="unknown_column")
+    matches = [i for i, col in enumerate(columns) if col.name == name]
+    if len(matches) != 1:
+        raise column_error(name, [col.name for col in columns if col.name])
     return matches[0]
 
 

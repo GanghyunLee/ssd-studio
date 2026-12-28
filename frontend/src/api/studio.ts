@@ -193,6 +193,7 @@ export interface DbDraft {
   source_id: string;
   sql: string;
   input_sql?: string;
+  parameters?: DbParametersMap;
   export_format?: DbExportStatus["format"];
 }
 

@@ -10,6 +10,7 @@ from fastapi import FastAPI
 
 from ssd_studio.agent.hub import AgentHub, provider_settings
 from ssd_studio.agent.network import settings as network_settings
+from ssd_studio.agent.plan_tools import LocalPlanTool
 from ssd_studio.agent.providers import CodexProvider, LocalProvider, ProviderConfig, ProviderEntry
 from ssd_studio.agent.tools import policy_for
 from ssd_studio.errors import UnavailableError
@@ -32,6 +33,11 @@ class PlannerHub(AgentHub):
             cli = await asyncio.to_thread(find_isolated_system_cli)
             if cli is None:
                 raise UnavailableError("도구 격리를 지원하는 Codex CLI가 필요합니다.")
+        child = None
+        if isinstance(tool, LocalPlanTool):
+            if not isinstance(config, LocalProvider):
+                raise UnavailableError("Local metadata review requires a Local model")
+            child = tool.child_profile(cwd)
         settings = provider_settings(config, label, cwd, self.providers.path).model_copy(
             update={"system_prompt": prompt, "network": await asyncio.to_thread(network_settings)}
         )
@@ -39,6 +45,7 @@ class PlannerHub(AgentHub):
             self.providers.protect_local_keys(config.config)
         profile = WebToolProfile(
             tools=ToolRegistry([tool]),
+            delegated=child,
             tool_policy=policy_for([tool]),
             context_providers=(),
             isolated_read_only=True,

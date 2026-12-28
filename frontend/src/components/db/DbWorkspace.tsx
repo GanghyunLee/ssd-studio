@@ -298,10 +298,10 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
         const proposed = next.input_sql ?? next.sql;
         if (sql.trim() || result) {
           if (!model.open(proposed, next)) return;
-        } else update({ sql: proposed, draft: next, values: {} });
+        } else update({ sql: proposed, draft: next, values: next.parameters ?? {} });
         if (next.export_format) {
           setExportTable(null);
-          setExportValues(undefined);
+          setExportValues(next.parameters);
           after = "suggestedExport";
         }
       } else {

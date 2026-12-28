@@ -48,6 +48,8 @@ Dev 에이전트의 기본 경로는 선택한 Workspace다. 연결된 Git 워�
 **Excel Studio는 실험 중이다.** Windows에서 사용자가 이미 열어 둔 통합 문서를 대상으로 한다.
 Excel 탭에서 **열린 문서 찾기**를 눌러 연결한다. [사용 방법과 사내 DRM 검증 절차](docs/excel-studio.md)를 참고한다.
 
+두 Studio는 조건·집계·정렬을 서버에서 검증한다. Local 모델로 긴 열 목록이나 테이블 관계를 별도 검토할 수도 있다. [공통 조회 문법과 모의 평가](docs/local-planners.md)에 모델별 검증 방법과 한계를 정리했다.
+
 ## Windows 테스트판 다운로드
 
 Windows x64에서 [GitHub Releases](https://github.com/GanghyunLee/ssd-studio/releases)의 수동 설치용 `SSDStudio-<버전>-win-x64.zip`을 새 폴더에 모두 풀고 `SSDStudio-<버전>\ssd-studio.exe`를 실행한다. 창 제목에 표시된 버전을 확인한다. 기존 바로가기를 사용하는 경우 새 실행 파일을 가리키도록 변경한다. 서버 준비가 끝나면 콘솔 창 없이 Studio가 내장 창에 열린다. Python, Node.js, uv 없이 실행할 수 있다.

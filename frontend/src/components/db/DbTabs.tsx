@@ -40,15 +40,15 @@ interface QueryTab {
   } | null;
 }
 
-function newTab(id: number, sql = "", draft: DbDraft | null = null): QueryTab {
-  return { id, sql, draft, values: {}, error: null, result: null };
+function newTab(id: number, sql = "", draft: DbDraft | null = null, values = draft?.parameters ?? {}): QueryTab {
+  return { id, sql, draft, values, error: null, result: null };
 }
 
 export function useDbTabs() {
   const nextId = useRef(2);
   const [tabs, setTabs] = useState(() => [newTab(1)]);
   const [selected, select] = useState(1);
-  const [pending, setPending] = useState("");
+  const [pending, setPending] = useState<Pick<QueryTab, "sql" | "values"> | null>(null);
   const tab = tabs.find((item) => item.id === selected)!;
 
   // An async response belongs to the original tab, even after a re-render.
@@ -59,7 +59,7 @@ export function useDbTabs() {
   function open(sql = "", draft: DbDraft | null = null) {
     if (tabs.length >= MAX_TABS) {
       if (draft) {
-        setPending(sql);
+        setPending({ sql, values: draft.parameters ?? {} });
         return false;
       }
       update({ error: new Error(`SQL 탭은 최대 ${MAX_TABS}개입니다. 다른 탭을 닫고 다시 시도하세요.`) });
@@ -79,7 +79,15 @@ export function useDbTabs() {
     setTabs(remaining);
   }
 
-  return { tabs, tab, open, close, select, update, pending, setPending };
+  function openPending() {
+    if (!pending || tabs.length >= MAX_TABS) return;
+    const added = newTab(nextId.current++, pending.sql, null, pending.values);
+    setTabs((current) => [...current, added]);
+    select(added.id);
+    setPending(null);
+  }
+
+  return { tabs, tab, open, close, select, update, pending, openPending };
 }
 
 export function DbTabs({ model, locked, active }: {
@@ -87,7 +95,7 @@ export function DbTabs({ model, locked, active }: {
   locked: boolean;
   active: boolean;
 }) {
-  const { tabs, tab, open, close, select, pending, setPending } = model;
+  const { tabs, tab, open, close, select, pending, openPending } = model;
   const [closing, setClosing] = useState<number | null>(null);
   const current = useRef<HTMLButtonElement>(null);
   useEffect(() => {
@@ -99,10 +107,7 @@ export function DbTabs({ model, locked, active }: {
       <span className="ss-db__hint" role="status">
         최근 에이전트 초안이 대기 중입니다.{tabs.length >= MAX_TABS && " 탭을 하나 닫아 주세요."}
       </span>
-      <Button size="sm" disabled={locked || tabs.length >= MAX_TABS} onClick={() => {
-        open(pending);
-        setPending("");
-      }}>대기 초안 열기</Button>
+      <Button size="sm" disabled={locked || tabs.length >= MAX_TABS} onClick={openPending}>대기 초안 열기</Button>
     </div>}
     <div className="ss-db-tabs">
       <div className="ss-db-tabs__list" role="group" aria-label="SQL 탭">

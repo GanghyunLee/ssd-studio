@@ -1470,6 +1470,48 @@ ProjectService.review_workspace로 확인한 루트부터 각 단계에서 인�
   변경 명령은 직렬화하고 작업 후 상태를 다시 조회한다. 삭제·덮어쓰기와 원격 변경은 대상과 영향을 확인받는다.
   ProjectService의 환경 격리와 실행 시간·출력 제한을 적용한다. Git 인증은 호스트의 설정을 쓴다.
 
+### 11.0 Excel·DB 공통 데이터 계획
+
+14~24B Local LLM을 설계 기준으로 삼고 7~8B는 기본 호환, 27~32B는 복합 작업 권장 대상으로 본다.
+모델 크기로 성공률을 보장하지 않는다. 도구 호출, 한국어 이해, 구조화 출력과 문맥 길이는 별도 평가한다.
+합성 데이터용 `benchmarks/planner_eval.py`는 기본적으로 오프라인 재생만 한다. 명시적 Local 평가에서는
+부모 도구 호출과 연결된 자식 세션의 도구 호출을 나눠 기록한다. 자식 기록이 없으면 합계를 미상으로 둔다.
+제공자가 보고한 부모 토큰 사용량과 자식 대기를 포함한 경과 시간을 구분한다.
+서버 서비스는 모델·UI와 독립적으로 계획을 검증한다. 각 Studio는 고정된 단일 도구를 사용하며
+선택 인자는 생략하도록 스키마에서 제목·기본값·null 대안을 줄인다. 실제 입력은 엄격하게 검사한다.
+JSON·필드 오류와 반복 호출 제어는 agent-loom에 맡기고 서비스 오류는 코드와 짧은 안내,
+필요하면 허용 범위의 이름 후보만 전달한다. 조건을 삭제하거나 위험한 작업을 자동 재시도하지 않는다.
+
+- query는 columns(명시할 때 1~64개), conditions(AND), any_of(AND 배열들의 OR)를 사용한다.
+  두 조건 묶음 사이는 AND이며 합계 12개 이하다. 조건은 column, op(eq/ne/gt/gte/lt/lte/contains),
+  value다. 문자열·숫자를 구분하고 DB 날짜는 날짜형 메타데이터와 YYYY-MM-DD를 모두 확인한다.
+  DB 조건의 JSON 정수는 그대로 사용한다. DB 계획 도구에 도착한 소수는 원문을 Decimal로 읽어
+  float를 거쳐 다른 십진값이 되면 거부한다. 부동소수점으로 받은 값은 정수부나 유효 숫자가 15자리를
+  넘으면 거부한다. 정밀 소수는 사용자가 SQL 편집기의 숫자 파라미터에 직접 입력한다.
+  Excel의 빈 셀과 빈 문자열은 eq/ne 빈 값 비교에서 같고 정렬 시 마지막에 두며 숫자 집계에서 제외한다.
+  aggregate(count/sum/avg/min/max)는 columns 대신 쓰며 count 외에는 숫자 measure가 필요하다.
+  group_by는 단일 열이다. order_by는 원본 열, 집계 시 생략하면 집계값을 정렬한다.
+  order는 asc(정렬 키 지정 시 기본값) 또는 desc다. limit은 1~1000개 결과를 정렬 후 제한한다.
+  검색과 실행을 구분한다. 후보는 정확 일치를 우선하며 유사한 이름을 자동 대입하지 않는다.
+- Excel은 열 이름 대신 기존 주소 표현도 허용한다. 정렬은 출력 열 또는 집계값·그룹 열 기준이고
+  복수 시트는 결합 후 적용한다. 차트도 같은 규칙을 사용한다. 빈 값은 마지막, 동점은 입력 순서다.
+  전체 정렬은 200만 셀과 텍스트 1,600만 자까지, limit 정렬은 가장 긴 N개 행 기준 같은 문자 한도를 둔다.
+  읽기 전용 columns/query/차트 미리보기에서
+  적용 시트가 하나 또는 이전 표이면 sheet를 생략할 수 있다. 문서 변경 대상은 생략할 수 없다.
+  columns에 sheets를 주면 지정한 시트 모두에서 유일한 공통 이름만 반환한다. columns와 sheets의
+  terms(1~12개, 각 1~128자)는 허용된 이름을 검색한다. offset과 next_offset은 모델 요약(최대 100개)용이다.
+  검색 결과를 후속 조회나 범위 재지정으로 권한을 넓히는 데 쓸 수 없다.
+- Local 도구 호출 가능 환경에서만 같은 단일 도구의 review 작업(instruction 한 개)으로
+  독립적인 메타데이터 조사·검토를 같은 모델의 별도 컨텍스트에 위임할 수 있다. 일반 조회는 직접 처리한다.
+  자식은 실행 시 고정한 범위의 메타데이터 전용 도구만 사용한다. 결과 행·문서 변경·SQL 초안·다른 모델·
+  재위임·셸·파일·웹을 허용하지 않는다. 부모가 짧은 검토 결과를 참고하고 최종 계획은 똑같이 검증한다.
+  ExcelService.invalidate_auto(session_id)는 review도 다른 탐색처럼 앞선 자동 변경 권한을 취소한다.
+  review 안내는 Local의 도구 설명에만 포함한다. agent-loom의 Tool.timeout_for는 이 작업에만
+  별도 도구 타이머를 두지 않는다. 부모·자식 Run 제한과 자식 메타데이터 도구별 시간 제한은 유지한다.
+  Loop 런타임은 같은 실행의 이전 단계에서 쓴 호출 ID를 재사용하면 새 ID로 기록한다.
+  한 응답 안의 중복은 거절한다. UI는 기존처럼 같은 ID의 재전송을 무시한다.
+  일반 Studio의 위임 지침은 위임 기능이 실제 제공되는 범위에서 독립 조사와 검증을 우선 위임한다.
+
 ### 11.1 Excel Studio 실험 계약
 
 Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는 한 COM
@@ -1516,7 +1558,7 @@ AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. C
 지원하는 CLI에서만 사용한다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
 Excel과 DB는 §11.7의 격리 프로필을 사용한다. 실행 시작 시
 client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
-excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 중 하나다.
+excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 및 §11.0의 Local review다.
 대형 시트의 조회와 STA 대기를 고려해 ExcelTool.timeout은 호출당 300초다. 다른 도구와
 전체 Run의 제한은 바꾸지 않는다. 취소 시 이미 실행 중인 COM 호출을 강제로 끊지 않는다.
 다음 COM 블록을 읽기 전, 이전 결과나 임시 표의 압축 블록을 풀기 전과 결과 보관 전에
@@ -1630,6 +1672,8 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   {book_id,result_id,session_id,run_id} → {undo:UndoInfo}로 승인한다. 오류·취소·중간 결과·
   단순 조회에는 자동 요청을 보내지 않는다. 원래 결과 탭에 적용 여부와 오류를 반영하고
   최근 변경 되돌리기를 갱신한다. 건별 승인 버튼 및 직접 되돌리기는 §11.6과 같다.
+  Local의 review 시작과 같은 호출 ID로 정상 완료된 자식 검토는 앞선 변경안을 무효화하는
+  탐색으로 본다. 자식 요약은 변경안으로 해석하지 않는다. 검토 실패·취소 시 자동 적용을 막는다.
 - 서비스 내부 ExcelRun(session_id,run_id)은 허용된 제공자에서만 호스트의 ToolContext로
   만든다. ExcelService.plan(...,run=...)은 실행 출처를 메모리에만 보관한다.
   ExcelService.auto_apply(book_id,result_id,run)는 출처와 최종 계획, 변경 종류를 확인하여
@@ -1850,7 +1894,7 @@ Oracle 통신이 시작됐는지 확인한다. 접속 주소와 드라이버 메
 쓴다. client_context.db_source_id와 선택적 db_markdown(Workspace 상대 .md 경로 배열)을
 전송 시 고정하고 실행 중 소스 변경을 잠근다. 연결한 Markdown은 WorkspaceFilesService로만
 읽고 참고 자료로 취급한다. Workspace별로 최대 4개, 합계 8,000자다.
-모델에는 db_plan(action: schema | columns | relations | indexes | draft, table?, search?, terms?, offset?, sql?, export_format?) 하나만 제공한다.
+모델에는 db_plan(action: schema | columns | relations | indexes | query | draft 및 §11.0의 Local review) 하나만 제공한다.
 요청 시작 시 고정한 db_source_id만 사용하며 소스 지정·실행·파일·셸·웹 도구를 주지 않는다.
 아래 조합 외의 인자는 거절한다. 메타데이터 응답은 JSON으로 최대 15,000자이며 일부를
 생략하면 truncated를 true로 표시한다.
@@ -1866,8 +1910,13 @@ Oracle 통신이 시작됐는지 확인한다. 접속 주소와 드라이버 메
   columns:[{column,referenced_column}]}],truncated:boolean}로 반환한다. table이 참조하는
   쪽이고 referenced_table이 참조 대상이다. 제약 조건마다 선언 순서대로 열 쌍을 묶고
   DB 행 한도나 응답 길이를 넘는 제약 조건은 통째로 생략한다.
-- draft는 읽기 전용 SELECT 한 문장을 sql로 받아 검증 후 {draft_id}를 반환한다.
-  데이터 추출 요청에는 draft에만 export_format("csv" 또는 "jsonl")을 지정할 수 있다.
+- query는 table 하나와 §11.0의 공통 인자만 사용한다. DbService가 현재 소스의 정확한 카탈로그와
+  열 형식을 확인한다. 검증한 식별자를 방언별로 인용하고 값은 DbParameter로 분리하여
+  기존 draft와 validate_sql의 AST 값 치환·재검증을 거친다. 실패하면 직접 SQL로 전환하지 않는다.
+  구조화 초안의 input_sql은 편집용 파라미터 SQL이고 parameters는 인증된 초안 조회와 편집·내보내기용이다.
+  편집 시 다시 검증하며 이력·즐겨찾기에 별도 값을 저장하지 않는다. 모델에는 {draft_id}만 보낸다.
+- draft는 고급 조회용 읽기 전용 SELECT 한 문장을 sql로 받아 검증 후 {draft_id}를 반환한다.
+  데이터 추출 요청에는 query와 draft에 export_format("csv" 또는 "jsonl")을 지정할 수 있다.
   GET /drafts/{id}는 이때 export_format을 포함한다. 검증 실패 시 요청 조건을 유지할 수
   있는 경우에만 SQL을 고쳐 다시 검증한다.
   UI는 tool_call_completed에서 draft_id를 받아 현재 소스와 일치하는 초안을 불러온다.
@@ -1999,7 +2048,7 @@ DbService.columns(source_id, search) → inspect_columns(source, network, search
 에이전트 전용 DbService.column_names(source_id, terms, offset) → inspect_column_names는
 현재 범위의 데이터 사전에서 열 이름만 검색한다. terms는 공백뿐인 항목이 없는 1~128자
 문자열 1~12개다. offset은 0 이상의 정수로 기본 0이다.
-대소문자 무시 리터럴 OR 검색을 한 번에 실행하고 정확히 일치, 밑줄로 구분된 단어 일치,
+대소문자 무시 OR 검색을 한 번에 실행하고 정확히 일치, 공백·밑줄·하이픈 차이, 단어 일치,
 그 밖의 부분 일치 순으로 정렬한다. 동순위는 테이블 이름의 이진 순서와 열 정의 순서로 정한다.
 설명·자료형·행은 읽지 않는다. 101개까지 읽어 db_plan은 {column_names:[{table,column}],
 truncated:boolean,next_offset:number|null}로 연속된 최대 100개를 15,000자 안에서 반환한다.
@@ -2039,6 +2088,7 @@ indexes 응답은 기본 키, 고유 제약 조건, 인덱스 순으로 온전�
 {"action":"columns","terms":["serial","sn","sno"]}
 {"action":"relations","table":"ORDER_ITEMS"}
 {"action":"indexes","table":"ORDER_ITEMS"}
+{"action":"query","table":"ORDER_ITEMS","group_by":"PRODUCT","aggregate":"count","order":"desc"}
 {"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}
 {"action":"draft","sql":"SELECT * FROM ORDER_ITEMS","export_format":"csv"}
 ```
@@ -2090,7 +2140,8 @@ sql과 입력이 다를 때 input_sql을 함께 반환한다. 편집기에 입�
 이력·즐겨찾기는 새 탭에서 열고 실행에는 기존 검증과 확인을 다시 거친다.
 전체 탭의 결과와 실행 계획은 합계 120만 셀·2,000만 UTF-16 코드 단위까지 보관한다.
 재조회 실패 또는 보관 한도 초과 시 기존 결과를 유지하고 새 결과가 표시되지 않았음을 알린다.
-탭이 가득 차면 최근 에이전트 초안 한 건의 SQL을 보관해 빈자리가 생긴 뒤 재검증할 수 있다.
+탭이 가득 차면 최근 에이전트 초안 한 건의 SQL과 형식이 있는 파라미터 값만 메모리에 보관한다.
+빈자리가 생겨 대기 초안을 열면 기존 초안 ID는 재사용하지 않고 실행·내보내기 전에 재검증한다.
 
 - 인증된 /api/studio/db/sources/{source_id}/favorites에 GET → Favorite[], POST
   {name,folder,sql} → Favorite, 하위 /{id}에 PUT {name,folder,sql} → Favorite,

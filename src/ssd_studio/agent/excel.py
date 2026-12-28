@@ -5,17 +5,25 @@ import json
 import logging
 import time
 from pathlib import Path
-from typing import ClassVar
+from typing import Annotated, ClassVar
 
 from agent_core import (
-    Tool,
     ToolContext,
     ToolError,
 )
 from agent_server.auth import Authenticator
 from fastapi import FastAPI
+from pydantic import Field, RootModel
 
 from ssd_studio.agent.hub import LocalTargets
+from ssd_studio.agent.plan_tools import (
+    LocalPlanTool,
+    MetadataTool,
+    PlanTool,
+    Review,
+    ScopedReview,
+    plan_error,
+)
 from ssd_studio.agent.planner import PlannerHub
 from ssd_studio.agent.prompt import load_prompt
 from ssd_studio.agent.providers import (
@@ -64,25 +72,15 @@ def _data_summary(result: ExcelResult, *, share_values: bool) -> dict[str, objec
     return summary
 
 
-class ExcelTool(Tool[ExcelPlan]):
+class ExcelTool(PlanTool[ExcelPlan]):
     name = "excel_plan"
     timeout: ClassVar[float | None] = 300.0
     description = (
-        "Preview sheets, columns, query, filter, clear_filter or chart. Give exact sheet except "
-        "for sheets. For query or chart across sheets use sheets instead of sheet, exact "
-        "common names only. Multi-sheet charts use one aggregate per sheet without group_by. "
-        "For insertion from combined data require target_sheet. Set show_metadata only "
-        "when the user asks to see the sheet list or "
-        "column mapping. conditions are AND. any_of is an OR of AND groups for query/chart. "
-        "Use numbers for ordering and one condition per Excel filter column. "
-        "For a Markdown report use query with document_title. "
-        "Project range (A:Z or B,D) then columns. Strings are exact names, {address:'D'} "
-        "is an absolute worksheet column. Conditions use column OR address. "
-        "Omit header_row to use the fixed header. For bar/line chart select two columns "
-        "[category, number]. For aggregation omit columns and give aggregate, group_by "
-        "(required for single-sheet charts), and numeric measure (omit for count). "
-        "Max 100 chart points. "
-        "Set insert_chart only for an explicit request to insert a chart into Excel."
+        "Preview selected data. sheets/columns: terms ranks names, offset continues. "
+        "columns+sheets finds common fields. query/chart: conditions AND, any_of OR of AND "
+        "arrays. Numeric comparisons. Raw rows: order_by output field. Aggregate: omit "
+        "columns/range, measure except count, order sorts value. limit after sorting. "
+        "filter/clear_filter/insert_chart require explicit user request and target."
     )
     capabilities: ClassVar = frozenset({"studio.excel.preview"})
     input_model = ExcelPlan
@@ -134,7 +132,7 @@ class ExcelTool(Tool[ExcelPlan]):
             )
             raise
         except StudioError as exc:
-            raise ToolError(exc.message) from None
+            raise plan_error(exc) from None
         elapsed = time.monotonic() - started
         if elapsed >= 10:
             _LOG.info("excel_plan %s completed after %.1fs", args.action, elapsed)
@@ -159,7 +157,7 @@ class ExcelTool(Tool[ExcelPlan]):
             names: list[str] = []
             addresses: list[str | None] = []
             remaining = 12_000
-            for row in result.rows[args.offset :]:
+            for row in result.rows[args.offset : args.offset + 100]:
                 name = str(row[0])
                 remaining -= len(json.dumps(name, ensure_ascii=False)) + 2
                 if args.action == "columns":
@@ -176,15 +174,54 @@ class ExcelTool(Tool[ExcelPlan]):
                 summary["header_row"] = result.header_row
             if args.offset + len(names) < result.total:
                 summary["truncated"] = True
-                if args.action == "sheets":
-                    summary["next_offset"] = args.offset + len(names)
+                summary["next_offset"] = args.offset + len(names)
         else:
             summary.update(
                 _data_summary(
                     result, share_values=ctx.run_client_context.get("excel_share_values") is True
                 )
             )
-        return json.dumps(summary, ensure_ascii=False)
+        return json.dumps(summary, ensure_ascii=False, separators=(",", ":"))
+
+
+class ExcelReview(ScopedReview):
+    tool_name: ClassVar[str] = "excel_plan"
+
+
+class ExcelMetadata(MetadataTool):
+    name = ExcelTool.name
+    description = "List sheets or columns. terms ranks names. sheets finds common columns."
+    input_model = ExcelPlan
+    capabilities = ExcelTool.capabilities
+    timeout = ExcelTool.timeout
+    read_only = True
+    actions = ("sheets", "columns")
+    fields: ClassVar[set[str]] = {"action", "sheet", "sheets", "terms", "offset", "range"}
+
+
+class LocalExcelTool(LocalPlanTool):
+    name = ExcelTool.name
+    description = ExcelTool.description
+    input_model = RootModel[Annotated[ExcelPlan | Review, Field(discriminator="action")]]
+    capabilities = ExcelTool.capabilities
+    timeout = ExcelTool.timeout
+    read_only = True
+    metadata = ExcelMetadata
+    request = ExcelReview
+
+    async def run(self, args: RootModel, ctx: ToolContext):
+        if isinstance(args.root, Review):
+            assert isinstance(self.planner, ExcelTool)
+            await self.planner.service.invalidate_auto(ctx.session_id)
+        return await super().run(args, ctx)
+
+    scope_keys = (
+        "excel_book_id",
+        "excel_scope_id",
+        "excel_source_id",
+        "excel_header_id",
+        "excel_column_scope",
+    )
 
 
 class ExcelHub(PlannerHub):
@@ -215,4 +252,10 @@ class ExcelHub(PlannerHub):
         self.excel.check_policy()
         supports_auto_apply = isinstance(config, (ClaudeProvider, CodexProvider, LocalProvider))
         tool = ExcelTool(self.excel, supports_auto_apply=supports_auto_apply)
-        return await self._planner_app(config, label, workspace.path, tool, PROMPT)
+        return await self._planner_app(
+            config,
+            label,
+            workspace.path,
+            LocalExcelTool(tool) if isinstance(config, LocalProvider) else tool,
+            PROMPT,
+        )

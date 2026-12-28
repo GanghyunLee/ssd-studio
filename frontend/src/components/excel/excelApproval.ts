@@ -15,6 +15,18 @@ export function supportsExcelAutoApproval(kind: string) {
 
 type ExcelToolEvent = Extract<AgentEvent, { type: "tool_call_completed" }>;
 
+function completedReview(event: ExcelToolEvent) {
+  if (event.is_error || event.tool_name !== "excel_plan") return false;
+  try {
+    const data = JSON.parse(event.content);
+    return data?.run_status === "completed" && typeof data.child_session_id === "string" &&
+      !!data.child_session_id && typeof data.child_run_id === "string" && !!data.child_run_id &&
+      !("error" in data || "result_id" in data || "change" in data);
+  } catch {
+    return false;
+  }
+}
+
 export interface ExcelToolResult {
   resultId: string;
   change: boolean;
@@ -51,6 +63,7 @@ export async function* followExcelApproval(
   let resultId: string | undefined;
   let valid = true;
   const pending = new Set<string>();
+  const reviews = new Set<string>();
   const superseded = new Set<string>();
   const calls = new Map<string, string>();
   for await (const event of events) {
@@ -65,14 +78,22 @@ export async function* followExcelApproval(
       for (const callId of pending) superseded.add(callId);
     } else if (event.type === "tool_call_started") {
       if (!calls.has(event.call_id)) pending.add(event.call_id);
+      if (event.tool_name === "excel_plan") {
+        try {
+          if (JSON.parse(event.arguments)?.action === "review") reviews.add(event.call_id);
+        } catch {
+          valid = false;
+        }
+      }
     } else if (event.type === "tool_call_completed") {
       pending.delete(event.call_id);
       const result = excelToolResult(event);
       const previous = calls.get(event.call_id);
-      if (!result || !event.call_id || (previous !== undefined && previous !== event.content)) valid = false;
+      const recognized = reviews.has(event.call_id) ? completedReview(event) : !!result;
+      if (!recognized || !event.call_id || (previous !== undefined && previous !== event.content)) valid = false;
       else if (previous === undefined) {
         calls.set(event.call_id, event.content);
-        if (!superseded.has(event.call_id)) resultId = result.change ? result.resultId : undefined;
+        if (!superseded.has(event.call_id)) resultId = result?.change ? result.resultId : undefined;
       }
     } else if (event.type === "run_completed" && valid && resultId && !pending.size) {
       approve(resultId, runId);

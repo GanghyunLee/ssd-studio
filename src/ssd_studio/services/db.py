@@ -36,6 +36,7 @@ from ssd_studio.services.db_models import (
     StoredDbFavorite,
     StoredDbSource,
 )
+from ssd_studio.services.db_query import DbQuery, query_template
 from ssd_studio.services.state import StateStore, StudioState
 
 _TEST_TIMEOUT = 15
@@ -57,6 +58,9 @@ class DbDraft(BaseModel):
     source_id: str
     sql: str
     input_sql: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    parameters: dict[str, DbParameter] | None = Field(
+        default=None, repr=False, exclude_if=lambda value: value is None
+    )
     export_format: ExportFormat | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
@@ -435,6 +439,34 @@ class DbService:
             self._source(source_id), partial(db_driver.inspect_relations, table=table)
         )
 
+    async def query(
+        self,
+        source_id: str,
+        plan: DbQuery,
+        *,
+        export_format: ExportFormat | None = None,
+    ) -> DbDraft:
+        # The catalog query binds the table name and compares it exactly within the
+        # source's current scope. Empty results reveal nothing about other tables.
+        source = self._source(source_id)
+        members = source.scope_members()
+        if members is not None:
+            owner, _, table = plan.table.partition(".")
+            allowed = members.get(owner)
+            if owner not in members or not table or (allowed is not None and table not in allowed):
+                raise InvalidRequestError(
+                    "선택한 스키마.테이블 이름을 확인하세요.", code="unknown_table"
+                )
+        schema = await self.schema(source_id, plan.table)
+        sql, parameters = query_template(plan, schema, qualified=members is not None)
+        return await self.draft(
+            source_id,
+            sql,
+            export_format=export_format,
+            parameters=parameters or None,
+            structured=True,
+        )
+
     async def draft(
         self,
         source_id: str,
@@ -443,6 +475,7 @@ class DbService:
         export: bool = False,
         export_format: ExportFormat | None = None,
         parameters: dict[str, DbParameter] | None = None,
+        structured: bool = False,
     ) -> DbDraft:
         source = self._source(source_id)
         if not sql.strip() or len(sql) > 16000:
@@ -468,7 +501,8 @@ class DbService:
             id=uuid4().hex,
             source_id=source_id,
             sql=checked,
-            input_sql=sql if parameters or (not export and checked != sql) else None,
+            input_sql=sql if structured or parameters or (not export and checked != sql) else None,
+            parameters=parameters if structured else None,
             export_format=export_format,
         )
         drafts = self._export_drafts if export else self._drafts
