@@ -182,3 +182,74 @@
   flex-wrap: wrap;
   font-size: var(--ss-text-sm);
 }
+
+.ss-excel__tree,
+.ss-excel__columns {
+  list-style: none;
+  margin: 0;
+  padding: 0;
+  font-size: var(--ss-text-sm);
+}
+
+.ss-excel__sheet,
+.ss-excel__columns label {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+  padding: var(--ss-space-2);
+  cursor: pointer;
+  border-radius: var(--ss-radius);
+}
+
+.ss-excel__sheet:hover,
+.ss-excel__columns label:hover {
+  background: var(--ss-surface-hover);
+}
+
+.ss-excel__sheet:has(:checked),
+.ss-excel__columns label:has(:checked) {
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent-strong);
+}
+
+.ss-excel__branch {
+  margin: var(--ss-space-1) 0 var(--ss-space-2) var(--ss-space-4);
+  padding: var(--ss-space-2) 0 var(--ss-space-2) var(--ss-space-3);
+  border-left: 1px solid var(--ss-border-strong);
+}
+
+.ss-excel__picker {
+  display: grid;
+  gap: var(--ss-space-2);
+  margin-top: var(--ss-space-2);
+  grid-template-columns: minmax(0, 1fr);
+}
+
+.ss-excel__picker input[type="search"] {
+  flex: 1 1 12rem;
+  min-width: 0;
+}
+
+.ss-excel__columns {
+  display: grid;
+  grid-template-columns: repeat(auto-fill, minmax(min(15rem, 100%), 1fr));
+  gap: var(--ss-space-1);
+  overflow: auto;
+  max-height: 17rem;
+}
+
+.ss-excel__columns strong {
+  font-family: var(--ss-font-mono);
+  white-space: nowrap;
+}
+
+.ss-excel__columns span {
+  white-space: nowrap;
+  overflow: hidden;
+  text-overflow: ellipsis;
+}
+
+.ss-excel__picker summary {
+  cursor: pointer;
+  color: var(--ss-text-muted);
+}

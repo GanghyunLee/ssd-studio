@@ -1,10 +1,13 @@
 import { useId, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { ExcelResult } from "../../api/studio";
-import { ExcelTable, type LoadPage } from "./ExcelTable";
+import type { LoadPage } from "./excelCopy";
+import { ExcelDocument } from "./ExcelDocument";
+import { ExcelTable } from "./ExcelTable";
 import "./ExcelResults.css";
 
-type View = "table" | "chart";
+const viewLabels = { table: "표", chart: "차트", document: "문서" };
+type View = keyof typeof viewLabels;
 
 export type { ExcelResult } from "../../api/studio";
 
@@ -123,21 +126,23 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
     if (!name) return address ? `${address}열` : "이름 없음";
     return address && result.columns[0] === result.columns[1] ? `${name}(${address}열)` : name;
   }) : [];
-  const [tab, setTab] = useState<View>(points ? "chart" : "table");
-  const view = points ? tab : "table";
+  const [view, setTab] = useState<View>(result.document_title ? "document" : points ? "chart" : "table");
   const total = count.format(result.total);
   const header = result.header_row == null ? null
     : result.header_row === 0 ? "헤더 없음" : `헤더 ${count.format(result.header_row)}행`;
   const tabs: View[] = points ? ["table", "chart"] : ["table"];
+  if (result.sheet && (result.document_title || result.page_size || result.chart || result.column_addresses?.length)) {
+    tabs.push("document");
+  }
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>) {
     if (tabs.length < 2) return;
     let next: View;
     switch (event.key) {
       case "Home": next = "table"; break;
-      case "End": next = "chart"; break;
+      case "End": next = tabs.at(-1)!; break;
       case "ArrowLeft":
-      case "ArrowRight": next = view === "table" ? "chart" : "table"; break;
+      case "ArrowRight": next = tabs[(tabs.indexOf(view) + tabs.length + (event.key === "ArrowLeft" ? -1 : 1)) % tabs.length]!; break;
       default: return;
     }
     event.preventDefault();
@@ -164,13 +169,18 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
           <button key={name} type="button" id={`${id}-${name}-tab`} role="tab" data-view={name}
             aria-controls={`${id}-${name}`} aria-selected={view === name} tabIndex={view === name ? 0 : -1}
             onKeyDown={moveTab} onClick={() => setTab(name)}>
-            {name === "table" ? "표" : "차트"}
+            {viewLabels[name]}
           </button>
         ))}
       </div>
       <div id={`${id}-table`} role="tabpanel" aria-labelledby={`${id}-table-tab`} hidden={view !== "table"}>
         <ExcelTable result={result} loadPage={loadPage} />
       </div>
+      {tabs.includes("document") && (
+        <div id={`${id}-document`} role="tabpanel" aria-labelledby={`${id}-document-tab`} hidden={view !== "document"}>
+          {view === "document" && <ExcelDocument result={result} loadPage={loadPage} />}
+        </div>
+      )}
       {result.chart && points && (
         <div id={`${id}-chart`} role="tabpanel" aria-labelledby={`${id}-chart-tab`} hidden={view !== "chart"}>
           <Chart kind={result.chart} columns={chartLabels} points={points} />

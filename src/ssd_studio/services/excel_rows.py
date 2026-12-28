@@ -4,6 +4,9 @@ import json
 import zlib
 from bisect import bisect_right
 from collections.abc import Iterable, Iterator
+from threading import Event
+
+from ssd_studio.errors import UnavailableError
 
 type Cell = str | float | int | bool | None
 MAX_ROWS = 500
@@ -13,7 +16,7 @@ MAX_TEXT = 500_000
 class TableRows:
     def __init__(self, rows: Iterable[list[Cell]], width: int) -> None:
         self.total = 0
-        self.page_size = min(MAX_ROWS, 10_000 // width)
+        self.page_size = max(1, min(MAX_ROWS, 10_000 // width))
         self.text_size = 0
         self._starts: list[int] = []
         self._blocks: list[bytes] = []
@@ -39,12 +42,16 @@ class TableRows:
         self._blocks.append(zlib.compress(json.dumps(block, separators=(",", ":")).encode(), 1))
         self.total += len(block)
 
-    def read(self, offset: int = 0, limit: int | None = None) -> Iterator[list[Cell]]:
+    def read(
+        self, offset: int = 0, limit: int | None = None, *, cancelled: Event | None = None
+    ) -> Iterator[list[Cell]]:
         stop = self.total if limit is None else min(self.total, offset + limit)
         if offset >= stop:
             return
         index = bisect_right(self._starts, offset) - 1
         while index < len(self._blocks) and (start := self._starts[index]) < stop:
+            if cancelled is not None and cancelled.is_set():
+                raise UnavailableError("Excel 조회를 취소했습니다.")
             rows = json.loads(zlib.decompress(self._blocks[index]))
             yield from rows[max(0, offset - start) : stop - start]
             index += 1

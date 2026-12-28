@@ -79,6 +79,8 @@ export interface ExcelResult {
   chart: "bar" | "line" | null;
   column_addresses?: (string | null)[];
   header_row?: number | null;
+  document_title?: string | null;
+  query_description?: string;
 }
 
 export type ExcelResultRecord = ExcelResult & {

@@ -1,9 +1,12 @@
-import { useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useRef, useState, type ReactNode } from "react";
 import type { ExcelResult } from "../../api/studio";
 import { useResource } from "../../state/useResource";
 import { InlineError } from "../ui/Feedback";
+import {
+  bounds, copyTableText, ExcelCopyButton, readPage, useExcelCopy,
+  type BuildText, type LoadPage, type Row, type Selection,
+} from "./excelCopy";
 
-export type LoadPage = (id: string, offset: number, limit: number, signal: AbortSignal) => Promise<ExcelResult>;
 const count = new Intl.NumberFormat("ko-KR");
 const preference = "ssd-studio.excel.pageSize";
 const sizes = [10, 25, 50, 100, 250, 500];
@@ -18,7 +21,22 @@ function savedSize() {
   return 500;
 }
 
-function PageRows({ result, offset, size, start, end, loadPage, continuous }: {
+// Dragging across a large table should only repaint rows whose highlight changed.
+const DataRow = memo(function DataRow({ row, index, continuous, left, right }: {
+  row: Row; index: number; continuous: boolean; left: number; right: number;
+}) {
+  return <tr className={continuous ? "excel-continuous-row" : undefined}>
+    {row.map((value, column) => {
+      const text = value == null ? "" : String(value);
+      return <td key={column} data-row={index} data-selected={(column >= left && column <= right) || undefined}
+        className={typeof value === "number" ? "excel-result-number" : undefined}>
+        {continuous ? <span title={text}>{text}</span> : text}
+      </td>;
+    })}
+  </tr>;
+});
+
+function PageRows({ result, offset, size, start, end, loadPage, continuous, selected }: {
   result: ExcelResult;
   offset: number;
   size: number;
@@ -26,54 +44,67 @@ function PageRows({ result, offset, size, start, end, loadPage, continuous }: {
   end: number;
   loadPage?: LoadPage;
   continuous: boolean;
+  selected: ReturnType<typeof bounds> | null;
 }) {
   const local = Math.min(offset + size, result.total) <= result.rows.length || !loadPage;
-  const page = useResource(local ? null : `${offset}:${size}`, async (signal) => {
-    const next = await loadPage!(result.id, offset, size, signal);
-    if (next.id !== result.id || next.book_id !== result.book_id || next.offset !== offset ||
-        next.total !== result.total || next.rows.length !== Math.min(size, result.total - offset)) {
-      throw new Error("조회 결과가 일치하지 않습니다. 다시 조회하세요.");
-    }
-    return next.rows;
-  });
+  const page = useResource(local ? null : `${offset}:${size}`, signal => readPage(result, loadPage, offset, size, signal));
   const rows = local ? result.rows.slice(start, end) : page.data?.slice(start - offset, end - offset);
   if (!rows) {
     return <tr><td colSpan={result.columns.length} style={{ height: (end - start) * rowHeight }}>
       {page.error ? <InlineError error={page.error} onRetry={page.reload} /> : <span role="status">불러오는 중…</span>}
     </td></tr>;
   }
-  return rows.map((row, index) => (
-    <tr key={start + index} className={continuous ? "excel-continuous-row" : undefined}>
-      {result.columns.map((_, column) => {
-        const value = row[column];
-        const text = value == null ? "" : String(value);
-        return <td key={column} className={typeof value === "number" ? "excel-result-number" : undefined}>
-          {continuous ? <span title={text}>{text}</span> : text}
-        </td>;
-      })}
-    </tr>
-  ));
+  return rows.map((row, i) => {
+    const index = start + i;
+    const active = selected && index >= selected.top && index <= selected.bottom;
+    return <DataRow key={index} row={row} index={index} continuous={continuous}
+      left={active ? selected.left : -1} right={active ? selected.right : -1} />;
+  });
 }
 
 export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage?: LoadPage }) {
   const scroll = useRef<HTMLDivElement>(null);
   const [preferred, setPreferred] = useState(savedSize);
   const [offset, setOffset] = useState(0);
-  const pageable = !!(result.page_size && loadPage);
-  const total = pageable ? result.total : result.rows.length;
-  const max = result.page_size || Math.max(1, total);
+  const remote = !!(result.page_size && loadPage);
+  const pageable = remote || result.rows.length > 500;
+  const total = remote ? result.total : result.rows.length;
+  const max = result.page_size || Math.max(1, Math.min(500, total));
   const showControls = pageable && total > Math.min(10, max);
   const continuous = showControls && preferred === 0;
   const size = pageable ? Math.min(preferred || 100, max) : max;
+  const [selection, setSelection] = useState<Selection | null>(null);
+  const selected = selection && bounds(selection);
+  const dragging = useRef<number | null>(null);
+  const clipboard = useExcelCopy();
+  const full = { anchor: { row: -1, column: 0 }, focus: { row: result.total - 1, column: result.columns.length - 1 } };
+  const complete = remote || total === result.total;
+  useEffect(() => {
+    function stop() { dragging.current = null; }
+    window.addEventListener("pointerup", stop);
+    window.addEventListener("pointercancel", stop);
+    window.addEventListener("blur", stop);
+    return () => {
+      window.removeEventListener("pointerup", stop);
+      window.removeEventListener("pointercancel", stop);
+      window.removeEventListener("blur", stop);
+    };
+  }, []);
+
+  function tableText(cells: Selection): BuildText {
+    return (signal, progress) => copyTableText(result, loadPage, signal, cells, progress);
+  }
   const start = continuous ? Math.max(0, offset - 6) : offset;
   const end = Math.min(total, continuous ? offset + 24 : offset + size);
   const pages: ReactNode[] = [];
   for (let i = Math.floor(start / size) * size; i < end; i += size) {
-    pages.push(<PageRows key={i} result={result} loadPage={loadPage} continuous={continuous}
+    pages.push(<PageRows key={i} result={result} loadPage={loadPage} continuous={continuous} selected={selected}
       offset={i} size={size} start={Math.max(i, start)} end={Math.min(i + size, end)} />);
   }
 
   function jump(next: number) {
+    setSelection(null);
+    clipboard.clear();
     setOffset(next);
     if (scroll.current) scroll.current.scrollTop = 0;
   }
@@ -84,6 +115,14 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
   }
 
   return <>
+    <div className="excel-pages excel-copy" role="group" aria-label="표 복사">
+      <ExcelCopyButton clipboard={clipboard} label="선택 복사" build={selection && tableText(selection)} />
+      <ExcelCopyButton clipboard={clipboard} label="전체 표 복사" build={complete ? tableText(full) : null} />
+      {clipboard.cancel && <button type="button" className="excel-result-insert" onClick={clipboard.cancel}>복사 취소</button>}
+      <span role={clipboard.error ? "alert" : "status"}>{clipboard.message || (selected ?
+        `${count.format(selected.bottom - selected.top + 1)}행 × ${count.format(selected.right - selected.left + 1)}열 선택`
+        : "셀을 드래그한 뒤 Ctrl+C")}</span>
+    </div>
     {showControls && (
       <div className="excel-pages" role="group" aria-label="표 보기 설정">
         <label>표시 행
@@ -124,13 +163,47 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
     {total === 0 && <p className="excel-result-note">표시할 행이 없습니다.</p>}
     {result.columns.length > 0 && (
       <div ref={scroll} className="excel-result-scroll excel-result-table" role="region" tabIndex={0}
+        onPointerDown={(event) => {
+          const target = event.target as HTMLElement;
+          if (event.button !== 0 || target.closest(".excel-result-resizer")) return;
+          const cell = target.closest<HTMLTableCellElement>("[data-row]");
+          if (!cell) return;
+          event.preventDefault();
+          event.currentTarget.focus({ preventScroll: true });
+          dragging.current = event.pointerId;
+          const focus = { row: Number(cell.dataset.row), column: cell.cellIndex };
+          setSelection({ anchor: event.shiftKey && selection ? selection.anchor : focus, focus });
+          clipboard.clear();
+        }}
+        onPointerOver={(event) => {
+          if (dragging.current !== event.pointerId) return;
+          const cell = (event.target as HTMLElement).closest<HTMLTableCellElement>("[data-row]");
+          if (!cell) return;
+          const focus = { row: Number(cell.dataset.row), column: cell.cellIndex };
+          setSelection(prev => prev && (prev.focus.row !== focus.row || prev.focus.column !== focus.column)
+            ? { ...prev, focus } : prev);
+        }}
+        onKeyDown={(event) => {
+          if (event.target !== event.currentTarget) return;
+          if (event.key === "Escape") { setSelection(null); clipboard.clear(); }
+          if (!event.ctrlKey && !event.metaKey) return;
+          if (event.key.toLowerCase() === "a" && complete) {
+            event.preventDefault();
+            setSelection(full);
+            clipboard.clear();
+          }
+          if (event.key.toLowerCase() === "c" && selection) {
+            event.preventDefault();
+            void clipboard.copy(tableText(selection), "선택 복사");
+          }
+        }}
         aria-label="결과 표 스크롤 영역" onScroll={(event) => {
           if (continuous) {
             const row = Math.max(0, Math.floor(event.currentTarget.scrollTop / rowHeight));
             setOffset(Math.min(total - 1, row - row % 4));
           }
         }}>
-        <ResultTable result={result}>
+        <ResultTable result={result} selected={selected}>
           <tbody>
             {continuous && spacer(start)}
             {pages}
@@ -145,7 +218,9 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
 const minWidth = 64;
 const maxWidth = 2048;
 
-function ResultTable({ result, children }: { result: ExcelResult; children: ReactNode }) {
+function ResultTable({ result, children, selected }: {
+  result: ExcelResult; children: ReactNode; selected: ReturnType<typeof bounds> | null;
+}) {
   const header = useRef<HTMLTableRowElement>(null);
   const drag = useRef<{ pointerId: number; start: number; widths: number[] } | null>(null);
   const [widths, setWidths] = useState<number[] | null>(null);
@@ -170,7 +245,8 @@ function ResultTable({ result, children }: { result: ExcelResult; children: Reac
         <tr ref={header}>{result.columns.map((column, index) => {
           const address = result.column_addresses?.[index];
           return (
-            <th key={index} scope="col">
+            <th key={index} scope="col" data-row={-1}
+              data-selected={selected?.top === -1 && index >= selected.left && index <= selected.right || undefined}>
               {address && <span className="excel-result-address" title={`원본 열 ${address}`}>{address}</span>}
               {address && column && " "}
               {column || (!address && "이름 없음")}

@@ -1483,8 +1483,9 @@ Excel 자동화와 Studio 데이터 반출은 기본 허용이다. Excel 탭에�
 `SSD_STUDIO_EXCEL_EXPORT`를 지정하면 해당 권한은 값이 정확히 `1`일 때만 허용한다.
 두 권한 중 하나라도 차단되면 문서 목록을 포함한 Excel API와 Excel 에이전트 요청을 거절한다.
 목록도 문서명을 가져오므로 자동화와 반출이 허용된 문서만 열린 환경에서 사용한다. DRM 적용 여부는
-운영 환경에서 확인한다. 모델은 프롬프트 및 시트명·헤더 등 메타데이터만
-받고 데이터 행과 차트 값은 Studio에만 보낸다. 모델로 메타데이터 전달도 승인된 경우만 쓴다.
+운영 환경에서 확인한다. 기본적으로 모델은 프롬프트 및 시트명·헤더·결과 건수 등
+메타데이터만 받는다. §11.8의 결과 값 공유를 명시적으로 켜면 제한된 결과 행도 전달한다.
+메타데이터와 셀 값 모두 해당 제공자로의 전달이 승인된 범위에서만 사용한다.
 
 인증된 /api/studio/excel 아래 GET /books → [{id,name}], POST /insert
 {book_id,result_id} → {inserted:true,undo:UndoInfo}. 모델에는 선택된 통합 문서 안의 시트·열 탐색,
@@ -1495,7 +1496,7 @@ Excel 자동화와 Studio 데이터 반출은 기본 허용이다. Excel 탭에�
 원래 통합 문서·시트에 수행한다. 결과 캐시는 메모리에서 개수를 제한한다.
 
 내부 services/excel_com.py의 ExcelCom은 같은 작업자에서 동기적으로 books() → list[dict[str,str]]
-(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None) → ExcelGrid,
+(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None,cancelled=None) → ExcelGrid,
 filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 번호에서 Excel 기준
 문자열로의 매핑, 빈 매핑이면 해제), insert(book_id,sheet,kind,labels,values),
 close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
@@ -1503,7 +1504,7 @@ close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개�
 headers(book_id,sheet,*,header_row=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다.
 COM은 큰 범위를 한 번에 최대 10만 셀씩 나눠 읽으며 전체 셀 수를 제한하지 않는다.
 ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled, loadPage를
-받아 표·차트 보기와 명시적 삽입 버튼을 제공한다.
+받아 표·차트·Markdown 문서 보기와 명시적 삽입 버튼을 제공한다.
 
 ### 11.2 Excel 에이전트와 결과 전송
 
@@ -1517,13 +1518,29 @@ AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. C
 Excel과 DB는 §11.7의 격리 프로필을 사용한다. 실행 시작 시
 client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
 excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 중 하나다.
+대형 시트의 조회와 STA 대기를 고려해 ExcelTool.timeout은 호출당 300초다. 다른 도구와
+전체 Run의 제한은 바꾸지 않는다. 취소 시 이미 실행 중인 COM 호출을 강제로 끊지 않는다.
+다음 COM 블록을 읽기 전, 이전 결과나 임시 표의 압축 블록을 풀기 전과 결과 보관 전에
+중단을 확인한다. TableRows.read의 선택 인자 cancelled로 같은 취소 이벤트를 전달한다.
+지연·취소 로그에는 작업 종류와
+경과 시간만 남긴다.
 tool_call_completed.content의 JSON에 result_id와 요약만 넣는다. Studio는 인증된
 GET /api/studio/excel/results/{result_id}로 해당 표를 가져온다. 데이터 표는 offset(0부터 시작,
 기본 0), limit(선택, 1~500)을 받는다. ExcelResult의 total은 전체 결과 행 수, offset은
 반환한 첫 행의 위치, page_size는 한 번에 가져올 수 있는 행 수다. 기본은 500행, 1만 셀,
-텍스트 50만 자 범위에서 열 수와 가장 긴 행에 따라 조정한다. 차트와 메타데이터는 기존대로
-한 번에 표시한다. 표는 기본 페이지 이동과 전체 연속 스크롤을 지원하며 보기 설정은 브라우저에
-저장한다. 전체 보기에서도 필요한 구간만 전송한다. filter/clear_filter는
+텍스트 50만 자 범위에서 열 수와 가장 긴 행에 따라 조정한다. 차트와 메타데이터는
+한 번에 전송하고 500행을 초과하는 열 목록은 화면에서 나눠 표시한다.
+표는 기본 페이지 이동과 전체 연속 스크롤을 지원하며 보기 설정은 브라우저에
+저장한다. 전체 보기에서도 필요한 구간만 전송한다. 표에서 드래그 또는 Shift+클릭으로
+셀 범위를 선택하고 Ctrl+C 또는 버튼으로 복사한다. 전체 표 복사는 머리글과 모든 페이지를
+포함한다. 탭 구분 텍스트에서 수식으로 해석될 수 있는 문자열을 보호한다.
+query의 선택 인자 document_title은 결과의 같은 필드에 보존하고 문서 탭을 먼저 연다.
+일반 조회도 문서로 전환할 수 있다. 클라이언트에서 결과와 조회 조건 설명(query_description)으로
+Markdown 요약과 행별 상세 내역을 만들고 전체 문서를 복사할 수 있다. 셀 값은 서식과 구분한다.
+복사 중에는 같은 결과 id·문서·오프셋·행 수를 확인하고 누락되거나 만료된 페이지가 있으면 중단한다.
+Excel의 표·문서 탭에서 새로 복사하면 앞서 준비 중이던 복사를 취소한다. 이미 시작된
+클립보드 쓰기가 있다면 완료를 기다린 뒤 최신 요청을 쓴다.
+filter/clear_filter는
 결과의 filter_action("filter" | "clear_filter" | null) 및 filter_description(string)으로
 미리보기를 표시하고, 사용자가 POST /api/studio/excel/filter {book_id,result_id}로
 확인하면 {applied:true,undo:UndoInfo}를 반환한다. 필터 적용 전 헤더를 다시 확인한다. 삽입·필터는
@@ -1553,7 +1570,7 @@ show_metadata가 true가 아니면 결과를 가져오지 않고 탐색 중 안�
 선택은 유지한다. 자동 승인 판단에는 내부 탐색도 포함한다. **시트·헤더 확인**은 그대로 표시한다.
 
 같은 Workspace·통합 문서·제공자의 대화에서 실행마다 최신 표시 결과를 별도 탭에 누적한다.
-같은 run_id 안의 표시 결과는 해당 탭에서 최신 결과로 교체한다. 현재 탭의 표/차트 보기,
+같은 run_id 안의 표시 결과는 해당 탭에서 최신 결과로 교체한다. 현재 탭의 표/차트/문서 보기,
 적용 완료 여부를 독립적으로 유지하고 닫을 수 있다. 메모리에 최근 16개 탭까지 유지한다.
 기본 입력은 열린 통합 문서다. 사용자가 선택한 표의 '이 표에서 이어서 조회'를 켜면
 메시지 전송 시 client_context.excel_source_id에 그 결과 id를 고정한다. 탭을 바꾸면
@@ -1637,7 +1654,10 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   columns 배열을 함께 받을 수 있다. 범위 뒤에 columns를 이어 붙인다. 배열 원소와
   group_by, measure는 이름 문자열 또는 {"address":"D"}다. conditions 항목은
   column(이름)과 address(단일 주소) 중 정확히 하나를 쓴다. 조건은 출력 밖의 열에도
-  적용할 수 있다. 범위는 실제 원본 열과 겹치는 부분만 선택한다. 이전 표는 원본 주소를
+  적용할 수 있다. query·chart는 기존 conditions의 AND에 any_of(조건 배열들의 OR)를
+  AND로 결합한다. 각 배열 안은 AND이며 빈 그룹은 거절한다. 총 조건은 최대 12개다.
+  Excel 필터 변경은 기존 열당 한 조건의 AND만 지원한다.
+  범위는 실제 원본 열과 겹치는 부분만 선택한다. 이전 표는 원본 주소를
   유지하며 표시된 열만 사용한다. 집계값에는 원본 주소가 없고 이름으로 참조한다.
 - header_row는 생략 시 자동, 양수는 실제 헤더 행 번호, 0은 헤더 없음이다. sheets,
   이전 표 참조에서는 지정하지 않는다. inspect 요청도 sheet와 함께 header_row를 받는다.
@@ -1645,22 +1665,33 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   제목과 헤더를 구별하기 어려우면 행 번호를 요청한다. 헤더가 없으면 첫 데이터 행도
   보존하고 주소로만 조회한다. 헤더 없는 범위에 Excel 필터를 적용하지 않는다.
   빈 이름은 주소로만, 중복 이름은 주소로 구분한다. 중간 빈 열이 있어도 뒤 열은 밀리지
-  않는다. 사용 범위는 단일 직사각형으로 최대 1,000열이다.
-  기존 필터의 상태 확인과 복원에도 같은 1,000열 상한을 적용한다.
+  않는다. 한 시트의 UsedRange는 XFD까지 지원한다. 원본 너비와 별개로 결과 표는
+  최대 1,000열이다. 원본 필터 변경과 복원은 기존 1,000열 한도를 유지한다.
+  columns로 전체 헤더를 탐색할 수 있으며 range로 주소 구간을 좁힐 수 있다.
 - ExcelResult.header_row는 감지된 원본 행 번호(0은 헤더 없음, null은 시트 목록)다.
   조회 결과의 column_addresses는 출력 순서대로 원본 열 문자 또는 null을 담는다.
   columns 탐색 결과의 columns는 ["열 이름","주소"], 각 행은 [이름,주소 또는 null]이다.
   에이전트에는 names와 같은 순서의 addresses, header_row만 탐색 메타데이터로 추가한다.
-  셀 행은 보내지 않는다. UI는 열 주소와 헤더 행을 표시한다. 결과의 **표**에서는 열 머리글
+  탐색에는 데이터 행을 보내지 않는다. 조회·차트·필터 미리보기의 도구 요약에는 전체 결과 행 수
+  total, 출력 열 수 column_count, columns와 addresses, 문서 여부를 담는다. 열 정보가
+  일부면 columns_truncated로 표시한다. 집계의 total은 집계 후 행 수다.
+  **결과 값 모델 공유**는 기본 꺼짐이며 문서·제공자·대화 전환 시 초기화한다.
+  실행 시 client_context.excel_share_values가 true일 때만 결과 첫 페이지에서 최대 20행,
+  요약 내 열 이름·주소와 값 합계 JSON 약 12,000자 이내의 완전한 행을 rows로 보낸다.
+  rows_truncated는 일부만 보낸 경우다. 이전 대화에 전달한 값은 회수되지 않는다.
+  UI는 열 주소와 헤더 행을 표시한다. 결과의 **표**에서는 열 머리글
   오른쪽 경계를 드래그하거나 키보드로 각 열의 표시 너비를 조절한다. 원본 문서는 변경하지 않는다.
 - services/excel_com.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
   headers:tuple[str,...])은 고정된 원본 범위와 헤더다. top,left,bottom은 UsedRange의
   실제 시작 행·시작 열·마지막 행이며 너비는 len(headers)다. ExcelGrid(layout:ExcelLayout,
-  rows:Iterable[list[object]],read_span?)의 rows는 헤더 아래 데이터이며 STA 작업자에서만 순회한다.
-  넓은 범위에서 필요한 열이 확정되면 read_span(start,stop)으로 0부터 시작하는 상대 열 구간
-  [start,stop)만 읽는다. 선택 열이 모두 비면 원본 행이 비었는지 확인해 기존 행 구성을 유지한다. ExcelPort.headers와
+  rows:Iterable[list[object]],read_columns?)의 rows는 헤더 아래 데이터이며 STA 작업자에서만 순회한다.
+  큰 범위나 넓은 시트에서 필요한 열이 확정되면 read_columns(indices, skip_empty)로 오름차순의 0부터
+  시작하는 상대 열 번호를 전달하고 연속된 구간별로 읽어 같은 행끼리 결합한다.
+  선택 열이 모두 비면 원본 행이 비었는지 확인해 기존 행 구성을 유지한다. 빈 값이 조건에
+  맞을 수 없으면 skip_empty로 이 확인을 생략한다. ExcelPort.headers와
   read는 keyword-only header_row:int|None=None을 받아 각각 ExcelLayout과 ExcelGrid를
-  반환한다. headers는 필요한 행만 읽는다. 쓰기 전 서비스에서 원본 범위와 헤더를 재확인한다.
+  반환한다. read에는 실행 취소를 알리는 cancelled:threading.Event|None도 전달한다.
+  headers는 필요한 행만 읽는다. 쓰기 전 서비스에서 원본 범위와 헤더를 재확인한다.
   filter와 insert는 keyword-only expected_layout:ExcelLayout과 expected_sheet를 받아
   COM에서 대상 구조를 다시 확인한다. 필터 범위는 감지한 헤더 행부터 bottom까지이며
   필터 필드 번호는 left부터 1로 센다. 이전 표에서 만든 차트도 첫 원본 구조를 기준으로 한다.
@@ -1675,6 +1706,21 @@ ExcelService.plan(...,header_id: str | None = None)은 선택한 원본 헤더 �
 시트, 시트 동일성과 레이아웃을 검증한다. sheets는 해당 시트만 반환하고 다른 계획에는
 선택한 행을 적용한다. 결과 만료·대상 불일치·구조 변경 시 중단한다. ExcelTool은
 UI 선택 없이 임의의 양수 header_row를 전달하지 못한다. 자동 감지와 0은 허용한다.
+
+**시트·헤더 확인**은 시트와 하위 열을 트리 형태로 표시한다. 시트를 체크하면
+한 시트만 펼쳐 헤더를 확인하고, 이름·주소로 열을 검색해 여러 열을 체크할 수 있다.
+빈 이름은 C열처럼 주소로 표시한다.
+체크한 열을 적용하면 메시지 전송 시 client_context.excel_header_id와 함께
+excel_column_scope에 원본 주소 목록(중복 없는 1~1,000개)을 담는다. 헤더만 적용하면
+열 제한은 없다. 이전 표를 명시적으로 참조할 때는 두 값 모두 생략하고 원본 선택이
+일시 제외됨을 표시한다. 사용자가 원본 헤더나 열 범위를 다시 적용하면 이전 표 참조를 해제한다.
+ExcelTool은 계획 인자가 아닌 이 실행 컨텍스트에서만 열 범위를 받아
+ExcelService.plan(...,column_scope: list[str] | None = None)에 전달한다.
+범위가 있으면 고정한 헤더가 필수이고, 해당 시트와 원본 구조를 검증한다.
+모델의 열 탐색·조회·조건·집계·차트·필터 조건은 그 주소에 한정한다. 출력 열을 생략하면
+선택한 열을 원본 순서로 쓴다. 제한된 입력은 선택한 셀만으로 빈 행을 판단하고 헤더 없는
+시트에서도 지정한 열을 유지한다. 원본 필터 변경은 시트의 필터 전체에 적용된다.
+이미 전달한 대화 기록에는 소급하지 않는다.
 
 ## 12. DB Studio
 

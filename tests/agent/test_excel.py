@@ -3,6 +3,7 @@ from __future__ import annotations
 import asyncio
 import json
 import re
+import threading
 from collections.abc import AsyncIterator
 from typing import Any
 
@@ -14,7 +15,7 @@ from agent_core.testing import text_response, tool_call_response
 from ssd_studio.agent import excel as agent_excel
 from ssd_studio.agent import mount, planner
 from ssd_studio.agent.prompt import load_prompt
-from ssd_studio.services.excel import ExcelPlan, ExcelService
+from ssd_studio.services.excel import ExcelPlan, ExcelResult, ExcelService
 from ssd_studio.services.excel_com import ExcelGrid, ExcelLayout
 
 from .conftest import FakeBuilds, Studio, World, parse_sse, running_studio
@@ -29,6 +30,7 @@ LAYOUT = ExcelLayout(2, 4, 5, 4, ("Category", "Value"))
 
 
 def test_excel_prompt_examples_are_valid_preview_plans() -> None:
+    assert agent_excel.ExcelTool.timeout == 300.0
     prompt = load_prompt("excel")
     assert prompt == agent_excel.PROMPT
     assert not re.search("[가-힣]", prompt)
@@ -63,7 +65,14 @@ class ExcelPort:
         assert header_row in (None, LAYOUT.header_row)
         return LAYOUT
 
-    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
+    def read(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> ExcelGrid:
         self.calls.append(("read", book_id, sheet))
         assert header_row in (None, LAYOUT.header_row)
         return ExcelGrid(LAYOUT, [[PRIVATE_LABEL, PRIVATE_VALUE]])
@@ -146,6 +155,8 @@ async def run_plan(
     selected: str | None,
     source_id: str | None = None,
     header_id: str | None = None,
+    share_values: bool = False,
+    column_scope: list[str] | None = None,
 ) -> tuple[dict[str, Any], str]:
     path = f"{excel_base(studio)}/api/sessions/{session_id}/messages"
     body: dict[str, Any] = {"content": "Preview the data", "client_context": {}}
@@ -155,6 +166,10 @@ async def run_plan(
         body["client_context"]["excel_source_id"] = source_id
     if header_id is not None:
         body["client_context"]["excel_header_id"] = header_id
+    if share_values:
+        body["client_context"]["excel_share_values"] = True
+    if column_scope is not None:
+        body["client_context"]["excel_column_scope"] = column_scope
 
     call = studio.stream(path, body)
     await asyncio.wait_for(call.start(), 10)
@@ -229,10 +244,100 @@ async def test_excel_tool_requires_user_selected_header_for_explicit_positive_ro
         assert all(call[0] == "headers" for call in excel_port.calls)
 
 
+@pytest.mark.parametrize("action", ["columns", "query"])
+async def test_scoped_agent_only_receives_checked_fields(
+    excel_studio: Studio, builds: FakeBuilds, action: str
+) -> None:
+    builds.script = lambda: [
+        tool_call_response("excel_plan", {"action": action, "sheet": SHEET}, "scoped"),
+        text_response("Done."),
+    ]
+    async with excel_studio.client() as client:
+        inspected = await client.post(f"{API}/inspect", json={"book_id": BOOK, "sheet": SHEET})
+        completed, stream = await run_plan(
+            excel_studio,
+            await session(client, excel_studio),
+            selected=BOOK,
+            header_id=inspected.json()["id"],
+            column_scope=["E"],
+            share_values=True,
+        )
+        summary = json.loads(completed["content"])
+        assert not completed["is_error"] and summary["restricted_columns"] == 1
+        assert summary["addresses"] == ["E"]
+        assert "Category" not in completed["content"] and PRIVATE_LABEL not in stream
+        if action == "query":
+            assert summary["rows"] == [[PRIVATE_VALUE]]
+        else:
+            assert summary["names"] == ["Value"]
+
+
+def test_result_summary_keeps_whole_rows_and_distinguishes_no_matches() -> None:
+    result = ExcelResult(
+        book_id=BOOK, sheet=SHEET, columns=["Category"], column_addresses=["D"], total=0, rows=[]
+    )
+    summary = agent_excel._data_summary(result, share_values=False)
+    assert summary["total"] == 0 and summary["columns"] == ["Category"]
+    assert "rows" not in summary
+    result.rows = [[PRIVATE_LABEL], ["x" * 12000], ["later"]]
+    result.total = 3
+    summary = agent_excel._data_summary(result, share_values=True)
+    assert summary["rows_truncated"] and summary["rows"] == [[PRIVATE_LABEL]]
+    result.columns = ["a" * 250] * 1000
+    result.column_addresses = [None] * 1000
+    result.rows = [[PRIVATE_LABEL] * 1000]
+    result.total = 1
+    summary = agent_excel._data_summary(result, share_values=True)
+    assert summary["columns_truncated"] and summary["column_count"] == 1000
+    assert summary["rows_truncated"] and summary["rows"] == []
+
+
+async def test_only_explicit_sharing_sends_a_bounded_sample(
+    excel_studio: Studio, excel_port: ExcelPort, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def read(
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> ExcelGrid:
+        return ExcelGrid(LAYOUT, ([PRIVATE_LABEL, i] for i in range(31)))
+
+    monkeypatch.setattr(excel_port, "read", read)
+    builds.script = lambda: [
+        tool_call_response(
+            "excel_plan",
+            {
+                "action": "query",
+                "sheet": SHEET,
+                "document_title": "Matches",
+                "conditions": [{"address": "E", "op": "gt", "value": 1}],
+            },
+            "query-call",
+        ),
+        text_response("Preview ready."),
+    ]
+    async with excel_studio.client() as client:
+        completed, _ = await run_plan(
+            excel_studio, await session(client, excel_studio), selected=BOOK, share_values=True
+        )
+        summary = json.loads(completed["content"])
+        assert summary["document"] and summary["values_shared"]
+        assert summary["total"] == 29 and summary["rows_truncated"]
+        assert summary["rows"] == [[PRIVATE_LABEL, i] for i in range(2, 22)]
+
+
 async def test_result_api_reads_pages_from_one_snapshot(
     excel_studio: Studio, excel_port: ExcelPort, monkeypatch: pytest.MonkeyPatch
 ) -> None:
-    def read(book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
+    def read(
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> ExcelGrid:
         excel_port.calls.append(("read", book_id, sheet))
         return ExcelGrid(LAYOUT, ([PRIVATE_LABEL, i] for i in range(1003)))
 
@@ -304,7 +409,16 @@ async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
         assert completed["is_error"] is False
         summary = json.loads(completed["content"])
         result_id = summary["result_id"]
-        assert summary == {"result_id": result_id, "preview": "chart"}
+        assert summary == {
+            "result_id": result_id,
+            "preview": "chart",
+            "total": 1,
+            "column_count": 2,
+            "columns": ["Category", "Value"],
+            "addresses": ["D", "E"],
+            "values_shared": False,
+            "document": False,
+        }
         assert PRIVATE_LABEL not in stream
         assert str(PRIVATE_VALUE) not in stream
         assert excel_port.calls == [("read", BOOK, SHEET)]

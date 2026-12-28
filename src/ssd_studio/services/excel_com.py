@@ -6,10 +6,11 @@ from collections.abc import Callable, Iterable
 from contextlib import suppress
 from dataclasses import dataclass
 from functools import wraps
+from threading import Event
 from typing import Any
 from uuid import uuid4
 
-from ssd_studio.services.excel_columns import MAX_RANGE_COLUMNS
+from ssd_studio.services.excel_columns import MAX_COLUMN, MAX_FILTER_COLUMNS
 
 _XL_SHEET_VISIBLE = -1
 _BLOCK_CELLS = 100_000
@@ -32,7 +33,7 @@ class ExcelLayout:
 class ExcelGrid:
     layout: ExcelLayout
     rows: Iterable[list[object]]
-    read_span: Callable[[int, int], Iterable[list[object]]] | None = None
+    read_columns: Callable[[list[int], bool], Iterable[list[object]]] | None = None
 
 
 def _matrix(value: Any) -> list[list[object]]:
@@ -44,15 +45,18 @@ def _labels(row: list[object]) -> tuple[str, ...]:
     return tuple("" if cell is None else str(cell).strip() for cell in row)
 
 
-def _layout(used: Any, header_row: int | None, *, read_data: bool = False) -> ExcelGrid:
+def _layout(
+    used: Any, header_row: int | None, *, read_data: bool = False, cancelled: Event | None = None
+) -> ExcelGrid:
     top, left = int(used.Row), int(used.Column)
     height, width = int(used.Rows.Count), int(used.Columns.Count)
     bottom = top + height - 1
-    if used.Areas.Count != 1 or not 1 <= width <= MAX_RANGE_COLUMNS:
-        raise _ExcelError(f"한 개의 직사각형 범위와 최대 {MAX_RANGE_COLUMNS}열만 지원합니다.")
+    if used.Areas.Count != 1 or left < 1 or not 1 <= width <= MAX_COLUMN - left + 1:
+        raise _ExcelError("시트의 사용 범위를 확인하세요. 원본 열 주소는 A~XFD입니다.")
     if header_row is not None and header_row != 0 and not top <= header_row <= bottom:
         raise _ExcelError("헤더 행 번호가 사용 범위를 벗어났습니다.")
-    values = _matrix(used.Value2) if read_data and height * width <= _BLOCK_CELLS else None
+    small = height * width <= _BLOCK_CELLS and width <= 1_000
+    values = _matrix(used.Value2) if read_data and small else None
     if values is not None and (len(values) != height or any(len(r) != width for r in values)):
         raise _ExcelError("사용 범위의 셀을 모두 읽을 수 없습니다.")
 
@@ -78,8 +82,10 @@ def _layout(used: Any, header_row: int | None, *, read_data: bool = False) -> Ex
     if read_data and values is None:
         return ExcelGrid(
             layout,
-            _read_blocks(used, start, height, width),
-            lambda first, stop: _read_span(used, start, height, width, first, stop),
+            _read_blocks(used, start, height, width, cancelled),
+            lambda indices, skip_empty: _read_columns(
+                used, start, height, width, indices, skip_empty, cancelled
+            ),
         )
     return ExcelGrid(layout, values[start:] if values else [])
 
@@ -178,7 +184,7 @@ def _filter_state(ws: Any) -> _FilterState:
     auto = ws.AutoFilter
     area = auto.Range
     count = auto.Filters.Count
-    if count != area.Columns.Count or not 1 <= count <= MAX_RANGE_COLUMNS or area.Areas.Count != 1:
+    if count != area.Columns.Count or not 1 <= count <= MAX_FILTER_COLUMNS or area.Areas.Count != 1:
         raise _ExcelError("기존 필터 범위를 안전하게 복원할 수 없습니다.")
     criteria = []
     for field in range(1, count + 1):
@@ -289,25 +295,55 @@ def _read_block(used: Any, start: int, end: int, width: int, first: int = 0) -> 
     return rows
 
 
-def _read_blocks(used: Any, start: int, height: int, width: int) -> Iterable[list[object]]:
+def _read_blocks(
+    used: Any, start: int, height: int, width: int, cancelled: Event | None
+) -> Iterable[list[object]]:
     step = _BLOCK_CELLS // width
     for index in range(start, height, step):
+        if cancelled and cancelled.is_set():
+            raise _ExcelError("Excel 조회를 취소했습니다.")
         yield from _read_block(used, index, min(index + step, height), width)
 
 
-def _read_span(
-    used: Any, start: int, height: int, width: int, first: int, stop: int
+def _read_columns(
+    used: Any,
+    start: int,
+    height: int,
+    width: int,
+    indices: list[int],
+    skip_empty: bool = False,
+    cancelled: Event | None = None,
 ) -> Iterable[list[object]]:
-    """Read only projected columns, retaining nulls belonging to nonempty records."""
-    step = _BLOCK_CELLS // (stop - first)
+    """Join disjoint ranges by row before deciding whether a record is empty."""
+    spans: list[tuple[int, int]] = []
+    for i in indices:
+        if spans and spans[-1][1] == i:
+            spans[-1] = (spans[-1][0], i + 1)
+        else:
+            spans.append((i, i + 1))
+    step = _BLOCK_CELLS // len(indices)
     check_start = 0
     check: list[list[object]] = []
     for index in range(start, height, step):
-        rows = _read_block(used, index, min(index + step, height), stop - first, first)
+        end = min(index + step, height)
+        rows: list[list[object]] = []
+        for first, stop in spans:
+            if cancelled and cancelled.is_set():
+                raise _ExcelError("Excel 조회를 취소했습니다.")
+            part = _read_block(used, index, end, stop - first, first)
+            if not rows:
+                rows = part
+                continue
+            for row, cells in zip(rows, part, strict=True):
+                row.extend(cells)
         for n, row in enumerate(rows, index):
             if all(cell is None for cell in row):
+                if skip_empty:
+                    continue
                 # Only a blank projection needs the other columns to decide row membership.
                 if n >= check_start + len(check):
+                    if cancelled and cancelled.is_set():
+                        raise _ExcelError("Excel 조회를 취소했습니다.")
                     check_start = n
                     check = _read_block(used, n, min(n + _BLOCK_CELLS // width, height), width)
                 if all(cell is None for cell in check[n - check_start]):
@@ -443,9 +479,16 @@ class ExcelCom:
         return _layout(self._sheet(book_id, sheet).UsedRange, header_row).layout
 
     @_guard
-    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
+    def read(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        cancelled: Event | None = None,
+    ) -> ExcelGrid:
         used = self._sheet(book_id, sheet).UsedRange
-        return _layout(used, header_row, read_data=True)
+        return _layout(used, header_row, read_data=True, cancelled=cancelled)
 
     @_guard
     def filter(
@@ -462,6 +505,8 @@ class ExcelCom:
         if not expected_layout.header_row:
             raise _ExcelError("헤더가 없는 범위에는 필터를 적용할 수 없습니다.")
         width = len(expected_layout.headers)
+        if width > MAX_FILTER_COLUMNS:
+            raise _ExcelError(f"Excel 필터 변경은 최대 {MAX_FILTER_COLUMNS}열까지 지원합니다.")
         if any(not 1 <= field <= width for field in criteria):
             raise _ExcelError("필터 열이 범위를 벗어났습니다.")
         before = _filter_state(ws)

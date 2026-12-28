@@ -11,7 +11,8 @@ from pydantic import AfterValidator, BaseModel, ConfigDict, Field
 from ssd_studio.errors import InvalidRequestError
 
 MAX_COLUMN = 16_384
-MAX_RANGE_COLUMNS = 1_000
+MAX_RESULT_COLUMNS = 1_000
+MAX_FILTER_COLUMNS = 1_000
 
 
 def column_number(address: str) -> int:

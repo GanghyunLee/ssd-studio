@@ -268,3 +268,33 @@
 .excel-result-point[data-negative="true"] rect {
   fill: var(--ss-loc-local);
 }
+
+.excel-result-table [data-row] {
+  cursor: cell;
+  user-select: none;
+}
+
+.excel-result-table [data-selected] {
+  background: color-mix(in srgb, var(--ss-accent) 18%, var(--ss-bg-raised));
+  box-shadow: inset 0 0 0 1px var(--ss-accent-border);
+}
+
+.excel-pages [role="alert"] {
+  color: var(--ss-danger);
+}
+
+.excel-document {
+  max-height: 32rem;
+  overflow: auto;
+  padding: var(--ss-space-4);
+  border-top: 1px solid var(--ss-border);
+  overflow-wrap: anywhere;
+  line-height: 1.7;
+}
+
+.excel-document .alc-md-h3 {
+  margin-top: 1.25rem;
+  border-top: 1px solid var(--ss-border);
+  padding-top: 1rem;
+  color: var(--ss-accent-strong);
+}

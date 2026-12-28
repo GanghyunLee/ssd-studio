@@ -1,6 +1,8 @@
 from __future__ import annotations
 
+import asyncio
 import threading
+import zlib
 from collections.abc import AsyncIterator
 
 import pytest
@@ -72,7 +74,14 @@ class FakeExcel:
         self.record("headers", book_id, sheet)
         return self.layout(header_row)
 
-    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid:
+    def read(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        cancelled: threading.Event | None = None,
+    ) -> ExcelGrid:
         self.record("read", book_id, sheet)
         layout = self.layout(header_row)
         start = layout.header_row - layout.top + 1 if layout.header_row else 0
@@ -169,6 +178,38 @@ async def test_policy_prevents_opening_port(
         await service.aclose()
 
 
+@pytest.mark.parametrize("previous", [True, False])
+async def test_cancel_stops_decoding_after_current_block(
+    excel: tuple[ExcelService, FakeExcel], monkeypatch: pytest.MonkeyPatch, previous: bool
+) -> None:
+    service, fake = excel
+    fake.data = [["Value", "Name" if previous else ""], *[[i, None] for i in range(1500)]]
+    plan = ExcelPlan(action="query", sheet=SHEET)
+    source_id = (await service.plan(BOOK, plan)).id if previous else None
+    started, resume = threading.Event(), threading.Event()
+    decompress = zlib.decompress
+    calls = 0
+
+    def pause(data: bytes) -> bytes:
+        nonlocal calls
+        calls += 1
+        started.set()
+        resume.wait(5)
+        return decompress(data)
+
+    monkeypatch.setattr(zlib, "decompress", pause)
+    task = asyncio.create_task(service.plan(BOOK, plan, source_id=source_id))
+    try:
+        assert await asyncio.to_thread(started.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        resume.set()
+    await service.books()  # Runs behind the cancelled operation on the same worker.
+    assert calls == 1
+
+
 async def test_book_and_column_metadata_do_not_read_rows(
     excel: tuple[ExcelService, FakeExcel],
 ) -> None:
@@ -198,8 +239,41 @@ async def test_column_limit_and_wide_result_cell_cap(excel: tuple[ExcelService, 
     assert result.rows[-1] == list(range(1000))
 
     fake.data[0].append("extra")
-    with pytest.raises(InvalidRequestError, match="1000열"):
-        await service.plan(BOOK, inspect)
+    for row in fake.data[1:]:
+        row.append(42)
+    assert (await service.plan(BOOK, inspect)).rows[-1] == ["extra", "ALM"]
+    subset = await service.plan(BOOK, ExcelPlan(action="columns", sheet=SHEET, range="ALM"))
+    assert subset.rows == [["extra", "ALM"]]
+    selected = await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET, range="ALM,A"))
+    assert selected.rows == [[42, 0]] * 20
+    with pytest.raises(InvalidRequestError, match="결과 표는 최대 1000열"):
+        await service.plan(BOOK, ExcelPlan(action="query", sheet=SHEET))
+    with pytest.raises(InvalidRequestError, match="필터 변경"):
+        await service.plan(BOOK, ExcelPlan(action="clear_filter", sheet=SHEET))
+
+
+async def test_and_with_or_groups_and_document(excel: tuple[ExcelService, FakeExcel]) -> None:
+    service, _ = excel
+    east = Condition(address="A", op="eq", value="East")
+    high = Condition(address="B", op="gt", value=5)
+    alpha = Condition(address="C", op="contains", value="Alpha")
+    plan = ExcelPlan(
+        action="query",
+        sheet=SHEET,
+        range="B",
+        document_title="Report",
+        conditions=[Condition(address="B", op="gte", value=0)],
+        any_of=[[east, high], [alpha]],
+    )
+    result = await service.plan(BOOK, plan)
+    assert result.rows == [[4], [10]]
+    assert result.document_title == "Report"
+    assert "또는" in result.query_description and "그리고" in result.query_description
+    for groups in ([[]], [[east] * 12, [alpha]]):
+        with pytest.raises(ValidationError):
+            ExcelPlan(action="query", sheet=SHEET, any_of=groups)
+    with pytest.raises(ValidationError):
+        ExcelPlan(action="filter", sheet=SHEET, conditions=[high], any_of=[[east]])
 
 
 async def test_query_combines_conditions_and_preserves_projection_order(
@@ -980,6 +1054,42 @@ async def test_pinned_header_applies_to_raw_query_and_scopes_sheet_list(
     sheets = await service.plan(BOOK, ExcelPlan(action="sheets"), header_id=selected.id)
     assert sheets.rows == [[SHEET]]
     assert not any(call[0] == "sheets" for call in fake.calls)
+
+
+async def test_scoped_columns_restrict_metadata_query_and_conditions(
+    excel: tuple[ExcelService, FakeExcel],
+) -> None:
+    service, fake = excel
+    fake.left = 3
+    fake.data = [["ID", "Private", "Amount"], [1, "secret", 7], [None, "other", None]]
+    inspect = ExcelPlan(action="columns", sheet=SHEET)
+    header = await service.plan(BOOK, inspect)
+
+    async def scoped(plan: ExcelPlan):
+        return await service.plan(BOOK, plan, header_id=header.id, column_scope=["E", "C"])
+
+    assert (await scoped(inspect)).rows == [["ID", "C"], ["Amount", "E"]]
+    assert (await scoped(ExcelPlan(action="sheets"))).rows == [[SHEET]]
+    for span in (None, "A:Z"):
+        result = await scoped(ExcelPlan(action="query", sheet=SHEET, range=span))
+        assert result.rows == [[1, 7]] and result.column_addresses == ["C", "E"]
+    assert (await scoped(ExcelPlan(action="query", sheet=SHEET, aggregate="count"))).rows == [[1]]
+    secret = Condition(address="D", op="eq", value="secret")
+    for plan in (
+        ExcelPlan(action="query", sheet=SHEET, range="D"),
+        ExcelPlan(action="query", sheet=SHEET, columns=["Private"]),
+        ExcelPlan(action="query", sheet=SHEET, any_of=[[secret]]),
+        ExcelPlan(action="query", sheet=SHEET, aggregate="count", group_by="Private"),
+        ExcelPlan(action="chart", sheet=SHEET, chart="bar", columns=["Private", "Amount"]),
+        ExcelPlan(action="filter", sheet=SHEET, conditions=[secret]),
+    ):
+        with pytest.raises(InvalidRequestError):
+            await scoped(plan)
+    with pytest.raises(InvalidRequestError):
+        await service.plan(BOOK, inspect, column_scope=["C"])
+    for invalid in ([], ["C", "c"], ["F"], ["XFE"]):
+        with pytest.raises(InvalidRequestError):
+            await service.plan(BOOK, inspect, header_id=header.id, column_scope=invalid)
 
 
 @pytest.mark.parametrize("header_row", [0, 2])

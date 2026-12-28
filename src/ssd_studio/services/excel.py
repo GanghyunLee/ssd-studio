@@ -10,6 +10,7 @@ from collections.abc import Callable, Iterable
 from concurrent.futures import ThreadPoolExecutor
 from dataclasses import dataclass
 from itertools import islice
+from threading import Event
 from typing import Annotated, Literal, Protocol, Self
 from uuid import uuid4
 
@@ -23,7 +24,9 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.services.excel_columns import (
-    MAX_RANGE_COLUMNS,
+    MAX_COLUMN,
+    MAX_FILTER_COLUMNS,
+    MAX_RESULT_COLUMNS,
     Address,
     Column,
     ColumnAddress,
@@ -52,7 +55,14 @@ class ExcelPort(Protocol):
     def headers(
         self, book_id: str, sheet: str, *, header_row: int | None = None
     ) -> ExcelLayout: ...
-    def read(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelGrid: ...
+    def read(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        cancelled: Event | None = None,
+    ) -> ExcelGrid: ...
     def filter(
         self,
         book_id: str,
@@ -136,6 +146,10 @@ class ExcelPlan(BaseModel):
     range: ProjectionRange | None = None
     columns: list[ColumnRef] = Field(default_factory=list, max_length=64)
     conditions: list[Condition] = Field(default_factory=list, max_length=12)
+    any_of: list[Annotated[list[Condition], Field(min_length=1, max_length=12)]] = Field(
+        default_factory=list, max_length=12
+    )
+    document_title: Name | None = None
     group_by: ColumnRef | None = None
     measure: ColumnRef | None = None
     aggregate: Literal["count", "sum", "avg", "min", "max"] | None = None
@@ -157,10 +171,18 @@ class ExcelPlan(BaseModel):
             raise ValueError("insert_chart requires a chart")
         if self.show_metadata and self.action not in ("sheets", "columns"):
             raise ValueError("show_metadata requires sheets or columns")
+        if self.document_title is not None and (
+            self.action != "query" or not self.document_title.strip()
+        ):
+            raise ValueError("Supply a nonempty document title only for query")
+        if self.range and self.action not in {"query", "chart", "columns"}:
+            raise ValueError("Unexpected range")
         if self.action not in {"query", "chart"} and (
-            self.range or self.columns or self.group_by or self.measure or self.aggregate
+            self.columns or self.group_by or self.measure or self.aggregate or self.any_of
         ):
             raise ValueError("Projection and aggregation require query or chart")
+        if len(self.conditions) + sum(map(len, self.any_of)) > 12:
+            raise ValueError("Supply at most 12 conditions in total")
         if self.action in {"sheets", "columns", "clear_filter"} and self.conditions:
             raise ValueError("Unexpected conditions")
         if self.action == "filter":
@@ -210,6 +232,8 @@ class ExcelResult(BaseModel):
     chart: Chart | None = None
     filter_action: Literal["filter", "clear_filter"] | None = None
     filter_description: str = ""
+    document_title: str | None = None
+    query_description: str = ""
 
 
 class UndoInfo(BaseModel):
@@ -260,10 +284,10 @@ def _cell(value: object) -> Cell:
 
 
 def _columns(layout: ExcelLayout) -> list[Column]:
-    if not 1 <= len(layout.headers) <= MAX_RANGE_COLUMNS or any(
-        len(name) > 255 for name in layout.headers
-    ):
-        raise InvalidRequestError(f"최대 {MAX_RANGE_COLUMNS}열, 헤더 이름은 255자까지 지원합니다.")
+    if layout.left < 1 or not 1 <= len(layout.headers) <= MAX_COLUMN - layout.left + 1:
+        raise InvalidRequestError("원본 열 주소는 A~XFD여야 합니다.")
+    if any(len(name) > 255 for name in layout.headers):
+        raise InvalidRequestError("헤더 이름은 255자까지 지원합니다.")
     return [Column(name, column_letter(layout.left + i)) for i, name in enumerate(layout.headers)]
 
 
@@ -273,11 +297,19 @@ def _number(value: Cell) -> float:
     return float(value)
 
 
+def _check_output_width(width: int) -> None:
+    if width > MAX_RESULT_COLUMNS:
+        raise InvalidRequestError(
+            f"결과 표는 최대 {MAX_RESULT_COLUMNS}열입니다. 필요한 열을 지정하거나 집계하세요."
+        )
+
+
 def _project(
     plan: ExcelPlan, columns: list[Column], data: Iterable[list[Cell]]
 ) -> tuple[list[Column], Iterable[list[Cell]]]:
     if not plan.aggregate:
         indices = project_indices(columns, plan.range, plan.columns)
+        _check_output_width(len(indices))
         if plan.chart and len(indices) != 2:
             raise InvalidRequestError("차트에는 범주와 숫자 열 두 개를 선택하세요.")
         return [columns[i] for i in indices], ([row[i] for i in indices] for row in data)
@@ -321,17 +353,57 @@ def _project(
     return projected, rows
 
 
-def _sheet_rows(grid: ExcelGrid, plan: ExcelPlan) -> tuple[list[Column], Iterable[list[Cell]]]:
+def _scope_indices(layout: ExcelLayout, addresses: list[str]) -> list[int]:
+    if not 1 <= len(addresses) <= MAX_RESULT_COLUMNS:
+        raise InvalidRequestError(f"조회할 열을 1~{MAX_RESULT_COLUMNS}개 선택하세요.")
+    try:
+        indices = sorted(column_number(address) - layout.left for address in addresses)
+    except ValueError:
+        raise InvalidRequestError("선택한 열 주소를 확인하세요.") from None
+    if indices[0] < 0 or indices[-1] >= len(layout.headers) or len(set(indices)) != len(indices):
+        raise InvalidRequestError("선택한 열이 원본 범위를 벗어나거나 중복됩니다.")
+    return indices
+
+
+def _sheet_rows(
+    grid: ExcelGrid, plan: ExcelPlan, scope: list[int] | None, cancelled: Event
+) -> tuple[list[Column], Iterable[list[Cell]]]:
     fields = _columns(grid.layout)
     width = len(fields)
-    if grid.read_span and (plan.columns or plan.range):
-        needed = project_indices(fields, plan.range, plan.columns)
-        needed.extend(resolve(fields, c.ref) for c in plan.conditions)
-        first, last = min(needed), max(needed)
-        # Named endpoints cannot be removed by the blank-edge scan below.
-        if last - first + 1 < width and fields[first].name and fields[last].name:
-            rows = grid.read_span(first, last + 1)
-            return fields[first : last + 1], ([_cell(v) for v in row] for row in rows)
+    if plan.action in ("filter", "clear_filter") and width > MAX_FILTER_COLUMNS:
+        raise InvalidRequestError(f"Excel 필터 변경은 최대 {MAX_FILTER_COLUMNS}열까지 지원합니다.")
+    if scope is not None:
+        scoped_rows = (
+            grid.read_columns(scope, True)
+            if grid.read_columns
+            else ([row[i] for i in scope] for row in grid.rows)
+        )
+        return [fields[i] for i in scope], (
+            [_cell(v) for v in row] for row in scoped_rows if any(v is not None for v in row)
+        )
+    named = [i for i, field in enumerate(fields) if field.name]
+    if not plan.aggregate and not plan.columns and not plan.range and named:
+        _check_output_width(named[-1] - named[0] + 1)
+    if grid.read_columns and (plan.columns or plan.range or plan.aggregate):
+        if plan.aggregate:
+            needed = {resolve(fields, ref) for ref in (plan.group_by, plan.measure) if ref}
+        else:
+            needed = set(project_indices(fields, plan.range, plan.columns))
+        for group in [plan.conditions, *plan.any_of]:
+            needed.update(resolve(fields, c.ref) for c in group)
+        indices = sorted(needed)
+        # Only columns inside the known data boundaries survive blank-edge trimming for sure.
+        if (
+            named
+            and 0 < len(indices) < width
+            and named[0] <= indices[0]
+            and indices[-1] <= named[-1]
+        ):
+            blank_matches = all(c.matches(None) for c in plan.conditions) and (
+                not plan.any_of or any(all(c.matches(None) for c in group) for group in plan.any_of)
+            )
+            rows = grid.read_columns(indices, not blank_matches)
+            return [fields[i] for i in indices], ([_cell(v) for v in row] for row in rows)
 
     def validated() -> Iterable[list[Cell]]:
         for source in grid.rows:
@@ -346,7 +418,6 @@ def _sheet_rows(grid: ExcelGrid, plan: ExcelPlan) -> tuple[list[Column], Iterabl
 
     # Blank edge headers may still have data in the last block. Scan once and
     # replay a compressed snapshot so a changing worksheet is never read twice.
-    named = [i for i, field in enumerate(fields) if field.name]
     start, stop = (named[0], named[-1] + 1) if named else (width, 0)
 
     def measure_edges() -> Iterable[list[Cell]]:
@@ -365,10 +436,41 @@ def _sheet_rows(grid: ExcelGrid, plan: ExcelPlan) -> tuple[list[Column], Iterabl
     snapshot = TableRows(measure_edges(), width)
     if start >= stop:
         raise InvalidRequestError("데이터가 없습니다.")
-    return fields[start:stop], (row[start:stop] for row in snapshot.read())
+    return fields[start:stop], (row[start:stop] for row in snapshot.read(cancelled=cancelled))
 
 
-def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview | None) -> _Preview:
+def _describe_conditions(plan: ExcelPlan) -> str:
+    operators = {
+        "eq": "=",
+        "ne": "≠",
+        "gt": ">",
+        "gte": "≥",
+        "lt": "<",
+        "lte": "≤",
+        "contains": "포함",
+    }
+
+    def describe(condition: Condition) -> str:
+        label = f"{condition.address}열" if condition.address else f"[{condition.column}]"
+        value = f"“{condition.value}”" if isinstance(condition.value, str) else condition.value
+        return f"{label} {operators[condition.op]} {value}"
+
+    clauses = [describe(c) for c in plan.conditions]
+    if plan.any_of:
+        groups = [" 그리고 ".join(map(describe, group)) for group in plan.any_of]
+        clauses.append("(" + " 또는 ".join(groups) + ")")
+    return " 그리고 ".join(clauses)
+
+
+def _preview(
+    port: ExcelPort,
+    book_id: str,
+    plan: ExcelPlan,
+    previous: _Preview | None,
+    cancelled: Event,
+    scope: list[int] | None,
+    pinned: ExcelLayout | None,
+) -> _Preview:
     sheet = plan.sheet
     if sheet is None:
         sheets = [previous.result.sheet] if previous else port.sheets(book_id)
@@ -391,17 +493,27 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
                 previous.result.columns, previous.result.column_addresses, strict=True
             )
         ]
-        sources = previous.table.read() if previous.table else previous.result.rows
+        sources = (
+            previous.table.read(cancelled=cancelled) if previous.table else previous.result.rows
+        )
     elif plan.action == "columns":
         layout = port.headers(book_id, sheet, header_row=plan.header_row)
         fields = _columns(layout)
         sources = []
     else:
-        grid = port.read(book_id, sheet, header_row=plan.header_row)
+        grid = port.read(book_id, sheet, header_row=plan.header_row, cancelled=cancelled)
         layout = grid.layout
-        fields, sources = _sheet_rows(grid, plan)
+        if pinned and layout != pinned:
+            raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
+        fields, sources = _sheet_rows(grid, plan, scope, cancelled)
 
     if plan.action == "columns":
+        if pinned and layout != pinned:
+            raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
+        if scope is not None:
+            fields = [fields[i] for i in scope]
+        if plan.range:
+            fields = [fields[i] for i in project_indices(fields, plan.range, [])]
         return _Preview(
             ExcelResult(
                 book_id=book_id,
@@ -414,9 +526,18 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
             layout,
         )
     checks = [(resolve(fields, c.ref), c) for c in plan.conditions]
+    alternatives = [[(resolve(fields, c.ref), c) for c in group] for group in plan.any_of]
     if plan.action == "filter" and len({i for i, _ in checks}) != len(checks):
         raise InvalidRequestError("필터는 같은 열에 하나의 조건만 지정할 수 있습니다.")
-    data = (row for row in sources if all(c.matches(row[i]) for i, c in checks))
+    data = (
+        row
+        for row in sources
+        if all(c.matches(row[i]) for i, c in checks)
+        and (
+            not alternatives
+            or any(all(c.matches(row[i]) for i, c in group) for group in alternatives)
+        )
+    )
     columns, projected = _project(plan, fields, data)
     table = None
     if plan.chart:
@@ -433,7 +554,7 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
             raise InvalidRequestError("표시할 텍스트가 너무 많습니다. 열이나 조건을 좁혀 주세요.")
     else:
         table = TableRows(projected, len(columns))
-        visible = list(table.read(limit=table.page_size))
+        visible = list(table.read(limit=table.page_size, cancelled=cancelled))
     result = ExcelResult(
         book_id=book_id,
         sheet=sheet,
@@ -444,6 +565,8 @@ def _preview(port: ExcelPort, book_id: str, plan: ExcelPlan, previous: _Preview 
         total=table.total if table else len(visible),
         page_size=table.page_size if table else None,
         chart=plan.chart,
+        document_title=plan.document_title,
+        query_description=_describe_conditions(plan),
         can_reference=True,
     )
     preview = _Preview(result, layout, table=table if result.total > len(visible) else None)
@@ -512,8 +635,11 @@ class ExcelService:
         *,
         source_id: str | None = None,
         header_id: str | None = None,
+        column_scope: list[str] | None = None,
         run: ExcelRun | None = None,
     ) -> ExcelResult:
+        cancelled = Event()
+
         def prepare(port: ExcelPort) -> ExcelResult:
             if run is not None:
                 # A newer plan (even a metadata probe or a failed plan) supersedes
@@ -525,6 +651,9 @@ class ExcelService:
                 raise InvalidRequestError("이전 표와 원본 헤더를 동시에 선택할 수 없습니다.")
             previous = self._get(source_id) if source_id is not None else None
             header = self._get(header_id) if header_id is not None else None
+            scope = None
+            if column_scope is not None and header is None:
+                raise InvalidRequestError("열을 제한하려면 먼저 시트와 헤더를 선택하세요.")
             pin = plan.sheet
             effective = plan
             if header:
@@ -536,6 +665,8 @@ class ExcelService:
                     or header.result.book_id != book_id
                 ):
                     raise ConflictError("선택한 통합 문서의 원본 헤더를 다시 확인하세요.")
+                if column_scope is not None:
+                    scope = _scope_indices(header.layout, column_scope)
                 if plan.sheet is not None and plan.sheet != pin:
                     raise InvalidRequestError("선택한 헤더의 시트만 지정할 수 있습니다.")
                 row = header.layout.header_row
@@ -568,14 +699,24 @@ class ExcelService:
             ):
                 raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
             # For a sheet listing both kinds of source pin the list to one sheet.
-            preview = _preview(port, book_id, effective, origin if not plan.sheet else previous)
-            if header and plan.sheet and preview.layout != header.layout:
-                raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
+            preview = _preview(
+                port,
+                book_id,
+                effective,
+                origin if not plan.sheet else previous,
+                cancelled,
+                scope,
+                header.layout if header else None,
+            )
+            if cancelled.is_set():
+                raise UnavailableError("Excel 조회를 취소했습니다.")
             preview.is_sheet_header = plan.action == "columns" and not previous
             if pin:
                 if identity != port.sheet_identity(book_id, pin):
                     raise ConflictError("조회 도중 시트가 교체됐습니다. 다시 요청하세요.")
                 preview.sheet_identity = identity
+            if cancelled.is_set():
+                raise UnavailableError("Excel 조회를 취소했습니다.")
             if plan.requests_change:
                 preview.auto_run = run
             cache = self._results if preview.result.can_reference else self._metadata
@@ -584,7 +725,11 @@ class ExcelService:
                 cache.popitem(last=False)
             return preview.result.model_copy(deep=True)
 
-        return await self._call(prepare)
+        try:
+            return await self._call(prepare)
+        except asyncio.CancelledError:
+            cancelled.set()
+            raise
 
     def _get(self, result_id: str) -> _Preview:
         cache = self._metadata if result_id in self._metadata else self._results

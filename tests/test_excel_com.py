@@ -1,5 +1,7 @@
+import asyncio
 import ctypes
 import sys
+import threading
 from types import SimpleNamespace
 from typing import Any
 from unittest.mock import MagicMock, Mock, PropertyMock
@@ -213,8 +215,37 @@ def test_partial_read_preserves_blank_cells_but_skips_blank_records() -> None:
         Mock(Value2=((1,), (None,), (None,), (2,))),
         Mock(Value2=((None, None), ("record", None), ("last", 2))),
     ]
-    assert list(excel_com._read_span(used, 1, 5, 2, 1, 2)) == [[1], [None], [2]]
+    assert list(excel_com._read_columns(used, 1, 5, 2, [1])) == [[1], [None], [2]]
     assert used.Worksheet.Range.call_count == 2
+
+
+async def test_cancelled_read_stops_before_next_com_block(windows: Mock) -> None:
+    ws = Mock()
+    client, key = setup_sheet(windows, ws)
+    used = ws.UsedRange
+    used.Row, used.Column, used.Areas.Count = 1, 1, 1
+    used.Rows.Count, used.Columns.Count = 100_002, 2
+    used.Rows.Item.return_value.Value2 = (("A", "B"),)
+    reading, release = threading.Event(), threading.Event()
+
+    def first_block(*args: object) -> Mock:
+        reading.set()
+        release.wait(5)
+        return Mock(Value2=((None,),) * 100_000)
+
+    used.Worksheet.Range.side_effect = first_block
+    service = ExcelService(lambda: client)
+    try:
+        plan = ExcelPlan(action="query", sheet="Data", range="A")
+        task = asyncio.create_task(service.plan(key, plan))
+        assert await asyncio.to_thread(reading.wait, 5)
+        task.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await task
+    finally:
+        release.set()
+        await service.aclose()
+    used.Worksheet.Range.assert_called_once()
 
 
 def _grid(*data: tuple[object, ...]) -> Mock:
@@ -339,10 +370,46 @@ def test_auto_scan_limit_and_width_checked_before_read(windows: Mock) -> None:
         client.headers(key, "Data")
     assert ws.UsedRange.Rows.Item.call_count == 32
     assert client.headers(key, "Data", header_row=36).header_row == 36
-    ws.UsedRange.Columns.Count = 1001
+    ws.UsedRange.Columns.Count = MAX_COLUMN - 1  # Starts at C, so the last column exceeds XFD.
     del ws.UsedRange.Value2
-    with pytest.raises(RuntimeError, match="1000"):
+    with pytest.raises(RuntimeError, match="XFD"):
         client.read(key, "Data")
+
+
+async def test_sparse_query_to_xfd_reads_only_needed_spans(windows: Mock) -> None:
+    ws = Mock()
+    client, key = setup_sheet(windows, ws)
+    used = ws.UsedRange
+    used.Row, used.Column, used.Areas.Count = 1, 1, 1
+    used.Rows.Count, used.Columns.Count = 4, MAX_COLUMN
+    used.Rows.Item.return_value.Value2 = (tuple(f"Col{i}" for i in range(MAX_COLUMN)),)
+    del used.Value2
+    used.Cells.Item.side_effect = lambda row, col: (row, col)
+    used.Worksheet.Range.side_effect = [
+        Mock(Value2=((1, "east"), (None, None), (None, None))),
+        Mock(Value2=((7,), (None,), (11,))),
+        Mock(Value2=(("OK",), (None,), ("OK",))),
+    ]
+    service = ExcelService(lambda: client)
+    try:
+        result = await service.plan(
+            key,
+            ExcelPlan(
+                action="query",
+                sheet="Data",
+                range="D,A:B",
+                any_of=[[Condition(address="XFD", op="eq", value="OK")]],
+            ),
+        )
+        assert result.column_addresses == ["D", "A", "B"]
+        assert result.rows == [[7, 1, "east"], [11, None, None]]
+        assert [c.args for c in used.Worksheet.Range.call_args_list] == [
+            ((2, 1), (4, 2)),
+            ((2, 4), (4, 4)),
+            ((2, MAX_COLUMN), (4, MAX_COLUMN)),
+        ]
+    finally:
+        await service.aclose()
 
 
 def filter_sheet() -> Mock:

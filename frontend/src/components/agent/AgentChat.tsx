@@ -79,8 +79,10 @@ export interface AgentChatProps {
   };
   excel?: {
     bookId: string;
+    shareValues?: boolean;
     sourceId?: string;
     headerId?: string;
+    columnScope?: string[];
     permission: ExcelPermission;
     updating?: boolean;
     onResult: (result: ExcelToolResult, runId: string) => void;
@@ -288,8 +290,12 @@ export function AgentChat({
     };
     if (excel) return {
       excel_book_id: excel.bookId,
+      ...(excel.shareValues && { excel_share_values: true }),
       ...(excel.sourceId ? { excel_source_id: excel.sourceId }
-        : excel.headerId ? { excel_header_id: excel.headerId } : {}),
+        : excel.headerId ? {
+          excel_header_id: excel.headerId,
+          ...(excel.columnScope && { excel_column_scope: excel.columnScope }),
+        } : {}),
     };
     if (pcBlocked) throw new Error("대상 PC를 다시 선택하거나 PC 선택을 종료하세요.");
     if (!pcTargets && targetGroup) requireSavedGroup(workspace.id, targetGroup);
