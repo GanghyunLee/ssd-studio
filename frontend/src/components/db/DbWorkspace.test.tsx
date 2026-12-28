@@ -54,6 +54,51 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("loads Oracle owners lazily and persists whole schemas and individual tables across searches", async () => {
+    const user = userEvent.setup();
+    const details = { name: "Orders", engine: "oracle", host: "db.example", port: 1621, database: "orders",
+      tls: false, username: "reader" };
+    const path = `${base}/sources/orders`;
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`GET ${path}`]: details,
+      [`POST ${base}/catalog`]: ({ body }: { body: { owner?: string; table_search: string; offset: number } }) => ({
+        names: body.owner ? ["ITEMS", "ORDERS"] : body.table_search ? ["SALES"] : body.offset ? ["HISTORY"] : ["SALES", "LOG"],
+        truncated: !body.owner && !body.table_search && !body.offset,
+      }),
+      [`PUT ${path}`]: { ...second, id: "updated", oracle_scoped: true },
+      [`POST ${base}/schema`]: { engine: "oracle", tables: ["SALES.ITEMS", "LOG.EVENTS"], columns: [], truncated: false },
+    } });
+    const picker = await selectSource(user, second.id);
+    await user.click(screen.getByRole("button", { name: "스키마·테이블 선택" }));
+    await user.click(await screen.findByRole("checkbox", { name: "LOG 전체" }));
+    expect(calls.filter((call) => call.path.endsWith("/catalog"))).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "다음" }));
+    await screen.findByRole("checkbox", { name: "HISTORY 전체" });
+    const dialog = within(screen.getByRole("dialog"));
+    await user.type(dialog.getByLabelText("테이블 검색"), "item");
+    await user.click(await dialog.findByRole("button", { name: "SALES 펼치기" }));
+    await user.click(await dialog.findByRole("checkbox", { name: "SALES.ITEMS" }));
+    expect(dialog.getByLabelText("SALES 전체")).toBePartiallyChecked();
+    expect(dialog.getByText("스키마 전체 1개 · 개별 테이블 1개")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "선택만 보기" }));
+    expect(dialog.getByRole("checkbox", { name: "LOG 전체" })).toBeChecked();
+    expect(dialog.getByRole("checkbox", { name: "SALES.ITEMS" })).toBeChecked();
+    await user.click(dialog.getByRole("checkbox", { name: "SALES.ITEMS" }));
+    expect(dialog.getByText("스키마 전체 1개 · 개별 테이블 0개")).toBeVisible();
+    await user.click(dialog.getByRole("button", { name: "목록으로" }));
+    await user.click(await dialog.findByRole("button", { name: "SALES 펼치기" }));
+    expect(await dialog.findByRole("checkbox", { name: "SALES.ITEMS" })).not.toBeChecked();
+    await user.click(dialog.getByRole("checkbox", { name: "SALES.ITEMS" }));
+    await user.click(dialog.getByRole("button", { name: "범위 적용" }));
+    await waitFor(() => expect(picker).toHaveValue("updated"));
+    expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ ...details, oracle_scope: [
+      { owner: "LOG", tables: null }, { owner: "SALES", tables: ["ITEMS"] },
+    ] });
+    expect(await screen.findByRole("option", { name: "SALES.ITEMS" })).toBeVisible();
+    expect(calls.find((call) => call.path.endsWith("/schema"))?.body).toEqual({ source_id: "updated" });
+  });
+
   it("retains the latest agent template for fresh validation when all tabs are occupied", () => {
     const { result } = renderHook(useDbTabs);
     for (let i = 1; i < 8; i++) act(() => result.current.open("SELECT 1"));
@@ -350,7 +395,9 @@ describe("DB Studio", () => {
     await user.selectOptions(dialog.getByLabelText("엔진"), "oracle");
     await user.selectOptions(dialog.getByLabelText("접속 방식"), "sid");
     expect(dialog.getByLabelText("TLS 사용")).toBeChecked();
+    expect(dialog.getByText(/JDBC 주소에 프로토콜이 없으면 기본은 TCP/)).toBeVisible();
     await user.click(dialog.getByLabelText("TLS 사용"));
+    expect(dialog.queryByText(/JDBC 주소에 프로토콜이 없으면 기본은 TCP/)).not.toBeInTheDocument();
     await user.clear(dialog.getByLabelText("포트"));
     await user.type(dialog.getByLabelText("포트"), "1621");
     await user.type(dialog.getByLabelText("이름"), "Orders");
@@ -360,6 +407,8 @@ describe("DB Studio", () => {
     await user.click(dialog.getByRole("button", { name: "연결 테스트" }));
     expect(await dialog.findByRole("alert")).toHaveTextContent("Oracle 시간 초과");
     expect(dialog.getByText(/Oracle Thin · TCP · SID · 포트 1621/)).toBeVisible();
+    expect(dialog.getByText("/이름")).toBeVisible();
+    expect(dialog.getByText(":이름")).toBeVisible();
     expect(dialog.getByRole("button", { name: "연결 테스트" })).toBeEnabled();
     expect(calls.find(({ path }) => path.endsWith("/test"))?.body).toMatchObject({
       engine: "oracle", database: "orders", port: 1621, oracle_sid: true, tls: false,

@@ -29,7 +29,7 @@ MAX_METADATA_CHARS = 15000
 class DbPlan(BaseModel):
     model_config = ConfigDict(extra="forbid")
     action: Literal["schema", "columns", "relations", "indexes", "draft"]
-    table: str | None = Field(default=None, min_length=1, max_length=256)
+    table: str | None = Field(default=None, min_length=1, max_length=257)
     search: str | None = Field(default=None, max_length=256)
     sql: str | None = Field(default=None, min_length=1, max_length=16000)
 

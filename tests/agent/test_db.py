@@ -362,7 +362,7 @@ async def test_authenticated_metadata_requires_only_the_selected_source_and_filt
                 for bad in (
                     {},
                     {field: "  "},
-                    {field: "a" * 257},
+                    {field: "a" * (257 if field == "search" else 258)},
                     {field: "T", other: "X"},
                     {field: "T", "sql": SQL},
                     {field: "T", "host": "other"},
@@ -661,7 +661,7 @@ async def test_db_plan_rejects_invalid_combinations_before_access(
         {"action": "columns", "search": "x" * 257},
         {"action": "columns", "search": "ord", "source_id": key},
         {"action": "indexes", "table": ""},
-        {"action": "indexes", "table": "x" * 257},
+        {"action": "indexes", "table": "x" * 258},
         {"action": "indexes", "table": "orders", "db_source_id": key},
         {"action": "schema", "source_id": key},
         {"action": "relations", "table": "orders", "db_source_id": key},
@@ -1103,6 +1103,125 @@ async def test_connection_test_timeout_never_saves_a_source(
                 await asyncio.sleep(0.01)
         assert not credentials
         assert (await client.get(f"{API}/sources")).json() == []
+
+
+async def test_reordering_oracle_selections_preserves_drafts(world: World) -> None:
+    oracle = SETTINGS | {"engine": "oracle"}
+    scope = [{"owner": "SALES", "tables": ["ORDERS", "ITEMS"]}, {"owner": "LOG", "tables": None}]
+    async with running_studio(world) as studio, studio.client() as client:
+        repeated = [{"owner": "SALES", "tables": ["ORDERS", "ITEMS", "ORDERS"]}, scope[1]]
+        key = await _register(client, oracle | {"password": PASSWORD, "oracle_scope": repeated})
+        path = f"{SOURCES}/{key}"
+        assert (await client.get(path)).json()["oracle_scope"] == scope
+        body = {"source_id": key, "sql": "SELECT * FROM SALES.ORDERS"}
+        draft = (await client.post(f"{API}/drafts", json=body)).raise_for_status().json()
+        reordered = [scope[1], {"owner": "SALES", "tables": ["ITEMS", "ORDERS"]}]
+        edit = oracle | {"oracle_scope": reordered}
+        assert (await client.put(path, json=edit)).raise_for_status().json()["id"] == key
+        assert (await client.get(path)).json()["oracle_scope"] == scope
+        assert (await client.get(f"{API}/drafts/{draft['id']}")).is_success
+        replaced = await client.put(path, json=edit | {"password": "changed"})
+        assert replaced.raise_for_status().json()["id"] != key
+        empty = await client.put(
+            f"{SOURCES}/{replaced.json()['id']}", json=oracle | {"oracle_scope": []}
+        )
+        restored = await client.put(f"{SOURCES}/{empty.json()['id']}", json=oracle)
+        assert restored.raise_for_status().json()["id"] != empty.json()["id"]
+
+
+async def test_oracle_indexes_accept_full_owner_and_table_names(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    owner, name = "S" * 128, "T" * 128
+    table = f"{owner}.{name}"
+    source = SOURCE | {"engine": "oracle", "oracle_scope": [{"owner": owner, "tables": [name]}]}
+    connect = MagicMock()
+    monkeypatch.setattr(db_driver, "_connect", connect)
+    cursor = connect.return_value.cursor.return_value
+    cursor.__iter__.return_value = [(table,)]
+    cursor.fetchmany.return_value = []
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client, source)
+        body = {"source_id": key, "table": table}
+        result = await client.post(f"{API}/indexes", json=body)
+        assert result.raise_for_status().json()["table"] == table
+        assert DbPlan(action="indexes", table=table).table == table
+        invalid = await client.post(f"{API}/indexes", json=body | {"table": table + "X"})
+        assert invalid.status_code == 422
+        connect.assert_called_once()
+
+
+async def test_oracle_catalog_and_persistent_scope(
+    world: World, monkeypatch: pytest.MonkeyPatch, credentials: dict[str, SecretStr]
+) -> None:
+    connect = MagicMock()
+    monkeypatch.setattr(db_driver, "_connect", connect)
+    cursor = connect.return_value.cursor.return_value
+    oracle = SETTINGS | {"engine": "oracle", "tls": False, "port": 1621}
+    scope = [{"owner": "SALES", "tables": ["ORDERS"]}, {"owner": "LOG", "tables": None}]
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client, oracle | {"password": PASSWORD})
+        body = {"source_id": key, "search": "sa", "table_search": "ORD%", "offset": 100}
+        async with studio.client(login=False) as anonymous:
+            assert (await anonymous.post(f"{API}/catalog", json=body)).status_code == 401
+        connect.assert_not_called()
+        cursor.fetchmany.return_value = [("SALES",)]
+        result = await client.post(f"{API}/catalog", json=body)
+        assert result.json() == {"names": ["SALES"], "truncated": False}
+        assert result.headers["cache-control"] == "no-store"
+        sql, params = cursor.execute.call_args.args
+        assert "SYS.ALL_TABLES" in sql and "GROUP BY OWNER" in sql
+        assert params == {"search": "sa", "table_search": "ORD%", "skip_rows": 100}
+        draft = (await client.post(f"{API}/drafts", json={"source_id": key, "sql": SQL})).json()
+        path = f"{SOURCES}/{key}"
+        edited = oracle | {"oracle_scope": scope}
+        assert (await client.put(path, json=edited | {"port": 1521})).status_code == 422
+        updated = (await client.put(path, json=edited)).raise_for_status().json()
+        assert updated["oracle_scoped"] and updated["id"] != key
+        assert (await client.get(f"{API}/drafts/{draft['id']}")).status_code == 404
+        assert (await client.post(f"{API}/catalog", json=body)).status_code == 404
+        assert list(credentials.values()) == [SecretStr(PASSWORD)]
+        key = updated["id"]
+        assert (await client.get(f"{SOURCES}/{key}")).json() == edited
+        for sql, expected in [
+            ("select * from sales.orders", 200),
+            ("select * from sales.other", 422),
+        ]:
+            response = await client.post(f"{API}/drafts", json={"source_id": key, "sql": sql})
+            assert response.status_code == expected
+        assert (await client.post(f"{API}/schema", json={"source_id": key})).is_success
+        sql, params = cursor.execute.call_args.args
+        assert "WITH picked" in sql and "ORDERS" not in sql
+        assert params == {"o0": "SALES", "t0_0": "ORDERS", "o1": "LOG"}
+    saved = DbService(Mock(), StateStore(world.services.state.path))
+    assert saved.source_settings(key).model_dump(mode="json") == edited
+
+
+async def test_studio_ip_exclusion_reaches_oracle_on_next_test(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    proxy = "http://proxy.example:3128"
+    source = SOURCE | {"engine": "oracle", "host": "192.0.2.4", "port": 1621, "oracle_sid": True}
+    probe = MagicMock()
+    probe.return_value.__aenter__.side_effect = ConnectionRefusedError(PASSWORD)
+    monkeypatch.setattr(db_driver.oracledb, "connect_async", probe)
+    async with running_studio(world) as studio, studio.client() as client:
+        for bypass, route in [("", "HTTP 프록시"), (source["host"], "직접 연결")]:
+            saved = await client.put(
+                "/api/settings/network",
+                json={"proxy_mode": "manual", "proxy_url": proxy, "no_proxy": bypass},
+            )
+            saved.raise_for_status()
+            response = await client.post(f"{API}/test", json=source)
+            assert response.status_code == 503
+            message = response.json()["error"]["message"]
+            assert route in message and "거부" in message
+            assert source["host"] not in message and PASSWORD not in message
+            params = probe.call_args.kwargs
+            assert params["host"] == source["host"] and params["port"] == 1621
+            assert params["https_proxy"] == (None if bypass else "proxy.example")
+            assert params["https_proxy_port"] == (None if bypass else 3128)
+        assert probe.call_count == 2
 
 
 async def test_network_ui_and_per_connection_policy(

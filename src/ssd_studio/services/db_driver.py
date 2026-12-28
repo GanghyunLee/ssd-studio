@@ -5,7 +5,7 @@ import re
 import socket
 import ssl
 from base64 import b64encode
-from collections.abc import Iterator
+from collections.abc import Callable, Iterator
 from contextlib import closing, contextmanager
 from itertools import groupby
 from operator import itemgetter
@@ -16,7 +16,9 @@ import oracledb
 import pymysql
 
 from ssd_studio.errors import InvalidRequestError, StudioError, UnavailableError
+from ssd_studio.services import db_oracle as ora
 from ssd_studio.services.db_models import (
+    DbCatalog,
     DbColumn,
     DbColumnMatch,
     DbColumns,
@@ -31,6 +33,7 @@ from ssd_studio.services.db_models import (
     DbResult,
     DbSchema,
     DbSourceInput,
+    OracleScope,
 )
 from ssd_studio.services.db_sql import MAX_ROWS, check_oracle_references, validate_sql
 
@@ -81,7 +84,7 @@ def _connect(
     source: DbSourceInput,
     network: DbNetwork,
     *,
-    async_oracle: bool = False,
+    oracle_probe: Callable[[str], None] | None = None,
     read_timeout: int = _CALL_TIMEOUT,
 ) -> Any:
     proxy = urlsplit(network.proxy) if network.proxy else None
@@ -115,7 +118,7 @@ def _connect(
         raise UnavailableError("Oracle Thin 모드가 필요합니다.")
     if proxy and (not source.tls or proxy.username is not None):
         raise InvalidRequestError("Oracle 프록시는 TLS 연결과 인증 없는 HTTP CONNECT만 지원합니다.")
-    connect = oracledb.connect_async if async_oracle else oracledb.connect
+    connect = oracledb.connect_async if oracle_probe is not None else oracledb.connect
     return connect(
         host=source.host,
         port=source.port,
@@ -130,6 +133,7 @@ def _connect(
         https_proxy_port=(proxy.port or 80) if proxy else None,
         tcp_connect_timeout=_CONNECT_TIMEOUT,
         retry_count=0,
+        round_trip_callback=oracle_probe,
     )
 
 
@@ -175,22 +179,48 @@ def _cursor(source: DbSourceInput, network: DbNetwork, *, export: bool = False) 
         ) from None
 
 
+_OracleStage = Literal["연결 준비", "Oracle 응답 대기", "확인 쿼리", "연결 종료"]
+
+
 def _oracle_test_error(
-    exc: Exception, source: DbSourceInput, network: DbNetwork
+    exc: Exception, source: DbSourceInput, network: DbNetwork, stage: _OracleStage
 ) -> UnavailableError:
     route = "HTTP 프록시" if network.proxy else "직접 연결"
     protocol = "TCPS" if source.tls else "TCP"
     target = "SID" if source.oracle_sid else "서비스 이름"
-    prefix = f"Oracle ({protocol}, {target}, {route})"
-    # Use only known codes and exception types. Driver messages can contain secrets.
+    prefix = f"Oracle ({protocol}, {target}, {route}) · {stage}"
+    # DPY-6005 often wraps a more specific listener, TLS or socket error.
+    # full_code itself can originate in a server message. Never echo free text.
+    diagnostic = ""
+    error_code = "db_request_failed"
     cause: BaseException | None = exc
     while cause is not None:
         code = getattr(cause.args[0], "full_code", None) if cause.args else None
+        if isinstance(code, str) and re.fullmatch(r"DPY-[0-9]{4}|ORA-[0-9]{5}", code):
+            diagnostic = f" ({code})"
         if isinstance(cause, TimeoutError):
-            hint = "해당 포트의 연결 방식과 방화벽을 확인하세요."
-            if network.proxy:
-                hint = "프록시의 DB 포트 허용 여부와 프록시 제외 목록을 확인하세요."
-            return UnavailableError(f"{prefix} 시간 초과. {hint}", code="db_test_timeout")
+            error_code = "db_test_timeout"
+            hint = "시간 초과."
+            if stage == "Oracle 응답 대기":
+                hint += " 포트 연결 후 Oracle 응답이 지연됐습니다. 리스너와 서버 상태를 확인하세요."
+            elif stage == "연결 준비":
+                if network.proxy:
+                    hint += " 프록시의 DB 포트 허용 여부와 프록시 제외 목록을 확인하세요."
+                elif source.tls:
+                    hint += " TCP 연결 또는 TLS 협상이 끝나지 않았습니다. TCPS 포트인지 확인하세요."
+                else:
+                    hint += " DB 포트까지의 네트워크 경로와 방화벽을 확인하세요."
+            break
+        if isinstance(cause, ConnectionRefusedError):
+            hint = (
+                "연결이 거부됐습니다. 프록시 서버와 포트를 확인하세요."
+                if network.proxy
+                else "연결이 거부됐습니다. DB 포트와 리스너 실행 여부를 확인하세요."
+            )
+            break
+        if isinstance(cause, socket.gaierror):
+            hint = "호스트 이름을 IP 주소로 변환하지 못했습니다. 호스트 이름과 DNS를 확인하세요."
+            break
         if isinstance(cause, ssl.SSLCertVerificationError) or code in ("DPY-6002", "DPY-6006"):
             hint = "인증서 검증에 실패했습니다. 서버 이름과 신뢰할 CA 설정을 확인하세요."
             break
@@ -206,27 +236,45 @@ def _oracle_test_error(
         if code == "ORA-01017":
             hint = "인증에 실패했습니다. 사용자 이름과 비밀번호를 확인하세요."
             break
+        if code == "DPY-3010":
+            hint = "Oracle Thin에서 지원하지 않는 DB 서버 버전입니다."
+            break
+        if code == "DPY-3015":
+            hint = "Oracle Thin에서 지원하지 않는 계정 암호 검증 방식입니다."
+            break
+        if isinstance(cause, ConnectionResetError) or code == "DPY-4011":
+            hint = "서버 또는 네트워크에서 연결을 끊었습니다. 리스너와 서버 로그를 확인하세요."
+            break
         cause = cause.__cause__
     else:
-        hint = "연결 테스트에 실패했습니다. 포트, 접속 정보와 읽기 권한을 확인하세요."
-    return UnavailableError(f"{prefix} {hint}", code="db_request_failed")
+        hint = "연결 테스트에 실패했습니다."
+    return UnavailableError(f"{prefix}{diagnostic} · {hint}", code=error_code)
 
 
 async def _test_oracle(source: DbSourceInput, network: DbNetwork) -> None:
+    stage: _OracleStage = "연결 준비"
+
+    def on_round_trip(name: str) -> None:
+        nonlocal stage
+        if name == "connect":
+            stage = "Oracle 응답 대기"
+
     # The TCP connect timeout alone does not cover a silent TLS handshake.
     try:
         async with asyncio.timeout(_ORACLE_TEST_TIMEOUT):
-            async with _connect(source, network, async_oracle=True) as connection:
+            async with _connect(source, network, oracle_probe=on_round_trip) as connection:
+                stage = "확인 쿼리"
                 with connection.cursor() as cursor:
                     await cursor.execute("SET TRANSACTION READ ONLY")
                     await cursor.execute("SELECT 1 FROM SYS.DUAL")
                     if await cursor.fetchone() is None:
                         raise UnavailableError("DB 연결을 확인할 수 없습니다.")
+                stage = "연결 종료"
                 await connection.rollback()
     except StudioError:
         raise
     except Exception as exc:
-        raise _oracle_test_error(exc, source, network) from None
+        raise _oracle_test_error(exc, source, network, stage) from None
 
 
 def test_connection(source: DbSourceInput, network: DbNetwork) -> None:
@@ -260,14 +308,28 @@ _ORACLE_COLUMN_COMMENTS = (
 )
 
 
+def inspect_catalog(
+    source: DbSourceInput,
+    network: DbNetwork,
+    *,
+    owner: str | None,
+    search: str,
+    offset: int,
+    table_search: str,
+) -> DbCatalog:
+    with _cursor(source, network) as cursor:
+        return ora.catalog(cursor, owner, search, offset, table_search)
+
+
 def _catalog_rows_with_comments(
-    cursor: Any, sql: str, fallback_sql: str, value: str
+    cursor: Any, sql: str, fallback_sql: str, value: str | dict[str, str]
 ) -> tuple[list[Any], bool]:
+    params = (value,) if isinstance(value, str) else value
     try:
-        cursor.execute(sql, (value,))
+        cursor.execute(sql, params)
         return cursor.fetchmany(MAX_ROWS + 1), False
     except (oracledb.Error, pymysql.Error):
-        cursor.execute(fallback_sql, (value,))
+        cursor.execute(fallback_sql, params)
         return cursor.fetchmany(MAX_ROWS + 1), True
 
 
@@ -280,6 +342,7 @@ def _catalog_comment(value: str | None) -> tuple[str | None, bool]:
 
 
 def _inspect_table_columns(cursor: Any, source: DbSourceInput, table: str) -> DbSchema:
+    values: str | dict[str, str] = table
     if source.engine == "mysql":
         select = "SELECT c.COLUMN_NAME, c.DATA_TYPE, c.IS_NULLABLE, "
         joins = (
@@ -294,6 +357,17 @@ def _inspect_table_columns(cursor: Any, source: DbSourceInput, table: str) -> Db
         sql = f"{select}c.COLUMN_COMMENT, t.TABLE_COMMENT{_MYSQL_COLUMN_SOURCE}{joins}{tail}"
         fallback = f"{select}NULL, NULL{_MYSQL_COLUMN_SOURCE}{tail}"
         nullable_values = {"YES": True, "NO": False}
+    elif source.oracle_scope is not None:
+        prefix, values = ora.selected(source.oracle_scope)
+        values["target"] = table
+        select = prefix + "SELECT c.COLUMN_NAME, c.DATA_TYPE, c.NULLABLE, "
+        tail = f" WHERE {ora.TARGET} ORDER BY c.COLUMN_ID FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+        sql = (
+            f"{select}cc.COMMENTS, tc.COMMENTS AS TABLE_COMMENT{ora.COLUMNS}"
+            f"{ora.COMMENTS}{ora.TABLE_COMMENTS}{tail}"
+        )
+        fallback = f"{select}NULL AS COLUMN_COMMENT, NULL AS TABLE_COMMENT{ora.COLUMNS}{tail}"
+        nullable_values = {"Y": True, "N": False}
     else:
         select = "SELECT c.COLUMN_NAME, c.DATA_TYPE, c.NULLABLE, "
         joins = (
@@ -314,7 +388,7 @@ def _inspect_table_columns(cursor: Any, source: DbSourceInput, table: str) -> Db
         )
         nullable_values = {"Y": True, "N": False}
 
-    records, omitted_comments = _catalog_rows_with_comments(cursor, sql, fallback, table)
+    records, omitted_comments = _catalog_rows_with_comments(cursor, sql, fallback, values)
     table_comment, shortened = _catalog_comment(records[0][4] if records else None)
     schema = DbSchema(
         engine=source.engine,
@@ -340,14 +414,22 @@ def inspect_schema(
         if table is not None:
             return _inspect_table_columns(cursor, source, table)
 
-        mysql = source.engine == "mysql"
-        sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
-        if search:
-            bind = "%s" if mysql else ":1"
-            sql += f" AND INSTR(LOWER(TABLE_NAME), LOWER({bind})) > 0"
-        sql += " ORDER BY TABLE_NAME"
-        sql += " LIMIT 1001" if mysql else " FETCH FIRST 1001 ROWS ONLY"
-        cursor.execute(sql, (search,) if search else None)
+        if source.oracle_scope is not None:
+            prefix, params = ora.selected(source.oracle_scope)
+            sql = prefix + "SELECT full_name FROM picked"
+            if search:
+                sql += " WHERE INSTR(LOWER(full_name), LOWER(:search)) > 0"
+                params["search"] = search
+            cursor.execute(sql + " ORDER BY full_name FETCH FIRST 1001 ROWS ONLY", params)
+        else:
+            mysql = source.engine == "mysql"
+            sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
+            if search:
+                bind = "%s" if mysql else ":1"
+                sql += f" AND INSTR(LOWER(TABLE_NAME), LOWER({bind})) > 0"
+            sql += " ORDER BY TABLE_NAME"
+            sql += " LIMIT 1001" if mysql else " FETCH FIRST 1001 ROWS ONLY"
+            cursor.execute(sql, (search,) if search else None)
         records = cursor.fetchmany(MAX_ROWS + 1)
         return DbSchema(
             engine=source.engine,
@@ -357,6 +439,7 @@ def inspect_schema(
 
 
 def inspect_columns(source: DbSourceInput, network: DbNetwork, search: str) -> DbColumns:
+    values: str | dict[str, str] = search
     select = "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, "
     if source.engine == "mysql":
         tail = (
@@ -367,6 +450,17 @@ def inspect_columns(source: DbSourceInput, network: DbNetwork, search: str) -> D
         )
         sql = f"{select}c.COLUMN_COMMENT{_MYSQL_COLUMN_SOURCE}{tail}"
         fallback = f"{select}NULL{_MYSQL_COLUMN_SOURCE}{tail}"
+    elif source.oracle_scope is not None:
+        prefix, values = ora.selected(source.oracle_scope)
+        values["search"] = search
+        select = prefix + "SELECT t.full_name, c.COLUMN_NAME, c.DATA_TYPE, "
+        tail = (
+            " WHERE c.COLUMN_ID IS NOT NULL AND INSTR(LOWER(c.COLUMN_NAME), LOWER(:search)) > 0"
+            f" ORDER BY {ora.binary('t.full_name')}, c.COLUMN_ID"
+            f" FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+        )
+        sql = f"{select}cc.COMMENTS{ora.COLUMNS}{ora.COMMENTS}{tail}"
+        fallback = f"{select}NULL{ora.COLUMNS}{tail}"
     else:
         tail = (
             f" WHERE {_ORACLE_SCOPE} AND c.COLUMN_ID IS NOT NULL"
@@ -378,7 +472,7 @@ def inspect_columns(source: DbSourceInput, network: DbNetwork, search: str) -> D
         fallback = f"{select}NULL{_ORACLE_COLUMN_SOURCE}{tail}"
 
     with _cursor(source, network) as cursor:
-        records, omitted_comments = _catalog_rows_with_comments(cursor, sql, fallback, search)
+        records, omitted_comments = _catalog_rows_with_comments(cursor, sql, fallback, values)
         result = DbColumns(
             engine=source.engine, columns=[], truncated=omitted_comments or len(records) > MAX_ROWS
         )
@@ -391,16 +485,24 @@ def inspect_columns(source: DbSourceInput, network: DbNetwork, search: str) -> D
         return result
 
 
-def _require_table(cursor: Any, mysql: bool, table: str) -> None:
-    sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
-    sql += " AND TABLE_NAME = %s" if mysql else " AND TABLE_NAME = :1"
-    if mysql:
-        sql += " AND CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)"
-    cursor.execute(sql, (table,))
+def _require_table(cursor: Any, source: DbSourceInput, table: str) -> None:
+    if source.oracle_scope is not None:
+        prefix, params = ora.selected(source.oracle_scope)
+        cursor.execute(
+            f"{prefix}SELECT t.full_name FROM picked t WHERE {ora.TARGET}",
+            params | {"target": table},
+        )
+    else:
+        mysql = source.engine == "mysql"
+        sql = _MYSQL_TABLES if mysql else _ORACLE_TABLES
+        sql += " AND TABLE_NAME = %s" if mysql else " AND TABLE_NAME = :1"
+        if mysql:
+            sql += " AND CAST(TABLE_SCHEMA AS BINARY) = CAST(DATABASE() AS BINARY)"
+        cursor.execute(sql, (table,))
     # Catalog equality can ignore case. Drain the unbuffered cursor before reusing it.
     if table not in {row[0] for row in cursor}:
         raise InvalidRequestError(
-            "현재 스키마에서 테이블을 찾을 수 없습니다. 목록을 새로 고치세요."
+            "소스의 조회 범위에서 테이블을 찾을 수 없습니다. 목록을 새로 고치세요."
         )
 
 
@@ -408,9 +510,11 @@ def preview_sql(source: DbSourceInput, network: DbNetwork, table: str) -> str:
     """Resolve the exact catalog name without fetching any rows from the chosen table."""
     mysql = source.engine == "mysql"
     with _cursor(source, network) as cursor:
-        _require_table(cursor, mysql, table)
+        _require_table(cursor, source, table)
     quote = "`" if mysql else '"'
     identifier = table.replace(quote, quote * 2)
+    if source.oracle_scope is not None:
+        identifier = identifier.replace(".", '"."')
     limit = "LIMIT 50" if mysql else "FETCH FIRST 50 ROWS ONLY"
     return f"SELECT * FROM {quote}{identifier}{quote} {limit}"
 
@@ -479,13 +583,15 @@ _INDEX_DIRECTIONS: dict[str, Literal["ASC", "DESC"]] = {
 }
 
 
-def _catalog_groups(cursor: Any, sql: str, result: DbIndexes) -> Iterator[tuple[str, list[Any]]]:
+def _catalog_groups(
+    cursor: Any, sql: str, result: DbIndexes, params: dict[str, str] | None
+) -> Iterator[tuple[str, list[Any]]]:
     limit = (
         f"LIMIT {MAX_ROWS + 1}"
         if result.engine == "mysql"
         else f"FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
     )
-    cursor.execute(f"{sql.strip()} {limit}", (result.table,))
+    cursor.execute(f"{sql.strip()} {limit}", params or (result.table,))
     rows = cursor.fetchmany(MAX_ROWS + 1)
     overflow = rows[MAX_ROWS][0] if len(rows) > MAX_ROWS else None
     for name, group in groupby(rows, key=itemgetter(0)):
@@ -502,15 +608,23 @@ def inspect_indexes(source: DbSourceInput, network: DbNetwork, table: str) -> Db
     mysql = source.engine == "mysql"
     result = DbIndexes(engine=source.engine, table=table)
     with _cursor(source, network) as cursor:
-        _require_table(cursor, mysql, table)
-        for name, parts in _catalog_groups(cursor, _MYSQL_KEYS if mysql else _ORACLE_KEYS, result):
+        _require_table(cursor, source, table)
+        params = None
+        if source.oracle_scope is not None:
+            prefix, params = ora.selected(source.oracle_scope)
+            params["target"] = table
+            keys, indexes = prefix + ora.KEYS, prefix + ora.INDEXES
+        else:
+            keys, indexes = (
+                (_MYSQL_KEYS, _MYSQL_INDEXES) if mysql else (_ORACLE_KEYS, _ORACLE_INDEXES)
+            )
+        for name, parts in _catalog_groups(cursor, keys, result, params):
             key = DbKey(name=name, columns=[row[2] for row in parts], index_name=parts[0][4])
             if parts[0][3] in ("PRIMARY KEY", "P"):
                 result.primary_key = key
             else:
                 result.unique_keys.append(key)
-        sql = _MYSQL_INDEXES if mysql else _ORACLE_INDEXES
-        for name, parts in _catalog_groups(cursor, sql, result):
+        for name, parts in _catalog_groups(cursor, indexes, result, params):
             unique = {0: True, 1: False, "UNIQUE": True, "NONUNIQUE": False}.get(parts[0][3])
             columns = [
                 DbIndexColumn(column=column, direction=_INDEX_DIRECTIONS.get(direction))
@@ -524,6 +638,9 @@ def inspect_relations(
     source: DbSourceInput, network: DbNetwork, table: str | None = None
 ) -> DbRelations:
     with _cursor(source, network) as cursor:
+        params: dict[str, str] | tuple[str, str] | None = (
+            (table, table) if table is not None else None
+        )
         if source.engine == "mysql":
             sql = (
                 "SELECT TABLE_NAME, COLUMN_NAME, REFERENCED_TABLE_NAME, REFERENCED_COLUMN_NAME, "
@@ -534,6 +651,17 @@ def inspect_relations(
             if table is not None:
                 sql += " AND (TABLE_NAME = %s OR REFERENCED_TABLE_NAME = %s)"
             sql += f" ORDER BY TABLE_NAME, CONSTRAINT_NAME, ORDINAL_POSITION LIMIT {MAX_ROWS + 1}"
+        elif source.oracle_scope is not None:
+            prefix, params = ora.selected(source.oracle_scope)
+            sql = prefix + ora.RELATIONS
+            if table is not None:
+                params["target"] = table
+                sql += f" AND (({ora.TARGET}) OR ({ora.same('r.full_name', ':target')}))"
+            sql += (
+                f" ORDER BY {ora.binary('t.full_name')}, {ora.binary('c.CONSTRAINT_NAME')},"
+                " c.POSITION"
+                f" FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
+            )
         else:
             # Position, not column name, pairs the members of composite keys.
             sql = (
@@ -550,7 +678,7 @@ def inspect_relations(
                 " ORDER BY c.TABLE_NAME, c.CONSTRAINT_NAME, c.POSITION"
                 f" FETCH FIRST {MAX_ROWS + 1} ROWS ONLY"
             )
-        cursor.execute(sql, (table, table) if table is not None else None)
+        cursor.execute(sql, params)
         relations = [
             DbRelation(
                 table=t, column=c, referenced_table=rt, referenced_column=rc, constraint_name=name
@@ -626,7 +754,9 @@ def _read_plan(cursor: Any, source: DbSourceInput, sql: str) -> DbGrid:
     return plan
 
 
-def _oracle_columns(cursor: Any, names: list[str]) -> dict[str, set[str]]:
+def _oracle_columns(cursor: Any, names: list[str], scope: OracleScope) -> dict[str, set[str]]:
+    if scope is not None:
+        return ora.columns(cursor, scope, names)
     # Use current-user base tables, excluding synonyms, views and invisible columns.
     binds = ", ".join(f":{index + 1}" for index in range(len(names)))
     cursor.execute(
@@ -643,11 +773,15 @@ def _oracle_columns(cursor: Any, names: list[str]) -> dict[str, set[str]]:
 
 @contextmanager
 def export_cursor(source: DbSourceInput, network: DbNetwork, sql: str) -> Iterator[Any]:
-    if validate_sql(source.engine, sql, export=True) != sql:
+    if validate_sql(source.engine, sql, export=True, oracle_scope=source.oracle_scope) != sql:
         raise InvalidRequestError("내보내기 SQL을 다시 확인하세요.")
     with _cursor(source, network, export=True) as cursor:
         if source.engine == "oracle":
-            check_oracle_references(sql, lambda names: _oracle_columns(cursor, names))
+            check_oracle_references(
+                sql,
+                lambda names: _oracle_columns(cursor, names, source.oracle_scope),
+                source.oracle_scope,
+            )
             cursor.arraysize = 32
             cursor.execute(sql, fetch_decimals=True, fetch_lobs=True)
         else:
@@ -658,11 +792,15 @@ def export_cursor(source: DbSourceInput, network: DbNetwork, sql: str) -> Iterat
 def execute_query(
     source: DbSourceInput, network: DbNetwork, sql: str, *, include_plan: bool = False
 ) -> DbResult:
-    if validate_sql(source.engine, sql) != sql:
+    if validate_sql(source.engine, sql, oracle_scope=source.oracle_scope) != sql:
         raise InvalidRequestError("검증된 SQL 초안을 다시 확인하세요.")
     with _cursor(source, network) as cursor:
         if source.engine == "oracle":
-            check_oracle_references(sql, lambda names: _oracle_columns(cursor, names))
+            check_oracle_references(
+                sql,
+                lambda names: _oracle_columns(cursor, names, source.oracle_scope),
+                source.oracle_scope,
+            )
         cursor.execute(sql)
         grid = _read_grid(cursor)
         result = DbResult(columns=grid.columns, rows=grid.rows, truncated=grid.truncated)

@@ -6,6 +6,7 @@ from pydantic import BaseModel, ConfigDict, Field, StrictBool
 from ssd_studio.services.db import DbDraft, DbService, DbSource
 from ssd_studio.services.db_export import ExportFormat, ExportStatus
 from ssd_studio.services.db_models import (
+    DbCatalog,
     DbColumns,
     DbFavorite,
     DbFavoriteInput,
@@ -17,6 +18,7 @@ from ssd_studio.services.db_models import (
     DbSourceEdit,
     DbSourceInput,
     DbSourceSettings,
+    OracleName,
 )
 
 
@@ -25,8 +27,15 @@ class _Target(BaseModel):
     source_id: str
 
 
+class _Catalog(_Target):
+    owner: OracleName | None = None
+    search: str = Field(default="", max_length=128)
+    table_search: str = Field(default="", max_length=128)
+    offset: int = Field(default=0, ge=0, le=2_147_483_647, strict=True)
+
+
 class _Schema(_Target):
-    table: str | None = Field(default=None, min_length=1, max_length=256)
+    table: str | None = Field(default=None, min_length=1, max_length=257)
     search: str | None = Field(default=None, max_length=256)
 
 
@@ -35,7 +44,7 @@ class _Columns(_Target):
 
 
 class _Table(_Target):
-    table: str = Field(min_length=1, max_length=256)
+    table: str = Field(min_length=1, max_length=257)
 
 
 class _Draft(_Target):
@@ -110,6 +119,13 @@ def db_router(db: DbService) -> APIRouter:
     async def test(body: DbSourceInput) -> dict[str, bool]:
         await db.test(body)
         return {"ok": True}
+
+    @router.post("/catalog")
+    async def catalog(body: _Catalog, response: Response) -> DbCatalog:
+        response.headers["Cache-Control"] = "no-store"
+        return await db.catalog(
+            body.source_id, body.owner, body.search, body.offset, body.table_search
+        )
 
     @router.post("/schema")
     async def schema(body: _Schema) -> DbSchema:

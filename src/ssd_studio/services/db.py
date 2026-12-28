@@ -19,6 +19,7 @@ from ssd_studio.services import db_driver
 from ssd_studio.services.credentials import DbCredentials
 from ssd_studio.services.db_export import ExportFormat, ExportJob, ExportStatus
 from ssd_studio.services.db_models import (
+    DbCatalog,
     DbColumns,
     DbEngine,
     DbFavorite,
@@ -47,6 +48,7 @@ class DbSource(BaseModel):
     engine: DbEngine
     tls: bool
     credential_status: Literal["saved", "session", "missing"]
+    oracle_scoped: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class DbDraft(BaseModel):
@@ -100,6 +102,7 @@ class DbService:
             engine=source.engine,
             tls=source.tls,
             credential_status=status,
+            oracle_scoped=source.oracle_scope is not None,
         )
 
     def list_sources(self) -> list[DbSource]:
@@ -127,9 +130,10 @@ class DbService:
     def _edited_source(self, previous: StoredDbSource, edit: DbSourceEdit) -> DbSourceInput:
         password = edit.password
         if password is None:
-            if self._settings(previous).model_dump(exclude={"name"}) != self._settings(
+            local = {"name", "oracle_scope"}
+            if self._settings(previous).model_dump(exclude=local) != self._settings(
                 edit
-            ).model_dump(exclude={"name"}):
+            ).model_dump(exclude=local):
                 raise InvalidRequestError("접속 정보를 변경하면 비밀번호를 다시 입력하세요.")
             password = self._source(self._source_id(previous)).password
         return DbSourceInput(**self._settings(edit).model_dump(), password=password)
@@ -141,6 +145,12 @@ class DbService:
     def update_source(self, key: str, edit: DbSourceEdit) -> DbSource:
         previous = self._stored(key)
         source = self._edited_source(previous, edit)
+        # Selection order is immaterial. Keep the stored order for the credential key.
+        if (
+            source.oracle_scope != previous.oracle_scope
+            and source.scope_members() == previous.scope_members()
+        ):
+            source = source.model_copy(update={"oracle_scope": previous.oracle_scope})
         if self._settings(previous) == self._settings(source):
             try:
                 unchanged = self._source(key) == source
@@ -356,6 +366,23 @@ class DbService:
                 code="db_test_timeout",
             ) from None
 
+    async def catalog(
+        self, source_id: str, owner: str | None, search: str, offset: int, table_search: str
+    ) -> DbCatalog:
+        source = self._source(source_id)
+        if source.engine != "oracle":
+            raise InvalidRequestError("Oracle 소스에서만 스키마를 선택할 수 있습니다.")
+        return await self._call(
+            source,
+            partial(
+                db_driver.inspect_catalog,
+                owner=owner,
+                search=search,
+                offset=offset,
+                table_search=table_search,
+            ),
+        )
+
     async def schema(
         self, source_id: str, table: str | None, search: str | None = None
     ) -> DbSchema:
@@ -373,8 +400,8 @@ class DbService:
         )
 
     async def indexes(self, source_id: str, table: str) -> DbIndexes:
-        if not table.strip() or len(table) > 256:
-            raise InvalidRequestError("정확한 테이블 이름을 1~256자로 입력하세요.")
+        if not table.strip() or len(table) > 257:
+            raise InvalidRequestError("정확한 테이블 이름을 1~257자로 입력하세요.")
         return await self._call(
             self._source(source_id), partial(db_driver.inspect_indexes, table=table)
         )
@@ -410,6 +437,8 @@ class DbService:
             )
             if parameters:
                 validate = partial(validate, parameters=parameters)
+            if source.oracle_scope is not None:
+                validate = partial(validate, oracle_scope=source.oracle_scope)
             checked = await asyncio.to_thread(validate, source.engine, sql)
         except StudioError:
             raise

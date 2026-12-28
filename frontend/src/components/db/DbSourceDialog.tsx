@@ -5,6 +5,7 @@ import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
+import { DbScopeDialog } from "./DbScopeDialog";
 
 export const dbEngineName = { mysql: "MySQL", oracle: "Oracle" } satisfies Record<DbEngine, string>;
 
@@ -16,18 +17,20 @@ interface DbSourceDialogProps {
   editing?: { source: DbSource; settings: DbSourceSettings };
 }
 
-export function DbSourceEditor({ source, onClose, onSaved }: {
+export function DbSourceEditor({ source, onClose, onSaved, scopeOnly }: {
   source: DbSource;
+  scopeOnly?: boolean;
   onClose: () => void;
   onSaved: (source: DbSource) => void;
 }) {
   const { api } = useStudioDeps();
   const { data, error, reload } = useResource(source.id, (signal) => api.getDbSourceSettings(source.id, signal));
   if (!data) {
-    return <Dialog title="데이터 소스 편집" onClose={onClose}>
+    return <Dialog title={scopeOnly ? "스키마·테이블 선택" : "데이터 소스 편집"} onClose={onClose}>
       {error ? <InlineError error={error} onRetry={reload} /> : <p role="status">접속 정보 불러오는 중…</p>}
     </Dialog>;
   }
+  if (scopeOnly) return <DbScopeDialog source={source} settings={data} onClose={onClose} onSaved={onSaved} />;
   return <DbSourceDialog editing={{ source, settings: data }} onClose={onClose} onCreated={onSaved} />;
 }
 
@@ -53,6 +56,7 @@ export function DbSourceDialog({ onClose, onCreated, editing }: DbSourceDialogPr
       name: field("name").trim(), engine, host: field("host").trim(), port: Number(port),
       database: field("database").trim(), username: field("username").trim(), tls,
       ...(engine === "oracle" && sid && { oracle_sid: true }),
+      ...(engine === "oracle" && initial?.oracle_scope && { oracle_scope: initial.oracle_scope }),
     };
     if (!input.name || !input.host || !input.database || !input.username) {
       setError(new Error("이름, 호스트, 데이터베이스 및 사용자 이름을 입력하세요."));
@@ -136,7 +140,10 @@ export function DbSourceDialog({ onClose, onCreated, editing }: DbSourceDialogPr
           </p>}
           {engine === "oracle" && <p className="ss-db-source-form__full ss-db__hint">
             Oracle Thin · {tls ? "TCPS" : "TCP"} · {sid ? "SID" : "서비스 이름"} · 포트 {port}
-            <br />{tls ? "서버의 TCPS 포트와 일치하는지 확인하세요." : "TLS를 사용하지 않습니다. 서버가 TCP 연결을 허용하는지 확인하세요."}
+            <br />JDBC 주소에서 포트 뒤가 <code>/이름</code>이면 서비스 이름, <code>:이름</code>이면 SID를 선택하세요.
+            <br />{tls
+              ? "TLS를 켜면 TCPS로 연결합니다. JDBC 주소에 프로토콜이 없으면 기본은 TCP입니다. 기존 SSL 설정과 포트를 확인하세요."
+              : "TLS를 사용하지 않습니다. 서버가 TCP 연결을 허용하는지 확인하세요."}
           </p>}
         </fieldset>
         {pending === "test" && <p className="ss-db__hint" role="status">연결 테스트 중… 최대 15초간 기다립니다.</p>}

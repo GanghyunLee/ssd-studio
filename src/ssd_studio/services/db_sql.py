@@ -12,7 +12,7 @@ from sqlglot.optimizer.normalize_identifiers import normalize_identifiers
 from sqlglot.optimizer.scope import Scope, traverse_scope
 
 from ssd_studio.errors import InvalidRequestError
-from ssd_studio.services.db_models import DbEngine, DbParameter
+from ssd_studio.services.db_models import DbEngine, DbParameter, OracleScope
 
 MAX_ROWS = 1_000
 # Prefer a short, explicit grammar over categorizing every vendor extension.
@@ -86,7 +86,7 @@ _ALLOWED = frozenset(
 
 def _invalid() -> InvalidRequestError:
     return InvalidRequestError(
-        "현재 스키마의 단일 SELECT만 지원합니다. 주석, 잠금, 변경, 외부 참조, "
+        "조회 범위 안의 단일 SELECT만 지원합니다. 주석, 잠금, 변경, 외부 참조, "
         "지원하지 않는 함수나 구문을 제거하세요.",
         code="db_sql_invalid",
     )
@@ -154,7 +154,10 @@ def _bind(query: exp.Select, replacements: dict[str, DbParameter]) -> None:
 
 
 def _parse(
-    engine: DbEngine, sql: str, parameters: dict[str, DbParameter] | None = None
+    engine: DbEngine,
+    sql: str,
+    parameters: dict[str, DbParameter] | None = None,
+    oracle_scope: OracleScope = None,
 ) -> exp.Select:
     if not re.match(r"(?i)^(select|with)\b", sql) or any(
         mark in sql for mark in (";", "/*", "--", "#", "\\", "\x00")
@@ -180,8 +183,7 @@ def _parse(
                 engine == "oracle"
                 and isinstance(node, exp.Table)
                 and not node.catalog
-                and node.db == "SYS"
-                and node.name == "DUAL"
+                and ((node.db == "SYS" and node.name == "DUAL") or oracle_scope is not None)
             )
         ):
             raise _invalid()
@@ -203,7 +205,32 @@ def _parse(
             raise _invalid()
         if isinstance(node, exp.DataType) and node.this != exp.DataType.Type.DATE:
             raise _invalid()
+    if engine == "oracle" and oracle_scope is not None:
+        _check_selection(query, oracle_scope)
     return query
+
+
+def _check_selection(query: exp.Select, selection: OracleScope) -> None:
+    assert selection is not None
+    allowed = {item.owner: item.tables for item in selection}
+    normalized = normalize_identifiers(query.copy(), dialect="oracle")
+    for scope in traverse_scope(normalized):
+        for _, source in scope.selected_sources.values():
+            if not isinstance(source, exp.Table):
+                continue  # CTE or subquery, checked in its own scope
+            if source.name == "DUAL" and source.db in ("", "SYS"):
+                continue
+            if source.db not in allowed:
+                raise InvalidRequestError(
+                    "선택한 스키마와 테이블을 스키마.테이블 형식으로 지정하세요."
+                )
+            tables = allowed[source.db]
+            if tables is not None and source.name not in tables:
+                raise InvalidRequestError("조회 범위에 선택한 테이블만 사용할 수 있습니다.")
+
+
+def _table_name(table: exp.Table) -> str:
+    return f"{table.db}.{table.name}" if table.db else table.name
 
 
 class _OracleGenerator(OracleGenerator):
@@ -234,7 +261,8 @@ def _oracle_dual(query: exp.Select) -> None:
     for table in query.find_all(exp.Table):
         if table.name.upper() == "DUAL":
             if (
-                not isinstance(table.parent, exp.From)
+                table.db not in ("", "SYS")
+                or not isinstance(table.parent, exp.From)
                 or table.parent.parent is not query
                 or query.args.get("joins")
                 or query.args.get("with_")
@@ -261,8 +289,8 @@ def _oracle_scope(
             sources[alias] = outputs[source]
         elif source.db == "SYS" and source.name == "DUAL":
             sources[alias] = set()
-        elif source.name in tables:
-            sources[alias] = tables[source.name]
+        elif _table_name(source) in tables:
+            sources[alias] = tables[_table_name(source)]
         else:
             raise _invalid()
     # Reject unusual source structures instead of trusting a partially resolved scope.
@@ -310,15 +338,19 @@ def _oracle_scope(
     return names
 
 
-def check_oracle_references(sql: str, load: Callable[[list[str]], dict[str, set[str]]]) -> None:
+def check_oracle_references(
+    sql: str, load: Callable[[list[str]], dict[str, set[str]]], oracle_scope: OracleScope = None
+) -> None:
     """Reject unknown names that Oracle might interpret as parameterless functions."""
-    query = normalize_identifiers(_parse("oracle", sql), dialect="oracle")
+    query = normalize_identifiers(
+        _parse("oracle", sql, oracle_scope=oracle_scope), dialect="oracle"
+    )
     scopes = traverse_scope(query)
     names = {
-        source.name
+        _table_name(source)
         for scope in scopes
         for _, source in scope.selected_sources.values()
-        if isinstance(source, exp.Table) and not source.db
+        if isinstance(source, exp.Table) and not (source.db == "SYS" and source.name == "DUAL")
     }
     if len(names) > 64 or len(scopes) != len(list(query.find_all(exp.Select))):
         raise _invalid()
@@ -334,12 +366,13 @@ def validate_sql(
     *,
     export: bool = False,
     parameters: dict[str, DbParameter] | None = None,
+    oracle_scope: OracleScope = None,
 ) -> str:
     """Only interactive grids need the overflow probe. Keep explicit export limits."""
     if len(sql) > 16_384:
         raise _invalid()
     try:
-        query = _parse(engine, sql.strip().removesuffix(";").strip(), parameters)
+        query = _parse(engine, sql.strip().removesuffix(";").strip(), parameters, oracle_scope)
         if engine == "oracle":
             _oracle_dual(query)
         limit = query.args.get("limit")
@@ -367,8 +400,10 @@ def validate_sql(
             raise _invalid()
         # Dialect generators can rewrite expressions. Recheck the actual bytes
         # to be submitted, including generated identifiers and function calls.
-        _parse(engine, rendered)
+        _parse(engine, rendered, oracle_scope=oracle_scope)
         return rendered
+    except InvalidRequestError:
+        raise
     except Exception:
         # Parser errors can include the whole input and dialect-specific excerpts.
         raise _invalid() from None

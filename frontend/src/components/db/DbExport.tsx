@@ -19,7 +19,8 @@ export interface ExportTable {
 function tableSql(source: DbSource, table: ExportTable, column: string, year: string) {
   const quote = source.engine === "mysql" ? "`" : '"';
   const identifier = (name: string) => quote + name.replaceAll(quote, quote + quote) + quote;
-  const select = `SELECT * FROM ${identifier(table.name)}`;
+  const target = source.oracle_scoped ? table.name.split(".").map(identifier).join(".") : identifier(table.name);
+  const select = `SELECT * FROM ${target}`;
   if (!column) return select;
   if (!/^[1-9]\d{3}$/.test(year) || Number(year) >= 9999) return null;
   const field = identifier(column);

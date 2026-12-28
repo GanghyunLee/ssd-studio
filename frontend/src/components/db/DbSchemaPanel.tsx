@@ -12,17 +12,19 @@ interface DbSchemaPanelProps {
   locked: boolean;
   onPreview: (table: string) => void;
   onExport?: (table: ExportTable) => void;
+  onScope?: () => void;
+  scoped?: boolean;
 }
 
 export function DbSchemaPanel(props: DbSchemaPanelProps) {
   return <SchemaBrowser key={props.sourceId} {...props} />;
 }
 
-function SchemaBrowser({ sourceId, locked, onPreview, onExport }: DbSchemaPanelProps) {
+function SchemaBrowser({ sourceId, locked, onPreview, onExport, onScope, scoped }: DbSchemaPanelProps) {
   const { api } = useStudioDeps();
   const [mode, setMode] = useState<"table" | "column">("table");
-  const [search, setSearch] = useState<string | null>(null);
-  const [query, setQuery] = useState<string | null>(null);
+  const [search, setSearch] = useState<string | null>(scoped ? "" : null);
+  const [query, setQuery] = useState<string | null>(scoped ? "" : null);
   const [selection, setSelection] = useState<{ table: string; column?: string } | null>(null);
   const byTable = mode === "table";
   const canSearch = byTable ? search !== null : Boolean(search?.trim());
@@ -58,6 +60,10 @@ function SchemaBrowser({ sourceId, locked, onPreview, onExport }: DbSchemaPanelP
         <Button size="sm" variant="ghost" aria-label="스키마 새로 고침" busy={loading}
           disabled={locked || (!byTable && !canSearch)} icon={<RefreshCw size={13} aria-hidden />} onClick={refreshSearch} />
       </header>
+      {onScope && <>
+        <Button size="sm" disabled={locked} onClick={onScope}>스키마·테이블 선택</Button>
+        <span className="ss-db__hint">{scoped ? "선택 범위 · SQL에는 스키마.테이블로 입력하세요." : "현재 범위 · 로그인 계정 소유 테이블"}</span>
+      </>}
       <label className="ss-db__field">검색 대상
         <select className="ss-select" value={mode} disabled={locked} onChange={(event) => {
           const next = event.target.value === "table" ? "table" : "column";

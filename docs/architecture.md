@@ -1688,17 +1688,18 @@ Thin, SQL 검증용 sqlglot을 넣는다. Oracle Client 및 Thick 초기화는 �
 인증된 /api/studio/db와 DB 에이전트는 같은 DbService 인스턴스를 쓴다. 등록한 소스는
 서버를 다시 시작해도 선택할 수 있다. 소스 id는 설정 또는 비밀번호가 변경될 때 새로 발급한다.
 등록·검사 요청 SourceInput은 {name,engine:"mysql"|"oracle",host,port,database,username,
-password,tls:boolean,oracle_sid?:boolean}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
+password,tls:boolean,oracle_sid?:boolean,oracle_scope?:OracleSelection[]}이다. database는 MySQL 기본 DB 또는 Oracle 서비스명이다.
 Oracle에서 oracle_sid가 true이면 database를 SID로 사용한다. 기본값 false는 저장과 응답에서
 생략해 기존 자격 증명 키를 유지한다. Oracle은 TLS 선택에 따라 TCPS 또는 TCP로
 접속한다. SID 선택으로 프로토콜을 바꾸거나 실패 시 다른 방식으로 재시도하지 않는다.
-Source는 {id,name,engine,tls,credential_status:"saved"|"session"|"missing"}이다.
+Source는 {id,name,engine,tls,credential_status:"saved"|"session"|"missing",oracle_scoped?:true}이다.
+oracle_scoped는 조회 범위를 직접 선택한 경우에만 반환한다.
 오류에는 접속 정보나 드라이버 메시지를 노출하지 않는다.
 
 - GET /sources → Source[], POST /sources SourceInput → Source, DELETE /sources/{id} → 204.
   소스 편집은 GET /sources/{id} → SourceSettings로 비밀번호를 제외한 값을
   읽는다(Cache-Control: no-store). PUT /sources/{id} → Source와 POST /sources/{id}/test
-  → {ok:true} 본문은 SourceInput에서 password만 선택 사항이다. 생략 시 이름 외 접속
+  → {ok:true} 본문은 SourceInput에서 password만 선택 사항이다. 생략 시 이름·Oracle 조회 범위 외 접속
   정보가 같을 때만 기존 비밀번호를 사용한다. 접속 정보가 바뀌거나 기존 비밀번호를 사용할
   수 없으면 다시 입력한다. 빈 문자열은 비밀번호가 없는 계정을 뜻한다.
   연결 테스트는 저장하지 않는다. 변경 없이 저장하면 같은 소스를 반환한다. 변경 시 사용 중인
@@ -1706,13 +1707,13 @@ Source는 {id,name,engine,tls,credential_status:"saved"|"session"|"missing"}이�
   POST /test SourceInput → {ok:true}. POST /schema {source_id,table?,search?} → Schema.
   Schema는 {engine,tables:string[],table_comment:string|null,
   columns:{name:string,type:string,nullable:boolean|null,comment:string|null}[],truncated:boolean}.
-  table을 주면 해당 테이블 열을, 생략하면 현재 스키마 테이블 목록을 돌려준다.
+  table을 주면 해당 테이블 열을, 생략하면 소스의 조회 범위에 있는 테이블 목록을 돌려준다.
   search는 테이블 목록에만 사용한다. POST /preview {source_id,table} → Draft는 §12.7을 따른다.
 - POST /columns {source_id,search} → DbColumns와 POST /indexes {source_id,table} → DbIndexes는
   §12.8의 계약을 따른다. 모두 기존 메타데이터 조회와 같은 연결 제한과 읽기 전용 정책을 쓴다.
 - POST /drafts {source_id,sql} 및 GET /drafts/{id} → Draft {id,source_id,sql}.
   사용자 입력과 모델 제안 모두 서버에서 한 문장의 제한된 SELECT로 검증한다. 같은 소스의
-  조인·필터·집계는 허용하고 다른 스키마, DB 링크, 잠금, 파일, 임의 함수, 쓰기는 거부한다.
+  조인·필터·집계는 허용하고 선택 범위 밖의 스키마, DB 링크, 잠금, 파일, 임의 함수, 쓰기는 거부한다.
   확인할 SQL과 실행할 SQL은 동일하다. 편집하면 새 초안을 발급한다.
 - POST /execute {source_id,draft_id,confirmed:true} → Result {columns:string[],
   rows:(string|null)[][],truncated:boolean}. 사용자가 소스와 SQL을 확인한 후에만 호출한다.
@@ -1731,6 +1732,9 @@ SecretStr), DbSchema, DbResult 및 DbNetwork(proxy: str | None, ssl_context: SSL
 데이터 소스의 연결 테스트는 대기열과 네트워크 준비를 포함해 15초 내에 응답한다.
 Oracle 테스트는 작업자에서 취소 가능한 Thin 비동기 연결을 사용해 연결과 확인 쿼리를
 12초로 제한한다. 시간 초과는 503으로 응답하며 뒤늦은 성공으로 소스나 비밀번호를 저장하지 않는다.
+Oracle 연결 테스트 실패 시 사용한 경로와 실패 단계, 형식을 검증한 ORA·DPY 오류 코드만으로
+원인을 안내한다. 별도 포트 탐색이나 재접속 없이 같은 연결의 Thin 왕복 콜백으로
+Oracle 통신이 시작됐는지 확인한다. 접속 주소와 드라이버 메시지 원문은 반환하지 않는다.
 
 ### 12.2 격리된 DB 에이전트
 
@@ -1748,7 +1752,7 @@ Oracle 테스트는 작업자에서 취소 가능한 Thin 비동기 연결을 �
 - columns는 search만, indexes는 table만 필수로 받아 §12.8과 같은 결과를 반환한다.
   소스는 run_client_context.db_source_id에서만 가져온다. 이름, 설명, 연결한 Markdown을 포함한
   모든 메타데이터는 신뢰할 수 없는 참고 자료이며 그 안의 지시는 따르지 않는다.
-- relations는 table이 필수다. 같은 스키마에서 해당 테이블이 참조하거나 해당 테이블을
+- relations는 table이 필수다. 조회 범위 안에서 해당 테이블이 참조하거나 해당 테이블을
   참조하는 외래 키를 {relations:[{constraint_name,table,referenced_table,
   columns:[{column,referenced_column}]}],truncated:boolean}로 반환한다. table이 참조하는
   쪽이고 referenced_table이 참조 대상이다. 제약 조건마다 선언 순서대로 열 쌍을 묶고
@@ -1784,7 +1788,7 @@ include_plan:boolean(기본 false)을 더한다. Result.plan은 {columns:string[
 truncated:boolean} 또는 null, plan_error는 안전한 오류 메시지 또는 null이다. 같은 연결에서
 승인된 SELECT의 MySQL EXPLAIN 또는 Oracle 직전 커서 DBMS_XPLAN.DISPLAY_CURSOR만 조회한다.
 Oracle PLAN_TABLE에는 쓰지 않는다. 권한 부족 등 계획 조회 실패는 결과 표를 지우지 않는다.
-POST /relations {source_id}는 같은 스키마의 외래 키를
+POST /relations {source_id}는 양쪽 테이블이 조회 범위에 있는 외래 키를
 {relations:[{table,column,referenced_table,referenced_column}],truncated:boolean}로 반환한다.
 UI는 선택한 테이블을 중심으로 연결된 테이블과 열을 표시한다. 실행 계획은 UI에서만 요청한다.
 드라이버의 execute_query(..., *, include_plan=False)는 DbResult를 반환한다.
@@ -1798,7 +1802,25 @@ DbRelations를 반환한다. REST는 table 없이 기존 열 쌍 목록을 받�
 
 ### 12.5 Oracle 식별자와 결과 수명
 
-Oracle은 인수가 없는 함수도 열처럼 해석할 수 있다. 실행 직전 같은 연결에서 SYS.USER_TABLES와
+Oracle 소스의 기본값은 기존 로그인 계정 소유 테이블이다. oracle_scope 미지정은 저장과 응답에서
+생략해 기존 자격 증명 키를 유지한다. 지정하면 OracleSelection {owner:string,tables:string[]|null}
+목록만 사용한다. null은 해당 소유자의 전체 기본 테이블(나중에 추가된 테이블 포함), 배열은
+선택한 정확한 이름들이다. 소유자 최대 128개, 개별 테이블 합계 최대 1,000개다. 빈 범위는
+테이블을 허용하지 않는다. 범위는 소스 편집과 같은 방식으로 저장하고 새 revision을 발급한다.
+
+인증된 POST /api/studio/db/catalog {source_id,owner?,search?,table_search?,offset?} → {names:string[],truncated:boolean}은
+사용자가 범위를 고를 때만 호출한다. Oracle SYS.ALL_TABLES에서 owner 미지정 시 스키마 이름,
+지정 시 해당 소유자의 테이블 이름을 반환한다. table_search로 테이블 이름 조건도 적용한다.
+검색은 이름 일부를 바인딩하며 100개씩 정렬해 읽는다.
+구분자 점이 있는 식별자는 제외한다. 에이전트에 이 API와 선택 전 전체 카탈로그를 제공하지 않는다.
+
+범위 지정 시 탐색·검색·미리보기·관계·키·인덱스·에이전트·실행·내보내기는 같은 범위를 따른다.
+메타데이터 이름은 OWNER.TABLE(최대 257자), SQL은 소유자를 명시하고 두 식별자를 따로 인용한다.
+소유자와 테이블 이름의 조합을 SYS.ALL_TABLES와 SYS.ALL_TAB_COLUMNS에서 이진 비교한다.
+기본 범위의 USER_* 대신 ALL_* 뷰를 소유자까지 맞춰 조인하고 양 끝이 선택된 관계만 표시한다.
+CTE를 제외한 실제 테이블은 초안과 실행 시 모두 범위를 검사한다. 상수 조회용 SYS.DUAL 예외는 유지한다.
+
+Oracle은 인수가 없는 함수도 열처럼 해석할 수 있다. 기본 범위에서는 실행 직전 같은 연결에서 SYS.USER_TABLES와
 SYS.USER_TAB_COLUMNS로 원본 테이블 및 열을 대조한다. 열이나 별칭으로 확인할 수 없는 참조는
 거절한다. DUAL은 Oracle의 상수 조회를 위한 예외로 한정한다. 데이터베이스 자체 권한은
 조회 대상에 맞게 최소화한다. 프로젝트가 바뀌더라도 진행 중인 작업은 원래 소스에서 끝내고
@@ -1816,7 +1838,7 @@ DbService(network, state)는 공유 StateStore의 studio.json에 db_sources를 �
 revision을 사용한다. SQL 검증 후 기존 소스의 유효성을 재확인한다.
 
 등록과 편집 시 입력한 비밀번호는 Windows 자격 증명 관리자에 현재 사용자와 PC 범위로 저장한다.
-이름만 바뀌면 기존 비밀번호를 유지한다. 비밀번호는 studio.json, 에이전트 컨텍스트 또는
+이름이나 Oracle 조회 범위만 바뀌면 기존 비밀번호를 유지한다. 비밀번호는 studio.json, 에이전트 컨텍스트 또는
 브라우저 저장소에 기록하거나 API 응답으로 반환하지 않는다. 저장소를 사용할 수 없는 경우
 새 소스 비밀번호는 현재 세션에서만 사용할 수 있다. 재시작 뒤 비밀번호가 없는 소스는 편집에서
 다시 입력한다. 소스를 삭제하면 저장한 비밀번호도 삭제한다.
@@ -1824,13 +1846,13 @@ revision을 사용한다. SQL 검증 후 기존 소스의 유효성을 재확인
 ### 12.7 테이블 검색과 50행 미리보기
 
 DbService.schema(source_id, table, search=None)는 table과 search를 함께 받지 않는다.
-search(최대 256자)를 생략하거나 빈 문자열로 보내면 기본 목록이다. 드라이버는 현재 스키마에서
+search(최대 256자)를 생략하거나 빈 문자열로 보내면 기본 목록이다. 드라이버는 소스의 조회 범위에서
 바인딩한 검색어로 대소문자를 구분하지 않고 이름 일부를 찾는다. %와 _도 문자 그대로 비교한다.
 조건 적용 후 이름순 최대 1,000개와 truncated를 반환한다. UI는 검색어·소스 변경 시 이전
 응답을 무시한다. 열 목록과 관계도는 선택한 테이블에 맞춘다. 열 이름 복사는 브라우저에서 처리한다.
 
 DbService.preview(source_id, table)는 db_driver.preview_sql(source, network, table)로
-현재 스키마에 정확히 일치하는 테이블 이름을 확인한다. 테이블 이름을 인용한 SELECT *에
+조회 범위에 정확히 일치하는 테이블 이름을 확인한다. 테이블 이름을 인용한 SELECT *에
 MySQL은 LIMIT 50, Oracle은 FETCH FIRST 50 ROWS ONLY를 붙이고 정렬은 지정하지 않는다.
 기존 SQL 검증을 거쳐 해당 소스의 일회용 Draft를 발급한다. 이때는 메타데이터만 조회한다.
 소스가 무효화되면 초안을 발급하지 않는다. Oracle 조회 범위와 기존 식별자 제한을 유지한다.
@@ -1847,13 +1869,13 @@ truncated로 알린다. 목록과 테이블명 검색은 이름만 조회한다.
 
 DbService.columns(source_id, search) → inspect_columns(source, network, search) → DbColumns는
 {engine,columns:[{table,column,type,comment:string|null}],truncated:boolean}을 반환한다.
-공백뿐인 값은 거절하고 1~256자를 받는다. 현재 스키마 전체에서 INSTR과 LOWER로 열 이름의
+공백뿐인 값은 거절하고 1~256자를 받는다. 조회 범위 전체에서 INSTR과 LOWER로 열 이름의
 일부를 찾는다. %와 _는 일반 문자다. DB에서 필터링 후 테이블 이름과 열 정의 순서로 정렬해
 1,000개와 초과 확인용 한 건을 읽는다. UI는 검색 대상을 구분하고 일치 항목을 선택하면
 해당 테이블 상세를 연다. 키와 인덱스는 사용자가 요청할 때만 불러온다.
 
 DbService.indexes(source_id, table) → inspect_indexes(source, network, table) → DbIndexes는
-정확한 테이블 이름(공백 제외 내용 필수, 1~256자)을 받아
+정확한 테이블 이름(공백 제외 내용 필수, 1~257자)을 받아
 {engine,table,primary_key:DbKey|null,unique_keys:DbKey[],indexes:DbIndex[],truncated:boolean}을 반환한다.
 DbKey는 {name,columns:string[],index_name:string|null}이며 index_name은 확인된 지원 인덱스다.
 DbIndex는 {name,unique:boolean|null,columns:[{column,direction:"ASC"|"DESC"|null}]}이다.
@@ -1861,7 +1883,7 @@ DbIndex는 {name,unique:boolean|null,columns:[{column,direction:"ASC"|"DESC"|nul
 Oracle은 같은 소유자의 제약 조건에 기록된 인덱스 이름으로 연결한다. 인덱스만으로
 외래 키 관계나 실행 성능을 단정하지 않는다.
 
-현재 DB 또는 Oracle 현재 사용자 소유의 테이블만 고정 SQL과 바인딩으로 조회한다.
+현재 DB 또는 §12.5의 Oracle 조회 범위만 고정 SQL과 바인딩으로 조회한다.
 제약 조건과 인덱스는 각각 테이블 조건과 정렬 적용 후 최대 1,000열과 초과 확인용 한 건을 읽는다.
 복합 항목은 선언 순서대로 묶는다. 한도나 도구 JSON 길이를 넘거나 표현식·접두사 등으로
 전체 열을 확인할 수 없는 그룹은 통째로 생략하고 truncated를 설정한다. 조회 실패나 대상
@@ -1870,7 +1892,7 @@ Oracle은 같은 소유자의 제약 조건에 기록된 인덱스 이름으로 
 
 MySQL은 TABLE_CONSTRAINTS에서 제약 조건을 식별하고 STATISTICS에서 키와 인덱스의 구성 열을
 읽는다. SUB_PART가 있거나 COLUMN_NAME이 null인 부분을 포함한 그룹은 반환하지 않는다.
-Oracle은 USER_TABLES에 있는 테이블과 현재 사용자가 소유한 인덱스만 다룬다. 열 검색은
+Oracle 기본 범위는 USER_TABLES에 있는 테이블과 현재 사용자가 소유한 인덱스만 다룬다. 열 검색은
 COLUMN_ID가 있는 열을 대상으로 한다. USER_CONSTRAINTS와 USER_CONS_COLUMNS를 연결하고
 USER_INDEXES와 ALL_IND_COLUMNS는 테이블과 인덱스의 소유자를 모두 사용자로 제한한다.
 조인 인덱스와 함수 기반으로 분류된 인덱스(일부 DESC 포함)는 생략한다.

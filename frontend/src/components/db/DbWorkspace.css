@@ -510,6 +510,30 @@
 .ss-db-source-form__full { grid-column: 1 / -1; }
 .ss-db-source-form .ss-db-source-form__tls { display: flex; align-items: center; }
 
+.ss-db-scope__list {
+  height: clamp(160px, 35vh, 410px);
+  overflow: auto;
+  padding: var(--ss-space-2);
+  border: 1px solid var(--ss-border);
+  border-radius: var(--ss-radius);
+  background: var(--ss-bg);
+}
+.ss-db-scope__row, .ss-db-source-form label.ss-db-scope__row {
+  display: flex;
+  align-items: center;
+  gap: var(--ss-space-2);
+  min-height: 28px;
+  font-size: var(--ss-text-sm);
+  overflow-wrap: anywhere;
+}
+.ss-db-scope__children {
+  margin-inline-start: 20px;
+  padding-inline-start: 18px;
+  border-inline-start: 1px solid var(--ss-border);
+}
+.ss-db-scope__list label { cursor: pointer; }
+.ss-db-scope__list label:hover { color: var(--ss-accent); }
+
 @container (max-width: 520px) {
   .ss-db__body { grid-template-columns: minmax(0, 1fr); }
   .ss-db__inspector { grid-row: 2; }

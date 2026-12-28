@@ -1,0 +1,164 @@
+import { ChevronDown, ChevronRight, Table2 } from "lucide-react";
+import { useEffect, useState } from "react";
+import type { DbSource, DbSourceSettings, OracleSelection } from "../../api/studio";
+import { useStudioDeps } from "../../state/StudioContext";
+import { useResource } from "../../state/useResource";
+import { Button } from "../ui/Button";
+import { Dialog } from "../ui/Dialog";
+import { InlineError } from "../ui/Feedback";
+
+interface Props {
+  source: DbSource;
+  settings: DbSourceSettings;
+  onClose: () => void;
+  onSaved: (source: DbSource) => void;
+}
+
+type Picks = Map<string, string[] | null>;
+
+function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick }: {
+  sourceId: string;
+  owner?: string;
+  schemaSearch: string;
+  tableSearch: string;
+  picks: Picks;
+  setPick: (owner: string, tables: string[] | null | undefined) => void;
+}) {
+  const { api } = useStudioDeps();
+  const [offset, setOffset] = useState(0);
+  const [expanded, setExpanded] = useState(new Set<string>());
+  const { data, error, reload } = useResource(JSON.stringify([sourceId, owner, schemaSearch, tableSearch, offset]),
+    (signal) => api.dbCatalog(sourceId, owner, owner ? "" : schemaSearch, tableSearch, offset, signal));
+  if (error) return <InlineError error={error} onRetry={reload} />;
+  if (!data) return <p role="status" className="ss-db__hint">{owner ? "테이블" : "스키마"} 불러오는 중…</p>;
+  return <>
+    {!data.names.length && <p role="status" className="ss-db__hint">일치하는 항목이 없습니다.</p>}
+    {data.names.map((name) => {
+      if (owner !== undefined) {
+        const picked = picks.get(owner);
+        const checked = picked === null || !!picked?.includes(name);
+        return <label key={name} className="ss-db-scope__row">
+          <input type="checkbox" checked={checked} disabled={picked === null} aria-label={owner + "." + name}
+            onChange={() => {
+              const next = checked ? picked?.filter((item) => item !== name) : [...(picked ?? []), name];
+              setPick(owner, next);
+            }} />
+          <Table2 size={14} aria-hidden />{name}
+        </label>;
+      }
+      const open = expanded.has(name);
+      const tables = picks.get(name);
+      return <div key={name}>
+        <div className="ss-db-scope__row">
+          <Button size="sm" variant="ghost" aria-label={name + (open ? " 접기" : " 펼치기")}
+            aria-expanded={open} icon={open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
+            onClick={() => {
+              const next = new Set(expanded);
+              if (open) next.delete(name); else next.add(name);
+              setExpanded(next);
+            }} />
+          <label className="ss-db-scope__row">
+            <input type="checkbox" checked={tables === null} aria-label={name + " 전체"}
+              ref={(node) => { if (node) node.indeterminate = !!tables?.length; }}
+              onChange={(event) => setPick(name, event.target.checked ? null : undefined)} />
+            <strong>{name}</strong>
+          </label>
+          <span className="ss-db__hint">{tables === null ? "전체 선택" : tables ? tables.length + "개 선택" : ""}</span>
+        </div>
+        {open && <div className="ss-db-scope__children">
+          {tables === null && <span className="ss-db__hint">개별 선택하려면 스키마 체크를 해제하세요.</span>}
+          <Page sourceId={sourceId} owner={name} schemaSearch="" tableSearch={tableSearch} picks={picks} setPick={setPick} />
+        </div>}
+      </div>;
+    })}
+    {(offset > 0 || data.truncated) && <div className="ss-db-scope__row">
+      <Button size="sm" disabled={!offset} onClick={() => setOffset(offset - 100)}>이전</Button>
+      <span>{offset / 100 + 1}쪽</span>
+      <Button size="sm" disabled={!data.truncated} onClick={() => setOffset(offset + 100)}>다음</Button>
+    </div>}
+  </>;
+}
+
+export function DbScopeDialog({ source, settings, onClose, onSaved }: Props) {
+  const { api } = useStudioDeps();
+  const [picks, setPicks] = useState<Picks>(() => new Map(settings.oracle_scope?.map(({ owner, tables }) => [owner, tables])));
+  const [schemaSearch, setSchemaSearch] = useState("");
+  const [tableSearch, setTableSearch] = useState("");
+  const searchKey = JSON.stringify([schemaSearch, tableSearch]);
+  const [ready, setReady] = useState(searchKey);
+  const [saving, setSaving] = useState(false);
+  const [error, setError] = useState<unknown>(null);
+  const [useDefault, setUseDefault] = useState(false);
+  const [onlyPicked, setOnlyPicked] = useState(false);
+  useEffect(() => {
+    const timer = setTimeout(() => setReady(searchKey), 300);
+    return () => clearTimeout(timer);
+  }, [searchKey]);
+
+  const selection: OracleSelection[] = Array.from(picks, ([owner, tables]) => ({ owner, tables }));
+  const whole = selection.filter(({ tables }) => tables === null).length;
+  const count = selection.reduce((sum, { tables }) => sum + (tables?.length ?? 0), 0);
+  const tooMany = picks.size > 128 || count > 1000;
+  function setPick(owner: string, tables: string[] | null | undefined) {
+    const next = new Map(picks);
+    if (tables === undefined || tables?.length === 0) next.delete(owner); else next.set(owner, tables);
+    setPicks(next);
+    setError(null);
+  }
+  async function save() {
+    if (saving) return;
+    setSaving(true);
+    setError(null);
+    try {
+      const edit = { ...settings };
+      if (useDefault) delete edit.oracle_scope;
+      else edit.oracle_scope = selection;
+      onSaved(await api.updateDbSource(source.id, edit));
+    } catch (failure) {
+      setError(failure);
+      setSaving(false);
+    }
+  }
+  return <Dialog title="스키마·테이블 선택" description={source.name + " · 선택한 테이블만 탐색, 에이전트, SQL 실행 및 내보내기에 사용합니다."}
+    onClose={onClose} closeDisabled={saving} footer={<>
+      <Button variant="ghost" disabled={saving} onClick={onClose}>취소</Button>
+      <Button variant="primary" busy={saving} disabled={!useDefault && tooMany} onClick={() => void save()}>범위 적용</Button>
+    </>}>
+    <fieldset className="ss-db-source-form" disabled={saving || useDefault}>
+      <label>스키마 검색<input className="ss-input" type="search" disabled={onlyPicked} maxLength={128} value={schemaSearch}
+        onChange={(event) => setSchemaSearch(event.target.value)} /></label>
+      <label>테이블 검색<input className="ss-input" type="search" disabled={onlyPicked} maxLength={128} value={tableSearch}
+        onChange={(event) => setTableSearch(event.target.value)} /></label>
+      <div className="ss-db-source-form__full ss-db__hint">화살표로 펼쳐 개별 테이블을 고르세요. 스키마를 체크하면 검색 결과 밖의 테이블과 앞으로 추가될 테이블도 포함합니다.</div>
+      <div className="ss-db-source-form__full ss-db-scope__list">
+        {onlyPicked ? <>
+          {!selection.length && <p className="ss-db__hint">선택한 항목이 없습니다.</p>}
+          {selection.map(({ owner, tables }) => <div key={owner}>
+            {tables === null ? <label className="ss-db-scope__row">
+              <input type="checkbox" checked onChange={() => setPick(owner, undefined)} />{owner} 전체
+            </label> : tables.map((name) => <label key={name} className="ss-db-scope__row">
+              <input type="checkbox" checked onChange={() => setPick(owner, tables.filter((table) => table !== name))} />
+              {owner}.{name}
+            </label>)}
+          </div>)}
+        </> : ready === searchKey
+          ? <Page key={searchKey} sourceId={source.id} schemaSearch={schemaSearch} tableSearch={tableSearch}
+            picks={picks} setPick={setPick} />
+          : <p role="status">검색 중…</p>}
+      </div>
+      <div className="ss-db-source-form__full ss-db-scope__row">
+        <strong>스키마 전체 {whole}개 · 개별 테이블 {count}개</strong>
+        <Button size="sm" variant="ghost" onClick={() => setOnlyPicked(!onlyPicked)}>
+          {onlyPicked ? "목록으로" : "선택만 보기"}
+        </Button>
+        <Button size="sm" variant="ghost" disabled={!picks.size} onClick={() => setPicks(new Map())}>선택 해제</Button>
+      </div>
+      {tooMany && <span role="alert" className="ss-db-source-form__full ss-db__warning">스키마 최대 128개, 개별 테이블 최대 1,000개까지 선택하세요.</span>}
+    </fieldset>
+    <label className="ss-db-scope__row"><input type="checkbox" checked={useDefault} disabled={saving}
+      onChange={(event) => setUseDefault(event.target.checked)} />기본 범위로 복원 (로그인 계정 소유 테이블)</label>
+    {!picks.size && !useDefault && <p className="ss-db__warning">선택 없이 적용하면 조회할 테이블이 없습니다.</p>}
+    <p className="ss-db__hint">범위를 바꾸면 열려 있는 SQL 탭, 초안과 결과가 초기화됩니다.</p>
+    {error != null && <InlineError error={error} />}
+  </Dialog>;
+}

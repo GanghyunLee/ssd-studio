@@ -56,7 +56,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [histories, setHistories] = useState<Record<string, DbHistoryItem[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [dialog, setDialog] = useState<"register" | "edit" | null>(null);
+  const [dialog, setDialog] = useState<"register" | "edit" | "scope" | null>(null);
   const [removing, setRemoving] = useState<DbSource | null>(null);
   const [pinned, setPinned] = useState<DbSelection | null>(null);
   const lockedRef = useRef(false);
@@ -151,8 +151,8 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         </div>
       </header>
       {active && dialog === "register" && <DbSourceDialog onClose={() => setDialog(null)} onCreated={selectCreated} />}
-      {active && dialog === "edit" && source && (
-        <DbSourceEditor source={source} onClose={() => setDialog(null)} onSaved={(updated) => {
+      {active && (dialog === "edit" || dialog === "scope") && source && (
+        <DbSourceEditor source={source} scopeOnly={dialog === "scope"} onClose={() => setDialog(null)} onSaved={(updated) => {
           setSources((current) => current.map((item) => item.id === source.id ? updated : item));
           setSourceId(updated.id);
           setDialog(null);
@@ -183,6 +183,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         </>, agentHost,
       )}
       {ready && source && label ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
+        onScope={() => { if (!lockedRef.current) setDialog("scope"); }}
         history={histories[source.id] ?? []} onHistory={(entry) => setHistories((current) => ({
           ...current, [source.id]: entry ? [entry, ...(current[source.id] ?? [])].slice(0, 100) : [],
         }))}
@@ -200,7 +201,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 type DraftOperation = "draft" | "review" | "preview";
 type QueryOperation = DraftOperation | "execute" | "export";
 
-function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging,
+function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging, onScope,
   reportLock, markdown, onMarkdownChange, history, onHistory,
 }: {
   workspace: Workspace;
@@ -212,6 +213,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   agentHost: HTMLElement | null;
   pickerProps: StudioAgentPickerProps;
   sourceChanging: boolean;
+  onScope: () => void;
   reportLock: (target: DbSelection | null) => void;
   markdown: string[];
   onMarkdownChange: (paths: string[]) => void;
@@ -350,6 +352,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
       <div className="ss-db__body">
         <aside className="ss-db__inspector" aria-label="데이터베이스 탐색">
           <DbSchemaPanel sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
+            onScope={source.engine === "oracle" && !exportJob.busy ? onScope : undefined} scoped={source.oracle_scoped}
             onExport={exportJob.busy ? undefined : openExport} />
           <DbMarkdown key={key} workspace={workspace === standalone ? null : workspace} paths={markdown} locked={locked} active={active}
             onChange={onMarkdownChange} />

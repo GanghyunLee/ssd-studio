@@ -1,6 +1,7 @@
 import asyncio
 import socket
 import ssl
+from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
 import oracledb
@@ -454,7 +455,10 @@ def test_oracle_test_and_queries_use_same_target(sid: bool) -> None:
         conn.rollback = AsyncMock()
         driver.test_connection(spec, settings)
         driver._connect(spec, settings)
-        assert probe.call_args == connect.call_args
+        params = dict(probe.call_args.kwargs)
+        assert callable(params["round_trip_callback"])
+        params["round_trip_callback"] = None
+        assert params == connect.call_args.kwargs
         descriptor = oracledb.ConnectParams(**probe.call_args.kwargs).get_connect_string()
         assert descriptor and "(PROTOCOL=tcp)" in descriptor and "(PORT=1621)" in descriptor
         assert ("(SID=orders)" if sid else "(SERVICE_NAME=orders)") in descriptor
@@ -477,7 +481,44 @@ def test_oracle_test_redacts_tls_failure_and_reports_route() -> None:
         assert "password1" not in error.value.message and "private" not in error.value.message
 
 
-async def test_oracle_test_closes_silent_tls_handshake(monkeypatch: pytest.MonkeyPatch) -> None:
+@pytest.mark.parametrize(
+    ("code", "expected"),
+    [
+        ("DPY-6003", "리스너"),
+        ("DPY-3010", "서버 버전"),
+        ("DPY-3015", "암호 검증"),
+        ("ORA-01017", "인증에 실패"),
+        ("ORA-28000", "ORA-28000"),
+        ("ORA-01017 private", "연결 테스트에 실패"),
+    ],
+)
+def test_oracle_test_only_shows_safe_nested_codes(code: str, expected: str) -> None:
+    failure = oracledb.OperationalError(SimpleNamespace(full_code="DPY-6005"))
+    failure.__cause__ = oracledb.DatabaseError(SimpleNamespace(full_code=code, message="private"))
+    with patch.object(oracledb, "connect_async") as probe:
+        probe.return_value.__aenter__.side_effect = failure
+        with pytest.raises(UnavailableError) as error:
+            driver.test_connection(source("oracle"), network())
+        message = error.value.message
+        assert expected in message and "private" not in message
+        if "private" not in code:
+            assert code in message and "DPY-6005" not in message
+
+
+def test_oracle_test_reports_socket_refusal_without_details() -> None:
+    failure = oracledb.OperationalError(SimpleNamespace(full_code="DPY-6005"))
+    failure.__cause__ = ConnectionRefusedError("private")
+    with patch.object(oracledb, "connect_async") as probe:
+        probe.return_value.__aenter__.side_effect = failure
+        with pytest.raises(UnavailableError, match="연결이 거부") as error:
+            driver.test_connection(source("oracle", False), network())
+        assert "직접 연결" in error.value.message and "private" not in error.value.message
+
+
+@pytest.mark.parametrize(("tls", "stage"), [(True, "연결 준비"), (False, "Oracle 응답 대기")])
+async def test_oracle_test_closes_silent_handshake(
+    monkeypatch: pytest.MonkeyPatch, tls: bool, stage: str
+) -> None:
     closed = asyncio.Event()
 
     async def accept(reader: asyncio.StreamReader, writer: asyncio.StreamWriter) -> None:
@@ -490,11 +531,12 @@ async def test_oracle_test_closes_silent_tls_handshake(monkeypatch: pytest.Monke
     monkeypatch.setattr(driver, "_ORACLE_TEST_TIMEOUT", 1)
     async with await asyncio.start_server(accept, "127.0.0.1", 0) as server:
         port = server.sockets[0].getsockname()[1]
-        spec = source("oracle").model_copy(update={"host": "127.0.0.1", "port": port})
+        spec = source("oracle", tls).model_copy(update={"host": "127.0.0.1", "port": port})
         async with asyncio.timeout(5):
             with pytest.raises(UnavailableError, match="직접 연결") as error:
                 await asyncio.to_thread(driver.test_connection, spec, network())
             assert error.value.code == "db_test_timeout"
+            assert stage in error.value.message
             await closed.wait()
 
 

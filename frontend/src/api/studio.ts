@@ -111,13 +111,17 @@ export interface DbFavorite {
 export interface DbSource {
   id: string;
   credential_status: "saved" | "session" | "missing";
+  oracle_scoped?: boolean;
   name: string;
   engine: DbEngine;
   tls: boolean;
 }
 
-export interface DbSourceSettings extends Omit<DbSource, "id" | "credential_status"> {
+export interface OracleSelection { owner: string; tables: string[] | null }
+
+export interface DbSourceSettings extends Omit<DbSource, "id" | "credential_status" | "oracle_scoped"> {
   oracle_sid?: boolean;
+  oracle_scope?: OracleSelection[];
   host: string;
   port: number;
   database: string;
@@ -283,6 +287,8 @@ export function createStudioApi(http: HttpClient) {
       http.post<ExcelUndoStatus>("/excel/undo", { book_id: bookId, undo_id: undoId }),
 
     listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
+    dbCatalog: (source_id: string, owner: string | undefined, search: string, table_search: string, offset: number, signal: AbortSignal) =>
+      http.post<{ names: string[]; truncated: boolean }>("/db/catalog", { source_id, owner, search, table_search, offset }, { signal }),
     testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
     createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
     getDbSourceSettings: (id: string, signal?: AbortSignal) =>

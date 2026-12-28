@@ -19,6 +19,29 @@ class DbParameter(BaseModel):
     value: str = Field(min_length=1, max_length=2000, repr=False)
 
 
+OracleName = Annotated[str, Field(min_length=1, max_length=128, pattern=r"^[^.\x00-\x1f]+$")]
+
+
+class OracleSelection(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    owner: OracleName
+    tables: tuple[OracleName, ...] | None = Field(min_length=1, max_length=1000)
+
+    @field_validator("tables")
+    @classmethod
+    def _unique_tables(cls, tables: tuple[str, ...] | None) -> tuple[str, ...] | None:
+        return None if tables is None else tuple(dict.fromkeys(tables))
+
+
+type OracleScope = tuple[OracleSelection, ...] | None
+
+
+class DbCatalog(BaseModel):
+    names: list[str]
+    truncated: bool
+
+
 class DbSourceSettings(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 
@@ -30,6 +53,17 @@ class DbSourceSettings(BaseModel):
     username: str = Field(min_length=1, max_length=255, repr=False)
     tls: bool = Field(default=True, strict=True)
     oracle_sid: bool = Field(default=False, strict=True, exclude_if=lambda value: not value)
+    oracle_scope: OracleScope = Field(
+        default=None, max_length=128, exclude_if=lambda value: value is None
+    )
+
+    def scope_members(self) -> dict[str, set[str] | None] | None:
+        if self.oracle_scope is None:
+            return None
+        return {
+            item.owner: None if item.tables is None else set(item.tables)
+            for item in self.oracle_scope
+        }
 
     @field_validator("name", "username", "database")
     @classmethod
@@ -53,6 +87,13 @@ class DbSourceSettings(BaseModel):
 
     @model_validator(mode="after")
     def _oracle_target(self) -> Self:
+        if self.oracle_scope is not None:
+            if self.engine != "oracle" or len({s.owner for s in self.oracle_scope}) != len(
+                self.oracle_scope
+            ):
+                raise ValueError("Oracle 스키마를 확인하세요.")
+            if sum(len(s.tables or ()) for s in self.oracle_scope) > 1000:
+                raise ValueError("개별 테이블은 최대 1,000개까지 선택하세요.")
         if self.oracle_sid and self.engine != "oracle":
             raise ValueError("SID는 Oracle에서만 사용할 수 있습니다.")
         if self.engine == "oracle" and not re.fullmatch(r"[\w.$#-]+", self.database):
