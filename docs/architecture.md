@@ -7,6 +7,10 @@
 
 두 Hub는 공유 터미널의 입력 기록(`TerminalInputs`)을 함께 쓴다. Dev에서는 기존 시스템 디스크 캐시와 명시적인 원시 장치·볼륨 파괴 명령을 기준으로 강제 승인하며, 디스크를 새로 조회하지 않는다. 도구별 쓰기 규칙 없이 인수만으로 분류한 작업(`DeviceOp.argument_only: bool = False` 값이 참)과 일반 SSH 호출만으로는 강제 승인을 요구하지 않는다.
 
+- Dev의 작업 루트는 선택한 Workspace다. Runtime Context는 Workspace 경로와 브랜치를 우선 표시하고 등록 프로젝트의 원본 절대 경로는 별도로 넣지 않는다. Dev의 로컬 `exec_command`에서 생략한 cwd와 상대 cwd 모두 이 루트를 기준으로 한다. 파일 도구의 기존 루트 제한은 유지한다.
+- Dev의 기본 실행 환경은 같은 Workspace에서 사용자가 보고 있는 유효한 실행 중 셸의 환경이다. 로컬·WSL 터미널은 시작 경로가 Workspace나 그 하위 폴더로 지정된 경우에만 기본 대상으로 삼는다. 유효한 터미널이 없으면 사용 가능한 첫 로컬 셸을 선택하며 다른 환경으로 자동 전환하지 않는다. 기본 Context와 `terminal_list`에는 그 환경만 표시한다. 다른 환경을 지정한 요청에 한해 `terminal_list(include_other_environments=true)`로 전체 환경과 공유 터미널을 조회할 수 있다. 파일 루트는 실행 환경에 따라 바뀌지 않는다.
+- 이 기본값은 모델에 제공하는 안내다. 대상 전환 자체로 별도 승인을 요구하지 않는다. 기존 도구 권한과 위험 명령 승인 정책은 유지한다.
+
 Dev 대화와 메모리는 각 저장소의 `dev-<workspace_id>` 디렉터리에 둔다. 활성 Dev 대화의 `tool_call_completed` 스트림에서 성공한 `preview_open`의 JSON 결과(`url`)를 읽는다. 다른 대화나 기록 재생에서 자동 탐색하지 않는다.
 
 - 상단 탭 순서는 Dev(시작 시 선택), SSD, Git, DB, Excel이다. Dev와 SSD는 프로젝트·Workspace, 파일 편집, Git 검토, 셸 터미널을 공유한다. Dev에서는 VM·디스크 UI와 관련 조작, 환경 그룹을 노출하지 않는다. 개발용 중앙 화면은 터미널·파일·변경분·계획을 제공하고 Windows에서 별도 Edge 새 창(9.8)을 연다.

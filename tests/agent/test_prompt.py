@@ -56,6 +56,11 @@ def test_dev_profile_preserves_workflow_without_specialized_features(
     profile = tool_profile(config, scope, codex_delegation_available=True)
     prompt = system_prompt(config.kind, dev=True, codex_delegation_available=True)
     assert "Dev Studio" in prompt and not re.search("[가-힣]", prompt)
+    assert "selected Workspace" in prompt and "Omit cwd" in prompt
+    assert not re.search(r"\b(?:WSL2?|SSH)\b", prompt, re.I)
+    for tool in profile.tools.list():
+        if tool.name.startswith("terminal_") or tool.name == "exec_command":
+            assert not re.search(r"\b(?:WSL2?|SSH)\b", tool.spec().model_dump_json(), re.I)
     assert "Proactively use subagents whenever possible." in prompt
     assert load_prompt("system") in prompt and prompt.endswith(load_prompt("workflow"))
     assert ("mcp__host__preview_open" in prompt) == (config.kind == "claude")

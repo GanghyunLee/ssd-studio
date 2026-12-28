@@ -1,18 +1,25 @@
 """Dev Studio의 정책은 모의 셸과 승인 채널만 사용해 검증한다."""
 
 from dataclasses import replace
+from pathlib import Path
+from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
-from agent_core import ToolContext, ToolError
+from agent_core import ContextRequest, ToolContext, ToolError
 
 from ssd_studio.agent.claude_policy import claude_command_policy
+from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.tools import (
+    DevTerminalListInput,
     NoInput,
     TerminalListTool,
     TerminalOpenInput,
     TerminalOpenTool,
     studio_tools,
 )
+from ssd_studio.errors import UnavailableError
+from ssd_studio.models import Workspace
 
 from .conftest import RecordingChannel, World
 from .test_claude_policy import request
@@ -23,7 +30,9 @@ from .test_test_device_policy import execute, run_in
 @pytest.fixture
 def dev(world: World) -> World:
     world.scope = replace(world.scope, dev=True)
-    world.terminals.add("shell", "wsl:Ubuntu", workspace_id=world.workspace_id)
+    world.terminals.add(
+        "shell", "wsl:Ubuntu", workspace_id=world.workspace_id, cwd=world.workspace_path
+    )
     world.terminals.set_test_devices("shell", ["/dev/sda"], require_disk_inventory=True)
     return world
 
@@ -46,7 +55,11 @@ async def test_only_shared_shells(dev: World, tool_ctx: ToolContext) -> None:
     )
     listing = TerminalListTool(dev.scope)
     text = await listing.run(NoInput(), tool_ctx)
+    assert "No matching workspace terminals in the default environment" in text
+    assert "wsl:Ubuntu" not in text and "ssh:lab" not in text
+    text = await listing.run(DevTerminalListInput(include_other_environments=True), tool_ctx)
     assert "shell" in text and "ssh:lab" in text
+    assert "login directory" in text
     for word in ("disk", "vm", "serial", "runner", "/dev/sda", "ssd studio", "artifact"):
         assert word not in (text + opened + " ".join(t.description for t in tools)).lower()
     forged = tool_ctx.model_copy(update={"run_client_context": {"target_group": {}}})
@@ -110,3 +123,131 @@ async def test_partial_input_from_ssd_is_classified_before_dev_enter(dev: World)
     output = await execute(dev, "terminal_send_input", args, channel, "bypass")
     assert output.is_error and channel.requests
     assert dev.terminals.inputs == [("shell", "dd if=x of=")]
+
+
+async def test_dev_context_uses_only_selected_worktree_and_valid_shell(
+    dev: World, tool_ctx: ToolContext, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    checkout = tmp_path / "feature  checkout"
+    checkout.mkdir()
+    worktree = Workspace(
+        id=dev.workspace_id,
+        project_id=dev.project.id,
+        path=str(checkout),
+        kind="worktree",
+        branch="feature",
+        is_main=False,
+    )
+    monkeypatch.setattr(dev.services.projects, "workspaces", AsyncMock(return_value=[worktree]))
+    scope = replace(dev.scope, workspace_path=str(checkout))
+    dev.terminals.add("local-tab", workspace_id=dev.workspace_id, cwd=str(checkout))
+    dev.terminals.add("local-home", workspace_id=dev.workspace_id)
+    dev.terminals.add("wsl-home", "wsl:Ubuntu", workspace_id=dev.workspace_id)
+    dev.terminals.add(
+        "wsl-tab", "wsl:Ubuntu", workspace_id=dev.workspace_id, cwd=str(checkout / "src")
+    )
+    dev.terminals.add("wrong-root", workspace_id=dev.workspace_id, cwd=dev.project.path)
+    dev.terminals.add("foreign", "ssh:lab", workspace_id="other")
+    dev.terminals.add("finished", "ssh:lab", workspace_id=dev.workspace_id, status="exited")
+    dev.terminals.add("remote", "ssh:lab", workspace_id=dev.workspace_id)
+    dev.terminals.add("old-host", "ssh:lab", workspace_id=dev.workspace_id, host_changed=True)
+
+    async def context(active: object) -> str:
+        request = ContextRequest(
+            run_id="r",
+            session_id="s",
+            principal=tool_ctx.principal,
+            user_message="test",
+            client_context={"active_terminal_id": active},
+        )
+        (item,) = await StudioContextProvider(scope).provide(request)
+        assert str(checkout) in item.content and "branch feature" in item.content
+        assert "Matching workspace terminals in the default environment" in item.content
+        assert dev.project.path not in item.content
+        return item.content
+
+    for active in (
+        "local-tab",
+        "local-home",
+        "wsl-home",
+        "foreign",
+        "wrong-root",
+        "finished",
+        None,
+        ["shell"],
+    ):
+        body = await context(active)
+        assert "powershell" in body and "local-tab" in body
+        assert "wrong-root" not in body and "local-home" not in body
+        assert "wsl" not in body.lower() and "ssh" not in body.lower()
+    wsl = await context("wsl-tab")
+    assert "wsl-tab" in wsl and "wsl-home" not in wsl
+    assert "wsl:Ubuntu" in wsl and "powershell" not in wsl and "ssh:lab" not in wsl
+    remote = await context("remote")
+    assert "old-host" not in remote
+    assert "ssh:lab" in remote and "wsl:Ubuntu" not in remote and "local-tab" not in remote
+    listing = TerminalListTool(scope)
+    text = await listing.run(NoInput(), tool_ctx)
+    assert "local-tab" in text and "local-home" not in text and "wsl-home" not in text
+    assert f"started in {checkout}" in text
+    all_shells = await listing.run(DevTerminalListInput(include_other_environments=True), tool_ctx)
+    assert "local-home" in all_shells and "wsl-home" in all_shells
+    old_host = next(line for line in all_shells.splitlines() if "id=old-host " in line)
+    assert "verify host before reuse" in old_host
+    monkeypatch.setattr(
+        dev.services.projects,
+        "workspaces",
+        AsyncMock(side_effect=UnavailableError(dev.project.path)),
+    )
+    request = ContextRequest(
+        run_id="r", session_id="s", principal=tool_ctx.principal, user_message="test"
+    )
+    (item,) = await StudioContextProvider(scope).provide(request)
+    assert str(checkout) in item.content and dev.project.path not in item.content
+
+
+@pytest.mark.parametrize(
+    ("name", "args"),
+    [
+        ("terminal_open", {"environment_id": "wsl:Ubuntu"}),
+        ("terminal_run", {"terminal_id": "shell", "command": "pwd"}),
+        ("terminal_send_input", {"terminal_id": "shell", "text": "y"}),
+        ("terminal_read", {"terminal_id": "shell"}),
+        ("exec_command", {"environment_id": "ssh:lab", "command": "pwd"}),
+        ("exec_command", {"environment_id": "powershell", "command": "wsl.exe pwd"}),
+        ("exec_command", {"environment_id": "powershell", "command": "cd ..; pwd"}),
+        ("exec_command", {"environment_id": "powershell", "command": "git -C ../main status"}),
+        ("exec_command", {"environment_id": "powershell", "command": "pwd", "cwd": "../main"}),
+    ],
+)
+async def test_dev_target_switch_does_not_add_approval(
+    dev: World, name: str, args: dict[str, Any]
+) -> None:
+    channel = RecordingChannel(False)
+    result = await execute(dev, name, args, channel, "bypass")
+    assert not channel.requests
+    assert not result.is_error, result.content
+
+
+@pytest.mark.parametrize("environment", ["powershell", "wsl:Ubuntu"])
+async def test_dev_cwd_defaults_to_checkout_without_restricting_explicit_paths(
+    dev: World, tmp_path: Path, environment: str
+) -> None:
+    checkout = tmp_path / "linked"
+    (checkout / "src").mkdir(parents=True)
+    dev.scope = replace(dev.scope, workspace_path=str(checkout))
+    channel = RecordingChannel(False)
+    directories = [
+        (None, str(checkout)),
+        ("src", str(checkout / "src")),
+        ("~", "~"),
+        ("~/project", "~/project"),
+        (dev.project.path, dev.project.path),
+    ]
+    if environment == "wsl:Ubuntu":
+        directories.append(("/home/other", "/home/other"))
+    for cwd, expected in directories:
+        args = {"environment_id": environment, "command": "pwd", "cwd": cwd}
+        result = await execute(dev, "exec_command", args, channel, "bypass")
+        assert not channel.requests and not result.is_error
+        assert dev.exec.calls[-1]["cwd"] == expected

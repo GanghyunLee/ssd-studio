@@ -8,6 +8,7 @@ from __future__ import annotations
 import asyncio
 import json
 from collections.abc import Iterable
+from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
 
 from agent_core import (
@@ -21,7 +22,7 @@ from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_valida
 
 from ssd_studio.agent.command_tool import AllowedDevices, CommandCall, CommandTool, StudioTool
 from ssd_studio.agent.groups import TargetGroup, selected_group
-from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line, target_label
+from ssd_studio.agent.scope import WorkspaceScope, artifact_target, dev_path, one_line, target_label
 from ssd_studio.agent.terminal_input import (
     CLEAN_LINE,
     LINE_CANCELLED,
@@ -311,6 +312,13 @@ class NoInput(BaseModel):
     pass
 
 
+class DevTerminalListInput(NoInput):
+    include_other_environments: bool = Field(
+        default=False,
+        description="List other environments only for a user-requested target change.",
+    )
+
+
 class TerminalListTool(StudioTool[NoInput]):
     name = "terminal_list"
     description = (
@@ -325,13 +333,33 @@ class TerminalListTool(StudioTool[NoInput]):
 
     async def run(self, args: NoInput, ctx: ToolContext) -> str:
         group = selected_group(self._scope, ctx.run_client_context)
-        terminals = self._scope.terminals()
+        lines = group.lines() if group else []
+        heading = "Terminals of this workspace"
+        versions: dict[str, str | None] | None = None
+        if not self._scope.dev:
+            terminals = self._scope.terminals()
+        elif isinstance(args, DevTerminalListInput) and args.include_other_environments:
+            terminals = self._scope.terminals()
+            available = [e for e in self._scope.services.environments.list() if e.available]
+            versions = {e.id: e.connection_version for e in available}
+            lines.extend(
+                f"environment_id={one_line(e.id, 256)} | {target_label(e)}" for e in available
+            )
+            if any(e.location == "remote" for e in available):
+                lines.append(
+                    "Remote shells start in the login directory. Workspace files are local."
+                )
+        else:
+            default = self._scope.dev_environment(ctx.run_client_context.get("active_terminal_id"))
+            terminals = self._scope.dev_terminals(default)
+            if not terminals:
+                return "No matching workspace terminals in the default environment."
+            heading = "Matching workspace terminals in the default environment"
         if group:
             terminals = [t for t in terminals if group.includes(t)]
-        if not terminals and not group:
+        if not terminals and not lines:
             return "No terminals are open in this workspace. Use terminal_open to create one."
-        lines = group.lines() if group else []
-        lines.append(f"Terminals of this workspace ({len(terminals)}):")
+        lines.append(f"{heading} ({len(terminals)}):")
         for terminal in terminals:
             status = terminal.status
             if terminal.status == "exited" and terminal.exit_code is not None:
@@ -343,8 +371,19 @@ class TerminalListTool(StudioTool[NoInput]):
             )
             if group or terminal.environment.kind == "ssh":
                 line += f" | environment_id={one_line(terminal.environment.id, 256)}"
+            if (
+                versions is not None
+                and terminal.environment.kind == "ssh"
+                and (
+                    terminal.host_changed
+                    or terminal.environment.id not in versions
+                    or versions[terminal.environment.id] != terminal.environment.connection_version
+                )
+            ):
+                line += " | previous or unavailable connection, verify host before reuse"
             if terminal.cwd:
-                line += f" | started in {one_line(terminal.cwd, 160)}"
+                cwd = dev_path(terminal.cwd) if self._scope.dev else one_line(terminal.cwd, 160)
+                line += f" | started in {cwd}"
             if terminal.sudo_prompt:
                 line += " | possible sudo prompt: user input only"
             if terminal.agent_command:
@@ -798,9 +837,24 @@ class ExecCommandTool(CommandTool[ExecCommandInput]):
         group.check_environment(args.environment_id)
         return self._command_call(args)
 
+    def _cwd(self, environment: Environment | None, cwd: str | None) -> str | None:
+        if not cwd:
+            return self._default_cwd(environment)
+        if not self._scope.dev or not environment or environment.location == "remote":
+            return cwd
+        # Leave home expansion to the target shell service.
+        if cwd.startswith("~") or (environment.kind == "wsl" and cwd.startswith("/")):
+            return cwd
+        path = Path(cwd)
+        if path.is_absolute():
+            return cwd
+        if path.anchor:
+            raise ToolError("Use a workspace-relative or fully qualified cwd.")
+        return str(Path(self._scope.workspace_path) / path)
+
     def _command_call(self, args: ExecCommandInput) -> CommandCall:
         environment = self._scope.find_environment(args.environment_id)
-        cwd = args.cwd or self._default_cwd(environment)
+        cwd = self._cwd(environment, args.cwd)
         details: dict[str, object] = {
             "작업": "명령 실행(비대화형)",
             "대상": _target_ko(environment, args.environment_id),
@@ -830,7 +884,7 @@ class ExecCommandTool(CommandTool[ExecCommandInput]):
         try:
             environment = services.environments.get(args.environment_id)
             timeout = _command_wait(args.timeout_seconds, environment)
-            cwd = args.cwd or self._default_cwd(environment)
+            cwd = self._cwd(environment, args.cwd)
             result = await services.exec.run(
                 args.environment_id,
                 args.command,
@@ -1148,15 +1202,78 @@ class ArtifactRunTool(CommandTool[ArtifactRunInput]):
         )
 
 
+class _DevTerminalListTool(TerminalListTool):
+    input_model = DevTerminalListInput
+    read_only = True
+    description = "List shared shells for the selected execution environment."
+
+
+class _DevTerminalOpenInput(TerminalOpenInput):
+    environment_id: str = Field(description="Environment id from context or terminal_list.")
+
+
+class _DevTerminalOpenTool(TerminalOpenTool):
+    input_model = _DevTerminalOpenInput
+    description = "Open a visible shell in the selected environment. Reuse a suitable shell first."
+
+
+class _DevTerminalReadInput(TerminalReadInput):
+    wait_for_output_seconds: int = Field(
+        default=0, ge=0, le=60, description="Optional wait for new output on remote connections."
+    )
+
+
+class _DevTerminalReadTool(TerminalReadTool):
+    input_model = _DevTerminalReadInput
+    read_only = True
+
+
+class _DevTerminalRunInput(TerminalRunInput):
+    timeout_seconds: TimeoutSeconds = Field(
+        default=None, description="Seconds to wait for completion."
+    )
+
+
+class _DevTerminalRunTool(TerminalRunTool):
+    input_model = _DevTerminalRunInput
+    description = (
+        "Run in an existing shared shell. Check the prompt and directory first. "
+        "The process keeps running on timeout. Leave authentication to the user."
+    )
+
+
+class _DevExecCommandInput(ExecCommandInput):
+    cwd: str | None = Field(
+        default=None,
+        description="Omit for the default directory. Local paths are workspace-relative.",
+    )
+    stdin_file: str | None = Field(
+        default=None,
+        min_length=1,
+        max_length=4096,
+        description="Optional workspace file for binary stdin. Never send secrets.",
+    )
+    timeout_seconds: TimeoutSeconds = Field(
+        default=None, description="Seconds to wait for completion."
+    )
+
+
+class _DevExecCommandTool(ExecCommandTool):
+    input_model = _DevExecCommandInput
+    description = (
+        "Run a batch command in the specified environment. Omit cwd to use the workspace locally."
+    )
+
+
 def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[Tool[Any]]:
     """한 Workspace에 묶인 공용 셸 도구와 SSD 전용 산출물 도구."""
     tools: list[Tool[Any]] = [
-        TerminalListTool(scope),
-        TerminalReadTool(scope),
-        TerminalOpenTool(scope),
-        TerminalRunTool(scope),
+        _DevTerminalListTool(scope) if scope.dev else TerminalListTool(scope),
+        _DevTerminalReadTool(scope) if scope.dev else TerminalReadTool(scope),
+        _DevTerminalOpenTool(scope) if scope.dev else TerminalOpenTool(scope),
+        _DevTerminalRunTool(scope) if scope.dev else TerminalRunTool(scope),
         TerminalSendInputTool(scope),
-        ExecCommandTool(scope),
+        _DevExecCommandTool(scope) if scope.dev else ExecCommandTool(scope),
     ]
     if not scope.dev:
         tools.extend((ArtifactListTool(scope), ArtifactProposeTool(scope), ArtifactRunTool(scope)))

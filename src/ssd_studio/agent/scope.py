@@ -2,8 +2,10 @@
 
 from __future__ import annotations
 
+import os
 import re
 from dataclasses import dataclass
+from pathlib import Path
 
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.errors import NotFoundError, StudioError
@@ -53,6 +55,47 @@ class WorkspaceScope:
         except NotFoundError:
             return None
 
+    def _dev_default_terminal(self, terminal: Terminal) -> bool:
+        if terminal.workspace_id != self.workspace_id or terminal.host_changed:
+            return False
+        if terminal.environment.location == "remote":
+            return True
+        # A missing local or WSL cwd starts in the user's home directory.
+        if not terminal.cwd:
+            return False
+        return Path(os.path.normpath(terminal.cwd)).is_relative_to(self.workspace_path)
+
+    def dev_environment(self, active_id: object) -> Environment | None:
+        """Resolve the viewed shell on the server. Never default to another machine."""
+        terminal = self.find_terminal(active_id) if isinstance(active_id, str) else None
+        if (
+            terminal is not None
+            and terminal.status == "running"
+            and self._dev_default_terminal(terminal)
+        ):
+            current = self.find_environment(terminal.environment.id)
+            if (
+                current is not None
+                and current.available
+                and current.connection_version == terminal.environment.connection_version
+            ):
+                return current
+        return next(
+            (e for e in self.services.environments.list() if e.available and e.location == "local"),
+            None,
+        )
+
+    def dev_terminals(self, default: Environment | None) -> list[Terminal]:
+        if default is None:
+            return []
+        return [
+            t
+            for t in self.terminals()
+            if t.environment.id == default.id
+            and self._dev_default_terminal(t)
+            and t.environment.connection_version == default.connection_version
+        ]
+
     def artifact_note(self, terminal: Terminal) -> str | None:
         """산출물 터미널 표시(docs 6.1): `runs artifact '<이름>' (not a shell)`. 셸이면 None.
 
@@ -84,6 +127,13 @@ def artifact_target(artifact: Artifact, limit: int) -> str:
         command = (artifact.command or "").replace("\n", NEWLINE_MARK)
         return f"command={one_line(command, limit)}"
     return f"path={one_line(artifact.path or '', limit)}"
+
+
+def dev_path(path: str) -> str:
+    """Preserve repeated spaces in paths shown to the model."""
+    if len(path) > 1024:
+        return "(path too long to display, use relative paths)"
+    return re.sub(r"[\x00-\x1f\x7f]", " ", path)
 
 
 def one_line(value: str, limit: int) -> str:

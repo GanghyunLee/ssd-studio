@@ -67,6 +67,26 @@ def capabilities_section(features: Mapping[str, bool] = FEATURES) -> str:
     return "\n".join([_UNAVAILABLE_HEADER, "", *(f"- {text}" for text in missing)])
 
 
+_DEV_TOOLS: dict[ProviderKind, str] = {
+    "local": (
+        "Use fs_* for workspace files and exec_command for batch jobs. "
+        "Load shared terminal tools via ToolSearch only when needed."
+    ),
+    "openai": load_prompt("loop"),
+    "codex": (
+        "Use native tools for local workspace work when available. Otherwise use fs_* "
+        "and host_exec_command. Use host_exec_command for other environments and terminal_run "
+        "for shared shells. Use exact tool names."
+    ),
+    "claude": (
+        "Prefer native Claude subagents for delegation. Give reviewers the selected Workspace "
+        "path. Use built-in tools only for local work. Use mcp__host__exec_command "
+        "for other environments. Use mcp__host__terminal_list and "
+        "mcp__host__terminal_run for shared shells. In plan mode, present the plan in chat."
+    ),
+}
+
+
 def system_prompt(
     kind: ProviderKind,
     features: Mapping[str, bool] = FEATURES,
@@ -91,7 +111,11 @@ def system_prompt(
         delegation = (
             "`delegate_task` without `target` uses this model for read-only investigation, "
             "review, or fixture QA. Require evidence. No frontier targets. "
-            "For another project set `workspace` to its absolute root."
+        )
+        delegation += (
+            "Omit `workspace` for this checkout."
+            if dev
+            else "For another project set `workspace` to its absolute root."
         )
     if kind in ("claude", "codex", "local") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
@@ -134,7 +158,7 @@ def system_prompt(
         load_prompt("system"),
         "" if dev else capabilities_section(features),
         f"### Delegation\n\n{delegation}" if delegation else "",
-        load_prompt("loop" if kind == "openai" else kind),
+        _DEV_TOOLS[kind] if dev else load_prompt("loop" if kind == "openai" else kind),
         studio_tools,
         MEMORY_INSTRUCTIONS if kind == "local" else "",
         load_prompt("workflow"),

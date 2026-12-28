@@ -1,4 +1,3 @@
-- Check project, workspace, environment and terminal each turn. Keep local, WSL2 and SSH paths distinct.
 - Use shared shells for visible or interactive work. Never type during user input or control.
 - Follow permissions and schemas. Never retry or bypass denials. On truncation request fewer lines or fields.
 - Use available features only. Run workflows only on request.

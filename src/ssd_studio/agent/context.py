@@ -15,8 +15,9 @@ from agent_core import ContextItem, ContextRequest, ToolError
 
 from ssd_studio.agent.delegation import ALLOW_LOCAL_DELEGATION
 from ssd_studio.agent.groups import TargetGroup, selected_group
-from ssd_studio.agent.scope import WorkspaceScope, artifact_target, one_line
+from ssd_studio.agent.scope import WorkspaceScope, artifact_target, dev_path, one_line
 from ssd_studio.errors import NotFoundError, StudioError
+from ssd_studio.models import Environment
 
 logger = logging.getLogger(__name__)
 
@@ -37,6 +38,11 @@ class StudioContextProvider:
             group = selected_group(self._scope, request.client_context)
         except ToolError as exc:
             return [ContextItem(source=self.name, title="Invalid target group", content=str(exc))]
+        active_id = request.client_context.get("active_terminal_id")
+        try:
+            default = self._scope.dev_environment(active_id) if self._scope.dev else None
+        except StudioError:
+            default = None
         lines = [
             *(group.lines() if group else []),
             f"Host: {platform.system()} {platform.release()}, hostname {platform.node()}. "
@@ -50,14 +56,21 @@ class StudioContextProvider:
             *(
                 []
                 if group
-                else _section("Environments (id | label | location)", self._environment_lines)
+                else _section(
+                    "Default environment (id | label | location)"
+                    if self._scope.dev
+                    else "Environments (id | label | location)",
+                    lambda: self._environment_lines(default),
+                )
             ),
             *_section(
-                "Terminals of this workspace (id | title | environment | location | status "
-                "| controller)",
-                lambda: self._terminal_lines(
-                    request.client_context.get("active_terminal_id"), group
-                ),
+                (
+                    "Matching workspace terminals in the default environment"
+                    if self._scope.dev
+                    else "Terminals of this workspace"
+                )
+                + " (id | title | environment | location | status | controller)",
+                lambda: self._terminal_lines(active_id, group, default),
             ),
         ]
         if not self._scope.dev:
@@ -75,48 +88,70 @@ class StudioContextProvider:
     async def _workspace_lines(self) -> list[str]:
         scope = self._scope
         projects = scope.services.projects
-        # 등록이 해제된 것과 잠깐 조회하지 못한 것(예: `git worktree list` 실패)을 구분한다. 후자를
-        # "삭제됨"으로 전하면 모델이 사용자에게 프로젝트가 없어졌다고 말하게 된다.
-        try:
-            project = projects.get(scope.project_id)
-        except NotFoundError:
-            return [f"Project: no longer registered in {self._studio}."]
-        except StudioError as exc:
-            return [_unavailable("Project", scope.workspace_path, exc)]
-        git = "git repository" if project.is_git else "not a git repository"
-        lines = [f"Project: {one_line(project.name, 80)} | {one_line(project.path, 200)} | {git}"]
+        lines: list[str] = []
+        if scope.dev:
+            root = dev_path(scope.workspace_path)
+        else:
+            root = one_line(scope.workspace_path, 200)
+            try:
+                project = projects.get(scope.project_id)
+            except NotFoundError:
+                return [f"Project: no longer registered in {self._studio}."]
+            except StudioError as exc:
+                return [_unavailable("Project", scope.workspace_path, exc)]
+            git = "git repository" if project.is_git else "not a git repository"
+            lines.append(
+                f"Project: {one_line(project.name, 80)} | {one_line(project.path, 200)} | {git}"
+            )
+
+        # 등록 해제와 일시적인 Git 오류를 구분한다. Git 오류에 원본 경로가 포함될 수 있다.
         try:
             workspaces = await projects.workspaces(scope.project_id)
         except NotFoundError:
             return [f"Project: no longer registered in {self._studio}."]
         except StudioError as exc:
+            if scope.dev:
+                return [f"Workspace: {root} (branch details temporarily unavailable)"]
             return [*lines, _unavailable("Workspace", scope.workspace_path, exc)]
         workspace = next((w for w in workspaces if w.id == scope.workspace_id), None)
         if workspace is None:
-            lines.append(
-                f"Workspace: {one_line(scope.workspace_path, 200)} "
-                f"(no longer listed by {self._studio})"
-            )
+            lines.append(f"Workspace: {root} (no longer listed by {self._studio})")
         else:
             kind = "project root" if workspace.kind == "root" else "git worktree"
             branch = f"branch {one_line(workspace.branch, 80)}" if workspace.branch else "no branch"
-            lines.append(
-                f"Workspace: {one_line(workspace.path, 200)} | {kind} | {branch} "
-                f"| id {workspace.id}"
-            )
+            if not scope.dev:
+                root = one_line(workspace.path, 200)
+            lines.append(f"Workspace: {root} | {kind} | {branch} | id {workspace.id}")
         return lines
 
-    def _environment_lines(self) -> list[str]:
+    def _environment_lines(self, default: Environment | None) -> list[str]:
         lines: list[str] = []
-        for env in self._scope.services.environments.list():
-            line = f"{one_line(env.id, 40)} | {one_line(env.label, 40)} | {env.location}"
+        if self._scope.dev:
+            environments = [default] if default else []
+        else:
+            environments = self._scope.services.environments.list()
+        for env in environments:
+            env_id = one_line(env.id, 256 if self._scope.dev else 40)
+            line = f"{env_id} | {one_line(env.label, 40)} | {env.location}"
             if env.location == "remote" and env.detail:
                 line += f" | {one_line(env.detail, 40)}"
             lines.append(line if env.available else f"{line} | unavailable")
+        if default and default.kind == "ssh":
+            lines.append(
+                "SSH shell starts in the remote login directory. Workspace files are local."
+            )
+        if default and default.kind == "wsl":
+            lines.append(
+                "WSL shell starts in the mapped workspace. Studio maps the path automatically."
+            )
         return lines
 
-    def _terminal_lines(self, active_id: object, group: TargetGroup | None) -> list[str]:
-        terminals = self._scope.terminals()
+    def _terminal_lines(
+        self, active_id: object, group: TargetGroup | None, default: Environment | None
+    ) -> list[str]:
+        terminals = (
+            self._scope.dev_terminals(default) if self._scope.dev else self._scope.terminals()
+        )
         if group:
             active_id = None
             terminals = [t for t in terminals if group.includes(t)]

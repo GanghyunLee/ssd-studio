@@ -10,6 +10,7 @@ import json
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from typing import Any, cast
+from unittest.mock import AsyncMock
 
 import agent_claude
 import httpx
@@ -41,7 +42,7 @@ from ssd_studio.agent.providers import (
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
-from ssd_studio.models import CommandResult
+from ssd_studio.models import CommandResult, Workspace
 
 from .conftest import PORT, PROVIDERS_YAML, FakeBuilds, StreamingCall, Studio, World, running_studio
 
@@ -1332,6 +1333,7 @@ async def _run_qwen(
     *,
     steps: int | None = None,
     decision: str | None = None,
+    dev: bool = False,
 ) -> tuple[list[dict[str, Any]], list[dict[str, Any]], StreamingCall]:
     sent: list[dict[str, Any]] = []
 
@@ -1361,7 +1363,7 @@ async def _run_qwen(
     )
     providers = "providers:\n  - {id: ollama, kind: local, config: ollama.yaml}\n"
     async with running_studio(world, providers) as studio, studio.client() as client:
-        base = f"/agent/{world.workspace_id}/ollama"
+        base = f"/{'dev-agent' if dev else 'agent'}/{world.workspace_id}/ollama"
         session = f"{base}/api/sessions/{await new_session(client, base)}"
         call = studio.stream(
             f"{session}/messages",
@@ -1384,6 +1386,44 @@ async def _run_qwen(
     assert len(sent) == len(replies)
     assert all(body["model"] == _QWEN for body in sent)
     return sent, stored, call
+
+
+async def test_dev_qwen_only_sees_and_reads_the_linked_checkout(
+    world: World, monkeypatch: pytest.MonkeyPatch, tmp_path: Path
+) -> None:
+    linked = tmp_path / "feature checkout"
+    linked.mkdir()
+    await asyncio.to_thread((linked / "sample.txt").write_text, "selected file", encoding="utf-8")
+    await asyncio.to_thread(
+        Path(world.workspace_path, "sample.txt").write_text,
+        "main-checkout-sentinel",
+        encoding="utf-8",
+    )
+    workspace = Workspace(
+        id=world.workspace_id,
+        project_id=world.project.id,
+        path=str(linked),
+        kind="worktree",
+        branch="feature",
+        is_main=False,
+    )
+    monkeypatch.setattr(
+        world.services.projects,
+        "resolve_workspace",
+        AsyncMock(return_value=(world.project, workspace)),
+    )
+    monkeypatch.setattr(world.services.projects, "workspaces", AsyncMock(return_value=[workspace]))
+    world.terminals.add("unselected", "wsl:Ubuntu", workspace_id=world.workspace_id)
+    sent, stored, call = await _run_qwen(
+        world, monkeypatch, [_read_line(1, 1), {"content": "확인했습니다."}], dev=True
+    )
+    assert call.events[-1]["type"] == "run_completed"
+    system = sent[0]["messages"][0]["content"]
+    assert str(linked) in system and world.workspace_path not in system
+    assert "powershell" in system
+    wire = json.dumps(sent, ensure_ascii=False).lower()
+    assert "wsl" not in wire and "ssh:" not in wire and "unselected" not in wire
+    assert "selected file" in stored[-2]["content"] and "main-checkout-sentinel" not in wire
 
 
 @pytest.mark.parametrize(

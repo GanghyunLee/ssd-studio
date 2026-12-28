@@ -559,8 +559,9 @@ async def test_local_chat_applies_instructions_and_loads_selected_skills(
     assert reference["messages"][-1]["content"] == "MANUAL_REFERENCE"
 
 
+@pytest.mark.parametrize("mount", ["agent", "dev-agent"])
 async def test_parallel_local_chats_write_only_in_their_own_worktrees(
-    world: World, repo: Path, git: str, monkeypatch: pytest.MonkeyPatch
+    world: World, repo: Path, git: str, monkeypatch: pytest.MonkeyPatch, mount: str
 ) -> None:
     projects = world.services.projects
     monkeypatch.setattr(projects, "_git", git)  # The world fixture normally disables Git.
@@ -582,7 +583,7 @@ async def test_parallel_local_chats_write_only_in_their_own_worktrees(
         paths: list[str] = []
         streams: list[StreamingCall] = []
         for tree in trees:
-            base = f"/agent/{tree.id}/local"
+            base = f"/{mount}/{tree.id}/local"
             path = f"{base}/api/sessions/{await new_session(client, base)}"
             stream = studio.stream(
                 f"{path}/messages",
