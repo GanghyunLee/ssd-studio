@@ -66,9 +66,7 @@ export function DbParameters({ sql, values, locked, onChange }: {
   const names = parameterNames(sql);
   const error = parameterError(names);
   if (error) return <p className="ss-db__warning" role="alert">{error}</p>;
-  if (!names.length) return <p className="ss-db__hint">
-    <code>WHERE serial = :serial</code>처럼 값에 <code>:name</code>을 쓰면 입력란이 열립니다. 영문이나 _로 시작하세요.
-  </p>;
+  if (!names.length) return null;
   return <div className="ss-db-parameters" role="group" aria-label="SQL 파라미터">
     {names.map((name) => {
       const { type, value } = getParameter(values, name);

@@ -77,14 +77,14 @@ export function SsdProfilesDialog({ onClose }: { onClose: () => void }) {
     return <ProfileDetail profile={profile} onBack={back} onEdit={() => setView({ page: "edit", profile })} />;
   }
   if (opening) {
-    return <Dialog title="SSD 프로파일 조회" onClose={back}>
+    return <Dialog key={opening} title="SSD 프로파일 조회" onClose={back}>
       {detail.error != null ? <InlineError error={detail.error} onRetry={detail.reload} />
         : <LoadingBlock>응답 규칙을 읽는 중…</LoadingBlock>}
     </Dialog>;
   }
   return (
     <Dialog title="SSD 프로파일 관리" size="lg" onClose={onClose}
-      description="Studio에 저장한 프로파일을 여러 VM에서 재사용할 수 있습니다. 수정과 삭제는 실행 중인 VM에 영향을 주지 않습니다.">
+      description="수정과 삭제는 실행 중인 VM에 영향을 주지 않습니다.">
       <div className="ss-vm-dock__row">
         <Button variant="primary" onClick={() => setView({ page: "capture" })}>로컬 NVMe 수집</Button>
         <Button onClick={() => setView({ page: "edit" })}>규칙으로 만들기</Button>
@@ -187,7 +187,7 @@ function ProfileEditor({ capture, profile, onCancel, onSaved }: EditorProps) {
   if (trace !== null) {
     const back = () => { setTrace(null); setError(null); };
     return (
-      <Dialog title="외부 명령 기록 추가" size="lg" onClose={busy ? () => {} : back}
+      <Dialog key="trace" title="외부 명령 기록 추가" size="lg" onClose={back} closeDisabled={busy}
         description="기록에 보안 데이터가 포함될 수 있습니다. Studio 서버에서만 변환하며 실제 장치에는 명령을 보내지 않습니다."
         footer={<>
           <Button variant="ghost" disabled={busy} onClick={back}>취소</Button>
@@ -213,7 +213,8 @@ function ProfileEditor({ capture, profile, onCancel, onSaved }: EditorProps) {
   return (
     <Dialog size={capture ? "md" : "lg"} title={capture ? "로컬 NVMe 수집" : profile ? "SSD 프로파일 편집" : "SSD 프로파일 만들기"}
       description="프로파일에는 일련번호와 보안 데이터가 포함될 수 있습니다. Studio의 로컬 데이터 폴더에 저장됩니다."
-      onClose={busy ? () => {} : onCancel}
+      onClose={onCancel}
+      closeDisabled={busy}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={onCancel}>취소</Button>
         <Button variant="primary" disabled={!ready} busy={busy} onClick={() => void save()}>{capture ? "수집하고 저장" : "저장"}</Button>

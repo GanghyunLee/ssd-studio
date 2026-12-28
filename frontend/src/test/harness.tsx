@@ -194,12 +194,13 @@ export function terminalFixture(overrides: Partial<Terminal> = {}): Terminal {
 
 export interface StudioRenderOptions {
   routes: Record<string, unknown | RouteHandler>;
+  reactStrictMode?: boolean;
   shell?: Partial<ShellActions>;
   /** Default: `bootstrapFixture` (a Windows server). */
   bootstrap?: Bootstrap;
 }
 
-export function renderStudio(ui: ReactNode, { routes, shell, bootstrap = bootstrapFixture }: StudioRenderOptions) {
+export function renderStudio(ui: ReactNode, { routes, shell, bootstrap = bootstrapFixture, reactStrictMode }: StudioRenderOptions) {
   const session = createSessionState();
   const { fetch, calls } = createFetchMock({
     "GET /api/studio/bootstrap": bootstrap,
@@ -236,6 +237,7 @@ export function renderStudio(ui: ReactNode, { routes, shell, bootstrap = bootstr
         </ToastProvider>
       </PreferencesProvider>
     </StudioDepsProvider>,
+    { reactStrictMode },
   );
   return { ...result, calls, session, shell: shellActions };
 }

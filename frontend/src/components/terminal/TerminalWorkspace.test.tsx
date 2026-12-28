@@ -1,4 +1,4 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
@@ -77,6 +77,21 @@ describe("TerminalWorkspace", () => {
     expect(screen.getByTestId("xterm-t3")).toBeInTheDocument();
     // The banner belongs to the shown terminal only.
     expect(screen.queryByText(/make test/)).not.toBeInTheDocument();
+  });
+
+  it("keeps IME composition in a tab rename and restores tab focus on Escape", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, { routes: routes() });
+    const tab = await screen.findByRole("tab", { name: /PowerShell/ });
+    tab.focus();
+    await user.keyboard("{F2}");
+    const name = screen.getByRole("textbox", { name: "터미널 이름" });
+    fireEvent.change(name, { target: { value: "빌드 중" } });
+    fireEvent.keyDown(name, { key: "Enter", isComposing: true });
+    expect(name).toHaveFocus();
+    expect(name).toHaveValue("빌드 중");
+    await user.keyboard("{Escape}");
+    await waitFor(() => expect(screen.getByRole("tab", { name: /PowerShell/ })).toHaveFocus());
   });
 
   it("keeps sessions of a removed workspace reachable", async () => {
@@ -842,6 +857,7 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(button).toBeDisabled();
     await act(async () => release());
     expect(await screen.findByText("7", { selector: "code" })).toBeVisible();
+    expect(screen.getByText("7", { selector: "code" }).closest('[role="status"]')).toHaveTextContent("실행 종료 · 종료 코드 7");
     expect(screen.getByRole("tab", { name: /내 이름/, selected: true })).toBeInTheDocument();
     expect(screen.getByTestId("xterm-a-ok")).toBe(xterm);
     expect(screen.getByTestId(`xterm-${running.id}`)).toBe(sibling);

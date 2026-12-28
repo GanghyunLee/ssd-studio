@@ -1,5 +1,5 @@
 import { RotateCw, TriangleExclamationPoint } from "lucide-react";
-import { useState, type ReactNode } from "react";
+import { useId, useState, type ReactNode } from "react";
 import { errorMessage, type Disk } from "../../api";
 import type { DiskList } from "../../state/disks";
 import { Button } from "../ui/Button";
@@ -19,11 +19,9 @@ function diskListFailure(list: DiskList | undefined, sshLogin: boolean, requireI
   return `디스크 목록을 가져오지 못했습니다: ${reason.replace(/[.\s]+$/, "")}. ${hint}`;
 }
 
-const shorten = (text: string) => (text.length > 24 ? `${text.slice(0, 23)}…` : text);
-
 export function DiskWarning({ id, children }: { id?: string; children: ReactNode }) {
   return (
-    <p id={id} className="ss-test-devices__notice ss-test-devices__warning">
+    <p id={id} role={id ? "alert" : undefined} className="ss-test-devices__notice ss-test-devices__warning">
       <TriangleExclamationPoint size={12} aria-hidden className="ss-test-devices__notice-icon" />
       {children}
     </p>
@@ -45,19 +43,22 @@ export interface DiskListPanelProps {
 
 /** Disks to pick from (a disk or NVMe controller `path`); a system disk takes a confirming click. */
 export function DiskListPanel({ list, index, devices, locked, requireInventory, onPick, onRefresh, onSshLogin, onSshSettings }: DiskListPanelProps) {
-  const [confirming, setConfirming] = useState<string | null>(null);
+  const [confirmation, setConfirmation] = useState<{ path: string; diskPath: string; version: number } | null>(null);
+  const warningId = useId();
   const inventory = list?.inventory ?? null;
+  // A new inventory can reuse a path for another disk.
+  const confirming = confirmation && confirmation.version === inventory?.version ? confirmation : null;
   const failure = diskListFailure(list, Boolean(onSshLogin), requireInventory);
   const designated = new Set(devices.map(index.key));
 
-  function pickButton(path: string, identified: boolean) {
+  function pickButton(path: string, identified: boolean, diskPath: string) {
     const done = designated.has(index.key(path));
     const unknown = requireInventory && !identified;
-    const asking = confirming === path && !done;
+    const asking = confirming?.diskPath === diskPath && confirming.path === path && !done;
     const label = done ? "지정됨" : unknown ? "식별 정보 없음" : asking ? "그래도 지정" : "지정";
     const pick = () => {
       const system = index.system(path).length > 0;
-      setConfirming(system && !asking ? path : null);
+      setConfirmation(system && !asking && inventory ? { path, diskPath, version: inventory.version } : null);
       if (!system || asking) onPick(path);
     };
     return (
@@ -66,6 +67,7 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
         variant={asking ? "danger" : "secondary"}
         className="ss-test-devices__end"
         aria-label={`${path} ${label}`}
+        aria-describedby={asking ? warningId : undefined}
         disabled={locked || done || unknown}
         onClick={pick}
       >
@@ -75,6 +77,8 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
   }
 
   function row(disk: Disk) {
+    // A controller can be listed under multiple namespaces.
+    const askingPath = confirming?.diskPath === disk.path ? confirming.path : null;
     const by = disk.by_id;
     const parts = disk.partitions.map((part) => {
       const where = [part.drive_letter, ...part.mountpoints].filter(Boolean).join(" ");
@@ -90,21 +94,23 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
               시스템 디스크
             </Badge>
           )}
-          <span className="ss-test-devices__meta" title={disk.wwn ? `WWN ${disk.wwn}` : undefined}>
-            {[describeDisk(disk), formatSize(disk.size), disk.bus, disk.wwn && `WWN ${shorten(disk.wwn)}`]
-              .filter(Boolean)
-              .join(" · ")}
-          </span>
-          {pickButton(disk.path, Boolean(disk.serial || disk.wwn))}
+          {pickButton(disk.path, Boolean(disk.serial || disk.wwn), disk.path)}
         </div>
+        {askingPath === disk.path && <DiskWarning id={warningId}>{SYSTEM_DISK_WARNING}</DiskWarning>}
+        <p className="ss-test-devices__meta" title={disk.wwn ? `WWN ${disk.wwn}` : undefined}>
+          {[describeDisk(disk), formatSize(disk.size), disk.bus, disk.wwn && `WWN ${disk.wwn}`]
+            .filter(Boolean)
+            .join(" · ")}
+        </p>
         {disk.system && disk.system_reasons.length > 0 && (
           <p className="ss-test-devices__meta">근거: {disk.system_reasons.join(", ")}</p>
         )}
-        {by.length > 0 && (
-          <p className="ss-test-devices__row ss-test-devices__meta" title={by.join("\n")}>
-            <code className="ss-test-devices__path">{by[0]}</code>
-            {by.length > 1 && ` 외 ${by.length - 1}개`}
-          </p>
+        {by.length === 1 && <code className="ss-test-devices__path">{by[0]}</code>}
+        {by.length > 1 && (
+          <details className="ss-test-devices__meta">
+            <summary><code>{by[0]}</code> 외 {by.length - 1}개</summary>
+            {by.slice(1).map((path) => <div key={path}><code>{path}</code></div>)}
+          </details>
         )}
         {parts.length > 0 && <p className="ss-test-devices__meta">파티션: {parts.join(", ")}</p>}
         {controllers.map((controller) => (
@@ -113,12 +119,10 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
             <span className="ss-test-devices__meta">
               {["NVMe 컨트롤러", controller.transport, describeDisk(controller)].filter(Boolean).join(" · ")}
             </span>
-            {pickButton(controller.path, Boolean(controller.serial))}
+            {pickButton(controller.path, Boolean(controller.serial), disk.path)}
+            {askingPath === controller.path && <DiskWarning id={warningId}>{SYSTEM_DISK_WARNING}</DiskWarning>}
           </div>
         ))}
-        {[disk.path, ...controllers.map((controller) => controller.path)].includes(confirming ?? "") && (
-          <DiskWarning>{SYSTEM_DISK_WARNING}</DiskWarning>
-        )}
       </li>
     );
   }

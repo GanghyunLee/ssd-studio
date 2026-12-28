@@ -90,7 +90,7 @@ export function DbSourceDialog({ onClose, onCreated, editing }: DbSourceDialogPr
 
   return (
     <Dialog title={editing ? "데이터 소스 편집" : "데이터 소스 등록"}
-      size="md" onClose={() => { if (!request.current) onClose(); }}
+      size="md" onClose={() => { if (!request.current) onClose(); }} closeDisabled={pending !== null}
       description="조회 전용 계정을 사용하세요. Windows에서는 비밀번호를 자격 증명 관리자에 저장합니다."
       footer={<>
         <Button variant="ghost" disabled={pending !== null} onClick={onClose}>취소</Button>

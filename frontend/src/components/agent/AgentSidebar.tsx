@@ -5,7 +5,7 @@ import type {
   RuntimeProviderSwitch,
   SessionSummary,
 } from "@agent-loom/chat-ui";
-import { Bot, ChevronDown, FolderOpen, GitBranchPlus, ListChecks, Settings } from "lucide-react";
+import { Bot, ChevronDown, GitBranchPlus, ListChecks, Settings } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
 import {
@@ -158,7 +158,7 @@ export function providerGroups(
           };
         }),
         preferred: preferredByKind[kind] ?? null,
-        emptyText: local ? "등록된 Local LLM이 없어요. 설정에서 추가하세요." : undefined,
+        emptyText: local ? "등록된 Local LLM 없음" : undefined,
         manage: local ? { label: "Local LLM 관리", onSelect: onManageLocal } : null,
       },
     ];
@@ -529,13 +529,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 
   let placeholder = null;
   if (selected && (!activeWorkspace || !activeProject)) {
-    placeholder = (
-      <EmptyState
-        icon={<FolderOpen size={18} aria-hidden />}
-        title="Workspace를 선택하세요"
-        description="에이전트는 선택한 Workspace의 폴더와 터미널에서 작업합니다. 왼쪽에서 프로젝트를 등록하거나 Workspace를 선택하세요."
-      />
-    );
+    placeholder = <EmptyState compact title="Workspace 미선택" />;
   } else if (selected && !provider) {
     placeholder = <AgentProviderStatus providers={providers} />;
   }
@@ -579,7 +573,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 
   return (
     <aside className="ss-agent" aria-label="에이전트" hidden={hidden}>
-      <AgentPanelHeader kind={provider?.kind} titleRef={titleRef} scopeTitle={activeWorkspace?.path}
+      {(activeWorkspace || tasks.length > 0) && <AgentPanelHeader kind={provider?.kind} titleRef={titleRef} scopeTitle={activeWorkspace?.path}
         navigation={activeWorkspace && provider && activeKey ? conversationNavigation(activeWorkspace, provider, activeKey) : undefined}
         scope={activeWorkspace ? `${activeProject?.name} · ${workspaceLabel(activeWorkspace)}` : undefined}>
         <AgentTasks
@@ -588,7 +582,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
           onShow={showPanel}
           onCreate={canCreate && provider ? () => setCreating({ project: activeProject, provider }) : undefined}
         />
-      </AgentPanelHeader>
+      </AgentPanelHeader>}
       {creating && (
         <CreateWorktreeDialog
           project={creating.project}
@@ -747,10 +741,6 @@ export function AgentProviderStatus({ providers: resource }: { providers: Return
       description={
         <>
           <p>
-            아래 파일에서 Provider를 설정하세요. 저장하면 다시 확인할 때 반영됩니다. Claude는 Claude Code
-            CLI가 설치되어 있어야 합니다.
-          </p>
-          <p>
             <code className="ss-inline-code ss-agent__config-path">{catalog.config_path}</code>
           </p>
           {catalog.error && <p className="ss-agent__config-error">설정 파일 오류: {catalog.error}</p>}
@@ -768,7 +758,7 @@ export function AgentProviderStatus({ providers: resource }: { providers: Return
       }
     >
       <Button size="sm" variant="secondary" icon={<Settings size={13} aria-hidden />} onClick={() => openSettings("providers")}>
-        Provider 상태
+        Provider 설정
       </Button>
       <Button size="sm" variant="ghost" onClick={resource.reload}>
         다시 확인

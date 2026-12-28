@@ -17,14 +17,12 @@ export function AgentPanelHeader({ kind, titleRef, scope, scopeTitle, navigation
       {mouseGestures && <AgentMouseGestures navigation={navigation} />}
       <div className="ss-agent__bar">
         <ProviderIcon kind={kind} size={15} className="ss-agent__bar-icon" />
-        <h2 ref={titleRef} className="ss-agent__title" tabIndex={-1}>에이전트</h2>
+        <h2 ref={titleRef} className="ss-agent__title ss-truncate" tabIndex={-1}
+          aria-label="에이전트" aria-description={typeof scope === "string" ? scope : undefined} title={scopeTitle}>
+          {scope ?? "에이전트"}
+        </h2>
         {children}
       </div>
-      {scope && (
-        <p className="ss-agent__scope" title={scopeTitle}>
-          <span className="ss-truncate">{scope}</span>
-        </p>
-      )}
     </>
   );
 }

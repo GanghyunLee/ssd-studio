@@ -97,8 +97,9 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   return (
     <Dialog
       title={nvme ? "NVMe PCIe 직접 연결 후 시작" : "실제 디스크 연결 후 시작"}
-      description={`${machine.name} · ${target.label} · VM ${machine.machine_id}`}
-      onClose={starting ? () => {} : onClose}
+      description={`${machine.name} · ${target.label} (${target.id}) · VM ${machine.machine_id}`}
+      onClose={onClose}
+      closeDisabled={starting}
       footer={(
         <>
           <Button variant="ghost" onClick={onClose} disabled={starting}>취소</Button>

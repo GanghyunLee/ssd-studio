@@ -164,6 +164,7 @@ export interface ArtifactDeployment {
 export interface ArtifactDeployInput extends ArtifactRunInput {
   workspace_id: string;
   environment_id: string;
+  connection_version?: string;
   path: string;
 }
 

@@ -61,7 +61,7 @@ describe("ArtifactEditor", () => {
 
     const dialog = await screen.findByRole("dialog", { name: "실행 파일 추가" });
     expect(dialog).toHaveTextContent(
-      "빌드 결과물 같은 CLI 실행 파일이나 자주 쓰는 명령을 등록해 두면 + 메뉴에서 새 터미널로 실행할 수 있습니다.",
+      "등록한 항목은 터미널의 + 메뉴에서 실행합니다.",
     );
     expect(dialog).toHaveTextContent("비워 두면 실행할 때 선택된 Workspace 폴더(SSH는 원격 로그인 폴더)입니다.");
     expect(within(dialog).getByRole("radio", { name: "실행 파일 경로" })).toBeChecked();

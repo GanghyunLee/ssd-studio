@@ -95,12 +95,14 @@
 
 .ss-settings-head {
   display: flex;
+  flex-wrap: wrap;
   align-items: flex-start;
   gap: var(--ss-space-3);
 }
 
 .ss-settings-head__text {
   flex: 1;
+  overflow-wrap: anywhere;
   min-width: 0;
 }
 
@@ -117,6 +119,7 @@
 
 .ss-settings-head__actions {
   display: flex;
+  max-width: 100%;
   flex: none;
   flex-wrap: wrap;
   justify-content: flex-end;
@@ -368,25 +371,6 @@
   color: var(--ss-accent);
 }
 
-.ss-settings-choice__text {
-  display: flex;
-  flex-direction: column;
-  min-width: 0;
-}
-
-.ss-settings-choice__label {
-  font-size: var(--ss-text-md);
-  font-weight: 500;
-}
-
-.ss-settings-choice__description {
-  overflow: hidden;
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
-}
-
 .ss-settings-gestures {
   display: grid;
   gap: var(--ss-space-2);
@@ -607,6 +591,12 @@
   margin: 0;
   min-width: 0;
   overflow-wrap: anywhere;
+}
+
+#ss-settings-roadmap {
+  cursor: pointer;
+  font-weight: 600;
+  padding-block: var(--ss-space-1);
 }
 
 .ss-settings-roadmap__stage {

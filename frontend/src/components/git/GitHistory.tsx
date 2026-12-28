@@ -1,8 +1,9 @@
 import { useEffect, useMemo, useRef, useState } from "react";
-import { errorMessage, type Workspace } from "../../api";
+import type { Workspace } from "../../api";
 import type { DiffSelection, GitCommit, GitDiff, GitRef, GitStatus } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
+import { InlineError } from "../ui/Feedback";
 import type { Run } from "./GitActions";
 import { type GitReadCache, startGitRead } from "./gitReads";
 
@@ -54,10 +55,10 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
   const filtered = state.commits.map((c, i) => ({ c, i, refs: labels.get(c.oid) ?? [] })).filter(({ c, refs }) =>
     [c.subject, c.author, c.oid, ...refs.map((ref) => ref.name)].join(" ").toLowerCase().includes(query.toLowerCase()));
   return <div className="gs-list">
-    <input className="gs-filter" type="search" placeholder="불러온 커밋에서 메시지, 작성자, 참조, SHA 검색"
+    <input className="gs-filter" type="search" placeholder="커밋 필터 · 메시지, 작성자, 참조, SHA" title="불러온 커밋에서 검색"
       aria-label="커밋 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
     <div className="gs-scroll">
-      {filtered.map(({ c, i, refs }) => <div className="gs-commit" key={c.oid}
+      {filtered.map(({ c, i, refs }, index) => <div className="gs-commit" key={c.oid}
         ref={oid === c.oid ? selected : undefined} data-active={oid === c.oid}>
         {!query && rows[i]}
         {c.oid === state.head && <b>HEAD</b>}
@@ -72,11 +73,23 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
           {refs.length > 2 && <small>+{refs.length - 2}</small>}
         </span>}
         <button className="gs-grow gs-commit-select" aria-pressed={oid === c.oid} onClick={() => select(c.oid)}
+          onKeyDown={(event) => {
+            if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
+            if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
+            event.preventDefault();
+            const row = event.currentTarget.parentElement;
+            const down = event.key === "ArrowDown";
+            const next = filtered[index + (down ? 1 : -1)];
+            if (!next) return;
+            select(next.c.oid);
+            const sibling = down ? row?.nextElementSibling : row?.previousElementSibling;
+            sibling?.querySelector<HTMLButtonElement>(".gs-commit-select")?.focus();
+          }}
           title={[c.subject, c.author + " · " + c.date, c.oid, ...refs.map((r) => r.name)].join("\n")}>{c.subject}</button>
         <span className="gs-author">{c.author}</span>
         <time>{c.date.slice(0, 10)}</time><code>{c.oid.slice(0, 7)}</code>
       </div>)}
-      {!filtered.length && <div className="gs-empty">{query ? "검색 결과 없음" : "아직 커밋이 없습니다."}</div>}
+      {!filtered.length && <div className="gs-empty">{query ? "검색 결과 없음" : "커밋 없음"}</div>}
       {state.more && (limit < 2000 ? <Button size="sm" variant="ghost" disabled={busy} onClick={more}>이전 커밋 더 보기</Button>
         : <div className="gs-empty">최근 2,000개 커밋을 표시합니다.</div>)}
     </div>
@@ -90,7 +103,8 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
 }) {
   const api = useApi();
   const [data, setData] = useState(() => cache.get(cacheKey));
-  const [error, setError] = useState("");
+  const [error, setError] = useState<unknown>(null);
+  const [retry, setRetry] = useState(0);
   const { path, oid, kind } = selection;
   const { id, project_id } = workspace;
   useEffect(() => {
@@ -100,13 +114,13 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
       return;
     }
     if (busy) return;
-    setError("");
+    setError(null);
     return startGitRead(
       (signal) => cache.read(cacheKey, (s) => api.gitDiff(workspace, repo, { kind, path, oid }, s), signal),
       setData,
-      (e) => setError(errorMessage(e)),
+      (e) => setError(e),
     );
-  }, [api, id, project_id, repo, kind, path, oid, cache, cacheKey, busy, data]);
+  }, [api, id, project_id, repo, kind, path, oid, cache, cacheKey, busy, data, retry]);
   const lines = data?.patch.split("\n") ?? [];
   let hunkIndex = 0;
   let oldLine = 0;
@@ -125,7 +139,12 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
         <Button size="sm" disabled={busy || !canChangeHead || !oid} onClick={() => ask("reset", oid)}>리셋</Button>
       </>}
     </div>
-    {error ? <div role="alert" className="gs-empty">{error}</div> : !data ? <div className="gs-empty">변경 읽는 중…</div> : <>
+    {error != null ? (
+      <div className="gs-scroll">
+        <InlineError title="변경분을 읽지 못했습니다" error={error}
+          onRetry={busy ? undefined : () => setRetry((attempt) => attempt + 1)} />
+      </div>
+    ) : !data ? <div className="gs-empty">변경 읽는 중…</div> : <>
       {data.message && <div className="gs-message">{data.message}</div>}
       <div className="gs-diff">
         {!!data.files.length && <div className="gs-paths">
@@ -150,7 +169,7 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
               {line + "\n"}</span>;
           })}
             {lines.length > 10000 && "처음 10,000줄만 표시합니다."}</pre>
-            : <div className="gs-empty">표시할 텍스트 차이가 없습니다.</div>}
+            : <div className="gs-empty">텍스트 차이 없음</div>}
         </div>
       </div>
     </>}

@@ -182,10 +182,14 @@ function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onC
     setPosition({ top, left });
   }, [anchor, align, point]);
 
-  useEffect(() => {
+  useLayoutEffect(() => {
+    if (!position) return;
     const firstItem = menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]:not([aria-disabled="true"])') ??
       menuRef.current?.querySelector<HTMLElement>('[role="menuitem"]');
-    firstItem?.focus();
+    (firstItem ?? menuRef.current)?.focus();
+  }, [position]);
+
+  useEffect(() => {
     function handlePointer(event: MouseEvent) {
       const target = event.target as Node;
       if (menuRef.current?.contains(target) || anchor.current?.contains(target)) return;
@@ -229,7 +233,8 @@ function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onC
         onClose(true);
         break;
       case "Tab":
-        onClose(false);
+        // Resume native tab order from the trigger, not the portal at the end of the document.
+        onClose(true);
         break;
     }
   }
@@ -241,6 +246,7 @@ function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onC
       ref={menuRef}
       id={id}
       role="menu"
+      tabIndex={-1}
       aria-label={label}
       className="ss-menu"
       style={position ? { top: position.top, left: position.left } : { visibility: "hidden", top: 0, left: 0 }}

@@ -38,7 +38,6 @@ export function EnvironmentsSettings() {
     <>
       <SettingsHeader
         title="실행 환경"
-        description="이 PC의 PowerShell, CMD, Git Bash, WSL 배포판과 등록한 SSH 호스트입니다. 셸이나 WSL 배포판을 새로 설치했다면 다시 탐지하세요."
         actions={
           <Button
             size="sm"
@@ -72,7 +71,6 @@ export function EnvironmentsSettings() {
           compact
           icon={<Server size={18} aria-hidden />}
           title="탐지된 실행 환경이 없습니다"
-          description="PowerShell, CMD, Git Bash, WSL 배포판과 등록한 SSH 호스트가 여기에 나타납니다."
         />
       )}
       {groups.map((group) => (

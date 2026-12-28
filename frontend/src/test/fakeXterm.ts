@@ -55,7 +55,11 @@ export class Terminal {
     return { dispose: () => undefined };
   }
 
-  attachCustomKeyEventHandler(): void {}
+  keyHandler?: (event: KeyboardEvent) => boolean;
+
+  attachCustomKeyEventHandler(handler: (event: KeyboardEvent) => boolean): void {
+    this.keyHandler = handler;
+  }
 
   hasSelection(): boolean {
     return false;

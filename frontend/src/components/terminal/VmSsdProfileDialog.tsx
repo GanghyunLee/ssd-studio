@@ -49,7 +49,8 @@ export function VmSsdProfileDialog({ machine, target, available, onClose, onStar
 
   return (
     <Dialog title="SSD 프로파일 연결 후 시작" description={`${machine.name} · ${target.label} · VM ${machine.machine_id}`}
-      onClose={busy ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       footer={<>
         <Button variant="ghost" disabled={busy} onClick={onClose}>취소</Button>
         <Button variant="primary" disabled={!available || !selected || !confirmed} busy={busy}

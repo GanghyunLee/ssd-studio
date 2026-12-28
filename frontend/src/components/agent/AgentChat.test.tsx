@@ -1479,7 +1479,7 @@ describe("AgentChat", () => {
       },
     );
     const input = await screen.findByRole("textbox", { name: "메시지 입력" });
-    expect(input).toHaveAttribute("placeholder", "에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈");
+    expect(input).toHaveAttribute("placeholder", "작업 요청 · / 명령 · Shift+Enter 줄바꿈");
 
     await user.type(input, "안녕{Enter}");
     const sent = await waitFor(() => {

@@ -2,7 +2,7 @@
 
 .ss-terminals {
   --ss-agent-banner-height: 36px;
-  --ss-pc-width: clamp(152px, 26%, 220px);
+  --ss-pc-width: clamp(152px, 23%, 200px);
 
   position: relative;
   container-type: inline-size;
@@ -213,7 +213,7 @@
   min-width: 0;
   border: 0;
   border-radius: var(--ss-radius);
-  padding: 7px;
+  padding: 5px 6px;
   background: transparent;
   text-align: left;
   font-size: var(--ss-text-sm);
@@ -233,8 +233,7 @@
 .ss-pcs__count {
   min-width: 20px;
   padding: 0 5px;
-  border-radius: 10px;
-  background: var(--ss-bg-raised);
+  color: var(--ss-text-muted);
   text-align: center;
   font-variant-numeric: tabular-nums;
   font-size: var(--ss-text-xs);
@@ -301,11 +300,7 @@
   min-width: 0;
   align-items: stretch;
   overflow-x: auto;
-  scrollbar-width: none;
-}
-
-.ss-tabs__list::-webkit-scrollbar {
-  display: none;
+  scrollbar-width: thin;
 }
 
 .ss-tab {
@@ -551,6 +546,7 @@
  */
 .ss-terminal-layer {
   position: absolute;
+  container-type: inline-size;
   inset: 0;
   display: flex;
   flex-direction: column;
@@ -573,14 +569,18 @@
 /*
  * Fixed height, no height transition: the terminal is refitted once, in the same frame (see the
  * leading-edge fit in TerminalView), and xterm keeps the cursor row in place while rows are
- * added or removed, so the text does not slide. Only the banner content fades in.
+ * added or removed, so the text does not slide. Allow extra lines for authentication prompts.
  */
 .ss-agent-slot[data-open] {
-  height: var(--ss-agent-banner-height);
+  min-height: var(--ss-agent-banner-height);
+  max-height: 40%;
+  overflow-y: auto;
 }
 
 .ss-exited-slot[data-open] {
   min-height: 40px;
+  max-height: 40%;
+  overflow-y: auto;
 }
 
 .ss-terminal-layer[data-shown] {
@@ -628,10 +628,16 @@
   background: var(--ss-bg-raised);
   color: var(--ss-text);
   font-size: var(--ss-text-sm);
-  white-space: nowrap;
+  overflow-wrap: anywhere;
+}
+
+.ss-terminal-password code {
+  flex-basis: 100%;
+  user-select: text;
 }
 
 .ss-terminal-password label {
+  flex-wrap: wrap;
   display: flex;
   align-items: center;
   gap: 8px;
@@ -640,6 +646,7 @@
 
 .ss-terminal-password input[type=password] {
   width: 15rem;
+  max-width: 100%;
   min-width: 0;
 }
 
@@ -653,10 +660,12 @@
   align-items: center;
   gap: 8px;
   padding: 5px 12px;
-  border-radius: 14px;
-  font-size: var(--ss-text-xs);
+  width: max-content;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
+  border-radius: var(--ss-radius);
+  font-size: var(--ss-text-sm);
   transform: translateX(-50%);
-  white-space: nowrap;
   animation: ss-fade-in 120ms var(--ss-ease);
 }
 
@@ -678,7 +687,12 @@
   background: var(--ss-bg-raised);
   box-shadow: var(--ss-shadow-pop);
   color: var(--ss-text-muted);
-  text-overflow: ellipsis;
+}
+
+.ss-terminal-view__connection + .ss-terminal-view__rejected,
+.ss-terminal-password ~ .ss-terminal-view__connection {
+  top: 12px;
+  bottom: auto;
 }
 
 /* ---- Agent control banner --------------------------------------------------------------- */
@@ -687,18 +701,16 @@
   display: flex;
   align-items: center;
   gap: 8px;
-  height: var(--ss-agent-banner-height);
-  padding: 0 6px 0 12px;
+  min-height: var(--ss-agent-banner-height);
+  padding: 4px 6px 4px 10px;
   border-bottom: 1px solid var(--ss-accent-border);
   background: color-mix(in srgb, var(--ss-bg-raised) 88%, var(--ss-accent));
   font-size: var(--ss-text-sm);
-  animation: ss-banner-in 180ms var(--ss-ease);
 }
 
 .ss-agent-banner[data-done] {
   border-bottom-color: var(--ss-border);
   background: var(--ss-bg-raised);
-  animation: none;
 }
 
 .ss-agent-banner[data-done] .ss-agent-banner__icon {
@@ -710,19 +722,20 @@
   font-weight: 400;
 }
 
-@keyframes ss-banner-in {
-  from {
-    opacity: 0;
-  }
+.ss-agent-banner[role="alert"] .ss-agent-banner__text {
+  white-space: normal;
+  overflow-wrap: anywhere;
 }
 
-.ss-agent-banner__pulse {
-  flex: none;
-  width: 7px;
-  height: 7px;
-  border-radius: 50%;
-  background: var(--ss-accent);
-  animation: ss-pulse 1.4s ease-in-out infinite;
+@container (max-width: 440px) {
+  .ss-agent-banner {
+    flex-wrap: wrap;
+    gap: 4px;
+  }
+
+  .ss-agent-banner__text {
+    flex: 1 0 calc(100% - 20px);
+  }
 }
 
 .ss-agent-banner__icon {
@@ -759,6 +772,8 @@
 
 .ss-terminal-exited {
   display: flex;
+  flex-wrap: wrap;
+  overflow-wrap: anywhere;
   align-items: center;
   gap: 8px;
   min-height: 40px;
@@ -771,11 +786,11 @@
 
 .ss-terminal-exited__icon {
   flex: none;
-  color: var(--ss-danger);
+  color: var(--ss-text-muted);
 }
 
-.ss-terminal-exited__icon[data-ok] {
-  color: var(--ss-text-subtle);
+.ss-terminal-exited__icon[data-failed] {
+  color: var(--ss-danger);
 }
 
 .ss-terminal-exited code {
@@ -802,6 +817,7 @@
   display: inline-flex;
   align-items: center;
   gap: 7px;
+  max-width: 100%;
   height: 32px;
   padding: 0 10px;
   border: 1px solid var(--ss-border-strong);
@@ -809,6 +825,13 @@
   background: var(--ss-surface);
   color: var(--ss-text);
   font-size: var(--ss-text-md);
+}
+
+.ss-quickstart__label {
+  min-width: 0;
+  overflow: hidden;
+  text-overflow: ellipsis;
+  white-space: nowrap;
 }
 
 .ss-quickstart svg {
@@ -853,7 +876,7 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  padding: 7px 12px;
+  padding: 5px 10px;
   border-bottom: 1px solid var(--ss-border);
   font-size: var(--ss-text-sm);
   white-space: nowrap;
@@ -864,7 +887,8 @@
   align-items: center;
   gap: 6px;
   margin: 0;
-  max-width: 100%;
+  min-width: 0;
+  flex: 1 1 160px;
   font-size: inherit;
 }
 
@@ -886,9 +910,10 @@
   flex: 1;
   align-content: start;
   grid-template-columns: minmax(0, 1fr);
-  gap: 12px;
+  gap: 8px;
   min-height: 0;
-  padding: 16px;
+  padding: 10px 12px;
+  overflow-wrap: anywhere;
   overflow: auto;
   background: var(--ss-bg-raised);
   font-size: var(--ss-text-sm);
@@ -896,7 +921,7 @@
 
 .ss-vm-dock__header h2 {
   margin: 0 0 4px;
-  font-size: 16px;
+  font-size: var(--ss-text-lg);
 }
 
 .ss-vm-dock__profiles {
@@ -991,7 +1016,7 @@
   align-items: center;
   justify-content: space-between;
   gap: 6px 12px;
-  padding: 10px 12px;
+  padding: 7px 9px;
 }
 
 article.ss-vm-list__item {
@@ -1107,8 +1132,9 @@ label.ss-vm-disk-summary:has(input:checked) {
 .ss-test-devices {
   display: flex;
   flex-direction: column;
-  gap: 8px;
-  padding: 8px 12px;
+  gap: 5px;
+  padding: 6px 10px;
+  overflow-wrap: anywhere;
   font-size: var(--ss-text-sm);
 }
 
@@ -1129,10 +1155,13 @@ label.ss-vm-disk-summary:has(input:checked) {
 }
 
 .ss-test-devices__empty,
-.ss-test-devices__locked,
 .ss-test-devices__meta {
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-xs);
+  margin: 0;
+  color: var(--ss-text-muted);
+}
+
+.ss-test-devices__meta summary {
+  cursor: pointer;
 }
 
 .ss-test-devices__list {
@@ -1148,10 +1177,10 @@ label.ss-vm-disk-summary:has(input:checked) {
 .ss-test-devices__chip {
   display: inline-flex;
   min-width: 0;
-  max-width: 280px;
+  max-width: 100%;
   align-items: center;
   gap: 2px;
-  height: 22px;
+  min-height: 24px;
   padding: 0 2px 0 7px;
   border: 1px solid color-mix(in srgb, var(--ss-warning) 50%, transparent);
   border-radius: var(--ss-radius-sm);
@@ -1160,11 +1189,9 @@ label.ss-vm-disk-summary:has(input:checked) {
 
 .ss-test-devices__path {
   min-width: 0;
-  overflow: hidden;
   font-family: var(--ss-font-mono);
-  font-size: var(--ss-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: inherit;
+  user-select: text;
 }
 
 .ss-test-devices__remove {
@@ -1214,20 +1241,16 @@ label.ss-vm-disk-summary:has(input:checked) {
 
 .ss-test-devices__disks {
   flex-direction: column;
-  gap: 6px;
+  gap: 0;
+  user-select: text;
 }
 
 .ss-test-devices__disk {
   display: flex;
   flex-direction: column;
-  gap: 3px;
-  padding: 6px 8px;
-  border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius-sm);
-}
-
-.ss-test-devices__warning {
-  color: var(--ss-warning);
+  gap: 2px;
+  padding: 6px 0;
+  border-top: 1px solid var(--ss-border);
 }
 
 .ss-test-devices__notice {
@@ -1238,6 +1261,10 @@ label.ss-vm-disk-summary:has(input:checked) {
   color: var(--ss-text-muted);
   font-size: var(--ss-text-xs);
   line-height: 1.4;
+}
+
+.ss-test-devices__warning {
+  color: var(--ss-warning);
 }
 
 .ss-test-devices__notice-icon {

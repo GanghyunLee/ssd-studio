@@ -5,6 +5,22 @@ import { expect, it, vi } from "vitest";
 import { renderStudio } from "../../test/harness";
 import { WorkspaceFileEditor } from "./WorkspaceFileEditor";
 
+it("distinguishes identically named files before selecting or closing a tab", async () => {
+  const paths = ["input/main.c", "output/main.c", "main.c"];
+  const close = vi.fn();
+  renderStudio(<WorkspaceFileEditor visible onSelect={() => {}} onClose={close} onReturn={() => {}}
+    tabs={{ projectId: "p1", workspaceId: "w1", activePath: paths[0]!, paths }} />, {
+    routes: { "GET /api/studio/projects/p1/workspaces/w1/file": ({ url }: { url: URL }) => ({
+      path: url.searchParams.get("path"), text: "source", version: "1",
+    }) },
+  });
+  expect(await screen.findByRole("tab", { name: "input/main.c" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "output/main.c" })).toBeVisible();
+  expect(screen.getByRole("tab", { name: "main.c" })).toBeVisible();
+  await userEvent.setup().click(screen.getByRole("button", { name: "output/main.c 닫기" }));
+  expect(close).toHaveBeenCalledWith("output/main.c");
+});
+
 it("previews the current Markdown draft and keeps the view and source for each tab", async () => {
   const user = userEvent.setup();
   const markdownPath = "docs/Guide.MD";

@@ -47,16 +47,19 @@ export function GitChanges({ name, state, selection, select, run, ask, enter, dr
         const visible = files.filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()));
         return <section key={kind}>
           <div className="gs-section">
-            <strong className="gs-grow">{work ? "작업 폴더" : "스테이징됨"} · {files.length}</strong>
+            <strong className="gs-grow">{work ? "작업 폴더" : "스테이징됨"} · {filter && visible.length + "/"}{files.length}</strong>
             <Button size="sm" variant="ghost" disabled={busy || conflict || !files.length || !!filter}
+              title={filter ? "전체 적용 전 파일 필터를 지우세요." : undefined}
               onClick={() => run(work ? "stage-all" : "unstage-all")}>{work ? "모두 스테이징" : "모두 해제"}</Button>
           </div>
           {visible.length === 0 && <div className="gs-empty">{filter ? "일치하는 파일 없음" : work ? "미반영 변경 없음" : "스테이징한 파일 없음"}</div>}
           {visible.map((file) => {
             const module = state.modules.find((item) => item.path === file.path);
             const internalOnly = work && module?.dirty && module.index === module.head;
-            return <div key={file.path} className="gs-file" data-active={selection?.path === file.path && selection.kind === kind}>
-              <button className="gs-pick" title={file.path} onClick={() => select({ kind, path: file.path })}>
+            const active = selection?.path === file.path && selection.kind === kind;
+            return <div key={file.path} className="gs-file" data-active={active}>
+              <button className="gs-pick" title={file.path} aria-pressed={active}
+                onClick={() => select({ kind, path: file.path })}>
                 <b data-code={file[kind]}>{file[kind]}</b><span className="gs-grow">{file.path}</span>
               </button>
               {module?.head && <Button size="sm" variant="ghost" onClick={() => enter(file.path)} disabled={busy}>
@@ -78,9 +81,13 @@ export function GitChanges({ name, state, selection, select, run, ask, enter, dr
     <div className="gs-compose">
       {conflict && <span className="gs-warn">충돌 파일을 해결한 뒤 + 버튼으로 스테이징하세요.</span>}
       {!state.branch && <span className="gs-warn">HEAD가 분리돼 있습니다. 커밋을 유지하려면 브랜치를 만드세요.</span>}
-      <textarea rows={4} aria-label="커밋 메시지" value={draft} disabled={writing}
+      <textarea rows={3} aria-label="커밋 메시지" aria-keyshortcuts="Control+Enter Meta+Enter" value={draft} disabled={writing}
         placeholder="커밋 메시지  ·  Ctrl + Enter" onChange={(e) => onDraft(e.target.value)}
-        onKeyDown={(e) => { if ((e.ctrlKey || e.metaKey) && e.key === "Enter" && !e.nativeEvent.isComposing) commit(); }} />
+        onKeyDown={(e) => {
+            if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+            e.preventDefault();
+            if (!e.repeat) commit();
+          }} />
       <div className="gs-row">
         <label className="gs-grow"><input type="checkbox" checked={amend} disabled={!!state.operation || !state.head || busy}
           onChange={(e) => setAmend(e.target.checked)} /> 마지막 커밋 수정</label>

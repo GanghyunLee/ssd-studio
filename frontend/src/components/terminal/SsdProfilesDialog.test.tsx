@@ -40,6 +40,16 @@ function button(name: string) {
   return screen.findByRole("button", { name });
 }
 
+it("keeps keyboard focus inside the dialog while loading rules", async () => {
+  const { user } = setup({ [`GET ${base}/${ref.id}`]: () => new Promise(() => {}) });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙 보기"));
+  const loading = screen.getByRole("dialog", { name: "SSD 프로파일 조회" });
+  expect(within(loading).getByRole("button", { name: "닫기" })).toHaveFocus();
+  await user.keyboard("{Escape}");
+  expect(await button("규칙으로 만들기")).toBeVisible();
+});
+
 it("browses saved rules, checks commands independently and protects edits and deletes with revisions", async () => {
   const { user, calls } = setup({
     [`POST ${base}/${ref.id}/replay`]: () => calls.filter((c) => c.method === "POST").length === 1

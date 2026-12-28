@@ -105,8 +105,6 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
         <dd>
           {bootstrap.host.hostname} <span className="ss-muted">· {bootstrap.host.os}</span>
         </dd>
-        <dt>버전</dt>
-        <dd className="ss-mono">{bootstrap.version}</dd>
       </dl>
 
       <section className="ss-settings-group" aria-labelledby="ss-settings-features">
@@ -123,7 +121,7 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
                 {bootstrap.features[key] ? (
                   <Badge tone="success">사용 가능</Badge>
                 ) : (
-                  <Badge tone="subtle">미구현</Badge>
+                  <Badge tone="subtle">사용 불가</Badge>
                 )}
               </div>
             </li>
@@ -132,33 +130,33 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
       </section>
 
       {!dev && <section className="ss-settings-group" aria-labelledby="ss-settings-roadmap">
-        <h4 id="ss-settings-roadmap" className="ss-settings-group__title">
-          로드맵
-        </h4>
-        <ol className="ss-settings-card ss-settings-list">
-          {ROADMAP.map((item) => {
-            const unavailable = (item.stage === 5 && !bootstrap.features.vm)
-              || (item.stage === 4 && !bootstrap.features.freeze_dry);
-            const status = unavailable ? "planned" : item.status;
-            return (
-              <li key={item.stage} className="ss-settings-row" data-unavailable={status === "planned" || undefined}>
-                <div className="ss-settings-row__main">
-                  <div className="ss-settings-row__title">
-                    <span className="ss-settings-roadmap__stage">{item.stage}</span>
-                    <span className="ss-truncate">{item.title}</span>
+        <details>
+          <summary id="ss-settings-roadmap">로드맵</summary>
+          <ol className="ss-settings-card ss-settings-list">
+            {ROADMAP.map((item) => {
+              const unavailable = (item.stage === 5 && !bootstrap.features.vm)
+                || (item.stage === 4 && !bootstrap.features.freeze_dry);
+              const status = unavailable ? "planned" : item.status;
+              return (
+                <li key={item.stage} className="ss-settings-row" data-unavailable={status === "planned" || undefined}>
+                  <div className="ss-settings-row__main">
+                    <div className="ss-settings-row__title">
+                      <span className="ss-settings-roadmap__stage">{item.stage}</span>
+                      <span className="ss-truncate">{item.title}</span>
+                    </div>
+                    <div className="ss-settings-row__meta">{item.summary}</div>
+                    {item.remaining && status !== "planned" && (
+                      <div className="ss-settings-row__meta">남은 작업 · {item.remaining}</div>
+                    )}
                   </div>
-                  <div className="ss-settings-row__meta">{item.summary}</div>
-                  {item.remaining && status !== "planned" && (
-                    <div className="ss-settings-row__meta">남은 작업 · {item.remaining}</div>
-                  )}
-                </div>
-                <div className="ss-settings-row__actions">
-                  <Badge tone={ROADMAP_STATUS[status].tone}>{ROADMAP_STATUS[status].label}</Badge>
-                </div>
-              </li>
-            );
-          })}
-        </ol>
+                  <div className="ss-settings-row__actions">
+                    <Badge tone={ROADMAP_STATUS[status].tone}>{ROADMAP_STATUS[status].label}</Badge>
+                  </div>
+                </li>
+              );
+            })}
+          </ol>
+        </details>
       </section>}
 
       <SettingsNotice icon={<ShieldExclamationPoint size={14} aria-hidden />}>

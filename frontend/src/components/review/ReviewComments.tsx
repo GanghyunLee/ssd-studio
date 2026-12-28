@@ -19,7 +19,7 @@ export function ReviewComments({ comments, selected, loading, onToggle, onEdit, 
       <EmptyState
         icon={<MessageSquare size={20} aria-hidden />}
         title="검토 코멘트가 없습니다"
-        description="변경 파일의 추가·삭제 줄에서 코멘트를 남길 수 있습니다."
+        description="변경 파일에서 추가·삭제 줄 옆의 코멘트 버튼을 누르세요."
       />
     );
   }
@@ -88,7 +88,7 @@ export function ReviewCommentDialog({ editor, onSave, onConflict, onClose }: {
     } catch (caught) {
       if (editor.kind === "new" && caught instanceof ApiError && caught.code === "stale_review_comment") {
         setConflict(true);
-        setError(new Error("대상 줄이 바뀌었습니다. 변경분에서 새 대상 줄을 선택해 주세요."));
+        setError(new Error("대상 줄이 바뀌었습니다. 변경분에서 줄을 다시 선택하세요."));
         onConflict();
       } else {
         setError(caught);
@@ -101,12 +101,13 @@ export function ReviewCommentDialog({ editor, onSave, onConflict, onClose }: {
   return (
     <Dialog
       title={editor.kind === "edit" ? "코멘트 수정" : "줄 코멘트 추가"}
-      onClose={busy ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       initialFocusRef={input}
       footer={
         <>
           <Button variant="ghost" disabled={busy} onClick={onClose}>{conflict ? "닫기" : "취소"}</Button>
-          <Button form="ss-review-comment-form" type="submit" variant="primary" busy={busy} disabled={!body.trim() || conflict}>
+          <Button form="ss-review-comment-form" type="submit" title="저장 (Ctrl+Enter / Cmd+Enter)" variant="primary" busy={busy} disabled={!body.trim() || conflict}>
             저장
           </Button>
         </>
@@ -121,7 +122,15 @@ export function ReviewCommentDialog({ editor, onSave, onConflict, onClose }: {
         <pre className="ss-review-context">{anchor.context}</pre>
         <label className="ss-field">
           <span className="ss-field__label">코멘트</span>
-          <textarea ref={input} className="ss-textarea" rows={4} value={body} disabled={busy} onChange={(event) => setBody(event.target.value)} />
+          <textarea ref={input} className="ss-textarea" rows={4} value={body} disabled={busy}
+            aria-keyshortcuts="Control+Enter Meta+Enter"
+            onChange={(event) => setBody(event.target.value)}
+            onKeyDown={(event) => {
+              if (event.key !== "Enter" || !(event.ctrlKey || event.metaKey)) return;
+              if (event.nativeEvent.isComposing || event.keyCode === 229) return;
+              event.preventDefault();
+              if (!event.repeat) event.currentTarget.form?.requestSubmit();
+            }} />
         </label>
         {error != null && <InlineError error={error} />}
       </form>

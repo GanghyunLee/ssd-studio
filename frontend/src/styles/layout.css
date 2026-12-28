@@ -147,9 +147,21 @@
   font-size: var(--ss-text-2xs);
 }
 
-.ss-breadcrumb__empty {
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-sm);
+@media (max-width: 1100px) {
+  .ss-studio-tabs__suffix, .ss-target__label {
+    display: none;
+  }
+}
+
+@media (max-width: 900px) {
+  .ss-topbar {
+    gap: var(--ss-space-1);
+    padding-inline: var(--ss-space-1);
+  }
+
+  .ss-studio-tabs button > svg {
+    display: none;
+  }
 }
 
 .ss-topbar__spacer {
@@ -164,7 +176,7 @@
   height: 24px;
   padding: 0 8px;
   border: 1px solid color-mix(in srgb, var(--ss-warning) 40%, transparent);
-  border-radius: 12px;
+  border-radius: var(--ss-radius-sm);
   background: var(--ss-warning-soft);
   color: var(--ss-warning);
   font-size: var(--ss-text-xs);
@@ -174,6 +186,7 @@
 .ss-target {
   display: flex;
   min-width: 0;
+  max-width: 38vw;
   align-items: center;
   gap: 6px;
   padding: 0 var(--ss-space-2);
@@ -187,6 +200,7 @@
 }
 
 .ss-target__none {
+  white-space: nowrap;
   color: var(--ss-text-subtle);
   font-size: var(--ss-text-sm);
 }
@@ -388,6 +402,7 @@
 }
 
 .ss-path-line {
+  display: block;
   margin-top: var(--ss-space-2);
   padding: 4px 8px;
   overflow: hidden;

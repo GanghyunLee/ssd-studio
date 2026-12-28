@@ -1,4 +1,4 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, vi } from "vitest";
 import { jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
@@ -29,6 +29,32 @@ function baseRoutes() {
 }
 
 describe("ProjectSidebar", () => {
+  it("does not repeat the empty action while adding and restores focus on Escape", async () => {
+    const user = userEvent.setup();
+    renderStudio(<ProjectSidebar hidden={false} />, { routes: { "GET /api/studio/projects": [] } });
+    await user.click(await screen.findByText("프로젝트 추가"));
+    expect(screen.queryByText("등록된 프로젝트 없음")).toBeNull();
+    expect(screen.getByLabelText("폴더 경로")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByLabelText("프로젝트 추가")).toHaveFocus();
+  });
+
+  it("waits for IME completion and submits a rename only once on Enter followed by blur", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<ProjectSidebar hidden={false} />, { routes: {
+      ...baseRoutes(), "PATCH /api/studio/projects/p1": () => new Promise(() => {}),
+    } });
+    await user.click(await screen.findByRole("button", { name: "firmware 작업" }));
+    await user.click(screen.getByRole("menuitem", { name: /이름 변경/ }));
+    const input = screen.getByLabelText("프로젝트 이름");
+    fireEvent.change(input, { target: { value: "펌웨어" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(input).not.toHaveAttribute("readonly");
+    fireEvent.keyDown(input, { key: "Enter" });
+    fireEvent.blur(input);
+    await waitFor(() => expect(calls.filter((call) => call.method === "PATCH")).toHaveLength(1));
+  });
+
   it("shows projects with their workspaces and status flags, and selects a workspace", async () => {
     const user = userEvent.setup();
     renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });

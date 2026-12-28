@@ -66,6 +66,7 @@ it.each([
   await user.click(await screen.findByRole("button", { name: "테스트 VM 실제 디스크 연결 후 시작" }));
   const dialog = screen.getByRole("dialog", { name: "실제 디스크 연결 후 시작" });
   expect(dialog).toHaveTextContent(`${machine.name} · ${target.label}`);
+  expect(dialog).toHaveTextContent(`(${target.id}) · VM ${machine.machine_id}`);
   const select = await within(dialog).findByRole("checkbox", { name: /테스트 SSD · S\/N LAB-123 · 512.0 GB/ });
   expect(within(dialog).getByRole("checkbox", { name: /시스템 디스크/ })).toBeDisabled();
   expect(select.closest("label")).toHaveTextContent(disk.path);

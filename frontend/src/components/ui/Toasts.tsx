@@ -69,12 +69,17 @@ export function ToastProvider({ children }: { children: ReactNode }) {
 }
 
 function ToastView({ toast, onDismiss }: { toast: Toast; onDismiss: (id: number) => void }) {
+  const [hovered, setHovered] = useState(false);
+  const [focused, setFocused] = useState(false);
   useEffect(() => {
+    if (hovered || focused) return;
     const timer = setTimeout(() => onDismiss(toast.id), TOAST_MS);
     return () => clearTimeout(timer);
-  }, [toast.id, onDismiss]);
+  }, [toast.id, onDismiss, hovered, focused]);
   return (
-    <div className={`ss-toast ss-toast--${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"}>
+    <div className={`ss-toast ss-toast--${toast.tone}`} role={toast.tone === "error" ? "alert" : "status"}
+      onMouseEnter={() => setHovered(true)} onMouseLeave={() => setHovered(false)}
+      onFocus={() => setFocused(true)} onBlur={() => setFocused(false)}>
       {toast.tone === "error" ? (
         <TriangleExclamationPoint size={14} aria-hidden className="ss-toast__icon" />
       ) : (

@@ -32,9 +32,7 @@ describe("AddProjectForm folder picker", () => {
 
     expect(browse).toBeDisabled();
     expect(browse).toHaveAttribute("aria-busy", "true");
-    expect(
-      screen.getByText("열린 폴더 선택 창에서 폴더를 고르세요. 아래 '취소'나 Esc를 누르면 그 창이 닫힙니다."),
-    ).toBeInTheDocument();
+    expect(screen.getByText("폴더 선택 중 · Esc로 취소")).toBeInTheDocument();
     expect(calls.find((call) => call.path === "/api/studio/dialogs/folder")?.body).toEqual({ initial: "D:\\work" });
 
     answer.resolve({ path: "D:\\work\\fw" });
@@ -110,7 +108,7 @@ describe("AddProjectForm folder picker", () => {
     const browse = screen.getByRole("button", { name: "찾아보기…" });
     await user.click(browse);
 
-    expect(screen.getByText(/아래 '취소'나 Esc를 누르면 그 창이 닫힙니다/)).toBeInTheDocument();
+    expect(screen.getByText("폴더 선택 중 · Esc로 취소")).toBeInTheDocument();
     expect(screen.getByRole("button", { name: "등록" })).toBeDisabled();
     expect(path).toHaveAttribute("readonly");
     path.focus();
@@ -165,7 +163,7 @@ describe("AddProjectForm folder picker", () => {
 
     expect(screen.getByLabelText("폴더 경로")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "찾아보기…" })).not.toBeInTheDocument();
-    expect(screen.getByText(/탐색기 주소 표시줄이나 '경로로 복사'로 복사한 경로를 붙여넣으세요/)).toBeInTheDocument();
+    expect(screen.getByLabelText("폴더 경로")).toHaveAttribute("placeholder", "/work/firmware");
     expect(calls.some((call) => call.path === "/api/studio/dialogs/folder")).toBe(false);
   });
 });

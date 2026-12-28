@@ -226,6 +226,11 @@
   background: transparent;
 }
 
+.ss-file-editor__tab small {
+  color: var(--ss-text-muted);
+  font-size: var(--ss-text-xs);
+}
+
 .ss-file-editor__tab > [role="tab"] > svg {
   flex: none;
   color: var(--ss-accent);

@@ -148,6 +148,7 @@ export function TerminalTabs({
             devices.length > 0 ? `허용 디스크: ${devices.join(", ")}` : null,
             guestSerial ? null : terminal.cwd,
             exited ? exitLabel : null,
+            disconnected ? "재연결 중" : null,
             auth ?? (agent ? "에이전트 실행 중" : null),
           ]
             .filter(Boolean)
@@ -157,6 +158,7 @@ export function TerminalTabs({
             locationLabel,
             auth ?? (agent ? "에이전트 실행 중" : null),
             exited ? exitLabel : null,
+            disconnected ? "재연결 중" : null,
             unread.has(terminal.id) ? "새 출력" : null,
           ]
             .filter(Boolean)
@@ -175,10 +177,12 @@ export function TerminalTabs({
               {renaming === terminal.id ? (
                 <RenameField
                   initial={terminal.title}
-                  onDone={async (title) => {
+                  onDone={(title, restoreFocus) => {
                     setRenaming(null);
-                    if (title !== null && title !== terminal.title) await onRename(terminal.id, title);
-                    focusTab(terminal.id);
+                    if (title !== null && title !== terminal.title) void onRename(terminal.id, title);
+                    if (restoreFocus) requestAnimationFrame(() => {
+                      if (document.activeElement === document.body) focusTab(terminal.id);
+                    });
                   }}
                 />
               ) : (
@@ -261,19 +265,20 @@ export function TerminalTabs({
   );
 }
 
-function RenameField({ initial, onDone }: { initial: string; onDone: (title: string | null) => void }) {
+function RenameField({ initial, onDone }: { initial: string; onDone: (title: string | null, restoreFocus: boolean) => void }) {
   const [value, setValue] = useState(initial);
   const inputRef = useRef<HTMLInputElement>(null);
   const done = useRef(false);
 
   useEffect(() => {
+    inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
 
-  function finish(title: string | null) {
+  function finish(title: string | null, restoreFocus: boolean) {
     if (done.current) return;
     done.current = true;
-    onDone(title === null || !title.trim() ? null : title.trim());
+    onDone(title === null || !title.trim() ? null : title.trim(), restoreFocus);
   }
 
   return (
@@ -284,15 +289,16 @@ function RenameField({ initial, onDone }: { initial: string; onDone: (title: str
       aria-label="터미널 이름"
       onChange={(event) => setValue(event.target.value)}
       onKeyDown={(event) => {
+        if (event.nativeEvent.isComposing || event.keyCode === 229) return;
         if (event.key === "Enter") {
           event.preventDefault();
-          finish(value);
+          finish(value, true);
         } else if (event.key === "Escape") {
           event.preventDefault();
-          finish(null);
+          finish(null, true);
         }
       }}
-      onBlur={() => finish(value)}
+      onBlur={() => finish(value, false)}
     />
   );
 }

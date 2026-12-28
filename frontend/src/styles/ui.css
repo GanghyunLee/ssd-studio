@@ -62,7 +62,7 @@
 
 .ss-button--danger {
   background: var(--ss-danger);
-  color: #fff;
+  color: var(--ss-bg);
 }
 
 .ss-button--danger:hover:not(:disabled) {
@@ -364,6 +364,7 @@
 }
 
 .ss-inline-error__text span {
+  white-space: pre-wrap;
   color: var(--ss-text-muted);
 }
 
@@ -373,25 +374,23 @@
   align-items: center;
   justify-content: center;
   gap: var(--ss-space-2);
-  max-width: 440px;
+  min-width: 0;
+  max-width: min(440px, 100%);
   margin: auto;
-  padding: var(--ss-space-8) var(--ss-space-6);
+  padding: var(--ss-space-5) var(--ss-space-4);
+  overflow-wrap: anywhere;
+  word-break: keep-all;
   text-align: center;
 }
 
 .ss-empty--compact {
-  padding: var(--ss-space-5) var(--ss-space-4);
+  padding: var(--ss-space-3);
 }
 
 .ss-empty__icon {
   display: grid;
   place-items: center;
-  width: 40px;
-  height: 40px;
-  margin-bottom: var(--ss-space-1);
-  border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius-lg);
-  background: var(--ss-surface);
+  flex: none;
   color: var(--ss-text-subtle);
 }
 
@@ -412,7 +411,7 @@
   flex-wrap: wrap;
   justify-content: center;
   gap: var(--ss-space-2);
-  margin-top: var(--ss-space-3);
+  margin-top: var(--ss-space-1);
 }
 
 /* ---- Dialog ----------------------------------------------------------------------------- */
@@ -460,6 +459,7 @@
 }
 
 .ss-dialog__title {
+  overflow-wrap: anywhere;
   flex: 1;
   min-width: 0;
   font-size: var(--ss-text-lg);
@@ -467,6 +467,9 @@
 }
 
 .ss-dialog__description {
+  overflow-wrap: anywhere;
+  max-height: 30%;
+  overflow-y: auto;
   padding: 0 var(--ss-space-5);
   color: var(--ss-text-muted);
   font-size: var(--ss-text-sm);
@@ -484,6 +487,7 @@
 
 .ss-dialog__footer {
   display: flex;
+  flex-wrap: wrap;
   justify-content: flex-end;
   gap: var(--ss-space-2);
   padding: var(--ss-space-3) var(--ss-space-5);
@@ -491,6 +495,7 @@
 }
 
 .ss-confirm__message {
+  overflow-wrap: anywhere;
   color: var(--ss-text-muted);
   font-size: var(--ss-text-md);
   line-height: 1.55;
@@ -518,8 +523,9 @@
 .ss-menu {
   position: fixed;
   z-index: 120;
-  min-width: 220px;
-  max-width: 360px;
+  min-width: min(220px, 100vw - 16px);
+  max-width: min(360px, 100vw - 16px);
+  overflow-wrap: anywhere;
   max-height: min(480px, 80vh);
   padding: 4px;
   overflow: auto;
@@ -561,7 +567,6 @@
 .ss-menu__item:hover,
 .ss-menu__item:focus-visible {
   background: var(--ss-surface-hover);
-  outline: none;
 }
 
 .ss-menu__item[aria-disabled="true"] {
@@ -588,12 +593,6 @@
   flex: 1;
   flex-direction: column;
   min-width: 0;
-}
-
-.ss-menu__label {
-  overflow: hidden;
-  text-overflow: ellipsis;
-  white-space: nowrap;
 }
 
 .ss-menu__description {
@@ -632,7 +631,7 @@
   display: flex;
   align-items: flex-start;
   gap: var(--ss-space-2);
-  max-width: 420px;
+  max-width: min(420px, 100vw - 32px);
   padding: var(--ss-space-2) var(--ss-space-2) var(--ss-space-2) var(--ss-space-3);
   border: 1px solid var(--ss-border-strong);
   border-radius: var(--ss-radius-lg);
@@ -655,6 +654,10 @@
 
 .ss-toast__message {
   flex: 1;
+  min-width: 0;
+  max-height: 18vh;
+  overflow: auto;
+  white-space: pre-wrap;
   overflow-wrap: anywhere;
 }
 

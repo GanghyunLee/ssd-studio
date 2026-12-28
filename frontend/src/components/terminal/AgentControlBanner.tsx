@@ -47,8 +47,8 @@ export function AgentBannerSlot({ terminal, shown, onTakeover }: AgentBannerSlot
       {shown && open && (terminal.sudo_prompt ? (
         <div className="ss-agent-banner" role="alert" aria-label="sudo 인증 확인 필요">
           <Hand size={14} aria-hidden className="ss-agent-banner__icon" />
-          <span className="ss-agent-banner__text" title={terminal.environment.detail ?? terminal.environment.label}>
-            sudo 인증 요청 감지 · 호스트와 명령을 확인한 뒤 이 터미널에만 직접 입력하세요. 취소는 Ctrl+C
+          <span className="ss-agent-banner__text">
+            sudo 인증 요청 감지 · <code>{terminal.environment.detail || terminal.environment.label}</code> · 호스트와 명령, 프롬프트를 확인한 뒤 이 터미널에만 직접 입력하세요. 취소는 Ctrl+C
           </span>
         </div>
       ) : agent ? <AgentControlBanner terminal={terminal} onTakeover={onTakeover} /> : <ControlReturned />)}
@@ -60,7 +60,7 @@ function ControlReturned() {
   return (
     <div className="ss-agent-banner" data-done role="status" aria-label="제어권 돌아옴">
       <CircleCheck size={14} aria-hidden className="ss-agent-banner__icon" />
-      <span className="ss-agent-banner__text">터미널 제어권이 사용자에게 돌아왔습니다</span>
+      <span className="ss-agent-banner__text">터미널 제어권 반환</span>
     </div>
   );
 }
@@ -88,7 +88,6 @@ export function AgentControlBanner({ terminal, onTakeover }: AgentControlBannerP
 
   return (
     <div className="ss-agent-banner" role="status" aria-label="에이전트 실행 중">
-      <span className="ss-agent-banner__pulse" aria-hidden />
       <Bot size={14} aria-hidden className="ss-agent-banner__icon" />
       <span className="ss-agent-banner__text">
         에이전트 실행 중
@@ -119,7 +118,7 @@ export function AgentControlBanner({ terminal, onTakeover }: AgentControlBannerP
         busy={busy === "takeover"}
         disabled={busy !== null}
         onClick={() => void takeover(false)}
-        title="명령은 계속 실행되고, 이후 입력은 사용자가 합니다. 에이전트의 실행은 user_takeover로 끝납니다."
+        title="명령은 계속 실행됩니다. 에이전트의 제어를 끝내고 직접 입력합니다."
       >
         제어권 가져오기
       </Button>

@@ -13,7 +13,6 @@ import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
-import { useNotify } from "../ui/Toasts";
 import { SettingsHeader } from "./settingsCommon";
 
 type Editing = { artifact: Artifact | null } | null;
@@ -24,7 +23,6 @@ type Editing = { artifact: Artifact | null } | null;
  */
 export function ArtifactsSettings() {
   const api = useApi();
-  const notify = useNotify();
   const { dev } = useShell();
   const { activeProject, activeTerminal } = useSelection(dev);
   const environments = useEnvironments();
@@ -41,7 +39,7 @@ export function ArtifactsSettings() {
           compact
           icon={<FolderOpen size={18} aria-hidden />}
           title="선택된 프로젝트가 없습니다"
-          description="실행 파일은 프로젝트마다 등록합니다. 왼쪽에서 프로젝트를 선택하세요."
+          description="프로젝트별로 실행 파일을 등록합니다."
         />
       </>
     );
@@ -53,12 +51,7 @@ export function ArtifactsSettings() {
     <>
       <SettingsHeader
         title="실행 파일"
-        description={
-          <>
-            <strong>{activeProject.name}</strong> 프로젝트의 실행 파일입니다. 터미널 탭 바의 + 메뉴에서 새 터미널로
-            실행합니다.
-          </>
-        }
+        description={<strong>{activeProject.name}</strong>}
         actions={
           <Button
             size="sm"
@@ -83,7 +76,7 @@ export function ArtifactsSettings() {
           compact
           icon={<Package size={18} aria-hidden />}
           title="등록된 실행 파일이 없습니다"
-          description="빌드 결과물 같은 CLI 실행 파일이나 자주 쓰는 명령을 등록해 두면 + 메뉴에서 새 터미널로 실행할 수 있습니다."
+          description="등록한 명령은 SSD Studio의 터미널 + 메뉴에서 실행합니다."
         />
       )}
       {list.length > 0 && (
@@ -138,10 +131,7 @@ export function ArtifactsSettings() {
           projectName={activeProject.name}
           artifact={editing.artifact}
           defaultEnvironmentId={activeTerminal?.vm_id == null && activeTerminal?.environment.available ? activeTerminal.environment.id : undefined}
-          onSaved={(saved) => {
-            artifacts.reload();
-            notify.info(`실행 파일 '${saved.name}'을(를) ${editing.artifact ? "저장" : "등록"}했습니다.`);
-          }}
+          onSaved={() => artifacts.reload()}
           onClose={() => setEditing(null)}
         />
       )}

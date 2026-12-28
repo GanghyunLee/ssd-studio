@@ -147,6 +147,30 @@ describe("NewTerminalMenu artifacts", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent("실행 파일을 실행하지 못했습니다: Ubuntu를 사용할 수 없습니다");
   });
 
+  it("sends the SSH connection version selected for deployment", async () => {
+    const user = userEvent.setup();
+    const ssh = environmentFixture({ id: "ssh:lab", kind: "ssh", location: "remote", connection_version: "selected" });
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      routes: routes({
+        "GET /api/studio/environments": [environmentFixture(), wsl, ssh],
+        "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+        "POST /api/studio/projects/p1/artifacts/a1/deploy": () =>
+          jsonResponse({ error: { code: "environment_changed", message: "SSH 접속 설정이 바뀌었습니다." } }, 409),
+      }),
+    });
+    await screen.findByRole("tab", { name: /Ubuntu/ });
+    await user.click(await within(await openMenu(user)).findByRole("menuitem", { name: "복사 후 실행…" }));
+    const dialog = within(screen.getByRole("dialog", { name: "복사 후 실행" }));
+    await dialog.findByRole("option", { name: /· SSH/ });
+    await user.selectOptions(dialog.getByLabelText("대상 실행 환경"), ssh.id);
+    await user.type(dialog.getByLabelText("대상 파일 경로"), "/tmp/run");
+    await user.click(dialog.getByRole("button", { name: "복사 후 실행" }));
+    expect(await dialog.findByRole("alert")).toHaveTextContent("SSH 접속 설정이 바뀌었습니다.");
+    expect(calls.find((call) => call.path.endsWith("/deploy"))?.body).toMatchObject({
+      connection_version: "selected", environment_id: ssh.id,
+    });
+  });
+
   it("confirms the source and WSL target, then shows an uncertain deployment without rerun", async () => {
     const user = userEvent.setup();
     const local = artifact({ id: "local", environment_id: "powershell", name: "배포 도구" });

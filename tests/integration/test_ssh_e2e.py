@@ -18,6 +18,7 @@ import hashlib
 import os
 import sys
 import time
+from io import BufferedReader
 from pathlib import Path
 from typing import TYPE_CHECKING
 
@@ -290,7 +291,17 @@ async def test_password_login_reused_for_exec_stdin_capture_and_deploy(
 
 
 @pytest.mark.parametrize(
-    "case", ["success", "exit_255", "missing_parent", "integrity", "host_key", "disconnect"]
+    "case",
+    [
+        "success",
+        "exit_255",
+        "missing_parent",
+        "integrity",
+        "host_key",
+        "disconnect",
+        "stale",
+        "changed",
+    ],
 )
 async def test_ssh_deploy_artifact(
     studio: SshStudio, tmp_path: Path, monkeypatch: pytest.MonkeyPatch, case: str
@@ -319,6 +330,37 @@ async def test_ssh_deploy_artifact(
     name = "배포 파일 'a&$b.sh"
     old = home / name
     old.write_bytes(b"previous file")
+    version = services.environments.get(studio.environment_id).connection_version
+    if case in ("stale", "changed"):
+        loop = asyncio.get_running_loop()
+        original_hash = deployments._hash_source
+
+        def change_while_hashing(stream: BufferedReader) -> str:
+            replacement = SshHostSpec(
+                name="lab", host="127.0.0.1", port=studio.server.port, user="other"
+            )
+            loop.call_soon_threadsafe(
+                services.environments.update_ssh_host, studio.host.id, replacement
+            )
+            return original_hash(stream)
+
+        if case == "changed":
+            monkeypatch.setattr(deployments, "_hash_source", change_while_hashing)
+        with pytest.raises(ConflictError) as caught:
+            await services.deployments.deploy(
+                project.id,
+                artifact.id,
+                workspace_id=workspace_id_for(project.path),
+                environment_id=studio.environment_id,
+                connection_version="previous" if case == "stale" else version,
+                path=f"~/{name}",
+                cols=120,
+                rows=30,
+            )
+        assert caught.value.code == "environment_changed"
+        assert studio.server.sessions == []
+        assert old.read_bytes() == b"previous file"
+        return
     if case == "integrity":
         monkeypatch.setattr(deployments, "_hash_source", lambda _: "0" * 64)
     if case == "host_key":
@@ -328,6 +370,7 @@ async def test_ssh_deploy_artifact(
         artifact.id,
         workspace_id=workspace_id_for(project.path),
         environment_id=studio.environment_id,
+        connection_version=version,
         path=f"~/missing-parent/{name}" if case == "missing_parent" else f"~/{name}",
         cols=120,
         rows=30,
@@ -772,6 +815,16 @@ async def test_disk_inventory_on_a_windows_remote(studio: SshStudio) -> None:
     assert index.system_reason(f"disk:{boot.number}") is not None
 
 
+async def test_ssh_disk_query_rejects_stale_destination_before_spawn(studio: SshStudio) -> None:
+    with pytest.raises(ConflictError) as caught:
+        async with studio.services.disks.ssh_query_terminal(
+            studio.environment_id, connection_version="previous"
+        ):
+            pytest.fail("unexpected SSH session")
+    assert caught.value.code == "environment_changed"
+    assert studio.server.sessions == []
+
+
 @pytest.mark.parametrize("remote_family", ["posix", "powershell"], indirect=True)
 @pytest.mark.parametrize("ssh_password", ["test-only disk query password"], indirect=True)
 async def test_disk_inventory_with_password_in_private_ssh_terminal(
@@ -781,7 +834,12 @@ async def test_disk_inventory_with_password_in_private_ssh_terminal(
     first = await disks.inventory(studio.environment_id)
     assert first.error and "SSH 키 인증" in first.error
 
-    async with disks.ssh_query_terminal(studio.environment_id) as (terminal, finish):
+    version = studio.services.environments.get(studio.environment_id).connection_version
+    assert version
+    async with disks.ssh_query_terminal(studio.environment_id, connection_version=version) as (
+        terminal,
+        finish,
+    ):
         assert studio.services.terminals.list() == []
         subscription = terminal.subscribe()
         output = ""

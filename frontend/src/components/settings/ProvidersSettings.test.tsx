@@ -56,7 +56,7 @@ describe("ProvidersSettings", () => {
     await user.click(screen.getByRole("tab", { name: "정보" }));
     const features = within(screen.getByRole("region", { name: "기능 상태" }));
     expect(features.getByText("Codex 런타임").closest("li")).toHaveTextContent("사용 가능");
-    expect(features.getByText("가상 머신 (QEMU)").closest("li")).toHaveTextContent("미구현");
+    expect(features.getByText("가상 머신 (QEMU)").closest("li")).toHaveTextContent("사용 불가");
   });
 
   it("lists Local LLMs apart from the read-only providers.yaml entries", async () => {

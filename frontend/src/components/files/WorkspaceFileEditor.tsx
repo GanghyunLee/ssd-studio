@@ -37,6 +37,11 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
   const tabId = (path: string) => `${id}-tab-${encodeURIComponent(path)}`;
   const panelId = (path: string) => `${id}-panel-${encodeURIComponent(path)}`;
   const activeTab = useRef<HTMLButtonElement>(null);
+  const names = new Map<string, number>();
+  for (const path of paths) {
+    const name = basename(path);
+    names.set(name, (names.get(name) ?? 0) + 1);
+  }
   const [statuses, setStatuses] = useState<ReadonlyMap<string, FileStatus>>(() => new Map());
   const [closing, setClosing] = useState<string | null>(null);
   const hasDraft = [...statuses.values()].some(({ dirty }) => dirty);
@@ -110,18 +115,20 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
           {paths.map((path) => {
             const current = path === activePath;
             const name = basename(path);
+            const parent = names.get(name)! > 1 ? path.slice(0, path.lastIndexOf("/") + 1) || "./" : "";
             const status = statuses.get(path);
             return (
               <div className="ss-file-editor__tab" key={path} data-active={current || undefined} role="presentation">
                 <button type="button" role="tab" id={tabId(path)} ref={current ? activeTab : undefined}
-                  aria-controls={panelId(path)} aria-selected={current} tabIndex={current ? 0 : -1}
+                  aria-label={parent ? path : undefined} aria-controls={panelId(path)} aria-selected={current} tabIndex={current ? 0 : -1}
                   aria-description={status?.dirty ? "저장하지 않은 변경 사항" : undefined}
                   title={path} onClick={() => onSelect(path)} onKeyDown={(event) => handleTabKey(event, path)}>
                   <FileText size={14} aria-hidden />
                   <span className="ss-truncate">{name}</span>
+                  {parent && <small className="ss-truncate">{parent}</small>}
                   {status?.dirty && <span className="ss-file-editor__dirty" aria-hidden />}
                 </button>
-                <IconButton size="sm" label={`${name} 닫기`} icon={<X size={14} aria-hidden />}
+                <IconButton size="sm" label={`${parent ? path : name} 닫기`} icon={<X size={14} aria-hidden />}
                   tabIndex={current ? 0 : -1} disabled={status?.saving} onClick={() => close(path)} />
               </div>
             );
@@ -213,7 +220,8 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
   }
 
   const saveFromShortcut = useEffectEvent((event: globalThis.KeyboardEvent) => {
-    if (event.defaultPrevented || event.altKey || !(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
+    if (event.defaultPrevented || event.isComposing || event.keyCode === 229 || event.altKey) return;
+    if (!(event.ctrlKey || event.metaKey) || event.key.toLowerCase() !== "s") return;
     if (event.target instanceof Element && event.target.closest("[aria-modal='true']")) return;
     event.preventDefault();
     void save();

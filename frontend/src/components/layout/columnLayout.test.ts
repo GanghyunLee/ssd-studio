@@ -2,11 +2,23 @@ import { describe, expect, it } from "vitest";
 import { defaultColumnWidths } from "./columnLayout";
 
 describe("default column widths", () => {
-  it.each([1187, 1280, 1920])("uses the reference widths at %dpx", (viewport) => {
+  it.each([1920, 2560])("uses the reference widths at %dpx", (viewport) => {
     expect(defaultColumnWidths(viewport)).toEqual({ left: 290, right: 535 });
   });
 
-  it.each([862, 1024, 1186])("leaves room for the centre at %dpx", (viewport) => {
+  it.each([
+    [1024, 200, 300],
+    [1186, 200, 344],
+    [1187, 200, 344],
+    [1280, 205, 371],
+    [1366, 219, 396],
+  ])("scales the sidebars at %dpx", (viewport, left, right) => {
+    expect(defaultColumnWidths(viewport)).toEqual({ left, right });
+    expect(viewport - 2 - left - right).toBeGreaterThanOrEqual(360);
+  });
+
+  it("leaves room for the centre at the minimum supported width", () => {
+    const viewport = 862;
     const { left, right } = defaultColumnWidths(viewport);
     expect(left).toBeGreaterThanOrEqual(200);
     expect(right).toBeGreaterThanOrEqual(300);

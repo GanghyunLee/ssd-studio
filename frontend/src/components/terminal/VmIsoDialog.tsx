@@ -97,7 +97,8 @@ export function VmIsoDialog({ target, status, available, onRefresh, onTargetChan
     <Dialog
       title="ISO 관리"
       description={target.label}
-      onClose={uploading ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={uploading}
       footer={<Button variant="ghost" onClick={onClose} disabled={uploading}>닫기</Button>}
     >
       <form className="ss-vm-form" onSubmit={(event) => void upload(event)}>

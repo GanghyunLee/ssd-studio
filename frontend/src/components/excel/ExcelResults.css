@@ -2,7 +2,7 @@
   min-width: 0;
   overflow: hidden;
   border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius-lg);
+  border-radius: var(--ss-radius);
   background: var(--ss-bg-raised);
   color: var(--ss-text);
 }
@@ -12,13 +12,13 @@
 .excel-result-tabs {
   display: flex;
   align-items: center;
-  gap: var(--ss-space-3);
+  gap: var(--ss-space-2);
 }
 
 .excel-results-header {
   justify-content: space-between;
   flex-wrap: wrap;
-  padding: var(--ss-space-3) var(--ss-space-4);
+  padding: var(--ss-space-2) var(--ss-space-3);
 }
 
 .excel-results-summary {
@@ -39,7 +39,7 @@
 }
 
 .excel-result-tabs {
-  padding-inline: var(--ss-space-4);
+  padding-inline: var(--ss-space-3);
   border-bottom: 1px solid var(--ss-border);
 }
 
@@ -114,7 +114,8 @@
 
 .excel-pages {
   flex-wrap: wrap;
-  padding: var(--ss-space-2) var(--ss-space-4);
+  padding: var(--ss-space-1) var(--ss-space-3);
+  overflow-wrap: anywhere;
   font-size: var(--ss-text-sm);
   font-variant-numeric: tabular-nums;
   color: var(--ss-text-muted);
@@ -210,6 +211,10 @@
 
 .excel-result-table tr:nth-child(even) {
   background: var(--ss-surface);
+}
+
+.excel-result-table tbody tr:hover {
+  background: var(--ss-surface-hover);
 }
 
 .excel-result-number {

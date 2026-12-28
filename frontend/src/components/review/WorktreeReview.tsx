@@ -139,7 +139,7 @@ export function WorktreeReview({ project, workspace, onClose }: {
       className="ss-review"
       aria-labelledby="ss-worktree-review-title"
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -194,7 +194,7 @@ export function WorktreeReview({ project, workspace, onClose }: {
             disabled={loading || !target || selectedComments.length === 0} onClick={openPreview}>
             첨부 미리보기
           </Button>
-          {!target && <p className="ss-review__target-hint">이 Workspace의 에이전트 대화를 선택하면 초안에 첨부할 수 있습니다.</p>}
+          {!target && <p className="ss-review__target-hint">첨부하려면 이 Workspace의 에이전트 대화를 선택하세요.</p>}
           {attached > 0 && <p className="ss-review__target-hint" role="status">코멘트 {attached}개를 대화 초안에 추가했습니다.</p>}
         </footer>
       )}
@@ -212,7 +212,6 @@ export function WorktreeReview({ project, workspace, onClose }: {
       {preview && (
         <Dialog
           title="첨부 미리보기"
-          description="확인하면 아래 내용이 선택한 대화의 초안에 추가됩니다."
           onClose={() => setPreview(null)}
           initialFocusRef={previewText}
           size="lg"
@@ -227,8 +226,8 @@ export function WorktreeReview({ project, workspace, onClose }: {
             <p><span className="ss-muted">대화 대상</span> <strong>{preview.label}</strong></p>
             <textarea ref={previewText} className="ss-textarea ss-input--mono ss-review-preview__text" aria-label="첨부 내용" readOnly value={preview.text} rows={12} />
             {preview.invalid || targetChanged ? (
-              <InlineError error={new Error("대화 대상이 바뀌었습니다. 미리보기를 다시 열어 주세요.")} />
-            ) : attachError && <InlineError error={new Error("대화 초안에 첨부할 수 없습니다. 코멘트 선택과 대상 대화를 확인해 주세요.")} />}
+              <InlineError error={new Error("대화 대상이 바뀌었습니다. 미리보기를 다시 여세요.")} />
+            ) : attachError && <InlineError error={new Error("초안에 첨부하지 못했습니다. 선택한 코멘트와 대상 대화를 확인하세요.")} />}
           </div>
         </Dialog>
       )}

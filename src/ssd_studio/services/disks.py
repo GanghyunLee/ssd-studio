@@ -679,7 +679,7 @@ class DiskService:
 
     @asynccontextmanager
     async def ssh_query_terminal(
-        self, environment_id: str
+        self, environment_id: str, *, connection_version: str | None = None
     ) -> AsyncIterator[tuple[TerminalSession, Callable[[], bool]]]:
         if not environment_id.startswith("ssh:"):
             raise InvalidRequestError("SSH 호스트에서만 로그인으로 디스크를 조회할 수 있습니다")
@@ -691,6 +691,11 @@ class DiskService:
         environment, spec = self._environments.ssh_disk_query_launch(
             environment_id, _ssh_query_command(platform, marker)
         )
+        if connection_version is not None and environment.connection_version != connection_version:
+            raise ConflictError(
+                "SSH 호스트 설정이 바뀌었습니다. 접속 대상을 다시 선택하세요.",
+                code="environment_changed",
+            )
         self._interactive.add(environment_id)
         try:
             cols, rows = SSH_QUERY_COLS, 30

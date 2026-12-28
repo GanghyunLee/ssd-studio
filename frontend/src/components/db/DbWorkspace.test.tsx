@@ -1,4 +1,4 @@
-import { act, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -57,6 +57,46 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("distinguishes list errors from empty sources and retries", async () => {
+    const user = userEvent.setup();
+    let fail = true;
+    renderStudio(<DbHarness />, { routes: {
+      [`GET ${base}/sources`]: () => fail ? jsonResponse({ error: { code: "db_error", message: "timeout" } }, 503) : [],
+    } });
+    expect(await screen.findByRole("alert")).toHaveTextContent("timeout");
+    expect(screen.queryByText("등록된 데이터 소스 없음")).toBeNull();
+    fail = false;
+    await user.click(screen.getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByText("등록된 데이터 소스 없음")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
+  });
+
+  it("focuses a new editor, restores selection, and protects non-empty tabs during keyboard navigation", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<DbHarness />, { routes: previewRoutes });
+    await selectSource(user);
+    const button = (name: string) => screen.getByRole("button", { name });
+    const editor = () => screen.getByRole<HTMLTextAreaElement>("textbox", { name: "SQL" });
+    await user.type(editor(), "SELECT 10");
+    fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: true, isComposing: true });
+    fireEvent.keyDown(editor(), { key: "Enter", ctrlKey: true, keyCode: 229 });
+    expect(calls.some(({ path }) => path === `${base}/drafts`)).toBe(false);
+    editor().setSelectionRange(2, 4);
+    await user.click(button("새 SQL 탭"));
+    expect(editor()).toHaveFocus();
+    await user.click(button("SQL 2"));
+    await user.keyboard("{ArrowLeft}");
+    expect(button("SQL 1")).toHaveFocus();
+    expect([editor().selectionStart, editor().selectionEnd]).toEqual([2, 4]);
+    await user.keyboard("{Delete}");
+    expect(screen.getByRole("dialog", { name: "SQL 1 닫기" })).toBeVisible();
+    await user.click(button("취소"));
+    await user.click(button("SQL 1"));
+    await user.keyboard("{End}{Delete}");
+    expect(button("SQL 1")).toHaveFocus();
+    expect(editor()).toHaveValue("SELECT 10");
+  });
+
   it("uses unqualified names only for the server-verified login schema by default", async () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<DbHarness />, { routes: {

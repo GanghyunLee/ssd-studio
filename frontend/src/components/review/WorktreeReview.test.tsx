@@ -80,6 +80,21 @@ function ReviewWithDraft({ onReveal }: { onReveal: () => void }) {
 }
 
 describe("Worktree review", () => {
+  it("saves a line comment on Ctrl+Enter only after IME composition", async () => {
+    const { calls } = renderStudio(review(), { routes: {
+      ["GET " + changesPath]: snapshot(),
+      ["POST " + changesPath + "/comments"]: comments[0],
+    } });
+    fireEvent.click(await screen.findByRole("button", { name: "추가 줄 6에 코멘트 추가" }));
+    const input = screen.getByRole("textbox", { name: "코멘트" });
+    fireEvent.change(input, { target: { value: "확인" } });
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true, isComposing: true });
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+    fireEvent.keyDown(input, { key: "Enter", ctrlKey: true });
+    await waitFor(() => expect(screen.queryByRole("dialog")).toBeNull());
+    expect(calls.filter((call) => call.method === "POST")).toHaveLength(1);
+  });
+
   it("renders diff coordinates and file status, then creates, edits and deletes a comment", async () => {
     const user = userEvent.setup();
     const create = ({ body }: { body: CreateReviewCommentInput }) => ({ ...body, id: "created", stale: false });

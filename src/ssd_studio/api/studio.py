@@ -301,6 +301,7 @@ class ArtifactRunRequest(_Request):
 class ArtifactDeployRequest(_Request):
     workspace_id: str = Field(min_length=1, max_length=300)
     environment_id: str = Field(min_length=1, max_length=300)
+    connection_version: str | None = None
     path: str = Field(min_length=1, max_length=4096)
     cols: int = Field(default=120, ge=2, le=1000)
     rows: int = Field(default=30, ge=1, le=500)
@@ -738,6 +739,7 @@ def create_studio_router(services: StudioServices) -> APIRouter:
             artifact_id,
             workspace_id=body.workspace_id,
             environment_id=body.environment_id,
+            connection_version=body.connection_version,
             path=body.path,
             cols=body.cols,
             rows=body.rows,

@@ -15,9 +15,10 @@ export function SshDiskQueryDialog({ target, onFinished, onClose }: {
 }) {
   const { terminalFontSize, resolvedTheme } = usePreferences();
   const notify = useNotify();
-  const [result, setResult] = useState<"success" | "failed" | null>(null);
+  const [result, setResult] = useState<"success" | "failed" | "incomplete" | null>(null);
   const [connected, setConnected] = useState(false);
-  const url = websocketUrl(`${STUDIO_API_BASE}/environments/${encodeURIComponent(target.id)}/disks/ssh/ws`);
+  const url = new URL(websocketUrl(`${STUDIO_API_BASE}/environments/${encodeURIComponent(target.id)}/disks/ssh/ws`));
+  if (target.connection_version != null) url.searchParams.set("connection_version", target.connection_version);
 
   async function copySetupRequest() {
     const request = [
@@ -36,7 +37,7 @@ export function SshDiskQueryDialog({ target, onFinished, onClose }: {
   return (
     <Dialog
       title="SSH로 디스크 조회"
-      description={`${target.label} · OpenSSH가 암호를 묻는 경우 아래에 입력하세요.`}
+      description={`${target.label} · ${target.detail || target.id} · OpenSSH가 암호를 요청하면 터미널에 직접 입력하세요.`}
       onClose={onClose}
       size="lg"
       footer={(
@@ -48,8 +49,8 @@ export function SshDiskQueryDialog({ target, onFinished, onClose }: {
     >
       <div className="ss-ssh-disk-query__terminal">
         <TerminalView
-          terminal={{ id: `ssh-disk-query:${target.id}` }}
-          querySocketUrl={url}
+          terminal={{ id: `ssh-disk-query:${target.id}`, environment: target }}
+          querySocketUrl={url.href}
           active
           focusRequest={connected ? 1 : 0}
           fontSize={terminalFontSize}
@@ -61,7 +62,7 @@ export function SshDiskQueryDialog({ target, onFinished, onClose }: {
           }}
           onConnectionChange={(_id, state) => {
             if (state === "open") setConnected(true);
-            if (state === "closed") setResult((previous) => previous ?? "failed");
+            if (state === "closed") setResult((previous) => previous ?? "incomplete");
           }}
           onOutput={() => {}}
           onSize={() => {}}
@@ -69,9 +70,9 @@ export function SshDiskQueryDialog({ target, onFinished, onClose }: {
       </div>
       {result && (
         <p role="status" className="ss-muted">
-          {result === "success"
-            ? "디스크 목록을 갱신했습니다."
-            : "SSH 로그인 또는 조회를 완료하지 못했습니다. 출력과 호스트의 접속 설정을 확인하세요."}
+          {result === "success" && "디스크 목록을 갱신했습니다."}
+          {result === "failed" && "SSH 로그인 또는 조회 실패. 터미널 출력을 확인하세요."}
+          {result === "incomplete" && "조회 결과를 받지 못했습니다. 목록에서 다시 시도하세요. SSH 접속 설정을 변경했다면 새 터미널을 여세요."}
         </p>
       )}
     </Dialog>

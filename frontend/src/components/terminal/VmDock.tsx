@@ -156,7 +156,7 @@ export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
       role={tab ? "tabpanel" : undefined} id={tab && terminalPanelId(tab.id)}
       aria-labelledby={tab && terminalTabId(tab.id)}>
       <header className="ss-vm-dock__header">
-        <h2>{tab ? `VM ${tab.name} · ${target?.label ?? tab.target.label}` : "가상 머신 관리"}</h2>
+        <h2>{tab ? `VM ${tab.name} · ${target?.label ?? tab.target.label} (${tab.target.id})` : "가상 머신 관리"}</h2>
         <p>{createRequested ? "새 가상 머신을 만들 호스트를 선택하세요. 설치 ISO가 없으면 먼저 ISO 관리에서 추가하세요."
           : "콘솔이나 탭을 닫아도 VM은 계속 실행됩니다."}</p>
       </header>
@@ -181,7 +181,7 @@ export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
           >
             <option value="">실행 대상 선택</option>
             {targets.data.map(({ id, label, platform }) => (
-              <option key={id} value={id}>{label} · {platform === "windows" ? "Windows" : "Linux"}</option>
+              <option key={id} value={id}>{label} · {platform === "windows" ? "Windows" : "Linux"} · {id}</option>
             ))}
           </select>
         </Field>
@@ -486,7 +486,11 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           : "SSD 프로파일을 연결하려면 이 호스트에 동결건조 확장을 지원하는 QEMU가 필요합니다."}</p>
       )}
       {!tab && windowsHost && (
-        <p>Windows 호스트에서는 Python 3.12 이상과 사용자 전용 AF_UNIX 소켓을 지원하는 QEMU x64가 필요합니다. 검증 버전은 QEMU 11.2입니다. 새 디스크를 만들 때는 qemu-img도 필요합니다. WHPX를 사용할 수 없으면 TCG를 사용합니다.</p>
+        <details className="ss-ssd-help">
+          <summary>Windows 호스트 요구 사항</summary>
+          <p>Python 3.12 이상과 사용자 전용 AF_UNIX 소켓을 지원하는 QEMU x64가 필요합니다(검증 버전 11.2).
+            새 디스크 생성에는 qemu-img가 필요합니다. WHPX를 사용할 수 없으면 TCG를 사용합니다.</p>
+        </details>
       )}
       {runs.filter((run) => run.state === "unknown").map((run, i) => <p key={i} role="status">
         {run.nvme_recovery && <><Badge tone="warning">{run.nvme_recovery === "failed" ? "NVMe 복구 실패" : "NVMe 복구 중"}</Badge>{" "}

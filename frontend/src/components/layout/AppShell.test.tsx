@@ -394,7 +394,7 @@ describe("AppShell", () => {
       "GET /api/studio/terminals": [terminalFixture()],
     } });
 
-    const location = within(screen.getByRole("navigation", { name: "현재 위치" }));
+    const location = within(await screen.findByRole("navigation", { name: "현재 위치" }));
     expect(await location.findByText("main")).toBeInTheDocument();
     const terminal = await screen.findByRole("tab", { name: /PowerShell/ });
     const composer = await screen.findByRole("textbox", { name: "메시지 입력" });

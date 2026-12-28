@@ -69,7 +69,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const [query, setQuery] = useState("");
   const [view, setView] = useState<View>("history");
   const [selection, setSelection] = useState<DiffSelection | null>(null);
-  const tabs = useRef(new Map<string, { view: View; limit: number; selection: DiffSelection | null }>());
+  const tabs = useRef(new Map<string, { view: View; query: string; limit: number; selection: DiffSelection | null }>());
   const [loading, setLoading] = useState(false);
   const [running, setRunning] = useState("");
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
@@ -149,7 +149,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
       if (manage) { setSelection(null); setView("modules"); }
       return;
     }
-    tabs.current.set(repoKey, { view, limit, selection });
+    tabs.current.set(repoKey, { view, query, limit, selection });
     const previous = tabs.current.get(nextKey);
     const cached = snapshots.get(JSON.stringify([next, previous?.limit ?? 150]));
     setSnapshot(cached);
@@ -158,7 +158,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
     setNotice(undefined);
     setLimit(previous?.limit ?? 150);
     setView(manage ? "modules" : previous?.view ?? "history");
-    setQuery("");
+    setQuery(previous?.query ?? "");
     setRepo([...next]);
   }
   const enter = (path: string) => navigate([...repo, path]);
@@ -175,9 +175,10 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
         setQuery("");
       }
       if (action === "commit" || action === "amend") onDraft("");
-      setNotice({ error: false, text: output || labels[action] + " 완료" });
+      const indexOnly = ["stage", "unstage", "stage-hunk", "unstage-hunk", "stage-all", "unstage-all"].includes(action);
+      if (output || !indexOnly) setNotice({ error: false, text: output || labels[action] + " 완료" });
       if (!["stage", "unstage", "stage-hunk", "unstage-hunk", "ours", "theirs"].includes(action)) setSelection(null);
-    }, (error) => setNotice({ error: true, text: errorMessage(error) }))
+    }, (error) => setNotice({ error: true, text: labels[action] + " 실패 · " + errorMessage(error) }))
       .finally(() => {
         setRunning("");
         if (isGit) reload();
@@ -219,7 +220,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
     </div>
     {state && <div className="gs-bar">
       <Button size="sm" icon={<GitBranch size={14} />} disabled={busy} onClick={() => ask("branch")}>브랜치 만들기</Button>
-      <span className="gs-grow">{state.upstream || (state.remotes.length ? "추적 대상 없음" : "")}</span>
+      <span className="gs-grow" title={state.upstream}>{state.upstream || (state.remotes.length ? "추적 대상 없음" : "")}</span>
       {state.remotes.length ? <>
         <Button size="sm" icon={<Download size={14} />} disabled={busy} onClick={() => ask("fetch")}>Fetch</Button>
         <Button size="sm" icon={<ArrowDown size={14} />} disabled={busy || !state.branch} onClick={() => ask("pull")}>Pull</Button>
@@ -227,10 +228,10 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
       </> : <Button size="sm" disabled={busy} onClick={() => ask("add-remote", "origin")}>원격 추가</Button>}
     </div>}
     {(busy || notice) && <div className="gs-notice" role={notice?.error ? "alert" : "status"}>
-      <span>{running ? running + " 진행 중…" : notice?.text || "저장소 읽는 중…"}</span>
+      <span>{running ? running + " 중…" : notice?.text || "저장소 읽는 중…"}</span>
       {notice && <IconButton label="알림 닫기" icon={<X size={14} />} onClick={() => setNotice(undefined)} />}
     </div>}
-    {!isGit && <div className="gs-empty">이 폴더에 Git 저장소를 만들거나 빈 폴더로 복제하세요.
+    {!isGit && <div className="gs-empty">Git 저장소 없음 · 복제에는 빈 폴더가 필요합니다.
       <div className="gs-row"><Button disabled={busy} onClick={() => ask("init")}>저장소 초기화</Button>
         <Button disabled={busy} onClick={() => ask("clone")}>복제</Button></div></div>}
     {state && <>

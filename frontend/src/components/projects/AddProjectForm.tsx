@@ -62,7 +62,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
 
   async function submit(event: FormEvent) {
     event.preventDefault();
-    if (browsing) return;
+    if (busy || browsing) return;
     if (!cleaned) {
       setError("폴더의 절대 경로를 입력하세요.");
       pathRef.current?.focus();
@@ -81,7 +81,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
   }
 
   function handleKeyDown(event: KeyboardEvent) {
-    if (event.key !== "Escape" || busy) return;
+    if (event.key !== "Escape" || busy || event.nativeEvent.isComposing || event.keyCode === 229) return;
     event.stopPropagation();
     if (browsing) cancelBrowse();
     else onDone(null);
@@ -92,13 +92,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
       <Field
         label="폴더 경로"
         error={error}
-        hint={
-          browsing
-            ? "열린 폴더 선택 창에서 폴더를 고르세요. 아래 '취소'나 Esc를 누르면 그 창이 닫힙니다."
-            : canBrowse
-              ? "경로를 붙여넣거나 '찾아보기…'로 폴더를 고르세요. 따옴표는 자동으로 제거됩니다."
-              : "탐색기 주소 표시줄이나 '경로로 복사'로 복사한 경로를 붙여넣으세요. 따옴표는 자동으로 제거됩니다."
-        }
+        hint={browsing ? "폴더 선택 중 · Esc로 취소" : undefined}
         action={
           canBrowse ? (
             <Button busy={browsing} disabled={busy} onClick={() => void browse()} title="Windows 폴더 선택 창을 엽니다">
@@ -115,8 +109,8 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
             setPath(event.target.value);
             if (error) setError(null);
           }}
-          placeholder="D:\work\firmware"
-          readOnly={browsing}
+          placeholder={canBrowse ? "D:\\work\\firmware" : "/work/firmware"}
+          readOnly={busy || browsing}
           spellCheck={false}
           autoComplete="off"
           autoFocus
@@ -126,6 +120,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
         <input
           className="ss-input"
           value={name}
+          readOnly={busy}
           onChange={(event) => setName(event.target.value)}
           placeholder={cleaned ? basename(cleaned) : "폴더 이름을 사용"}
           autoComplete="off"

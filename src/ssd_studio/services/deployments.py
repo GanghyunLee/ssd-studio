@@ -19,7 +19,7 @@ from typing import TYPE_CHECKING
 
 from pydantic import BaseModel
 
-from ssd_studio.errors import InvalidRequestError, UnavailableError
+from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError
 from ssd_studio.models import Artifact, ArtifactDeployment, ExecResult, Terminal
 from ssd_studio.services.artifacts import MAX_TERMINAL_TITLE, ArtifactService
 from ssd_studio.services.environments import EnvironmentService
@@ -132,10 +132,17 @@ class DeploymentService:
         *,
         workspace_id: str,
         environment_id: str,
+        connection_version: str | None = None,
         path: str,
         cols: int,
         rows: int,
     ) -> DeploymentResult:
+        environment = self._environments.get(environment_id)
+        if connection_version is not None and connection_version != environment.connection_version:
+            raise ConflictError(
+                "SSH 접속 설정이 바뀌었습니다. 배포 대상을 다시 선택하세요.",
+                code="environment_changed",
+            )
         artifact, workspace_path = await self._artifacts.deployment_source(
             project_id, artifact_id, workspace_id
         )
@@ -143,7 +150,6 @@ class DeploymentService:
         path = await self._target_path(environment_id, path)
         nonce = secrets.token_hex(16)
         target = DeploymentTarget(path, f"./.ssd-studio-{nonce}", f"SSD_DEPLOY_{nonce}")
-        environment = self._environments.get(environment_id)
         report = ArtifactDeployment(
             source_workspace_id=workspace_id,
             source_path=str(source_path),
@@ -154,10 +160,10 @@ class DeploymentService:
             with _open_source(source_path) as stream:
                 checksum = await asyncio.to_thread(_hash_source, stream)
                 report.sha256 = checksum
-                _, upload = self._environments.deployment_launch(
+                upload_env, upload = self._environments.deployment_launch(
                     environment_id, target.command(_UPLOAD, checksum, target.marker)
                 )
-                _, cleanup = self._environments.deployment_launch(
+                cleanup_env, cleanup = self._environments.deployment_launch(
                     environment_id, target.command(_CLEANUP)
                 )
                 # Lock uses the name in the target directory, so alternate spellings of
@@ -166,7 +172,7 @@ class DeploymentService:
                 if environment.kind == "wsl":
                     lock_name = lock_name.casefold()
                 lock_id = hashlib.sha256(lock_name.encode("utf-8")).hexdigest()
-                _, run = self._environments.deployment_launch(
+                run_env, run = self._environments.deployment_launch(
                     environment_id,
                     target.command(
                         _RUN,
@@ -178,6 +184,15 @@ class DeploymentService:
                     ),
                     terminal=True,
                 )
+                # Hashing yields to host edits. Check the actual launch specs before sending bytes.
+                if any(
+                    env.connection_version != environment.connection_version
+                    for env in (upload_env, cleanup_env, run_env)
+                ):
+                    raise ConflictError(
+                        "SSH 접속 설정이 바뀌었습니다. 배포 대상을 다시 선택하세요.",
+                        code="environment_changed",
+                    )
                 result = await self._exec.run_spec(upload, stdin=stream)
         except OSError:
             report.error = "소스 실행 파일을 읽지 못했습니다. 파일과 읽기 권한을 확인하세요."

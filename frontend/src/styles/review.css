@@ -30,7 +30,7 @@
 .ss-review__header {
   display: flex;
   flex: none;
-  min-height: 41px;
+  min-height: var(--ss-tabbar-h);
   align-items: center;
   gap: var(--ss-space-2);
   padding: 4px var(--ss-space-3);
@@ -147,6 +147,11 @@
   background: var(--ss-surface);
 }
 
+.ss-review-files li > button[aria-current="true"] .ss-truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .ss-review-files li > button[aria-current="true"] {
   border-inline-start-color: var(--ss-accent);
   background: var(--ss-accent-soft);
@@ -199,6 +204,11 @@
 
 .ss-review-code td:last-child {
   padding-inline-end: var(--ss-space-3);
+}
+
+.ss-review-code__action,
+.ss-review-code__number {
+  user-select: none;
 }
 
 .ss-review-code__action {
@@ -261,20 +271,17 @@
 .ss-review-comments {
   width: min(100%, 820px);
   margin-inline: auto;
-  padding: var(--ss-space-3);
 }
 
 .ss-review-comments ul {
   display: grid;
-  gap: var(--ss-space-2);
+  grid-template-columns: minmax(0, 1fr);
 }
 
 .ss-review-comment {
   overflow: hidden;
   padding: 0 var(--ss-space-3) var(--ss-space-2);
-  border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius);
-  background: var(--ss-bg-raised);
+  border-bottom: 1px solid var(--ss-border);
 }
 
 .ss-review-comment__header,
@@ -286,9 +293,7 @@
 }
 
 .ss-review-comment__header {
-  min-height: 35px;
-  margin-bottom: var(--ss-space-2);
-  border-bottom: 1px solid var(--ss-border);
+  min-height: 33px;
 }
 
 .ss-review-comment__selection {

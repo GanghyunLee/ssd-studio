@@ -87,7 +87,7 @@ export function WorkspaceFileTree({ workspace, visible, isGit, savedVersion, sel
           }} />
       </header>
       <div className="ss-file-tree__body">
-        {error != null && <p className="ss-file-tree__notice">Git 상태를 불러오지 못했습니다</p>}
+        {error != null && <InlineError title="Git 상태를 읽지 못했습니다" error={error} onRetry={reload} />}
         {visited && <DirectoryContents workspace={workspace} selectedPath={selectedPath} onOpen={onOpen}
           changes={changes} changedFolders={changedFolders} path="" depth={0} refresh={refresh} />}
       </div>
@@ -118,11 +118,11 @@ function DirectoryContents({ path, ...props }: DirectoryProps & { path: string }
       {status === "loading" && <LoadingBlock>폴더를 읽는 중…</LoadingBlock>}
       {data && (
         <>
-          {data.entries.length === 0 && <p className="ss-file-tree__notice">빈 폴더입니다</p>}
+          {data.entries.length === 0 && <p className="ss-file-tree__notice">빈 폴더</p>}
           <ul>
             {data.entries.map((entry) => <TreeEntry key={entry.path} entry={entry} {...props} />)}
           </ul>
-          {data.truncated && <p className="ss-file-tree__notice">항목이 너무 많아 처음 5,000개만 표시합니다</p>}
+          {data.truncated && <p className="ss-file-tree__notice">처음 5,000개만 표시</p>}
         </>
       )}
     </>
@@ -141,7 +141,7 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
     projectId: workspace.project_id, workspaceId: workspace.id, root: workspace.path,
     path: entry.path, available: !unsupported,
   });
-  const rowStyle = { paddingInlineStart: `${8 + props.depth * 16}px` };
+  const rowStyle = { paddingInlineStart: `min(${8 + props.depth * 16}px, 35%)` };
   const gitStatus = props.changes.get(entry.path) ?? (props.changedFolders.has(entry.path) ? "descendants" : undefined);
   const badge = gitStatus ? gitBadges[gitStatus] : undefined;
   const label = `${entry.path}${badge ? ` · ${badge.label}` : ""}`;

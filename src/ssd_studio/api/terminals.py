@@ -198,11 +198,15 @@ def create_terminal_router(
         await connection.run()
 
     @router.websocket("/environments/{environment_id}/disks/ssh/ws")
-    async def ssh_disk_query_socket(websocket: WebSocket, environment_id: str) -> None:
+    async def ssh_disk_query_socket(
+        websocket: WebSocket, environment_id: str, connection_version: str | None = None
+    ) -> None:
         await websocket.accept()
         try:
             async with asyncio.timeout(SSH_QUERY_TIMEOUT):
-                async with disks.ssh_query_terminal(environment_id) as (terminal, finish):
+                async with disks.ssh_query_terminal(
+                    environment_id, connection_version=connection_version
+                ) as (terminal, finish):
                     connection = _Connection(
                         websocket,
                         terminal.subscribe(),

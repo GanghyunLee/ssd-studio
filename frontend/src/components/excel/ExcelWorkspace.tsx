@@ -197,21 +197,20 @@ export function ExcelWorkspace({
           <div className="ss-excel__notice">
             <ShieldCheck size={16} aria-hidden />
             <p>자동화와 반출이 허용된 문서만 열어 두세요. 프롬프트와 시트명·열 이름은 모델에 전달될 수 있습니다.
-              첫 데이터 행이 헤더로 감지될 수 있으니 헤더가 없으면 ‘Excel 탐색기’에서 ‘헤더 없음’을 선택해 고정하세요.</p>
+              {" "}첫 데이터 행이 헤더로 감지될 수 있습니다. 헤더가 없으면 탐색기에서 ‘헤더 없음’을 선택하세요.</p>
           </div>
           {agentHost && createPortal(
             <>
               <AgentPanelHeader kind={provider?.kind} scope={book?.name} scopeTitle={book?.name} />
               <div className="ss-agent__body" ref={setAgentBody}>
-                {scope === null ? <EmptyState icon={<FileSpreadsheet size={18} aria-hidden />}
-                  title={chatWorkspace ? "통합 문서를 선택하세요" : "Workspace를 선택하세요"} />
+                {scope === null ? <EmptyState compact title={chatWorkspace ? "조회 범위 미지정" : "Workspace를 선택하세요"} />
                   : !provider && <AgentProviderStatus providers={providers} />}
               </div>
             </>, agentHost,
           )}
           {!book && <EmptyState icon={<FileSpreadsheet size={22} aria-hidden />}
-            title="조회할 범위를 선택하세요"
-            description="Excel에서 문서를 열고 탐색기에서 열린 문서를 찾으세요. 시트나 열을 체크한 뒤 범위를 적용하세요." />}
+            title="조회 범위 선택"
+            description="Excel에서 문서를 연 뒤 탐색기에서 시트나 열을 선택하고 ‘범위 적용’을 누르세요." />}
           {pinned && (pinned.workspace.id !== workspace?.id || pinned.workspace.project_id !== workspace?.project_id) && (
             <p role="status">이전 Workspace의 Excel 작업이 진행 중입니다.</p>
           )}
@@ -419,6 +418,7 @@ function ExcelConversation({
   }
 
   function onResultKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
+    if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const { tabs } = history;
     let next: ResultTab;
     switch (event.key) {
@@ -428,7 +428,7 @@ function ExcelConversation({
       case "End": next = tabs[tabs.length - 1]!; break;
       case "Delete":
         event.preventDefault();
-        closeResult(tabs[index]!);
+        if (!event.repeat) closeResult(tabs[index]!);
         return;
       default: return;
     }
@@ -532,9 +532,9 @@ function ExcelConversation({
             </select>
           </label>
           <p className="ss-excel__policy">
-            {permission === "auto" ? "이 문서와 대화에서 필터 변경이나 차트 삽입을 요청당 한 건까지 자동 적용합니다."
+            {permission === "auto" ? "이 문서와 대화에서 요청당 필터 변경 또는 차트 삽입 1건을 자동 적용합니다."
               : "필터 변경과 차트 삽입은 건별로 승인합니다."}
-            {" "}저장은 Excel에서 직접 하세요. 자동 저장 중에는 변경할 수 없습니다.
+            {" "}Excel에서 직접 저장하세요. 자동 저장 중에는 변경이 차단됩니다.
           </p>
         </div>
       )}
@@ -545,20 +545,19 @@ function ExcelConversation({
           결과 값 모델 공유
         </label>
         <p className="ss-excel__policy">
-          {shareValues ? "각 조회·차트·필터 결과에서 처음 최대 20행을 모델에 보냅니다. 끄더라도 이미 보낸 값은 대화에 남습니다."
-            : "결과 건수와 열 정보만 전달합니다. 켜면 결과의 첫 20행까지 모델에 전송됩니다."}
+          {shareValues ? "조회·차트·필터 결과마다 첫 20행까지 모델에 보냅니다. 공유를 꺼도 보낸 값은 대화에 남습니다."
+            : "건수와 열 정보만 전달합니다. 공유를 켜면 첫 20행까지 모델에 보냅니다."}
         </p>
       </div>
       {inspecting && <p role="status" className="ss-excel__policy">시트 구조를 확인하고 있습니다…</p>}
       {!inspecting && !history.tabs.length && <EmptyState icon={<ChartColumn size={22} aria-hidden />}
-        title="표·문서·차트 미리보기"
-        description="오른쪽 에이전트에 조건 조회, Markdown 보고서, 필터 또는 차트를 요청하세요." />}
+        title="표·문서·차트 미리보기" />}
       {selected && (
         <div className="ss-excel__result-navigation">
           <div role="tablist" aria-label="Excel 실행 결과" className="ss-excel__result-tabs">
             {history.tabs.map((tab, index) => (
               <button key={tab.runId} type="button" role="tab" id={tabId(tab)} aria-controls={panelId(tab)}
-                aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1}
+                title={resultLabel(tab)} aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1}
                 onClick={() => selectResult(tab)} onKeyDown={(event) => onResultKeyDown(event, index)}>
                 {resultLabel(tab)}
               </button>

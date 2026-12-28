@@ -71,7 +71,8 @@ export function VmMachineDialog({ machine, isos, diskLimit, graphics, windowsHos
   return (
     <Dialog
       title={machine ? "VM 설정" : "VM 만들기"}
-      onClose={saving ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={saving}
       footer={(
         <>
           <Button variant="ghost" onClick={onClose} disabled={saving}>취소</Button>

@@ -22,7 +22,6 @@ export function ProvidersSettings() {
     <>
       <SettingsHeader
         title="Provider"
-        description="에이전트가 사용할 수 있는 모델 공급자입니다. Local LLM은 이 화면에서 추가하고 고칠 수 있습니다."
         actions={
           <Button
             size="sm"
@@ -52,7 +51,7 @@ export function ProvidersSettings() {
             providers.yaml
           </h4>
           <SettingsNotice icon={<FileCode size={14} aria-hidden />}>
-            Provider 설정을 저장한 뒤 다시 불러오면 반영됩니다. API 키가 필요한 Provider는 환경 변수 이름을 지정합니다.
+            수정 후 다시 불러오세요. API 키는 환경 변수 이름으로 지정합니다.
             <span className="ss-settings-path">
               <code className="ss-settings-code">{catalog.config_path}</code>
             </span>
@@ -81,12 +80,11 @@ export function ProvidersSettings() {
             </div>
           )}
 
-          {fileProviders.length === 0 ? (
+          {fileProviders.length === 0 ? !catalog.error && (
             <EmptyState
               compact
               icon={<Bot size={18} aria-hidden />}
-              title="providers.yaml에 설정된 Provider가 없습니다"
-              description="providers.yaml에 Provider를 추가한 뒤 다시 불러오세요."
+              title="추가 Provider 없음"
             />
           ) : (
             <ul className="ss-settings-card ss-settings-list" aria-label="Provider 목록">

@@ -4,10 +4,10 @@ import { TERMINAL_FONT_SIZES, usePreferences, type ThemePreference } from "../..
 import { Field } from "../ui/Field";
 import { SettingsHeader } from "./settingsCommon";
 
-const THEMES: { id: ThemePreference; label: string; description: string; Icon: LucideIcon }[] = [
-  { id: "dark", label: "다크", description: "어두운 배경", Icon: Moon },
-  { id: "light", label: "라이트", description: "밝은 배경", Icon: Sun },
-  { id: "system", label: "시스템", description: "운영체제 설정을 따름", Icon: MonitorCog },
+const THEMES: { id: ThemePreference; label: string; Icon: LucideIcon }[] = [
+  { id: "dark", label: "다크", Icon: Moon },
+  { id: "light", label: "라이트", Icon: Sun },
+  { id: "system", label: "시스템 설정", Icon: MonitorCog },
 ];
 
 export function GeneralSettings() {
@@ -17,14 +17,14 @@ export function GeneralSettings() {
 
   return (
     <>
-      <SettingsHeader title="일반" description="변경 사항은 바로 적용되고 이 브라우저에 저장됩니다." />
+      <SettingsHeader title="일반" description="이 브라우저에 자동 저장됩니다." />
 
       <section className="ss-settings-group" aria-labelledby={themeLabelId}>
         <h4 id={themeLabelId} className="ss-settings-group__title">
           테마
         </h4>
         <div className="ss-settings-choices" role="radiogroup" aria-labelledby={themeLabelId}>
-          {THEMES.map(({ id, label, description, Icon }) => (
+          {THEMES.map(({ id, label, Icon }) => (
             <label key={id} className="ss-settings-choice" data-checked={preferences.theme === id || undefined}>
               <input
                 type="radio"
@@ -34,10 +34,7 @@ export function GeneralSettings() {
                 onChange={() => preferences.update({ theme: id })}
               />
               <Icon size={16} aria-hidden className="ss-settings-choice__icon" />
-              <span className="ss-settings-choice__text">
-                <span className="ss-settings-choice__label">{label}</span>
-                <span className="ss-settings-choice__description">{description}</span>
-              </span>
+              {label}
             </label>
           ))}
         </div>
@@ -51,7 +48,7 @@ export function GeneralSettings() {
           마우스 제스처
         </label>
         <div className="ss-settings-gestures" id={gestureHintId}>
-          <p>에이전트 영역에서 마우스 오른쪽 버튼을 누른 채 그린 뒤 놓으세요. Esc로 취소할 수 있습니다.</p>
+          <p>에이전트 패널에서 오른쪽 버튼으로 드래그 · Esc 취소</p>
           <div><CornerDownRight size={16} aria-hidden /> 아래로 그은 뒤 오른쪽으로 <strong>새 대화 (/clear)</strong></div>
           <div><ArrowDown size={16} aria-hidden /> 아래로 곧게 <strong>최신 메시지로 이동</strong></div>
           <div><ArrowLeft size={16} aria-hidden /> 왼쪽으로 <strong>이전 대화</strong> (Dev·SSD)</div>

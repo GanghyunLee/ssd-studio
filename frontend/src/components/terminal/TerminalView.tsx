@@ -37,7 +37,7 @@ export function rejectedReasonText(reason: string): string {
 }
 
 export interface TerminalViewProps {
-  terminal: Pick<Terminal, "id" | "ssh_password_attempt" | "ssh_password_can_save">;
+  terminal: Pick<Terminal, "id" | "environment" | "ssh_password_attempt" | "ssh_password_can_save">;
   /** A one-shot user-only SSH query socket. */
   querySocketUrl?: string;
   /** The visible tab. Hidden views stay mounted (scrollback and state survive tab switches). */
@@ -115,6 +115,7 @@ export function TerminalView(props: TerminalViewProps) {
     let quietUntil = 0;
     let lastUserInput = Number.NEGATIVE_INFINITY;
     const replay = new ReplayGuard();
+    let disposed = false;
     const socket = new TerminalSocket(
       terminalId,
       {
@@ -148,6 +149,7 @@ export function TerminalView(props: TerminalViewProps) {
           rejectedTimer.current = setTimeout(() => setRejected(null), REJECTED_HINT_MS);
         },
         onConnectionChange: (state) => {
+          if (disposed && querySocketUrl) return;
           setConnection(state);
           callbacks.current.onConnectionChange(terminalId, state);
         },
@@ -161,6 +163,8 @@ export function TerminalView(props: TerminalViewProps) {
     // goes through the browser's paste event, which xterm handles (bracketed paste included).
     xterm.attachCustomKeyEventHandler((event) => {
       if (event.type !== "keydown") return true;
+      // The one-shot SSH prompt is inside a dialog. Keep navigation keys out of the PTY.
+      if (querySocketUrl && (event.key === "Tab" || event.key === "Escape")) return false;
       const modifier = event.ctrlKey || event.metaKey;
       const key = event.key.toLowerCase();
       if (modifier && key === "c" && (event.shiftKey || xterm.hasSelection())) {
@@ -204,7 +208,12 @@ export function TerminalView(props: TerminalViewProps) {
     fitRef.current = fit;
     fit();
     socket.resize(xterm.cols, xterm.rows);
-    socket.connect();
+    if (querySocketUrl) {
+      // A one-shot socket starts SSH on the server. Skip StrictMode's discarded mount.
+      queueMicrotask(() => { if (!disposed) socket.connect(); });
+    } else {
+      socket.connect();
+    }
 
     // Leading and trailing fit: a one-off change (the agent banner opening or closing) is fitted in
     // the same frame, before paint, so the text never shows pushed down or cut off; a drag of the
@@ -226,6 +235,7 @@ export function TerminalView(props: TerminalViewProps) {
       observer.disconnect();
       dataSubscription.dispose();
       resizeSubscription.dispose();
+      disposed = true;
       socket.dispose();
       xterm.dispose();
       xtermRef.current = null;
@@ -291,6 +301,7 @@ export function TerminalView(props: TerminalViewProps) {
             field.readOnly = true;
           }
         }}>
+          <code>{terminal.environment.detail || terminal.environment.label}</code>
           <label>SSH 비밀번호 ({attempt}/5)
             <input
               ref={passwordRef}
@@ -328,7 +339,7 @@ export function TerminalView(props: TerminalViewProps) {
       {active && connection === "reconnecting" && (
         <div className="ss-terminal-view__connection" role="status">
           <Unplug size={13} aria-hidden />
-          <span>터미널 연결이 끊겼습니다 · 다시 연결하는 중…</span>
+          <span>터미널 연결 끊김 · 재연결 중…</span>
           <button type="button" className="ss-link-button" onClick={() => socketRef.current?.retryNow()}>
             지금 재연결
           </button>

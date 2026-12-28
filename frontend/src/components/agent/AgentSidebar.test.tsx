@@ -1257,7 +1257,7 @@ describe("AgentSidebar", () => {
     await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
     // Only looked at: the provider stays.
     expect(within(dialog).getByRole("tab", { name: "Local LLM" })).toHaveAttribute("aria-selected", "true");
-    expect(within(dialog).getByRole("tabpanel")).toHaveTextContent("등록된 Local LLM이 없어요. 설정에서 추가하세요.");
+    expect(within(dialog).getByRole("tabpanel")).toHaveTextContent("등록된 Local LLM 없음");
     expect(screen.getByRole("button", { name: "Claude" })).toBeInTheDocument();
 
     await user.click(within(dialog).getByRole("button", { name: "Local LLM 관리" }));
@@ -1355,7 +1355,7 @@ describe("providerGroups", () => {
       ["Claude", 1],
       ["Local LLM", 0],
     ]);
-    expect(groups[1]?.emptyText).toBe("등록된 Local LLM이 없어요. 설정에서 추가하세요.");
+    expect(groups[1]?.emptyText).toBe("등록된 Local LLM 없음");
   });
 });
 

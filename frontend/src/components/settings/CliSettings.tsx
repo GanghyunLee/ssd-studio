@@ -3,6 +3,7 @@ import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
+import { LoadingBlock } from "../ui/Spinner";
 import { InlineError } from "../ui/Feedback";
 import { SettingsHeader, useDevStudio } from "./settingsCommon";
 
@@ -40,11 +41,12 @@ export function CliSettings() {
       <SettingsHeader title="sds CLI" description={dev
         ? "Studio 전체의 프로젝트, 터미널, 실행 환경 등을 조회합니다."
         : "프로젝트, 터미널, 실행 환경과 디스크를 조회합니다."} />
-      {status.status === "error" && <InlineError error={status.error} onRetry={status.reload} />}
+      {status.status === "loading" && <LoadingBlock>토큰 상태 조회 중…</LoadingBlock>}
+      {status.status === "error" && <InlineError title="토큰 상태 조회 실패" error={status.error} onRetry={status.reload} />}
       {status.data && (
         <div className="ss-form-grid">
           <p>API 포트 <code>{status.data.port}</code> · 토큰 {active ? "활성" : "없음"}</p>
-          <p><code>sds --port {status.data.port} environments</code> 실행 후 토큰을 입력하세요.</p>
+          <p><code className="ss-settings-code">sds --port {status.data.port} environments</code> 실행 후 토큰을 입력하세요.</p>
           <p>토큰을 다시 발급하거나 서버를 재시작하면 이전 토큰이 폐기됩니다.</p>
           {token && (
             <Field label="조회 토큰" hint="이 화면을 닫기 전에 복사하세요.">

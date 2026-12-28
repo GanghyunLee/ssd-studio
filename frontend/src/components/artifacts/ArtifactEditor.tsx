@@ -207,7 +207,7 @@ export function ArtifactEditor({
       ? "실행 환경 목록을 불러오는 중…"
       : environments.status === "error"
         ? `실행 환경 목록을 불러오지 못했습니다: ${errorMessage(environments.error)}`
-        : "산출물을 실행할 셸과 위치입니다. 경로는 이 환경에서 해석됩니다.";
+        : listed.find((environment) => environment.id === environmentId)?.detail;
   const title = artifact ? "실행 파일 편집"
     : prefill?.kind === "command" ? "에이전트 명령 고정"
       : prefill?.kind === "program" ? "실행 파일 등록 확인" : "실행 파일 추가";
@@ -215,8 +215,9 @@ export function ArtifactEditor({
   return (
     <Dialog
       title={title}
-      description="빌드 결과물 같은 CLI 실행 파일이나 자주 쓰는 명령을 등록해 두면 + 메뉴에서 새 터미널로 실행할 수 있습니다."
-      onClose={saving ? () => {} : onClose}
+      description="등록한 항목은 터미널의 + 메뉴에서 실행합니다."
+      onClose={onClose}
+      closeDisabled={saving}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={saving}>
@@ -285,7 +286,9 @@ export function ArtifactEditor({
               label="경로"
               className="ss-field--wide"
               error={errorOf("path")}
-              hint="절대 경로는 그대로, 구분자가 있거나 .으로 시작하는 상대 경로는 실행할 때 선택된 Workspace(worktree) 폴더 기준, 이름만 쓰면 PATH에서 찾습니다. WSL은 Windows 경로를 /mnt/…로 바꾸고, SSH는 원격 경로 그대로입니다. 예: build\release\tool.exe, ./out/tool"
+              hint={isSsh ? "SSH 호스트의 경로를 입력하세요." :
+                "상대 경로는 실행 시 선택한 Workspace 기준입니다. 이름만 입력하면 PATH에서 찾습니다." +
+                (environmentId.startsWith("wsl:") ? " WSL은 Windows 경로를 /mnt/…로 변환합니다." : "")}
             >
               <input
                 className="ss-input ss-input--mono"

@@ -14,8 +14,7 @@ import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { useNotify } from "../ui/Toasts";
-import { SettingsHeader, SettingsNotice, useDevStudio } from "./settingsCommon";
+import { SettingsHeader, useDevStudio } from "./settingsCommon";
 import {
   discoveredToInput,
   formValuesFromHost,
@@ -41,7 +40,6 @@ export function SshHostsSettings({
   initialEditHostId?: string;
 }) {
   const api = useApi();
-  const notify = useNotify();
   const hosts = useResource("ssh-hosts", (signal) => api.listSshHosts(signal));
   useStudioEvents(["environments_changed"], hosts.reload);
   const [editing, setEditing] = useState<Editing>(
@@ -71,7 +69,6 @@ export function SshHostsSettings({
     <>
       <SettingsHeader
         title="SSH 호스트"
-        description="등록한 호스트는 터미널의 + 메뉴에 SSH 실행 환경으로 나타납니다."
         actions={
           <>
             <Button
@@ -97,17 +94,10 @@ export function SshHostsSettings({
         }
       />
 
-      <SettingsNotice icon={<KeyRound size={14} aria-hidden />}>
-        Windows에서 직접 연결하는 SSH 터미널에 로그인할 때 비밀번호를 저장할 수 있습니다.
-      </SettingsNotice>
-
       {importOpen && (
         <DiscoveredHosts
           registered={list}
-          onAdded={(host) => {
-            hosts.reload();
-            notify.info(`SSH 호스트 '${host.name}'을(를) 추가했습니다.`);
-          }}
+          onAdded={hosts.reload}
           onClose={() => setImportOpen(false)}
         />
       )}
@@ -118,9 +108,8 @@ export function SshHostsSettings({
             nameRef={editing.nameRef}
             onCancel={finishEditing}
             onSubmit={async (values) => {
-              const host = await api.createSshHost(toSshHostInput(values));
+              await api.createSshHost(toSshHostInput(values));
               hosts.reload();
-              notify.info(`SSH 호스트 '${host.name}'을(를) 추가했습니다.`);
               finishEditing();
             }}
           />
@@ -139,7 +128,6 @@ export function SshHostsSettings({
           compact
           icon={<Server size={18} aria-hidden />}
           title="등록된 SSH 호스트가 없습니다"
-          description="호스트를 추가하거나 ~/.ssh/config에서 가져오세요."
         />
       )}
       {list.length > 0 && (
@@ -153,7 +141,6 @@ export function SshHostsSettings({
                   onSubmit={async (values) => {
                     await api.updateSshHost(host.id, toSshHostInput(values));
                     hosts.reload();
-                    notify.info(`SSH 호스트 '${values.name.trim()}'을(를) 저장했습니다.`);
                     finishEditing();
                   }}
                 />
@@ -227,7 +214,6 @@ export function SshHostsSettings({
           onConfirm={async () => {
             await api.deleteSshHost(deleting.id);
             hosts.reload();
-            notify.info(`SSH 호스트 '${deleting.name}'을(를) 삭제했습니다.`);
           }}
           onClose={() => setDeleting(null)}
         />
@@ -331,7 +317,7 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
             spellCheck={false}
           />
         </Field>
-        <Field label="원격 셸" className="ss-settings-ssh-form__shell" hint="공유 터미널에서 명령을 실행할 때 쓸 셸 문법입니다.">
+        <Field label="원격 셸" className="ss-settings-ssh-form__shell" hint="공유 터미널의 명령 구문을 결정합니다.">
           <select
             className="ss-select"
             value={values.remote_shell}
@@ -387,7 +373,7 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
 
 interface DiscoveredHostsProps {
   registered: readonly SshHost[];
-  onAdded: (host: SshHost) => void;
+  onAdded: () => void;
   onClose: () => void;
 }
 
@@ -406,8 +392,8 @@ function DiscoveredHosts({ registered, onAdded, onClose }: DiscoveredHostsProps)
     setAdding(key);
     setErrors((previous) => ({ ...previous, [key]: null }));
     try {
-      const host = await api.createSshHost(discoveredToInput(entry));
-      onAdded(host);
+      await api.createSshHost(discoveredToInput(entry));
+      onAdded();
     } catch (error) {
       setErrors((previous) => ({ ...previous, [key]: error }));
     } finally {

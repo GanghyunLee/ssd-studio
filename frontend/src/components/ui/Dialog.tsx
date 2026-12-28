@@ -2,6 +2,7 @@ import { X } from "lucide-react";
 import {
   useEffect,
   useId,
+  useLayoutEffect,
   useRef,
   useState,
   type KeyboardEvent,
@@ -12,8 +13,19 @@ import { createPortal } from "react-dom";
 import { errorMessage } from "../../api";
 import { Button, IconButton } from "./Button";
 
-const FOCUSABLE =
-  'a[href], button:not([disabled]), input:not([disabled]), select:not([disabled]), textarea:not([disabled]), [tabindex]:not([tabindex="-1"])';
+function tabStops(root: HTMLElement) {
+  const elements = root.querySelectorAll<HTMLElement>("a[href], button, input, select, textarea, summary, [tabindex]");
+  return Array.from(elements).filter((element) => {
+    if (element.tabIndex < 0 || element.matches(":disabled, input[type=hidden]") ||
+        element.closest("[hidden], [inert]")) return false;
+    const closed = element.closest("details:not([open])");
+    if (closed && !closed.querySelector(":scope > summary")?.contains(element)) return false;
+    // checkVisibility also excludes controls inside display:none containers.
+    if (element.checkVisibility) return element.checkVisibility({ visibilityProperty: true });
+    const style = getComputedStyle(element);
+    return style.visibility !== "hidden" && style.display !== "none";
+  });
+}
 
 export interface DialogProps {
   title: ReactNode;
@@ -53,31 +65,50 @@ export function Dialog({
 
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
+    const parentDialog = previous?.closest<HTMLElement>('[role="dialog"]');
     const panel = panelRef.current;
-    const body = panel?.querySelector<HTMLElement>(".ss-dialog__body");
-    const target =
-      initialFocusRef?.current ??
-      body?.querySelector<HTMLElement>(FOCUSABLE) ??
-      panel?.querySelector<HTMLElement>(FOCUSABLE) ??
-      panel;
-    target?.focus();
+    if (!panel) return;
+    const initial = initialFocusRef?.current;
+    if (initial) initial.focus();
+    else {
+      const stops = tabStops(panel);
+      (stops.find((node) => node.closest(".ss-dialog__body")) ?? stops[0] ?? panel).focus();
+    }
     return () => {
       if (previous?.isConnected) previous.focus();
+      // A refresh in the parent dialog can remove the button that opened this one.
+      if (document.activeElement === document.body && parentDialog?.isConnected) {
+        parentDialog.focus({ preventScroll: true });
+      }
     };
     // Focus once, on open.
   }, []);
 
+  useLayoutEffect(() => {
+    const panel = panelRef.current;
+    const active = document.activeElement;
+    // Disabling the focused action can otherwise move Tab to the page behind this dialog.
+    if (closeDisabled && panel && (active === document.body || (panel.contains(active) && active?.matches(":disabled")))) {
+      panel.focus({ preventScroll: true });
+    }
+  }, [closeDisabled]);
+
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
+    if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.stopPropagation();
       if (!closeDisabled) onCloseRef.current();
       return;
     }
     if (event.key !== "Tab" || !panelRef.current) return;
-    const focusable = Array.from(panelRef.current.querySelectorAll<HTMLElement>(FOCUSABLE));
+    const focusable = tabStops(panelRef.current);
     const first = focusable[0];
     const last = focusable[focusable.length - 1];
-    if (!first || !last) return;
+    if (!first || !last || document.activeElement === panelRef.current) {
+      event.preventDefault();
+      (event.shiftKey ? last : first)?.focus();
+      return;
+    }
     if (event.shiftKey && document.activeElement === first) {
       event.preventDefault();
       last.focus();
@@ -91,7 +122,9 @@ export function Dialog({
     <div
       className="ss-dialog-scrim"
       onMouseDown={(event) => {
-        if (!closeDisabled && event.target === event.currentTarget) onCloseRef.current();
+        if (event.target !== event.currentTarget) return;
+        event.preventDefault();
+        if (!closeDisabled) onCloseRef.current();
       }}
     >
       <div
@@ -150,6 +183,7 @@ export function ConfirmDialog({
   const cancelRef = useRef<HTMLButtonElement>(null);
 
   async function confirm() {
+    if (busy) return;
     setBusy(true);
     setError(null);
     try {
@@ -164,7 +198,8 @@ export function ConfirmDialog({
   return (
     <Dialog
       title={title}
-      onClose={busy ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       size="sm"
       initialFocusRef={tone === "danger" ? cancelRef : undefined}
       footer={

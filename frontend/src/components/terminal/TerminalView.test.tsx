@@ -10,6 +10,7 @@ import {
   terminalFixture,
   workspaceFixture,
 } from "../../test/harness";
+import { SshDiskQueryDialog } from "./SshDiskQueryDialog";
 import { TerminalView } from "./TerminalView";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 
@@ -36,14 +37,41 @@ beforeEach(() => {
   FakeXTerm.reset();
 });
 
+it("starts one SSH query in StrictMode and only offers retry after a real close", async () => {
+  const target = environmentFixture({ id: "ssh:lab", kind: "ssh", location: "remote", connection_version: "old" });
+  const finished = vi.fn();
+  renderStudio(<SshDiskQueryDialog target={target} onClose={vi.fn()} onFinished={finished} />,
+    { routes: {}, reactStrictMode: true });
+  await act(async () => {});
+  expect(FakeXTerm.instances.map((term) => term.disposed)).toEqual([true, false]);
+  const queries = () => FakeWebSocket.instances.filter((item) => item.url.endsWith("/disks/ssh/ws?connection_version=old"));
+  expect(queries()).toHaveLength(1);
+  expect(screen.queryByRole("status")).toBeNull();
+  const socket = queries()[0]!;
+  vi.useFakeTimers();
+  try {
+    act(() => {
+      socket.open();
+      socket.drop(1006);
+      vi.advanceTimersByTime(10_000);
+    });
+    expect(queries()).toHaveLength(1);
+    expect(screen.getByRole("status")).toHaveTextContent("목록에서 다시 시도하세요");
+    expect(finished).not.toHaveBeenCalled();
+  } finally {
+    vi.useRealTimers();
+  }
+});
+
 describe("TerminalView replay", () => {
   const terminal = terminalFixture();
 
-  function renderView() {
+  function renderView(querySocketUrl?: string) {
     const onOutput = vi.fn();
     renderStudio(
       <TerminalView
         terminal={terminal}
+        querySocketUrl={querySocketUrl}
         active
         focusRequest={0}
         fontSize={13}
@@ -55,8 +83,16 @@ describe("TerminalView replay", () => {
       />,
       { routes: {} },
     );
-    return { onOutput, xterm: FakeXTerm.last(), socket: terminalSocket(terminal.id) };
+    return { onOutput, xterm: FakeXTerm.last(), get socket() { return terminalSocket(terminal.id); } };
   }
+
+  it.each([false, true])("reserves navigation keys only for the SSH query dialog (query=%s)", (query) => {
+    const { xterm } = renderView(query ? `ws://localhost/terminals/${terminal.id}/ws` : undefined);
+    for (const key of ["Tab", "Escape"]) {
+      expect(xterm.keyHandler?.(new KeyboardEvent("keydown", { key }))).toBe(!query);
+    }
+    expect(xterm.keyHandler?.(new KeyboardEvent("keydown", { key: "Enter" }))).toBe(true);
+  });
 
   it("drops xterm's answers to queries in the replayed scrollback but not keystrokes or live answers", () => {
     const { xterm, socket, onOutput } = renderView();
@@ -165,7 +201,7 @@ describe("TerminalWorkspace focus", () => {
 
   it("uses an English password field for each SSH challenge and restores normal IME input", async () => {
     const user = userEvent.setup();
-    const environment = environmentFixture({ id: "ssh:a", kind: "ssh", location: "remote", shared_login: true });
+    const environment = environmentFixture({ id: "ssh:a", kind: "ssh", location: "remote", shared_login: true, detail: "qa@lab:2022" });
     const terminal = terminalFixture({ title: "login", environment });
     renderStudio(<TerminalWorkspace />, { routes: {
       "GET /api/studio/projects": [projectFixture()],
@@ -182,6 +218,7 @@ describe("TerminalWorkspace focus", () => {
     });
     challenge(1);
     const first = screen.getByLabelText("SSH 비밀번호 (1/5)");
+    expect(first.closest("form")).toHaveTextContent("qa@lab:2022");
     expect(first).toHaveFocus();
     expect(first).toHaveAttribute("type", "password");
     expect(first).toHaveAttribute("lang", "en");

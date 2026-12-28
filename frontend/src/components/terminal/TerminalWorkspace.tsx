@@ -477,11 +477,13 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
             <h2 className="ss-terminal-dock__title">
               <HardDrive size={15} aria-hidden />
               허용 디스크{" "}
-              <span className="ss-truncate" title={diskTerminal.title}>{diskTerminal.title}</span>
+              <span className="ss-truncate" title={`${diskTerminal.title}\n${diskTerminal.environment.detail}`}>
+                {diskTerminal.title}
+              </span>
             </h2>
             {!showDiskPanel && (inventoryId === null || (diskList && !diskList.loading && !detection?.disks.some((disk) => disk.system))) && (
               <span
-                className="ss-test-devices__notice"
+                className="ss-test-devices__notice ss-test-devices__warning"
                 title="‘모두 허용’에서 시스템 디스크 쓰기도 승인 없이 실행될 수 있습니다. 허용 디스크를 켜서 목록을 확인하세요."
               >
                 {inventoryId === null ? "SSH 자동 조회 꺼짐" : "시스템 디스크 미확인"}
@@ -558,11 +560,11 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
 
 const RUN_LABELS = {
   running: "실행 중",
-  completed: "실행이 완료되었습니다",
-  cancelled: "실행이 취소되었습니다",
-  timed_out: "실행 시간이 초과되었습니다",
-  shell_exited: "실행 중 셸이 종료되었습니다",
-  unknown: "실행 결과를 확인할 수 없습니다",
+  completed: "실행 종료",
+  cancelled: "실행 취소",
+  timed_out: "시간 초과 · 실행이 계속될 수 있습니다",
+  shell_exited: "실행 중 셸 종료",
+  unknown: "실행 결과 확인 불가",
 } as const;
 
 function ExitedBar({
@@ -598,21 +600,21 @@ function ExitedBar({
   const disconnected = hasUnknownSshExit(terminal);
   const code = run ? run.exit_code : disconnected ? null : terminal.exit_code;
   const shellCode = run && terminal.status === "exited" ? terminal.exit_code : null;
-  const ok = code === 0;
-  let label = "프로세스가 종료되었습니다";
+  const failed = code !== null && code !== 0;
+  let label = "프로세스 종료";
   if (terminal.ssh_start_error) {
     label = terminal.ssh_start_error;
   } else if (disconnected && !terminal.deployment) {
-    label = "SSH 터미널이 종료되었습니다 · 원격 실행 결과 확인 불가";
+    label = "SSH 종료 · 원격 실행 결과 확인 불가";
   } else if (terminal.deployment?.execution === "unknown") {
-    label = "터미널 연결이 끝났습니다";
+    label = "터미널 연결 종료";
   } else if (run) {
     label = RUN_LABELS[run.status];
-    if (terminal.status === "exited" && run.status !== "shell_exited") label = `셸이 종료되었습니다 · ${label}`;
+    if (terminal.status === "exited" && run.status !== "shell_exited") label = `셸 종료 · ${label}`;
   }
   return (
     <div className="ss-terminal-exited" role="status">
-      <CircleStop size={14} aria-hidden data-ok={ok || undefined} className="ss-terminal-exited__icon" />
+      <CircleStop size={14} aria-hidden data-failed={failed || undefined} className="ss-terminal-exited__icon" />
       <span>
         {label}
         {!terminal.deployment && code !== null && (
@@ -622,8 +624,8 @@ function ExitedBar({
           </>
         )}
         {shellCode !== null && <> · 셸 종료 코드 <code>{shellCode}</code></>}
-        {sameTab && !terminal.artifact_ready && run?.status !== "running" && (
-          <> · 셸 입력 대기 중. 필요하면 Ctrl+C로 입력을 정리하세요.</>
+        {sameTab && terminal.status === "running" && !terminal.artifact_ready && run?.status !== "running" && (
+          <> · 셸 프롬프트 대기 중. 필요하면 Ctrl+C로 중단하세요.</>
         )}
       </span>
       <span className="ss-terminal-exited__spacer" />
@@ -674,11 +676,7 @@ function QuickStart({
     <EmptyState
       icon={<SquareTerminal size={20} aria-hidden />}
       title="열린 터미널이 없습니다"
-      description={
-        hasWorkspace
-          ? "탭 줄의 + 버튼이나 아래 실행 환경을 눌러 새 터미널을 엽니다."
-          : "왼쪽에서 Workspace를 선택하면 그 폴더에서 터미널이 열립니다. 선택하지 않으면 Workspace에 속하지 않은 터미널이 됩니다."
-      }
+      description={!hasWorkspace && "Workspace를 선택하지 않으면 프로젝트와 별개로 열립니다."}
     >
       {environments.status === "loading" && !environments.data && <LoadingBlock>실행 환경을 확인하는 중…</LoadingBlock>}
       {environments.status === "error" && !environments.data && (

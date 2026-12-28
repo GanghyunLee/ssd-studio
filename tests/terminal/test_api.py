@@ -235,6 +235,29 @@ def test_rest_checks_connection_version_before_spawn(
     spawn.assert_called_once()
 
 
+def test_disk_query_socket_rejects_stale_host_before_spawn(
+    api: Api, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    host = Environment(
+        id="ssh:lab", kind="ssh", label="Lab", location="remote", connection_version="current"
+    )
+    environments = Mock()
+    environments.shell_family.return_value = "posix"
+    environments.ssh_disk_query_launch.return_value = (host, api.shell.spec)
+    backend = Mock()
+    monkeypatch.setattr("ssd_studio.services.disks.default_backend", backend)
+    disks = DiskService(environments, Mock(), api.service, EventBus())
+    app = FastAPI()
+    app.include_router(create_terminal_router(api.service, disks), prefix=PREFIX)
+    url = f"{PREFIX}/environments/ssh%3Alab/disks/ssh/ws?connection_version=previous"
+    with TestClient(app) as client, client.websocket_connect(url) as socket:
+        with pytest.raises(WebSocketDisconnect) as closed:
+            socket.receive_json()
+        assert closed.value.code == 1000
+    environments.ssh_disk_query_launch.assert_called_once()
+    backend.assert_not_called()
+
+
 def test_rest_rejects_invalid_requests(api: Api) -> None:
     client = api.client
     environment_id = api.shell.environment.id

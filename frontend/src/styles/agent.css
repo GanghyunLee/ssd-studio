@@ -58,19 +58,9 @@
 .ss-agent__title {
   flex: 1;
   min-width: 0;
-  font-size: var(--ss-text-md);
+  font-size: var(--ss-text-sm);
+  color: var(--ss-text-muted);
   font-weight: 600;
-}
-
-.ss-agent__scope {
-  display: flex;
-  flex: none;
-  align-items: center;
-  min-width: 0;
-  padding: 4px var(--ss-space-3);
-  border-bottom: 1px solid var(--ss-border);
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-xs);
 }
 
 .ss-agent__body {
@@ -148,13 +138,14 @@
 
 .ss-agent__background {
   display: inline-flex;
+  max-width: 100%;
   flex: none;
   align-items: center;
   gap: 5px;
   height: var(--ss-control-h-sm);
   padding: 0 8px;
   border: 1px solid var(--ss-accent-border);
-  border-radius: 999px;
+  border-radius: var(--ss-radius);
   background: var(--ss-accent-soft);
   color: var(--ss-accent);
   font-size: var(--ss-text-xs);
@@ -190,6 +181,11 @@
   background: color-mix(in srgb, var(--ss-warning) 22%, transparent);
 }
 
+.ss-agent__body > .ss-empty {
+  overflow: auto;
+  justify-content: flex-start;
+}
+
 .ss-agent__reasons {
   display: flex;
   flex-direction: column;
@@ -202,11 +198,9 @@
 .ss-agent__reasons li {
   display: flex;
   flex-direction: column;
-  padding: 6px 8px;
-  border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius);
-  background: var(--ss-surface);
-  font-size: var(--ss-text-xs);
+  padding-block: var(--ss-space-1);
+  border-top: 1px solid var(--ss-border);
+  font-size: var(--ss-text-sm);
 }
 
 .ss-agent__reasons span {
@@ -236,8 +230,8 @@
   --alc-font-mono: var(--ss-font-mono);
   --alc-font-size: 13px;
   --alc-line-height: 1.6;
-  --alc-radius: 8px;
-  --alc-space: 12px;
+  --alc-radius: var(--ss-radius);
+  --alc-space: 10px;
   --alc-color-bg: var(--ss-bg);
   --alc-color-surface: var(--ss-surface);
   --alc-color-surface-hover: var(--ss-surface-hover);
@@ -263,6 +257,11 @@
 .ss-chat {
   flex: 1;
   min-height: 0;
+}
+
+/* The composer already identifies the task. Keep loading, errors and all messages visible. */
+.ss-chat .alc-empty:has(> .alc-empty-text) {
+  display: none;
 }
 
 .ss-agent-gateway-budget {

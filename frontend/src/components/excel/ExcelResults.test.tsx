@@ -27,10 +27,33 @@ describe("ExcelResults", () => {
     expect(loadPage).toHaveBeenCalledWith("r1", 2, 2, expect.any(AbortSignal));
     expect(handle).toHaveAttribute("aria-valuenow", "64");
     const input = screen.getByRole("spinbutton", { name: "페이지 번호" });
+    input.focus();
     fireEvent.change(input, { target: { value: "3" } });
+    fireEvent.keyDown(input, { key: "Enter", isComposing: true });
+    expect(loadPage).toHaveBeenCalledTimes(1);
     fireEvent.keyDown(input, { key: "Enter" });
     expect(await screen.findByText("5월")).toBeVisible();
+    expect(input).toHaveFocus();
     expect(screen.getByRole("button", { name: "다음" })).toBeDisabled();
+  });
+
+  it("keeps the current row in the selected page when changing display mode", () => {
+    const rows = Array.from({ length: 500 }, (_, i) => [i + 1]);
+    const data = { ...result, chart: null, columns: ["ID"], rows, total: rows.length, page_size: 500 };
+    render(<ExcelResults result={data} loadPage={vi.fn()} onInsert={vi.fn()} inserting={false} inserted={false} />);
+    const select = screen.getByRole("combobox", { name: "표시 행" });
+    fireEvent.change(select, { target: { value: "100" } });
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    fireEvent.change(select, { target: { value: "25" } });
+    expect(screen.getByText("101–125행")).toBeVisible();
+    fireEvent.change(select, { target: { value: "all" } });
+    const region = screen.getByRole("region", { name: "결과 표 스크롤 영역" });
+    expect(region.scrollTop).toBe(100 * 28);
+    fireEvent.scroll(region, { target: { scrollTop: 150 * 28 } });
+    fireEvent.change(select, { target: { value: "50" } });
+    expect(screen.getByText("151–200행")).toBeVisible();
+    expect(region.scrollTop).toBe(0);
+    fireEvent.change(select, { target: { value: "500" } });
   });
 
   it("offers continuous scrolling without rendering all rows and remembers the setting", async () => {

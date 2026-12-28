@@ -1,4 +1,4 @@
-import { memo, useEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ExcelResult } from "../../api/studio";
 import { useResource } from "../../state/useResource";
 import { InlineError } from "../ui/Feedback";
@@ -64,6 +64,7 @@ function PageRows({ result, offset, size, start, end, loadPage, continuous, sele
 
 export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage?: LoadPage }) {
   const scroll = useRef<HTMLDivElement>(null);
+  const pageInput = useRef<HTMLInputElement>(null);
   const [preferred, setPreferred] = useState(savedSize);
   const [offset, setOffset] = useState(0);
   const remote = !!(result.page_size && loadPage);
@@ -102,6 +103,15 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
       offset={i} size={size} start={Math.max(i, start)} end={Math.min(i + size, end)} />);
   }
 
+  // Keep the current row in view when switching between pages and continuous scrolling.
+  useLayoutEffect(() => {
+    if (scroll.current) scroll.current.scrollTop = continuous ? offset * rowHeight : 0;
+  }, [continuous, size]);
+
+  useLayoutEffect(() => {
+    if (pageInput.current) pageInput.current.value = String(start / size + 1);
+  }, [start, size]);
+
   function jump(next: number) {
     setSelection(null);
     clipboard.clear();
@@ -128,9 +138,18 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
         <label>표시 행
           <select className="ss-select" value={preferred === 0 ? "all" : preferred >= max ? 500 : preferred} onChange={(event) => {
             const value = event.target.value;
-            setPreferred(value === "all" ? 0 : Number(value));
+            const next = value === "all" ? 0 : Number(value);
+            const pageSize = Math.min(next, max);
+            setPreferred(next);
+            if (pageSize) {
+              const row = continuous && scroll.current
+                ? Math.min(total - 1, Math.max(0, Math.floor(scroll.current.scrollTop / rowHeight))) : offset;
+              jump(row - row % pageSize);
+            } else {
+              setSelection(null);
+              clipboard.clear();
+            }
             try { localStorage.setItem(preference, value); } catch { /* Keep the current view. */ }
-            jump(0);
           }}>
             {sizes.filter((n) => n < max).map((n) => <option key={n} value={n}>{n}행</option>)}
             <option value={500}>기본 ({max}행)</option>
@@ -142,9 +161,9 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
           <button type="button" className="excel-result-insert" disabled={start === 0}
             onClick={() => jump(start - size)}>이전</button>
           <label><input type="number" min={1} max={Math.ceil(total / size)} aria-label="페이지 번호"
-            className="ss-input" title="페이지 번호를 입력하고 Enter" key={start} defaultValue={start / size + 1}
+            className="ss-input" title="페이지 번호를 입력하고 Enter" ref={pageInput} defaultValue={start / size + 1}
             onKeyDown={(event) => {
-              if (event.key !== "Enter") return;
+              if (event.key !== "Enter" || event.nativeEvent.isComposing || event.keyCode === 229) return;
               event.preventDefault();
               const input = event.currentTarget;
               if (input.value && input.reportValidity()) jump((input.valueAsNumber - 1) * size);

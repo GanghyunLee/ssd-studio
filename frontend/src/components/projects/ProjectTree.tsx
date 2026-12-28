@@ -93,8 +93,7 @@ export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }
       <EmptyState
         compact
         icon={<FolderPlus size={18} aria-hidden />}
-        title="등록된 프로젝트가 없습니다"
-        description="작업할 저장소나 폴더의 경로를 등록하세요. Git 저장소라면 Worktree도 함께 표시됩니다."
+        title="등록된 프로젝트 없음"
       >
         <Button size="sm" variant="primary" onClick={onAddProject}>
           프로젝트 추가
@@ -150,11 +149,10 @@ function UnregisterDialog({ project, onClose }: { project: Project; onClose: () 
       message={
         <>
           <p>
-            <strong>{project.name}</strong>을(를) SSD Studio 목록에서 뺍니다.
+            등록 해제 대상 · <strong>{project.name}</strong>
           </p>
           <p>
-            <strong>디스크의 파일과 Git Worktree는 삭제되지 않습니다.</strong> 같은 경로를 다시 등록하면
-            그대로 돌아옵니다.
+            <strong>디스크의 파일과 Git Worktree는 삭제되지 않습니다.</strong>
           </p>
           <p className="ss-path-line" title={project.path}>
             {project.path}
@@ -438,12 +436,13 @@ function RenameInput({ project, onDone }: { project: Project; onDone: () => void
       onDone();
       return;
     }
+    finished.current = true;
     setBusy(true);
     try {
       await renameProject(project.id, name);
-      finished.current = true;
       onDone();
     } catch (error) {
+      finished.current = false;
       notify.error("이름을 바꾸지 못했습니다", error);
       setBusy(false);
       inputRef.current?.focus();
@@ -451,6 +450,7 @@ function RenameInput({ project, onDone }: { project: Project; onDone: () => void
   }
 
   function handleKeyDown(event: KeyboardEvent<HTMLInputElement>) {
+    if (busy || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
       void commit();
@@ -467,7 +467,8 @@ function RenameInput({ project, onDone }: { project: Project; onDone: () => void
       className="ss-input ss-tree__rename"
       value={value}
       aria-label="프로젝트 이름"
-      disabled={busy}
+      readOnly={busy}
+      aria-busy={busy || undefined}
       onChange={(event) => setValue(event.target.value)}
       onKeyDown={handleKeyDown}
       onBlur={() => void commit()}

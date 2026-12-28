@@ -94,7 +94,7 @@ export function AllowedDisks({ terminal, disks, onRefreshDisks, onReloadDisks, o
   return (
     <section className="ss-test-devices" aria-label="허용 디스크 관리">
       <div className="ss-test-devices__row">
-        <span className="ss-test-devices__label">지정된 디스크</span>
+        {devices.length > 0 && <span className="ss-test-devices__label">지정된 디스크</span>}
         {devices.length === 0 ? (
           <span className="ss-test-devices__empty">지정한 장치 없음</span>
         ) : (

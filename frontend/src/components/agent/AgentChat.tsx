@@ -490,8 +490,8 @@ export function AgentChat({
         onEvent={handleEvent}
         title={`${provider.label} 에이전트`}
         titleIcon={provider.kind === "claude" || provider.kind === "codex" ? <ProviderIcon kind={provider.kind} /> : undefined}
-        placeholder={db ? "예를 들어 월별 매출 합계를 조회하는 SQL을 작성해 줘" : excel ? "예: 지역별 매출 합계를 막대 차트로 보여 줘" :
-          "에이전트에게 요청 · 표·Markdown·이미지 붙여넣기 · / 명령 · Enter 전송, Shift+Enter 줄바꿈"}
+        placeholder={db ? "SQL·데이터 분석 요청" : excel ? "시트 작업 요청" :
+          "작업 요청 · / 명령 · Shift+Enter 줄바꿈"}
         theme={resolvedTheme}
         className="ss-chat"
         contextWindow={model?.context_window ?? undefined}

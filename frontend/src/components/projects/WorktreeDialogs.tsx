@@ -61,13 +61,10 @@ export function CreateWorktreeDialog({ project, onCreated, onClose }: CreateWork
   return (
     <Dialog
       title="새 Worktree"
-      description={
-        <>
-          <strong>{project.name}</strong>에 Git Worktree를 추가합니다. 같은 저장소의 다른 브랜치를 별도
-          폴더에서 동시에 작업할 수 있습니다.
-        </>
-      }
-      onClose={busy ? () => {} : onClose}
+      description={<span className="ss-path-line" title={project.path}>{project.name} · {project.path}</span>}
+      initialFocusRef={branchRef}
+      onClose={onClose}
+      closeDisabled={busy}
       footer={
         <>
           <Button variant="ghost" onClick={onClose} disabled={busy}>
@@ -108,23 +105,23 @@ export function CreateWorktreeDialog({ project, onCreated, onClose }: CreateWork
           />
         </Field>
         {newBranch && (
-          <Field label="기준" optional hint="비워 두면 현재 HEAD에서 브랜치를 만듭니다.">
+          <Field label="기준" optional>
             <input
               className="ss-input ss-input--mono"
               value={base}
               onChange={(event) => setBase(event.target.value)}
-              placeholder="main, origin/main, 커밋 해시…"
+              placeholder="HEAD (기본값) · 브랜치 또는 커밋 해시"
               spellCheck={false}
               autoComplete="off"
             />
           </Field>
         )}
-        <Field label="폴더 경로" optional hint="비워 두면 서버가 정한 기본 위치에 만듭니다.">
+        <Field label="폴더 경로" optional>
           <input
             className="ss-input ss-input--mono"
             value={path}
             onChange={(event) => setPath(event.target.value)}
-            placeholder="D:\work\firmware-smart-log"
+            placeholder="기본 Worktree 경로"
             spellCheck={false}
             autoComplete="off"
           />
@@ -208,7 +205,8 @@ export function RemoveWorktreeDialog({ project, workspace, onClose }: RemoveWork
     <Dialog
       title="Worktree 제거"
       size="sm"
-      onClose={busy ? () => {} : onClose}
+      onClose={onClose}
+      closeDisabled={busy}
       initialFocusRef={cancelRef}
       footer={
         <>

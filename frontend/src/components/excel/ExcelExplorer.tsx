@@ -377,12 +377,14 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
       disabled={disabled} onClick={refresh}>{books ? "새로 고침" : "열린 문서 찾기"}</Button>
     <input type="search" className="ss-input" placeholder="문서·시트·열 이름 또는 주소"
       aria-label="문서·시트·열 이름 또는 주소 검색" value={search} onChange={e => setSearch(e.target.value)} />
-    <p className="ss-excel__policy">불러온 시트와 열에서 검색합니다. 다른 문서를 체크하면 초안만 교체됩니다.</p>
+    {search && <p className="ss-excel__policy">불러온 시트와 열만 검색합니다.</p>}
+    {picks.size > 0 && books && books.length > 1 &&
+      <p className="ss-excel__policy">다른 문서를 선택하면 적용 전 선택만 바뀝니다.</p>}
     <ul className="ss-excel__tree" aria-label="열린 문서와 시트">
       {nodes}
-      {nodes && !nodes.length && <li>{books?.length ? "표시할 항목이 없습니다." : "연결 가능한 통합 문서가 없습니다."}</li>}
+      {nodes && !nodes.length && <li>{!books?.length ? "연결 가능한 통합 문서 없음" : onlyPicked && !picks.size ? "선택한 시트 없음" : "검색 결과 없음"}</li>}
     </ul>
-    {pending && <p role="status">{pending} 처리 중…</p>}
+    {pending && <p role="status">{pending === "적용" ? "범위 적용 중…" : `${pending} 불러오는 중…`}</p>}
     {error != null && <InlineError error={error} />}
     {focus && <div className="ss-excel__settings">
       <strong>{focus.book.name}{focus.sheet && " · " + focus.sheet}</strong>
@@ -409,7 +411,7 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
       </div>}
       <Button size="sm" disabled={disabled || !valid || mode === "absolute"}
         onClick={() => inspect(focus.book, undefined, "capture")}>Excel 선택 범위 가져오기</Button>
-      <p className="ss-excel__policy">선택 범위는 주소를 고정하고 기본으로 첫 행을 헤더로 씁니다. 범위·헤더 변경 후 개별 열은 다시 체크하세요.</p>
+      <p className="ss-excel__policy">선택 범위는 주소가 고정되며 기본 헤더는 첫 행입니다. 범위·헤더 변경 후 개별 열은 다시 선택하세요.</p>
     </div>}
     <div className="ss-excel__controls">
       <strong>{picks.size ? draftBook?.name + " · " : ""}시트 {picks.size}개 · 전체 열 {whole}곳 · 개별 {count}열</strong>
@@ -417,10 +419,10 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
       <Button size="sm" disabled={disabled || !picks.size} onClick={() => setPicks(new Map())}>선택 해제</Button>
     </div>
     {needsHeader && <p role="status">{needsHeader} 시트에서 변경한 헤더를 먼저 확인하세요.</p>}
-    {!dirty && applied && !referencing && <p className="ss-excel__policy">다시 적용하면 대화와 결과가 초기화됩니다.</p>}
+    {!dirty && applied && !referencing && <p className="ss-excel__policy">다시 적용하면 대화·결과·변경 권한이 초기화됩니다.</p>}
     {dirty && <p className="ss-excel__policy">{picks.size
-      ? "아직 적용되지 않았습니다. 적용하면 대화와 결과, 변경 권한이 초기화됩니다."
-      : "적용하면 조회 대상이 해제됩니다."}</p>}
+      ? "아직 적용되지 않았습니다. 적용하면 대화·결과·변경 권한이 초기화됩니다."
+      : "적용하면 조회 대상이 해제되고 대화·결과·변경 권한이 초기화됩니다."}</p>}
     <div className="ss-excel__controls">
       <Button size="sm" disabled={disabled || (!dirty && !needsHeader)} onClick={cancel}>변경 취소</Button>
       <Button size="sm" variant="primary" disabled={disabled || !!needsHeader || (!dirty && !applied)} onClick={apply}>

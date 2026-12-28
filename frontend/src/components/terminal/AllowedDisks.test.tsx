@@ -702,7 +702,7 @@ describe("test SSD disk list", () => {
   });
 
   it("opens a private SSH login and reloads the disk list after it finishes", async () => {
-    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote" });
+    const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", connection_version: "v2" });
     const shell = { ...testShell, environment };
     const sshDisksPath = "/api/studio/environments/ssh%3Arig/disks";
     let list = inventoryFixture({
@@ -720,7 +720,7 @@ describe("test SSD disk list", () => {
     const dialog = within(screen.getByRole("dialog", { name: "SSH로 디스크 조회" }));
     const queryId = `ssh-disk-query:${environment.id}`;
     expect(dialog.getByTestId(`xterm-${queryId}`)).toHaveAttribute(
-      "data-query-url", expect.stringContaining(`${sshDisksPath}/ssh/ws`),
+      "data-query-url", expect.stringContaining(`${sshDisksPath}/ssh/ws?connection_version=v2`),
     );
     expect(screen.getAllByRole("tab")).toHaveLength(1);
     expect(screen.getByRole("tab", { name: /rig/ })).toHaveAttribute("aria-selected", "true");
@@ -737,11 +737,14 @@ describe("test SSD disk list", () => {
 
     const sdb = await within(panel).findByText("/dev/sdb");
     const sdbMeta = within(sdb.closest("li")!).getByText(/^SanDisk Ultra/);
-    expect(sdbMeta).toHaveTextContent("SanDisk Ultra · S/N 4C53 · 64.0 GB · usb · WWN naa.5000c500a1b2c3d4e5f…");
+    expect(sdbMeta).toHaveTextContent("SanDisk Ultra · S/N 4C53 · 64.0 GB · usb · WWN naa.5000c500a1b2c3d4e5f60718293a4b5c");
     expect(sdbMeta).toHaveAttribute("title", "WWN naa.5000c500a1b2c3d4e5f60718293a4b5c");
     const nvme = within(panel).getByText("/dev/nvme1n1").closest("li")!;
     expect(nvme).toHaveTextContent("Samsung SSD 990 PRO · S/N S7KX123 · 2.00 TB · nvme · WWN eui.002538b231b4c3a1");
     expect(nvme).toHaveTextContent("/dev/disk/by-id/nvme-Samsung_SSD_990_PRO_S7KX123 외 1개");
+    await user.click(nvme.querySelector("summary")!);
+    expect(nvme.querySelector("details")).toHaveAttribute("open");
+    expect(nvme.querySelector("details div code")).toHaveTextContent("/dev/disk/by-id/nvme-eui.0025");
     expect(nvme).toHaveTextContent("파티션: /dev/nvme1n1p1 (/mnt/t)");
     expect(nvme).toHaveTextContent("NVMe 컨트롤러 · pcie");
     expect(within(panel).getByText("시스템 디스크").closest("li")).toHaveTextContent("근거: `/` ← /dev/sda");
@@ -771,6 +774,21 @@ describe("test SSD disk list", () => {
     expect(within(bar).getByRole("region", { name: "디스크 목록" })).toBeVisible();
   });
 
+  it("keeps confirmation on the selected namespace when a controller is shared", async () => {
+    const ns = inventoryFixture().disks[1]!;
+    const disks = [{ ...ns, system: true }, { ...ns, path: "/dev/nvme1n2" }];
+    const { user, panel, puts } = await openList({ [`GET ${DISKS_PATH}`]: inventoryFixture({ disks }) });
+    const buttons = await within(panel).findAllByRole("button", { name: "/dev/nvme1 지정" });
+    await user.click(buttons[0]!);
+    expect(buttons[0]).toHaveAccessibleDescription(/^시스템 디스크입니다/);
+    expect(buttons[1]).toHaveTextContent(/^지정$/);
+    await user.click(buttons[1]!);
+    expect(buttons[0]).toHaveTextContent(/^지정$/);
+    expect(buttons[1]).toHaveAccessibleDescription(/^시스템 디스크입니다/);
+    expect(within(panel).getAllByRole("alert")).toHaveLength(1);
+    expect(puts).toEqual([]);
+  });
+
   it("asks for a second click before designating a system disk and marks its chip", async () => {
     const { user, bar, panel, puts } = await openList();
 
@@ -778,7 +796,9 @@ describe("test SSD disk list", () => {
     expect(panel).toHaveTextContent("시스템 디스크입니다. 지정해도 '모두 허용'에서 장치 작업을 묻습니다");
     expect(puts).toEqual([]);
 
-    await user.click(within(panel).getByRole("button", { name: "/dev/sda 그래도 지정" }));
+    const confirm = within(panel).getByRole("button", { name: "/dev/sda 그래도 지정" });
+    expect(confirm).toHaveAccessibleDescription(/^시스템 디스크입니다/);
+    await user.click(confirm);
     await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sda"], version: 1, disks_version: 3 }]));
     const chip = (await within(bar).findByText("/dev/sda", { selector: ".ss-test-devices__chip code" })).closest("li")!;
     expect(within(chip).getByRole("img", { name: "시스템 디스크" })).toBeInTheDocument();
@@ -835,11 +855,16 @@ describe("test SSD disk list", () => {
     await within(panel).findByText("/dev/sdb");
 
     const refresh = within(panel).getByRole("button", { name: "새로고침" });
+    await user.click(within(panel).getByRole("button", { name: "/dev/sda 지정" }));
+    expect(within(panel).getByRole("button", { name: "/dev/sda 그래도 지정" })).toBeVisible();
     await user.click(refresh);
     expect(refresh).toHaveAttribute("aria-busy", "true");
     expect(diskGets(calls).map((call) => call.search)).toEqual(["", "?refresh=true"]);
     act(() => release!());
     await waitFor(() => expect(refresh).not.toHaveAttribute("aria-busy"));
+    await user.click(within(panel).getByRole("button", { name: "/dev/sda 지정" }));
+    expect(puts).toHaveLength(0);
+    expect(within(panel).getByRole("button", { name: "/dev/sda 그래도 지정" })).toBeVisible();
 
     await user.click(within(panel).getByRole("button", { name: "/dev/sdb 지정" }));
     await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1, disks_version: 4 }]));

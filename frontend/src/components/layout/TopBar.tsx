@@ -69,6 +69,7 @@ export function TopBar({
             key={id}
             type="button"
             role="tab"
+            aria-label={id === "excel" ? `${label} 실험 중` : label}
             id={`ss-studio-tab-${id}`}
             aria-controls={`ss-studio-panel-${id === "dev" || id === "ssd" ? "code" : id}`}
             aria-selected={studio === id}
@@ -77,7 +78,7 @@ export function TopBar({
             onKeyDown={onStudioKeyDown}
           >
             {icon}
-            {label}
+            <span>{label.split(" ")[0]}<span className="ss-studio-tabs__suffix"> Studio</span></span>
             {id === "excel" && <>{" "}<span className="ss-studio-tabs__experimental">실험 중</span></>}
           </button>
         ))}
@@ -88,7 +89,7 @@ export function TopBar({
         aria-pressed={!leftCollapsed}
         onClick={onToggleLeft}
       />
-      {activeProject && activeWorkspace ? (
+      {activeProject && activeWorkspace && (
         <nav className="ss-breadcrumb" aria-label="현재 위치">
           <ol>
             <li className="ss-breadcrumb__project ss-truncate" title={activeProject.path}>
@@ -103,10 +104,6 @@ export function TopBar({
               {activeWorkspace.kind === "worktree" && <span className="ss-breadcrumb__kind">worktree</span>}
             </li>
           </ol>
-        </nav>
-      ) : studio !== "db" && (
-        <nav className="ss-breadcrumb" aria-label="현재 위치">
-          <span className="ss-breadcrumb__empty">Workspace를 선택하세요</span>
         </nav>
       )}
       {workspaceAction}

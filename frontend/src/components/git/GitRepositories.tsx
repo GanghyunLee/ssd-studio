@@ -77,7 +77,7 @@ export function Branches({ state, ask, select, busy, search }: Props & { search:
         </section>;
       })}
       {!heads.length && !remotes.length &&
-        <div className="gs-empty">{filter ? "일치하는 브랜치가 없습니다." : "아직 브랜치가 없습니다."}</div>}
+        <div className="gs-empty">{filter ? "일치하는 브랜치 없음" : "브랜치 없음"}</div>}
     </div>
   </section>;
 }
@@ -98,7 +98,7 @@ export function Tags({ state, ask, select, busy }: Props) {
         <Button size="sm" icon={<GitMerge size={12} />} disabled={busy} onClick={() => ask("merge", name)}>병합</Button>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("delete-tag", short)}>삭제</Button>
       </div>)}
-      {!tags.length && <div className="gs-empty">{filter ? "일치하는 태그가 없습니다." : "태그가 없습니다."}</div>}
+      {!tags.length && <div className="gs-empty">{filter ? "일치하는 태그 없음" : "태그 없음"}</div>}
     </div>
   </div>;
 }
@@ -113,7 +113,7 @@ export function Stashes({ state, ask, select, busy }: Props) {
       <Button size="sm" disabled={busy} onClick={() => ask("pop", oid, String(i))}>Pop</Button>
       <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("drop", oid, String(i))}>삭제</Button>
     </div>)}
-    {!state.stashes.length && <div className="gs-empty">보관한 변경이 없습니다.</div>}
+    {!state.stashes.length && <div className="gs-empty">보관한 변경 없음</div>}
   </div>;
 }
 
@@ -131,7 +131,7 @@ export function Submodules({ state, ask, run, enter, busy, select }: Props & { r
       <IconButton size="sm" label="서브모듈 추가" icon={<Plus size={15} />} disabled={busy} onClick={() => ask("add-module")} />
     </div>
     <div className="gs-scroll">
-      {!modules.length && <div className="gs-empty">{changedOnly ? "변경된 모듈이 없습니다." : "등록된 서브모듈이 없습니다."}</div>}
+      {!modules.length && <div className="gs-empty">{changedOnly ? "변경된 서브모듈 없음" : "등록된 서브모듈 없음"}</div>}
       {modules.map((m) => {
         const changed = !!m.head && m.head !== m.index;
         const staged = stagedPaths.has(m.path);

@@ -39,7 +39,7 @@ function DiskRow({ disk, grouped, change }: { disk: Disk; grouped: boolean; chan
         </span>}
         {change?.kind === "moved" && <><code>{change.before.path}</code> →</>}
         <code>{disk.path}</code>
-        {disk.system && <Badge tone="danger">시스템 디스크</Badge>}
+        {disk.system && <Badge tone="danger" title={disk.system_reasons.join("\n")}>시스템 디스크</Badge>}
         {letters.length > 0 && <span>{letters.join(" ")}</span>}
         <span>{change?.kind === "replaced"
           ? `${deviceName(change.before, true)} → ${deviceName(disk, true)}`

@@ -47,6 +47,37 @@ function setup(repositories: GitRepository[] = [root], details: GitStatus | Rout
 }
 
 describe("Git Studio", () => {
+  it("retries only the failed patch and keeps the selected repository", async () => {
+    let attempts = 0;
+    const { calls, user } = setup([root], status, () => ++attempts === 1
+      ? jsonResponse({ error: { code: "unavailable", message: "Git timeout" } }, 503)
+      : { patch: "+retried", message: "", files: [] });
+    const alert = await screen.findByRole("alert");
+    expect(alert).toHaveTextContent("Git timeout");
+    await user.click(within(alert).getByRole("button", { name: "다시 시도" }));
+    expect(await screen.findByText("+retried")).toBeVisible();
+    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(1);
+    expect(calls.some((c) => c.path.endsWith("/action"))).toBe(false);
+  });
+
+  it("moves through matching commits with arrow keys and restores each repository filter", async () => {
+    const first = status.commits[0]!;
+    const { user } = setup([root, { ...root, repo: ["widget"] }], {
+      ...status, commits: [first, { ...first, oid: "defa", subject: "skip" },
+        { ...first, oid: "abdc", subject: "Third commit" }],
+    });
+    fireEvent.change(await screen.findByLabelText("커밋 검색"), { target: { value: "commit" } });
+    screen.getByText("First commit").focus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByText("Third commit")).toHaveFocus();
+    expect(screen.getByText("Third commit")).toHaveAttribute("aria-pressed", "true");
+    await user.click(screen.getByRole("tab", { name: /^widget/ }));
+    expect(await screen.findByLabelText("커밋 검색")).toHaveValue("");
+    await user.click(screen.getByRole("tab", { name: /^firmware/ }));
+    expect(await screen.findByLabelText("커밋 검색")).toHaveValue("commit");
+    expect(screen.getByText("Third commit")).toHaveAttribute("aria-pressed", "true");
+  });
+
   it("uses the configured remote and branch even when both names contain slashes", async () => {
     const { user } = setup([root], {
       ...status, upstream: "team/origin/topic/one", upstream_remote: "team/origin",

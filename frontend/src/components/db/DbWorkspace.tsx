@@ -132,20 +132,20 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
       <header className="ss-db__toolbar">
         <label className="ss-db__source">
           <Database size={17} aria-hidden /> 데이터 소스
-          <select className="ss-select" value={sourceId} disabled={locked || changingSource || sources.length === 0}
+          <select className="ss-select" value={sourceId} title={label} disabled={locked || changingSource || sources.length === 0}
             onChange={(event) => { if (!lockedRef.current) setSourceId(event.target.value); }}>
-            <option value="">소스 선택</option>
+            <option value="">{loading ? "목록 불러오는 중…" : "소스 선택"}</option>
             {sources.map((item) => <option key={item.id} value={item.id}>{sourceLabel(item, sources)}</option>)}
           </select>
         </label>
         <div className="ss-db__toolbar-actions">
-          <Button size="sm" aria-label="소스 목록 새로 고침" busy={loading} disabled={locked || changingSource}
+          <Button size="sm" aria-label="소스 목록 새로 고침" title="소스 목록 새로 고침" busy={loading} disabled={locked || changingSource}
             icon={<RefreshCw size={14} aria-hidden />} onClick={() => void refresh()} />
           <Button size="sm" aria-label="선택한 소스 편집" disabled={!source || locked || changingSource}
             icon={<Pencil size={14} aria-hidden />} onClick={() => {
               if (!lockedRef.current && source) setDialog("edit");
             }} title="선택한 소스 편집" />
-          <Button size="sm" aria-label="선택한 소스 제거" disabled={!source || locked || changingSource}
+          <Button size="sm" aria-label="선택한 소스 제거" title="선택한 소스 제거" disabled={!source || locked || changingSource}
             icon={<Trash2 size={14} aria-hidden />} onClick={() => { if (!lockedRef.current && source) setRemoving(source); }} />
           <Button size="sm" icon={<Plus size={14} aria-hidden />} disabled={locked || changingSource}
             onClick={() => { if (!lockedRef.current) setDialog("register"); }}>소스 등록</Button>
@@ -168,17 +168,17 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
           setSourceId((current) => current === removing.id ? "" : current);
         }} />}
       {source?.credential_status === "session" && <p role="status" className="ss-db__warning">
-        비밀번호는 이번 세션에서만 사용됩니다. 다음에 앱을 시작하면 다시 입력해야 합니다.
+        비밀번호는 이번 세션에만 유지됩니다. 앱 재시작 후 다시 입력하세요.
       </p>}
-      {error !== null && <InlineError title="소스 목록을 불러오지 못했습니다" error={error} />}
+      {error !== null && <InlineError title="소스 목록 조회 실패" error={error}
+        onRetry={locked || changingSource ? undefined : refresh} />}
       {pinned && workspaceKey(workspace ?? standalone) !== key &&
         <p role="status" className="ss-db__warning">작업이 끝날 때까지 이전 Workspace의 연결을 유지합니다.</p>}
       {agentHost && createPortal(
         <>
           <AgentPanelHeader kind={provider?.kind} scope={label} scopeTitle={label} />
           <div className="ss-agent__body" ref={setAgentBody}>
-            {!ready ? <EmptyState icon={<Database size={18} aria-hidden />}
-              title={source ? "비밀번호를 입력하세요" : "데이터 소스를 선택하세요"} />
+            {!ready ? <EmptyState compact title={source ? "비밀번호 필요" : "데이터 소스 미연결"} />
               : !provider && <AgentProviderStatus providers={providers} />}
           </div>
         </>, agentHost,
@@ -194,10 +194,10 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         label={label} provider={provider} active={active} agentActive={agentActive} pickerProps={pickerProps}
         agentHost={agentHost && agentBody} sourceChanging={changingSource} reportLock={reportLock} markdown={attachments[key] ?? []}
         onMarkdownChange={(paths) => setAttachments((current) => ({ ...current, [key]: paths }))} /> :
-        !loading && <EmptyState icon={<Database size={23} aria-hidden />}
-          title={source ? "비밀번호를 입력하세요" : sources.length ? "데이터 소스를 선택하세요" : "데이터 소스를 등록하세요"}
+        !loading && (source || sources.length > 0 || error === null) && <EmptyState icon={<Database size={23} aria-hidden />}
+          title={source ? "비밀번호 필요" : sources.length ? "데이터 소스를 선택하세요" : "등록된 데이터 소스 없음"}
           description={source ? "소스 편집에서 비밀번호를 입력하고 저장하세요." : sources.length ? undefined
-            : "MySQL 또는 Oracle 소스를 등록할 수 있습니다."} />}
+            : "소스 등록에서 MySQL 또는 Oracle을 선택하세요."} />}
     </div>
   );
 }
@@ -400,10 +400,13 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
               </div>
             </header>
             <DbTabs model={model} locked={locked} active={active} />
-            <textarea key={tab.id} className="ss-textarea ss-db__sql" aria-label="SQL" spellCheck={false} maxLength={16000}
-              placeholder="SELECT …" value={sql} readOnly={locked}
+            {model.tabs.map((item) => <textarea key={item.id} hidden={item !== tab} ref={item === tab ? model.editor : null}
+              className="ss-textarea ss-db__sql" aria-label="SQL" spellCheck={false} maxLength={16000}
+              placeholder="SELECT … WHERE serial = :serial" title="파라미터 이름은 콜론(:) 뒤에 영문이나 _로 시작합니다."
+              value={item.sql} readOnly={locked || item !== tab}
               onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) && !event.nativeEvent.isComposing) {
+                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
+                  !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.repeat) {
                   event.preventDefault();
                   review();
                 }
@@ -412,13 +415,14 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
                 const input = event.target.value;
                 const names = new Set(parameterNames(input));
                 edit(input, Object.fromEntries(Object.entries(values).filter(([name]) => names.has(name))));
-              }} />
+              }} />)}
             <DbParameters key={`params-${tab.id}`} sql={sql} values={values} locked={locked} onChange={(next) => edit(sql, next)} />
             <div className="ss-db__editor-footer">
               <span className="ss-db__hint" role="status">
                 {operation === "execute" ? "조회 실행 중…" : operation === "draft" ? "에이전트 초안 불러오는 중…"
                   : operation === "preview" ? "미리보기 SQL 검증 중…"
-                  : draft ? "검증된 SQL 초안" : "소스를 바꾸면 SQL 탭이 초기화됩니다."}
+                  : operation === "review" ? "SQL 검증 중…" : draft ? "검증된 SQL 초안"
+                  : model.tabs.length > 1 || sql.trim() || result ? "소스 변경 시 SQL 탭 초기화" : null}
               </span>
               <div className="ss-db__toolbar-actions">
                 <Button icon={<Download size={15} aria-hidden />} disabled={locked || !sql.trim() || exportJob.busy}

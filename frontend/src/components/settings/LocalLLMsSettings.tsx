@@ -8,7 +8,6 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { useNotify } from "../ui/Toasts";
 import {
   initialLocalLLMForm,
   localProviders,
@@ -34,7 +33,6 @@ const EXAMPLE_HINT = "agent-loom의 examples/local-llm.example.yaml";
  */
 export function LocalLLMsSettings({ providers, onChanged }: { providers: readonly AgentProvider[]; onChanged: () => void }) {
   const api = useApi();
-  const notify = useNotify();
   const headingId = useId();
   const [editing, setEditing] = useState<Editing>(null);
   const [deleting, setDeleting] = useState<{ provider: AgentProvider; fileId: string } | null>(null);
@@ -106,9 +104,8 @@ export function LocalLLMsSettings({ providers, onChanged }: { providers: readonl
           <LocalLLMForm
             onCancel={() => finishEditing({ kind: "add" })}
             onSubmit={async (values) => {
-              const created = await api.createLocalLLM(toLocalLLMInput(values));
+              await api.createLocalLLM(toLocalLLMInput(values));
               onChanged();
-              notify.info(`Local LLM '${values.label.trim()}'을(를) 추가했습니다. (id: ${created.id})`);
               finishEditing({ kind: "add" });
             }}
           />
@@ -120,7 +117,7 @@ export function LocalLLMsSettings({ providers, onChanged }: { providers: readonl
           compact
           icon={<Cpu size={18} aria-hidden />}
           title="추가한 Local LLM이 없습니다"
-          description="Ollama, llama.cpp, LM Studio처럼 OpenAI 호환 API를 제공하는 로컬 서버를 추가하세요."
+          description="OpenAI 호환 API 필요 · Ollama, llama.cpp, LM Studio 등"
         />
       )}
 
@@ -140,7 +137,6 @@ export function LocalLLMsSettings({ providers, onChanged }: { providers: readonl
                     onCancel={() => finishEditing({ kind: "edit", fileId })}
                     onSaved={() => {
                       onChanged();
-                      notify.info(`Local LLM '${provider.label}'의 설정을 저장했습니다.`);
                       finishEditing({ kind: "edit", fileId });
                     }}
                   />
@@ -219,7 +215,6 @@ function DeleteLocalLLM({
   onClose: (deleted: boolean) => void;
 }) {
   const api = useApi();
-  const notify = useNotify();
   const deleted = useRef(false);
   return (
     <ConfirmDialog
@@ -237,7 +232,6 @@ function DeleteLocalLLM({
         await api.deleteLocalLLM(fileId);
         deleted.current = true;
         onDeleted();
-        notify.info(`Local LLM '${provider.label}'을(를) 삭제했습니다.`);
       }}
       onClose={() => onClose(deleted.current)}
     />
@@ -360,7 +354,7 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
         <Field
           label="서버 주소"
           className="ss-settings-llm-form__wide"
-          hint="OpenAI 호환 API의 기본 주소(보통 /v1로 끝납니다). 서버 종류를 고르면 기본 주소가 채워집니다."
+          hint="OpenAI 호환 API 주소 (일반적으로 /v1로 끝남)"
           error={errors.base_url}
         >
           <input
@@ -374,7 +368,7 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
         <Field
           label="모델"
           className="ss-settings-llm-form__wide"
-          hint="서버에 있는 모델 id를 한 줄에 하나씩 적습니다. 첫 모델이 기본 모델입니다."
+          hint="한 줄에 모델 ID 하나 · 첫 모델을 기본으로 사용"
           error={errors.models}
         >
           <textarea
@@ -404,7 +398,7 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
         <Field
           label="API 키 환경 변수"
           optional
-          hint="키가 필요한 서버만. 키 값이 아니라 환경 변수 이름을 적습니다."
+          hint="API 키 값은 입력하지 마세요. 환경 변수 이름만 지정합니다."
           error={errors.api_key_env}
         >
           <input

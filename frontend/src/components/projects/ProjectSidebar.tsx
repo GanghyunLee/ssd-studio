@@ -1,5 +1,5 @@
-import { Plus, RotateCw, Settings } from "lucide-react";
-import { useCallback, useState } from "react";
+import { Plus, RotateCw, Settings, X } from "lucide-react";
+import { useCallback, useRef, useState } from "react";
 import { useBootstrap } from "../../state/catalog";
 import { useProjects } from "../../state/projects";
 import { useShell } from "../layout/shellContext";
@@ -9,6 +9,7 @@ import { ProjectTree } from "./ProjectTree";
 
 export function ProjectSidebar({ hidden }: { hidden: boolean }) {
   const { projects } = useProjects();
+  const addButton = useRef<HTMLButtonElement>(null);
   const [adding, setAdding] = useState(false);
   const [pendingProjectId, setPendingProjectId] = useState<string | null>(null);
   const clearPending = useCallback(() => setPendingProjectId(null), []);
@@ -25,8 +26,9 @@ export function ProjectSidebar({ hidden }: { hidden: boolean }) {
         />
         <IconButton
           size="sm"
-          label="프로젝트 추가"
-          icon={<Plus size={14} aria-hidden />}
+          ref={addButton}
+          label={adding ? "프로젝트 추가 닫기" : "프로젝트 추가"}
+          icon={adding ? <X size={14} aria-hidden /> : <Plus size={14} aria-hidden />}
           aria-expanded={adding}
           onClick={() => setAdding((value) => !value)}
         />
@@ -35,16 +37,19 @@ export function ProjectSidebar({ hidden }: { hidden: boolean }) {
         <AddProjectForm
           onDone={(project) => {
             setAdding(false);
+            addButton.current?.focus();
             if (project) setPendingProjectId(project.id);
           }}
         />
       )}
       <div className="ss-sidebar__scroll">
-        <ProjectTree
-          onAddProject={() => setAdding(true)}
-          pendingProjectId={pendingProjectId}
-          onPendingHandled={clearPending}
-        />
+        {(!adding || projects.data?.length !== 0 || projects.error != null) && (
+          <ProjectTree
+            onAddProject={() => setAdding(true)}
+            pendingProjectId={pendingProjectId}
+            onPendingHandled={clearPending}
+          />
+        )}
       </div>
       <UserFooter />
     </aside>

@@ -1,11 +1,11 @@
 .ss-db {
   display: flex;
   flex-direction: column;
-  gap: var(--ss-space-4);
+  gap: var(--ss-space-2);
   min-height: 0;
   height: 100%;
   overflow: auto;
-  padding: var(--ss-space-4);
+  padding: var(--ss-space-3);
   container-type: inline-size;
 }
 
@@ -26,10 +26,8 @@
 .ss-db__toolbar {
   flex-wrap: wrap;
   justify-content: space-between;
-  padding: var(--ss-space-3);
-  border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius-lg);
-  background: var(--ss-bg-raised);
+  padding-bottom: var(--ss-space-2);
+  border-bottom: 1px solid var(--ss-border);
 }
 
 .ss-db__toolbar-actions {
@@ -122,15 +120,13 @@
 .ss-db__field {
   display: flex;
   flex-direction: column;
-  gap: var(--ss-space-3);
+  gap: var(--ss-space-2);
   min-width: 0;
 }
 
-.ss-db__panel {
-  padding: var(--ss-space-3);
-  border: 1px solid var(--ss-border);
-  border-radius: var(--ss-radius-lg);
-  background: var(--ss-bg-raised);
+.ss-db__panel + .ss-db__panel {
+  padding-top: var(--ss-space-2);
+  border-top: 1px solid var(--ss-border);
 }
 
 .ss-db__panel-header,
@@ -188,7 +184,8 @@
 }
 
 .ss-db-tabs__item > button:first-child {
-  padding: var(--ss-space-2);
+  padding: var(--ss-space-1) var(--ss-space-2);
+  min-height: var(--ss-control-h);
   font-size: var(--ss-text-sm);
   white-space: nowrap;
   font-weight: 600;
@@ -208,7 +205,7 @@
   height: clamp(130px, 18vh, 220px);
   width: 100%;
   resize: vertical;
-  background: var(--ss-bg);
+  background: var(--ss-bg-raised);
   font-family: var(--ss-font-mono);
   line-height: 1.65;
   tab-size: 2;
@@ -479,7 +476,11 @@
 }
 
 .ss-db__result-table tbody tr:nth-child(even) {
-  background: var(--ss-bg);
+  background: var(--ss-bg-raised);
+}
+
+.ss-db__result-table tbody tr:hover {
+  background: var(--ss-surface-hover);
 }
 
 .ss-db__null {
@@ -493,7 +494,7 @@
   font-size: var(--ss-text-sm);
 }
 
-.ss-db__warning { color: var(--ss-warning); }
+.ss-db__warning { color: var(--ss-warning); overflow-wrap: anywhere; }
 .ss-db__success { color: var(--ss-success); margin-block-start: var(--ss-space-3); }
 
 .ss-db__attachments,
