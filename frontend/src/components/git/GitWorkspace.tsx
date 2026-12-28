@@ -1,21 +1,22 @@
-import { ArrowDown, ArrowUp, Boxes, ChevronRight, Download, GitBranch, GitGraph, Layers, RefreshCw, X } from "lucide-react";
+import { ArrowDown, ArrowUp, Boxes, ChevronRight, Download, GitBranch, GitGraph, Layers, RefreshCw, Tag, X } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { errorMessage, type Workspace } from "../../api";
-import type { DiffSelection, GitStatus } from "../../api/git";
+import type { DiffSelection, GitDiff, GitStatus } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
 import { Button, IconButton } from "../ui/Button";
 import { GitDialog, labels, type Request, type Run } from "./GitActions";
 import { GitChanges } from "./GitChanges";
 import { GitHistory, GitPatch } from "./GitHistory";
 import { GitMergeDialog } from "./GitMergeDialog";
-import { References, Stashes, Submodules } from "./GitRepositories";
+import { remember, startGitRead } from "./gitReads";
+import { Branches, Stashes, Submodules, Tags } from "./GitRepositories";
 import { RepositoryTabs } from "./RepositoryTabs";
 import "../../styles/git.css";
 
 const views = [
-  ["history", "이력", GitGraph], ["refs", "브랜치·태그", GitBranch],
+  ["history", "이력", GitGraph], ["tags", "태그", Tag],
   ["modules", "서브모듈", Boxes], ["stash", "Stash", Layers],
 ] as const;
 type View = (typeof views)[number][0];
@@ -24,15 +25,41 @@ interface Props {
   isGit: boolean;
   host: HTMLElement | null;
   active: boolean;
+  sidebarCollapsed?: boolean;
+  revealSidebar?: () => void;
 }
 
-export function GitWorkspace({ active, workspace, host, isGit }: Props) {
+interface Snapshot {
+  data: GitStatus;
+  limit: number;
+  refresh: number;
+  time: Date;
+}
+
+export function GitWorkspace(props: Props) {
+  // Keep the current Worktree mounted after the first visit, including pending reads.
+  const [opened, setOpened] = useState(props.active);
+  if (props.active && !opened) setOpened(true);
+  if (!opened) return null;
+  if (!props.workspace) return <div className="gs-empty">왼쪽에서 프로젝트와 Workspace를 선택하세요.</div>;
+  return <GitSession {...props} workspace={props.workspace}
+    key={JSON.stringify([props.workspace.project_id, props.workspace.id, props.isGit])} />;
+}
+
+function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSidebar }: Props & { workspace: Workspace }) {
   const api = useApi();
   const [repo, setRepo] = useState<string[]>([]);
   const [overview, setOverview] = useState(false);
-  const [state, setState] = useState<GitStatus | null>(null);
+  const repoKey = JSON.stringify(repo);
+  const snapshots = useRef(new Map<string, Snapshot>());
+  const [diffs] = useState(() => new Map<string, GitDiff>());
+  const [snapshot, setSnapshot] = useState<Snapshot>();
+  const state = snapshot?.data ?? null;
+  const search = useRef<HTMLInputElement>(null);
+  const [focusBranches, setFocusBranches] = useState(false);
   const [refresh, setRefresh] = useState(0);
   const [limit, setLimit] = useState(150);
+  const [query, setQuery] = useState("");
   const [view, setView] = useState<View>("history");
   const [selection, setSelection] = useState<DiffSelection | null>(null);
   const tabs = useRef(new Map<string, { view: View; limit: number; selection: DiffSelection | null }>());
@@ -44,19 +71,22 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
   const draftKey = JSON.stringify([repo, state?.branch]);
   const draft = drafts[draftKey] ?? "";
   const onDraft = (text: string) => setDrafts((old) => ({ ...old, [draftKey]: text }));
-  const reload = () => setRefresh((v) => v + 1);
+  function reload() {
+    snapshots.current.clear();
+    diffs.clear();
+    setLoading(true);
+    setRefresh((v) => v + 1);
+  }
   const busy = !!running || loading;
-  const id = workspace?.id;
-  const project = workspace?.project_id;
+  const { id, project_id: project } = workspace;
 
   useEffect(() => {
-    if (!active || !workspace || !isGit || running) return;
-    const controller = new AbortController();
-    const { signal } = controller;
+    if (!isGit || snapshots.current.get(repoKey)?.limit === limit) return;
     setLoading(true);
-    void api.gitStatus(workspace, repo, limit, signal).then((data) => {
-      if (signal.aborted) return;
-      setState(data);
+    return startGitRead((signal) => api.gitStatus(workspace, repo, limit, signal), (data) => {
+      const next = { data, limit, refresh, time: new Date() };
+      remember(snapshots.current, repoKey, next);
+      setSnapshot(next);
       setSelection((s) => {
         if (!s || s.kind === "commit") return s;
         if (s.kind === "stash") return data.stashes.some((r) => r.oid === s.oid) ? s : null;
@@ -65,33 +95,38 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
       });
       setLoading(false);
     }, (error) => {
-      if (signal.aborted) return;
       setNotice({ error: true, text: errorMessage(error) });
-      setState(null);
+      snapshots.current.delete(repoKey);
+      setSnapshot(undefined);
       setLoading(false);
     });
-    return () => controller.abort();
-  }, [api, active, id, project, repo, limit, refresh, running, isGit]);
+  }, [api, id, project, repo, repoKey, limit, refresh, isGit]);
 
-  useEffect(() => {
-    if (!active || busy || request) return;
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, [active, busy, request]);
   useEffect(() => { if (!active) setRequest(null); }, [active]);
-
-  if (!workspace) return <div className="gs-empty">왼쪽에서 프로젝트와 Workspace를 선택하세요.</div>;
+  useEffect(() => {
+    if (!focusBranches || (active && sidebarCollapsed)) return;
+    if (active) search.current?.select();
+    setFocusBranches(false);
+  }, [active, focusBranches, sidebarCollapsed]);
 
   function navigate(next: string[], manage = false) {
     if (running) return;
     setOverview(false);
-    tabs.current.set(JSON.stringify(repo), { view, limit, selection });
-    const previous = tabs.current.get(JSON.stringify(next));
+    const nextKey = JSON.stringify(next);
+    if (repoKey === nextKey) {
+      if (manage) { setSelection(null); setView("modules"); }
+      return;
+    }
+    tabs.current.set(repoKey, { view, limit, selection });
+    const previous = tabs.current.get(nextKey);
+    const cached = snapshots.current.get(nextKey);
+    setSnapshot(cached);
+    setLoading(!cached);
     setSelection(manage ? null : previous?.selection ?? null);
-    setState(null);
     setNotice(undefined);
     setLimit(previous?.limit ?? 150);
     setView(manage ? "modules" : previous?.view ?? "history");
+    setQuery("");
     setRepo([...next]);
   }
   const enter = (path: string) => navigate([...repo, path]);
@@ -103,15 +138,23 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
     setRunning(labels[action]);
     setNotice(undefined);
     void api.gitAction(workspace, repo, state?.version ?? "", action, target, value).then(({ output }) => {
+      if (action === "switch" || action === "track" || action === "branch") {
+        setView("history");
+        setQuery("");
+      }
       if (action === "commit" || action === "amend") onDraft("");
       setNotice({ error: false, text: output || labels[action] + " 완료" });
       if (!["stage", "unstage", "stage-hunk", "unstage-hunk", "ours", "theirs"].includes(action)) setSelection(null);
     }, (error) => setNotice({ error: true, text: errorMessage(error) }))
-      .finally(() => setRunning(""));
+      .finally(() => {
+        setRunning("");
+        if (isGit) reload();
+      });
   };
 
-  const defaultOid = view === "history" ? state?.commits[0]?.oid : undefined;
+  const defaultOid = view === "history" ? state?.head || state?.commits[0]?.oid : undefined;
   const current: DiffSelection | null = selection ?? (defaultOid ? { kind: "commit", oid: defaultOid } : null);
+  const patchKey = JSON.stringify([repo, state?.version, snapshot?.refresh, current?.kind, current?.path, current?.oid]);
   const root = state?.root ?? workspace.path;
   const closeDialog = () => setRequest(null);
   const props = { ask, select: (s: DiffSelection) => { setOverview(false); setSelection(s); }, busy };
@@ -130,10 +173,15 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
         <span className="gs-warn">작업 범위 · {root}</span>}
       {repo.map((path, i) => <span className="gs-row" key={i}><ChevronRight size={12} />
         <button className="gs-crumb" disabled={!!running} onClick={() => navigate(repo.slice(0, i + 1), i + 1 < repo.length)}>{path}</button></span>)}
-      {state && <button className="gs-branch" onClick={() => { setView("refs"); setSelection(null); }} title={state.upstream || state.head}>
+      {state && <button className="gs-branch" onClick={() => {
+        if (sidebarCollapsed) revealSidebar?.();
+        setFocusBranches(true);
+      }} title={"브랜치 검색 · " + (state.upstream || state.head)}>
         <GitBranch size={14} /> {state.branch || "HEAD " + state.head.slice(0, 8)}
         {state.upstream && <span>↑{state.ahead} ↓{state.behind}</span>}</button>}
       <div className="gs-grow" />
+      {snapshot && <time className="gs-updated" title={"마지막 조회 · " + snapshot.time.toLocaleString() + " · 외부 변경은 새로 고침으로 반영"}>
+        {snapshot.time.toLocaleTimeString("en-GB")} 조회</time>}
       {isGit && <IconButton label="Git 새로 고침" disabled={busy} icon={<RefreshCw size={15} />}
         onClick={() => { setNotice(undefined); reload(); }} />}
     </div>
@@ -156,7 +204,7 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
     {state && <>
       <div className="gs-views">
         {views.map(([id, label, Icon]) => <button key={id} aria-pressed={id === view}
-          onClick={() => { setView(id); setSelection(null); }}>
+          onClick={() => { if (view !== id) { setView(id); setSelection(null); } }}>
           <Icon size={14} />{label}
           {id === "modules" && <b className={changes ? "gs-warn" : ""}>{changes || state.modules.length}</b>}
           {id === "stash" && !!state.stashes.length && <b>{state.stashes.length}</b>}
@@ -164,27 +212,40 @@ export function GitWorkspace({ active, workspace, host, isGit }: Props) {
       </div>
       <Group orientation="vertical" className="gs-split">
         <Panel minSize={90} defaultSize="50%">
-          {view === "history" && <GitHistory state={state} oid={current?.oid} limit={limit}
-            select={(oid) => setSelection({ kind: "commit", oid })} more={() => setLimit(Math.min(2000, limit + 150))} />}
-          {view === "refs" && <References state={state} {...props} />}
-          {view === "modules" && <Submodules state={state} {...props} run={run} enter={enter} />}
+          {view === "history" && <GitHistory key={repoKey} state={state} busy={busy} ask={ask} oid={current?.oid} limit={limit}
+            query={query} setQuery={setQuery} select={(oid) => setSelection({ kind: "commit", oid })}
+            more={() => setLimit(Math.min(2000, limit + 150))} />}
+          {view === "tags" && <Tags key={repoKey} state={state} {...props} />}
+          {view === "modules" && <Submodules key={repoKey} state={state} {...props} run={run} enter={enter} />}
           {view === "stash" && <Stashes state={state} {...props} />}
         </Panel>
         {current && <>
           <Separator className="gs-divider" />
           <Panel minSize={85}>
-            {active && <GitPatch {...props} run={run} key={JSON.stringify([current, state.version, refresh])}
+            <GitPatch {...props} run={run} cache={diffs} cacheKey={patchKey} key={patchKey}
               showMerge={view === "history"} head={state.head}
               canChangeHead={!!state.head && !state.operation && !state.files.some((file) => file.conflict)}
-              selection={current} workspace={workspace} repo={repo} />}
+              selection={current} workspace={workspace} repo={repo} />
           </Panel>
         </>}
       </Group>
     </>}
     </div>
-    {host && createPortal(state ? <GitChanges key={draftKey + state.head} {...props} state={state} run={run}
-      name={repo.join("/") || workspace.path.split(/[\\/]/).pop() || root}
-      enter={enter} draft={draft} onDraft={onDraft} selection={current} writing={!!running} /> :
+    {host && createPortal(state ? <Group orientation="vertical" className="gs-split gs-side">
+      <Panel defaultSize="62%" minSize={275}>
+        <GitChanges key={draftKey + state.head} {...props} state={state} run={run}
+          name={repo.join("/") || workspace.path.split(/[\\/]/).pop() || root}
+          enter={enter} draft={draft} onDraft={onDraft} selection={current} writing={!!running} />
+      </Panel>
+      <Separator className="gs-divider" />
+      <Panel minSize={120}>
+        <Branches key={repoKey} state={state} {...props} search={search} select={(s) => {
+          setView("history");
+          setQuery("");
+          props.select(s);
+        }} />
+      </Panel>
+    </Group> :
       <div className="gs-empty">{busy ? "저장소 읽는 중…" : "Git 저장소를 선택하세요."}</div>, host)}
     {active && request && (request.action === "merge" && !request.target.startsWith("refs/") && state
       ? <GitMergeDialog key={JSON.stringify([state.version, request.target])} workspace={workspace} repo={repo}

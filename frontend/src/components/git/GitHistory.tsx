@@ -1,9 +1,10 @@
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { errorMessage, type Workspace } from "../../api";
-import type { DiffSelection, GitCommit, GitDiff, GitStatus } from "../../api/git";
+import type { DiffSelection, GitCommit, GitDiff, GitRef, GitStatus } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
 import type { Run } from "./GitActions";
+import { remember, startGitRead } from "./gitReads";
 
 const colors = ["var(--ss-accent)", "var(--ss-warning)", "#9385ed", "#509ce9", "#e37e93"];
 const x = (lane: number) => 9 + lane * 12;
@@ -33,55 +34,78 @@ function graph(commits: GitCommit[]) {
   });
 }
 
-export function GitHistory({ state, oid, select, more, limit }: {
+export function GitHistory({ state, oid, select, more, limit, busy, ask, query, setQuery }: {
   state: GitStatus; oid?: string; select: (oid: string) => void; more: () => void; limit: number;
+  busy: boolean; ask: Run; query: string; setQuery: (query: string) => void;
 }) {
-  const [query, setQuery] = useState("");
+  const selected = useRef<HTMLDivElement>(null);
+  useEffect(() => { selected.current?.scrollIntoView?.({ block: "nearest" }); }, [oid]);
   const rows = useMemo(() => graph(state.commits), [state.commits]);
   const labels = useMemo(() => {
-    const map = new Map<string, string[]>();
-    for (const ref of state.refs) map.set(ref.oid, [...(map.get(ref.oid) ?? []), ref.name.replace(/^refs\/(heads|remotes|tags)\//, "")]);
+    const map = new Map<string, GitRef[]>();
+    for (const ref of state.refs) {
+      const list = map.get(ref.oid) ?? [];
+      if (ref.name === "refs/heads/" + state.branch) list.unshift(ref);
+      else list.push(ref);
+      map.set(ref.oid, list);
+    }
     return map;
-  }, [state.refs]);
+  }, [state.refs, state.branch]);
   const filtered = state.commits.map((c, i) => ({ c, i, refs: labels.get(c.oid) ?? [] })).filter(({ c, refs }) =>
-    [c.subject, c.author, c.oid, ...refs].join(" ").toLowerCase().includes(query.toLowerCase()));
+    [c.subject, c.author, c.oid, ...refs.map((ref) => ref.name)].join(" ").toLowerCase().includes(query.toLowerCase()));
   return <div className="gs-list">
     <input className="gs-filter" type="search" placeholder="불러온 커밋에서 메시지, 작성자, 참조, SHA 검색"
       aria-label="커밋 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
     <div className="gs-scroll">
-      {filtered.map(({ c, i, refs }) => <button className="gs-commit" key={c.oid} aria-pressed={oid === c.oid}
-        onClick={() => select(c.oid)} title={c.subject + "\n" + c.author + " · " + c.date + "\n" + c.oid}>
+      {filtered.map(({ c, i, refs }) => <div className="gs-commit" key={c.oid}
+        ref={oid === c.oid ? selected : undefined} data-active={oid === c.oid}>
         {!query && rows[i]}
         {c.oid === state.head && <b>HEAD</b>}
-        {refs.length > 0 && <span className="gs-ref" title={refs.join(", ")}>{refs.join(" · ")}</span>}
-        <span className="gs-grow">{c.subject}</span><span className="gs-author">{c.author}</span>
+        {!!refs.length && <span className="gs-refs" title={refs.map((r) => r.name).join(", ")}>
+          {refs.slice(0, 2).map(({ name }) => {
+            const short = name.replace(/^refs\/(heads|remotes|tags)\//, "");
+            return name.startsWith("refs/heads/") && short !== state.branch
+              ? <button key={name} className="gs-ref gs-switch" disabled={busy} title={short + " 브랜치로 전환"}
+                aria-label={short + " 브랜치로 전환"} onClick={() => ask("switch", short)}>{short}</button>
+              : <span key={name} className="gs-ref">{short}</span>;
+          })}
+          {refs.length > 2 && <small>+{refs.length - 2}</small>}
+        </span>}
+        <button className="gs-grow gs-commit-select" aria-pressed={oid === c.oid} onClick={() => select(c.oid)}
+          title={[c.subject, c.author + " · " + c.date, c.oid, ...refs.map((r) => r.name)].join("\n")}>{c.subject}</button>
+        <span className="gs-author">{c.author}</span>
         <time>{c.date.slice(0, 10)}</time><code>{c.oid.slice(0, 7)}</code>
-      </button>)}
+      </div>)}
       {!filtered.length && <div className="gs-empty">{query ? "검색 결과 없음" : "아직 커밋이 없습니다."}</div>}
-      {state.more && (limit < 2000 ? <Button size="sm" variant="ghost" onClick={more}>이전 커밋 더 보기</Button>
+      {state.more && (limit < 2000 ? <Button size="sm" variant="ghost" disabled={busy} onClick={more}>이전 커밋 더 보기</Button>
         : <div className="gs-empty">최근 2,000개 커밋을 표시합니다.</div>)}
     </div>
   </div>;
 }
 
-export function GitPatch({ selection, workspace, repo, select, ask, busy, run, head, canChangeHead, showMerge }: {
+export function GitPatch({ selection, workspace, repo, select, ask, busy, run, head, canChangeHead, showMerge, cache, cacheKey }: {
   selection: DiffSelection; workspace: Workspace; repo: string[]; select: (s: DiffSelection) => void; ask: Run; busy: boolean; run: Run;
+  cache: Map<string, GitDiff>; cacheKey: string;
   head: string; canChangeHead: boolean; showMerge: boolean;
 }) {
   const api = useApi();
-  const [data, setData] = useState<GitDiff>();
+  const [data, setData] = useState(() => cache.get(cacheKey));
   const [error, setError] = useState("");
   const { path, oid, kind } = selection;
   const { id, project_id } = workspace;
   useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void api.gitDiff(workspace, repo, { kind, path, oid }, signal).then(
-      (d) => { if (!signal.aborted) setData(d); },
-      (e) => { if (!signal.aborted) setError(errorMessage(e)); },
+    // A completed action can clear the selection before the new HEAD arrives.
+    if (busy || cache.has(cacheKey)) return;
+    setError("");
+    return startGitRead(
+      (signal) => api.gitDiff(workspace, repo, { kind, path, oid }, signal),
+      (d) => {
+        remember(cache, cacheKey, d);
+        setData(d);
+      },
+      (e) => setError(errorMessage(e)),
     );
-    return () => controller.abort();
-  }, [api, id, project_id, repo, kind, path, oid]);
+  }, [api, id, project_id, repo, kind, path, oid, cache, cacheKey, busy]);
   const lines = data?.patch.split("\n") ?? [];
   let hunkIndex = 0;
   let oldLine = 0;
@@ -92,7 +116,7 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
       <code className="gs-grow" title={oid || path}>{oid?.slice(0, 10) || path}</code>
       {kind === "commit" && <>
         <Button size="sm" disabled={busy} onClick={() => ask("branch", "", oid)}>브랜치</Button>
-        <Button size="sm" disabled={busy} onClick={() => ask("tag", "", oid)}>태그</Button>
+        <Button size="sm" disabled={busy} aria-label="이 커밋에 태그 추가" onClick={() => ask("tag", "", oid)}>태그</Button>
         <Button size="sm" disabled={busy} onClick={() => ask("cherry-pick", oid)}>체리픽</Button>
         <Button size="sm" disabled={busy} onClick={() => ask("revert", oid)}>되돌리기</Button>
         {showMerge && <Button size="sm" disabled={busy || !canChangeHead || !oid || oid === head}

@@ -318,7 +318,8 @@ export function AppShell() {
                 <div id="ss-studio-panel-git" role="tabpanel" aria-labelledby="ss-studio-tab-git"
                   className="ss-centre-pane" hidden={!git} inert={!git}>
                   <GitWorkspace key={scope} active={git} workspace={scope ? activeWorkspace : null}
-                    isGit={!!reviewScope} host={gitHost} />
+                    isGit={!!reviewScope} host={gitHost} sidebarCollapsed={collapsed.right}
+                    revealSidebar={() => rightRef.current?.expand()} />
                 </div>
                 <div id="ss-studio-panel-db" role="tabpanel" aria-labelledby="ss-studio-tab-db"
                   className="ss-centre-pane" hidden={!db} inert={!db}>

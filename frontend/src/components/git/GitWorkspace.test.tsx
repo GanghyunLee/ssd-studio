@@ -1,8 +1,9 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { StrictMode, useState } from "react";
+import { fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { describe, expect, it, onTestFinished } from "vitest";
 import type { GitRepository, GitStatus } from "../../api/git";
-import { renderStudio, workspaceFixture, type RouteHandler } from "../../test/harness";
+import { jsonResponse, renderStudio, workspaceFixture, type RouteHandler } from "../../test/harness";
 import { GitWorkspace } from "./GitWorkspace";
 
 const base = "/api/studio/projects/p1/workspaces/w1/git";
@@ -21,17 +22,25 @@ const root: GitRepository = {
   upstream: "origin/main", ahead: 0, behind: 0, staged: 0, working: 0, changed: 0, conflicts: 0, untracked: 0,
 };
 
-function setup(repositories: GitRepository[] = [root], details: GitStatus = status,
-  diff: RouteHandler = () => ({ patch: "+text", message: "", files: [] })) {
+function setup(repositories: GitRepository[] = [root], details: GitStatus | RouteHandler = status,
+  diff: RouteHandler = () => ({ patch: "+text", message: "", files: [] }),
+  action: RouteHandler = () => ({ output: "done" })) {
   const host = document.createElement("aside");
   document.body.append(host);
   onTestFinished(() => host.remove());
-  const { calls } = renderStudio(<GitWorkspace workspace={workspaceFixture()} active host={host} isGit />, {
+  function Session() {
+    const [active, setActive] = useState(true);
+    return <>
+      <button onClick={() => setActive(!active)}>Studio 전환</button>
+      <GitWorkspace workspace={workspaceFixture()} active={active} host={host} isGit />
+    </>;
+  }
+  const { calls } = renderStudio(<StrictMode><Session /></StrictMode>, {
     routes: {
       ["GET " + base + "/repositories"]: repositories,
       ["POST " + base + "/status"]: details,
       ["POST " + base + "/diff"]: diff,
-      ["POST " + base + "/action"]: { output: "done" },
+      ["POST " + base + "/action"]: action,
     },
   });
   return { calls, panel: within(host), user: userEvent.setup() };
@@ -75,20 +84,108 @@ describe("Git Studio", () => {
     await user.click(tabs.getByRole("tab", { name: /firmware/ }));
     await screen.findByText("First commit");
     expect(calls.filter((c) => c.path.endsWith("/repositories"))).toHaveLength(1);
+    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(2);
+    expect(calls.filter((c) => c.path.endsWith("/diff"))).toHaveLength(2);
     expect(calls.some((c) => c.path.endsWith("/action"))).toBe(false);
   });
 
   it("keeps individual tab views and refreshes summaries after Git operations", async () => {
     const { calls, user, panel } = setup([root, { ...root, repo: ["lib/widget"] }]);
     const tabs = within(await screen.findByRole("tablist", { name: "Git 저장소" }));
-    await user.click(screen.getByRole("button", { name: /브랜치·태그/ }));
+    await user.click(screen.getByRole("button", { name: "태그", pressed: false }));
     await user.click(tabs.getByRole("tab", { name: /widget/ }));
     await screen.findByText("First commit");
     await user.click(panel.getByLabelText("notes 스테이징"));
     await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/repositories"))).toHaveLength(2));
     expect(calls.find((c) => c.path.endsWith("/action"))?.body).toMatchObject({ repo: ["lib/widget"] });
     await user.click(tabs.getByRole("tab", { name: /firmware/ }));
-    expect(await screen.findByLabelText("참조 검색")).toBeVisible();
+    expect(await screen.findByLabelText("태그 검색")).toBeVisible();
+    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(4);
+  });
+
+  it("switches from history and searches branches outside the loaded graph without a second read", async () => {
+    const refs = [
+      { name: "refs/heads/main", oid: status.head },
+      { name: "refs/heads/master", oid: "1234" },
+      { name: "refs/heads/old/topic", oid: "5678" },
+      { name: "refs/remotes/origin/old/topic", oid: "5678" },
+      { name: "refs/tags/master", oid: "1234" },
+    ];
+    let reads = 0;
+    const { user, calls, panel } = setup([root], () => ({
+      ...status, refs, commits: [...status.commits, { ...status.commits[0], oid: "1234", subject: "Release" }],
+      ...(++reads > 1 && { branch: "master", head: "1234", version: "v2" }),
+    }));
+    await user.click(await screen.findByRole("button", { name: "master 브랜치로 전환" }));
+    expect(screen.getByRole("dialog")).toHaveTextContent("master");
+    await user.click(screen.getByText("취소"));
+    expect(panel.queryByRole("button", { name: "main 전환" })).toBeNull();
+    panel.getByLabelText("브랜치 검색").focus();
+    await user.keyboard("OLD");
+    expect(panel.queryByRole("button", { name: "master 전환" })).toBeNull();
+    await user.click(panel.getByText("old/topic"));
+    await waitFor(() => expect(calls.findLast((c) => c.path.endsWith("/diff"))?.body).toMatchObject({ oid: "5678" }));
+    await user.click(panel.getByRole("button", { name: "origin/old/topic 추적" }));
+    expect(screen.getByLabelText("로컬 브랜치 이름")).toHaveValue("old/topic");
+    await user.click(screen.getByText("취소"));
+    await user.clear(panel.getByLabelText("브랜치 검색"));
+    await user.click(panel.getByRole("button", { name: "master 전환" }));
+    expect(reads).toBe(1);
+    expect(calls.some((c) => c.path.endsWith("/action"))).toBe(false);
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "브랜치 전환" }));
+    expect(calls.find((c) => c.path.endsWith("/action"))?.body).toMatchObject({
+      repo: [], version: "v1", action: "switch", target: "master",
+    });
+    await panel.findByRole("button", { name: "main 전환" });
+    expect(screen.getByRole("button", { name: "Release", pressed: true })).toBeVisible();
+    expect(reads).toBe(2);
+    expect(calls.filter((c) => c.path.endsWith("/diff")).map((c) => c.body))
+      .toEqual(["abcd", "5678", "1234"].map((oid) => ({ repo: [], kind: "commit", oid })));
+  });
+
+  it("reuses the summary, history and diff across menus and focus until explicitly refreshed", async () => {
+    const { user, calls } = setup([root], { ...status, refs: [{ name: "refs/tags/v1", oid: status.head }] });
+    await screen.findByText("+text");
+    await user.click(screen.getByRole("button", { name: "태그", pressed: false }));
+    await user.click(screen.getByText("v1"));
+    expect(screen.getByText("+text")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "이력" }));
+    await user.click(screen.getByText("Studio 전환"));
+    await user.click(screen.getByText("Studio 전환"));
+    fireEvent.focus(window);
+    const reads = () => calls.filter((c) => c.path.startsWith(base)).map((c) => c.path.slice(base.length));
+    expect(reads().sort()).toEqual(["/diff", "/repositories", "/status"]);
+    await user.click(screen.getByLabelText("Git 새로 고침"));
+    await waitFor(() => expect(reads().sort()).toEqual(["/diff", "/diff", "/repositories", "/repositories", "/status", "/status"]));
+  });
+
+  it("keeps the initial read alive when switching studios and refreshes after a rejected stale action", async () => {
+    let finish!: (data: GitStatus) => void;
+    const pending = new Promise<GitStatus>((resolve) => { finish = resolve; });
+    let reads = 0;
+    const { calls, user, panel } = setup([root], () => ++reads === 1 ? pending : { ...status, version: "new", files: [] },
+      undefined, () => jsonResponse({ error: { code: "conflict", message: "저장소가 변경되었습니다." } }, 409));
+    await user.click(screen.getByText("Studio 전환"));
+    await user.click(screen.getByText("Studio 전환"));
+    expect(reads).toBe(1);
+    expect(calls.find((c) => c.path.endsWith("/status"))?.signal?.aborted).toBe(false);
+    finish(status);
+    await user.click(await panel.findByLabelText("notes 스테이징"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("저장소가 변경되었습니다.");
+    await panel.findByText("미반영 변경 없음");
+    expect(reads).toBe(2);
+    expect(calls.filter((c) => c.path.endsWith("/repositories"))).toHaveLength(2);
+  });
+
+  it("clears a failed diff when loading older commits retries the same selection", async () => {
+    let attempts = 0;
+    const { user } = setup([root], { ...status, more: true }, () => ++attempts === 1
+      ? jsonResponse({ error: { code: "unavailable", message: "변경 조회 실패" } }, 503)
+      : { patch: "+recovered", message: "", files: [] });
+    expect(await screen.findByRole("alert")).toHaveTextContent("변경 조회 실패");
+    await user.click(screen.getByRole("button", { name: "이전 커밋 더 보기" }));
+    expect(await screen.findByText("+recovered")).toBeVisible();
+    expect(screen.queryByRole("alert")).toBeNull();
   });
 
   it("separates index from worktree and confirms discarding a file", async () => {

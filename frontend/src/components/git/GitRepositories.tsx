@@ -1,5 +1,5 @@
-import { useState } from "react";
-import { Boxes, GitBranch, GitMerge, Plus, Tag } from "lucide-react";
+import { useState, type Ref } from "react";
+import { Boxes, Check, Ellipsis, GitBranch, GitMerge, Plus, Settings, Tag } from "lucide-react";
 import type { DiffSelection, GitStatus } from "../../api/git";
 import { Button, IconButton } from "../ui/Button";
 import type { Run } from "./GitActions";
@@ -11,48 +11,94 @@ interface Props {
   busy: boolean;
 }
 
-export function References({ state, ask, select, busy }: Props) {
+function matchingRefs(state: GitStatus, group: "heads" | "remotes" | "tags", filter: string) {
+  const prefix = "refs/" + group + "/";
+  const query = filter.trim().toLowerCase();
+  return state.refs.filter((r) => r.name.startsWith(prefix))
+    .map(({ name, oid }) => ({ name, oid, short: name.slice(prefix.length) }))
+    .filter((r) => r.short.toLowerCase().includes(query));
+}
+
+export function Branches({ state, ask, select, busy, search }: Props & { search: Ref<HTMLInputElement> }) {
   const [filter, setFilter] = useState("");
-  return <div className="gs-list">
+  const [expanded, setExpanded] = useState("");
+  const [settings, setSettings] = useState(false);
+  const heads = matchingRefs(state, "heads", filter);
+  const remotes = matchingRefs(state, "remotes", filter);
+  return <section className="gs-list gs-branches" aria-label="브랜치">
     <div className="gs-bar">
-      <input type="search" aria-label="참조 검색" placeholder="브랜치, 태그 검색" value={filter} onChange={(e) => setFilter(e.target.value)} />
-      <Button size="sm" disabled={busy} onClick={() => ask("branch")} icon={<GitBranch size={14} />}>새 브랜치</Button>
-      <Button size="sm" disabled={busy || !state.head} onClick={() => ask("tag")} icon={<Tag size={14} />}>태그</Button>
+      <GitBranch size={15} /><strong>브랜치</strong>
+      <input type="search" ref={search} aria-label="브랜치 검색" placeholder="브랜치 검색" value={filter}
+        onChange={(e) => setFilter(e.target.value)} />
+      <IconButton size="sm" icon={<Settings size={15} />} label="원격 관리" aria-expanded={settings}
+        onClick={() => setSettings(!settings)} />
     </div>
-    <div className="gs-scroll">
-      {(["heads", "remotes", "tags"] as const).map((group) => {
-        const prefix = "refs/" + group + "/";
-        const refs = state.refs.filter((r) => r.name.startsWith(prefix) && r.name.toLowerCase().includes(filter.toLowerCase()));
+    <div className="gs-scroll" key={settings ? "settings" : "branches"}>
+      {settings && <section>
+        <div className="gs-section"><strong>원격 저장소</strong>
+          <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("add-remote", "origin")}>원격 추가</Button></div>
+        {state.remotes.map((name) => <div key={name} className="gs-module">
+          <div className="gs-row"><strong className="gs-grow">{name}</strong>
+            <Button size="sm" disabled={busy} onClick={() => ask("set-remote", name)}>URL 변경</Button>
+            <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("remove-remote", name)}>제거</Button>
+          </div>
+          {state.remote_urls[name]?.map((url, i) => <code key={i}>{url}</code>)}
+        </div>)}
+      </section>}
+      {(["heads", "remotes"] as const).map((group) => {
+        const local = group === "heads";
+        const refs = local ? heads : remotes;
+        if (!refs.length) return null;
         return <section key={group}>
-          <div className="gs-section"><strong>{{ heads: "로컬", remotes: "원격", tags: "태그" }[group]} · {refs.length}</strong>
-            {group === "remotes" && <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("add-remote", "origin")}>원격 추가</Button>}</div>
-          {group === "remotes" && state.remotes.map((name) => <div key={name} className="gs-module">
-            <div className="gs-row"><strong className="gs-grow">{name}</strong>
-              <Button size="sm" disabled={busy} onClick={() => ask("set-remote", name)}>URL 변경</Button>
-              <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("remove-remote", name)}>제거</Button>
-            </div>
-            {state.remote_urls[name]?.map((url, i) => <code key={i}>{url}</code>)}
-          </div>)}
-          {refs.map(({ name, oid }) => {
-            const short = name.slice(prefix.length);
-            const current = group === "heads" && short === state.branch;
-            return <div className="gs-file" key={name}>
-              <button className="gs-pick" title={name} onClick={() => select({ kind: "commit", oid })}>
-                {current && <b>HEAD</b>}<span className="gs-grow">{short}</span><code>{oid.slice(0, 7)}</code>
-              </button>
-              {!current && <>
-                {group === "heads" && <Button size="sm" disabled={busy} onClick={() => ask("switch", short)}>전환</Button>}
-                {group === "remotes" && <Button size="sm" disabled={busy} onClick={() => ask("track", name)}>추적</Button>}
+          <div className="gs-section"><strong>{local ? "로컬" : "원격"} · {refs.length}</strong></div>
+          {refs.map(({ name, short, oid }) => {
+            const current = local && short === state.branch;
+            const open = !current && expanded === name;
+            return <div key={name}>
+              <div className="gs-file" data-active={current}>
+                <button className="gs-pick" title={name + " · " + oid} onClick={() => select({ kind: "commit", oid })}>
+                  {current && <Check size={14} />}<span className="gs-grow">{short}</span><code>{oid.slice(0, 7)}</code>
+                </button>
+                {current ? <b>현재</b> : <>
+                  <Button size="sm" disabled={busy} aria-label={short + (local ? " 전환" : " 추적")}
+                    onClick={() => local ? ask("switch", short) : ask("track", name)}>{local ? "전환" : "추적"}</Button>
+                  <IconButton size="sm" label={short + " 작업"} icon={<Ellipsis size={15} />} aria-expanded={open}
+                    onClick={() => setExpanded(open ? "" : name)} />
+                </>}
+              </div>
+              {open && <div className="gs-row gs-branch-actions">
                 <Button size="sm" icon={<GitMerge size={12} />} disabled={busy} onClick={() => ask("merge", name)}>병합</Button>
-                {group !== "tags" && <Button size="sm" disabled={busy || !state.branch || !!state.files.length || !!state.operation}
-                  title="작업 폴더가 깨끗할 때 현재 브랜치를 선택한 참조 위로 이동" onClick={() => ask("rebase", name)}>리베이스</Button>}
-                {group !== "remotes" && <Button size="sm" variant="ghost" disabled={busy} onClick={() =>
-                  ask(group === "heads" ? "delete-branch" : "delete-tag", short)}>삭제</Button>}
-              </>}
+                <Button size="sm" disabled={busy || !state.branch || !!state.files.length || !!state.operation}
+                  title="작업 폴더가 깨끗할 때 현재 브랜치를 선택한 참조 위로 이동" onClick={() => ask("rebase", name)}>리베이스</Button>
+                {local && <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("delete-branch", short)}>삭제</Button>}
+              </div>}
             </div>;
           })}
         </section>;
       })}
+      {!heads.length && !remotes.length &&
+        <div className="gs-empty">{filter ? "일치하는 브랜치가 없습니다." : "아직 브랜치가 없습니다."}</div>}
+    </div>
+  </section>;
+}
+
+export function Tags({ state, ask, select, busy }: Props) {
+  const [filter, setFilter] = useState("");
+  const tags = matchingRefs(state, "tags", filter);
+  return <div className="gs-list">
+    <div className="gs-bar">
+      <input type="search" aria-label="태그 검색" placeholder="태그 검색" value={filter} onChange={(e) => setFilter(e.target.value)} />
+      <Button size="sm" disabled={busy || !state.head} onClick={() => ask("tag")} icon={<Tag size={14} />}>태그 추가</Button>
+    </div>
+    <div className="gs-scroll">
+      {tags.map(({ name, short, oid }) => <div className="gs-file" key={name}>
+        <button className="gs-pick" title={name} onClick={() => select({ kind: "commit", oid })}>
+          <span className="gs-grow">{short}</span><code>{oid.slice(0, 7)}</code>
+        </button>
+        <Button size="sm" icon={<GitMerge size={12} />} disabled={busy} onClick={() => ask("merge", name)}>병합</Button>
+        <Button size="sm" variant="ghost" disabled={busy} onClick={() => ask("delete-tag", short)}>삭제</Button>
+      </div>)}
+      {!tags.length && <div className="gs-empty">{filter ? "일치하는 태그가 없습니다." : "태그가 없습니다."}</div>}
     </div>
   </div>;
 }

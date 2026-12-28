@@ -1,4 +1,4 @@
-.gs-views button, .gs-commit, .gs-pick, .gs-paths button, .gs-crumb, .gs-branch {
+.gs-views button, .gs-commit-select, .gs-switch, .gs-pick, .gs-paths button, .gs-crumb, .gs-branch {
   background: transparent;
   border: none;
   padding: 0;
@@ -68,6 +68,16 @@
 .gs-overview-row span:last-child { text-align: right; }
 .gs-overview-row strong { color: var(--ss-text); }
 .gs-split { flex: 1; min-height: 0; }
+.gs-side .gs-changes { overflow-y: auto; }
+.gs-side .gs-changes > .gs-scroll { min-height: 85px; }
+.gs-branches.gs-list .gs-file { padding-block: 3px; flex-wrap: nowrap; }
+.gs-branches.gs-list .gs-pick { min-width: 0; }
+.gs-branches .gs-pick > :not(.gs-grow) { flex: none; }
+.gs-branches .gs-pick { align-self: stretch; height: auto; }
+.gs-branches .gs-file[data-active="true"], .gs-branches [aria-expanded="true"] { color: var(--ss-accent); }
+.gs-branches code, .gs-updated { color: var(--ss-text-muted); font-size: var(--ss-text-xs); }
+.gs-updated { font-variant-numeric: tabular-nums; }
+.gs-branch-actions { justify-content: flex-end; padding: 4px 9px 8px; }
 .gs-divider { background: var(--ss-border-strong); height: 4px; }
 .gs-divider:hover, .gs-divider:focus-visible { background: var(--ss-accent); }
 .gs-scroll { flex: 1; overflow: auto; min-width: 0; min-height: 0; }
@@ -146,14 +156,22 @@
 .gs-file { height: 31px; }
 .gs-pick { flex: 1; height: 100%; text-align: left; }
 .gs-commit:hover, .gs-file:hover, .gs-paths button:hover { background: var(--ss-surface-hover); }
-.gs-commit[aria-pressed="true"], .gs-file[data-active="true"], .gs-paths button[aria-pressed="true"] {
+.gs-commit[data-active="true"], .gs-file[data-active="true"], .gs-paths button[aria-pressed="true"] {
   color: var(--ss-text);
   background: var(--ss-accent-soft);
   box-shadow: inset 2px 0 var(--ss-accent);
 }
+.gs-commit { position: relative; isolation: isolate; }
+.gs-commit-select::after { content: ""; position: absolute; inset: 0; }
+.gs-commit:has(.gs-commit-select:focus-visible) { outline: 2px solid var(--ss-accent); outline-offset: -2px; }
+.gs-commit-select:focus-visible { outline: none; }
 .gs-commit svg { flex: none; max-width: 30%; }
 .gs-commit b, .gs-ref { font-size: var(--ss-text-2xs); }
-.gs-ref { max-width: 23%; background: var(--ss-surface-active); color: var(--ss-text-muted); }
+.gs-refs { max-width: 32%; display: flex; align-items: center; gap: 3px; }
+.gs-refs small { color: var(--ss-text-muted); }
+.gs-ref { flex: 0 1 auto; max-width: 100%; background: var(--ss-surface-active); color: var(--ss-text-muted); }
+.gs-switch { position: relative; z-index: 1; color: var(--ss-accent); background: var(--ss-accent-soft); }
+.gs-switch:hover, .gs-switch:focus-visible { text-decoration: underline; outline-offset: -2px; }
 .gs-author, .gs-commit time, .gs code, .gs-module { font-size: var(--ss-text-xs); color: var(--ss-text-muted); }
 .gs-author { max-width: 16%; }
 .gs-message { padding: 7px 12px; flex: none; border-bottom: 1px solid var(--ss-border); }
@@ -205,7 +223,10 @@
 .gs-bar input[type="search"] { flex: 1; min-width: 80px; }
 .gs-compose textarea { width: 100%; resize: vertical; max-height: 30vh; }
 @container git (max-width: 580px) {
-  .gs-author, .gs-commit time, .gs-views svg { display: none; }
+  .gs-author, .gs-updated, .gs-commit time, .gs-views svg { display: none; }
+  .gs-refs { max-width: 38%; }
+  .gs-ref { max-width: 64px; }
+  .gs-ref:only-child { max-width: 100%; }
   .gs-views button { padding-inline: 6px; }
   .gs-diff { flex-direction: column; }
   .gs-paths { width: 100%; max-height: 30%; border-bottom: 1px solid var(--ss-border); }

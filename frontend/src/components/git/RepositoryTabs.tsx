@@ -4,6 +4,7 @@ import { errorMessage, type Workspace } from "../../api";
 import type { GitRepository } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
 import { IconButton } from "../ui/Button";
+import { startGitRead } from "./gitReads";
 
 interface Props {
   workspace: Workspace;
@@ -67,23 +68,17 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
   const selected = rows.findIndex((row) => JSON.stringify(row.repo) === key);
 
   useEffect(() => {
-    if (!active || locked) return;
-    const controller = new AbortController();
-    const { signal } = controller;
     setLoading(true);
-    void api.gitRepositories(workspace, signal).then((result) => {
-      if (signal.aborted) return;
+    return startGitRead((signal) => api.gitRepositories(workspace, signal), (result) => {
       setRows(result);
       if (result.length < 2) setExpanded(false);
       setError("");
       setLoading(false);
     }, (reason) => {
-      if (signal.aborted) return;
       setLoading(false);
       setError(errorMessage(reason));
     });
-    return () => controller.abort();
-  }, [active, locked, refresh, api, workspace.id, workspace.project_id, setExpanded]);
+  }, [refresh, api, workspace.id, workspace.project_id, setExpanded]);
 
   useEffect(() => {
     if (active) strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
