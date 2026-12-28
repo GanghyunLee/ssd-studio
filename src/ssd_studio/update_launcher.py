@@ -90,6 +90,9 @@ class UpdateLauncher:
         self.handoff: Path | None = None
         self.services_stopped = False
 
+    def desktop_command(self) -> list[str]:
+        return [str(_executable()), *self.options]
+
     @contextmanager
     def launch(self) -> Iterator[Path | None]:
         """Runs the local version under the instance lock, or yields the verified redirect."""
@@ -104,7 +107,13 @@ class UpdateLauncher:
                 stack.enter_context(_lock(self.root / "instance.lock"))
                 state = read_json(_active(self.root))
             current = _executable()
-            if state.get("anchor") == str(current):
+            # A taskbar pin can point to an intermediate version in this update chain.
+            installed = (
+                VerifiedRelease.load(self.root, current.parent.parent.name) if state else None
+            )
+            if state.get("anchor") == str(current) or (
+                installed is not None and installed.executable == current
+            ):
                 target = VerifiedRelease.load(self.root, state.get("release"))
                 if (
                     target is not None

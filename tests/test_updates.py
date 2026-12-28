@@ -71,11 +71,23 @@ def test_anchor_redirects_only_to_a_newer_release(
     cached = updates_dir / f"{cached_version}-1"
     cached_exe = publish_update(archive, cached)
     write_json(updates_dir / "active.json", {"anchor": str(anchor), "release": cached.name})
-    monkeypatch.setattr(update_launcher, "_executable", lambda: anchor)
     monkeypatch.setattr(update_launcher, "__version__", "0.0.10")
 
+    pinned = publish_update(archive, updates_dir / "0.0.10-2")
+    unrelated = publish_update(archive, tmp_path / "0.0.10-2")
+    for current in (anchor, pinned, unrelated, cached_exe):
+        monkeypatch.setattr(update_launcher, "_executable", lambda path=current: path)
+        with update_launcher.UpdateLauncher(data_dir, [], None).launch() as target:
+            assert target == (cached_exe if redirect and current in (anchor, pinned) else None)
+
+    monkeypatch.setattr(update_launcher, "_executable", lambda: pinned)
+    with update_launcher.UpdateLauncher(
+        data_dir, [], update_launcher.Trial(tmp_path)
+    ).launch() as target:
+        assert target is None
+    cached_exe.write_bytes(b"changed")
     with update_launcher.UpdateLauncher(data_dir, [], None).launch() as target:
-        assert target == (cached_exe if redirect else None)
+        assert target is None
 
 
 @pytest.fixture

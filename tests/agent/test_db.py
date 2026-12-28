@@ -845,7 +845,9 @@ async def test_wire_only_selected_metadata_and_draft(
     execute = Mock(side_effect=AssertionError("model cannot execute"))
     monkeypatch.setattr(db_driver, "execute_query", execute)
     async with (
-        _model_server(world, reply=reply) as requests,
+        _model_server(
+            world, reply=reply, steps=len(actions) + 1 if standalone else None
+        ) as requests,
         running_studio(world, PROVIDERS) as studio,
         studio.client() as client,
     ):
@@ -870,7 +872,10 @@ async def test_wire_only_selected_metadata_and_draft(
         assert len(requests) == len(actions) + 1
         assert db_system_prompt("local") in requests[0]["messages"][0]["content"]
         for request in requests:
-            assert set(_wire_tools(request)) == {"db_plan"}
+            if standalone and request is requests[-1]:
+                assert not request.get("tools")
+            else:
+                assert set(_wire_tools(request)) == {"db_plan"}
             assert "hidden" not in repr(request) and key not in repr(request)
         assert ("linked-note" in repr(requests[-1])) is not standalone
         assert "orders" in repr(requests[1])

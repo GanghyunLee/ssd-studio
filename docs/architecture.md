@@ -559,6 +559,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
   - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
   - Run 한도는 2시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화와 Studio 관리 Codex 자식은 같은 호출 한도를 쓴다. 자체 셸·파일 변경(`codex_max_native_calls="unlimited"`)과 Workspace 조회 도구(`fs_read`, `fs_list`, `fs_glob`, `fs_grep`)의 호출 횟수는 제한하지 않는다. 나머지 Studio 도구는 Run당 합산 50회까지 허용한다. 자식은 별도 임시 세션에서 Codex 자체 셸과 조회 도구 4개를 읽기 전용으로 쓴다. 이 설정은 Local LLM 위임과 대화 압축에는 적용하지 않는다.
+  - Local LLM 대화(Dev·SSD·DB·Excel)와 Local 위임은 agent-loom 3.9의 `use_local_steps` 또는 `use_config_steps`를 켠다. [Pi](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts#L188-L327)처럼 도구 호출이나 추가 지시가 있으면 50단계 이후에도 계속한다. [OpenCode](https://opencode.ai/docs/agents/#steps)처럼 Local YAML 최상위에 양의 정수 `steps`를 지정하면 마지막 단계는 도구 없는 답변 전용이고 새 사용자 지시를 반영하면 처음부터 센다. 같은 도구와 인자가 세 번 연속 나오면 실행 전에 별도로 확인한다. 거절·만료·승인 채널 부재 시 남은 호출을 실행하지 않고 결과를 요약한다. Run 시간과 수동 압축 한도는 유지한다.
   - Codex는 App Server의 `turn/completed` 상태로 성공과 실패를 구분한다. 사용자 중지나 시간 만료 시 진행 중인 턴에 `turn/interrupt`를 요청하고 응답이 없으면 연결을 닫는다. 승인·질문·계획 카드 대기도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
   - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
@@ -582,13 +583,14 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - 사용 가능 여부는 `providers.yaml`의 `local` 항목과 같다(agent-loom 로더로 읽힐 것). 파일을 추가·수정·삭제하면 `providers.yaml`을 바꾼 것과 같이 다음 요청부터 반영된다. 설정 화면이 파일을 바꾸면 서버가 바로 다시 읽는다(키 보호, 7.10).
   - 만들기·고치기는 같은 디렉터리의 임시 파일에 쓰고 agent-loom 로더로 검증한 뒤 바꾼다(만들기는 하드 링크로 기존 파일을 덮어쓰지 않는다). 지워도 대화 기록 DB는 남는다.
   - 화면에서 고칠 수 있는 것은 이 디렉터리의 파일뿐이다. `providers.yaml`의 `local` 항목은 화면에 "providers.yaml에서 관리"로 읽기 전용으로 보인다. 기본 `providers.yaml`의 안내 주석(새로 만들 때만)은 설정 화면에서도 Local LLM을 추가할 수 있다고 알린다.
-- SSD Studio의 시스템 지시는 영어로 작성하고, 사용자에게는 사용자의 언어로 답한다. 주 에이전트의 시스템 프롬프트는 다음 순서로 구성한다.
+- Studio 공통 시스템 지시는 내부 추론과 도구에 쓰는 설명, 위임 작업을 간결한 영어로 작성하도록 요청한다. 사용자가 따로 언어를 지정하지 않으면 답변·진행 상황·질문·승인 안내는 사용자의 입력 언어를 따른다. 코드·경로·검색어·식별자·데이터·인용문은 원문을 유지한다. Dev·SSD·DB·Excel의 모든 Provider에 적용하며 서버가 반환한 추론이나 도구 출력을 번역하지 않는다. 주 에이전트의 시스템 프롬프트는 다음 순서로 구성한다.
   - Claude는 Claude Code preset 뒤에, Local/OpenAI는 agent-loom 기본 Agent Prompt 뒤에 SSD Studio 지시를 붙인다.
   - `agent/prompts/domain.md`의 Identity → System 순으로 역할과 장치 안전 원칙, 실행 환경 및 도구 사용 규칙을 제시한다. System 안에 미구현 기능 안내, 위임 조건과 Provider별 도구 지시(`claude.md`, `codex.md`, `local.md`, OpenAI 호환은 `loop.md`)를 넣는다.
   - Local LLM 주 채팅의 `local.md`는 도구 검색과 호출을 분리하고, SSH 작업 요청 시 Workspace 파일 확인, 등록된 환경과 터미널 선택, 셸 준비 상태 확인, `exec_command.stdin_file` 전송과 검증, 대화형 실행과 터미널 결과 확인을 안내한다.
   - `agent/prompts/workflow.md`의 Doing tasks → Proactiveness → Tone and style → Output efficiency 순으로 작업 절차와 자율 행동 범위를 정하고, 응답 지시를 SSD Studio 지시의 맨 끝에 둔다. Doing tasks 아래의 Context management는 모든 Provider에 적용한다. 가능한 경우 서브에이전트를 적극 활용한다.
   - Dev·SSD의 주 에이전트는 코드 리뷰 요청과 커밋 전 변경분 검토를 반드시 별도 컨텍스트의 허용된 서브에이전트에 맡긴다. 문서·설정·주석만 바뀐 커밋은 리뷰 요청이 없으면 생략할 수 있다. 리뷰 범위와 관련 경로만 전달하며 서브에이전트는 변경분과 호출부를 읽기 전용으로 검토한다. 직접 검토로 대체할 수 없다. 위임할 수 없거나 검토가 끝나지 않으면 사유를 알리고 커밋하지 않는다. 수정분도 독립 재검토를 거쳐 Critical/Major 지적이 모두 해소된 뒤에만 커밋한다.
   - Codex·Claude·Local의 Studio 위임 도구는 등록된 다른 프로젝트나 Worktree의 절대 루트 경로를 `workspace`로 받을 수 있다. 생략하면 현재 Workspace를 쓰되, 외부 절대 참조만 전달하면 해당 경로를 포함하는 등록 Workspace를 찾는다. 여러 Workspace의 변경은 각각 따로 검토한다. 위임 시 등록 상태와 실제 참조 경로를 검증하고, 선택한 루트를 자식의 읽기 전용 파일 도구와 Codex 셸 작업 디렉터리에 적용한다. 외부 Workspace의 Local 자식에는 파일 조회 도구만 제공한다. 이름 지정 위임은 승인 카드에 명시한 Workspace나 절대 참조 경로를 함께 표시한다. 부모의 작업 디렉터리와 대화 저장 위치는 유지한다. Claude 자체 서브에이전트에는 대상 루트와 절대 경로를 전달하고 허용된 로컬 셸에서 `git -C`로 검토한다.
+  - Local에서 도구 호출을 담은 응답이 출력 한도에 세 번 연속 잘리면 잘린 호출을 실행하지 않고 중단한다. 호출이 없는 출력 한도 종료는 재시도하지 않는다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
 - 구현되지 않은 기능(VM 전원·그래픽 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
 - 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
@@ -718,9 +720,9 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
   - 저장된 `thinking`이 `true`·`false`가 아니면 고르지 않은 것으로 보고 모델의 처음 상태를 쓴다.
 - Local YAML의 `server_type: ollama`에서는 agent-loom이 도구가 있는 요청에만 `tool_choice: auto`를 보낸다. `supports_tools: false`는 도구 자체를 끄므로 도구가 필요한 모델에는 생략한다. 서버가 선택 필드를 명시적으로 거부하면 도구 목록은 유지하고 해당 필드만 제외한다(agent-loom 16.7.4).
 - Local Ollama에서 서버가 구조화하지 못한 호출은 agent-loom이 본문 전체의 Qwen XML 문법과 제공한 도구의 인자를 검증한 뒤 기존 승인·실행 경로로 보낸다. 모델 항목의 `tool_parser` 기본값 `auto`는 Qwen 3.5 이름을 인식한다(예: `Qwen3.5-35B-A3B:latest`). 별칭에는 `qwen3_xml`, 서버 호출만 쓰려면 `native`로 설정한다. 추론 속 XML은 실행하지 않는다. 도구 실행 후 중복·인자 오류로 거부된 호출 묶음은 아래 답변 복구를 거친다.
-- 도구 결과를 보낸 뒤 새 호출 없이 추론이 Qwen 태그로 끝나고 본문이 비거나 본문에 태그 하나만 남으면 Local Ollama가 입력 예산 안에서 최종 답변을 한 번 더 요청한다(`stop`만 해당, agent-loom 13.7). 이때 기존 결과는 유지하고 도구 실행은 차단한다. Dev·SSD·Excel·DB Studio 모두 같은 처리를 쓴다.
+- 도구 결과를 보낸 뒤 새 호출 없이 추론이 Qwen 태그로 끝나고 본문이 비거나 본문에 태그 하나만 남으면 Local Ollama가 입력 예산 안에서 기존 결과로 답변을 복구한다(`stop`만 해당, agent-loom 13.7). Qwen 3.5는 아래 절차를 따르고 다른 모델은 도구 없이 최종 답변을 한 번 요청한다. Dev·SSD·Excel·DB Studio 모두 같은 처리를 쓴다.
 - Ollama Qwen 3.5(별칭은 `tool_parser: qwen3_xml`)는 컨텍스트 한도를 알면 현재 턴의 완료된 추론을 입력 예산 안에서 도구 결과와 함께 다시 보낸다. `reasoning: {replay: none}`으로 끌 수 있다.
-- Ollama Qwen 3.5에서 새 호출 없이 본문이 비거나 `(empty content)`만 있는 정상 종료, 종료 사유가 불명확한 추론 전용 응답은 agent-loom 13.7에 따라 복구한다. 도구 작업은 같은 도구와 결과로 한 번 더 이어간다. 가능하면 임시 assistant 메시지로 추론 다음부터 이어 쓴다. 같은 호출을 재실행하지 않으며 새 호출은 기존 승인 절차를 거친다. 진전이 없으면 추론과 도구를 끄고 최종 답변을 한 번만 요청한다. 반복 추론·잘못된 도구 태그는 바로 최종 답변 단계로 보낸다. 출력 한도와 콘텐츠 필터로 끝난 응답은 재요청하지 않는다. 복구해도 본문 없이 정상 종료하면 응답 오류로 알린다.
+- Ollama Qwen 3.5에서 새 호출 없이 본문이 비거나 `(empty content)`만 있는 정상 종료, 종료 사유가 불명확한 추론 전용 응답은 agent-loom 13.7에 따라 복구한다. 가능하면 임시 assistant 메시지로 추론 다음부터 한 번 이어 쓴다. 이어쓰기에 실패하거나 추론이 반복되거나 도구 태그가 잘못되면 추론만 끄고 기존 도구와 결과로 한 번 더 작업을 이어간다. 같은 호출을 재실행하지 않으며 다른 범위 읽기 등 새 호출은 기존 승인 절차를 거친다. 그래도 진전이 없거나 처음부터 도구가 없으면 도구 없이 최종 답변을 한 번만 요청한다. 이때 도구 호출이 돌아오면 실행하지 않고 오류로 알린다. 출력 한도와 콘텐츠 필터로 끝난 응답은 재요청하지 않는다. 복구해도 본문 없이 정상 종료하면 응답 오류로 알린다.
 - 첫 출력 전 Local 요청이 HTTP 400·422로 거절되면 채팅에 HTTP 상태와 확인된 거절 분류를 표시한다. 고정 분류는 `local_first_output` 로그의 `rejection_hint`에서도 확인할 수 있다. HTTP 404는 API 주소와 모델 ID 확인을 안내한다. 서버 응답 원문은 표시하거나 기록하지 않는다.
 - Local YAML `reasoning`(agent-loom 13.8)은 모델별 설정이 최상위 기본값을 대체한다. 단, 최상위에서 `replay: none`을 명시하면 모델별로 `replay: current_turn`을 지정해야 재전송이 켜진다.
   - 추론 모델에는 `reasoning: {selectable: true}`를 넣어 모델 선택에서 켜고 끌 수 있게 한다. 서버에서 자동으로 알아내지 않는다.
@@ -1337,6 +1339,9 @@ Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받
 빌드 확인에는 콘솔 실행 파일의 `--version`, WebView2 번들 파일과 Windows SSH 인증 초기화에 필요한 `win32timezone` 모듈 검사가 포함된다. 배포 검증에서는 ZIP을 풀어 내장 창 시작, 터미널 열기, 창 닫기, 같은 포트 재실행과 브라우저 대체를 확인한다. 저장한 직접 연결 SSH 호스트에 비밀번호로 한 번 로그인한 뒤 같은 연결에서 허용 디스크와 VM을 조회한다. 서명, 설치 프로그램, Linux 번들은 없다.
 
 ### 10.1 업데이트
+
+- Windows ZIP 내장 창은 버전·경로와 무관하게 프로세스와 창에 같은 AppUserModelID(`GanghyunLee.SSDStudio`)를 사용한다. 창을 표시하기 전에 작업 표시줄 재실행 대상으로 현재 GUI 실행 파일과 런처가 정규화한 인수만 지정한다. 창 제목에는 버전을 유지한다. 기존 고정 항목을 직접 편집하지 않는다.
+- 최초 실행 경로 외에도 같은 데이터 디렉터리의 검증 기록에 등록된 중간 버전에서 시작하면 더 새로운 활성 버전을 검증한 뒤 실행한다. 별도로 압축을 푼 복사본과 새 버전 시험 실행에는 이 규칙을 적용하지 않는다.
 
 - 화면을 열면 인증된 `GET /api/studio/updates`로 `GanghyunLee/ssd-studio`의 GitHub 최신 정식 Release를 확인한다. 더 높은 버전이면 상단에 알리고 설정 → 정보에서 다시 확인할 수 있다. 버전은 정수 세 부분을 비교하고 초기 배포 태그 `v0.01`은 `0.0.1`로 취급한다. 조회 실패는 정보 화면에 표시한다.
 - 공개 조회는 먼저 같은 네트워크 설정으로 GitHub 웹의 `releases/latest` 리다이렉트를 읽는다. 해당 저장소의 HTTPS 태그 경로와 버전을 검증한다. 설치 버전이 최신이면 웹 조회로 끝내고, 더 새 버전이 있거나 웹 조회가 실패하면 API에서 릴리스 정보와 ZIP 메타데이터를 읽는다. 웹에서 새 버전을 확인했는데 API 요청이 실패하거나 Windows ZIP 정보가 없으면 같은 태그의 GitHub 공개 배포 파일 목록(`expanded_assets`)을 확인한다. 조회와 준비 모두 같은 절차를 사용한다. 정해진 저장소·태그 경로의 파일명과 같은 항목의 SHA-256을 확인해야 공개 다운로드를 허용한다. 공개 태그가 API 결과와 일치하고 API가 SHA-256을 제공하면 다운로드는 GitHub 공개 URL을 사용해 추가 API 요청을 줄인다. 공개 요청에는 토큰을 보내지 않는다. 토큰을 설정한 비공개 경로는 API를 사용한다.

@@ -133,6 +133,7 @@ async def _model_server(
     model_id: str = "selected-model",
     default_model: str = "default-model",
     config_name: str = "local.yaml",
+    steps: int | None = None,
     context_window: int = 16384,
     child_error: bool = False,
     target_override: dict[str, str] | None = None,
@@ -177,7 +178,8 @@ async def _model_server(
         port = listener.getsockname()[1]
         world.data_dir.mkdir(parents=True, exist_ok=True)
         (world.data_dir / config_name).write_text(
-            f"""default_model: {default_model}
+            (f"steps: {steps}\n" if steps is not None else "")
+            + f"""default_model: {default_model}
 providers:
   fixture:
     server_type: openai

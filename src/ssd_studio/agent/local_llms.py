@@ -363,6 +363,7 @@ def render_local_llm_yaml(spec: LocalLLMSpec) -> str:
         '# API 키 값은 적지 않는다. 키가 필요한 서버면 api_key_env에 환경 변수 "이름"만 적는다.',
         f"label: {_scalar(spec.label)}",
         f"default_model: {_scalar(spec.models[0])}  # 채팅에서 처음 선택되는 모델",
+        "# steps: 50  # 생략하면 단계 제한 없음. 지정하면 마지막 단계는 도구 없이 답변만 한다.",
         "providers:",
         f"  {endpoint}:  # {server_label}",
         f"    base_url: {_scalar(spec.base_url)}",

@@ -14,7 +14,7 @@ from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
-from ssd_studio import __version__
+from ssd_studio import __version__, taskbar
 from ssd_studio.services.paths import make_private_dir
 
 _LOG = logging.getLogger(__name__)
@@ -92,6 +92,7 @@ def show_window(
     on_ready: Callable[[], None] | None = None,
     *,
     startup_timeout_ms: int | None = None,
+    relaunch: list[str] | None = None,
 ) -> None:
     if not _has_runtime():
         raise DesktopUnavailable(
@@ -135,6 +136,7 @@ def show_window(
             restore_path,
             on_ready,
             startup_timeout_ms=startup_timeout_ms,
+            relaunch=relaunch,
         )
         window.events.before_show += shell.configure
         window.events.closing += shell.confirm_close
@@ -171,7 +173,10 @@ class _DesktopWindow:
         on_ready: Callable[[], None] | None = None,
         *,
         startup_timeout_ms: int | None = None,
+        relaunch: list[str] | None = None,
     ) -> None:
+        self.relaunch = relaunch
+        self.clear_taskbar: Callable[[], None] | None = None
         self.url = url
         studio = urlsplit(url)
         self.origin = (studio.scheme, studio.netloc)
@@ -201,6 +206,8 @@ class _DesktopWindow:
         self.server_timer.Interval = 100
         self.server_timer.Tick += self.finish_close
         self.form.FormClosed += self.on_closed
+        if self.relaunch:
+            self.clear_taskbar = taskbar.bind_window(self.form.Handle.ToInt64(), self.relaunch)
         self.timer.Start()
         self.server_timer.Start()
         try:
@@ -367,6 +374,9 @@ class _DesktopWindow:
 
     def on_closed(self, *_: Any) -> None:
         self.closed = True
+        if self.clear_taskbar:
+            self.clear_taskbar()
+            self.clear_taskbar = None
         self.timer.Stop()
         self.timer.Dispose()
         self.server_timer.Stop()

@@ -97,6 +97,7 @@ class PlannerHub(AgentHub):
                 limits=limits,
                 network=settings.network,
                 enable_interactive=False,
+                use_config_steps=True,
                 permission_modes=["default"],
             )
         else:

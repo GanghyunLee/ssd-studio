@@ -33,6 +33,7 @@ def test_excel_prompt_examples_are_valid_preview_plans() -> None:
     assert prompt == agent_excel.PROMPT
     assert not re.search("[가-힣]", prompt)
     assert "Reply briefly in the user's language" in prompt
+    assert "concise English for internal reasoning" in prompt and "Preserve exact names" in prompt
     plans = [
         ExcelPlan.model_validate_json(line) for line in prompt.splitlines() if line.startswith("{")
     ]

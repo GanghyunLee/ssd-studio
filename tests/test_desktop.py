@@ -12,9 +12,49 @@ import pytest
 import uvicorn
 
 from ssd_studio import __main__ as entry
-from ssd_studio import desktop
+from ssd_studio import desktop, taskbar, update_launcher
 
 BOOTSTRAP = "http://127.0.0.1:8765/_studio/bootstrap/desktop-test"
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar")
+def test_taskbar_relaunch_uses_gui_and_normalized_options(monkeypatch, tmp_path: Path):
+    import win32api  # pyright: ignore[reportMissingImports]
+    import win32gui  # pyright: ignore[reportMissingImports]
+    from win32com.propsys import propsys, pscon  # pyright: ignore[reportMissingImports, reportMissingModuleSource]
+
+    folder = tmp_path / "SSD Studio"
+    monkeypatch.setattr(sys, "executable", str(folder / "ssd-studio-console.exe"))
+    data = tmp_path / "내 데이터"
+    launcher = update_launcher.UpdateLauncher(data, ["--port", "8080"], None)
+    hwnd = win32gui.CreateWindow("STATIC", "hidden", 0, 0, 0, 1, 1, 0, 0, 0, None)
+    try:
+        store = propsys.SHGetPropertyStoreForWindow(hwnd, propsys.IID_IPropertyStore)
+        clear = taskbar.bind_window(hwnd, launcher.desktop_command())
+        assert clear is not None
+        try:
+            assert store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue() == "GanghyunLee.SSDStudio"
+            command = store.GetValue(pscon.PKEY_AppUserModel_RelaunchCommand).GetValue()
+            assert win32api.CommandLineToArgv(command) == [
+                str(folder / "ssd-studio.exe"),
+                "--data-dir",
+                str(data),
+                "--port",
+                "8080",
+            ]
+            assert (
+                store.GetValue(pscon.PKEY_AppUserModel_RelaunchDisplayNameResource).GetValue()
+                == "SSD Studio"
+            )
+            icon = store.GetValue(pscon.PKEY_AppUserModel_RelaunchIconResource).GetValue()
+            assert icon == f"{folder / 'ssd-studio.exe'},-1"
+        finally:
+            clear()
+        assert store.GetValue(pscon.PKEY_AppUserModel_ID).GetValue() is None
+        assert store.GetValue(pscon.PKEY_AppUserModel_RelaunchCommand).GetValue() is None
+        assert store.GetValue(pscon.PKEY_AppUserModel_RelaunchIconResource).GetValue() is None
+    finally:
+        win32gui.DestroyWindow(hwnd)
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows process creation flags")
@@ -193,7 +233,8 @@ def test_desktop_fallback_uses_ready_server_and_separate_browser_bootstrap(
         server.started = True
         assert browser_opened.wait(5)
 
-    def show(url, profile, stop, stopped):
+    def show(url, profile, stop, stopped, *, on_ready, startup_timeout_ms, relaunch):
+        assert on_ready is startup_timeout_ms is relaunch is None
         assert server.started and not server.should_exit and not stopped()
         assert url == BOOTSTRAP and profile == tmp_path
         raise desktop.DesktopUnavailable("WebView2 unavailable")

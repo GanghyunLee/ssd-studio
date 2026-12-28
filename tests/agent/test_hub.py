@@ -43,7 +43,7 @@ from ssd_studio.api.auth import StudioAuth
 from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import CommandResult
 
-from .conftest import PORT, PROVIDERS_YAML, FakeBuilds, Studio, World, running_studio
+from .conftest import PORT, PROVIDERS_YAML, FakeBuilds, StreamingCall, Studio, World, running_studio
 
 TWO_PROVIDERS = """\
 providers:
@@ -1308,40 +1308,44 @@ async def test_mounted_ollama_uses_the_chat_api_and_reports_rejections(
         assert private_detail not in call.text
 
 
-@pytest.mark.parametrize("mode", ["continue", "final", "empty"])
-async def test_ollama_qwen_recovers_thinking_only(
-    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
-) -> None:
-    model = "qwen3.5:9b"
-    answer = "연결 성공"
-    sample = Path(world.workspace_path, "sample.txt")
-    await asyncio.to_thread(sample.write_text, "sample result", encoding="utf-8")
+_QWEN = "qwen3.5:9b"
+
+
+def _read_line(offset: int, index: int) -> dict[str, Any]:
+    args = {"path": "sample.txt", "offset": offset, "limit": 1}
+    return {
+        "reasoning": "파일 확인",
+        "tool_calls": [
+            {
+                "id": f"read-{index}",
+                "type": "function",
+                "function": {"name": "fs_read", "arguments": json.dumps(args)},
+            }
+        ],
+    }
+
+
+async def _run_qwen(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    replies: list[dict[str, Any]],
+    *,
+    steps: int | None = None,
+    decision: str | None = None,
+) -> tuple[list[dict[str, Any]], list[dict[str, Any]], StreamingCall]:
     sent: list[dict[str, Any]] = []
 
     def respond(request: httpx2.Request) -> httpx2.Response:
         if request.url.path == "/v1/models":
-            return httpx2.Response(200, json={"data": [{"id": model}]})
+            return httpx2.Response(200, json={"data": [{"id": _QWEN}]})
         if request.url.path == "/api/ps":
             return httpx2.Response(200, json={"models": []})
         assert request.url.path == "/v1/chat/completions"
         sent.append(json.loads(request.content))
-        message: dict[str, Any] = {"reasoning": "점검 중", "content": ""}
-        if mode == "continue" and len(sent) == 2:
-            message = {
-                "reasoning": "파일 확인",
-                "tool_calls": [
-                    {
-                        "id": "read",
-                        "type": "function",
-                        "function": {"name": "fs_read", "arguments": '{"path":"sample.txt"}'},
-                    }
-                ],
-            }
-        elif len(sent) == 3 and mode != "empty":
-            message = {"content": answer}
+        message = replies[len(sent) - 1]
         return httpx2.Response(
             200,
-            json={"model": model, "choices": [{"message": message, "finish_reason": "stop"}]},
+            json={"model": _QWEN, "choices": [{"message": message, "finish_reason": "stop"}]},
         )
 
     monkeypatch.setattr(
@@ -1349,9 +1353,10 @@ async def test_ollama_qwen_recovers_thinking_only(
         lambda *args, **kwargs: httpx2.AsyncClient(transport=httpx2.MockTransport(respond)),
     )
     world.data_dir.mkdir(parents=True, exist_ok=True)
+    limit = "" if steps is None else f"steps: {steps}\n"
     (world.data_dir / "ollama.yaml").write_text(
-        "providers:\n  ollama:\n    base_url: http://mock.test:11434/v1\n"
-        f"    server_type: ollama\n    models: [{{id: '{model}', context_window: 131072}}]\n",
+        limit + "providers:\n  ollama:\n    base_url: http://mock.test:11434/v1\n"
+        f"    server_type: ollama\n    models: [{{id: '{_QWEN}', context_window: 131072}}]\n",
         encoding="utf-8",
     )
     providers = "providers:\n  - {id: ollama, kind: local, config: ollama.yaml}\n"
@@ -1359,13 +1364,106 @@ async def test_ollama_qwen_recovers_thinking_only(
         base = f"/agent/{world.workspace_id}/ollama"
         session = f"{base}/api/sessions/{await new_session(client, base)}"
         call = studio.stream(
-            f"{session}/messages", {"content": "연결 확인", "options": {"model": model}}
+            f"{session}/messages",
+            {"content": "한 줄씩 읽어줘", "options": {"model": _QWEN}, "tool_approvals": True},
         )
-        await call.start()
+        task = call.start()
+        if decision:
+            await call.wait_for("tool_approval_requested")
+            approval = next(e for e in call.events if e["type"] == "tool_approval_requested")
+            assert approval["tool_name"] == "fs_read" and "3회" in approval["details"]
+            assert len(sent) == 3 and not task.done()
+            response = await client.post(
+                f"{session}/runs/{approval['run_id']}/approvals/{approval['request_id']}",
+                json={"decision": decision},
+            )
+            assert response.status_code == 204
+        await asyncio.wait_for(task, 30)
         stored = (await client.get(session)).raise_for_status().json()["messages"]
 
-    first, continuation, last = sent
-    assert all(body["model"] == model for body in sent)
+    assert len(sent) == len(replies)
+    assert all(body["model"] == _QWEN for body in sent)
+    return sent, stored, call
+
+
+@pytest.mark.parametrize(
+    ("steps", "offsets", "decision"),
+    [
+        (None, list(range(1, MAX_STEPS + 2)), None),
+        (3, [1, 2], None),
+        (None, [1, 1, 1], "deny"),
+        (None, [1, 1, 1, 2], "allow"),
+    ],
+    ids=["past-50", "explicit-limit", "repeat-denied", "repeat-approved"],
+)
+async def test_qwen_local_steps_and_repeat_approval(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    steps: int | None,
+    offsets: list[int],
+    decision: str | None,
+) -> None:
+    reads = len(offsets)
+    sample = Path(world.workspace_path, "sample.txt")
+    pages = "".join(f"page-{i}\n" for i in range(1, reads + 1))
+    await asyncio.to_thread(sample.write_text, pages, encoding="utf-8")
+    replies = [_read_line(offset, index) for index, offset in enumerate(offsets, 1)]
+    replies.append({"content": "읽기 완료"})
+    sent, stored, call = await _run_qwen(
+        world, monkeypatch, replies, steps=steps, decision=decision
+    )
+
+    assert call.events[-1]["type"] == "run_completed", call.events[-1]
+    assert len(sent) == reads + 1
+    assert all(request["tools"] for request in sent[:-1])
+    tools_enabled = steps is None and decision != "deny"
+    assert ("tools" in sent[-1]) == tools_enabled
+    assert ("tool_choice" in sent[-1]) == tools_enabled
+    if decision == "deny":
+        assert "not approved" in sent[-1]["messages"][-1]["content"]
+        assert stored[-2]["is_error"] is True
+    else:
+        assert f"page-{offsets[-1]}" in sent[-1]["messages"][-1]["content"]
+    assert [m["tool_call_id"] for m in stored if m["role"] == "tool"] == [
+        f"read-{i}" for i in range(1, reads + 1)
+    ]
+    assert stored[-1]["content"] == "읽기 완료"
+
+
+@pytest.mark.parametrize("mode", ["continue", "direct", "final", "empty", "read_more"])
+async def test_ollama_qwen_recovers_thinking_only(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    answer = "연결 성공"
+    sample = Path(world.workspace_path, "sample.txt")
+    await asyncio.to_thread(sample.write_text, "sample result\nsecond line", encoding="utf-8")
+    missing = {"reasoning": "점검 중", "content": ""}
+    more = {"reasoning": "파일 내용을 더 읽어야 합니다."}
+    done = {"content": answer}
+    replies = {
+        "continue": [missing, _read_line(1, 1), done],
+        "direct": [missing, missing, done],
+        "final": [missing, missing, missing, done],
+        "empty": [missing] * 4,
+        "read_more": [_read_line(1, 1), more, more, _read_line(2, 2), done],
+    }[mode]
+
+    sent, stored, call = await _run_qwen(world, monkeypatch, replies)
+    assert all("concise English for reasoning" in body["messages"][0]["content"] for body in sent)
+    if mode == "read_more":
+        first, after_read, continuation, retry, last = sent
+        assert "sample result" in after_read["messages"][-1]["content"]
+        assert "second line" not in after_read["messages"][-1]["content"]
+        assert continuation["messages"][-1]["reasoning"] == "파일 내용을 더 읽어야 합니다."
+        assert retry["tools"] == first["tools"] and retry["tool_choice"] == "auto"
+        assert retry["reasoning_effort"] == "none"
+        assert retry["messages"][-1] == after_read["messages"][-1]
+        assert "second line" in last["messages"][-1]["content"]
+        assert [m["tool_call_id"] for m in stored if m["role"] == "tool"] == ["read-1", "read-2"]
+        assert "파일 내용을 더 읽어야 합니다." not in json.dumps(stored, ensure_ascii=False)
+        assert call.events[-1]["type"] == "run_completed" and stored[-1]["content"] == answer
+        return
+    first, continuation, *_, last = sent
     assert first["tools"] and continuation["tools"] == first["tools"]
     assert continuation["messages"][-1] == {
         "role": "assistant",
@@ -1377,7 +1475,11 @@ async def test_ollama_qwen_recovers_thinking_only(
         assert last["messages"][-2]["reasoning"] == "파일 확인"
         assert "sample result" in last["messages"][-1]["content"]
         assert [m["role"] for m in stored] == ["user", "assistant", "tool", "assistant"]
+    elif mode == "direct":
+        assert last["tools"] == first["tools"]
+        assert last["reasoning_effort"] == "none"
     else:
+        assert sent[2]["tools"] == first["tools"]
         assert "tools" not in last and "tool_choice" not in last
         assert last["reasoning_effort"] == "none"
     terminal = call.events[-1]

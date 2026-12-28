@@ -212,6 +212,9 @@ def _child_workspace(request: DelegationRequest) -> ChildWorkspace | None:
     return ChildWorkspace(request.root.path, ToolRegistry(tools), policy_for(tools))
 
 
+_CHILD_LANGUAGE = " Use concise English for reasoning and reports. Preserve exact evidence."
+
+
 def tool_profile(
     config: ProviderConfig,
     scope: WorkspaceScope,
@@ -240,7 +243,8 @@ def tool_profile(
             tools=ToolRegistry(qa_tools),
             tool_policy=policy_for(qa_tools),
             context_providers=(),
-            system_prompt=QA_PROMPT.format(studio=studio),
+            system_prompt=QA_PROMPT.format(studio=studio) + _CHILD_LANGUAGE,
+            use_local_steps=True,
             child_workspace=_child_workspace,
         )
         local_configs = {id_: local for id_, (_, local) in named.items()}
@@ -252,7 +256,7 @@ def tool_profile(
             tools=ToolRegistry(read_tools),
             tool_policy=policy_for(read_tools),
             context_providers=(),
-            system_prompt=CODEX_REVIEW_PROMPT.format(studio=studio),
+            system_prompt=CODEX_REVIEW_PROMPT.format(studio=studio) + _CHILD_LANGUAGE,
             codex_read_only_shell=True,
             child_workspace=_child_workspace,
             codex_max_native_calls="unlimited",
@@ -291,6 +295,7 @@ def tool_profile(
             tools=ToolRegistry(tools),
             tool_policy=policy_for(tools),
             context_providers=tuple(context_providers),
+            use_local_steps=isinstance(config, LocalProvider),
             delegated=delegated,
             delegated_local_configs=local_configs,
             delegated_codex=delegated_codex,

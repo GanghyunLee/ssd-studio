@@ -28,7 +28,7 @@ from typing import Any
 import uvicorn
 from uvicorn.config import LOGGING_CONFIG
 
-from ssd_studio import __version__
+from ssd_studio import __version__, taskbar
 from ssd_studio.agent.mount import install_agent
 from ssd_studio.api.auth import DEV_SERVER_PORT, StudioAuth
 from ssd_studio.api.updates import GITHUB_TOKEN_ENV
@@ -78,6 +78,8 @@ def main(argv: list[str] | None = None) -> int:
     if sys.platform != "win32" or not getattr(sys, "frozen", False):
         return _run_mode(args, desktop, None)
 
+    if desktop:
+        taskbar.set_process_id()
     args.data_dir = resolve_data_dir(args.data_dir).resolve()
     options = [
         f"--{mode}"
@@ -232,7 +234,16 @@ def _run_bound(
         desktop_url = auth.desktop_bootstrap_url()
         _LOG.info("SSD Studio v%s 실행 파일 %s", __version__, sys.executable)
         _LOG.info("내장 창 모드 http://%s:%d, 로그: %s", HOST, port, log_path)
-        return _serve_desktop(server, sock, desktop_url, url, profile, log_path, trial=trial)
+        return _serve_desktop(
+            server,
+            sock,
+            desktop_url,
+            url,
+            profile,
+            log_path,
+            trial=trial,
+            relaunch=updates.desktop_command() if updates else None,
+        )
     if args.dev:
         print(
             f"개발 모드: API 서버 http://{HOST}:{port} . Vite가 /api, /agent, /dev-agent, "
@@ -332,6 +343,7 @@ def _serve_desktop(
     log_path: Path,
     *,
     trial: Trial | None = None,
+    relaunch: list[str] | None = None,
 ) -> int:
     def run_server() -> None:
         try:
@@ -353,18 +365,16 @@ def _serve_desktop(
         if not server.started or not worker.is_alive():
             raise ServerStartupError("SSD Studio 서버가 시작되지 않았다.")
         try:
-            if trial is None:
-                show_window(desktop_url, profile, stop, lambda: not worker.is_alive())
-            else:
-                # The update worker in the previously installed version owns the process deadline.
-                show_window(
-                    desktop_url,
-                    profile,
-                    stop,
-                    lambda: not worker.is_alive(),
-                    trial.ready,
-                    startup_timeout_ms=_UPDATE_DESKTOP_STARTUP_TIMEOUT_MS,
-                )
+            # The update worker in the previously installed version owns the trial deadline.
+            show_window(
+                desktop_url,
+                profile,
+                stop,
+                lambda: not worker.is_alive(),
+                on_ready=trial.ready if trial else None,
+                startup_timeout_ms=_UPDATE_DESKTOP_STARTUP_TIMEOUT_MS if trial else None,
+                relaunch=relaunch,
+            )
         except DesktopUnavailable as exc:
             _LOG.warning("내장 창을 열 수 없다: %s", exc)
             if trial is not None:
