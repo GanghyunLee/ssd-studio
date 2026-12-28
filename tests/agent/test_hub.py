@@ -1430,6 +1430,44 @@ async def test_qwen_local_steps_and_repeat_approval(
     assert stored[-1]["content"] == "읽기 완료"
 
 
+@pytest.mark.parametrize("mode", ["recovery", "limit", "denied", "first"])
+async def test_qwen_rejects_final_call_and_reports_existing_results(
+    world: World, monkeypatch: pytest.MonkeyPatch, mode: str
+) -> None:
+    sample = Path(world.workspace_path, "sample.txt")
+    await asyncio.to_thread(sample.write_text, "first line\nsecond line", encoding="utf-8")
+    answer = "파일을 읽지 못했습니다." if mode == "first" else "첫 줄만 확인했습니다."
+    replies = [] if mode == "first" else [_read_line(1, 1)]
+    if mode == "recovery":
+        replies.extend([{"reasoning": "read more"}] * 3)
+    if mode == "denied":
+        replies.extend([_read_line(1, 2), _read_line(1, 3)])
+    replies.extend(
+        [
+            {**_read_line(2, 4), "content": "discarded draft"},
+            {"content": json.dumps({"answer": answer})},
+        ]
+    )
+    sent, stored, call = await _run_qwen(
+        world,
+        monkeypatch,
+        replies,
+        steps={"limit": 2, "first": 1}.get(mode),
+        decision="deny" if mode == "denied" else None,
+    )
+    assert call.events[-1]["type"] == "run_completed", call.events[-1]
+    assert all("tools" not in body and "tool_choice" not in body for body in sent[-2:])
+    summary = sent[-1]
+    assert summary["response_format"]["type"] == "json_schema"
+    assert ("first line" in repr(summary)) == (mode != "first")
+    assert "second line" not in repr(summary)
+    assert "discarded draft" not in repr(summary) + repr(stored) + call.text
+    assert all(m["role"] != "tool" and "tool_calls" not in m for m in summary["messages"])
+    assert ("not approved" in repr(summary)) == (mode == "denied")
+    assert not any(m.get("tool_call_id") == "read-4" for m in stored)
+    assert stored[-1]["content"] == answer and not stored[-1].get("tool_calls")
+
+
 @pytest.mark.parametrize("mode", ["continue", "direct", "final", "empty", "read_more"])
 async def test_ollama_qwen_recovers_thinking_only(
     world: World, monkeypatch: pytest.MonkeyPatch, mode: str
