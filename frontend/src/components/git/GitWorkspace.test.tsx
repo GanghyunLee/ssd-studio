@@ -68,7 +68,10 @@ describe("Git Studio", () => {
     expect(tabs.getAllByRole("tab")).toHaveLength(4);
     expect(tabs.getByRole("tab", { name: /other\/core.*미초기화/ })).toBeDisabled();
     expect(tabs.getByRole("tab", { name: /sdk\/core/ })).toHaveTextContent("↓3");
-    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(1);
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/diff"))).toHaveLength(3));
+    expect(calls.filter((c) => c.path.endsWith("/status")).map((c) => c.body)).toEqual(
+      [[], ["lib/widget"], ["lib/widget", "sdk/core"]].map((repo) => ({ repo, limit: 150 })),
+    );
     await user.click(screen.getByRole("button", { name: /전체 현황/ }));
     const overview = within(screen.getByRole("region", { name: "전체 저장소 현황" }));
     expect(overview.getByText(/충돌 1/)).toBeVisible();
@@ -78,15 +81,101 @@ describe("Git Studio", () => {
     expect(overview.getByText("↳ lib/widget/sdk/core")).toBeVisible();
     expect(overview.getByText("↳ other/core")).toBeVisible();
     await user.click(tabs.getByRole("tab", { name: /sdk\/core/ }));
-    expect(calls.filter((c) => c.path.endsWith("/status")).at(-1)?.body).toMatchObject({ repo: ["lib/widget", "sdk/core"] });
     expect(tabs.getByRole("tab", { selected: true })).toHaveTextContent("sdk/core");
     expect(screen.queryByRole("region", { name: "전체 저장소 현황" })).toBeNull();
     await user.click(tabs.getByRole("tab", { name: /firmware/ }));
     await screen.findByText("First commit");
     expect(calls.filter((c) => c.path.endsWith("/repositories"))).toHaveLength(1);
-    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(2);
-    expect(calls.filter((c) => c.path.endsWith("/diff"))).toHaveLength(2);
+    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(3);
+    expect(calls.filter((c) => c.path.endsWith("/diff"))).toHaveLength(3);
     expect(calls.some((c) => c.path.endsWith("/action"))).toBe(false);
+  });
+
+  it("keeps the root and more than eight prepared modules ready on the first visit", async () => {
+    const modules = Array.from({ length: 12 }, (_, i) => ({ ...root, repo: ["module-" + i] }));
+    const { calls, user } = setup([root, ...modules], ({ body }) => {
+      const { repo } = body as { repo: string[] };
+      return { ...status, commits: [{ ...status.commits[0], subject: repo[0] ?? "Root" }] };
+    }, ({ body }) => {
+      const { repo } = body as { repo: string[] };
+      return { patch: "+" + (repo[0] ?? "Root"), files: [], message: "" };
+    });
+    await screen.findByText("저장소 13");
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/diff"))).toHaveLength(13));
+    const count = calls.filter((c) => c.path.startsWith(base)).length;
+    for (const name of ["module-0", "module-11", "firmware"]) {
+      await user.click(screen.getByRole("tab", { name: new RegExp("^" + name + " ·") }));
+      expect(screen.getByText(name === "firmware" ? "+Root" : "+" + name)).toBeVisible();
+      expect(screen.queryByText("저장소 읽는 중…")).toBeNull();
+    }
+    expect(calls.filter((c) => c.path.startsWith(base))).toHaveLength(count);
+  });
+
+  it("shares pending status and diff requests, prioritizes selected tabs and cancels old work on refresh", async () => {
+    const modules = ["one", "two", "three"].map((name) => ({ ...root, repo: [name] }));
+    let resolveOne!: (data: GitStatus) => void;
+    const one = new Promise<GitStatus>((resolve) => { resolveOne = resolve; });
+    const pending = new Promise<never>(() => {});
+    let refreshed = false;
+    const { calls, user } = setup([root, ...modules], ({ body }) => {
+      const name = (body as { repo: string[] }).repo[0];
+      if (!refreshed && name === "one") return one;
+      if (!refreshed && name === "two") return pending;
+      return status;
+    }, ({ body }) => !refreshed && (body as { repo: string[] }).repo[0] === "one"
+      ? pending : { patch: "+ready", files: [], message: "" });
+    const reads = (name: string, kind: string) => calls.filter((c) => c.path.endsWith("/" + kind)
+      && (c.body as { repo: string[] }).repo[0] === name);
+    await screen.findByText("+ready");
+    await waitFor(() => expect(reads("two", "status")).toHaveLength(1));
+    expect(reads("three", "status")).toHaveLength(0);
+    await user.click(screen.getByRole("tab", { name: /^one / }));
+    expect(reads("one", "status")).toHaveLength(1);
+    await user.click(screen.getByRole("tab", { name: /^three / }));
+    await screen.findByText("+ready");
+    expect(reads("three", "status")).toHaveLength(1);
+    resolveOne(status);
+    await waitFor(() => expect(reads("one", "diff")).toHaveLength(1));
+    await user.click(screen.getByRole("tab", { name: /^one / }));
+    expect(reads("one", "diff")).toHaveLength(1);
+    refreshed = true;
+    await user.click(screen.getByLabelText("Git 새로 고침"));
+    await screen.findByText("+ready");
+    expect(reads("one", "diff")[0]?.signal?.aborted).toBe(true);
+    expect(reads("two", "status")[0]?.signal?.aborted).toBe(true);
+    expect(reads("one", "diff")).toHaveLength(2);
+  });
+
+  it("keeps the same two workers when switching studios after a preload fails", async () => {
+    const modules = ["failed", "one", "two", "queued"].map((name) => ({ ...root, repo: [name] }));
+    const pending = new Promise<never>(() => {});
+    const { calls, user } = setup([root, ...modules], ({ body }) => {
+      const name = (body as { repo: string[] }).repo[0];
+      if (name === "failed") return jsonResponse({ error: { code: "unavailable", message: "읽기 실패" } }, 503);
+      return name ? pending : status;
+    });
+    const reads = () => calls.filter((c) => c.path.endsWith("/status"));
+    await waitFor(() => expect(reads()).toHaveLength(4));
+    await user.click(screen.getByText("Studio 전환"));
+    await user.click(screen.getByText("Studio 전환"));
+    expect(reads()).toHaveLength(4);
+  });
+
+  it("skips unavailable checkouts and retries a failed preload only when selected", async () => {
+    let attempts = 0;
+    const { user, calls } = setup([root, { ...root, repo: ["broken"], error: "missing" },
+      { ...root, repo: ["retry"] }], ({ body }) => {
+      if ((body as { repo: string[] }).repo.length && ++attempts === 1) {
+        return jsonResponse({ error: { code: "unavailable", message: "읽기 실패" } }, 503);
+      }
+      return status;
+    });
+    await waitFor(() => expect(attempts).toBe(1));
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(2);
+    await user.click(screen.getByRole("tab", { name: /^retry / }));
+    await screen.findByText("+text");
+    expect(attempts).toBe(2);
   });
 
   it("keeps individual tab views and refreshes summaries after Git operations", async () => {

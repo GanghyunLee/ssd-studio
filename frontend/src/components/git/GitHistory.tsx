@@ -4,7 +4,7 @@ import type { DiffSelection, GitCommit, GitDiff, GitRef, GitStatus } from "../..
 import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
 import type { Run } from "./GitActions";
-import { remember, startGitRead } from "./gitReads";
+import { type GitReadCache, startGitRead } from "./gitReads";
 
 const colors = ["var(--ss-accent)", "var(--ss-warning)", "#9385ed", "#509ce9", "#e37e93"];
 const x = (lane: number) => 9 + lane * 12;
@@ -85,7 +85,7 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
 
 export function GitPatch({ selection, workspace, repo, select, ask, busy, run, head, canChangeHead, showMerge, cache, cacheKey }: {
   selection: DiffSelection; workspace: Workspace; repo: string[]; select: (s: DiffSelection) => void; ask: Run; busy: boolean; run: Run;
-  cache: Map<string, GitDiff>; cacheKey: string;
+  cache: GitReadCache<GitDiff>; cacheKey: string;
   head: string; canChangeHead: boolean; showMerge: boolean;
 }) {
   const api = useApi();
@@ -95,17 +95,18 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
   const { id, project_id } = workspace;
   useEffect(() => {
     // A completed action can clear the selection before the new HEAD arrives.
-    if (busy || cache.has(cacheKey)) return;
+    if (data) {
+      cache.touch(cacheKey);
+      return;
+    }
+    if (busy) return;
     setError("");
     return startGitRead(
-      (signal) => api.gitDiff(workspace, repo, { kind, path, oid }, signal),
-      (d) => {
-        remember(cache, cacheKey, d);
-        setData(d);
-      },
+      (signal) => cache.read(cacheKey, (s) => api.gitDiff(workspace, repo, { kind, path, oid }, s), signal),
+      setData,
       (e) => setError(errorMessage(e)),
     );
-  }, [api, id, project_id, repo, kind, path, oid, cache, cacheKey, busy]);
+  }, [api, id, project_id, repo, kind, path, oid, cache, cacheKey, busy, data]);
   const lines = data?.patch.split("\n") ?? [];
   let hunkIndex = 0;
   let oldLine = 0;

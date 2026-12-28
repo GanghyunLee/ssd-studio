@@ -1,5 +1,5 @@
 import { AlertCircle, Boxes, GitBranch, ListTree, PackageOpen, RefreshCw } from "lucide-react";
-import { useEffect, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from "react";
 import { errorMessage, type Workspace } from "../../api";
 import type { GitRepository } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
@@ -16,6 +16,7 @@ interface Props {
   reload: () => void;
   repo: string[];
   navigate: (repo: string[], manage?: boolean) => void;
+  preload: (repo: string[], phase: "status" | "diff") => Promise<void>;
 }
 
 function branch(row: GitRepository) {
@@ -55,11 +56,13 @@ function details(row: GitRepository) {
   return counts.join(" · ") || "변경 없음";
 }
 
-export function RepositoryTabs({ workspace, active, locked, refresh, repo, navigate, expanded, setExpanded, reload }: Props) {
+export function RepositoryTabs({ workspace, active, locked, refresh, repo, navigate, expanded, setExpanded, reload, preload }: Props) {
   const api = useApi();
   const [rows, setRows] = useState<GitRepository[]>([]);
   const [error, setError] = useState("");
-  const [loading, setLoading] = useState(false);
+  const [loadedRefresh, setLoadedRefresh] = useState(-1);
+  const loading = loadedRefresh !== refresh;
+  const [preparedRefresh, setPreparedRefresh] = useState(-1);
   const [search, setSearch] = useState("");
   const [changedOnly, setChangedOnly] = useState(false);
   const strip = useRef<HTMLDivElement>(null);
@@ -68,23 +71,49 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
   const selected = rows.findIndex((row) => JSON.stringify(row.repo) === key);
 
   useEffect(() => {
-    setLoading(true);
     return startGitRead((signal) => api.gitRepositories(workspace, signal), (result) => {
       setRows(result);
+      setLoadedRefresh(refresh);
       if (result.length < 2) setExpanded(false);
       setError("");
-      setLoading(false);
     }, (reason) => {
-      setLoading(false);
+      setLoadedRefresh(refresh);
       setError(errorMessage(reason));
     });
   }, [refresh, api, workspace.id, workspace.project_id, setExpanded]);
+
+  // A tab change must not restart the queue. Foreground reads can join either worker.
+  const prepare = useEffectEvent(async (path: string[], phase: "status" | "diff") => {
+    if (JSON.stringify(path) !== key) await preload(path, phase);
+  });
+  useEffect(() => {
+    if (locked || loading || error || preparedRefresh === refresh || rows.length < 2) return;
+    let stopped = false;
+    const queue: { path: string[]; phase: "status" | "diff" }[] = rows
+      .filter((row) => row.initialized && !row.error)
+      .map((row) => ({ path: row.repo, phase: "status" }));
+    let index = 0;
+    async function worker() {
+      while (!stopped && index < queue.length) {
+        const { path, phase } = queue[index++]!;
+        try {
+          await prepare(path, phase);
+          if (phase === "status") queue.push({ path, phase: "diff" });
+        } catch {
+          // Retry on selection without replacing the active tab's notice.
+        }
+      }
+    }
+    void Promise.all([worker(), worker()]).then(() => { if (!stopped) setPreparedRefresh(refresh); });
+    return () => { stopped = true; };
+  }, [locked, loading, error, preparedRefresh, refresh, rows]);
 
   useEffect(() => {
     if (active) strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active, selected, key]);
 
   if (rows.length < 2 && !error) return null;
+  const preparing = !error && preparedRefresh !== refresh && !locked;
   const path = (row: GitRepository) => row.repo.join("/") || root;
   const names = tabNames(rows.map(path));
   function choose(row: GitRepository) {
@@ -117,7 +146,7 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
     {!!rows.length && <div className="gs-repos">
       <button className="gs-repo-toggle" aria-expanded={expanded} onClick={() => setExpanded(!expanded)}>
         <ListTree size={15} />전체 현황
-        <small>{loading ? "갱신 중…" : `저장소 ${rows.length}`}</small>
+        <small>{loading ? "갱신 중…" : preparing ? "준비 중…" : `저장소 ${rows.length}`}</small>
       </button>
       <div className="gs-tabs" role="tablist" ref={strip} aria-label="Git 저장소" onKeyDown={move}>
         {rows.map((row, i) => {

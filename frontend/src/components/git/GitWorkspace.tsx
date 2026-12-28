@@ -10,7 +10,7 @@ import { GitDialog, labels, type Request, type Run } from "./GitActions";
 import { GitChanges } from "./GitChanges";
 import { GitHistory, GitPatch } from "./GitHistory";
 import { GitMergeDialog } from "./GitMergeDialog";
-import { remember, startGitRead } from "./gitReads";
+import { GitReadCache, startGitRead } from "./gitReads";
 import { Branches, Stashes, Submodules, Tags } from "./GitRepositories";
 import { RepositoryTabs } from "./RepositoryTabs";
 import "../../styles/git.css";
@@ -31,9 +31,16 @@ interface Props {
 
 interface Snapshot {
   data: GitStatus;
-  limit: number;
   refresh: number;
   time: Date;
+}
+
+function defaultCommit(state: GitStatus) {
+  return state.head || state.commits[0]?.oid;
+}
+
+function diffKey(repo: string[], snapshot: Snapshot, selection: DiffSelection) {
+  return JSON.stringify([repo, snapshot.data.version, snapshot.refresh, selection.kind, selection.path, selection.oid]);
 }
 
 export function GitWorkspace(props: Props) {
@@ -51,8 +58,8 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const [repo, setRepo] = useState<string[]>([]);
   const [overview, setOverview] = useState(false);
   const repoKey = JSON.stringify(repo);
-  const snapshots = useRef(new Map<string, Snapshot>());
-  const [diffs] = useState(() => new Map<string, GitDiff>());
+  const [snapshots] = useState(() => new GitReadCache<Snapshot>());
+  const [diffs] = useState(() => new GitReadCache<GitDiff>());
   const [snapshot, setSnapshot] = useState<Snapshot>();
   const state = snapshot?.data ?? null;
   const search = useRef<HTMLInputElement>(null);
@@ -71,8 +78,13 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const draftKey = JSON.stringify([repo, state?.branch]);
   const draft = drafts[draftKey] ?? "";
   const onDraft = (text: string) => setDrafts((old) => ({ ...old, [draftKey]: text }));
+  useEffect(() => () => {
+    snapshots.clear();
+    diffs.clear();
+  }, [snapshots, diffs]);
+
   function reload() {
-    snapshots.current.clear();
+    snapshots.clear();
     diffs.clear();
     setLoading(true);
     setRefresh((v) => v + 1);
@@ -80,12 +92,33 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const busy = !!running || loading;
   const { id, project_id: project } = workspace;
 
+  async function readStatus(path: string[], count: number, signal: AbortSignal): Promise<Snapshot> {
+    const data = await api.gitStatus(workspace, path, count, signal);
+    return { data, refresh, time: new Date() };
+  }
+
+  async function preload(path: string[], phase: "status" | "diff") {
+    const tab = tabs.current.get(JSON.stringify(path));
+    const count = tab?.limit ?? 150;
+    const key = JSON.stringify([path, count]);
+    if (phase === "status") {
+      await snapshots.preload(key, (signal) => readStatus(path, count, signal));
+      return;
+    }
+    const saved = snapshots.get(key);
+    if (!saved || (tab && tab.view !== "history")) return;
+    const oid = defaultCommit(saved.data);
+    if (!oid) return;
+    const selection: DiffSelection = { kind: "commit", oid };
+    await diffs.preload(diffKey(path, saved, selection), (signal) => api.gitDiff(workspace, path, selection, signal));
+  }
+
   useEffect(() => {
-    if (!isGit || snapshots.current.get(repoKey)?.limit === limit) return;
-    setLoading(true);
-    return startGitRead((signal) => api.gitStatus(workspace, repo, limit, signal), (data) => {
-      const next = { data, limit, refresh, time: new Date() };
-      remember(snapshots.current, repoKey, next);
+    if (!isGit) return;
+    const key = JSON.stringify([repo, limit]);
+    if (!snapshots.get(key)) setLoading(true);
+    return startGitRead(() => snapshots.read(key, (signal) => readStatus(repo, limit, signal)), (next) => {
+      const { data } = next;
       setSnapshot(next);
       setSelection((s) => {
         if (!s || s.kind === "commit") return s;
@@ -96,11 +129,10 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
       setLoading(false);
     }, (error) => {
       setNotice({ error: true, text: errorMessage(error) });
-      snapshots.current.delete(repoKey);
       setSnapshot(undefined);
       setLoading(false);
     });
-  }, [api, id, project, repo, repoKey, limit, refresh, isGit]);
+  }, [api, id, project, repo, snapshots, limit, refresh, isGit]);
 
   useEffect(() => { if (!active) setRequest(null); }, [active]);
   useEffect(() => {
@@ -119,7 +151,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
     }
     tabs.current.set(repoKey, { view, limit, selection });
     const previous = tabs.current.get(nextKey);
-    const cached = snapshots.current.get(nextKey);
+    const cached = snapshots.get(JSON.stringify([next, previous?.limit ?? 150]));
     setSnapshot(cached);
     setLoading(!cached);
     setSelection(manage ? null : previous?.selection ?? null);
@@ -152,9 +184,9 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
       });
   };
 
-  const defaultOid = view === "history" ? state?.head || state?.commits[0]?.oid : undefined;
+  const defaultOid = view === "history" && state ? defaultCommit(state) : undefined;
   const current: DiffSelection | null = selection ?? (defaultOid ? { kind: "commit", oid: defaultOid } : null);
-  const patchKey = JSON.stringify([repo, state?.version, snapshot?.refresh, current?.kind, current?.path, current?.oid]);
+  const patchKey = current && snapshot ? diffKey(repo, snapshot, current) : "";
   const root = state?.root ?? workspace.path;
   const closeDialog = () => setRequest(null);
   const props = { ask, select: (s: DiffSelection) => { setOverview(false); setSelection(s); }, busy };
@@ -164,7 +196,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   return <div className="gs">
     {isGit && <RepositoryTabs workspace={workspace} repo={repo} active={active}
       expanded={overview} setExpanded={setOverview} reload={reload}
-      locked={!!running} refresh={refresh} navigate={navigate} />}
+      locked={!!running} refresh={refresh} navigate={navigate} preload={preload} />}
     <div id="gs-repository" className="gs-current" role="tabpanel" hidden={overview && isGit} aria-label={repo.join("/") || workspace.path}>
     <div className="gs-bar">
       <button className="gs-crumb" title={root} disabled={!!running} onClick={() => navigate([], !!repo.length)}>
