@@ -1608,6 +1608,56 @@ async def test_mounted_claude_plan_and_retired_modes(
         assert [launch.permission_mode for launch in launches] == ["plan"]
 
 
+@pytest.mark.parametrize("mount", ["dev-agent", "agent"])
+async def test_claude_review_survives_intermediate_result_and_is_saved(
+    world: World,
+    mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
+    mount: str,
+) -> None:
+    transport, _ = mock_claude_sdk
+    providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/{mount}/{world.workspace_id}/claude"
+        session = f"{base}/api/sessions/{await new_session(client, base)}"
+        call = studio.stream(
+            f"{session}/messages",
+            {"content": "Review the changes", "options": {"model": "claude-haiku-5-5"}},
+        )
+        state = {"type": "system", "subtype": "session_state_changed", "sdk_host_only": True}
+        task = {"type": "system", "session_id": "sdk-1", "task_id": "review"}
+        async with asyncio.timeout(10):
+            running = call.start()
+            first = await transport.prompts.get()
+            transport.incoming.put_nowait({**state, "state": "running"})
+            transport.incoming.put_nowait(
+                {
+                    **task,
+                    "subtype": "task_started",
+                    "uuid": "start",
+                    "task_type": "local_agent",
+                    "description": "Review",
+                }
+            )
+            transport.result([first["uuid"]])
+            await call.wait_for("event: usage\n")
+            assert not running.done() and transport.connected
+            transport.incoming.put_nowait(
+                {**task, "subtype": "task_updated", "patch": {"status": "completed"}}
+            )
+            transport.incoming.put_nowait({**state, "state": "idle"})
+            await running
+        assert call.events[-1]["type"] == "run_completed"
+        assert [
+            e["subagent"]["status"] for e in call.events if e["type"] == "subagent_updated"
+        ] == [
+            "running",
+            "completed",
+        ]
+        saved = (await client.get(session)).raise_for_status().json()
+        assert saved["subagents"][0]["status"] == "completed"
+        assert transport.controls == ["initialize"]
+
+
 async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(
     world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
 ) -> None:

@@ -803,6 +803,68 @@ describe("AgentSidebar", () => {
     expect(task).not.toHaveTextContent("완료");
   });
 
+  it.each([
+    ["dev-agent", "claude", "claude"],
+    ["agent", "claude", "claude"],
+    ["dev-agent", "codex", "codex_delegation"],
+    ["agent", "codex", "codex_delegation"],
+    ["dev-agent", "local", "delegation"],
+    ["agent", "local", "delegation"],
+  ] as const)("queues input on /%s during a %s review until the parent finishes", async (mount, kind, source) => {
+    const user = userEvent.setup();
+    const review = eventStream();
+    const followup = eventStream();
+    const base = `/${mount}/w1/${kind}/api`;
+    const path = `${base}/sessions/parent/messages`;
+    let sends = 0;
+    const { calls } = renderStudio(
+      <ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} dev={mount === "dev-agent"} /></ReviewTargetProvider>,
+      {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [main],
+          "GET /api/studio/agent/providers": {
+            ...providers, providers: [{ id: kind, label: kind, kind, available: true }],
+          },
+          [`GET ${base}/runtime`]: { catalog: null, steering: true },
+          [`GET ${base}/sessions`]: { sessions: [] },
+          [`POST ${base}/sessions`]: { id: "parent", created_at: "2026-12-18T00:00:00Z" },
+          [`POST ${path}`]: () => (++sends === 1 ? review : followup).response(),
+        },
+      },
+    );
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await user.type(composer, "변경분 검토{Enter}");
+    await waitFor(() => expect(sends).toBe(1));
+    const child = { source, id: "child", label: "변경분 리뷰", status: "running" };
+    act(() => {
+      review.send({ type: "run_started", run_id: "r1", session_id: "parent" });
+      review.send({ type: "subagent_updated", run_id: "r1", subagent: child });
+    });
+    const group = await screen.findByText("맡기기 1개");
+    await user.type(composer, "검토 결과 요약{Enter}");
+    expect(screen.getByRole("button", { name: "1번 예약 취소" })).toBeEnabled();
+    expect(group.closest("summary")).toHaveTextContent("진행 중 1");
+    expect(review.state.cancelled).toBe(false);
+    expect(calls.some(({ path }) => /\/(cancel|steer)$/.test(path))).toBe(false);
+    act(() => {
+      review.send({ type: "subagent_updated", run_id: "r1", subagent: { ...child, status: "completed" } });
+      review.send({ type: "text_delta", run_id: "r1", text: "검토를 마쳤습니다" });
+    });
+    await screen.findByText("검토를 마쳤습니다");
+    expect(sends).toBe(1);
+    act(() => review.send({ type: "run_completed", run_id: "r1" }));
+    await waitFor(() => expect(sends).toBe(2));
+    expect(calls.filter((call) => call.path === path)[1]?.body).toMatchObject({ content: "검토 결과 요약" });
+    act(() => {
+      followup.send({ type: "run_started", run_id: "r2", session_id: "parent" });
+      followup.send({ type: "text_delta", run_id: "r2", text: "수정할 사항이 없습니다" });
+      followup.send({ type: "run_completed", run_id: "r2" });
+    });
+    expect(await screen.findByText("수정할 사항이 없습니다")).toBeVisible();
+    expect(sends).toBe(2);
+  });
+
   it("keeps a run and its approval request going while another workspace is shown, and points to it", async () => {
     const user = userEvent.setup();
     const stream = eventStream();
