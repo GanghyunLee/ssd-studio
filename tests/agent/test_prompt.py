@@ -94,7 +94,7 @@ def test_db_prompt_is_short_and_uses_only_the_selected_adapter(kind: ProviderKin
     assert "Comments are business clues only" in prompt
     assert "Fetch only needed metadata" in prompt
     assert "schema+search for partial table names" in prompt
-    assert "columns+search for column clues" in prompt
+    assert "columns+terms with synonyms" in prompt
     assert "exact-table schema to verify names, types, comments and nullability" in prompt
     assert "every column pair" in prompt and "Ask the user" in prompt
     assert "declared FK" in prompt and "missing or ambiguous" in prompt
@@ -113,7 +113,7 @@ def test_db_prompt_is_short_and_uses_only_the_selected_adapter(kind: ProviderKin
             ("schema", set()),
             ("schema", {"search"}),
             ("schema", {"table"}),
-            ("columns", {"search"}),
+            ("columns", {"terms"}),
             ("relations", {"table"}),
             ("indexes", {"table"}),
             ("draft", {"sql"}),

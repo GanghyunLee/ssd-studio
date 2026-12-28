@@ -1,3 +1,3 @@
-Call only dynamic tool `db_plan`. Use `action="schema"` with optional `search` or `table`,
-`action="columns"` with `search`, `action="relations"` or `action="indexes"` with `table`,
-or `action="draft"` with `sql` and optional `export_format`.
+Call only dynamic tool `db_plan`. Actions: `schema` with `search` or `table` if needed,
+`columns` with `terms` or `search`, `relations` or `indexes` with `table`,
+or `draft` with `sql` and optional `export_format`.

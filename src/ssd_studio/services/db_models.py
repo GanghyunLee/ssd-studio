@@ -40,6 +40,7 @@ type OracleScope = tuple[OracleSelection, ...] | None
 class DbCatalog(BaseModel):
     names: list[str]
     truncated: bool
+    own_schema: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class DbSourceSettings(BaseModel):

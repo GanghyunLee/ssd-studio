@@ -26,6 +26,9 @@ class CatalogCursor(sqlite3.Cursor):
 
     def execute(self, sql, parameters=()):
         sql = re.sub(r" FETCH FIRST (\d+) ROWS ONLY$", r" LIMIT \1", sql)
+        sql = sql.replace(
+            " OFFSET :skip_rows ROWS FETCH NEXT 101 ROWS ONLY", " LIMIT 101 OFFSET :skip_rows"
+        )
         return super().execute(sql, parameters)
 
 
@@ -139,3 +142,53 @@ def test_scope_is_oracle_only_and_owner_names_are_unambiguous() -> None:
             DbSourceInput.model_validate(
                 source().model_dump() | {"engine": engine, "oracle_scope": scope}
             )
+
+
+def test_ranked_column_names_across_large_selected_catalog() -> None:
+    spec = source("oracle").model_copy(update={"oracle_scope": SCOPE})
+    with closing(sqlite3.connect(":memory:")) as db, patch.object(driver, "_cursor") as mock:
+        db.create_function("NLSSORT", 2, lambda value, _: value)
+        db.executescript("""
+        ATTACH DATABASE ':memory:' AS SYS;
+        CREATE TABLE SYS.ALL_TABLES (OWNER, TABLE_NAME);
+        CREATE TABLE SYS.ALL_TAB_COLUMNS (OWNER, TABLE_NAME, COLUMN_NAME, COLUMN_ID);
+        """)
+        rows = [("LOG", f"A{i:04}", "SNAPSHOT") for i in range(2000)] + [
+            ("LOG", "ZZ", "DEVICE_SN"),
+            ("LOG", "ZZ", "SERIAL_NO"),
+            ("SALES", "ORDERS", "SN"),
+            ("SALES", "OTHER", "SN"),
+            ("OTHER", "ZZ", "SN"),
+        ]
+        db.executemany("INSERT INTO SYS.ALL_TABLES VALUES (?,?)", sorted({r[:2] for r in rows}))
+        db.executemany(
+            "INSERT INTO SYS.ALL_TAB_COLUMNS VALUES (?,?,?,?)",
+            [(*r, i + 1) for i, r in enumerate(rows)],
+        )
+        mock.return_value.__enter__.return_value = db.cursor(CatalogCursor)
+        terms = ["sN", "serial", "sn"]
+        first = driver.inspect_column_names(spec, network(), terms, 0)
+        assert len(first) == 101
+        assert first[:4] == [
+            ("SALES.ORDERS", "SN"),
+            ("LOG.ZZ", "DEVICE_SN"),
+            ("LOG.ZZ", "SERIAL_NO"),
+            ("LOG.A0000", "SNAPSHOT"),
+        ]
+        assert driver.inspect_column_names(spec, network(), terms, 100)[0] == first[-1]
+        assert not driver.inspect_column_names(spec, network(), ["%_"], 0)
+        assert not driver.inspect_column_names(
+            spec.model_copy(update={"oracle_scope": ()}), network(), terms, 0
+        )
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+def test_name_query_binds_input_and_excludes_descriptions(engine) -> None:
+    with patch.object(driver, "_cursor") as mock:
+        cursor = mock.return_value.__enter__.return_value
+        driver.inspect_column_names(source(engine), network(), ["x'_%", "serial"], 20)
+        sql, params = cursor.execute.call_args.args
+        assert "x'_%" not in sql and "COMMENT" not in sql and "DATA_TYPE" not in sql
+        assert params == {"term0": "x'_%", "term1": "serial", "skip_rows": 20}
+        assert ("DATABASE()" if engine == "mysql" else "SYS.USER_TABLES") in sql
+        cursor.fetchmany.assert_called_once_with(101)

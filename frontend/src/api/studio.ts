@@ -291,7 +291,7 @@ export function createStudioApi(http: HttpClient) {
 
     listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
     dbCatalog: (source_id: string, owner: string | undefined, search: string, table_search: string, offset: number, signal: AbortSignal) =>
-      http.post<{ names: string[]; truncated: boolean }>("/db/catalog", { source_id, owner, search, table_search, offset }, { signal }),
+      http.post<{ names: string[]; truncated: boolean; own_schema?: boolean }>("/db/catalog", { source_id, owner, search, table_search, offset }, { signal }),
     testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
     createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
     getDbSourceSettings: (id: string, signal?: AbortSignal) =>

@@ -438,6 +438,56 @@ def inspect_schema(
         )
 
 
+def inspect_column_names(
+    source: DbSourceInput, network: DbNetwork, terms: list[str], offset: int
+) -> list[tuple[str, str]]:
+    """Return a ranked page plus one lookahead row without reading column comments."""
+    mysql = source.engine == "mysql"
+    prefix = ""
+    params: dict[str, str | int] = {"skip_rows": offset}
+    if mysql:
+        table = "c.TABLE_NAME"
+        catalog = _MYSQL_COLUMN_SOURCE + _MYSQL_COLUMN_SCOPE
+        order = "CAST(c.TABLE_NAME AS BINARY), c.ORDINAL_POSITION"
+        limit = " LIMIT 101 OFFSET %(skip_rows)s"
+    else:
+        if source.oracle_scope is None:
+            table = "c.TABLE_NAME"
+            catalog = f"{_ORACLE_COLUMN_SOURCE} WHERE {_ORACLE_SCOPE}"
+        else:
+            prefix, scope = ora.selected(source.oracle_scope)
+            params.update(scope)
+            table = "t.full_name"
+            catalog = f"{ora.COLUMNS} WHERE 1 = 1"
+        catalog += " AND c.COLUMN_ID IS NOT NULL"
+        order = f"{ora.binary(table)}, c.COLUMN_ID"
+        limit = " OFFSET :skip_rows ROWS FETCH NEXT 101 ROWS ONLY"
+
+    def lower(expr: str) -> str:
+        return f"CAST(LOWER({expr}) AS BINARY)" if mysql else f"LOWER({expr})"
+
+    def padded(expr: str) -> str:
+        return f"CONCAT('_', {expr}, '_')" if mysql else f"('_' || {expr} || '_')"
+
+    name = lower("c.COLUMN_NAME")
+    matches, exact, words = [], [], []
+    for i, term in enumerate(terms):
+        key = f"term{i}"
+        params[key] = term
+        value = lower(f"%({key})s" if mysql else f":{key}")
+        matches.append(f"INSTR({name}, {value}) > 0")
+        exact.append(f"{name} = {value}")
+        words.append(f"INSTR({padded(name)}, {padded(value)}) > 0")
+    sql = (
+        f"{prefix}SELECT {table}, c.COLUMN_NAME{catalog} AND ({' OR '.join(matches)}) "
+        f"ORDER BY CASE WHEN {' OR '.join(exact)} THEN 0 "
+        f"WHEN {' OR '.join(words)} THEN 1 ELSE 2 END, {order}{limit}"
+    )
+    with _cursor(source, network) as cursor:
+        cursor.execute(sql, params)
+        return list(cursor.fetchmany(101))
+
+
 def inspect_columns(source: DbSourceInput, network: DbNetwork, search: str) -> DbColumns:
     values: str | dict[str, str] = search
     select = "SELECT c.TABLE_NAME, c.COLUMN_NAME, c.DATA_TYPE, "

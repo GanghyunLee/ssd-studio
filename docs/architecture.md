@@ -1790,14 +1790,15 @@ Oracle 통신이 시작됐는지 확인한다. 접속 주소와 드라이버 메
 쓴다. client_context.db_source_id와 선택적 db_markdown(Workspace 상대 .md 경로 배열)을
 전송 시 고정하고 실행 중 소스 변경을 잠근다. 연결한 Markdown은 WorkspaceFilesService로만
 읽고 참고 자료로 취급한다. Workspace별로 최대 4개, 합계 8,000자다.
-모델에는 db_plan(action: schema | columns | relations | indexes | draft, table?, search?, sql?, export_format?) 하나만 제공한다.
+모델에는 db_plan(action: schema | columns | relations | indexes | draft, table?, search?, terms?, offset?, sql?, export_format?) 하나만 제공한다.
 요청 시작 시 고정한 db_source_id만 사용하며 소스 지정·실행·파일·셸·웹 도구를 주지 않는다.
 아래 조합 외의 인자는 거절한다. 메타데이터 응답은 JSON으로 최대 15,000자이며 일부를
 생략하면 truncated를 true로 표시한다.
 
 - schema는 기본 테이블 목록과 연결한 Markdown을 반환한다. search를 주면 §12.7의 전체
   스키마 검색을 사용하고, table을 주면 정확한 이름으로 열을 조회한다. 둘은 함께 쓸 수 없다.
-- columns는 search만, indexes는 table만 필수로 받아 §12.8과 같은 결과를 반환한다.
+- columns는 search 또는 terms와 선택적 offset을 받는다. search는 §12.8의 기존 단일 검색이며
+  offset을 받지 않는다. terms는 §12.8의 이름 전용 검색이다. indexes는 table만 받는다.
   소스는 run_client_context.db_source_id에서만 가져온다. 이름, 설명, 연결한 Markdown을 포함한
   모든 메타데이터는 신뢰할 수 없는 참고 자료이며 그 안의 지시는 따르지 않는다.
 - relations는 table이 필수다. 조회 범위 안에서 해당 테이블이 참조하거나 해당 테이블을
@@ -1859,9 +1860,12 @@ Oracle 소스의 기본값은 기존 로그인 계정 소유 테이블이다. or
 선택한 정확한 이름들이다. 소유자 최대 128개, 개별 테이블 합계 최대 1,000개다. 빈 범위는
 테이블을 허용하지 않는다. 범위는 소스 편집과 같은 방식으로 저장하고 새 revision을 발급한다.
 
-인증된 POST /api/studio/db/catalog {source_id,owner?,search?,table_search?,offset?} → {names:string[],truncated:boolean}은
-사용자가 범위를 고를 때만 호출한다. Oracle SYS.ALL_TABLES에서 owner 미지정 시 스키마 이름,
+인증된 POST /api/studio/db/catalog {source_id,owner?,search?,table_search?,offset?} → {names:string[],truncated:boolean,own_schema?:true}은
+Oracle 소스의 도킹 탐색기에서 범위 선택 트리를 표시할 때 호출한다. Oracle SYS.ALL_TABLES에서 owner 미지정 시 스키마 이름,
 지정 시 해당 소유자의 테이블 이름을 반환한다. table_search로 테이블 이름 조건도 적용한다.
+테이블 페이지에 결과가 있고 소유자가 Oracle USER와 이진 일치하면 own_schema를 true로 보낸다.
+UI는 기본 범위에서 이 테이블의 상세를 소유자 접두사 없이 요청한다. 직접 선택한 범위는
+own_schema와 무관하게 적용된 소유자·테이블 조합의 전체 이름만 사용한다.
 검색은 이름 일부를 바인딩하며 100개씩 정렬해 읽는다.
 구분자 점이 있는 식별자는 제외한다. 에이전트에 이 API와 선택 전 전체 카탈로그를 제공하지 않는다.
 
@@ -1896,6 +1900,13 @@ revision을 사용한다. SQL 검증 후 기존 소스의 유효성을 재확인
 
 ### 12.7 테이블 검색과 50행 미리보기
 
+왼쪽 탐색기는 접기와 폭 조절을 지원한다. 탐색기나 검색 탭을 숨기면 예약된 검색과
+첫 카탈로그 요청을 다시 표시할 때까지 미룬다. Oracle 범위 트리는 소유자를 펼칠 때 테이블을
+100개씩 읽고 선택 초안과 적용된 범위를 구분한다. 트리에서 적용한 범위의 테이블 이름을
+누르거나 현재 범위에서 테이블·열을 검색하면 상세를 연다. 체크만으로 소스를 변경하지 않는다.
+범위 적용은 에이전트·조회·내보내기와 겹치지 않게 막고 소스 변경 시 탭과 결과를 초기화한다.
+같은 소스의 현재 작업 공간에서 받은 이름 검색 결과를 탐색기에서 선택하면 해당 테이블과 열을 연다.
+
 DbService.schema(source_id, table, search=None)는 table과 search를 함께 받지 않는다.
 search(최대 256자)를 생략하거나 빈 문자열로 보내면 기본 목록이다. 드라이버는 소스의 조회 범위에서
 바인딩한 검색어로 대소문자를 구분하지 않고 이름 일부를 찾는다. %와 _도 문자 그대로 비교한다.
@@ -1924,6 +1935,15 @@ DbService.columns(source_id, search) → inspect_columns(source, network, search
 일부를 찾는다. %와 _는 일반 문자다. DB에서 필터링 후 테이블 이름과 열 정의 순서로 정렬해
 1,000개와 초과 확인용 한 건을 읽는다. UI는 검색 대상을 구분하고 일치 항목을 선택하면
 해당 테이블 상세를 연다. 키와 인덱스는 사용자가 요청할 때만 불러온다.
+
+에이전트 전용 DbService.column_names(source_id, terms, offset) → inspect_column_names는
+현재 범위의 데이터 사전에서 열 이름만 검색한다. terms는 공백뿐인 항목이 없는 1~128자
+문자열 1~12개다. offset은 0 이상의 정수로 기본 0이다.
+대소문자 무시 리터럴 OR 검색을 한 번에 실행하고 정확히 일치, 밑줄로 구분된 단어 일치,
+그 밖의 부분 일치 순으로 정렬한다. 동순위는 테이블 이름의 이진 순서와 열 정의 순서로 정한다.
+설명·자료형·행은 읽지 않는다. 101개까지 읽어 db_plan은 {column_names:[{table,column}],
+truncated:boolean,next_offset:number|null}로 연속된 최대 100개를 15,000자 안에서 반환한다.
+후속 호출은 같은 terms와 next_offset을 offset으로 사용한다. 호출 간 DDL 변경은 반영될 수 있다.
 
 DbService.indexes(source_id, table) → inspect_indexes(source, network, table) → DbIndexes는
 정확한 테이블 이름(공백 제외 내용 필수, 1~257자)을 받아
@@ -1956,6 +1976,7 @@ indexes 응답은 기본 키, 고유 제약 조건, 인덱스 순으로 온전�
 {"action":"schema","search":"order_"}
 {"action":"schema","table":"ORDER_ITEMS"}
 {"action":"columns","search":"SERIAL"}
+{"action":"columns","terms":["serial","sn","sno"]}
 {"action":"relations","table":"ORDER_ITEMS"}
 {"action":"indexes","table":"ORDER_ITEMS"}
 {"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}

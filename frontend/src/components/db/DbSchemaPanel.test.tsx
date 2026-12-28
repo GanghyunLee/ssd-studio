@@ -1,9 +1,10 @@
-import { act, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { DbColumns, DbIndexes, DbSchema } from "../../api/studio";
 import { jsonResponse, renderStudio } from "../../test/harness";
+import { DbDock } from "./DbDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 
 const schema = "/api/studio/db/schema";
@@ -19,7 +20,7 @@ const emptyIndexes: DbIndexes = {
 };
 const search = (name = "테이블 검색") => screen.getByRole("searchbox", { name });
 const mode = () => screen.getByRole("combobox", { name: "검색 대상" });
-const picker = () => screen.findByRole("combobox", { name: "테이블" });
+const picker = (name: string) => screen.findByRole("button", { name });
 const showIndexes = () => screen.getByRole("button", { name: "키·인덱스 보기" });
 
 function defer() {
@@ -39,6 +40,108 @@ function Harness({ onPreview }: { onPreview: (table: string) => void }) {
 }
 
 describe("DB schema browser", () => {
+  it("clamps pointer and keyboard resizing to the available dock width", () => {
+    let measure!: () => void;
+    vi.stubGlobal("ResizeObserver", class {
+      constructor(callback: () => void) { measure = callback; }
+      observe() {}
+      disconnect() {}
+    });
+    try {
+      render(<DbDock inspector={() => "Tree"}>SQL</DbDock>);
+      const handle = screen.getByRole("separator", { name: "탐색기 너비" });
+      const body = handle.parentElement!;
+      let available = 1000;
+      Object.defineProperty(body, "clientWidth", { get: () => available });
+      act(() => measure());
+      handle.setPointerCapture = vi.fn();
+      handle.hasPointerCapture = vi.fn(() => true);
+      fireEvent.pointerDown(handle, { pointerId: 1 });
+      expect(handle.setPointerCapture).toHaveBeenCalledWith(1);
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 380 });
+      expect(handle).toHaveAttribute("aria-valuenow", "380");
+      available = 600;
+      act(() => measure());
+      expect(handle).toHaveAttribute("aria-valuemax", "276");
+      expect(handle).toHaveAttribute("aria-valuenow", "276");
+      fireEvent.keyDown(handle, { key: "ArrowLeft" });
+      expect(body.style.getPropertyValue("--dock-width")).toBe("256px");
+      fireEvent.pointerMove(handle, { pointerId: 1, clientX: 50 });
+      expect(handle).toHaveAttribute("aria-valuenow", "230");
+    } finally {
+      vi.unstubAllGlobals();
+    }
+  });
+
+  it("defers the catalog after late settings and pauses search while the dock is collapsed", async () => {
+    const settings = defer();
+    const { calls } = renderStudio(<DbDock inspector={(expanded) =>
+      <DbSchemaPanel visible={expanded} sourceId="s1" locked={false} onScope={vi.fn()} onPreview={vi.fn()} />
+    }>SQL</DbDock>, { routes: {
+      "GET /api/studio/db/sources/s1": async () => { await settings.pending; return { engine: "oracle" }; },
+      "POST /api/studio/db/catalog": { names: ["MFG"], truncated: false },
+      [`POST ${schema}`]: list,
+    } });
+    fireEvent.click(screen.getByRole("button", { name: "현재 범위 검색" }));
+    await picker("orders");
+    await act(async () => settings.release());
+    const catalog = () => calls.filter(({ path }) => path.endsWith("/catalog"));
+    expect(catalog()).toHaveLength(0);
+    fireEvent.click(screen.getByRole("button", { name: "범위 선택" }));
+    await screen.findByRole("button", { name: "MFG 펼치기" });
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(search("스키마 검색"), { target: { value: "mf" } });
+      fireEvent.click(screen.getByRole("button", { name: "탐색기 접기" }));
+      await act(async () => vi.advanceTimersByTimeAsync(400));
+      expect(catalog()).toHaveLength(1);
+      fireEvent.click(screen.getByRole("button", { name: "탐색기 펼치기" }));
+      await act(async () => vi.advanceTimersByTimeAsync(400));
+      expect(catalog()).toHaveLength(2);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("pauses a pending search when returning to scope selection", async () => {
+    const { calls } = renderStudio(<DbSchemaPanel sourceId="s1" locked={false} onScope={vi.fn()}
+      onPreview={vi.fn()} />, { routes: {
+      "GET /api/studio/db/sources/s1": { engine: "oracle" },
+      "POST /api/studio/db/catalog": { names: ["MFG"], truncated: false },
+      [`POST ${schema}`]: list,
+    } });
+    await screen.findByRole("button", { name: "MFG 펼치기" });
+    const current = screen.getByRole("button", { name: "현재 범위 검색" });
+    fireEvent.click(current);
+    await picker("orders");
+    const reads = () => calls.filter(({ path }) => path === schema);
+    vi.useFakeTimers();
+    try {
+      fireEvent.change(search(), { target: { value: "ord" } });
+      fireEvent.click(screen.getByRole("button", { name: "범위 선택" }));
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      expect(reads()).toHaveLength(1);
+      fireEvent.click(current);
+      await act(async () => vi.advanceTimersByTimeAsync(300));
+      expect(reads().map((c) => c.body)).toEqual([{ source_id: "s1" }, { source_id: "s1", search: "ord" }]);
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
+  it("opens an agent candidate without listing tables or executing SQL", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<DbSchemaPanel sourceId="s1" locked={false} onPreview={vi.fn()}
+      candidates={{ column_names: [{ table: "QA.ORDERS", column: "qty" }], truncated: true }} />, {
+      routes: { [`POST ${schema}`]: fields },
+    });
+    await user.click(screen.getByText(/에이전트 열 후보/));
+    await user.click(screen.getByRole("button", { name: "QA.ORDERS · qty" }));
+    expect(await screen.findByRole("row", { current: true })).toHaveTextContent("qty");
+    expect(calls.filter((call) => call.path.startsWith("/api/studio/db/")).map((call) => call.body))
+      .toEqual([{ source_id: "s1", table: "QA.ORDERS" }]);
+  });
+
   it("searches on the server with literal input and restores the default list when cleared", async () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<Harness onPreview={vi.fn()} />, { routes: {
@@ -50,7 +153,7 @@ describe("DB schema browser", () => {
     } });
     await user.type(search(), "Sa%_");
     expect(screen.getByRole("status")).toHaveTextContent("테이블 검색 중");
-    await user.selectOptions(await picker(), "SA%_2026");
+    await user.click(await picker("SA%_2026"));
     expect(await screen.findByText(/1,000개만/)).toBeVisible();
     expect(await screen.findByRole("table", { name: "SA%_2026 열" })).toBeVisible();
     expect(screen.getByRole("button", { name: "관계도 보기" })).toBeEnabled();
@@ -60,8 +163,8 @@ describe("DB schema browser", () => {
     expect(screen.queryByRole("button", { name: "50행 미리보기" })).toBeNull();
     expect(await screen.findByText("검색 결과가 없습니다.")).toBeVisible();
     await user.clear(search());
-    expect(await screen.findByRole("option", { name: "orders" })).toBeVisible();
-    expect(await picker()).toHaveValue("");
+    expect(await screen.findByRole("button", { name: "orders" })).toBeVisible();
+    expect(await picker("orders")).toHaveAttribute("aria-expanded", "false");
     expect(calls.filter(({ path }) => path === schema).map(({ body }) => body)).toEqual([
       { source_id: "s1", search: "Sa%_" }, { source_id: "s1", table: "SA%_2026" },
       { source_id: "s1", search: "Sa%_x" }, { source_id: "s1" },
@@ -85,14 +188,14 @@ describe("DB schema browser", () => {
     await waitFor(() => expect(requests()).toHaveLength(1));
     await user.type(search(), "r");
     expect(requests()[0]?.signal?.aborted).toBe(true);
-    await user.selectOptions(await picker(), "orders");
+    await user.click(await picker("orders"));
     await user.click(screen.getByText("소스 변경"));
     expect(requests()[2]?.signal?.aborted).toBe(true);
     expect(search()).toHaveValue("");
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
     await act(async () => release());
-    expect(await screen.findByRole("option", { name: "current" })).toBeVisible();
-    expect(screen.queryByRole("option", { name: "obsolete" })).toBeNull();
+    expect(await screen.findByRole("button", { name: "current" })).toBeVisible();
+    expect(screen.queryByRole("button", { name: "obsolete" })).toBeNull();
     expect(screen.queryByRole("button", { name: "관계도 보기" })).toBeNull();
   });
 
@@ -115,9 +218,9 @@ describe("DB schema browser", () => {
       },
     } });
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-    await user.selectOptions(await picker(), "orders");
-    await user.selectOptions(await picker(), "invoices");
-    expect(await screen.findByText("invoices_id")).toBeVisible();
+    await user.click(await picker("orders"));
+    await user.click(await picker("invoices"));
+    expect(await screen.findByRole("button", { name: "invoices_id" })).toBeVisible();
     await act(async () => release());
     expect(screen.queryByText("orders_id")).toBeNull();
     await user.click(screen.getByRole("button", { name: "관계도 보기" }));
@@ -132,7 +235,7 @@ describe("DB schema browser", () => {
       [`POST ${schema}`]: ({ body }: { body: { table?: string } }) => body.table ? fields : list,
     } });
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-    await user.selectOptions(await picker(), "invoices");
+    await user.click(await picker("invoices"));
     await user.click(await screen.findByRole("button", { name: "Order ID 열 이름 복사" }));
     expect(await navigator.clipboard.readText()).toBe("Order ID");
     expect(await screen.findByText("열 이름을 복사했습니다.")).toBeVisible();
@@ -150,7 +253,7 @@ describe("DB schema browser", () => {
     await user.click(screen.getByText("잠금"));
     expect(button).toBeDisabled();
     expect(search()).toBeDisabled();
-    expect(await picker()).toBeDisabled();
+    expect(await picker("invoices")).toBeDisabled();
   });
 
   it("renders comments as text and distinguishes all three NULL states in column order", async () => {
@@ -164,7 +267,7 @@ describe("DB schema browser", () => {
       [`POST ${schema}`]: ({ body }: { body: { table?: string } }) => body.table ? detail : list,
     } });
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-    await user.selectOptions(await picker(), "orders");
+    await user.click(await picker("orders"));
     const columns = await screen.findByRole("table", { name: "orders 열" });
     expect(screen.getByText("테이블 설명")).toBeVisible();
     expect(screen.getAllByText(/<strong>/)).toHaveLength(2);
@@ -262,7 +365,7 @@ describe("DB schema browser", () => {
     await user.selectOptions(mode(), "table");
     expect(requests()[3]?.signal?.aborted).toBe(true);
     expect(search()).toHaveValue("q23");
-    expect(await screen.findByRole("option", { name: "table-search" })).toBeVisible();
+    expect(await screen.findByRole("button", { name: "table-search" })).toBeVisible();
     await user.selectOptions(mode(), "column");
     await waitFor(() => expect(requests()).toHaveLength(5));
     await user.click(screen.getByText("소스 변경"));
@@ -308,7 +411,7 @@ describe("DB schema browser", () => {
       },
     } });
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-    await user.selectOptions(await picker(), "orders");
+    await user.click(await picker("orders"));
     expect(await screen.findByRole("table", { name: "orders 열" })).toBeVisible();
     expect(calls.filter(({ path }) => path === indexPath)).toHaveLength(0);
     await user.click(showIndexes());
@@ -349,9 +452,9 @@ describe("DB schema browser", () => {
     } });
     const requests = () => calls.filter(({ path }) => path === indexPath);
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-    await user.selectOptions(await picker(), "orders");
+    await user.click(await picker("orders"));
     await user.click(showIndexes());
-    await user.selectOptions(await picker(), "invoices");
+    await user.click(await picker("invoices"));
     expect(requests()[0]?.signal?.aborted).toBe(true);
     expect(screen.queryByRole("region", { name: "키·인덱스" })).toBeNull();
     await user.click(showIndexes());
@@ -359,7 +462,7 @@ describe("DB schema browser", () => {
     expect(await within(complete).findByText("기본 키가 없습니다.")).toBeVisible();
     expect(within(complete).getByText("고유 제약 조건이 없습니다.")).toBeVisible();
     expect(within(complete).getByText("인덱스가 없습니다.")).toBeVisible();
-    await user.selectOptions(await picker(), "orders");
+    await user.click(await picker("orders"));
     await user.click(showIndexes());
     const partial = screen.getByRole("region", { name: "키·인덱스" });
     expect(await within(partial).findByText(/지원 범위로 인해/)).toBeVisible();
@@ -368,7 +471,7 @@ describe("DB schema browser", () => {
     await user.click(showIndexes());
     await user.type(search(), "o");
     expect(requests()[3]?.signal?.aborted).toBe(true);
-    await user.selectOptions(await picker(), "orders");
+    await user.click(await picker("orders"));
     await user.click(showIndexes());
     await user.click(screen.getByText("소스 변경"));
     expect(requests()[4]?.signal?.aborted).toBe(true);

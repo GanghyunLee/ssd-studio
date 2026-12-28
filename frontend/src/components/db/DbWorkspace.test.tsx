@@ -32,14 +32,17 @@ async function selectSource(user: ReturnType<typeof userEvent.setup>, id = first
 }
 
 async function selectPreviewTable(user: ReturnType<typeof userEvent.setup>) {
-  await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-  await user.selectOptions(await screen.findByRole("combobox", { name: "테이블" }), "ORDERS");
+  const applied = screen.queryByRole("button", { name: "현재 범위 검색" });
+  await user.click(applied ?? screen.getByRole("button", { name: "테이블 불러오기" }));
+  await user.click(await screen.findByRole("button", { name: "ORDERS" }));
   return screen.getByRole("button", { name: "50행 미리보기" });
 }
 
 const noExports = {
   [`GET ${base}/sources/sales/export`]: null,
   [`GET ${base}/sources/orders/export`]: null,
+  [`GET ${base}/sources/orders`]: { ...second, username: "reader" },
+  [`POST ${base}/catalog`]: { names: [], truncated: false },
   [`GET ${base}/sources/updated/export`]: null,
 };
 
@@ -54,6 +57,23 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("uses unqualified names only for the server-verified login schema by default", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<DbHarness />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/catalog`]: ({ body }: { body: { owner?: string } }) => ({
+        names: body.owner ? ["ORDERS"] : ["SALES", "OTHER"], own_schema: body.owner === "SALES", truncated: false,
+      }),
+    } });
+    await selectSource(user, second.id);
+    for (const owner of ["SALES", "OTHER"]) {
+      await user.click(await screen.findByRole("button", { name: owner + " 펼치기" }));
+      await screen.findByRole("checkbox", { name: owner + ".ORDERS" });
+    }
+    await user.click(screen.getByRole("button", { name: "ORDERS" }));
+    expect(calls.find((call) => call.path.endsWith("/schema"))?.body).toEqual({ source_id: second.id, table: "ORDERS" });
+  });
+
   it("loads Oracle owners lazily and persists whole schemas and individual tables across searches", async () => {
     const user = userEvent.setup();
     const details = { name: "Orders", engine: "oracle", host: "db.example", port: 1621, database: "orders",
@@ -61,42 +81,63 @@ describe("DB Studio", () => {
     const path = `${base}/sources/orders`;
     const { calls } = renderStudio(<DbHarness />, { routes: {
       ...previewRoutes,
+      [`GET ${base}/sources/updated`]: { ...details, oracle_scope: [{ owner: "SALES", tables: ["ITEMS"] }] },
       [`GET ${path}`]: details,
       [`POST ${base}/catalog`]: ({ body }: { body: { owner?: string; table_search: string; offset: number } }) => ({
         names: body.owner ? ["ITEMS", "ORDERS"] : body.table_search ? ["SALES"] : body.offset ? ["HISTORY"] : ["SALES", "LOG"],
         truncated: !body.owner && !body.table_search && !body.offset,
       }),
       [`PUT ${path}`]: { ...second, id: "updated", oracle_scoped: true },
-      [`POST ${base}/schema`]: { engine: "oracle", tables: ["SALES.ITEMS", "LOG.EVENTS"], columns: [], truncated: false },
+      [`POST ${base}/schema`]: { engine: "oracle", tables: ["SALES.ITEMS", "LOG.EVENTS"], columns: [{ name: "SERIAL_NO", type: "VARCHAR2" }], truncated: false },
     } });
     const picker = await selectSource(user, second.id);
-    await user.click(screen.getByRole("button", { name: "스키마·테이블 선택" }));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.type(screen.getByRole("textbox", { name: "SQL" }), "select 1");
     await user.click(await screen.findByRole("checkbox", { name: "LOG 전체" }));
     expect(calls.filter((call) => call.path.endsWith("/catalog"))).toHaveLength(1);
     await user.click(screen.getByRole("button", { name: "다음" }));
     await screen.findByRole("checkbox", { name: "HISTORY 전체" });
-    const dialog = within(screen.getByRole("dialog"));
-    await user.type(dialog.getByLabelText("테이블 검색"), "item");
-    await user.click(await dialog.findByRole("button", { name: "SALES 펼치기" }));
-    await user.click(await dialog.findByRole("checkbox", { name: "SALES.ITEMS" }));
-    expect(dialog.getByLabelText("SALES 전체")).toBePartiallyChecked();
-    expect(dialog.getByText("스키마 전체 1개 · 개별 테이블 1개")).toBeVisible();
-    await user.click(dialog.getByRole("button", { name: "선택만 보기" }));
-    expect(dialog.getByRole("checkbox", { name: "LOG 전체" })).toBeChecked();
-    expect(dialog.getByRole("checkbox", { name: "SALES.ITEMS" })).toBeChecked();
-    await user.click(dialog.getByRole("checkbox", { name: "SALES.ITEMS" }));
-    expect(dialog.getByText("스키마 전체 1개 · 개별 테이블 0개")).toBeVisible();
-    await user.click(dialog.getByRole("button", { name: "목록으로" }));
-    await user.click(await dialog.findByRole("button", { name: "SALES 펼치기" }));
-    expect(await dialog.findByRole("checkbox", { name: "SALES.ITEMS" })).not.toBeChecked();
-    await user.click(dialog.getByRole("checkbox", { name: "SALES.ITEMS" }));
-    await user.click(dialog.getByRole("button", { name: "범위 적용" }));
+    const tree = within(screen.getByRole("region", { name: "스키마" }));
+    await user.type(tree.getByLabelText("테이블 검색"), "item");
+    await user.click(await tree.findByRole("button", { name: "SALES 펼치기" }));
+    await user.click(await tree.findByRole("checkbox", { name: "SALES.ITEMS" }));
+    expect(tree.getByLabelText("SALES 전체")).toBePartiallyChecked();
+    expect(tree.getByText("스키마 전체 1개 · 개별 테이블 1개")).toBeVisible();
+    await user.click(tree.getByRole("button", { name: "선택만 보기" }));
+    expect(tree.getByRole("checkbox", { name: "LOG 전체" })).toBeChecked();
+    expect(tree.getByRole("checkbox", { name: "SALES.ITEMS" })).toBeChecked();
+    await user.click(tree.getByRole("checkbox", { name: "SALES.ITEMS" }));
+    expect(tree.getByText("스키마 전체 1개 · 개별 테이블 0개")).toBeVisible();
+    await user.click(tree.getByRole("button", { name: "목록으로" }));
+    await user.click(await tree.findByRole("button", { name: "SALES 펼치기" }));
+    expect(await tree.findByRole("checkbox", { name: "SALES.ITEMS" })).not.toBeChecked();
+    await user.click(tree.getByRole("checkbox", { name: "SALES.ITEMS" }));
+    await user.click(screen.getByRole("button", { name: "탐색기 접기" }));
+    expect(tree.getByLabelText("SALES.ITEMS")).not.toBeVisible();
+    await user.click(screen.getByRole("button", { name: "탐색기 펼치기" }));
+    expect(tree.getByLabelText("SALES.ITEMS")).toBeChecked();
+    expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("select 1");
+    expect(calls.some((call) => call.method === "PUT")).toBe(false);
+    await user.click(tree.getByRole("button", { name: "범위 적용" }));
     await waitFor(() => expect(picker).toHaveValue("updated"));
     expect(calls.find((call) => call.method === "PUT")?.body).toEqual({ ...details, oracle_scope: [
       { owner: "LOG", tables: null }, { owner: "SALES", tables: ["ITEMS"] },
     ] });
-    expect(await screen.findByRole("option", { name: "SALES.ITEMS" })).toBeVisible();
+    expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("");
+    await user.click(screen.getByRole("button", { name: "현재 범위 검색" }));
+    expect(await screen.findByRole("button", { name: "SALES.ITEMS" })).toBeVisible();
     expect(calls.find((call) => call.path.endsWith("/schema"))?.body).toEqual({ source_id: "updated" });
+    const updatedTree = within(screen.getByRole("region", { name: "스키마" }));
+    await user.click(screen.getByRole("button", { name: "범위 선택" }));
+    await user.click(await updatedTree.findByRole("button", { name: "SALES 펼치기" }));
+    await user.click(await updatedTree.findByRole("button", { name: "ITEMS" }));
+    expect(await updatedTree.findByRole("button", { name: "SERIAL_NO" })).toBeVisible();
+    expect(updatedTree.queryByRole("button", { name: "ORDERS" })).toBeNull();
+    await user.click(updatedTree.getByRole("button", { name: "SERIAL_NO" }));
+    expect(updatedTree.getByRole("row", { current: true })).toHaveTextContent("SERIAL_NO");
+    expect(calls.filter((call) => call.path.endsWith("/schema")).map((call) => call.body)).toEqual([
+      { source_id: "updated" }, { source_id: "updated", table: "SALES.ITEMS" },
+    ]);
   });
 
   it("retains the latest agent template for fresh validation when all tabs are occupied", () => {
@@ -466,9 +507,11 @@ describe("DB Studio", () => {
     await user.click(within(dialog).getByRole("button", { name: "등록" }));
     await waitFor(() => expect(screen.getByRole("combobox", { name: "데이터 소스" })).toHaveValue(second.id));
     expect(screen.getByRole("button", { name: "문서 연결" })).toBeDisabled();
+    await waitFor(() => expect(calls.some(({ path }) => path === `${base}/catalog`)).toBe(true));
+    const input = { name: "Orders", engine: "oracle", host: "oracle.example", port: 1521,
+      database: "orders", username: "reporter", password: "fixture-password", tls: true };
     expect(calls.filter(({ path, method }) => path.startsWith(base) && method === "POST").map(({ body }) => body))
-      .toEqual(Array(2).fill({ name: "Orders", engine: "oracle", host: "oracle.example", port: 1521,
-        database: "orders", username: "reporter", password: "fixture-password", tls: true }));
+      .toEqual([input, input, { source_id: second.id, search: "", table_search: "", offset: 0 }]);
   });
 
   it("restores a registered source whose password needs to be entered again", async () => {
@@ -512,7 +555,7 @@ describe("DB Studio", () => {
     } });
     await selectSource(user);
     await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
-    await user.selectOptions(await screen.findByRole("combobox", { name: "테이블" }), "sales");
+    await user.click(await screen.findByRole("button", { name: "sales" }));
     expect(await screen.findByRole("cell", { name: "DECIMAL" })).toBeVisible();
 
     const sql = screen.getByRole("textbox", { name: "SQL" });
@@ -787,6 +830,10 @@ describe("DB Studio", () => {
     await waitFor(() => expect(calls.filter(({ path }) => path === "/api/studio/agent/providers").length).toBeGreaterThan(1));
     expect(sidebar.getByRole("textbox", { name: "메시지 입력" })).toBeVisible();
     send({ type: "run_started", run_id: "r1", session_id: "s1" });
+    send({ type: "tool_call_completed", run_id: "r1", call_id: "names", tool_name: "db_plan",
+      content: JSON.stringify({ column_names: [{ table: "MFG", column: "DEVICE_SN" }], truncated: false }), is_error: false });
+    await user.click(await screen.findByText(/에이전트 열 후보/));
+    expect(screen.getByRole("button", { name: "MFG · DEVICE_SN" })).toBeDisabled();
     send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: "db_plan",
       content: JSON.stringify({ draft_id: "wrong" }), is_error: false });
     expect(await screen.findByRole("alert")).toHaveTextContent("선택한 소스의 SQL 초안을 찾을 수 없습니다.");
@@ -802,6 +849,7 @@ describe("DB Studio", () => {
     await waitFor(() => expect(source).toBeEnabled());
     expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue("SELECT 9");
     expect(sidebar.getByText("사용할 수 있는 Provider가 없습니다")).toBeVisible();
+    expect(screen.queryByText(/에이전트 열 후보/)).toBeNull();
     expect(screen.queryByRole("button", { name: "schema.md 연결 해제" })).toBeNull();
     await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
     expect(screen.getByRole("button", { name: "schema.md 연결 해제" })).toBeEnabled();

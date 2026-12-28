@@ -32,6 +32,8 @@ class DbPlan(BaseModel):
     action: Literal["schema", "columns", "relations", "indexes", "draft"]
     table: str | None = Field(default=None, min_length=1, max_length=257)
     search: str | None = Field(default=None, max_length=256)
+    terms: list[str] | None = Field(default=None, min_length=1, max_length=12)
+    offset: int = Field(default=0, strict=True, ge=0)
     sql: str | None = Field(default=None, min_length=1, max_length=16000)
     export_format: ExportFormat | None = None
 
@@ -72,6 +74,23 @@ def _metadata(payload: dict[str, Any], *keys: str) -> str:
     return _metadata_json(payload)
 
 
+def _column_page(rows: list[tuple[str, str]], offset: int) -> str:
+    # Keep a contiguous prefix so continuing at next_offset cannot skip a long name.
+    items = [{"table": table, "column": name} for table, name in rows[:100]]
+    while True:
+        more = len(rows) > len(items)
+        encoded = _metadata_json(
+            {
+                "column_names": items,
+                "truncated": more,
+                "next_offset": offset + len(items) if more else None,
+            }
+        )
+        if len(encoded) <= MAX_METADATA_CHARS:
+            return encoded
+        items.pop()
+
+
 def _relations(result: DbRelations) -> str:
     relations = []
     for (table, name, target), rows in groupby(result.relations, key=lambda r: r.constraint_key):
@@ -94,7 +113,11 @@ class DbTool(Tool[DbPlan]):
         "schema: list tables and linked notes, use search for a literal case-insensitive name "
         "fragment, or use exact table for column types, nullability and descriptions. "
         "Never combine search and table. "
-        "columns: use search alone for a case-insensitive literal column fragment across tables. "
+        "columns: prefer terms (1-12 literal column fragments of 1-128 characters) for names only. "
+        "Expand concepts to synonyms and abbreviations, e.g. serial number -> serial, sn, sno. "
+        "Case-insensitive OR, exact and underscore tokens rank first. For more repeat terms with "
+        "offset=next_offset. Report likely matches and uncertainty. For types and comments use "
+        "search alone with one literal fragment. "
         "relations: use exact table alone for incoming and outgoing foreign keys. JOIN on every "
         "column pair of one constraint. Ask the user if missing or ambiguous. "
         "indexes: use exact table alone for primary and unique keys and ordered index columns. "
@@ -146,6 +169,17 @@ class DbTool(Tool[DbPlan]):
             raise ToolError("DB 소스를 선택하세요.")
         supplied = args.model_fields_set
         try:
+            if supplied & {"terms", "offset"}:
+                if (
+                    args.action != "columns"
+                    or not args.terms
+                    or supplied - {"action", "terms", "offset"}
+                ):
+                    raise ToolError(
+                        "이름 검색에는 columns, terms와 선택 사항인 offset만 입력하세요."
+                    )
+                rows = await self._db.column_names(source_id, args.terms, args.offset)
+                return _column_page(rows, args.offset)
             if args.action == "draft":
                 if not args.sql or supplied & {"table", "search"}:
                     raise ToolError("초안에는 SQL과 선택 사항인 내보내기 형식만 입력하세요.")

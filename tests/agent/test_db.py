@@ -676,6 +676,12 @@ async def test_db_plan_rejects_invalid_combinations_before_access(
         DbPlan(action="schema", search="ord", sql=None),
         DbPlan(action="schema", export_format="csv"),
         DbPlan(action="schema", table=None, search="ord"),
+        DbPlan(action="columns", terms=[" "]),
+        DbPlan(action="columns", terms=["x" * 129]),
+        DbPlan(action="columns", terms=["ID"], search="x"),
+        DbPlan(action="columns", search="ord", offset=5),
+        DbPlan(action="schema", terms=["x"]),
+        DbPlan(action="draft", sql=SQL, offset=0),
         DbPlan(action="columns"),
         DbPlan(action="columns", search=""),
         DbPlan(action="columns", search=" \t "),
@@ -765,6 +771,27 @@ async def test_column_and_index_budgets_keep_complete_items_on_pinned_source(
     tool_ctx.run_client_context["db_markdown"] = ["must-not-read.md"]
     files = Mock()
     tool = DbTool(db, files, Mock())
+
+    rows = [(f"T{i}" + "x" * 120, "y" * 120) for i in range(201)]
+    names = Mock(side_effect=lambda *args, offset, terms: rows[offset : offset + 101])
+    monkeypatch.setattr(db_driver, "inspect_column_names", names)
+    offset = 0
+    while True:
+        page = await tool.run(
+            DbPlan(action="columns", terms=["serial", "sn"], offset=offset), tool_ctx
+        )
+        assert len(page) <= 15000 and names.call_args.args[0] is source
+        payload = json.loads(page)
+        count = len(payload["column_names"])
+        assert 0 < count <= 100
+        assert payload["column_names"] == [
+            {"table": t, "column": c} for t, c in rows[offset : offset + count]
+        ]
+        offset += count
+        if not payload["truncated"]:
+            assert payload["next_offset"] is None and offset == len(rows)
+            break
+        assert payload["next_offset"] == offset
 
     matches = [
         DbColumnMatch(table=f"table_{i}", column="SERIAL_%", type="varchar", comment='漢\\"' * 170)
@@ -1217,6 +1244,14 @@ async def test_oracle_catalog_and_persistent_scope(
         sql, params = cursor.execute.call_args.args
         assert "SYS.ALL_TABLES" in sql and "GROUP BY OWNER" in sql
         assert params == {"search": "sa", "table_search": "ORD%", "skip_rows": 100}
+        cursor.fetchmany.return_value = [("ORDERS", 1)]
+        page = await client.post(f"{API}/catalog", json={"source_id": key, "owner": "SALES"})
+        assert page.json() == {"names": ["ORDERS"], "truncated": False, "own_schema": True}
+        assert "NLSSORT(USER," in cursor.execute.call_args.args[0]
+        cursor.fetchmany.return_value = [("ORDERS", 0)]
+        page = await client.post(f"{API}/catalog", json={"source_id": key, "owner": "OTHER"})
+        assert "own_schema" not in page.json()
+        cursor.fetchmany.return_value = [("SALES",)]
         draft = (await client.post(f"{API}/drafts", json={"source_id": key, "sql": SQL})).json()
         path = f"{SOURCES}/{key}"
         edited = oracle | {"oracle_scope": scope}

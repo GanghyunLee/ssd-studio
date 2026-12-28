@@ -5,7 +5,6 @@ import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
-import { DbScopeDialog } from "./DbScopeDialog";
 
 export const dbEngineName = { mysql: "MySQL", oracle: "Oracle" } satisfies Record<DbEngine, string>;
 
@@ -17,20 +16,18 @@ interface DbSourceDialogProps {
   editing?: { source: DbSource; settings: DbSourceSettings };
 }
 
-export function DbSourceEditor({ source, onClose, onSaved, scopeOnly }: {
+export function DbSourceEditor({ source, onClose, onSaved }: {
   source: DbSource;
-  scopeOnly?: boolean;
   onClose: () => void;
   onSaved: (source: DbSource) => void;
 }) {
   const { api } = useStudioDeps();
   const { data, error, reload } = useResource(source.id, (signal) => api.getDbSourceSettings(source.id, signal));
   if (!data) {
-    return <Dialog title={scopeOnly ? "스키마·테이블 선택" : "데이터 소스 편집"} onClose={onClose}>
+    return <Dialog title="데이터 소스 편집" onClose={onClose}>
       {error ? <InlineError error={error} onRetry={reload} /> : <p role="status">접속 정보 불러오는 중…</p>}
     </Dialog>;
   }
-  if (scopeOnly) return <DbScopeDialog source={source} settings={data} onClose={onClose} onSaved={onSaved} />;
   return <DbSourceDialog editing={{ source, settings: data }} onClose={onClose} onCreated={onSaved} />;
 }
 

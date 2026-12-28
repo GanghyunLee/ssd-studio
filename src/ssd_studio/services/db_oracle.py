@@ -22,7 +22,8 @@ def catalog(
 ) -> DbCatalog:
     column = "OWNER" if owner is None else "TABLE_NAME"
     params: dict[str, str | int] = {"skip_rows": offset}
-    sql = f"SELECT {column} FROM SYS.ALL_TABLES WHERE {_NAMES}"
+    own = "" if owner is None else f", CASE WHEN {same('OWNER', 'USER')} THEN 1 ELSE 0 END"
+    sql = f"SELECT {column}{own} FROM SYS.ALL_TABLES WHERE {_NAMES}"
     if owner is not None:
         sql += f" AND {same('OWNER', ':owner')}"
         params["owner"] = owner
@@ -37,7 +38,11 @@ def catalog(
     sql += f" ORDER BY {binary(column)} OFFSET :skip_rows ROWS FETCH NEXT 101 ROWS ONLY"
     cursor.execute(sql, params)
     rows = cursor.fetchmany(101)
-    return DbCatalog(names=[row[0] for row in rows[:100]], truncated=len(rows) > 100)
+    return DbCatalog(
+        names=[row[0] for row in rows[:100]],
+        truncated=len(rows) > 100,
+        own_schema=owner is not None and bool(rows) and rows[0][1] == 1,
+    )
 
 
 def selected(scope: tuple[OracleSelection, ...]) -> tuple[str, dict[str, str]]:

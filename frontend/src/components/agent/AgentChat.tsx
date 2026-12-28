@@ -49,17 +49,27 @@ export { runOptionsStorageKey };
 const READ_ONLY_TOOL =
   /(^|__)(terminal_list|terminal_read|artifact_list|artifact_propose|Read|Grep|Glob|LS|WebFetch|WebSearch|ToolSearch|tool_search|TodoWrite|AskUserQuestion|ExitPlanMode|delegate_task)$/;
 
-function dbToolDraftId(event: Extract<AgentEvent, { type: "tool_call_completed" }>): string | undefined {
-  if (event.is_error || !/(^|__)db_plan$/.test(event.tool_name)) return undefined;
-  try {
-    const payload: unknown = JSON.parse(event.content);
-    if (payload && typeof payload === "object" && "draft_id" in payload &&
-      typeof payload.draft_id === "string" && payload.draft_id) return payload.draft_id;
-  } catch {
-    return undefined;
-  }
-  return undefined;
+export interface ColumnCandidates {
+  column_names: { table: string; column: string }[];
+  truncated: boolean;
 }
+
+function dbToolResult(event: Extract<AgentEvent, { type: "tool_call_completed" }>, db: NonNullable<AgentChatProps["db"]>) {
+  if (event.is_error || !/(^|__)db_plan$/.test(event.tool_name)) return;
+  let payload;
+  try {
+    payload = JSON.parse(event.content);
+  } catch {
+    return;
+  }
+  if (typeof payload?.draft_id === "string" && payload.draft_id) db.onDraft(payload.draft_id);
+  else if (Array.isArray(payload?.column_names) && payload.column_names.length <= 100 &&
+    payload.column_names.every((item: ColumnCandidates["column_names"][number]) =>
+      typeof item?.table === "string" && item.table && typeof item.column === "string" && item.column)) {
+    db.onColumns?.(payload);
+  }
+}
+
 /** Delay before re-reading the project's workspaces after a tool call outside `READ_ONLY_TOOL` completes. */
 export const WORKSPACE_RELOAD_DELAY_MS = 500;
 
@@ -76,6 +86,7 @@ export interface AgentChatProps {
     markdown: string[];
     canSend: () => boolean;
     onDraft: (draftId: string) => void;
+    onColumns?: (value: ColumnCandidates) => void;
   };
   excel?: {
     bookId: string;
@@ -383,8 +394,7 @@ export function AgentChat({
             if (run?.id !== event.run_id || !run.handledCalls || run.handledCalls.has(event.call_id)) return;
             run.handledCalls.add(event.call_id);
             if (db) {
-              const draftId = dbToolDraftId(event);
-              if (draftId) db.onDraft(draftId);
+              dbToolResult(event, db);
             } else if (excel) {
               const result = excelToolResult(event);
               if (result) excel.onResult(result, event.run_id);

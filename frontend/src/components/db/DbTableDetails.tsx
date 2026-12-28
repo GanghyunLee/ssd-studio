@@ -1,7 +1,7 @@
 import { Copy, Download, Table2 } from "lucide-react";
 import { useEffect, useRef } from "react";
-import { useStudioDeps } from "../../state/StudioContext";
-import { useResource } from "../../state/useResource";
+import type { Resource } from "../../state/useResource";
+import type { DbSchema } from "../../api/studio";
 import { Button, IconButton } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 import { useNotify } from "../ui/Toasts";
@@ -10,6 +10,7 @@ import type { ExportTable } from "./DbExport";
 import { DbRelations } from "./DbRelations";
 
 interface Props {
+  fields: Resource<DbSchema>;
   sourceId: string;
   table: string;
   column?: string;
@@ -18,10 +19,8 @@ interface Props {
   onExport?: (table: ExportTable) => void;
 }
 
-export function DbTableDetails({ sourceId, table, column, locked, onPreview, onExport }: Props) {
-  const { api } = useStudioDeps();
+export function DbTableDetails({ fields, sourceId, table, column, locked, onPreview, onExport }: Props) {
   const notify = useNotify();
-  const fields = useResource(table, (signal) => api.inspectDbSchema(sourceId, table, signal));
   const schema = fields.data;
   const match = useRef<HTMLTableCellElement>(null);
 

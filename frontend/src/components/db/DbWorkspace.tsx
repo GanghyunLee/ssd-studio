@@ -5,7 +5,7 @@ import type { AgentProvider, Workspace } from "../../api";
 import type { DbDraft, DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
-import { AgentChat, type AgentChatProps } from "../agent/AgentChat";
+import { AgentChat, type AgentChatProps, type ColumnCandidates } from "../agent/AgentChat";
 import { AgentPanelHeader } from "../agent/AgentPanelHeader";
 import { AgentProviderStatus } from "../agent/AgentSidebar";
 import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
@@ -17,6 +17,7 @@ import { DbLibrary, type DbHistoryItem } from "./DbLibrary";
 import { DbMarkdown } from "./DbMarkdown";
 import { DbParameters, parameterNames, queryParameters, type DbParametersMap } from "./DbParameters";
 import { DbResultTable } from "./DbResultTable";
+import { DbDock } from "./DbDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
 import { DbTabs, fitsResultBudget, useDbTabs } from "./DbTabs";
@@ -56,7 +57,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [histories, setHistories] = useState<Record<string, DbHistoryItem[]>>({});
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const [dialog, setDialog] = useState<"register" | "edit" | "scope" | null>(null);
+  const [dialog, setDialog] = useState<"register" | "edit" | null>(null);
   const [removing, setRemoving] = useState<DbSource | null>(null);
   const [pinned, setPinned] = useState<DbSelection | null>(null);
   const lockedRef = useRef(false);
@@ -151,8 +152,8 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         </div>
       </header>
       {active && dialog === "register" && <DbSourceDialog onClose={() => setDialog(null)} onCreated={selectCreated} />}
-      {active && (dialog === "edit" || dialog === "scope") && source && (
-        <DbSourceEditor source={source} scopeOnly={dialog === "scope"} onClose={() => setDialog(null)} onSaved={(updated) => {
+      {active && dialog === "edit" && source && (
+        <DbSourceEditor source={source} onClose={() => setDialog(null)} onSaved={(updated) => {
           setSources((current) => current.map((item) => item.id === source.id ? updated : item));
           setSourceId(updated.id);
           setDialog(null);
@@ -183,7 +184,10 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         </>, agentHost,
       )}
       {ready && source && label ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
-        onScope={() => { if (!lockedRef.current) setDialog("scope"); }}
+        onScope={(updated) => {
+          setSources((current) => current.map((item) => item.id === source.id ? updated : item));
+          setSourceId(updated.id);
+        }}
         history={histories[source.id] ?? []} onHistory={(entry) => setHistories((current) => ({
           ...current, [source.id]: entry ? [entry, ...(current[source.id] ?? [])].slice(0, 100) : [],
         }))}
@@ -199,7 +203,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 }
 
 type DraftOperation = "draft" | "review" | "preview";
-type QueryOperation = DraftOperation | "execute" | "export" | "suggestedExport";
+type QueryOperation = DraftOperation | "execute" | "export" | "suggestedExport" | "scope";
 
 function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging, onScope,
   reportLock, markdown, onMarkdownChange, history, onHistory,
@@ -213,7 +217,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   agentHost: HTMLElement | null;
   pickerProps: StudioAgentPickerProps;
   sourceChanging: boolean;
-  onScope: () => void;
+  onScope: (updated: DbSource) => void;
   reportLock: (target: DbSelection | null) => void;
   markdown: string[];
   onMarkdownChange: (paths: string[]) => void;
@@ -221,6 +225,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   onHistory: (entry: DbHistoryItem | null) => void;
 }) {
   const { api } = useStudioDeps();
+  const [candidates, setCandidates] = useState<{ key: string; page: ColumnCandidates }>();
   const model = useDbTabs();
   const { tab, update } = model;
   const { sql, draft, values, result, error } = tab;
@@ -365,14 +370,25 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
 
   return (
     <>
-      <div className="ss-db__body">
-        <aside className="ss-db__inspector" aria-label="데이터베이스 탐색">
-          <DbSchemaPanel sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
-            onScope={source.engine === "oracle" && !exportJob.busy ? onScope : undefined} scoped={source.oracle_scoped}
+      <DbDock inspector={(expanded) => <>
+          <DbSchemaPanel visible={active && expanded} sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
+            candidates={candidates?.key === key ? candidates.page : undefined}
+            scopeLocked={exportJob.busy} scoped={source.oracle_scoped}
+            onScope={source.engine !== "oracle" ? undefined : async (edit) => {
+              if (locked || currentOperation.current || isBusy(agentActivity.current) || exportJob.busy) {
+                throw new Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
+              }
+              updateOperation("scope");
+              try {
+                onScope(await api.updateDbSource(source.id, edit));
+              } finally {
+                updateOperation(null);
+              }
+            }}
             onExport={exportJob.busy ? undefined : openExport} />
           <DbMarkdown key={key} workspace={workspace === standalone ? null : workspace} paths={markdown} locked={locked} active={active}
             onChange={onMarkdownChange} />
-        </aside>
+      </>}>
         <div className="ss-db__editor-stack">
           <section className="ss-db__panel ss-db__editor" aria-label="SQL 편집기">
             <header className="ss-db__panel-header">
@@ -420,7 +436,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
             active={active} executedSql={result.executedSql} edited={result.edited}
             others={others} />}
         </div>
-      </div>
+      </DbDock>
       {active && operation === "export" && <DbExportDialog source={source} label={label} table={exportTable} sql={sql} parameters={exportValues}
         workspacePath={workspace.prunable ? "" : workspace.path} initialFormat={exportTable ? undefined : draft?.export_format}
         onClose={() => updateOperation(null)} onStartError={exportJob.reload} onStarted={(job) => {
@@ -440,6 +456,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
       {agentHost && provider && createPortal(<DbConversation key={JSON.stringify([key, provider.id])} workspace={workspace} provider={provider}
         active={agentActive} onActivity={onActivity} pickerProps={pickerProps} db={{ sourceId: source.id, markdown,
           canSend: () => !currentOperation.current && !confirmation && !sourceChanging,
+          onColumns: (page) => setCandidates({ key, page }),
           onDraft: (id) => void loadDraft("draft", id),
         }} />, agentHost)}
     </>

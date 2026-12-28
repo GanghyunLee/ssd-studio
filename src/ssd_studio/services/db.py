@@ -400,6 +400,18 @@ class DbService:
             self._source(source_id), partial(db_driver.inspect_columns, search=search)
         )
 
+    async def column_names(
+        self, source_id: str, terms: list[str], offset: int
+    ) -> list[tuple[str, str]]:
+        if not 1 <= len(terms) <= 12 or any(not t.strip() or len(t) > 128 for t in terms):
+            raise InvalidRequestError("1~128자의 열 이름 검색어를 1~12개 입력하세요.")
+        if offset < 0:
+            raise InvalidRequestError("검색 시작 위치를 확인하세요.")
+        return await self._call(
+            self._source(source_id),
+            partial(db_driver.inspect_column_names, terms=terms, offset=offset),
+        )
+
     async def indexes(self, source_id: str, table: str) -> DbIndexes:
         if not table.strip() or len(table) > 257:
             raise InvalidRequestError("정확한 테이블 이름을 1~257자로 입력하세요.")
