@@ -132,6 +132,8 @@ class ExcelTool(Tool[ExcelPlan]):
         if scope is not None:
             summary["restricted_columns"] = len(scope)
         if args.action in ("sheets", "columns"):
+            if result.selection:
+                summary["selection"] = result.selection
             summary["show_metadata"] = args.show_metadata
             summary["source"] = "previous_table" if source_id is not None else "workbook"
             # Limit the tool summary only. Explicit previews fetch the full result separately.

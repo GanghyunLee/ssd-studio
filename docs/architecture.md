@@ -1496,12 +1496,12 @@ Excel 자동화와 Studio 데이터 반출은 기본 허용이다. Excel 탭에�
 원래 통합 문서·시트에 수행한다. 결과 캐시는 메모리에서 개수를 제한한다.
 
 내부 services/excel_com.py의 ExcelCom은 같은 작업자에서 동기적으로 books() → list[dict[str,str]]
-(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None,cancelled=None) → ExcelGrid,
+(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None,selection=None,cancelled=None) → ExcelGrid,
 filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 번호에서 Excel 기준
 문자열로의 매핑, 빈 매핑이면 해제), insert(book_id,sheet,kind,labels,values),
 close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
 
-headers(book_id,sheet,*,header_row=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다.
+headers(book_id,sheet,*,header_row=None,selection=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다.
 COM은 큰 범위를 한 번에 최대 10만 셀씩 나눠 읽으며 전체 셀 수를 제한하지 않는다.
 ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled, loadPage를
 받아 표·차트·Markdown 문서 보기와 명시적 삽입 버튼을 제공한다.
@@ -1682,14 +1682,15 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   UI는 열 주소와 헤더 행을 표시한다. 결과의 **표**에서는 열 머리글
   오른쪽 경계를 드래그하거나 키보드로 각 열의 표시 너비를 조절한다. 원본 문서는 변경하지 않는다.
 - services/excel_com.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
-  headers:tuple[str,...])은 고정된 원본 범위와 헤더다. top,left,bottom은 UsedRange의
+  headers:tuple[str,...],selection:str|None=None)은 고정된 원본 범위와 헤더다.
+  top,left,bottom은 UsedRange 또는 §11.9에서 지정한 선택 영역의
   실제 시작 행·시작 열·마지막 행이며 너비는 len(headers)다. ExcelGrid(layout:ExcelLayout,
   rows:Iterable[list[object]],read_columns?)의 rows는 헤더 아래 데이터이며 STA 작업자에서만 순회한다.
   큰 범위나 넓은 시트에서 필요한 열이 확정되면 read_columns(indices, skip_empty)로 오름차순의 0부터
   시작하는 상대 열 번호를 전달하고 연속된 구간별로 읽어 같은 행끼리 결합한다.
   선택 열이 모두 비면 원본 행이 비었는지 확인해 기존 행 구성을 유지한다. 빈 값이 조건에
   맞을 수 없으면 skip_empty로 이 확인을 생략한다. ExcelPort.headers와
-  read는 keyword-only header_row:int|None=None을 받아 각각 ExcelLayout과 ExcelGrid를
+  read는 keyword-only header_row:int|None=None과 selection:str|None=None을 받아 각각 ExcelLayout과 ExcelGrid를
   반환한다. read에는 실행 취소를 알리는 cancelled:threading.Event|None도 전달한다.
   headers는 필요한 행만 읽는다. 쓰기 전 서비스에서 원본 범위와 헤더를 재확인한다.
   filter와 insert는 keyword-only expected_layout:ExcelLayout과 expected_sheet를 받아
@@ -1721,6 +1722,23 @@ ExcelService.plan(...,column_scope: list[str] | None = None)에 전달한다.
 선택한 열을 원본 순서로 쓴다. 제한된 입력은 선택한 셀만으로 빈 행을 판단하고 헤더 없는
 시트에서도 지정한 열을 유지한다. 원본 필터 변경은 시트의 필터 전체에 적용된다.
 이미 전달한 대화 기록에는 소급하지 않는다.
+
+### 11.9 Excel 창의 선택 영역
+
+**시트·헤더 확인**에서 사용자가 요청할 때만 인증된 POST /api/studio/excel/selection
+{book_id,header_index?}로 현재 선택 영역의 열을 확인한다. 모델 호출 없이 ExcelService.selection과
+STA의 ExcelPort.selection(book_id,header_index) → (시트명, 시트 동일성, ExcelLayout)을 사용한다.
+통합 문서에 속한 보이는 창의 Selection을 읽는다. 창이 여러 개면 해당 문서의 활성 창이
+명확해야 한다. 보이는 워크시트의 연속된 셀 영역 하나만 허용한다. header_index는 영역 안의
+1부터 시작하는 상대 행(기본 1)이며 0은 헤더 없음이다. 헤더까지의 행을 제외하고 0이면
+첫 행부터 포함한다. 영역 밖 행은 거절한다. ExcelResult.header_row는 기존처럼 실제 행 번호다.
+
+선택한 주소는 ExcelLayout.selection과 ExcelResult.selection에 워크시트 내 A1 표기로 담는다.
+사용자가 적용하면 §11.8의 excel_header_id와 선택적 excel_column_scope를 그대로 쓴다.
+모델에 selection을 탐색 메타데이터로 알리며 모델·클라이언트로부터 주소를 받지 않는다.
+선택이 바뀌어도 고정한 좌표의 최신 값만 읽고 빈 가장자리 열도 유지한다. 시트 동일성과
+헤더를 재검증하며 실패하면 시트 전체로 전환하지 않는다. 이전 표와 차트도 원본 주소를
+유지한다. 원본 필터는 헤더와 데이터 행이 있고 기존 필터가 없거나 동일 범위일 때만 변경한다.
 
 ## 12. DB Studio
 

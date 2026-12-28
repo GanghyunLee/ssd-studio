@@ -155,6 +155,7 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
       <header className="excel-results-header">
         <div className="excel-results-summary">
           <strong>{result.sheet || "조회 결과"}</strong>
+          {result.selection && <span>{result.selection}</span>}
           <span>전체 {total}행</span>
           {header && <span>{header}</span>}
         </div>

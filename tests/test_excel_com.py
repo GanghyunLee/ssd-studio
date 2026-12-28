@@ -8,6 +8,7 @@ from unittest.mock import MagicMock, Mock, PropertyMock
 
 import pytest
 
+from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.services import excel_com
 from ssd_studio.services.excel import Condition, ExcelPlan, ExcelService
 from ssd_studio.services.excel_columns import MAX_COLUMN, column_letter, column_number
@@ -273,6 +274,117 @@ def test_column_letters_round_trip_across_entire_worksheet() -> None:
         assert column_number(column_letter(index)) == index
 
 
+@pytest.mark.parametrize("index", [0, 1, 2])
+async def test_selection_pins_only_the_rectangle_and_uses_relative_headers(
+    windows: Mock, index: int
+) -> None:
+    ws = _grid(("Other", "Secret"), ("outside", 99))
+    client, key = setup_sheet(windows, ws)
+    window = windows.applications.return_value[0].Workbooks[0].Windows[0]
+    data = (("Title", None, None), ("Name", "Value", None), ("X", 10, None))
+    area = _grid(*data).UsedRange
+    area.Worksheet = ws
+    window.Selection = area
+    ws.Range.side_effect = {"C4:E6": area}.__getitem__
+    service = ExcelService(lambda: client)
+    try:
+        header = await service.selection(key, index)
+        assert header.selection == "C4:E6" and header.sheet == "Data"
+        assert header.header_row == (3 + index if index else 0)
+        assert header.rows == [
+            [value or "", address]
+            for address, value in zip("CDE", data[index - 1] if index else ("",) * 3, strict=True)
+        ]
+        if not index:
+            area.Rows.Item.assert_not_called()
+        else:
+            area.Rows.Item.assert_called_once_with(index)
+        window.Selection = ws.UsedRange
+        area.Value2 = (*data[:2], ("Y", 20, None))
+        sheets = await service.plan(key, ExcelPlan(action="sheets"), header_id=header.id)
+        assert sheets.rows == [["Data"]] and sheets.selection == "C4:E6"
+        query = ExcelPlan(action="query", sheet="Data")
+        result = await service.plan(key, query, header_id=header.id)
+        assert result.rows == [list(row) for row in area.Value2[index:]]
+        assert result.column_addresses == ["C", "D", "E"]
+        assert result.selection == "C4:E6"
+        scoped = await service.plan(key, query, header_id=header.id, column_scope=["D"])
+        assert scoped.rows == ([["Value"], [20]] if index < 2 else [[20]])
+        with pytest.raises(InvalidRequestError):
+            await service.plan(key, query, header_id=header.id, column_scope=["B"])
+        ws.UsedRange.Rows.Item.assert_not_called()
+        if index:
+            area.Rows.Item.side_effect = lambda _: SimpleNamespace(Value2=(("Changed", "V", None),))
+            with pytest.raises(ConflictError, match="변경"):
+                await service.plan(key, query, header_id=header.id)
+        else:
+            with pytest.raises(InvalidRequestError, match="헤더가 없는"):
+                await service.plan(
+                    key, ExcelPlan(action="clear_filter", sheet="Data"), header_id=header.id
+                )
+    finally:
+        await service.aclose()
+
+
+async def test_selection_ending_at_header_rejects_filter_previews(windows: Mock) -> None:
+    ws = _grid(("Title", None), ("Name", "Price"))
+    client, key = setup_sheet(windows, ws)
+    ws.UsedRange.Worksheet = ws
+    windows.applications.return_value[0].Workbooks[0].Windows[0].Selection = ws.UsedRange
+    service = ExcelService(lambda: client)
+    try:
+        header = await service.selection(key, 2)
+        for plan in (
+            ExcelPlan(action="clear_filter", sheet="Data"),
+            ExcelPlan(
+                action="filter", sheet="Data", conditions=[Condition(address="D", op="gt", value=0)]
+            ),
+        ):
+            with pytest.raises(InvalidRequestError, match="헤더 아래"):
+                await service.plan(key, plan, header_id=header.id)
+        ws.Range.assert_not_called()
+    finally:
+        await service.aclose()
+
+
+def test_selection_requires_one_visible_sheet_range_in_the_chosen_book(windows: Mock) -> None:
+    ws = _grid(("A", "B"), ("x", 1))
+    client, key = setup_sheet(windows, ws)
+    book = windows.applications.return_value[0].Workbooks[0]
+    window = book.Windows[0]
+    window.Selection = object()
+    with pytest.raises(RuntimeError, match="셀 범위"):
+        client.selection(key, 1)
+    area = ws.UsedRange
+    window.Selection = area
+    area.Worksheet = ws
+    area.Areas.Count = 2
+    with pytest.raises(RuntimeError, match="연속"):
+        client.selection(key, 1)
+    area.Areas.Count = 1
+    with pytest.raises(RuntimeError, match="벗어"):
+        client.selection(key, 3)
+    ws.Visible = 2
+    with pytest.raises(RuntimeError, match="시트를 찾을"):
+        client.selection(key, 1)
+    ws.Visible = -1
+    area.Worksheet = SimpleNamespace(Name="Data", key=object())
+    with pytest.raises(RuntimeError, match="시트가 변경"):
+        client.selection(key, 1)
+    area.Worksheet = ws
+    book.Windows.append(SimpleNamespace(Visible=True, Hwnd=202, Selection=object()))
+    book.Application = SimpleNamespace(ActiveWindow=SimpleNamespace(Hwnd=303))
+    with pytest.raises(RuntimeError, match="활성화"):
+        client.selection(key, 1)
+    area.Rows.Item.assert_not_called()
+    book.Application.ActiveWindow = window
+    assert client.selection(key, 1) == (
+        "Data",
+        ws.key,
+        ExcelLayout(4, 3, 5, 4, ("A", "B"), "C4:D5"),
+    )
+
+
 @pytest.mark.parametrize("with_padding", [True, False])
 async def test_model_aa_in_a_to_z_with_empty_first_row_and_column(
     windows: Mock, monkeypatch: pytest.MonkeyPatch, with_padding: bool
@@ -466,6 +578,68 @@ def test_read_filter_and_undo_at_column_limit(windows: Mock) -> None:
     area.AutoFilter.assert_called_once_with(1000, ">0")
     client.undo(key, "Data", change, expected_sheet=ws.key)
     assert not ws.AutoFilterMode
+
+
+async def test_selection_filter_and_followup_chart_keep_the_initial_coordinates(
+    windows: Mock,
+) -> None:
+    ws = filter_sheet()
+    filtered = ws.UsedRange
+    filtered.Address = "$C$5:$D$6"
+    selected = _grid(("Title", None), ("Name", "Price"), ("X", 12)).UsedRange
+    selected.Worksheet = ws
+    selected.Left, selected.Width, selected.Top = 40, 120, 10
+    ws.Cells.Item.side_effect = lambda r, c: (r, c)
+    ws.Range.side_effect = lambda *args: {
+        ("C4:D6",): selected,
+        ((5, 3), (6, 4)): filtered,
+        (filtered.Address,): filtered,
+    }[args]
+    series = ws.ChartObjects.return_value.Add.return_value.Chart.SeriesCollection.return_value
+    type(series).Count = PropertyMock(side_effect=[0, 1])
+    client, key = setup_sheet(windows, ws)
+    window = windows.applications.return_value[0].Workbooks[0].Windows[0]
+    window.Selection = selected
+    service = ExcelService(lambda: client)
+    try:
+        header = await service.selection(key, 2)
+        window.Selection = object()
+        plan = ExcelPlan(
+            action="filter", sheet="Data", conditions=[Condition(address="D", op="gt", value=0)]
+        )
+        result = await service.plan(key, plan, header_id=header.id)
+        await service.apply(key, result.id, insert=False)
+        filtered.AutoFilter.assert_called_once_with(2, ">0")
+        chart = await service.plan(
+            key,
+            ExcelPlan(action="chart", sheet="Data", chart="bar", columns=["Name", "Price"]),
+            source_id=result.id,
+        )
+        assert chart.selection == "C4:D6"
+        await service.apply(key, chart.id, insert=True)
+        ws.ChartObjects.return_value.Add.assert_called_once_with(172, 10, 480, 300)
+        assert series.NewSeries.return_value.Values == (12,)
+    finally:
+        await service.aclose()
+
+
+def test_selection_filter_does_not_clear_a_different_range(windows: Mock) -> None:
+    ws = filter_sheet()
+    ws.UsedRange.AutoFilter(1, "=a")
+    area = ws.Range("$A$1:$B$5")
+    area.Column = 3
+    area.Address = "$C$1:$D$5"
+    area.Rows.Count = 5
+    ws.Range.side_effect = {"C1:D5": area}.__getitem__
+    client, key = setup_sheet(windows, ws)
+    layout = client.headers(key, "Data", header_row=1, selection="C1:D5")
+    for criteria in ({}, {1: "=b"}):
+        with pytest.raises(RuntimeError, match="기존 필터"):
+            client.filter(key, "Data", criteria, expected_sheet=ws.key, expected_layout=layout)
+    assert ws.AutoFilterMode
+    ws.UsedRange.Rows.Item.assert_not_called()
+    ws.AutoFilter.Filters.Item.assert_not_called()
+    area.AutoFilter.assert_not_called()
 
 
 def test_filter_uses_actual_header_bounds_and_relative_field(windows: Mock) -> None:

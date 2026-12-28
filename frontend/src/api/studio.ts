@@ -79,6 +79,7 @@ export interface ExcelResult {
   chart: "bar" | "line" | null;
   column_addresses?: (string | null)[];
   header_row?: number | null;
+  selection?: string | null;
   document_title?: string | null;
   query_description?: string;
 }
@@ -276,6 +277,8 @@ export function createStudioApi(http: HttpClient) {
         book_id: bookId,
         ...(options.sheet !== undefined && { sheet: options.sheet, header_row: options.headerRow }),
       }, { signal: options.signal }),
+    inspectExcelSelection: (bookId: string, headerIndex: number, signal: AbortSignal) =>
+      http.post<ExcelResultRecord>("/excel/selection", { book_id: bookId, header_index: headerIndex }, { signal }),
     insertExcelChart: (bookId: string, resultId: string) =>
       http.post<{ inserted: true } & ExcelUndoStatus>("/excel/insert", { book_id: bookId, result_id: resultId }),
     applyExcelFilter: (bookId: string, resultId: string) =>

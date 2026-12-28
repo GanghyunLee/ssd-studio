@@ -10,7 +10,7 @@ from threading import Event
 from typing import Any
 from uuid import uuid4
 
-from ssd_studio.services.excel_columns import MAX_COLUMN, MAX_FILTER_COLUMNS
+from ssd_studio.services.excel_columns import MAX_COLUMN, MAX_FILTER_COLUMNS, column_letter
 
 _XL_SHEET_VISIBLE = -1
 _BLOCK_CELLS = 100_000
@@ -27,6 +27,7 @@ class ExcelLayout:
     bottom: int
     header_row: int
     headers: tuple[str, ...]
+    selection: str | None = None
 
 
 @dataclass(frozen=True)
@@ -46,7 +47,12 @@ def _labels(row: list[object]) -> tuple[str, ...]:
 
 
 def _layout(
-    used: Any, header_row: int | None, *, read_data: bool = False, cancelled: Event | None = None
+    used: Any,
+    header_row: int | None,
+    *,
+    selected: bool = False,
+    read_data: bool = False,
+    cancelled: Event | None = None,
 ) -> ExcelGrid:
     top, left = int(used.Row), int(used.Column)
     height, width = int(used.Rows.Count), int(used.Columns.Count)
@@ -77,7 +83,10 @@ def _layout(
         labels = _labels(row_at(header_row - top))
     if any(len(label) > 255 for label in labels):
         raise _ExcelError("열 이름은 255자 이하여야 합니다.")
-    layout = ExcelLayout(top, left, bottom, header_row, labels)
+    address = None
+    if selected:
+        address = f"{column_letter(left)}{top}:{column_letter(left + width - 1)}{bottom}"
+    layout = ExcelLayout(top, left, bottom, header_row, labels, address)
     start = header_row - top + 1 if header_row else 0
     if read_data and values is None:
         return ExcelGrid(
@@ -120,9 +129,16 @@ def _detect_header(
     )
 
 
+def _source_range(ws: Any, selection: str | None) -> Any:
+    return ws.Range(selection) if selection is not None else ws.UsedRange
+
+
 def _verified_range(ws: Any, expected: ExcelLayout) -> Any:
-    used = ws.UsedRange
-    if _layout(used, expected.header_row).layout != expected:
+    used = _source_range(ws, expected.selection)
+    if (
+        _layout(used, expected.header_row, selected=expected.selection is not None).layout
+        != expected
+    ):
         raise _ExcelError("사용 범위 또는 헤더가 변경됐습니다. 다시 요청하세요.")
     return used
 
@@ -171,7 +187,7 @@ def _criterion(value: object) -> str:
     return value
 
 
-def _filter_state(ws: Any) -> _FilterState:
+def _filter_state(ws: Any, *, expected_address: str | None = None) -> _FilterState:
     if ws.ListObjects.Count:
         raise _ExcelError("Excel 표가 있는 시트는 필터 변경을 지원하지 않습니다.")
     arrows, active = ws.AutoFilterMode, ws.FilterMode
@@ -183,6 +199,9 @@ def _filter_state(ws: Any) -> _FilterState:
         return _FilterState(None, None, ())
     auto = ws.AutoFilter
     area = auto.Range
+    address = area.Address
+    if expected_address is not None and address != expected_address:
+        raise _ExcelError("기존 필터 범위가 작업 대상과 다릅니다.")
     count = auto.Filters.Count
     if count != area.Columns.Count or not 1 <= count <= MAX_FILTER_COLUMNS or area.Areas.Count != 1:
         raise _ExcelError("기존 필터 범위를 안전하게 복원할 수 없습니다.")
@@ -199,7 +218,7 @@ def _filter_state(ws: Any) -> _FilterState:
         criteria.append((field, first, op, second))
     if bool(criteria) != active:
         raise _ExcelError("기존 필터 상태를 확인할 수 없습니다.")
-    return _FilterState(area.Address, area.Rows.Item(1).Value2, tuple(criteria))
+    return _FilterState(address, area.Rows.Item(1).Value2, tuple(criteria))
 
 
 def _filter_area(ws: Any, target: _FilterState) -> Any:
@@ -229,7 +248,7 @@ def _replace_filter(ws: Any, old: _FilterState, target: _FilterState) -> _Filter
     area = _filter_area(ws, target)
     try:
         _set_filter(ws, target, area)
-        after = _filter_state(ws)
+        after = _filter_state(ws, expected_address=target.address or old.address)
         if after != target:
             raise _ExcelError("Excel이 필터를 다르게 적용했습니다.")
         return _FilterChange(old, after)
@@ -238,10 +257,10 @@ def _replace_filter(ws: Any, old: _FilterState, target: _FilterState) -> _Filter
             # Partial writes may leave a filter Excel cannot describe.
             current = None
             with suppress(Exception):
-                current = _filter_state(ws)
+                current = _filter_state(ws, expected_address=old.address or target.address)
             if current != old:
                 _set_filter(ws, old, _filter_area(ws, old))
-                if _filter_state(ws) != old:
+                if _filter_state(ws, expected_address=old.address or target.address) != old:
                     raise _ExcelError()
         except Exception:
             raise _ExcelError("필터 복구를 확인하지 못했습니다. Excel에서 확인하세요.") from None
@@ -285,7 +304,7 @@ def _guard[**P, T](method: Callable[P, T]) -> Callable[P, T]:
 
 @_guard
 def _read_block(used: Any, start: int, end: int, width: int, first: int = 0) -> list[list[object]]:
-    # Both endpoints are relative to UsedRange, including for sheets starting below A1.
+    # Both endpoints are relative to the source range, which may start below A1.
     block = used.Worksheet.Range(
         used.Cells.Item(start + 1, first + 1), used.Cells.Item(end, first + width)
     )
@@ -475,8 +494,42 @@ class ExcelCom:
         return ws
 
     @_guard
-    def headers(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelLayout:
-        return _layout(self._sheet(book_id, sheet).UsedRange, header_row).layout
+    def selection(self, book_id: str, header_index: int) -> tuple[str, object, ExcelLayout]:
+        book = self._book(book_id)
+        windows = [window for window in book.Windows if window.Visible]
+        if len(windows) > 1:
+            active = book.Application.ActiveWindow
+            windows = [w for w in windows if active is not None and w.Hwnd == active.Hwnd]
+        if len(windows) != 1:
+            raise _ExcelError("Excel에서 사용할 통합 문서 창을 활성화하세요.")
+        # RangeSelection can silently return a previous selection when a shape is selected.
+        try:
+            area = windows[0].Selection
+            count = area.Areas.Count
+            ws = area.Worksheet
+        except Exception:
+            raise _ExcelError("Excel에서 워크시트의 셀 범위를 선택하세요.") from None
+        if count != 1:
+            raise _ExcelError("Excel에서 연속된 셀 범위 하나만 선택하세요.")
+        sheet = ws.Name
+        identity = self._windows.identity(ws)
+        self._target(book_id, sheet, identity)
+        if not 0 <= header_index <= area.Rows.Count:
+            raise _ExcelError("헤더 행이 선택 범위를 벗어났습니다. 범위 안의 순서를 입력하세요.")
+        row = area.Row + header_index - 1 if header_index else 0
+        return sheet, identity, _layout(area, row, selected=True).layout
+
+    @_guard
+    def headers(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        selection: str | None = None,
+    ) -> ExcelLayout:
+        used = _source_range(self._sheet(book_id, sheet), selection)
+        return _layout(used, header_row, selected=selection is not None).layout
 
     @_guard
     def read(
@@ -485,10 +538,13 @@ class ExcelCom:
         sheet: str,
         *,
         header_row: int | None = None,
+        selection: str | None = None,
         cancelled: Event | None = None,
     ) -> ExcelGrid:
-        used = self._sheet(book_id, sheet).UsedRange
-        return _layout(used, header_row, read_data=True, cancelled=cancelled)
+        used = _source_range(self._sheet(book_id, sheet), selection)
+        return _layout(
+            used, header_row, selected=selection is not None, read_data=True, cancelled=cancelled
+        )
 
     @_guard
     def filter(
@@ -509,14 +565,18 @@ class ExcelCom:
             raise _ExcelError(f"Excel 필터 변경은 최대 {MAX_FILTER_COLUMNS}열까지 지원합니다.")
         if any(not 1 <= field <= width for field in criteria):
             raise _ExcelError("필터 열이 범위를 벗어났습니다.")
-        before = _filter_state(ws)
         used = _verified_range(ws, expected_layout)
+        if expected_layout.header_row != expected_layout.top:
+            used = ws.Range(
+                ws.Cells.Item(expected_layout.header_row, expected_layout.left),
+                ws.Cells.Item(expected_layout.bottom, expected_layout.left + width - 1),
+            )
+        if expected_layout.selection and expected_layout.header_row == expected_layout.bottom:
+            raise _ExcelError("필터를 적용하려면 헤더 아래 데이터 행을 선택하세요.")
+        before = _filter_state(
+            ws, expected_address=used.Address if expected_layout.selection else None
+        )
         if criteria:
-            if expected_layout.header_row != expected_layout.top:
-                used = ws.Range(
-                    ws.Cells.Item(expected_layout.header_row, expected_layout.left),
-                    ws.Cells.Item(expected_layout.bottom, expected_layout.left + width - 1),
-                )
             target = _FilterState(
                 used.Address,
                 used.Rows.Item(1).Value2,
@@ -584,7 +644,7 @@ class ExcelCom:
         ws = self._target(book_id, sheet, expected_sheet)
         _check_writable(ws)
         if isinstance(change, _FilterChange):
-            if _filter_state(ws) != change.after:
+            if _filter_state(ws, expected_address=change.after.address) != change.after:
                 raise _ExcelError("필터가 변경돼 되돌릴 수 없습니다.")
             _replace_filter(ws, change.after, change.before)
             return

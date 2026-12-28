@@ -5,6 +5,7 @@ import json
 import re
 import threading
 from collections.abc import AsyncIterator
+from dataclasses import replace
 from typing import Any
 
 import httpx
@@ -59,11 +60,23 @@ class ExcelPort:
         self.calls.append(("sheets", book_id))
         return [SHEET]
 
-    def headers(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelLayout:
+    def selection(self, book_id: str, header_index: int) -> tuple[str, object, ExcelLayout]:
+        self.calls.append(("selection", book_id, header_index))
+        assert header_index == 3
+        return SHEET, self.sheet_identity(book_id, SHEET), replace(LAYOUT, selection="D2:E5")
+
+    def headers(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        selection: str | None = None,
+    ) -> ExcelLayout:
         self.calls.append(("headers", book_id, sheet))
         self.header_requests.append(header_row)
         assert header_row in (None, LAYOUT.header_row)
-        return LAYOUT
+        return replace(LAYOUT, selection=selection)
 
     def read(
         self,
@@ -71,11 +84,12 @@ class ExcelPort:
         sheet: str,
         *,
         header_row: int | None = None,
+        selection: str | None = None,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         self.calls.append(("read", book_id, sheet))
         assert header_row in (None, LAYOUT.header_row)
-        return ExcelGrid(LAYOUT, [[PRIVATE_LABEL, PRIVATE_VALUE]])
+        return ExcelGrid(replace(LAYOUT, selection=selection), [[PRIVATE_LABEL, PRIVATE_VALUE]])
 
     def sheet_identity(self, book_id: str, sheet: str) -> object:
         return (book_id, sheet)
@@ -300,6 +314,7 @@ async def test_only_explicit_sharing_sends_a_bounded_sample(
         sheet: str,
         *,
         header_row: int | None = None,
+        selection: str | None = None,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         return ExcelGrid(LAYOUT, ([PRIVATE_LABEL, i] for i in range(31)))
@@ -336,6 +351,7 @@ async def test_result_api_reads_pages_from_one_snapshot(
         sheet: str,
         *,
         header_row: int | None = None,
+        selection: str | None = None,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         excel_port.calls.append(("read", book_id, sheet))
@@ -356,6 +372,36 @@ async def test_result_api_reads_pages_from_one_snapshot(
         for invalid in ({"offset": -1}, {"limit": 0}, {"limit": 501}):
             assert (await client.get(path, params=invalid)).status_code == 422
         assert excel_port.calls == [("read", BOOK, SHEET)]
+
+
+async def test_selection_is_only_captured_by_the_ui_and_pinned_for_the_agent(
+    excel_studio: Studio, excel_port: ExcelPort, builds: FakeBuilds
+) -> None:
+    path = f"{API}/selection"
+    body = {"book_id": BOOK, "header_index": 3}
+    async with excel_studio.client(login=False) as client:
+        assert (await client.post(path, json=body)).status_code == 401
+    builds.script = lambda: [
+        tool_call_response("excel_plan", {"action": "columns", "sheet": SHEET}, "columns"),
+        text_response("Ready."),
+    ]
+    async with excel_studio.client() as client:
+        for invalid in ({"header_index": -1}, {"header_index": True}, {"selection": "A1:B2"}):
+            assert (await client.post(path, json={**body, **invalid})).status_code == 422
+        result = (await client.post(path, json=body)).raise_for_status().json()
+        assert result["selection"] == "D2:E5" and result["header_row"] == 4
+        assert excel_port.calls == [("selection", BOOK, 3)]
+        event, stream = await run_plan(
+            excel_studio,
+            await session(client, excel_studio),
+            selected=BOOK,
+            header_id=result["id"],
+            column_scope=["E"],
+        )
+        summary = json.loads(event["content"])
+        assert summary["selection"] == "D2:E5" and summary["addresses"] == ["E"]
+        assert PRIVATE_LABEL not in stream and str(PRIVATE_VALUE) not in stream
+        assert excel_port.calls[1:] == [("headers", BOOK, SHEET)]
 
 
 async def test_excel_rest_requires_authentication_and_only_inspects_metadata(

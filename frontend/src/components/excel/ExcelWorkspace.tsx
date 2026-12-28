@@ -58,6 +58,7 @@ export interface SelectedHeader {
   id: string;
   sheet: string;
   row: number;
+  selection?: string;
   addresses?: string[];
 }
 
@@ -200,11 +201,16 @@ export function ExcelWorkspace({
       {header && (
         <div className="ss-excel__header-selection">
           {referencing && <strong>이전 표 참조 중 · 원본 범위 일시 제외</strong>}
-          <span>선택한 헤더 · {header.sheet} · {header.row === 0 ? "헤더 없음" : `헤더 ${header.row.toLocaleString("ko-KR")}행`}</span>
+          <span>
+            {header.selection ? `선택 범위 · ${header.sheet}!${header.selection}` : `선택한 헤더 · ${header.sheet}`}
+            {" · "}{header.row === 0 ? "헤더 없음" : `헤더 ${header.row.toLocaleString("ko-KR")}행`}
+          </span>
           <span title={header.addresses?.join(", ")}>
             {header.addresses ? `${header.addresses.length}개 열 · ${header.addresses.slice(0, 8).join(", ")}${header.addresses.length > 8 ? "…" : ""}` : "모든 열"}
           </span>
-          <Button size="sm" disabled={busy || undoing} onClick={() => setSelectedHeader(null)}>헤더 선택 해제</Button>
+          <Button size="sm" disabled={busy || undoing} onClick={() => setSelectedHeader(null)}>
+            {header.selection ? "범위 선택 해제" : "헤더 선택 해제"}
+          </Button>
         </div>
       )}
       {book && undo && (
@@ -267,6 +273,10 @@ export function ExcelWorkspace({
   );
 }
 
+function validExcelRow(input: string) {
+  return /^\d+$/.test(input) && Number(input) >= 1 && Number(input) <= 1_048_576;
+}
+
 function ExcelInspection({ book, busy, selectedHeader, referencing, onSelectHeader }: {
   book: ExcelBook;
   busy: boolean;
@@ -279,34 +289,47 @@ function ExcelInspection({ book, busy, selectedHeader, referencing, onSelectHead
   const [sheet, setSheet] = useState("");
   const [headerMode, setHeaderMode] = useState<"auto" | "none" | "absolute">("auto");
   const [headerInput, setHeaderInput] = useState("");
+  const [selectionMode, setSelectionMode] = useState("first");
+  const [selectionInput, setSelectionInput] = useState("");
   const [result, setResult] = useState<ExcelResultRecord | null>(null);
   const [loading, setLoading] = useState(false);
   const [error, setError] = useState<string | null>(null);
   const request = useRef<AbortController | null>(null);
   useEffect(() => () => request.current?.abort(), []);
   const rowHintId = useId();
-  const rowNumber = Number(headerInput);
-  const validRow = /^\d+$/.test(headerInput) && rowNumber >= 1 && rowNumber <= 1_048_576;
-  async function inspect(target?: string) {
+  const validRow = validExcelRow(headerInput);
+  const validIndex = selectionMode !== "relative" || validExcelRow(selectionInput);
+  const headerIndex = selectionMode === "none" ? 0 : selectionMode === "first" ? 1 : Number(selectionInput);
+
+  function resetSelectionPreview() {
+    if (result?.selection) setResult(null);
+    if (!sheet) setError(null);
+  }
+
+  async function inspect(target?: string | { headerIndex: number }) {
     if (loading || busy) return;
-    const reset = target !== sheet;
+    const targetSheet = typeof target === "string" ? target : undefined;
+    const reset = targetSheet !== sheet;
     if (!reset && headerMode === "absolute" && !validRow) return;
     const controller = new AbortController();
     request.current = controller;
     setLoading(true);
     setError(null);
     setResult(null);
-    if (target === undefined) setSheets(null);
+    if (!targetSheet) setSheets(null);
     if (reset) {
-      setSheet(target ?? "");
+      setSheet(targetSheet ?? "");
       setHeaderMode("auto");
       setHeaderInput("");
     }
     try {
-      const headerRow = reset || headerMode === "auto" ? undefined : headerMode === "none" ? 0 : rowNumber;
-      const next = await api.inspectExcelBook(book.id, { sheet: target, headerRow, signal: controller.signal });
+      const headerRow = reset || headerMode === "auto" ? undefined : headerMode === "none" ? 0 : Number(headerInput);
+      const next = typeof target === "object"
+        ? await api.inspectExcelSelection(book.id, target.headerIndex, controller.signal)
+        : await api.inspectExcelBook(book.id, { sheet: target, headerRow, signal: controller.signal });
       if (controller.signal.aborted) return;
-      if (next.book_id !== book.id || (target !== undefined && next.sheet !== target)) {
+      if (next.book_id !== book.id || (targetSheet && next.sheet !== targetSheet) ||
+        (typeof target === "object" && (!next.sheet || !next.selection || next.header_row == null))) {
         setError("선택한 통합 문서의 결과를 찾을 수 없습니다.");
         return;
       }
@@ -325,6 +348,33 @@ function ExcelInspection({ book, busy, selectedHeader, referencing, onSelectHead
   return (
     <details className="ss-excel__inspection">
       <summary>시트·헤더 확인</summary>
+      <div className="ss-excel__controls">
+        <label>
+          선택 범위 헤더
+          <select className="ss-select" value={selectionMode} disabled={loading || busy}
+            onChange={event => { setSelectionMode(event.target.value); resetSelectionPreview(); }}>
+            <option value="first">첫 행</option>
+            <option value="relative">N번째 행</option>
+            <option value="none">헤더 없음</option>
+          </select>
+        </label>
+        {selectionMode === "relative" && <label>
+          범위 내 행 번호
+          <input className="ss-input ss-excel__header-row" type="text" inputMode="numeric" pattern="[0-9]+"
+            placeholder="2" value={selectionInput} disabled={loading || busy}
+            aria-invalid={selectionInput !== "" && !validIndex}
+            onChange={event => { setSelectionInput(event.target.value); resetSelectionPreview(); }} />
+        </label>}
+        <Button size="sm" disabled={loading || busy || !validIndex}
+          onClick={() => void inspect({ headerIndex })}>Excel 선택 범위 가져오기</Button>
+      </div>
+      <p className="ss-excel__policy">Excel에서 연속된 셀 범위를 선택하세요. 범위의 첫 행을 1로 셉니다.
+        가져온 범위를 적용하면 Excel에서 선택을 바꿔도 같은 주소의 최신 값을 조회합니다.</p>
+      {result?.selection && <div className="ss-excel__branch">
+        <strong>{result.sheet}!{result.selection}</strong>
+        <ExcelColumnPicker key={result.id} result={result} busy={busy}
+          selectedHeader={selectedHeader} referencing={referencing} onSelectHeader={onSelectHeader} />
+      </div>}
       <div className="ss-excel__controls">
         <Button size="sm" disabled={loading || busy} onClick={() => void inspect()}>시트 확인</Button>
         <span className="ss-excel__policy">시트 하나를 펼쳐 조회할 열을 선택하세요. 적용 전에는 기존 범위를 유지합니다.</span>
@@ -657,11 +707,16 @@ function ExcelConversation({
 
   const approvedResult = confirming?.result;
   const approvedAction = approvedResult && excelActionLabels[approvedResult.filter_action ?? "chart"];
+  // AutoFilter starts at the chosen header, excluding any title rows above it.
+  const targetRange = approvedResult?.filter_action && approvedResult.header_row
+    ? approvedResult.selection?.replace(/\d+(?=:)/, String(approvedResult.header_row))
+    : approvedResult?.selection;
   return (
     <>
       {studioVisible && approvedResult?.sheet && approvedAction && (
         <ConfirmDialog tone="danger" title="Excel 변경 승인" confirmLabel={`승인 후 ${approvedAction}`}
-          message={<ExcelChangeDetails book={book.name} sheet={approvedResult.sheet} action={approvedAction}
+          message={<ExcelChangeDetails book={book.name}
+            sheet={targetRange ? `${approvedResult.sheet}!${targetRange}` : approvedResult.sheet} action={approvedAction}
             details={approvedResult.filter_action ? approvedResult.filter_description
               : approvedResult.chart === "bar" ? "막대 차트" : "선 차트"} />}
           onConfirm={applyResult} onClose={() => setConfirming(null)} />
@@ -745,7 +800,8 @@ function ExcelConversation({
                 <p>{result.filter_description}</p>
                 {result.filter_action === "filter" && (
                   <p className="ss-excel__policy">
-                    기존 필터를 교체합니다. 숫자를 텍스트로 저장한 셀 등은 Excel에서 적용한 결과가 미리보기와 다를 수 있습니다.
+                    {result.selection ? "같은 범위의 필터만 교체할 수 있습니다." : "기존 필터를 교체합니다."}
+                    {" "}숫자를 텍스트로 저장한 셀 등은 Excel에서 적용한 결과가 미리보기와 다를 수 있습니다.
                   </p>
                 )}
                 <Button size="sm" disabled={blocked || applied || !!tab.error || !!tab.changeError || !result.sheet}

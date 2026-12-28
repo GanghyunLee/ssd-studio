@@ -35,11 +35,15 @@ export function ExcelColumnPicker({ result, selectedHeader, busy, referencing, o
   const allMatches = new Set(checked);
   if (matches.length <= maxColumns) for (const col of matches) allMatches.add(col.address);
   const tooMany = matches.length > maxColumns || allMatches.size > maxColumns;
+  const allColumns = result.selection ? "범위 안의 모든 열" : "시트의 모든 열";
+  const applyLabel = checked.size ? `선택한 ${checked.size}개 열 사용`
+    : result.selection ? "이 범위 사용" : "이 헤더 사용";
 
   const apply = () => {
     const addresses = columns.filter(col => checked.has(col.address)).map(col => col.address);
     onSelectHeader({
       id: result.id, bookId: result.book_id, sheet, row,
+      ...(result.selection && { selection: result.selection }),
       ...(addresses.length && { addresses }),
     });
   };
@@ -79,13 +83,13 @@ export function ExcelColumnPicker({ result, selectedHeader, busy, referencing, o
     </div>}
     <div className="ss-excel__controls">
       <Button size="sm" variant="primary" disabled={busy || (!!same && !referencing)} onClick={apply}>
-        {checked.size ? "선택한 " + checked.size + "개 열 사용" : "이 헤더 사용"}
+        {applyLabel}
       </Button>
       <span className="ss-excel__policy">
         {referencing ? "이전 표를 참조 중입니다. 원본 범위를 적용하면 이전 표 참조가 꺼집니다."
-          : same ? (checked.size ? "적용됨 · 선택한 열만 조회합니다." : "적용됨 · 시트의 모든 열을 사용합니다.")
+          : same ? (checked.size ? "적용됨 · 선택한 열만 조회합니다." : `적용됨 · ${allColumns}을 사용합니다.`)
           : checked.size ? "아직 적용되지 않았습니다. 선택한 열 사용 버튼을 누르세요."
-            : "체크한 열이 없으면 시트의 모든 열을 사용합니다."}
+            : `체크한 열이 없으면 ${allColumns}을 사용합니다.`}
         {tooMany && " 최대 1,000개까지 선택할 수 있습니다."}
       </span>
     </div>

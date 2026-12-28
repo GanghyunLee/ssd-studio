@@ -30,6 +30,10 @@ class Inspect(_Selection):
         return self
 
 
+class InspectSelection(_Selection):
+    header_index: HeaderRow = 1
+
+
 class ApplyResult(_Selection):
     result_id: str = Field(min_length=1, max_length=128)
 
@@ -58,6 +62,10 @@ def excel_router(service: ExcelService) -> APIRouter:
             header_row=body.header_row,
         )
         return await service.plan(body.book_id, plan)
+
+    @router.post("/selection")
+    async def selection(body: InspectSelection) -> ExcelResult:
+        return await service.selection(body.book_id, body.header_index)
 
     @router.get("/results/{result_id}")
     async def result(

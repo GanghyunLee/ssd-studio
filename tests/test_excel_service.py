@@ -70,7 +70,18 @@ class FakeExcel:
         )
         return ExcelLayout(self.top, self.left, self.top + len(self.data) - 1, row, headers)
 
-    def headers(self, book_id: str, sheet: str, *, header_row: int | None = None) -> ExcelLayout:
+    def selection(self, book_id: str, header_index: int) -> tuple[str, object, ExcelLayout]:
+        raise AssertionError("Sheet queries must not inspect the current selection")
+
+    def headers(
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        selection: str | None = None,
+    ) -> ExcelLayout:
+        assert selection is None
         self.record("headers", book_id, sheet)
         return self.layout(header_row)
 
@@ -80,8 +91,10 @@ class FakeExcel:
         sheet: str,
         *,
         header_row: int | None = None,
+        selection: str | None = None,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
+        assert selection is None
         self.record("read", book_id, sheet)
         layout = self.layout(header_row)
         start = layout.header_row - layout.top + 1 if layout.header_row else 0

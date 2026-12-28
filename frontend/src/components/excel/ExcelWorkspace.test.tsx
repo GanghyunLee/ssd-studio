@@ -58,6 +58,57 @@ describe("Excel Studio", () => {
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
   });
 
+  it("previews the Excel selection and applies the chosen relative header only on confirmation", async () => {
+    useFixtureWorkspace();
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`POST ${base}/selection`]: ({ body }: { body: { header_index: number } }) => {
+        const index = body.header_index;
+        return {
+          id: `selection-${index}`, book_id: "first", sheet: "Sales", selection: "C5:D20",
+          columns: ["열 이름", "주소"], header_row: index ? 4 + index : 0,
+          rows: [[index ? "Name" : "", "C"], [index ? "Amount" : "", "D"]], total: 2, chart: null,
+        };
+      },
+    } });
+    const book = await openExcel(user);
+    await user.click(screen.getByText("시트·헤더 확인", { selector: "summary" }));
+    const capture = screen.getByRole("button", { name: "Excel 선택 범위 가져오기" });
+    const mode = screen.getByRole("combobox", { name: "선택 범위 헤더" });
+    await user.click(capture);
+    expect(await screen.findByText("Sales!C5:D20")).toBeVisible();
+    expect(screen.getByText(/헤더 5행/)).toBeVisible();
+    expect(screen.queryByText(/선택 범위 · Sales/)).toBeNull();
+    await user.selectOptions(mode, "relative");
+    expect(screen.queryByRole("button", { name: "이 범위 사용" })).toBeNull();
+    const row = screen.getByRole("textbox", { name: "범위 내 행 번호" });
+    for (const invalid of ["", "0", "1.5", "1048577"]) {
+      fireEvent.change(row, { target: { value: invalid } });
+      expect(capture).toBeDisabled();
+    }
+    await user.clear(row);
+    row.focus();
+    await user.keyboard("2");
+    expect(row).toHaveValue("2");
+    expect(capture).toBeEnabled();
+    await user.click(capture);
+    await user.click(await screen.findByRole("checkbox", { name: "D열 · Amount" }));
+    await user.click(screen.getByRole("button", { name: "선택한 1개 열 사용" }));
+    const applied = screen.getByText("선택 범위 · Sales!C5:D20 · 헤더 6행");
+    await user.selectOptions(mode, "none");
+    await user.click(capture);
+    expect(await screen.findByRole("checkbox", { name: "C열" })).toBeVisible();
+    expect(applied).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "이 범위 사용" }));
+    expect(screen.getByText("선택 범위 · Sales!C5:D20 · 헤더 없음")).toBeVisible();
+    expect(calls.filter(({ path }) => path === `${base}/selection`).map(({ body }) => body))
+      .toEqual([1, 2, 0].map(header_index => ({ book_id: "first", header_index })));
+    expect(calls.some(({ method, path }) => method === "POST" && path.startsWith("/excel-agent/"))).toBe(false);
+    await user.selectOptions(book, "second");
+    expect(screen.queryByRole("button", { name: "범위 선택 해제" })).toBeNull();
+  });
+
   it("inspects sheet headers without model requests even when a provider is available", async () => {
     useFixtureWorkspace();
     const user = userEvent.setup();
@@ -177,6 +228,7 @@ describe("Excel Studio", () => {
       ),
       [`GET ${base}/results/result1`]: {
         id: "result1", book_id: "first", sheet: "Summary", columns: ["Amount"], rows: [[20]],
+        selection: "A2:D30", header_row: 3,
         total: 24, chart: null, filter_action: "filter", filter_description: "Amount > 10", can_reference: true,
       },
       [`GET ${base}/results/intermediate`]: () => intermediate,
@@ -264,7 +316,7 @@ describe("Excel Studio", () => {
     const filterDialog = within(screen.getByRole("dialog", { name: "Excel 변경 승인" }));
     expect(filterDialog.getByRole("button", { name: "취소" })).toHaveFocus();
     expect(filterDialog.getByText("Pilot.xlsx")).toBeVisible();
-    expect(filterDialog.getByText("Summary")).toBeVisible();
+    expect(filterDialog.getByText("Summary!A3:D30")).toBeVisible();
     expect(filterDialog.getByText("Amount > 10")).toBeVisible();
     expect(filterDialog.getByText(/Studio는 변경 사항을 저장하지 않습니다/)).toHaveTextContent("Excel 자동 저장이 켜져 있으면");
     expect(calls.some(({ path }) => path === `${base}/filter`)).toBe(false);

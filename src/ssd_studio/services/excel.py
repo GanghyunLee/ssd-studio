@@ -52,8 +52,14 @@ class ExcelPort(Protocol):
     def books(self) -> list[dict[str, str]]: ...
     def sheets(self, book_id: str) -> list[str]: ...
     def sheet_identity(self, book_id: str, sheet: str) -> object: ...
+    def selection(self, book_id: str, header_index: int) -> tuple[str, object, ExcelLayout]: ...
     def headers(
-        self, book_id: str, sheet: str, *, header_row: int | None = None
+        self,
+        book_id: str,
+        sheet: str,
+        *,
+        header_row: int | None = None,
+        selection: str | None = None,
     ) -> ExcelLayout: ...
     def read(
         self,
@@ -61,6 +67,7 @@ class ExcelPort(Protocol):
         sheet: str,
         *,
         header_row: int | None = None,
+        selection: str | None = None,
         cancelled: Event | None = None,
     ) -> ExcelGrid: ...
     def filter(
@@ -224,6 +231,7 @@ class ExcelResult(BaseModel):
     columns: list[str]
     column_addresses: list[str | None] = Field(default_factory=list)
     header_row: int | None = None
+    selection: str | None = None
     rows: list[list[Cell]]
     total: int
     offset: int = 0
@@ -393,11 +401,8 @@ def _sheet_rows(
             needed.update(resolve(fields, c.ref) for c in group)
         indices = sorted(needed)
         # Only columns inside the known data boundaries survive blank-edge trimming for sure.
-        if (
-            named
-            and 0 < len(indices) < width
-            and named[0] <= indices[0]
-            and indices[-1] <= named[-1]
+        if 0 < len(indices) < width and (
+            grid.layout.selection or (named and named[0] <= indices[0] and indices[-1] <= named[-1])
         ):
             blank_matches = all(c.matches(None) for c in plan.conditions) and (
                 not plan.any_of or any(all(c.matches(None) for c in group) for group in plan.any_of)
@@ -413,7 +418,7 @@ def _sheet_rows(
             if any(v is not None for v in row):
                 yield row
 
-    if fields[0].name and fields[-1].name:
+    if grid.layout.selection or (fields[0].name and fields[-1].name):
         return fields, validated()
 
     # Blank edge headers may still have data in the last block. Scan once and
@@ -462,6 +467,23 @@ def _describe_conditions(plan: ExcelPlan) -> str:
     return " 그리고 ".join(clauses)
 
 
+def _column_preview(
+    book_id: str, sheet: str, layout: ExcelLayout, fields: list[Column]
+) -> _Preview:
+    return _Preview(
+        ExcelResult(
+            book_id=book_id,
+            sheet=sheet,
+            header_row=layout.header_row,
+            selection=layout.selection,
+            columns=["열 이름", "주소"],
+            rows=[[field.name, field.address] for field in fields],
+            total=len(fields),
+        ),
+        layout,
+    )
+
+
 def _preview(
     port: ExcelPort,
     book_id: str,
@@ -472,12 +494,14 @@ def _preview(
     pinned: ExcelLayout | None,
 ) -> _Preview:
     sheet = plan.sheet
+    selection = pinned.selection if pinned else None
     if sheet is None:
         sheets = [previous.result.sheet] if previous else port.sheets(book_id)
         return _Preview(
             ExcelResult(
                 book_id=book_id,
                 sheet=None,
+                selection=previous.result.selection if previous else None,
                 columns=["시트"],
                 rows=[[name] for name in sheets[:MAX_ROWS]],
                 total=len(sheets),
@@ -497,11 +521,13 @@ def _preview(
             previous.table.read(cancelled=cancelled) if previous.table else previous.result.rows
         )
     elif plan.action == "columns":
-        layout = port.headers(book_id, sheet, header_row=plan.header_row)
+        layout = port.headers(book_id, sheet, header_row=plan.header_row, selection=selection)
         fields = _columns(layout)
         sources = []
     else:
-        grid = port.read(book_id, sheet, header_row=plan.header_row, cancelled=cancelled)
+        grid = port.read(
+            book_id, sheet, header_row=plan.header_row, selection=selection, cancelled=cancelled
+        )
         layout = grid.layout
         if pinned and layout != pinned:
             raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
@@ -514,17 +540,7 @@ def _preview(
             fields = [fields[i] for i in scope]
         if plan.range:
             fields = [fields[i] for i in project_indices(fields, plan.range, [])]
-        return _Preview(
-            ExcelResult(
-                book_id=book_id,
-                sheet=sheet,
-                header_row=layout.header_row,
-                columns=["열 이름", "주소"],
-                rows=[[field.name, field.address] for field in fields],
-                total=len(fields),
-            ),
-            layout,
-        )
+        return _column_preview(book_id, sheet, layout, fields)
     checks = [(resolve(fields, c.ref), c) for c in plan.conditions]
     alternatives = [[(resolve(fields, c.ref), c) for c in group] for group in plan.any_of]
     if plan.action == "filter" and len({i for i, _ in checks}) != len(checks):
@@ -561,6 +577,7 @@ def _preview(
         columns=[field.name for field in columns],
         column_addresses=[field.address for field in columns],
         header_row=layout.header_row,
+        selection=layout.selection,
         rows=visible,
         total=table.total if table else len(visible),
         page_size=table.page_size if table else None,
@@ -628,6 +645,18 @@ class ExcelService:
     async def books(self) -> list[dict[str, str]]:
         return await self._call(lambda port: port.books())
 
+    async def selection(self, book_id: str, header_index: int = 1) -> ExcelResult:
+        def inspect(port: ExcelPort) -> ExcelResult:
+            sheet, identity, layout = port.selection(book_id, header_index)
+            if not layout.selection or port.sheet_identity(book_id, sheet) != identity:
+                raise ConflictError("선택한 시트가 변경됐습니다. 범위를 다시 가져오세요.")
+            preview = _column_preview(book_id, sheet, layout, _columns(layout))
+            preview.is_sheet_header = True
+            preview.sheet_identity = identity
+            return self._cache(preview)
+
+        return await self._call(inspect)
+
     async def plan(
         self,
         book_id: str,
@@ -672,8 +701,15 @@ class ExcelService:
                 row = header.layout.header_row
                 if plan.header_row is not None and plan.header_row != row:
                     raise InvalidRequestError("선택한 헤더의 행 번호와 다릅니다.")
-                if not row and plan.action in ("filter", "clear_filter"):
-                    raise InvalidRequestError("헤더가 없는 표에는 Excel 필터를 적용할 수 없습니다.")
+                if plan.action in ("filter", "clear_filter"):
+                    if not row:
+                        raise InvalidRequestError(
+                            "헤더가 없는 표에는 Excel 필터를 적용할 수 없습니다."
+                        )
+                    if header.layout.selection and row == header.layout.bottom:
+                        raise InvalidRequestError(
+                            "필터를 적용하려면 헤더 아래 데이터 행을 선택하세요."
+                        )
                 if plan.sheet is not None:
                     effective = plan.model_copy(update={"header_row": row})
             if previous:
@@ -695,7 +731,13 @@ class ExcelService:
                 and header.layout
                 and pin
                 and plan.action != "columns"
-                and port.headers(book_id, pin, header_row=header.layout.header_row) != header.layout
+                and port.headers(
+                    book_id,
+                    pin,
+                    header_row=header.layout.header_row,
+                    selection=header.layout.selection,
+                )
+                != header.layout
             ):
                 raise ConflictError("선택한 헤더나 범위가 변경됐습니다. 헤더를 다시 확인하세요.")
             # For a sheet listing both kinds of source pin the list to one sheet.
@@ -719,17 +761,20 @@ class ExcelService:
                 raise UnavailableError("Excel 조회를 취소했습니다.")
             if plan.requests_change:
                 preview.auto_run = run
-            cache = self._results if preview.result.can_reference else self._metadata
-            cache[preview.result.id] = preview
-            if len(cache) > MAX_RESULTS:
-                cache.popitem(last=False)
-            return preview.result.model_copy(deep=True)
+            return self._cache(preview)
 
         try:
             return await self._call(prepare)
         except asyncio.CancelledError:
             cancelled.set()
             raise
+
+    def _cache(self, preview: _Preview) -> ExcelResult:
+        cache = self._results if preview.result.can_reference else self._metadata
+        cache[preview.result.id] = preview
+        if len(cache) > MAX_RESULTS:
+            cache.popitem(last=False)
+        return preview.result.model_copy(deep=True)
 
     def _get(self, result_id: str) -> _Preview:
         cache = self._metadata if result_id in self._metadata else self._results
@@ -770,7 +815,10 @@ class ExcelService:
             layout = preview.layout
             if (
                 layout is None
-                or port.headers(book_id, sheet, header_row=layout.header_row) != layout
+                or port.headers(
+                    book_id, sheet, header_row=layout.header_row, selection=layout.selection
+                )
+                != layout
             ):
                 raise ConflictError("범위 또는 열이 변경됐습니다. 다시 요청하세요.")
             # COM 실패는 일부 변경이 이미 반영됐을 수도 있어 재전송하지 않는다.
