@@ -373,6 +373,7 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
   const whole = Array.from(picks.values()).filter(pick => pick.columns === null).length;
   const nodes = books?.map(renderBook).filter(Boolean);
   return <div className="ss-excel__explorer">
+    <p className="ss-excel__policy">자동화와 반출이 허용된 문서만 열어 두세요.</p>
     <Button size="sm" aria-label="열린 통합 문서 새로 고침" icon={<RefreshCw size={14} />}
       disabled={disabled} onClick={refresh}>{books ? "새로 고침" : "열린 문서 찾기"}</Button>
     <input type="search" className="ss-input" placeholder="문서·시트·열 이름 또는 주소"

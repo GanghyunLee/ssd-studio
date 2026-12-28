@@ -58,6 +58,20 @@ async function selectExcelProvider(user: ReturnType<typeof userEvent.setup>, tab
 }
 
 describe("Excel Studio", () => {
+  it("shows data sharing and header guidance before looking up open workbooks", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<AppShell />, { routes });
+    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    expect(calls.some(({ path }) => path === `${base}/books`)).toBe(false);
+    const explorer = within(screen.getByRole("complementary", { name: "Excel 탐색기" }));
+    expect(explorer.getByText("자동화와 반출이 허용된 문서만 열어 두세요.")).toBeVisible();
+    const notice = screen.getByText(/에이전트에게 열려 있는 Excel 문서의 데이터 조회, 필터 적용, 차트 삽입을 요청하세요/);
+    expect(notice).toBeVisible();
+    expect(notice).toHaveTextContent("질문과 시트 이름, 열 이름이 모델에 전달될 수 있으니 보안에 유의하세요.");
+    expect(notice).toHaveTextContent("헤더가 없으면 데이터가 열 이름으로 전달될 수 있습니다.");
+    expect(notice).toHaveTextContent("탐색기에서 시트 선택 → ‘헤더 없음’ → ‘헤더 확인’ → 필요한 열 다시 선택 → ‘범위 적용’ 순으로 진행하세요.");
+  });
+
   it("shows the policy error when finding open workbooks is disabled", async () => {
     const user = userEvent.setup();
     const message = "서버 시작 설정에서 Excel 자동화가 차단되어 있습니다 (SSD_STUDIO_EXCEL_AUTOMATION).";
@@ -76,6 +90,8 @@ describe("Excel Studio", () => {
     const { calls } = renderStudio(<AppShell />, { routes });
     const book = await openExcel(user);
     const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    const explorer = within(screen.getByRole("complementary", { name: "Excel 탐색기" }));
+    expect(explorer.getByText("자동화와 반출이 허용된 문서만 열어 두세요.")).toBeVisible();
     const permission = screen.getByRole("combobox", { name: "Excel 변경 권한" });
     await user.selectOptions(permission, "auto");
     composer.focus();
@@ -283,7 +299,6 @@ describe("Excel Studio", () => {
     expect(calls.some(({ path }) => path === `${base}/books`)).toBe(false);
     const book = await openExcel(user, false);
     expect(inspect).not.toHaveBeenCalled();
-    expect(screen.getByText(/시트명·열 이름은 모델에 전달/)).toBeVisible();
     await user.click(screen.getByRole("button", { name: "Pilot.xlsx 펼치기" }));
     const sheet = await screen.findByRole("checkbox", { name: "Summary" });
     expect(sheet).not.toBeChecked();
