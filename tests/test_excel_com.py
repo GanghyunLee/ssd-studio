@@ -8,11 +8,12 @@ from unittest.mock import MagicMock, Mock, PropertyMock
 
 import pytest
 
-from ssd_studio.errors import ConflictError, InvalidRequestError
+from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError
 from ssd_studio.services import excel_com
 from ssd_studio.services.excel import Condition, ExcelPlan, ExcelService
 from ssd_studio.services.excel_columns import MAX_COLUMN, column_letter, column_number
 from ssd_studio.services.excel_com import ExcelGrid, ExcelLayout
+from ssd_studio.services.excel_scope import SheetPick
 
 LAYOUT = ExcelLayout(1, 1, 10, 1, ("Name", "Price"))
 
@@ -69,7 +70,7 @@ def workbook(*sheets: object) -> SimpleNamespace:
 
 def test_distinct_instances_and_closed_workbook(windows: Mock) -> None:
     a = SimpleNamespace(
-        key=object(), Workbooks=[workbook(SimpleNamespace(Name="First", Visible=-1))]
+        key=object(), Workbooks=[workbook(SimpleNamespace(Name="First", Visible=-1, key=object()))]
     )
     b = SimpleNamespace(
         key=object(), Workbooks=[workbook(SimpleNamespace(Name="Second", Visible=-1))]
@@ -261,6 +262,22 @@ def _grid(*data: tuple[object, ...]) -> Mock:
     return ws
 
 
+def _mock_selection_blocks(ws: Mock, area: Mock, address: str, allowed: set[int]) -> None:
+    area.Cells.Item.side_effect = lambda row, col: (row, col)
+
+    def block(first: str | tuple[int, int], last: tuple[int, int] | None = None) -> object:
+        if isinstance(first, str):
+            assert first == address and last is None
+            return area
+        assert last is not None
+        assert set(range(first[1], last[1] + 1)) <= allowed
+        return SimpleNamespace(
+            Value2=tuple(row[first[1] - 1 : last[1]] for row in area.Value2[first[0] - 1 : last[0]])
+        )
+
+    ws.Range.side_effect = block
+
+
 def test_column_letters_round_trip_across_entire_worksheet() -> None:
     assert [column_letter(i) for i in (1, 26, 27, 702, 703, MAX_COLUMN)] == [
         "A",
@@ -285,7 +302,7 @@ async def test_selection_pins_only_the_rectangle_and_uses_relative_headers(
     area = _grid(*data).UsedRange
     area.Worksheet = ws
     window.Selection = area
-    ws.Range.side_effect = {"C4:E6": area}.__getitem__
+    _mock_selection_blocks(ws, area, "C4:E6", {2})
     service = ExcelService(lambda: client)
     try:
         header = await service.selection(key, index)
@@ -861,3 +878,104 @@ def test_undo_chart_only_matches_unmodified_original(windows: Mock) -> None:
     shape.Delete.assert_called_once_with()
     other.Delete.assert_not_called()
     assert not ws.Parent.mock_calls
+
+
+async def test_two_selections_reheader_and_query_fixed_addresses(windows: Mock) -> None:
+    a = _grid(("Secret",), ("outside",))
+    b = _grid(("Secret",), ("outside",))
+    client, key = setup_sheet(windows, a)
+    book = windows.applications.return_value[0].Workbooks[0]
+    b.Name, b.Visible, b.key = "History", -1, object()
+    book.Worksheets = (a, b)
+    left = _grid(("Title", None, None), ("Model", "Hidden", "Amount"), ("AA", 33, 10)).UsedRange
+    right = _grid(("Amount", "Model"), (20, "AA")).UsedRange
+    right.Row, right.Column = 8, 1
+    left.Worksheet, right.Worksheet = a, b
+    _mock_selection_blocks(a, left, "C4:E6", {1, 3})
+    b.Range.side_effect = {"A8:B9": right}.__getitem__
+    service = ExcelService(lambda: client)
+    try:
+        window = book.Windows[0]
+        window.Selection = left
+        first = await service.selection(key)
+        window.Selection = right
+        second = await service.selection(key)
+        header = await service.inspect_header(key, "Data", 2, first.id)
+        assert header.selection == "C4:E6" and header.header_row == 5
+        assert second.selection == "A8:B9" and second.header_row == 8
+        window.Selection = a.UsedRange
+        scope = await service.create_scope(
+            key,
+            [
+                SheetPick(sheet="Data", header_id=header.id, columns=["C", "E"]),
+                SheetPick(sheet="History", header_id=second.id, columns=None),
+            ],
+        )
+        windows.applications.reset_mock()
+        listing = await service.plan(key, ExcelPlan(action="sheets"), scope_id=scope)
+        assert listing.rows == [["Data"], ["History"]]
+        windows.applications.assert_called_once()
+        left.Value2 = (*left.Value2[:2], ("AA", 50, 42))
+        plan = ExcelPlan(
+            action="query",
+            sheets=["Data", "History"],
+            columns=["Model", "Amount"],
+            conditions=[Condition(column="Model", op="eq", value="AA")],
+        )
+        result = await service.plan(key, plan, scope_id=scope)
+        assert result.rows == [["Data", "AA", 42], ["History", "AA", 20]]
+        assert result.column_addresses == [None, None, None]
+        assert a.UsedRange.Rows.Item.call_count == b.UsedRange.Rows.Item.call_count == 0
+        with pytest.raises(InvalidRequestError):
+            await service.plan(
+                key, ExcelPlan(action="query", sheet="Data", range="D"), scope_id=scope
+            )
+        book.Worksheets = (a, SimpleNamespace(Name="History", Visible=-1, key=object()))
+        with pytest.raises(ConflictError):
+            await service.plan(key, plan, scope_id=scope)
+        windows.applications.return_value[0].Workbooks = [workbook(a, b)]
+        with pytest.raises(UnavailableError, match="열린 통합 문서"):
+            await service.plan(key, plan, scope_id=scope)
+    finally:
+        await service.aclose()
+
+
+def test_sheet_replaced_between_listing_and_first_header_read(windows: Mock) -> None:
+    original = _grid(("Visible",), (1,))
+    client, book_id = setup_sheet(windows, original)
+    assert client.sheets(book_id) == ["Data"]
+    replacement = _grid(("Private",), (2,))
+    replacement.Name, replacement.Visible, replacement.key = "Data", -1, object()
+    windows.applications.return_value[0].Workbooks[0].Worksheets = (replacement,)
+    with pytest.raises(RuntimeError, match="교체"):
+        client.headers(book_id, "Data")
+    replacement.UsedRange.Rows.Item.assert_not_called()
+    assert client.sheets(book_id) == ["Data"]
+    assert client.headers(book_id, "Data", header_row=4).headers == ("Private",)
+    client.close()
+
+
+async def test_refresh_in_second_tab_cannot_rebind_old_draft(windows: Mock) -> None:
+    client, key = setup_sheet(windows, _grid(("Name",), ("old",)))
+    service = ExcelService(lambda: client)
+    try:
+        listing = ExcelPlan(action="sheets")
+        old = await service.plan(key, listing)
+        replacement = _grid(("Name",), ("new",))
+        replacement.Name, replacement.Visible, replacement.key = "Data", -1, object()
+        windows.applications.return_value[0].Workbooks[0].Worksheets = (replacement,)
+        current = await service.plan(key, listing)
+        pick = SheetPick(sheet="Data", header_id=None, columns=None, catalog_id=old.id)
+        with pytest.raises(ConflictError, match="교체"):
+            await service.create_scope(key, [pick])
+        replacement.UsedRange.Rows.Item.assert_not_called()
+        new_header = await service.plan(
+            key, ExcelPlan(action="columns", sheet="Data", header_row=4)
+        )
+        with pytest.raises(ConflictError):
+            await service.create_scope(key, [pick.model_copy(update={"header_id": new_header.id})])
+        assert await service.create_scope(
+            key, [pick.model_copy(update={"catalog_id": current.id, "header_id": new_header.id})]
+        )
+    finally:
+        await service.aclose()

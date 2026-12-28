@@ -52,6 +52,7 @@ def _layout(
     *,
     selected: bool = False,
     read_data: bool = False,
+    restricted: bool = False,
     cancelled: Event | None = None,
 ) -> ExcelGrid:
     top, left = int(used.Row), int(used.Column)
@@ -62,7 +63,7 @@ def _layout(
     if header_row is not None and header_row != 0 and not top <= header_row <= bottom:
         raise _ExcelError("헤더 행 번호가 사용 범위를 벗어났습니다.")
     small = height * width <= _BLOCK_CELLS and width <= 1_000
-    values = _matrix(used.Value2) if read_data and small else None
+    values = _matrix(used.Value2) if read_data and small and not restricted else None
     if values is not None and (len(values) != height or any(len(r) != width for r in values)):
         raise _ExcelError("사용 범위의 셀을 모두 읽을 수 없습니다.")
 
@@ -426,6 +427,7 @@ class ExcelCom:
     @_guard
     def __init__(self) -> None:
         self._books: dict[str, Any] = {}
+        self._catalog: dict[str, dict[str, object]] = {}
         self._windows = _Windows()
 
     def _visible_books(self) -> Iterable[tuple[Any, Any]]:
@@ -455,6 +457,7 @@ class ExcelCom:
             if counts[name.casefold()] > 1:
                 name = f"{name} (창 {win.Hwnd})"
             entries.append({"id": token, "name": name})
+        self._catalog = {k: v for k, v in self._catalog.items() if k in current}
         self._books = current
         return entries
 
@@ -464,12 +467,15 @@ class ExcelCom:
             for book, _ in self._visible_books():
                 if self._windows.identity(book) == key:
                     return book
+            self._catalog.pop(book_id, None)
             del self._books[book_id]
         raise _ExcelError("열린 통합 문서를 다시 선택하세요.")
 
     @_guard
     def sheets(self, book_id: str) -> list[str]:
-        return [ws.Name for ws in self._visible_sheets(book_id)]
+        catalog = {ws.Name: self._windows.identity(ws) for ws in self._visible_sheets(book_id)}
+        self._catalog[book_id] = catalog
+        return list(catalog)
 
     def _visible_sheets(self, book_id: str) -> Iterable[Any]:
         for ws in self._book(book_id).Worksheets:
@@ -478,10 +484,29 @@ class ExcelCom:
                 yield ws
 
     def _sheet(self, book_id: str, sheet: str) -> Any:
-        for ws in self._visible_sheets(book_id):
-            if ws.Name == sheet:
-                return ws
+        return self._lookup(self._book(book_id).Worksheets, book_id, sheet)
+
+    def _lookup(self, sheets: Any, book_id: str, sheet: str) -> Any:
+        # Index by name on Excel. Always check exact spelling and visibility.
+        candidates = (sheets.Item(sheet),) if hasattr(sheets, "Item") else sheets
+        for ws in candidates:
+            if ws.Name != sheet or ws.Visible != _XL_SHEET_VISIBLE:
+                continue
+            previous = self._catalog.get(book_id, {}).get(sheet)
+            if previous is not None and previous != self._windows.identity(ws):
+                raise _ExcelError("시트가 교체됐습니다. 문서 목록을 새로 고치세요.")
+            return ws
         raise _ExcelError("시트를 찾을 수 없습니다.")
+
+    @_guard
+    def sheet_identities(self, book_id: str, names: list[str], cancelled: Event) -> list[object]:
+        sheets = self._book(book_id).Worksheets
+        identities: list[object] = []
+        for name in names:
+            if cancelled.is_set():
+                raise _ExcelError("Excel 조회를 취소했습니다.")
+            identities.append(self._windows.identity(self._lookup(sheets, book_id, name)))
+        return identities
 
     @_guard
     def sheet_identity(self, book_id: str, sheet: str) -> object:
@@ -527,8 +552,13 @@ class ExcelCom:
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        header_index: int | None = None,
     ) -> ExcelLayout:
         used = _source_range(self._sheet(book_id, sheet), selection)
+        if header_index is not None:
+            if header_row is not None or not 0 <= header_index <= used.Rows.Count:
+                raise _ExcelError("헤더 행이 범위를 벗어났습니다.")
+            header_row = used.Row + header_index - 1 if header_index else 0
         return _layout(used, header_row, selected=selection is not None).layout
 
     @_guard
@@ -539,11 +569,17 @@ class ExcelCom:
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        restricted: bool = False,
         cancelled: Event | None = None,
     ) -> ExcelGrid:
         used = _source_range(self._sheet(book_id, sheet), selection)
         return _layout(
-            used, header_row, selected=selection is not None, read_data=True, cancelled=cancelled
+            used,
+            header_row,
+            selected=selection is not None,
+            read_data=True,
+            restricted=restricted,
+            cancelled=cancelled,
         )
 
     @_guard
@@ -663,5 +699,6 @@ class ExcelCom:
 
     @_guard
     def close(self) -> None:
+        self._catalog.clear()
         self._books.clear()
         self._windows.close()

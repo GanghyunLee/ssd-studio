@@ -17,7 +17,7 @@ import { DbLibrary, type DbHistoryItem } from "./DbLibrary";
 import { DbMarkdown } from "./DbMarkdown";
 import { DbParameters, parameterNames, queryParameters, type DbParametersMap } from "./DbParameters";
 import { DbResultTable } from "./DbResultTable";
-import { DbDock } from "./DbDock";
+import { StudioDock } from "../ui/StudioDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
 import { DbTabs, fitsResultBudget, useDbTabs } from "./DbTabs";
@@ -370,7 +370,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
 
   return (
     <>
-      <DbDock inspector={(expanded) => <>
+      <StudioDock title="DB 탐색기" label="데이터베이스 탐색" inspector={(expanded) => <>
           <DbSchemaPanel visible={active && expanded} sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
             candidates={candidates?.key === key ? candidates.page : undefined}
             scopeLocked={exportJob.busy} scoped={source.oracle_scoped}
@@ -436,7 +436,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
             active={active} executedSql={result.executedSql} edited={result.edited}
             others={others} />}
         </div>
-      </DbDock>
+      </StudioDock>
       {active && operation === "export" && <DbExportDialog source={source} label={label} table={exportTable} sql={sql} parameters={exportValues}
         workspacePath={workspace.prunable ? "" : workspace.path} initialFormat={exportTable ? undefined : draft?.export_format}
         onClose={() => updateOperation(null)} onStartError={exportJob.reload} onStarted={(job) => {

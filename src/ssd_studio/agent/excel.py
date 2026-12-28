@@ -69,15 +69,19 @@ class ExcelTool(Tool[ExcelPlan]):
     timeout: ClassVar[float | None] = 300.0
     description = (
         "Preview sheets, columns, query, filter, clear_filter or chart. Give exact sheet except "
-        "for sheets. Set show_metadata only when the user asks to see the sheet list or "
+        "for sheets. For query or chart across sheets use sheets instead of sheet, exact "
+        "common names only. Multi-sheet charts use one aggregate per sheet without group_by. "
+        "For insertion from combined data require target_sheet. Set show_metadata only "
+        "when the user asks to see the sheet list or "
         "column mapping. conditions are AND. any_of is an OR of AND groups for query/chart. "
         "Use numbers for ordering and one condition per Excel filter column. "
         "For a Markdown report use query with document_title. "
         "Project range (A:Z or B,D) then columns. Strings are exact names, {address:'D'} "
         "is an absolute worksheet column. Conditions use column OR address. "
-        "header_row: omit for auto, 0 for no header. For bar/line chart select two columns "
+        "Omit header_row to use the fixed header. For bar/line chart select two columns "
         "[category, number]. For aggregation omit columns and give aggregate, group_by "
-        "(required for charts), and numeric measure (omit for count). Max 100 chart points. "
+        "(required for single-sheet charts), and numeric measure (omit for count). "
+        "Max 100 chart points. "
         "Set insert_chart only for an explicit request to insert a chart into Excel."
     )
     capabilities: ClassVar = frozenset({"studio.excel.preview"})
@@ -103,15 +107,26 @@ class ExcelTool(Tool[ExcelPlan]):
             not isinstance(scope, list) or not all(isinstance(item, str) for item in scope)
         ):
             raise ToolError("조회할 열을 다시 선택하세요.")
-        if args.header_row and not header_id:
-            raise ToolError(
-                "특정 행은 '시트·헤더 확인'에서 열을 확인한 뒤 '이 헤더 사용'을 선택하세요."
-            )
+        scope_id = ctx.run_client_context.get("excel_scope_id")
+        if scope_id is None and "excel_scope_id" in ctx.run_client_context:
+            raise ToolError("조회 범위를 다시 적용하세요.")
+        if scope_id is not None and (not isinstance(scope_id, str) or not scope_id):
+            raise ToolError("조회 범위를 다시 적용하세요.")
+        if not scope_id and not header_id and not source_id:
+            raise ToolError("Excel 탐색기에서 조회 범위를 적용하세요.")
+        if args.header_row and not header_id and not scope_id:
+            raise ToolError("Excel 탐색기에서 헤더를 확인한 뒤 범위를 적용하세요.")
         run = ExcelRun(ctx.session_id, ctx.run_id) if self.supports_auto_apply else None
         started = time.monotonic()
         try:
             result = await self.service.plan(
-                book_id, args, source_id=source_id, header_id=header_id, column_scope=scope, run=run
+                book_id,
+                args,
+                scope_id=scope_id,
+                source_id=source_id,
+                header_id=header_id,
+                column_scope=scope,
+                run=run,
             )
         except asyncio.CancelledError:
             _LOG.info(
@@ -127,9 +142,13 @@ class ExcelTool(Tool[ExcelPlan]):
             "result_id": result.id,
             "preview": args.action,
         }
+        if result.target_sheet:
+            summary["target_sheet"] = result.target_sheet
         if args.requests_change:
             summary["change"] = True
-        if scope is not None:
+        if result.restricted_columns is not None:
+            summary["restricted_columns"] = result.restricted_columns
+        elif scope is not None:
             summary["restricted_columns"] = len(scope)
         if args.action in ("sheets", "columns"):
             if result.selection:
@@ -140,7 +159,7 @@ class ExcelTool(Tool[ExcelPlan]):
             names: list[str] = []
             addresses: list[str | None] = []
             remaining = 12_000
-            for row in result.rows:
+            for row in result.rows[args.offset :]:
                 name = str(row[0])
                 remaining -= len(json.dumps(name, ensure_ascii=False)) + 2
                 if args.action == "columns":
@@ -155,8 +174,10 @@ class ExcelTool(Tool[ExcelPlan]):
             if args.action == "columns":
                 summary["addresses"] = addresses
                 summary["header_row"] = result.header_row
-            if len(names) < result.total:
+            if args.offset + len(names) < result.total:
                 summary["truncated"] = True
+                if args.action == "sheets":
+                    summary["next_offset"] = args.offset + len(names)
         else:
             summary.update(
                 _data_summary(

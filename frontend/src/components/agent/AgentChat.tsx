@@ -92,8 +92,7 @@ export interface AgentChatProps {
     bookId: string;
     shareValues?: boolean;
     sourceId?: string;
-    headerId?: string;
-    columnScope?: string[];
+    scopeId: string;
     permission: ExcelPermission;
     updating?: boolean;
     onResult: (result: ExcelToolResult, runId: string) => void;
@@ -302,11 +301,8 @@ export function AgentChat({
     if (excel) return {
       excel_book_id: excel.bookId,
       ...(excel.shareValues && { excel_share_values: true }),
-      ...(excel.sourceId ? { excel_source_id: excel.sourceId }
-        : excel.headerId ? {
-          excel_header_id: excel.headerId,
-          ...(excel.columnScope && { excel_column_scope: excel.columnScope }),
-        } : {}),
+      excel_scope_id: excel.scopeId,
+      ...(excel.sourceId && { excel_source_id: excel.sourceId }),
     };
     if (pcBlocked) throw new Error("대상 PC를 다시 선택하거나 PC 선택을 종료하세요.");
     if (!pcTargets && targetGroup) requireSavedGroup(workspace.id, targetGroup);
@@ -502,6 +498,7 @@ export function AgentChat({
         modelId={runtime.options.model ?? (runtime.status === "unsupported" ? null : runtime.selection.model)}
         getRunOptions={isolated || isCodex ? () => {
           excelApproval.current = null;
+          if (excel?.updating) throw new Error("Excel 작업이 끝난 뒤 다시 시도하세요.");
           if (db && !db.canSend()) throw new Error("SQL 검토 또는 실행이 끝난 뒤 다시 시도하세요.");
           const options = { ...(runtime.requestOptions() ?? runtime.options), permission_mode: null };
           if (isCodex || provider.kind === "claude") {

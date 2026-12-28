@@ -4,7 +4,7 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { DbColumns, DbIndexes, DbSchema } from "../../api/studio";
 import { jsonResponse, renderStudio } from "../../test/harness";
-import { DbDock } from "./DbDock";
+import { StudioDock } from "../ui/StudioDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 
 const schema = "/api/studio/db/schema";
@@ -48,7 +48,7 @@ describe("DB schema browser", () => {
       disconnect() {}
     });
     try {
-      render(<DbDock inspector={() => "Tree"}>SQL</DbDock>);
+      render(<StudioDock title="DB 탐색기" label="데이터베이스 탐색" inspector={() => "Tree"}>SQL</StudioDock>);
       const handle = screen.getByRole("separator", { name: "탐색기 너비" });
       const body = handle.parentElement!;
       let available = 1000;
@@ -75,9 +75,9 @@ describe("DB schema browser", () => {
 
   it("defers the catalog after late settings and pauses search while the dock is collapsed", async () => {
     const settings = defer();
-    const { calls } = renderStudio(<DbDock inspector={(expanded) =>
+    const { calls } = renderStudio(<StudioDock title="DB 탐색기" label="데이터베이스 탐색" inspector={(expanded) =>
       <DbSchemaPanel visible={expanded} sourceId="s1" locked={false} onScope={vi.fn()} onPreview={vi.fn()} />
-    }>SQL</DbDock>, { routes: {
+    }>SQL</StudioDock>, { routes: {
       "GET /api/studio/db/sources/s1": async () => { await settings.pending; return { engine: "oracle" }; },
       "POST /api/studio/db/catalog": { names: ["MFG"], truncated: false },
       [`POST ${schema}`]: list,

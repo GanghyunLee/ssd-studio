@@ -24,6 +24,7 @@ from ssd_studio.services.excel import (
     ExcelService,
 )
 from ssd_studio.services.excel_com import ExcelGrid, ExcelLayout
+from ssd_studio.services.excel_scope import SheetPick
 
 BOOK = "book-1"
 OTHER_BOOK = "book-2"
@@ -80,6 +81,7 @@ class FakeExcel:
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        header_index: int | None = None,
     ) -> ExcelLayout:
         assert selection is None
         self.record("headers", book_id, sheet)
@@ -92,6 +94,7 @@ class FakeExcel:
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        restricted: bool = False,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         assert selection is None
@@ -99,6 +102,11 @@ class FakeExcel:
         layout = self.layout(header_row)
         start = layout.header_row - layout.top + 1 if layout.header_row else 0
         return ExcelGrid(layout, [row[:] for row in self.data[start:]])
+
+    def sheet_identities(
+        self, book_id: str, names: list[str], cancelled: threading.Event
+    ) -> list[object]:
+        return [self.sheet_identity(book_id, name) for name in names]
 
     def sheet_identity(self, book_id: str, sheet: str) -> object:
         return self.identity
@@ -1165,3 +1173,196 @@ async def test_only_current_original_column_metadata_can_pin_a_header(
         await service.plan(BOOK, ExcelPlan(action="sheets"))
     with pytest.raises(NotFoundError):
         await service.plan(BOOK, query, header_id=original_metadata.id)
+
+
+async def test_large_scope_survives_probes_and_rejects_unselected_inputs(
+    excel: tuple[ExcelService, FakeExcel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, fake = excel
+    names = [f"Year{i}" for i in range(520)]
+    monkeypatch.setattr(fake, "sheets", lambda _: names)
+    assert len((await service.plan(BOOK, ExcelPlan(action="sheets"))).rows) == 520
+    picks = []
+    for name in names[:30]:
+        header = await service.plan(BOOK, ExcelPlan(action="columns", sheet=name))
+        picks.append(SheetPick(sheet=name, header_id=header.id, columns=["B"]))
+    scoped = await service.create_scope(BOOK, picks)
+    for name in names[30:60]:
+        await service.plan(BOOK, ExcelPlan(action="columns", sheet=name))
+    result = await service.plan(BOOK, ExcelPlan(action="sheets"), scope_id=scoped)
+    assert result.rows == [[s] for s in names[:30]]
+    first = names[0]
+    meta = await service.plan(BOOK, ExcelPlan(action="columns", sheet=first), scope_id=scoped)
+    assert meta.rows == [["Value", "B"]] and meta.restricted_columns == 1
+    for plan in [
+        ExcelPlan(action="columns", sheet=names[-1]),
+        ExcelPlan(action="query", sheet=names[-1]),
+        ExcelPlan(action="query", sheets=[first, names[-1]], aggregate="count"),
+        ExcelPlan(action="chart", sheets=[first, names[-1]], chart="bar", aggregate="count"),
+        ExcelPlan(action="query", sheet=first, columns=["Label"]),
+        ExcelPlan(
+            action="query", sheet=first, any_of=[[Condition(address="A", op="eq", value="X")]]
+        ),
+        ExcelPlan(
+            action="filter", sheet=first, conditions=[Condition(address="A", op="eq", value="X")]
+        ),
+        ExcelPlan(action="query", sheets=names[:2], aggregate="sum", measure="Label"),
+        ExcelPlan(
+            action="query",
+            sheets=names[:2],
+            conditions=[Condition(column="Region", op="eq", value="X")],
+        ),
+    ]:
+        with pytest.raises(InvalidRequestError):
+            await service.plan(BOOK, plan, scope_id=scoped)
+    assert not any(call[0] == "read" and call[2] == names[-1] for call in fake.calls)
+    for book, token in [(OTHER_BOOK, scoped), (BOOK, "expired")]:
+        with pytest.raises(NotFoundError):
+            await service.plan(book, ExcelPlan(action="sheets"), scope_id=token)
+    fake.data[0][1] = "Changed"
+    with pytest.raises(ConflictError):
+        await service.plan(BOOK, ExcelPlan(action="columns", sheet=first), scope_id=scoped)
+    with pytest.raises(ConflictError):
+        await service.create_scope(BOOK, picks)
+
+
+async def test_combined_snapshot_pages_chart_change_and_undo(
+    excel: tuple[ExcelService, FakeExcel],
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    service, fake = excel
+    names = [SHEET, "History"]
+    fake.data = [["Region", "Value"], *[["East", i] for i in range(501)]]
+    monkeypatch.setattr(fake, "sheets", lambda _: names)
+    listing = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    picks = [
+        SheetPick(sheet=name, catalog_id=listing.id, header_id=None, columns=None) for name in names
+    ]
+    scope = await service.create_scope(BOOK, picks)
+    result = await service.plan(
+        BOOK, ExcelPlan(action="query", sheets=names, document_title="Report"), scope_id=scope
+    )
+    assert result.source_sheets == names and result.total == 1002
+    assert result.columns == ["원본 시트", "Region", "Value"]
+    assert (await service.result(result.id, offset=500, limit=2)).rows == [
+        [SHEET, "East", 500],
+        ["History", "East", 0],
+    ]
+    follow = ExcelPlan(action="query", sheet=result.sheet, group_by="원본 시트", aggregate="count")
+    counts = await service.plan(BOOK, follow, scope_id=scope, source_id=result.id)
+    assert counts.rows == [[SHEET, 501], ["History", 501]]
+    with pytest.raises(ConflictError):
+        await service.plan(
+            BOOK, follow, scope_id=await service.create_scope(BOOK, picks), source_id=result.id
+        )
+    compare = ExcelPlan(action="chart", sheets=names, chart="bar", aggregate="sum", measure="Value")
+    chart = await service.plan(BOOK, compare, scope_id=scope)
+    assert chart.rows == [[name, 125250] for name in names]
+    with pytest.raises(InvalidRequestError):
+        await service.apply(BOOK, chart.id, insert=True)
+    for target in [None, "Other"]:
+        with pytest.raises(InvalidRequestError):
+            await service.plan(
+                BOOK,
+                compare.model_copy(update={"insert_chart": True, "target_sheet": target}),
+                scope_id=scope,
+            )
+    run = ExcelRun("session", "run")
+    derived = ExcelPlan(
+        action="chart",
+        sheet=counts.sheet,
+        chart="bar",
+        columns=[*counts.columns],
+        insert_chart=True,
+        target_sheet="History",
+    )
+    proposal = await service.plan(BOOK, derived, scope_id=scope, source_id=counts.id, run=run)
+    assert proposal.source_sheets == names and proposal.target_sheet == "History"
+    info = await service.auto_apply(BOOK, proposal.id, run)
+    assert info.sheet == "History" and len(fake.changes) == 1
+    assert await service.undo(BOOK, info.undo_id) is None
+    with pytest.raises(ConflictError):
+        await service.apply(BOOK, proposal.id, insert=True)
+    for _ in range(MAX_RESULTS):
+        await service.plan(
+            BOOK, ExcelPlan(action="query", sheet=SHEET, aggregate="count"), scope_id=scope
+        )
+    with pytest.raises(NotFoundError):
+        await service.plan(BOOK, follow, scope_id=scope, source_id=result.id)
+
+
+def test_multi_sheet_plan_rejects_batch_mutations_and_positional_mapping() -> None:
+    for fields in [
+        {"action": "clear_filter"},
+        {"action": "filter"},
+        {"action": "query", "range": "B"},
+        {"action": "query", "columns": [{"address": "C"}]},
+        {"action": "query", "sheet": SHEET},
+        {"action": "query", "header_row": 0},
+        {"action": "chart", "chart": "bar", "columns": ["Region", "Value"]},
+    ]:
+        with pytest.raises(ValidationError):
+            ExcelPlan.model_validate({"sheets": [SHEET, "History"], **fields})
+
+
+async def test_scope_cancellation_and_schema_mismatch(
+    excel: tuple[ExcelService, FakeExcel], monkeypatch: pytest.MonkeyPatch
+) -> None:
+    service, fake = excel
+    names = [SHEET, "Archive"]
+    monkeypatch.setattr(fake, "sheets", lambda _: names)
+    listing = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    picks = [SheetPick(sheet=n, catalog_id=listing.id, header_id=None, columns=None) for n in names]
+
+    async def disconnected() -> bool:
+        return len(fake.calls) > 0
+
+    with pytest.raises(UnavailableError, match="취소"):
+        await service.create_scope(BOOK, picks, disconnected=disconnected)
+    assert fake.calls == [("headers", BOOK, SHEET)]
+    original = fake.headers
+
+    def headers(book_id: str, sheet: str) -> ExcelLayout:
+        if sheet == "Archive":
+            return ExcelLayout(1, 1, 6, 1, ("Label", "Region", "Value"))
+        return original(book_id, sheet)
+
+    monkeypatch.setattr(fake, "headers", headers)
+    token = await service.create_scope(BOOK, picks)
+    with pytest.raises(InvalidRequestError, match="공통 열"):
+        await service.plan(BOOK, ExcelPlan(action="query", sheets=names), scope_id=token)
+    assert not any(call[0] == "read" for call in fake.calls)
+
+
+@pytest.mark.parametrize("alternative", [False, True])
+@pytest.mark.parametrize("operand", [1, "1"])
+async def test_combined_count_rejects_mixed_condition_only_columns(
+    excel: tuple[ExcelService, FakeExcel],
+    monkeypatch: pytest.MonkeyPatch,
+    alternative: bool,
+    operand: int | str,
+) -> None:
+    service, fake = excel
+    fake.data = [["Model", "Other"], [1, 42]]
+    names = [SHEET, "History"]
+    monkeypatch.setattr(fake, "sheets", lambda _: names)
+    listing = await service.plan(BOOK, ExcelPlan(action="sheets"))
+    picks = [SheetPick(sheet=n, catalog_id=listing.id, header_id=None, columns=None) for n in names]
+    scope = await service.create_scope(BOOK, picks)
+
+    def read(book_id: str, sheet: str, **kwargs: object) -> ExcelGrid:
+        return ExcelGrid(fake.layout(None), [[1, 42] if sheet == SHEET else ["1", 43]])
+
+    monkeypatch.setattr(fake, "read", read)
+    condition = Condition(column="Model", op="eq", value=operand)
+    plan = ExcelPlan(
+        action="query",
+        sheets=names,
+        aggregate="count",
+        conditions=[] if alternative else [condition],
+        any_of=[[condition]] if alternative else [],
+    )
+    with pytest.raises(InvalidRequestError, match="형식"):
+        await service.plan(BOOK, plan, scope_id=scope)
+    count = ExcelPlan(action="query", sheets=names, aggregate="count")
+    assert (await service.plan(BOOK, count, scope_id=scope)).rows == [[n, 1] for n in names]

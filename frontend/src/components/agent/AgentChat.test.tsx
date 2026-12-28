@@ -114,7 +114,7 @@ describe("AgentChat", () => {
     const stream = eventStream();
     const props = kind === "db"
       ? { db: { sourceId: "db", markdown: [], onDraft: vi.fn(), canSend: () => true } }
-      : { excel: { bookId: "book", permission: "manual" as const, onResult: vi.fn(), onAutoApprove: vi.fn() } };
+      : { excel: { bookId: "book", scopeId: "scope", permission: "manual" as const, onResult: vi.fn(), onAutoApprove: vi.fn() } };
     const { calls } = renderStudio(
       <AgentChat {...props} workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
         onSessionChange={() => {}} activeTerminal={null} />,
@@ -149,7 +149,7 @@ describe("AgentChat", () => {
       const [blocked, setBlocked] = useState(false);
       const props = kind === "db"
         ? { db: { sourceId: "db", markdown: [], onDraft: vi.fn(), canSend: () => !blocked } }
-        : { excel: { bookId: "book", permission: "manual" as const, updating: blocked, onResult: vi.fn(), onAutoApprove: vi.fn() } };
+        : { excel: { bookId: "book", scopeId: "scope", permission: "manual" as const, updating: blocked, onResult: vi.fn(), onAutoApprove: vi.fn() } };
       return <>
         <button onClick={() => setBlocked(!blocked)}>Toggle processing</button>
         <AgentChat {...props} workspace={workspaceFixture()} provider={localProvider} active sessionId="live"

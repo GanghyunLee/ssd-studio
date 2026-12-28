@@ -155,11 +155,13 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
       <header className="excel-results-header">
         <div className="excel-results-summary">
           <strong>{result.sheet || "조회 결과"}</strong>
+          {result.source_sheets && <span title={result.source_sheets.join(", ")}>원본 {result.source_sheets.length}개 시트</span>}
+          {result.target_sheet && <span>삽입 대상 · {result.target_sheet}</span>}
           {result.selection && <span>{result.selection}</span>}
           <span>전체 {total}행</span>
           {header && <span>{header}</span>}
         </div>
-        {points && (
+        {points && (!result.source_sheets || result.target_sheet) && (
           <button type="button" className="excel-result-insert" onClick={onInsert} disabled={disabled || inserting || inserted || undone}>
             {undone ? "되돌리기 완료" : inserted ? "Excel에 삽입됨" : inserting ? "삽입 중…" : "Excel에 차트 삽입"}
           </button>

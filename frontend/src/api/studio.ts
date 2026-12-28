@@ -67,7 +67,16 @@ export interface ExcelBook {
   name: string;
 }
 
+export interface ExcelSheetPick {
+  catalog_id: string;
+  sheet: string;
+  header_id: string | null;
+  columns: string[] | null;
+}
+
 export interface ExcelResult {
+  source_sheets?: string[] | null;
+  target_sheet?: string | null;
   id: string;
   book_id: string;
   sheet: string | null;
@@ -267,15 +276,18 @@ export function createStudioApi(http: HttpClient) {
     applyUpdate: (version: string, confirmStop: boolean) =>
       http.post<null>("/updates/apply", { version, confirm_stop: confirmStop }),
 
-    listExcelBooks: () => http.get<ExcelBook[]>("/excel/books"),
+    listExcelBooks: (signal?: AbortSignal) => http.get<ExcelBook[]>("/excel/books", { signal }),
+    applyExcelScope: (book_id: string, sheets: ExcelSheetPick[], signal: AbortSignal) =>
+      http.post<{ book_id: string; scope_id: string }>("/excel/scopes", { book_id, sheets }, { signal }),
     getExcelResult: (id: string, signal?: AbortSignal) =>
       http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { signal }),
     getExcelPage: (id: string, offset: number, limit: number, signal: AbortSignal) =>
       http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { query: { offset, limit }, signal }),
-    inspectExcelBook: (bookId: string, options: { sheet?: string; headerRow?: number; signal?: AbortSignal } = {}) =>
+    inspectExcelBook: (bookId: string, options: { sheet?: string; headerRow?: number; headerIndex?: number; selectionId?: string; signal?: AbortSignal } = {}) =>
       http.post<ExcelResultRecord>("/excel/inspect", {
         book_id: bookId,
-        ...(options.sheet !== undefined && { sheet: options.sheet, header_row: options.headerRow }),
+        ...(options.sheet !== undefined && { sheet: options.sheet, header_row: options.headerRow,
+          header_index: options.headerIndex, selection_id: options.selectionId }),
       }, { signal: options.signal }),
     inspectExcelSelection: (bookId: string, headerIndex: number, signal: AbortSignal) =>
       http.post<ExcelResultRecord>("/excel/selection", { book_id: bookId, header_index: headerIndex }, { signal }),

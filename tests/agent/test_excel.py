@@ -72,6 +72,7 @@ class ExcelPort:
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        header_index: int | None = None,
     ) -> ExcelLayout:
         self.calls.append(("headers", book_id, sheet))
         self.header_requests.append(header_row)
@@ -85,11 +86,17 @@ class ExcelPort:
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        restricted: bool = False,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         self.calls.append(("read", book_id, sheet))
         assert header_row in (None, LAYOUT.header_row)
         return ExcelGrid(replace(LAYOUT, selection=selection), [[PRIVATE_LABEL, PRIVATE_VALUE]])
+
+    def sheet_identities(
+        self, book_id: str, names: list[str], cancelled: threading.Event
+    ) -> list[object]:
+        return [self.sheet_identity(book_id, name) for name in names]
 
     def sheet_identity(self, book_id: str, sheet: str) -> object:
         return (book_id, sheet)
@@ -162,11 +169,28 @@ async def session(client: httpx.AsyncClient, studio: Studio) -> str:
     return response.json()["id"]
 
 
+async def applied_scope(client: httpx.AsyncClient, book: str = BOOK) -> str:
+    listing = (
+        (await client.post(f"{API}/inspect", json={"book_id": book})).raise_for_status().json()
+    )
+    result = await client.post(
+        f"{API}/scopes",
+        json={
+            "book_id": book,
+            "sheets": [
+                {"sheet": SHEET, "catalog_id": listing["id"], "header_id": None, "columns": None}
+            ],
+        },
+    )
+    return result.raise_for_status().json()["scope_id"]
+
+
 async def run_plan(
     studio: Studio,
     session_id: str,
     *,
     selected: str | None,
+    scope_id: str | None = None,
     source_id: str | None = None,
     header_id: str | None = None,
     share_values: bool = False,
@@ -176,6 +200,8 @@ async def run_plan(
     body: dict[str, Any] = {"content": "Preview the data", "client_context": {}}
     if selected is not None:
         body["client_context"]["excel_book_id"] = selected
+    if scope_id is not None:
+        body["client_context"]["excel_scope_id"] = scope_id
     if source_id is not None:
         body["client_context"]["excel_source_id"] = source_id
     if header_id is not None:
@@ -211,7 +237,9 @@ async def test_excel_metadata_is_internal_unless_requested(
     async with excel_studio.client() as client:
         sid = await session(client, excel_studio)
         for action in ("sheets", "columns"):
-            event, _ = await run_plan(excel_studio, sid, selected=BOOK)
+            event, _ = await run_plan(
+                excel_studio, sid, selected=BOOK, scope_id=await applied_scope(client)
+            )
             summary = json.loads(event["content"])
             assert summary["preview"] == action
             assert summary["show_metadata"] is show
@@ -315,6 +343,7 @@ async def test_only_explicit_sharing_sends_a_bounded_sample(
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        restricted: bool = False,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         return ExcelGrid(LAYOUT, ([PRIVATE_LABEL, i] for i in range(31)))
@@ -335,7 +364,11 @@ async def test_only_explicit_sharing_sends_a_bounded_sample(
     ]
     async with excel_studio.client() as client:
         completed, _ = await run_plan(
-            excel_studio, await session(client, excel_studio), selected=BOOK, share_values=True
+            excel_studio,
+            await session(client, excel_studio),
+            selected=BOOK,
+            scope_id=await applied_scope(client),
+            share_values=True,
         )
         summary = json.loads(completed["content"])
         assert summary["document"] and summary["values_shared"]
@@ -352,6 +385,7 @@ async def test_result_api_reads_pages_from_one_snapshot(
         *,
         header_row: int | None = None,
         selection: str | None = None,
+        restricted: bool = False,
         cancelled: threading.Event | None = None,
     ) -> ExcelGrid:
         excel_port.calls.append(("read", book_id, sheet))
@@ -451,7 +485,9 @@ async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
     ]
     async with excel_studio.client() as client:
         session_id = await session(client, excel_studio)
-        completed, stream = await run_plan(excel_studio, session_id, selected=BOOK)
+        completed, stream = await run_plan(
+            excel_studio, session_id, selected=BOOK, scope_id=await applied_scope(client)
+        )
         assert completed["is_error"] is False
         summary = json.loads(completed["content"])
         result_id = summary["result_id"]
@@ -467,7 +503,11 @@ async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
         }
         assert PRIVATE_LABEL not in stream
         assert str(PRIVATE_VALUE) not in stream
-        assert excel_port.calls == [("read", BOOK, SHEET)]
+        assert excel_port.calls == [
+            ("sheets", BOOK),
+            ("headers", BOOK, SHEET),
+            ("read", BOOK, SHEET),
+        ]
 
         response = await client.get(f"{API}/results/{result_id}")
         assert response.status_code == 200, response.text
@@ -480,7 +520,11 @@ async def test_excel_agent_chart_keeps_cell_data_out_of_model_and_stream(
 
         stale = await client.post(f"{API}/insert", json={"book_id": OTHER, "result_id": result_id})
         assert stale.status_code == 409, stale.text
-        assert excel_port.calls == [("read", BOOK, SHEET)]
+        assert excel_port.calls == [
+            ("sheets", BOOK),
+            ("headers", BOOK, SHEET),
+            ("read", BOOK, SHEET),
+        ]
         body = {"book_id": BOOK, "result_id": result_id}
         inserted = await client.post(f"{API}/insert", json=body)
         assert inserted.status_code == 200, inserted.text
@@ -550,10 +594,11 @@ async def test_excel_followup_has_only_the_selected_projection(
     ]
     async with excel_studio.client() as client:
         sid = await session(client, excel_studio)
-        first, _ = await run_plan(excel_studio, sid, selected=BOOK)
+        scope_id = await applied_scope(client)
+        first, _ = await run_plan(excel_studio, sid, selected=BOOK, scope_id=scope_id)
         source_id = json.loads(first["content"])["result_id"]
         columns, metadata_stream = await run_plan(
-            excel_studio, sid, selected=BOOK, source_id=source_id
+            excel_studio, sid, selected=BOOK, scope_id=scope_id, source_id=source_id
         )
         metadata = json.loads(columns["content"])
         assert metadata["names"] == ["Value"]
@@ -561,7 +606,9 @@ async def test_excel_followup_has_only_the_selected_projection(
         assert metadata["header_row"] == 4
         assert str(PRIVATE_VALUE) not in metadata_stream
         assert PRIVATE_LABEL not in metadata_stream
-        total, stream = await run_plan(excel_studio, sid, selected=BOOK, source_id=source_id)
+        total, stream = await run_plan(
+            excel_studio, sid, selected=BOOK, scope_id=scope_id, source_id=source_id
+        )
         result_id = json.loads(total["content"])["result_id"]
         result = (await client.get(f"{API}/results/{result_id}")).json()
         assert result["rows"] == [[PRIVATE_VALUE]]
@@ -569,7 +616,11 @@ async def test_excel_followup_has_only_the_selected_projection(
         assert result["header_row"] == 4
         assert result["can_reference"]
         assert str(PRIVATE_VALUE) not in stream
-        assert excel_port.calls == [("read", BOOK, SHEET)]
+        assert excel_port.calls == [
+            ("sheets", BOOK),
+            ("headers", BOOK, SHEET),
+            ("read", BOOK, SHEET),
+        ]
 
 
 async def test_excel_filter_uses_workbook_from_current_run(
@@ -594,12 +645,23 @@ async def test_excel_filter_uses_workbook_from_current_run(
     ]
     async with excel_studio.client() as client:
         session_id = await session(client, excel_studio)
-        first, _ = await run_plan(excel_studio, session_id, selected=BOOK)
-        second, _ = await run_plan(excel_studio, session_id, selected=OTHER)
+        first, _ = await run_plan(
+            excel_studio, session_id, selected=BOOK, scope_id=await applied_scope(client)
+        )
+        second, _ = await run_plan(
+            excel_studio, session_id, selected=OTHER, scope_id=await applied_scope(client, OTHER)
+        )
         without_book, _ = await run_plan(excel_studio, session_id, selected=None)
         assert not first["is_error"] and not second["is_error"]
         assert without_book["is_error"]
-        assert excel_port.calls == [("read", BOOK, SHEET), ("read", OTHER, SHEET)]
+        assert excel_port.calls == [
+            ("sheets", BOOK),
+            ("headers", BOOK, SHEET),
+            ("read", BOOK, SHEET),
+            ("sheets", OTHER),
+            ("headers", OTHER, SHEET),
+            ("read", OTHER, SHEET),
+        ]
 
         preview_id = json.loads(second["content"])["result_id"]
         preview = (await client.get(f"{API}/results/{preview_id}")).json()
@@ -693,14 +755,21 @@ async def test_excel_local_wire_exposes_only_preview(
             {
                 "content": "Show data",
                 "options": {"model": "selected-model"},
-                "client_context": {"excel_book_id": BOOK},
+                "client_context": {
+                    "excel_book_id": BOOK,
+                    "excel_scope_id": await applied_scope(client),
+                },
                 "tool_approvals": True,
                 "user_input": True,
             },
         )
         await asyncio.wait_for(call.start(), 10)
         assert call.events[-1]["type"] == "run_completed", call.text
-        assert excel_port.calls == [("read", BOOK, SHEET)]
+        assert excel_port.calls == [
+            ("sheets", BOOK),
+            ("headers", BOOK, SHEET),
+            ("read", BOOK, SHEET),
+        ]
         assert len(requests) == 2
         for request in requests:
             assert set(_wire_tools(request)) == {"excel_plan"}
@@ -773,3 +842,61 @@ async def test_excel_codex_requires_isolation_and_explicit_model(
             assert response.status_code in (400, 422), response.text
         connect.assert_not_called()
         assert not excel_port.calls
+
+
+async def test_scoped_combination_is_server_only_and_fails_closed(
+    excel_studio: Studio, excel_port: ExcelPort, builds: FakeBuilds
+) -> None:
+    names = [SHEET, "Archive"]
+    plans = [
+        {"action": "sheets"},
+        {"action": "sheets"},
+        {"action": "sheets"},
+        {"action": "columns", "sheet": "Private"},
+        {"action": "query", "sheets": names, "columns": ["Category"]},
+        {"action": "query", "sheets": names, "aggregate": "sum", "measure": "Value"},
+        {
+            "action": "chart",
+            "sheets": names,
+            "aggregate": "sum",
+            "measure": "Value",
+            "chart": "bar",
+        },
+    ]
+    builds.script = lambda: [
+        response
+        for i, plan in enumerate(plans)
+        for response in (tool_call_response("excel_plan", plan, f"p{i}"), text_response("Done."))
+    ]
+    async with excel_studio.client() as client:
+        sid = await session(client, excel_studio)
+        path = f"{API}/scopes"
+        for picks in [
+            [],
+            [{"sheet": SHEET, "header_id": None, "columns": []}],
+            [{"sheet": SHEET, "header_id": None}],
+        ]:
+            assert (
+                await client.post(path, json={"book_id": BOOK, "sheets": picks})
+            ).status_code == 422
+        picks = []
+        for name in names:
+            header = await client.post(f"{API}/inspect", json={"book_id": BOOK, "sheet": name})
+            picks.append({"sheet": name, "header_id": header.json()["id"], "columns": ["E"]})
+        response = await client.post(path, json={"book_id": BOOK, "sheets": picks})
+        scope = response.raise_for_status().json()["scope_id"]
+        for i, token in enumerate([None, "expired", scope, scope, scope, scope, scope]):
+            event, stream = await run_plan(excel_studio, sid, selected=BOOK, scope_id=token)
+            assert PRIVATE_LABEL not in stream and str(PRIVATE_VALUE) not in stream
+            if i in {0, 1, 3, 4}:
+                assert event["is_error"]
+                continue
+            assert not event["is_error"], event
+            summary = json.loads(event["content"])
+            if i == 2:
+                assert summary["names"] == names
+            else:
+                assert summary["total"] == 2 and "rows" not in summary
+                result = await client.get(f"{API}/results/{summary['result_id']}")
+                assert result.json()["rows"] == [[name, PRIVATE_VALUE] for name in names]
+        assert all("Private" not in call for call in excel_port.calls)

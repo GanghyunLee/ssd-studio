@@ -1496,20 +1496,19 @@ Excel 자동화와 Studio 데이터 반출은 기본 허용이다. Excel 탭에�
 원래 통합 문서·시트에 수행한다. 결과 캐시는 메모리에서 개수를 제한한다.
 
 내부 services/excel_com.py의 ExcelCom은 같은 작업자에서 동기적으로 books() → list[dict[str,str]]
-(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None,selection=None,cancelled=None) → ExcelGrid,
+(id,name), sheets(book_id) → list[str], read(book_id,sheet,*,header_row=None,selection=None,restricted=False,cancelled=None) → ExcelGrid,
 filter(book_id,sheet,criteria: dict[int,str]) (1부터 시작하는 상대 열 번호에서 Excel 기준
 문자열로의 매핑, 빈 매핑이면 해제), insert(book_id,sheet,kind,labels,values),
 close()를 제공한다. 실제 버전과 DRM 환경은 별도 검증하고 개발 검증은 모의 COM만 사용한다.
 
-headers(book_id,sheet,*,header_row=None,selection=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다.
+headers(book_id,sheet,*,header_row=None,header_index=None,selection=None) → ExcelLayout은 열 탐색에 필요한 행만 읽는다.
 COM은 큰 범위를 한 번에 최대 10만 셀씩 나눠 읽으며 전체 셀 수를 제한하지 않는다.
 ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disabled, loadPage를
 받아 표·차트·Markdown 문서 보기와 명시적 삽입 버튼을 제공한다.
 
 ### 11.2 Excel 에이전트와 결과 전송
 
-문서와 Workspace를 선택하면 오른쪽에 대화 입력창을 표시한다. Excel 중앙 패널의
-**시트·헤더 확인**은 에이전트의 Provider 선택과 독립적으로 동작한다. Excel 전용 대화는
+문서와 Workspace를 선택하면 오른쪽에 대화 입력창을 표시한다. 왼쪽 **Excel 탐색기**은 에이전트의 Provider 선택과 독립적으로 동작한다. Excel 전용 대화는
 통합 문서에 연결되며 SSD의 터미널 및 Workspace 변경 도구와 분리된다.
 
 /agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
@@ -1567,12 +1566,12 @@ excel_plan의 sheets와 columns는 기본적으로 내부 탐색이다. 사용�
 매핑 자체를 요청할 때만 도구 입력에 show_metadata=true를 지정한다(기본 false).
 도구는 두 작업의 요약에 show_metadata를 담는다. UI는 preview가 sheets 또는 columns이고
 show_metadata가 true가 아니면 결과를 가져오지 않고 탐색 중 안내만 표시한다. 결과 탭과 이전 표
-선택은 유지한다. 자동 승인 판단에는 내부 탐색도 포함한다. **시트·헤더 확인**은 그대로 표시한다.
+선택은 유지한다. 자동 승인 판단에는 내부 탐색도 포함한다. 탐색기의 열 목록은 대화 결과와 분리한다.
 
 같은 Workspace·통합 문서·제공자의 대화에서 실행마다 최신 표시 결과를 별도 탭에 누적한다.
 같은 run_id 안의 표시 결과는 해당 탭에서 최신 결과로 교체한다. 현재 탭의 표/차트/문서 보기,
 적용 완료 여부를 독립적으로 유지하고 닫을 수 있다. 메모리에 최근 16개 탭까지 유지한다.
-기본 입력은 열린 통합 문서다. 사용자가 선택한 표의 '이 표에서 이어서 조회'를 켜면
+기본 입력은 적용한 통합 문서 범위다. 사용자가 선택한 표의 '이 표에서 이어서 조회'를 켜면
 메시지 전송 시 client_context.excel_source_id에 그 결과 id를 고정한다. 탭을 바꾸면
 참조를 해제한다. 모델은 id를 선택하거나 변경하지 못한다. 서버는 원래 통합 문서 id와
 일치하는 캐시된 조회·필터·차트 결과의 전체 행과 결과 열을 새 입력으로 사용한다.
@@ -1581,8 +1580,7 @@ show_metadata가 true가 아니면 결과를 가져오지 않고 탐색 중 안�
 
 ExcelResult.can_reference는 이전 표 입력 지원 여부다. 참조 중 sheets는 원래 시트명,
 columns는 결과의 열 이름을 제공하며, query·chart는 이 표에만 적용된다.
-참조 모드에서 필터 변경은 허용하지 않는다. 파생 차트도 첫 원본 시트에만 명시적으로
-삽입한다. 서버는 표와 탐색용 메타데이터를 분리해 각각 최근 16개를 메모리에 둔다.
+참조 모드에서 필터 변경은 허용하지 않는다. 단일 원본 파생 차트는 그 시트에만 삽입한다. 복수 원본은 §11.10을 따른다. 서버는 표와 탐색용 메타데이터를 분리해 각각 최근 16개를 메모리에 둔다.
 문서 변경을 실행한 결과도 읽기 전용으로 남긴다. Studio를 종료하면 모두 비운다.
 
 ### 11.6 Excel 문서 변경과 되돌리기
@@ -1697,27 +1695,9 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   COM에서 대상 구조를 다시 확인한다. 필터 범위는 감지한 헤더 행부터 bottom까지이며
   필터 필드 번호는 left부터 1로 센다. 이전 표에서 만든 차트도 첫 원본 구조를 기준으로 한다.
 
-임의의 데이터 행을 모델이 헤더로 지정해 읽지 못하게 한다. 양수 header_row를 직접
-지정하려면 **시트·헤더 확인**에서 열을 살펴본 뒤 사용자가 **이 헤더 사용**을 선택한다.
-그 통합 문서에서 선택 중인 헤더 탐색 결과 id를 client_context.excel_header_id에만
-담아 전송한다. 원본 요청에서만 사용한다. 다른 문서로 전환하거나 새 대화를 열거나 사용자가 해제하면
-비운다. 이전 표는 기존 결과의 구조를 따른다. 이 선택은 헤더가 없는 표에도 쓸 수 있다.
-
-ExcelService.plan(...,header_id: str | None = None)은 선택한 원본 헤더 결과의 통합 문서,
-시트, 시트 동일성과 레이아웃을 검증한다. sheets는 해당 시트만 반환하고 다른 계획에는
-선택한 행을 적용한다. 결과 만료·대상 불일치·구조 변경 시 중단한다. ExcelTool은
-UI 선택 없이 임의의 양수 header_row를 전달하지 못한다. 자동 감지와 0은 허용한다.
-
-**시트·헤더 확인**은 시트와 하위 열을 트리 형태로 표시한다. 시트를 체크하면
-한 시트만 펼쳐 헤더를 확인하고, 이름·주소로 열을 검색해 여러 열을 체크할 수 있다.
-빈 이름은 C열처럼 주소로 표시한다.
-체크한 열을 적용하면 메시지 전송 시 client_context.excel_header_id와 함께
-excel_column_scope에 원본 주소 목록(중복 없는 1~1,000개)을 담는다. 헤더만 적용하면
-열 제한은 없다. 이전 표를 명시적으로 참조할 때는 두 값 모두 생략하고 원본 선택이
-일시 제외됨을 표시한다. 사용자가 원본 헤더나 열 범위를 다시 적용하면 이전 표 참조를 해제한다.
-ExcelTool은 계획 인자가 아닌 이 실행 컨텍스트에서만 열 범위를 받아
-ExcelService.plan(...,column_scope: list[str] | None = None)에 전달한다.
-범위가 있으면 고정한 헤더가 필수이고, 해당 시트와 원본 구조를 검증한다.
+모델은 임의의 데이터 행을 헤더로 지정할 수 없다. 사용자가 Excel 탐색기에서 고정한
+헤더·열을 §11.10의 범위로 적용한다. 기존 단일 원본의 excel_header_id 및 선택적
+excel_column_scope 조합은 호환용으로만 유지한다. 원본 헤더와 시트 동일성을 검증한다.
 모델의 열 탐색·조회·조건·집계·차트·필터 조건은 그 주소에 한정한다. 출력 열을 생략하면
 선택한 열을 원본 순서로 쓴다. 제한된 입력은 선택한 셀만으로 빈 행을 판단하고 헤더 없는
 시트에서도 지정한 열을 유지한다. 원본 필터 변경은 시트의 필터 전체에 적용된다.
@@ -1725,7 +1705,7 @@ ExcelService.plan(...,column_scope: list[str] | None = None)에 전달한다.
 
 ### 11.9 Excel 창의 선택 영역
 
-**시트·헤더 확인**에서 사용자가 요청할 때만 인증된 POST /api/studio/excel/selection
+**Excel 탐색기**에서 사용자가 요청할 때만 인증된 POST /api/studio/excel/selection
 {book_id,header_index?}로 현재 선택 영역의 열을 확인한다. 모델 호출 없이 ExcelService.selection과
 STA의 ExcelPort.selection(book_id,header_index) → (시트명, 시트 동일성, ExcelLayout)을 사용한다.
 통합 문서에 속한 보이는 창의 Selection을 읽는다. 창이 여러 개면 해당 문서의 활성 창이
@@ -1734,11 +1714,69 @@ STA의 ExcelPort.selection(book_id,header_index) → (시트명, 시트 동일�
 첫 행부터 포함한다. 영역 밖 행은 거절한다. ExcelResult.header_row는 기존처럼 실제 행 번호다.
 
 선택한 주소는 ExcelLayout.selection과 ExcelResult.selection에 워크시트 내 A1 표기로 담는다.
-사용자가 적용하면 §11.8의 excel_header_id와 선택적 excel_column_scope를 그대로 쓴다.
+사용자가 적용하면 §11.10의 시트별 헤더와 열 제한에 포함한다.
 모델에 selection을 탐색 메타데이터로 알리며 모델·클라이언트로부터 주소를 받지 않는다.
 선택이 바뀌어도 고정한 좌표의 최신 값만 읽고 빈 가장자리 열도 유지한다. 시트 동일성과
 헤더를 재검증하며 실패하면 시트 전체로 전환하지 않는다. 이전 표와 차트도 원본 주소를
 유지한다. 원본 필터는 헤더와 데이터 행이 있고 기존 필터가 없거나 동일 범위일 때만 변경한다.
+
+### 11.10 Excel 탐색기와 복수 시트 범위
+
+- DB와 Excel은 왼쪽 StudioDock(접기, 드래그·방향키 너비 조절, 좁은 화면 위아래 배치)을 공유한다.
+  문서를 펼치면 보이는 시트 전체를 /inspect로 받고 시트를 펼치거나 범위를 적용할 때만 헤더를 읽는다.
+  검색은 열린 문서 및 불러온 시트·열 이름과 원본 열 주소에 적용한다. 접거나 비활성화하면
+  예약 검색과 탐색 요청을 중단한다. 탐색과 체크는 현재 문서·대화·결과·권한을 변경하지 않는다.
+- 초안은 한 문서 안의 시트별 사용 범위 또는 고정 Selection 하나, 헤더, 전체 또는 일부 열이다.
+  문서 체크는 현재 보이는 시트 전체다. 다른 문서에서 체크하면 초안만 교체한다.
+  적용하기 전에는 이전 범위를 사용하며 빈 초안을 적용하면 에이전트 대상을 해제한다.
+  실행·승인·변경·되돌리기와 적용을 겹치지 않는다. 대상 변경 시 이전 표 참조와 결과·권한을
+  초기화한다. 같은 범위에서 이전 표 참조만 해제하면 기존 결과를 유지한다. Provider·대화 전환은 적용 범위를 넓히지 않는다.
+  확인하지 않은 헤더 편집은 시트별로 유지하고 선택한 시트의 미확인 편집이 있으면 적용을 막는다.
+  새로 고침으로 같은 문서 id의 표시명이 바뀌면 대화·표 참조를 유지하고 승인 창에도 새 이름을 쓴다.
+- POST /api/studio/excel/inspect에 selection_id(가져온 헤더 id)와 header_index를 함께 주면
+  같은 시트의 고정 주소에서 상대 헤더만 다시 읽는다. 사용 범위는 기존 실제 header_row 또는
+  첫 행·N번째 행을 위한 header_index를 쓴다. ExcelPort.headers의 선택 인자 header_index는
+  영역 기준 1부터 시작하고 0은 헤더 없음이다. 기존 header_row와 함께 지정할 수 없다.
+- 인증된 POST /api/studio/excel/scopes {book_id,sheets:[{sheet,catalog_id,header_id,columns}]} →
+  {scope_id,book_id}. 중복 없는 한 개 이상의 시트에 대해 탐색한 원본 헤더 id와
+  columns(null은 전체, 배열은 중복 없는 1~16,384개 원본 주소)를 검증한다. header_id가
+  명시적으로 null이면 아직 탐색하지 않은 사용 범위 전체 열의 자동 헤더를 적용 시 확정한다.
+  탐색기는 체크 당시 /inspect 시트 목록의 결과 id를 항목별 catalog_id로 보관한다.
+  서버는 최근 128개 목록의 문서와 시트별 동일성을 STA에서 별도로 고정한다. 다른 창의
+  목록 조회와 새로 고침은 기존 체크의 동일성을 바꾸지 않는다. 원본 헤더 id로 이미 동일성을
+  고정한 직접 API 요청만 catalog_id를 생략할 수 있다. 둘 다 주면 둘 다 일치해야 한다.
+  빈 배열, 만료, 변경, 문서 불일치는 거절한다. STA에서 시트 동일성, 헤더와 주소, 열 제한을
+  함께 고정한다. 시트 사이에 다른 STA 작업을 허용하고 연결이 끊어지면 다음 시트 처리를 중단한다.
+  탐색용 헤더와 적용된 범위는 표·메타데이터 결과 캐시와 독립적으로 보관한다.
+  탐색한 원본 헤더의 고정 정보는 최근 4,096건이다. 이미 적용한 범위는 별도 참조로 유지한다.
+  COM 객체는 STA를 벗어나지 않는다. 적용 범위는 최근 32개이며 재시작하면 사라진다.
+- 실행 컨텍스트는 excel_book_id와 excel_scope_id로 범위를 지정한다. 범위 없는 문서 id만으로는
+  에이전트 접근을 거부한다. 모델은 id를 지정하지 않는다. excel_source_id는 같은 적용 범위의
+  이전 표만 허용한다. sheets는 허용된 이름만 반환하며 offset으로 긴 목록을 이어서 탐색한다.
+  offset은 모델 요약에만 적용하며 표시용 목록은 완전하게 유지한다.
+  시트별 columns와 단일 시트 동작은 고정한 헤더·주소·열만 허용한다. 일부 열만 적용한
+  원본 시트의 ExcelResult와 도구 요약에 restricted_columns로 허용 열 수를 알린다.
+  ExcelCom은 열 제한이 있으면 read(restricted=True)로 작은 범위도 데이터 행을
+  read_columns로만 읽는다. 전체 헤더 판독과 구조 대조는 유지한다.
+  시트 목록 탐색 시 보이는 시트의 동일성도 STA에 보관한다. 같은 이름의 시트를 교체했다면
+  다시 목록을 확인해야 하며 이전에 적용한 범위는 여전히 원래 동일성만 허용한다.
+  적용 목록과 이전 표를 검증하는 ExcelPort.sheet_identities(book_id, names, cancelled)는
+  해당 통합 문서를 한 번 찾아 지정한 시트만 순서대로 대조할 수 있도록 동일성 목록을 반환한다.
+  STA에서 시트 사이에 취소를 확인하고 동일성 객체를 외부로 반환하지 않는다.
+- excel_plan의 query·chart는 sheet 대신 서로 다른 시트 이름 배열 sheets(2개 이상)를 받을 수 있다.
+  원본에서만 허용하며 공통의 정확한 이름으로 조건·투영·집계를 시트별로 수행한다.
+  명시한 이름 또는 생략 시 동일 순서의 전체 헤더가 유일하고 비어 있지 않아야 한다.
+  조건(OR 포함)·출력·그룹·측정에 쓰는 공통 열은 필터보다 먼저 원본 값의 형식을 확인한다.
+  빈 셀은 건너뛰며 정수와 실수는 같은 숫자 형식이다. 텍스트·숫자·논리값이 섞이거나
+  조건의 비교값이 열과 다른 형식이면 변환하지 않고 거절한다.
+  집계는 시트별로 계산하고 첫 열에 원본 시트를 붙인다.
+  비교 차트는 group_by 없이 시트당 집계값 하나를 쓴다. 통합 결과는 sheet가 '통합 결과'인
+  가상 표로 페이지·문서·후속 조회를 지원한다. 공통 주소가 없으면 null이다.
+  공유를 끄면 집계값도 모델에 보내지 않는다.
+- 복수 원본 차트와 그 파생 차트는 원본 중 대상 한 곳을 target_sheet로 지정한 경우에만
+  삽입할 수 있다. ExcelResult.source_sheets와 target_sheet로 원본과 변경 대상을 구분하고
+  승인 시 대상 시트를 표시한다. 변경 직전 원본 동일성과 레이아웃을 다시 검사한다.
+  필터는 단일 원본 시트만 허용한다. 일괄 변경·여러 문서 결합은 제공하지 않는다.
 
 ## 12. DB Studio
 

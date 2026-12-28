@@ -1,6 +1,6 @@
 """Excel 결과는 대화나 모델 응답과 별도로 전송한다."""
 
-from fastapi import APIRouter, Query
+from fastapi import APIRouter, Query, Request
 from pydantic import BaseModel, ConfigDict, Field, model_validator
 
 from ssd_studio.services.excel import (
@@ -12,6 +12,7 @@ from ssd_studio.services.excel import (
     HeaderRow,
     UndoInfo,
 )
+from ssd_studio.services.excel_scope import SheetPick
 
 
 class _Selection(BaseModel):
@@ -22,12 +23,22 @@ class _Selection(BaseModel):
 class Inspect(_Selection):
     sheet: str | None = Field(default=None, min_length=1, max_length=255)
     header_row: HeaderRow | None = None
+    header_index: HeaderRow | None = None
+    selection_id: str | None = Field(default=None, min_length=1, max_length=128)
 
     @model_validator(mode="after")
     def check_sheet(self) -> "Inspect":
+        if self.selection_id and self.header_index is None:
+            raise ValueError("Specify a relative header for an imported selection")
+        if self.header_index is not None and (self.header_row is not None or not self.sheet):
+            raise ValueError("Specify one header mode and a worksheet")
         if self.header_row is not None and self.sheet is None:
             raise ValueError("Specify a sheet when selecting a header row")
         return self
+
+
+class ApplyScope(_Selection):
+    sheets: list[SheetPick] = Field(min_length=1)
 
 
 class InspectSelection(_Selection):
@@ -56,12 +67,23 @@ def excel_router(service: ExcelService) -> APIRouter:
 
     @router.post("/inspect")
     async def inspect(body: Inspect) -> ExcelResult:
+        if body.sheet and body.header_index is not None:
+            return await service.inspect_header(
+                body.book_id, body.sheet, body.header_index, body.selection_id
+            )
         plan = ExcelPlan(
             action="sheets" if body.sheet is None else "columns",
             sheet=body.sheet,
             header_row=body.header_row,
         )
         return await service.plan(body.book_id, plan)
+
+    @router.post("/scopes")
+    async def apply_scope(body: ApplyScope, request: Request) -> dict[str, str]:
+        scope_id = await service.create_scope(
+            body.book_id, body.sheets, disconnected=request.is_disconnected
+        )
+        return {"scope_id": scope_id, "book_id": body.book_id}
 
     @router.post("/selection")
     async def selection(body: InspectSelection) -> ExcelResult:

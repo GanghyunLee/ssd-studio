@@ -75,36 +75,12 @@
   font-weight: 400;
 }
 
-.ss-db__body {
-  display: grid;
-  flex: 1;
-  min-height: 0;
-  grid-template-columns: var(--dock-width) 12px minmax(0, 1fr);
-  grid-template-rows: minmax(0, 1fr);
-}
-
-.ss-db__body[data-collapsed="true"] {
-  grid-template-columns: 38px 8px minmax(0, 1fr);
-}
-
-.ss-db__body[data-collapsed="true"] .ss-db__divider { visibility: hidden; }
-.ss-db__divider { cursor: col-resize; touch-action: none; }
-.ss-db__divider::before {
-  content: "";
-  display: block;
-  margin: auto;
-  width: 2px;
-  height: 100%;
-  background: var(--ss-border);
-}
-.ss-db__divider:is(:hover, :focus-visible)::before { background: var(--ss-accent); }
-
-.ss-db__editor-stack, .ss-db__dock-content {
+.ss-db__editor-stack {
   min-height: 0;
   overflow: auto;
 }
-.ss-db__editor-stack > *, .ss-db__dock-content > * { flex-shrink: 0; }
-.ss-db__dock-content:not([hidden]), .ss-db-scope {
+.ss-db__editor-stack > * { flex-shrink: 0; }
+.ss-db-scope {
   display: flex;
   flex-direction: column;
   gap: var(--ss-space-2);
@@ -141,7 +117,6 @@
   background: var(--ss-bg);
 }
 
-.ss-db__inspector,
 .ss-db__editor-stack,
 .ss-db__panel,
 .ss-db__field {
@@ -592,13 +567,3 @@
 }
 .ss-db-scope__list label { cursor: pointer; }
 .ss-db-scope__list label:hover { color: var(--ss-accent); }
-
-@container (max-width: 520px) {
-  .ss-db__body, .ss-db__body[data-collapsed="true"] {
-    flex: none;
-    grid-template-columns: minmax(0, 1fr);
-    grid-template-rows: auto auto;
-  }
-  .ss-db__divider { display: none; }
-  .ss-db__dock-content { max-height: 50vh; }
-}
