@@ -199,7 +199,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 }
 
 type DraftOperation = "draft" | "review" | "preview";
-type QueryOperation = DraftOperation | "execute" | "export";
+type QueryOperation = DraftOperation | "execute" | "export" | "suggestedExport";
 
 function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging, onScope,
   reportLock, markdown, onMarkdownChange, history, onHistory,
@@ -232,37 +232,47 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   const exportJob = useDbExport(source.id);
   const [confirmation, setConfirmation] = useState<{ draft: DbDraft; table?: string } | null>(null);
   const [includePlan, setIncludePlan] = useState(false);
-  const [running, setRunning] = useState(false);
+  const [activity, setActivity] = useState<AgentActivity>();
   const [operation, setOperation] = useState<QueryOperation | null>(null);
-  const agentRunning = useRef(false);
+  const agentActivity = useRef<AgentActivity | undefined>(undefined);
   const currentOperation = useRef<QueryOperation | null>(null);
   const request = useRef<AbortController | null>(null);
   const cancel = useRef<HTMLButtonElement>(null);
-  const locked = running || operation !== null || sourceChanging || confirmation !== null;
+  const locked = isBusy(activity) || operation !== null || sourceChanging || confirmation !== null;
   const key = workspaceKey(workspace);
   useEffect(() => () => request.current?.abort(), []);
-
-  const onActivity = useCallback((activity: AgentActivity) => {
-    agentRunning.current = isBusy(activity);
-    setRunning(agentRunning.current);
-    reportLock(agentRunning.current || currentOperation.current !== null ? { workspace, provider } : null);
-  }, [reportLock, workspace, provider]);
 
   const updateOperation = useCallback((next: QueryOperation | null) => {
     currentOperation.current = next;
     setOperation(next);
-    reportLock(agentRunning.current || next !== null ? { workspace, provider } : null);
+    reportLock(isBusy(agentActivity.current) || next !== null ? { workspace, provider } : null);
   }, [reportLock, workspace, provider]);
 
+  const onActivity = useCallback((activity: AgentActivity) => {
+    agentActivity.current = activity;
+    setActivity(activity);
+    updateOperation(currentOperation.current);
+  }, [updateOperation]);
+
+  // The stream and the draft GET can finish in either order. Check the latest job at review time.
+  const exportAvailable = exportJob.job !== undefined && !exportJob.busy && !exportJob.error;
+  useEffect(() => {
+    if (operation !== "suggestedExport" || isBusy(activity) || currentOperation.current !== operation) return;
+    updateOperation(activity === "completed" && exportAvailable ? "export" : null);
+  }, [activity, operation, exportAvailable, updateOperation]);
+
   async function loadDraft(kind: DraftOperation, input: string) {
-    if (confirmation || sourceChanging || (kind !== "draft" && agentRunning.current)) return;
-    if (currentOperation.current && !(kind === "draft" && currentOperation.current === "draft")) return;
+    if (confirmation || sourceChanging || (kind !== "draft" && isBusy(agentActivity.current))) return;
+    const current = currentOperation.current;
+    const replacesDraft = kind === "draft" && (current === "draft" || current === "suggestedExport");
+    if (current && !replacesDraft) return;
     request.current?.abort();
     const controller = new AbortController();
     request.current = controller;
     update({ error: null, ...(kind === "review" && { draft: null }) });
     setIncludePlan(false);
     updateOperation(kind);
+    let after: QueryOperation | null = null;
     try {
       const next = kind === "draft" ? await api.getDbDraft(input, controller.signal)
         : kind === "preview" ? await api.createDbPreview(source.id, input, controller.signal)
@@ -281,8 +291,14 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
         setConfirmation({ draft: next, table: input });
       } else if (kind === "draft") {
         const proposed = next.input_sql ?? next.sql;
-        if (sql.trim() || result) model.open(proposed, next);
-        else update({ sql: proposed, draft: next, values: {} });
+        if (sql.trim() || result) {
+          if (!model.open(proposed, next)) return;
+        } else update({ sql: proposed, draft: next, values: {} });
+        if (next.export_format) {
+          setExportTable(null);
+          setExportValues(undefined);
+          after = "suggestedExport";
+        }
       } else {
         update({ sql: next.input_sql ?? next.sql, draft: next });
         setConfirmation({ draft: next });
@@ -290,12 +306,12 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
     } catch (failure) {
       if (!controller.signal.aborted) update({ error: failure });
     } finally {
-      if (!controller.signal.aborted) updateOperation(null);
+      if (!controller.signal.aborted) updateOperation(after);
     }
   }
 
   function review() {
-    if (agentRunning.current || currentOperation.current || !sql.trim() || sourceChanging || confirmation) return;
+    if (isBusy(agentActivity.current) || currentOperation.current || !sql.trim() || sourceChanging || confirmation) return;
     if (draft && (draft.input_sql ?? draft.sql) === sql) {
       setIncludePlan(false);
       setConfirmation({ draft });
@@ -303,7 +319,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   }
 
   async function execute() {
-    if (!confirmation || confirmation.draft.source_id !== source.id || agentRunning.current ||
+    if (!confirmation || confirmation.draft.source_id !== source.id || isBusy(agentActivity.current) ||
       currentOperation.current || sourceChanging) return;
     const { draft: approved, table } = confirmation;
     if (table === undefined) {
@@ -331,7 +347,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   }
 
   function openExport(table: ExportTable | null) {
-    if (locked || agentRunning.current || currentOperation.current || exportJob.busy) return;
+    if (locked || isBusy(agentActivity.current) || currentOperation.current || exportJob.busy) return;
     try {
       setExportValues(table ? undefined : queryParameters(sql, values));
     } catch (error) {
@@ -406,6 +422,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
         </div>
       </div>
       {active && operation === "export" && <DbExportDialog source={source} label={label} table={exportTable} sql={sql} parameters={exportValues}
+        workspacePath={workspace.prunable ? "" : workspace.path} initialFormat={exportTable ? undefined : draft?.export_format}
         onClose={() => updateOperation(null)} onStartError={exportJob.reload} onStarted={(job) => {
           exportJob.started(job);
           updateOperation(null);

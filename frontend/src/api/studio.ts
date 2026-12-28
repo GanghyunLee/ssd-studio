@@ -183,6 +183,7 @@ export interface DbDraft {
   source_id: string;
   sql: string;
   input_sql?: string;
+  export_format?: DbExportStatus["format"];
 }
 
 export interface DbExportStatus {
@@ -328,6 +329,8 @@ export function createStudioApi(http: HttpClient) {
     getDbExport: (sourceId: string, signal?: AbortSignal) =>
       http.get<DbExportStatus | null>(`/db/sources/${seg(sourceId)}/export`, { signal }),
     cancelDbExport: (id: string) => http.post<DbExportStatus>(`/db/exports/${seg(id)}/cancel`, {}),
+    openDbExport: (id: string, app: "default" | "explorer") =>
+      http.post<void>(`/db/exports/${seg(id)}/open`, { app }),
     executeDbDraft: (sourceId: string, draftId: string, includePlan = false) =>
       http.post<DbResult>("/db/execute", {
         source_id: sourceId, draft_id: draftId, confirmed: true, ...(includePlan && { include_plan: true }),

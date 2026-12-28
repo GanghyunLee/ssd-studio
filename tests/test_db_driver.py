@@ -88,6 +88,29 @@ def test_invalid_sql_is_blocked_before_opening(engine: DbEngine, sql: str) -> No
     connect.assert_not_called()
 
 
+@pytest.mark.parametrize(
+    ("sql", "reason"),
+    [
+        ("-- private\nSELECT 1", "주석"),
+        ("SELECT 1; SELECT 'private'", "세미콜론"),
+        ("DELETE FROM private", "읽기 전용"),
+        ("SELECT * FROM private FOR UPDATE", "잠금"),
+        ("SELECT * FROM private.orders", "DB명"),
+        ("SELECT private.orders.id FROM orders", "별칭"),
+        ("SELECT 1 UNION SELECT 'private'", "UNION"),
+        ("SELECT YEAR(private) FROM orders", "날짜 함수"),
+        ("SELECT\n private('hidden') FROM orders", "2행"),
+        ("SELECT * FROM orders WHERE private = (", "SQL 구문"),
+    ],
+)
+def test_sql_validation_explains_rejection_without_echoing_input(sql: str, reason: str) -> None:
+    for export in (True, False):
+        with pytest.raises(InvalidRequestError, match=reason) as error:
+            driver.validate_sql("mysql", sql, export=export)
+        assert error.value.code == "db_sql_invalid"
+        assert "private" not in str(error.value) and "hidden" not in str(error.value)
+
+
 def test_source_input_redaction_and_host_validation() -> None:
     assert "password1" not in repr(source())
     assert "secret" not in repr(network("http://u:secret@proxy.example"))
@@ -755,6 +778,12 @@ def test_oracle_never_submits_unresolved_names(sql: str) -> None:
             driver.execute_query(source("oracle"), network(), checked)
         assert call(checked) not in cursor.execute.call_args_list
         connect.return_value.rollback.assert_called_once()
+
+
+def test_oracle_reference_error_suggests_supported_row_limit() -> None:
+    checked = driver.validate_sql("oracle", "SELECT * FROM orders WHERE ROWNUM <= 10")
+    with pytest.raises(InvalidRequestError, match="FETCH FIRST"):
+        driver.check_oracle_references(checked, lambda _: {"ORDERS": {"ID"}})
 
 
 def test_oracle_dual_is_only_for_constants() -> None:

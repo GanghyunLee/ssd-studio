@@ -1,4 +1,4 @@
-import { Download, FolderOpen } from "lucide-react";
+import { Download, ExternalLink, FolderOpen } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import { ApiError } from "../../api";
 import type { DbExportStatus, DbSchema, DbSource } from "../../api/studio";
@@ -27,12 +27,14 @@ function tableSql(source: DbSource, table: ExportTable, column: string, year: st
   return `${select} WHERE ${field} >= DATE '${year}-01-01' AND ${field} < DATE '${Number(year) + 1}-01-01'`;
 }
 
-export function DbExportDialog({ source, label, table, sql, parameters, onClose, onStarted, onStartError }: {
+export function DbExportDialog({ source, label, table, sql, parameters, workspacePath, initialFormat, onClose, onStarted, onStartError }: {
   source: DbSource;
   label: string;
   table: ExportTable | null;
   sql: string;
   parameters?: DbParametersMap;
+  workspacePath: string;
+  initialFormat?: DbExportStatus["format"];
   onClose: () => void;
   onStarted: (job: DbExportStatus) => void;
   onStartError: () => void;
@@ -41,8 +43,8 @@ export function DbExportDialog({ source, label, table, sql, parameters, onClose,
   const { host } = useBootstrap();
   const [column, setColumn] = useState("");
   const [year, setYear] = useState(String(new Date().getFullYear()));
-  const [format, setFormat] = useState<DbExportStatus["format"]>("csv");
-  const [folder, setFolder] = useState("");
+  const [format, setFormat] = useState<DbExportStatus["format"]>(initialFormat ?? "csv");
+  const [folder, setFolder] = useState(workspacePath);
   const [error, setError] = useState<unknown>(null);
   const [starting, setStarting] = useState(false);
   const [browsing, setBrowsing] = useState(false);
@@ -126,6 +128,9 @@ export function DbExportDialog({ source, label, table, sql, parameters, onClose,
         {host.os.toLowerCase() === "windows" && <Button busy={browsing} disabled={starting}
           icon={<FolderOpen size={15} aria-hidden />} onClick={() => void browse()}>찾아보기…</Button>}
       </div>
+      {workspacePath && path === workspacePath && <p className="ss-db__hint">
+        현재 Workspace에 저장합니다. 민감한 데이터는 Git에 포함되지 않도록 주의하세요.
+      </p>}
       <p className="ss-db__hint">아래 SQL을 새로 실행해 모든 결과를 새 파일에 저장합니다. SQL에 적힌 행 제한은 유지됩니다.</p>
       {!input ? <p role="alert">1000~9998 사이의 연도를 입력하세요.</p>
         : draft.error ? <InlineError error={draft.error} onRetry={draft.reload} />
@@ -143,7 +148,8 @@ const states = {
 
 export function useDbExport(sourceId: string) {
   const { api } = useStudioDeps();
-  const [job, setJob] = useState<DbExportStatus | null>(null);
+  // undefined until the first status check, null when the source has no export.
+  const [job, setJob] = useState<DbExportStatus | null>();
   const [error, setError] = useState<unknown>(null);
   const [cancelling, setCancelling] = useState(false);
   const [retry, setRetry] = useState(0);
@@ -201,6 +207,36 @@ export function useDbExport(sourceId: string) {
   return { job, busy, error, cancelling, cancel, reload, started };
 }
 
+function ExportFileActions({ jobId }: { jobId: string }) {
+  const { api } = useStudioDeps();
+  const { host } = useBootstrap();
+  const [opening, setOpening] = useState<"default" | "explorer" | null>(null);
+  const [error, setError] = useState<unknown>(null);
+  if (host.os.toLowerCase() !== "windows") return null;
+
+  async function open(app: "default" | "explorer") {
+    setOpening(app);
+    setError(null);
+    try {
+      await api.openDbExport(jobId, app);
+    } catch (failure) {
+      setError(failure);
+    } finally {
+      setOpening(null);
+    }
+  }
+
+  return <>
+    <div className="ss-db__export-row">
+      <Button size="sm" icon={<ExternalLink size={14} aria-hidden />} disabled={!!opening}
+        busy={opening === "default"} onClick={() => void open("default")}>파일 열기</Button>
+      <Button size="sm" icon={<FolderOpen size={14} aria-hidden />} disabled={!!opening}
+        busy={opening === "explorer"} onClick={() => void open("explorer")}>탐색기에서 보기</Button>
+    </div>
+    {error != null && <InlineError error={error} />}
+  </>;
+}
+
 export function DbExportProgress({ job, error, cancelling, cancel, reload }: ReturnType<typeof useDbExport>) {
   if (!job && !error) return null;
   return <section className="ss-db__panel ss-db__export" aria-label="내보내기 상태">
@@ -211,6 +247,7 @@ export function DbExportProgress({ job, error, cancelling, cancel, reload }: Ret
       </div>
       <span>{job.rows.toLocaleString("ko-KR")}행 · {job.bytes.toLocaleString("ko-KR")}바이트</span>
       {job.path && <code>{job.path}</code>}
+      {job.state === "completed" && job.path && <ExportFileActions key={job.id} jobId={job.id} />}
       {job.error && <p role="alert" className="ss-db__warning">{job.error}</p>}
     </>}
     {error != null && <InlineError title="내보내기 상태를 확인하지 못했습니다" error={error}

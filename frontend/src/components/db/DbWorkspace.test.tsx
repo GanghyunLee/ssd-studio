@@ -10,7 +10,7 @@ import { DbWorkspace } from "./DbWorkspace";
 const base = "/api/studio/db";
 const first = { id: "sales", name: "Sales", engine: "mysql", tls: true, credential_status: "saved" };
 const second = { id: "orders", name: "Orders", engine: "oracle", tls: true, credential_status: "saved" };
-const workspaces = [workspaceFixture(), workspaceFixture({ id: "w2" })];
+const workspaces = [workspaceFixture(), workspaceFixture({ id: "w2", path: "D:\\work\\second" })];
 
 function DbHarness({ project = false }: { project?: boolean }) {
   const [agentHost, setAgentHost] = useState<HTMLElement | null>(null);
@@ -272,6 +272,8 @@ describe("DB Studio", () => {
         ({ id: body.sql === expected ? "year" : "all", source_id: source.id, sql: body.sql }),
       "POST /api/studio/dialogs/folder": { path: folder },
       [`POST ${base}/exports`]: () => { started = true; return job; },
+      [`POST ${base}/exports/exp1/open`]: ({ body }: { body: { app: string } }) =>
+        body.app === "default" ? jsonResponse({ error: { code: "unavailable", message: "기본 앱 없음" } }, 503) : null,
       [`GET ${base}/sources/${source.id}/export`]: () => !started ? null : {
         ...job, state: "completed", rows: 500001, bytes: 7654321, path: folder + "\\result.jsonl",
       },
@@ -299,10 +301,38 @@ describe("DB Studio", () => {
     expect(await screen.findByText("내보내기 완료 · JSONL")).toBeVisible();
     expect(screen.getByText("500,001행 · 7,654,321바이트")).toBeVisible();
     expect(screen.getByText(folder + "\\result.jsonl")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "파일 열기" }));
+    expect(await screen.findByText("기본 앱 없음")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "탐색기에서 보기" }));
+    await waitFor(() => expect(screen.queryByText("기본 앱 없음")).toBeNull());
+    expect(calls.filter(({ path }) => path.endsWith("/exp1/open")).map((c) => c.body)).toEqual([
+      { app: "default" }, { app: "explorer" },
+    ]);
     expect(calls.find(({ path }) => path === `${base}/exports`)?.body).toEqual({
       source_id: source.id, draft_id: "year", confirmed: true, folder, format: "jsonl",
     });
     expect(calls.some(({ path }) => path === `${base}/execute`)).toBe(false);
+  });
+
+  it("defaults table and SQL exports to the current Workspace and allows a different folder", async () => {
+    const user = userEvent.setup();
+    renderStudio(<DbHarness project />, { routes: {
+      ...previewRoutes,
+      [`POST ${base}/export-drafts`]: { id: "full", source_id: first.id, sql: "SELECT * FROM ORDERS" },
+    } });
+    await selectSource(user);
+    await selectPreviewTable(user);
+    await user.click(screen.getByRole("button", { name: "테이블 내보내기" }));
+    expect(await screen.findByLabelText("저장 폴더")).toHaveValue(workspaces[0]!.path);
+    await user.click(screen.getByRole("button", { name: "취소" }));
+    await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
+    await user.type(screen.getByRole("textbox", { name: "SQL" }), "SELECT * FROM ORDERS");
+    await user.click(screen.getByRole("button", { name: "SQL 결과 내보내기" }));
+    const folder = await screen.findByLabelText("저장 폴더");
+    expect(folder).toHaveValue(workspaces[1]!.path);
+    await user.clear(folder);
+    await user.type(folder, "D:\\reports");
+    expect(folder).toHaveValue("D:\\reports");
   });
 
   it("retains the input after grid review and cancels a background SQL export", async () => {
@@ -331,6 +361,7 @@ describe("DB Studio", () => {
     await user.click(screen.getByRole("button", { name: "내보내기 시작" }));
     await user.click(await screen.findByRole("button", { name: "내보내기 취소" }));
     expect(await screen.findByText("내보내기 취소됨 · CSV")).toBeVisible();
+    expect(screen.queryByRole("button", { name: "파일 열기" })).toBeNull();
     expect(screen.getByRole("cell", { name: "42" })).toBeVisible();
   });
 
@@ -608,6 +639,91 @@ describe("DB Studio", () => {
     expect(screen.queryByRole("dialog")).toBeNull();
     expect(picker).toBeEnabled();
     expect(calls.some(({ path }) => path === `${base}/execute`)).toBe(false);
+  });
+
+  it.each([
+    ["run_completed", "normal"], ["run_cancelled", "normal"], ["run_failed", "normal"],
+    ["run_completed", "late draft"], ["run_cancelled", "late draft"], ["run_failed", "late draft"],
+    ["run_completed", "late busy status"], ["run_completed", "reversed drafts"],
+  ] as const)("uses only the latest export suggestion after %s (%s)", async (outcome, timing) => {
+    const user = userEvent.setup();
+    const agent = "/db-agent/w1/codex/api";
+    const initialSql = "SELECT * FROM orders";
+    const sql = initialSql + " WHERE qty > 1";
+    let release!: () => void;
+    const delayed = new Promise<void>((resolve) => { release = resolve; });
+    const { catalog } = runtimeFixture("codex", "gpt-6.2-sol", ["gpt-6.2-sol"]);
+    let stream!: ReadableStreamDefaultController<Uint8Array>;
+    const encoder = new TextEncoder();
+    const send = (event: object) => act(() => stream.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`)));
+    const { calls } = renderStudio(<DbHarness project />, { routes: {
+      ...previewRoutes,
+      "GET /api/studio/agent/providers": { providers: [
+        { id: "codex", kind: "codex", label: "Codex", available: true },
+      ], config_path: "" },
+      [`GET ${agent}/runtime`]: { catalog },
+      [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+      [`POST ${agent}/sessions/s1/messages`]: () => new Response(new ReadableStream<Uint8Array>({ start: (value) => { stream = value; } }),
+        { headers: { "Content-Type": "text/event-stream" } }),
+      [`GET ${base}/sources/sales/export`]: async () => {
+        if (timing !== "late busy status") return null;
+        await delayed;
+        return { id: "existing", source_id: first.id, state: "running", format: "csv", rows: 0, bytes: 0 };
+      },
+      [`GET ${base}/drafts/initial`]: async () => {
+        if (timing === "reversed drafts") await delayed;
+        return { id: "initial", source_id: first.id, sql: initialSql + " LIMIT 1001",
+          input_sql: initialSql, export_format: "csv" };
+      },
+      [`GET ${base}/drafts/proposed`]: async () => {
+        if (timing === "late draft") await delayed;
+        return { id: "proposed", source_id: first.id, sql: sql + " LIMIT 1001",
+          input_sql: sql, export_format: "jsonl" };
+      },
+      [`POST ${base}/export-drafts`]: { id: "full", source_id: first.id, sql },
+      [`POST ${base}/exports`]: { id: "exp", source_id: first.id, state: "running", format: "jsonl", rows: 0, bytes: 0 },
+    } });
+    await selectSource(user);
+    await user.type(screen.getByRole("textbox", { name: "SQL" }), "SELECT 1");
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "수량이 1보다 큰 주문을 JSONL로 뽑아줘");
+    await user.click(screen.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(stream).toBeDefined());
+    send({ type: "run_started", run_id: "r1", session_id: "s1" });
+    send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: "db_plan",
+      content: JSON.stringify({ draft_id: "initial" }), is_error: false });
+    if (timing === "reversed drafts") {
+      await waitFor(() => expect(calls.some((c) => c.path.endsWith("/drafts/initial"))).toBe(true));
+    } else await waitFor(() => expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue(initialSql));
+    send({ type: "tool_call_completed", run_id: "r1", call_id: "c2", tool_name: "db_plan",
+      content: JSON.stringify({ draft_id: "proposed" }), is_error: false });
+    if (timing === "late draft") {
+      await waitFor(() => expect(calls.some((c) => c.path.endsWith("/drafts/proposed"))).toBe(true));
+    } else {
+      await waitFor(() => expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue(sql));
+      await act(async () => release());
+      if (timing === "late busy status") await screen.findByText("내보내는 중 · CSV");
+    }
+    expect(calls.some((c) => c.path === `${base}/export-drafts`)).toBe(false);
+    send({ type: outcome, run_id: "r1", summary: "", message: "stopped" });
+    act(() => stream.close());
+    if (timing === "late draft") await act(async () => release());
+    if (outcome !== "run_completed" || timing === "late busy status") {
+      await waitFor(() => expect(screen.getByRole("button", { name: "실행 검토" })).toBeEnabled());
+      expect(screen.getByRole("textbox", { name: "SQL" })).toHaveValue(sql);
+      expect(screen.queryByRole("dialog", { name: "데이터 내보내기" })).toBeNull();
+      expect(calls.some((c) => c.path === `${base}/export-drafts`)).toBe(false);
+      return;
+    }
+    const dialog = within(await screen.findByRole("dialog", { name: "데이터 내보내기" }));
+    expect(await dialog.findByText(sql)).toBeVisible();
+    expect(dialog.getByLabelText("파일 형식")).toHaveValue("jsonl");
+    expect(dialog.getByLabelText("저장 폴더")).toHaveValue(workspaces[0]!.path);
+    expect(calls.find((c) => c.path === `${base}/export-drafts`)?.body).toEqual({ source_id: first.id, sql });
+    expect(calls.some((c) => c.path === `${base}/execute` || c.path === `${base}/exports`)).toBe(false);
+    await user.click(dialog.getByRole("button", { name: "내보내기 시작" }));
+    expect(calls.find((c) => c.path === `${base}/exports`)?.body).toEqual({
+      source_id: first.id, draft_id: "full", format: "jsonl", folder: workspaces[0]!.path, confirmed: true,
+    });
   });
 
   it("keeps the selected model, source and workspace for agent drafting and accepts only that source's draft", async () => {

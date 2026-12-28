@@ -17,7 +17,7 @@ from ssd_studio.agent import network
 from ssd_studio.agent.db import DbPlan, DbTool
 from ssd_studio.agent.prompt import db_system_prompt
 from ssd_studio.errors import UnavailableError
-from ssd_studio.services import db_driver
+from ssd_studio.services import db_driver, path_open
 from ssd_studio.services.credentials import DbCredentials
 from ssd_studio.services.db import DbService
 from ssd_studio.services.db_models import (
@@ -200,8 +200,15 @@ async def test_export_only_runs_approved_draft_and_locks_source(
         response = await client.post(url, json=body)
         assert response.status_code == 202
         job = response.json()
+        open_url = f"{url}/{job['id']}/open"
+        launch, reveal = Mock(), Mock()
+        monkeypatch.setattr(path_open, "require_windows", Mock())
+        monkeypatch.setattr(path_open.os, "startfile", launch, raising=False)
+        monkeypatch.setattr(path_open, "open_path", reveal)
         try:
             assert await asyncio.to_thread(started.wait, 5)
+            assert (await client.post(open_url, json={"app": "default"})).status_code == 409
+            assert not launch.called
             assert not list(folder.glob("*.csv"))
             assert (await client.delete(f"{SOURCES}/{key}")).status_code == 409
             assert (await client.post(url, json=body)).status_code == 409
@@ -222,11 +229,24 @@ async def test_export_only_runs_approved_draft_and_locks_source(
         if cancel:
             assert result["state"] == "cancelled" and result["path"] is None
             assert not list(folder.iterdir())
+            assert (await client.post(open_url, json={"app": "default"})).status_code == 409
         else:
             assert result["state"] == "completed" and result["rows"] == 2005
-            assert (await asyncio.to_thread(Path(result["path"]).stat)).st_size == result["bytes"]
+            path = Path(result["path"])
+            assert (await asyncio.to_thread(path.stat)).st_size == result["bytes"]
+            for bad in ({"app": "default", "path": str(folder)}, {"app": "cmd"}):
+                assert (await client.post(open_url, json=bad)).status_code == 422
+            assert (await client.post(open_url, json={"app": "default"})).status_code == 204
+            assert (await client.post(open_url, json={"app": "explorer"})).status_code == 204
+            reveal.assert_called_once_with(path, "explorer", directory=False)
+            await asyncio.to_thread(path.write_text, "changed")
+            assert (await client.post(open_url, json={"app": "default"})).status_code == 409
+            await asyncio.to_thread(path.unlink)
+            assert (await client.post(open_url, json={"app": "default"})).status_code == 503
+            launch.assert_called_once_with(path)
         assert (await client.post(url, json=body)).status_code == 409
         assert (await client.delete(f"{SOURCES}/{key}")).status_code == 204
+        assert (await client.post(open_url, json={"app": "default"})).status_code == 404
 
 
 async def test_edit_registered_source_without_exposing_or_redirecting_password(
@@ -616,6 +636,28 @@ async def test_relations_api_preserves_flat_erd(
         assert extra.status_code == 422
 
 
+async def test_db_plan_can_suggest_export_review_but_cannot_execute(
+    world: World, tool_ctx: ToolContext
+) -> None:
+    network = Mock()
+    db = DbService(network, world.services.state)
+    key = db.register(DbSourceInput.model_validate(SOURCE)).id
+    tool = DbTool(db, world.services.workspace_files, Mock())
+    tool_ctx.run_client_context["db_source_id"] = key
+    with pytest.raises(ToolError, match="날짜 함수"):
+        await tool.run(DbPlan(action="draft", sql="SELECT YEAR(dt) FROM orders"), tool_ctx)
+    with pytest.raises(ToolError, match="LIMIT"):
+        await tool.run(DbPlan(action="draft", sql=SQL + " OFFSET 2", export_format="csv"), tool_ctx)
+    args = DbPlan(action="draft", sql=SQL, export_format="jsonl")
+    result = json.loads(await tool.run(args, tool_ctx))
+    assert set(result) == {"draft_id"}
+    draft = db.get_draft(result["draft_id"])
+    assert draft.export_format == "jsonl" and draft.input_sql == SQL
+    assert draft.sql.endswith("LIMIT 1001")
+    assert db.export_status(key) is None
+    network.assert_not_called()
+
+
 async def test_db_plan_rejects_invalid_combinations_before_access(
     world: World, tool_ctx: ToolContext
 ) -> None:
@@ -632,6 +674,7 @@ async def test_db_plan_rejects_invalid_combinations_before_access(
         DbPlan(action="schema", table="orders", search=""),
         DbPlan(action="schema", search="ord", sql=SQL),
         DbPlan(action="schema", search="ord", sql=None),
+        DbPlan(action="schema", export_format="csv"),
         DbPlan(action="schema", table=None, search="ord"),
         DbPlan(action="columns"),
         DbPlan(action="columns", search=""),
@@ -656,6 +699,8 @@ async def test_db_plan_rejects_invalid_combinations_before_access(
             await tool.run(invalid, tool_ctx)
     for invalid_args in (
         {"action": "execute", "sql": SQL},
+        {"action": "draft", "sql": SQL, "export_format": "exe"},
+        {"action": "draft", "sql": SQL, "export_format": "csv", "folder": "D:/"},
         {"action": "relations", "table": ""},
         {"action": "schema", "search": "x" * 257},
         {"action": "columns", "search": "x" * 257},

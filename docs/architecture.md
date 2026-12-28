@@ -1760,6 +1760,8 @@ oracle_scoped는 조회 범위를 직접 선택한 경우에만 반환한다.
 - POST /drafts {source_id,sql} 및 GET /drafts/{id} → Draft {id,source_id,sql}.
   사용자 입력과 모델 제안 모두 서버에서 한 문장의 제한된 SELECT로 검증한다. 같은 소스의
   조인·필터·집계는 허용하고 선택 범위 밖의 스키마, DB 링크, 잠금, 파일, 임의 함수, 쓰기는 거부한다.
+  검증 오류는 주석·문장 수·조회 범위·함수·열 참조 등 실패한 조건과 수정 방법을 구분해
+  안내한다. SQL 원문, 값, 파서 오류 원문은 오류에 포함하지 않는다.
   확인할 SQL과 실행할 SQL은 동일하다. 편집하면 새 초안을 발급한다.
 - POST /execute {source_id,draft_id,confirmed:true} → Result {columns:string[],
   rows:(string|null)[][],truncated:boolean}. 사용자가 소스와 SQL을 확인한 후에만 호출한다.
@@ -1788,7 +1790,7 @@ Oracle 통신이 시작됐는지 확인한다. 접속 주소와 드라이버 메
 쓴다. client_context.db_source_id와 선택적 db_markdown(Workspace 상대 .md 경로 배열)을
 전송 시 고정하고 실행 중 소스 변경을 잠근다. 연결한 Markdown은 WorkspaceFilesService로만
 읽고 참고 자료로 취급한다. Workspace별로 최대 4개, 합계 8,000자다.
-모델에는 db_plan(action: schema | columns | relations | indexes | draft, table?, search?, sql?) 하나만 제공한다.
+모델에는 db_plan(action: schema | columns | relations | indexes | draft, table?, search?, sql?, export_format?) 하나만 제공한다.
 요청 시작 시 고정한 db_source_id만 사용하며 소스 지정·실행·파일·셸·웹 도구를 주지 않는다.
 아래 조합 외의 인자는 거절한다. 메타데이터 응답은 JSON으로 최대 15,000자이며 일부를
 생략하면 truncated를 true로 표시한다.
@@ -1804,6 +1806,9 @@ Oracle 통신이 시작됐는지 확인한다. 접속 주소와 드라이버 메
   쪽이고 referenced_table이 참조 대상이다. 제약 조건마다 선언 순서대로 열 쌍을 묶고
   DB 행 한도나 응답 길이를 넘는 제약 조건은 통째로 생략한다.
 - draft는 읽기 전용 SELECT 한 문장을 sql로 받아 검증 후 {draft_id}를 반환한다.
+  데이터 추출 요청에는 draft에만 export_format("csv" 또는 "jsonl")을 지정할 수 있다.
+  GET /drafts/{id}는 이때 export_format을 포함한다. 검증 실패 시 요청 조건을 유지할 수
+  있는 경우에만 SQL을 고쳐 다시 검증한다.
   UI는 tool_call_completed에서 draft_id를 받아 현재 소스와 일치하는 초안을 불러온다.
   실행은 §12.1의 사용자 승인이 필요하다. 모델에는 접속 정보·비밀과 결과 행을 보내지 않는다.
 
@@ -1954,6 +1959,7 @@ indexes 응답은 기본 키, 고유 제약 조건, 인덱스 순으로 온전�
 {"action":"relations","table":"ORDER_ITEMS"}
 {"action":"indexes","table":"ORDER_ITEMS"}
 {"action":"draft","sql":"SELECT COUNT(*) FROM ORDER_ITEMS"}
+{"action":"draft","sql":"SELECT * FROM ORDER_ITEMS","export_format":"csv"}
 ```
 
 ### 12.9 DB 전체 결과 내보내기
@@ -1962,6 +1968,12 @@ indexes 응답은 기본 키, 고유 제약 조건, 인덱스 순으로 온전�
 1월 1일 미만)를 선택하거나 SQL 편집기의 SELECT를 사용한다. 일반 Draft는 화면 조회용
 sql과 입력이 다를 때 input_sql을 함께 반환한다. 편집기에 입력을 유지하고 실행 확인에는
 실제 제한된 SQL을 표시한다. db_plan은 여전히 일반 초안만 만들며 파일과 실행에 접근하지 못한다.
+에이전트가 export_format을 제안하면 해당 SQL 탭을 열고 대화 작업이 성공한 뒤에만 내보내기
+확인창을 연다. 실패나 취소 시 SQL 탭만 유지한다. 같은 작업에서 새 초안이 도착하면 이전 제안은 취소하고 마지막 초안만
+확인창 대상으로 삼는다. 탭이 가득 찼거나 다른 내보내기가 진행 중이거나 상태를 확인하지 못하면
+기존 수동 절차를 쓴다.
+화면용 제한을 붙이기 전 입력 SQL을 내보내기용으로 별도 검증하고 사용자가 시작해야 저장한다.
+저장 폴더 기본값은 현재 Workspace 루트이며 직접 바꿀 수 있다. Workspace가 없으면 직접 선택한다.
 
 - 인증된 /api/studio/db 아래 POST /export-drafts {source_id,sql} → {id,source_id,sql}.
   validate_sql(engine,sql,*,export=True)는 동일한 검증을 거치고 사용자가 명시한 행 제한을
@@ -1973,6 +1985,9 @@ sql과 입력이 다를 때 input_sql을 함께 반환한다. 편집기에 입�
   GET /sources/{source_id}/export → 소스별 최신 상태 또는 null. POST /exports/{id}/cancel은
   취소를 요청한다. 시작·조회·취소의 상태는 {id,source_id,format,state,rows,bytes,path,error}다.
   state는 running, cancelling, cancelled, completed, failed 중 하나이며 성공할 때만 path를 반환한다.
+- Windows에서는 완료한 작업의 POST /exports/{id}/open {app:"default"|"explorer"} → 204로
+  서버 PC의 기본 앱에서 파일을 열거나 탐색기에서 선택한다. 경로를 입력받지 않으며 서버가
+  보관한 최신 작업의 CSV·JSONL 파일이 저장 당시와 같은지 확인한다.
 - DbService는 소스당 한 작업을 서버 메모리에 유지한다. 화면 연결과 독립적으로 기존 DB 작업자
   제한과 소스 잠금을 적용하고 종료 시 취소한다. 슬롯 대기는 즉시 취소하고 실행 중인 작업은
   작업자가 파일과 연결을 정리할 때까지 기다린다. 읽기 전용 연결에서 승인 SQL을 재검증하고

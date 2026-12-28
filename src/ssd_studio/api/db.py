@@ -4,7 +4,7 @@ from fastapi import APIRouter, Response
 from pydantic import BaseModel, ConfigDict, Field, StrictBool
 
 from ssd_studio.services.db import DbDraft, DbService, DbSource
-from ssd_studio.services.db_export import ExportFormat, ExportStatus
+from ssd_studio.services.db_export import ExportApp, ExportFormat, ExportStatus
 from ssd_studio.services.db_models import (
     DbCatalog,
     DbColumns,
@@ -59,6 +59,11 @@ class _Approval(_Target):
 
 class _Execution(_Approval):
     include_plan: StrictBool = False
+
+
+class _OpenExport(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    app: ExportApp
 
 
 class _Export(_Approval):
@@ -184,5 +189,9 @@ def db_router(db: DbService) -> APIRouter:
     @router.post("/exports/{job_id}/cancel")
     async def cancel_export(job_id: str) -> ExportStatus:
         return db.cancel_export(job_id)
+
+    @router.post("/exports/{job_id}/open", status_code=204)
+    async def open_export(job_id: str, body: _OpenExport) -> None:
+        await db.open_export(job_id, body.app)
 
     return router

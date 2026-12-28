@@ -4,6 +4,7 @@ import asyncio
 import csv
 import json
 import os
+import stat
 import threading
 import unicodedata
 from datetime import date, datetime, time, timedelta
@@ -17,11 +18,12 @@ from uuid import uuid4
 import oracledb
 from pydantic import BaseModel
 
-from ssd_studio.errors import InvalidRequestError, StudioError, UnavailableError
-from ssd_studio.services import db_driver
+from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError, UnavailableError
+from ssd_studio.services import db_driver, path_open
 from ssd_studio.services.db_models import DbNetwork, DbSourceInput
 
 ExportFormat = Literal["csv", "jsonl"]
+ExportApp = Literal["default", "explorer"]
 ExportState = Literal["running", "cancelling", "cancelled", "completed", "failed"]
 _MAX_CELL = 16 * 1024 * 1024
 _MAX_ROW = 32 * 1024 * 1024
@@ -92,6 +94,7 @@ class ExportJob:
         self.state: ExportState = "running"
         self.error: str | None = None
         self.path: str | None = None
+        self._saved: os.stat_result | None = None
 
     @property
     def active(self) -> bool:
@@ -116,6 +119,34 @@ class ExportJob:
             self.stop.set()
             if self.waiter is not None:
                 self.waiter.cancel()
+
+    def open_file(self, app: ExportApp) -> None:
+        if self.state != "completed" or not self.path or self._saved is None:
+            raise ConflictError("완료된 내보내기 파일만 열 수 있습니다.")
+        path_open.require_windows()
+        path = Path(self.path)
+        try:
+            current = path.lstat()
+            if (
+                path.suffix != f".{self.format}"
+                or not stat.S_ISREG(current.st_mode)
+                or path.resolve(strict=True) != path
+                or not os.path.samestat(current, self._saved)
+                or current.st_size != self._saved.st_size
+                or current.st_mtime_ns != self._saved.st_mtime_ns
+            ):
+                raise ConflictError("저장 후 파일이 변경되었습니다. 경로를 확인하세요.")
+        except OSError:
+            raise UnavailableError("내보낸 파일을 찾을 수 없습니다. 경로를 확인하세요.") from None
+        if app == "explorer":
+            path_open.open_path(path, app, directory=False)
+            return
+        try:
+            os.startfile(path)
+        except OSError:
+            raise UnavailableError(
+                "기본 앱에서 파일을 열 수 없습니다. 탐색기에서 파일을 선택해 앱을 지정하세요."
+            ) from None
 
     def _check(self) -> None:
         if self.stop.is_set():
@@ -179,6 +210,7 @@ class ExportJob:
                 self._check()
                 file.flush()
                 os.fsync(file.fileno())
+            self._saved = temp.stat()
             self._check()
             # Publish without replacing a file created concurrently.
             if os.name == "nt":

@@ -17,7 +17,7 @@ from ssd_studio.errors import (
 )
 from ssd_studio.services import db_driver
 from ssd_studio.services.credentials import DbCredentials
-from ssd_studio.services.db_export import ExportFormat, ExportJob, ExportStatus
+from ssd_studio.services.db_export import ExportApp, ExportFormat, ExportJob, ExportStatus
 from ssd_studio.services.db_models import (
     DbCatalog,
     DbColumns,
@@ -57,6 +57,7 @@ class DbDraft(BaseModel):
     source_id: str
     sql: str
     input_sql: str | None = Field(default=None, exclude_if=lambda value: value is None)
+    export_format: ExportFormat | None = Field(default=None, exclude_if=lambda value: value is None)
 
 
 class DbService:
@@ -426,19 +427,23 @@ class DbService:
         sql: str,
         *,
         export: bool = False,
+        export_format: ExportFormat | None = None,
         parameters: dict[str, DbParameter] | None = None,
     ) -> DbDraft:
         source = self._source(source_id)
         if not sql.strip() or len(sql) > 16000:
             raise InvalidRequestError("SQL은 1~16,000자로 입력하세요.")
         try:
-            validate = (
-                partial(db_driver.validate_sql, export=True) if export else db_driver.validate_sql
-            )
+            validate = db_driver.validate_sql
             if parameters:
                 validate = partial(validate, parameters=parameters)
             if source.oracle_scope is not None:
                 validate = partial(validate, oracle_scope=source.oracle_scope)
+            # Give the agent export-specific feedback before offering the grid draft.
+            if export_format and not export:
+                await asyncio.to_thread(validate, source.engine, sql, export=True)
+            if export:
+                validate = partial(validate, export=True)
             checked = await asyncio.to_thread(validate, source.engine, sql)
         except StudioError:
             raise
@@ -450,6 +455,7 @@ class DbService:
             source_id=source_id,
             sql=checked,
             input_sql=sql if parameters or (not export and checked != sql) else None,
+            export_format=export_format,
         )
         drafts = self._export_drafts if export else self._drafts
         if len(drafts) >= 64:
@@ -522,12 +528,19 @@ class DbService:
         job = self._exports.get(source_id)
         return job.status() if job else None
 
-    def cancel_export(self, job_id: str) -> ExportStatus:
+    def _export_job(self, job_id: str) -> ExportJob:
         for job in self._exports.values():
             if job.id == job_id:
-                job.cancel()
-                return job.status()
+                return job
         raise NotFoundError("내보내기 작업을 찾을 수 없습니다.")
+
+    def cancel_export(self, job_id: str) -> ExportStatus:
+        job = self._export_job(job_id)
+        job.cancel()
+        return job.status()
+
+    async def open_export(self, job_id: str, app: ExportApp) -> None:
+        await asyncio.to_thread(self._export_job(job_id).open_file, app)
 
     async def aclose(self) -> None:
         for job in self._exports.values():

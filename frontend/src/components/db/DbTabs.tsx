@@ -60,14 +60,15 @@ export function useDbTabs() {
     if (tabs.length >= MAX_TABS) {
       if (draft) {
         setPending(sql);
-        return;
+        return false;
       }
       update({ error: new Error(`SQL 탭은 최대 ${MAX_TABS}개입니다. 다른 탭을 닫고 다시 시도하세요.`) });
-      return;
+      return false;
     }
     const added = newTab(nextId.current++, sql, draft);
     setTabs((current) => [...current, added]);
     select(added.id);
+    return true;
   }
 
   function close(id: number) {

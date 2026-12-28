@@ -84,12 +84,36 @@ _ALLOWED = frozenset(
 )
 
 
-def _invalid() -> InvalidRequestError:
-    return InvalidRequestError(
-        "조회 범위 안의 단일 SELECT만 지원합니다. 주석, 잠금, 변경, 외부 참조, "
-        "지원하지 않는 함수나 구문을 제거하세요.",
-        code="db_sql_invalid",
-    )
+def _invalid(
+    reason: str = "SQL 구문을 확인하세요. 읽기 전용 SELECT 한 문장만 지원합니다.",
+) -> InvalidRequestError:
+    return InvalidRequestError(reason, code="db_sql_invalid")
+
+
+def _unsupported(node: exp.Expr) -> InvalidRequestError:
+    # Only report parser positions and known syntax, never user identifiers or literals.
+    if isinstance(node, exp.Lock):
+        return _invalid("행 잠금을 지원하지 않습니다. FOR UPDATE 등 잠금 절을 제거하세요.")
+    if isinstance(node, exp.Into):
+        return _invalid("INTO 절을 제거하고 SQL 결과 내보내기를 사용하세요.")
+    if isinstance(node, exp.Window):
+        return _invalid("OVER를 사용하는 윈도 함수는 지원하지 않습니다.")
+    if isinstance(node, exp.Placeholder):
+        return _invalid("값이 지정되지 않은 파라미터가 있습니다. 값을 입력하세요.")
+    if isinstance(node, exp.Func):
+        position = ""
+        if "line" in node.meta and "col" in node.meta:
+            position = f"{node.meta['line']}행 {node.meta['col']}열 부근에 "
+        if node.key in {"year", "month", "day", "extract", "tochar", "timetostr"}:
+            return _invalid(
+                f"{position}지원하지 않는 날짜 함수가 있습니다. "
+                "기간을 조회하려면 날짜 열을 DATE 'YYYY-MM-DD'와 직접 비교하세요."
+            )
+        return _invalid(
+            f"{position}지원하지 않는 함수가 있습니다. "
+            "원본 열이나 COUNT, SUM, AVG, MIN, MAX, COALESCE 등을 사용하세요."
+        )
+    return _invalid("지원하지 않는 SELECT 구문입니다. 조회 열과 조건을 확인하세요.")
 
 
 def _literal(parameter: DbParameter) -> exp.Expr:
@@ -159,23 +183,34 @@ def _parse(
     parameters: dict[str, DbParameter] | None = None,
     oracle_scope: OracleScope = None,
 ) -> exp.Select:
-    if not re.match(r"(?i)^(select|with)\b", sql) or any(
-        mark in sql for mark in (";", "/*", "--", "#", "\\", "\x00")
-    ):
-        raise _invalid()
+    if any(mark in sql for mark in ("/*", "--", "#")):
+        raise _invalid("주석 기호(/*, --, #)를 제거하세요. 문자열 안에서도 허용되지 않습니다.")
+    if ";" in sql:
+        raise _invalid("SELECT 한 문장만 입력하세요. 세미콜론은 문장 끝에만 쓸 수 있습니다.")
+    if "\\" in sql or "\x00" in sql:
+        raise _invalid("SQL에 역슬래시나 널 문자를 사용할 수 없습니다.")
+    if not re.match(r"(?i)^(select|with)\b", sql):
+        raise _invalid("SELECT 또는 WITH로 시작하는 읽기 전용 조회만 입력하세요.")
     replacements: dict[str, DbParameter] = {}
     if parameters:
         sql, replacements = _placeholders(engine, sql, parameters)
     statements = sqlglot.parse(sql, read=engine)
-    if len(statements) != 1 or not isinstance(query := statements[0], exp.Select):
+    if len(statements) != 1:
+        raise _invalid()
+    query = statements[0]
+    if isinstance(query, exp.SetOperation):
+        raise _invalid("UNION, INTERSECT, EXCEPT 등으로 조회를 결합할 수 없습니다.")
+    if not isinstance(query, exp.Select):
         raise _invalid()
     if replacements:
         _bind(query, replacements)
     for node in query.walk():
-        if node.key not in _ALLOWED or node.comments:
-            raise _invalid()
+        if node.comments:
+            raise _invalid("SQL 주석을 제거하세요.")
+        if node.key not in _ALLOWED:
+            raise _unsupported(node)
         if isinstance(node, exp.Select) and not node.expressions:
-            raise _invalid()
+            raise _invalid("SELECT 뒤에 조회할 열을 지정하세요.")
         if (
             isinstance(node, (exp.Table, exp.Column))
             and (node.db or node.catalog)
@@ -186,25 +221,36 @@ def _parse(
                 and ((node.db == "SYS" and node.name == "DUAL") or oracle_scope is not None)
             )
         ):
-            raise _invalid()
+            if isinstance(node, exp.Column):
+                raise _invalid("열 참조는 스키마명을 빼고 테이블 별칭.열 이름으로 작성하세요.")
+            if engine == "oracle":
+                raise _invalid(
+                    "스키마·테이블 선택에서 조회 범위를 확인하고 목록의 이름을 사용하세요."
+                )
+            raise _invalid("현재 MySQL 데이터베이스의 테이블 이름만 사용하세요. DB명은 생략하세요.")
         if isinstance(node, exp.Table) and not isinstance(node.this, exp.Identifier):
             raise _invalid()
-        if isinstance(node, exp.Identifier) and (
-            not re.fullmatch(r"[\w$ ]+", node.name) or node.name.upper() in ("NEXTVAL", "CURRVAL")
-        ):
-            raise _invalid()
+        if isinstance(node, exp.Identifier):
+            if "@" in node.name:
+                raise _invalid("DB 링크는 지원하지 않습니다. 현재 소스의 테이블을 사용하세요.")
+            if node.name.upper() in ("NEXTVAL", "CURRVAL"):
+                raise _invalid("시퀀스 참조는 지원하지 않습니다. NEXTVAL, CURRVAL을 제거하세요.")
+            if not re.fullmatch(r"[\w$ ]+", node.name):
+                raise _invalid(
+                    "테이블명, 열 이름과 별칭에는 문자, 숫자, 공백, 밑줄, $만 허용됩니다."
+                )
         if isinstance(node, exp.LimitOptions) and (
             node.args.get("percent") or node.args.get("with_ties")
         ):
-            raise _invalid()
+            raise _invalid("행 제한에서 PERCENT와 WITH TIES를 제거하세요.")
         if isinstance(node, exp.Offset) and not (
             isinstance(node.expression, exp.Literal) and node.expression.is_int
         ):
-            raise _invalid()
+            raise _invalid("OFFSET에 정수를 직접 입력하세요.")
         if isinstance(node, exp.With) and node.args.get("recursive"):
-            raise _invalid()
+            raise _invalid("재귀 WITH 구문은 지원하지 않습니다.")
         if isinstance(node, exp.DataType) and node.this != exp.DataType.Type.DATE:
-            raise _invalid()
+            raise _invalid("CAST는 DATE 형식으로만 변환할 수 있습니다.")
     if engine == "oracle" and oracle_scope is not None:
         _check_selection(query, oracle_scope)
     return query
@@ -269,7 +315,7 @@ def _oracle_dual(query: exp.Select) -> None:
                 or query.find(exp.Column, exp.Star, exp.Subquery)
                 or any(not _dual_constant(item.unalias()) for item in query.expressions)
             ):
-                raise _invalid()
+                raise _invalid("Oracle DUAL은 숫자, 문자열, 날짜 상수만 조회할 수 있습니다.")
             table.set("db", exp.to_identifier("SYS"))
             table.set("this", exp.to_identifier("DUAL"))
 
@@ -292,7 +338,7 @@ def _oracle_scope(
         elif _table_name(source) in tables:
             sources[alias] = tables[_table_name(source)]
         else:
-            raise _invalid()
+            raise _invalid("Oracle에서 테이블을 확인할 수 없습니다. 조회 범위와 권한을 확인하세요.")
     # Reject unusual source structures instead of trusting a partially resolved scope.
     joins = select.args.get("joins") or []
     if len(sources) != int(bool(select.args.get("from_"))) + len(joins):
@@ -303,7 +349,7 @@ def _oracle_scope(
             if name.name not in source_columns[index] or not any(
                 name.name in columns for columns in source_columns[:index]
             ):
-                raise _invalid()
+                raise _invalid("JOIN 양쪽 테이블에 USING에 지정한 열이 있는지 확인하세요.")
     aliases = {item.alias for item in select.expressions if item.alias}
     for column in scope.find_all(exp.Column):
         if (
@@ -321,9 +367,17 @@ def _oracle_scope(
             if column.table not in visible or (
                 not column.is_star and column.name not in visible[column.table]
             ):
-                raise _invalid()
+                raise _invalid(
+                    "Oracle에서 열을 확인할 수 없습니다. 테이블 별칭과 열 이름을 확인하세요."
+                )
         elif not any(column.name in names for names in visible.values()):
-            raise _invalid()
+            if column.name == "ROWNUM":
+                raise _invalid(
+                    "ROWNUM 대신 쿼리 끝에 FETCH FIRST 10 ROWS ONLY처럼 행 수를 지정하세요."
+                )
+            raise _invalid(
+                "Oracle에서 열을 확인할 수 없습니다. 스키마에 표시된 열 이름을 사용하세요."
+            )
     # A derived table exposes its projected names, never every column of its inputs.
     names = set(aliases)
     for item in select.expressions:
@@ -352,7 +406,9 @@ def check_oracle_references(
         for _, source in scope.selected_sources.values()
         if isinstance(source, exp.Table) and not (source.db == "SYS" and source.name == "DUAL")
     }
-    if len(names) > 64 or len(scopes) != len(list(query.find_all(exp.Select))):
+    if len(names) > 64:
+        raise _invalid("Oracle 쿼리 한 문장에 테이블을 최대 64개까지 지정할 수 있습니다.")
+    if len(scopes) != len(list(query.find_all(exp.Select))):
         raise _invalid()
     tables = load(sorted(names)) if names else {}
     outputs: dict[Scope, set[str]] = {}
@@ -378,7 +434,7 @@ def validate_sql(
         limit = query.args.get("limit")
         count = limit and (limit.args.get("count") or limit.expression)
         if limit and not (isinstance(count, exp.Literal) and count.is_int):
-            raise _invalid()
+            raise _invalid("행 제한에는 정수를 직접 입력하세요.")
         if (
             export
             and engine == "mysql"
@@ -387,7 +443,7 @@ def validate_sql(
                 for node in query.find_all(exp.Select, exp.Subquery)
             )
         ):
-            raise _invalid()
+            raise _invalid("MySQL에서 OFFSET을 사용해 내보내려면 LIMIT도 지정하세요.")
         if not export and (not count or int(count.this) > MAX_ROWS + 1):
             query = query.limit(MAX_ROWS + 1)
         if engine == "oracle":

@@ -102,6 +102,7 @@ def test_db_prompt_is_short_and_uses_only_the_selected_adapter(kind: ProviderKin
     assert "Never infer FKs, speed or plans from names or indexes" in prompt
     assert "Truncated results are incomplete" in prompt
     assert "draft last to validate one read-only SELECT" in prompt
+    assert "For extraction set export_format" in prompt
     assert "Only the user can approve" in prompt
     assert ("`mcp__host__db_plan`" in prompt) == (kind == "claude")
     assert ("`db_plan`" in prompt) == (kind != "claude")
