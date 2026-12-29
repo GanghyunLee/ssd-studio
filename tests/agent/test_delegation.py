@@ -491,17 +491,20 @@ async def test_local_chat_applies_instructions_and_loads_selected_skills(
         project / "AGENTS.md": "TEST_PROJECT_AGENTS",
         project / "CLAUDE.md": "@AGENTS.md\nTEST_PROJECT_CLAUDE",
         home / ".claude/CLAUDE.md": "TEST_USER_CLAUDE",
-        project / ".agents/skills/review/SKILL.md": (
+        project / ".agents/skills/team/review/SKILL.md": (
             "---\nname: review\ndescription: TEST_SKILL_DESCRIPTION\n---\nTEST_SKILL_BODY"
         ),
         home / ".claude/skills/personal/SKILL.md": (
             "---\nname: personal\ndescription: TEST_PERSONAL_DESCRIPTION\n---\nTEST_PERSONAL_BODY"
         ),
-        home / ".claude/skills/manual/SKILL.md": (
+        home / ".claude/skills/team/manual/SKILL.md": (
             "---\nname: manual\ndescription: HIDDEN_DESCRIPTION\ndisable-model-invocation: true\n"
             "---\nMANUAL_BODY: $ARGUMENTS"
         ),
-        home / ".claude/skills/manual/references/check.md": "MANUAL_REFERENCE",
+        home / ".claude/skills/team/manual/references/check.md": "MANUAL_REFERENCE",
+        home / ".claude/skills/team/manual/references/example/SKILL.md": (
+            "---\nname: example\ndescription: NESTED_EXAMPLE\n---\nExample only"
+        ),
     }
     for path, content in fixtures.items():
         path.parent.mkdir(parents=True, exist_ok=True)
@@ -551,6 +554,7 @@ async def test_local_chat_applies_instructions_and_loads_selected_skills(
     assert "TEST_SKILL_DESCRIPTION" in first_prompt and "TEST_SKILL_BODY" not in first_prompt
     assert "TEST_PERSONAL_DESCRIPTION" in first_prompt and "TEST_PERSONAL_BODY" not in first_prompt
     assert "HIDDEN_DESCRIPTION" not in first_prompt and "MANUAL_BODY" not in first_prompt
+    assert "NESTED_EXAMPLE" not in first_prompt
     assert "TEST_SKILL_BODY" in implicit["messages"][-1]["content"]
     assert "TEST_PROJECT_AGENTS_RELOADED" in personal["messages"][0]["content"]
     assert "TEST_PERSONAL_BODY" in personal_content["messages"][-1]["content"]

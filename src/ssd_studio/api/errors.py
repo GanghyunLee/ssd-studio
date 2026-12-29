@@ -22,7 +22,7 @@ def error_response(status: int, code: str, message: str) -> JSONResponse:
     return JSONResponse({"error": {"code": code, "message": message}}, status_code=status)
 
 
-def install_error_handlers(app: FastAPI) -> None:
+def install_studio_error_handler(app: FastAPI) -> None:
     async def studio_error(conn: HTTPConnection, exc: Exception) -> JSONResponse | None:
         assert isinstance(exc, StudioError)
         if isinstance(conn, WebSocket):
@@ -32,6 +32,10 @@ def install_error_handlers(app: FastAPI) -> None:
             return None
         return error_response(exc.status, exc.code, exc.message)
 
+    app.add_exception_handler(StudioError, studio_error)  # type: ignore[arg-type]
+
+
+def install_error_handlers(app: FastAPI) -> None:
     async def validation_error(request: Request, exc: Exception) -> JSONResponse:
         assert isinstance(exc, RequestValidationError)
         parts = []
@@ -49,7 +53,7 @@ def install_error_handlers(app: FastAPI) -> None:
         _LOG.error("처리하지 못한 오류: %s %s", request.method, request.url.path, exc_info=exc)
         return error_response(500, "internal", "서버 내부 오류")
 
-    app.add_exception_handler(StudioError, studio_error)  # type: ignore[arg-type]
+    install_studio_error_handler(app)
     app.add_exception_handler(RequestValidationError, validation_error)
     app.add_exception_handler(HTTPException, http_error)
     app.add_exception_handler(Exception, unexpected_error)

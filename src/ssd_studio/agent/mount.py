@@ -33,7 +33,7 @@ from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
 from ssd_studio.api.db import db_router
 from ssd_studio.api.errors import error_response
 from ssd_studio.api.excel import excel_router
-from ssd_studio.errors import InvalidRequestError, StudioError
+from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError
 from ssd_studio.services import StudioServices
 from ssd_studio.services.db import DbService
 from ssd_studio.services.environments import EnvironmentService
@@ -81,6 +81,9 @@ class StudioAuthenticator:
         self._guard = guard
 
     async def authenticate(self, request: Request) -> Principal:
+        # FastAPI resolves this dependency after reading the message or compaction body.
+        if check := request.scope.get("studio.check_workspace"):
+            await check()
         failure = self._guard.verify(request)
         if failure is None:
             return STUDIO_PRINCIPAL
@@ -122,20 +125,19 @@ class AgentDispatcher:
             await response(scope, receive, send)
             return
         try:
-            # An in-use app still owns approvals and cancellation for the previous target.
-            if (
-                scope["method"] == "POST"
-                and route.rstrip("/").endswith(("/messages", "/compact"))
-                and slot.workspace_changed()
-            ):
-                response = error_response(
-                    409,
-                    "workspace_changed",
-                    "Workspace 연결 대상이 바뀌었습니다. 기존 실행이 끝나면 다시 시도하세요.",
-                )
-                await response(scope, receive, send)
-                return
+
+            async def check_workspace() -> None:
+                if await self._hub.workspace_changed(slot):
+                    slot.retry_when_idle = True
+                    raise ConflictError(
+                        "Workspace 경로나 등록이 바뀌었습니다. 프로젝트 목록을 확인하세요.",
+                        code="workspace_changed",
+                    )
+
             child = dict(scope)
+            # An in-use app still owns approvals and cancellation for the previous target.
+            if scope["method"] == "POST" and route.rstrip("/").endswith(("/messages", "/compact")):
+                child["studio.check_workspace"] = check_workspace
             child["root_path"] = f"{root_path}/{workspace_id}/{provider_id}"
             await slot.asgi(child, receive, send)
         finally:

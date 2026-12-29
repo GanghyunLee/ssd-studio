@@ -1472,6 +1472,11 @@ async def test_dev_qwen_only_sees_and_reads_the_linked_checkout(
         AsyncMock(return_value=(world.project, workspace)),
     )
     monkeypatch.setattr(world.services.projects, "workspaces", AsyncMock(return_value=[workspace]))
+    monkeypatch.setattr(
+        world.services.projects,
+        "review_workspace",
+        AsyncMock(return_value=(workspace, linked, None)),
+    )
     world.terminals.add("unselected", "wsl:Ubuntu", workspace_id=world.workspace_id)
     sent, stored, call = await _run_qwen(
         world, monkeypatch, [_read_line(1, 1), {"content": "확인했습니다."}], dev=True
@@ -1631,17 +1636,35 @@ async def test_ollama_qwen_recovers_thinking_only(
         assert not any(message["role"] == "assistant" for message in stored)
 
 
-async def test_busy_app_rejects_new_runs_after_retarget(world: World, builds: FakeBuilds) -> None:
+@pytest.mark.parametrize("removed", [False, True])
+async def test_busy_app_rejects_new_runs_after_retarget(
+    world: World, builds: FakeBuilds, removed: bool
+) -> None:
     hub = make_hub(world, PROVIDERS_YAML)
     slot = await hub.acquire(world.workspace_id, "mock")
-    slot.claude_workspace = (Path(world.workspace_path), world.data_dir / "former")
+    project, workspace = await world.services.projects.resolve_workspace(world.workspace_id)
+    if removed:
+        slot.registration = workspace
+        slot.workspace_paths = {Path(workspace.path): Path(workspace.path)}
+    else:
+        slot.workspace_paths = {Path(world.workspace_path): world.data_dir / "former"}
     transport = httpx.ASGITransport(app=AgentDispatcher(hub))
     base = f"/{world.workspace_id}/mock/api"
+
+    async def upload(action: str) -> AsyncIterator[bytes]:
+        yield b"{"
+        if removed and action == "messages":
+            world.services.projects.unregister(project.id)
+        yield b"}"
+
     try:
         async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
             for action in ("messages", "compact"):
-                response = await client.post(f"{base}/sessions/test/{action}", json={})
+                response = await client.post(
+                    f"{base}/sessions/test/{action}", content=upload(action)
+                )
                 assert response.status_code == 409
+                assert response.json()["error"]["code"] == "workspace_changed"
             assert (await client.get(f"{base}/health")).status_code == 200
         assert slot.active == 1
     finally:
@@ -1649,13 +1672,116 @@ async def test_busy_app_rejects_new_runs_after_retarget(world: World, builds: Fa
         await hub.aclose()
 
 
-async def test_claude_app_detects_workspace_retarget(
+@pytest.mark.parametrize("is_git", [True, False])
+async def test_retarget_during_git_lookup_rejects_stale_worktree(
+    world: World, monkeypatch: pytest.MonkeyPatch, is_git: bool
+) -> None:
+    hub = make_hub(world, "providers:\n  - {id: codex, kind: codex}\n")
+    project, workspace = await world.services.projects.resolve_workspace(world.workspace_id)
+    alias = project.model_copy(update={"path": str(world.data_dir), "is_git": is_git})
+    monkeypatch.setattr(hub, "_resolve_workspace", AsyncMock(return_value=(alias, workspace)))
+    monkeypatch.setattr(hub.providers, "unavailable_reason", AsyncMock(return_value=None))
+    monkeypatch.setattr(
+        world.services.projects, "review_workspace", AsyncMock(side_effect=NotFoundError("gone"))
+    )
+    build = AsyncMock()
+    monkeypatch.setattr(hub, "_build", build)
+    try:
+        with pytest.raises(UnavailableError) as error:
+            await hub.acquire(workspace.id, "codex")
+        assert error.value.code == "workspace_changed"
+        build.assert_not_awaited()
+    finally:
+        await hub.aclose()
+
+
+@pytest.mark.parametrize("git_failed", [False, True])
+async def test_skill_workspace_rejects_prunable_or_removed_checkout(
+    world: World, monkeypatch: pytest.MonkeyPatch, git_failed: bool
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    project, workspace = await world.services.projects.resolve_workspace(world.workspace_id)
+    slot = AgentApp((workspace.id, "codex"), (), asyncio.get_running_loop().create_future())
+    path = Path(workspace.path)
+    slot.workspace_paths = {path: path}
+    slot.registration = workspace.model_copy(update={"kind": "worktree", "prunable": True})
+    assert await hub.workspace_changed(slot)
+
+    async def removed_during_lookup(*_args: str, **_kwargs: bool) -> tuple[Workspace, Path, None]:
+        world.services.projects.unregister(project.id)
+        if git_failed:
+            raise UnavailableError("Git lookup failed")
+        return workspace, path, None
+
+    slot.registration = workspace.model_copy(update={"kind": "worktree"})
+    monkeypatch.setattr(world.services.projects, "review_workspace", removed_during_lookup)
+    assert await hub.workspace_changed(slot)
+    await hub.aclose()
+
+
+@pytest.mark.parametrize("failure", ["review", "registration", "recovery"])
+async def test_skill_workspace_denies_inaccessible_projects(
+    world: World, monkeypatch: pytest.MonkeyPatch, failure: str
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    projects = world.services.projects
+    _, workspace = await projects.resolve_workspace(world.workspace_id)
+    slot = AgentApp((workspace.id, "codex"), (), asyncio.get_running_loop().create_future())
+    slot.registration = workspace.model_copy(update={"kind": "worktree"})
+    path = Path(workspace.path)
+    slot.workspace_paths = {path: path}
+    review = AsyncMock(return_value=(workspace, path, None))
+    if failure == "review":
+        review.side_effect = PermissionError()
+    elif failure == "recovery":
+        review.side_effect = UnavailableError("Git lookup failed")
+
+    def inaccessible(_id: str) -> None:
+        raise PermissionError()
+
+    monkeypatch.setattr(projects, "review_workspace", review)
+    monkeypatch.setattr(projects, "get", inaccessible)
+    assert await hub.workspace_changed(slot)
+    await hub.aclose()
+
+
+@pytest.mark.parametrize("redirect_root", [False, True])
+async def test_skill_workspace_rejects_redirected_git_paths(
+    world: World, monkeypatch: pytest.MonkeyPatch, redirect_root: bool
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    _, workspace = await world.services.projects.resolve_workspace(world.workspace_id)
+    root = Path(workspace.path)
+    alias = root / "team"
+    linked = workspace.model_copy(update={"path": str(alias), "kind": "worktree"})
+    slot = AgentApp((workspace.id, "codex"), (), asyncio.get_running_loop().create_future())
+    slot.registration = linked
+    slot.workspace_paths = {root: root, alias: root}
+    checkout = alias if redirect_root else root
+    resolve = Path.resolve
+
+    def redirected(path: Path, strict: bool = False) -> Path:
+        return root if path == alias else resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", redirected)
+    monkeypatch.setattr(
+        world.services.projects,
+        "review_workspace",
+        AsyncMock(return_value=(linked, checkout, None)),
+    )
+    monkeypatch.setattr(slot, "workspace_changed", lambda: False)
+    assert await hub.workspace_changed(slot)
+    await hub.aclose()
+
+
+async def test_app_detects_workspace_retarget(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     slot = AgentApp(("workspace", "claude"), (), asyncio.get_running_loop().create_future())
     registered = tmp_path / "alias"
     first = tmp_path / "first"
-    slot.claude_workspace = (registered, first)
+    await asyncio.to_thread(first.mkdir)
+    slot.workspace_paths = {registered: first, tmp_path: tmp_path}
     resolve = Path.resolve
     target = first
 
@@ -1820,7 +1946,7 @@ async def test_claude_native_skill_options_reach_sdk(
         session = await new_session(client, base)
         call = studio.stream(
             f"{base}/api/sessions/{session}/messages",
-            {"content": "Use the review skill", "options": {"model": "claude-haiku-5-5"}},
+            {"content": "/review src", "options": {"model": "claude-haiku-5-5"}},
         )
         async with asyncio.timeout(10):
             running = call.start()
@@ -1830,6 +1956,10 @@ async def test_claude_native_skill_options_reach_sdk(
         assert call.events[-1]["type"] == "run_completed"
         options = launches[0]
         assert options.setting_sources == expected
+        assert ("disable-slash-commands" in options.extra_args) == (not expected)
+        assert ("native Skill tool" in str(first)) == bool(expected)
+        assert "/review src" in str(first)
+        assert "Skill" not in options.allowed_tools
         assert options.skills is None  # Claude Code discovers skills under the selected sources.
         assert "Skill" not in options.disallowed_tools
         assert not any(name.endswith("skill_load") for name in options.allowed_tools)

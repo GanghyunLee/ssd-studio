@@ -289,6 +289,17 @@ async def test_registered_subdirectory_maps_into_worktrees(
     assert Path(root.path) == repo / "sub" / "dir"
 
 
+async def test_skill_workspace_cannot_fall_back_to_checkout_root(
+    projects: ProjectService, repo: Path
+) -> None:
+    directory = repo / "untracked"
+    await asyncio.to_thread(directory.mkdir)
+    project = projects.register(str(directory))
+    created = await projects.add_worktree(project.id, "missing-subdir", True)
+    with pytest.raises(NotFoundError):
+        await projects.review_workspace(project.id, created.id, require_project_directory=True)
+
+
 async def test_without_git_projects_still_work(
     state: StateStore, events: EventBus, repo: Path
 ) -> None:

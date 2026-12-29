@@ -10,7 +10,7 @@ from agent_server.auth import Authenticator
 from fastapi import FastAPI
 from pydantic import Field, RootModel
 
-from ssd_studio.agent.hub import LocalTargets
+from ssd_studio.agent.hub import AgentApp, LocalTargets
 from ssd_studio.agent.plan_tools import (
     LocalPlanTool,
     MetadataTool,
@@ -272,6 +272,11 @@ class DbHub(PlannerHub):
     @property
     def has_active_work(self) -> bool:
         return self._db.has_active_work or super().has_active_work
+
+    async def workspace_changed(self, slot: AgentApp) -> bool:
+        if slot.key[0] == STANDALONE:
+            return slot.workspace_changed()
+        return await super().workspace_changed(slot)
 
     async def _resolve_workspace(self, workspace_id: str) -> tuple[Project, Workspace]:
         if workspace_id != STANDALONE:

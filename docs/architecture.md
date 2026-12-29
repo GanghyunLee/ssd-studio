@@ -777,9 +777,15 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 ### 6.5 지침과 스킬
 
+Codex·Claude·Local LLM의 스킬 검색과 도구는 같은 실제 Workspace 경로를 사용한다. 등록 경로의 연결 대상이 바뀌면 유휴 앱을 다시 만든다. 새 메시지와 압축 전에 프로젝트와 작업 폴더의 등록 상태를 확인한다. 경로가 바뀌거나 등록이 해제되면 기존 앱에서 새 실행을 거절하고 진행 중인 실행의 제어 요청은 유지한다.
+
+본문 수신 후 인증 의존성에서 실행 대상 경로를 확인한다. 연결된 Git 작업 트리는 `review_workspace(require_project_directory=True)`로 등록 하위 폴더가 존재하고 실제 경로가 체크아웃 안에 있는지도 확인한다. 하위 폴더가 없으면 상위 폴더의 스킬을 대신 읽지 않는다.
+
 - Codex와 Claude의 일반 채팅에서는 각 CLI가 스킬을 검색하고 본문을 읽는다. Studio는 이 두 Provider에 Local LLM의 스킬 목록이나 `skill_load`를 추가하지 않는다.
+- Codex 일반 채팅에서 현재 사용자 입력의 `$이름` 또는 맨 앞의 `/이름`을 명시적 선택으로 처리한다. [Orca](https://github.com/stablyai/orca/blob/54435f96dece7b6b739bb06c48c213f0a5f7b769/src/main/codex/structured/catalog/codex-skill-list.ts)처럼 App Server의 `skills/list`에서 해당 작업 폴더의 활성 항목을 찾는다. 이름이 하나의 경로로 확인되면 원래 텍스트·이미지와 함께 네이티브 `skill` 입력을 보낸다. 목록을 확인할 수 없으면 원문만 보낸다. 대상 그룹·격리 실행에는 이 처리를 적용하지 않는다.
 - Claude의 `setting_sources`(기본값 `[user, project]`)는 agent-loom의 `claude_setting_sources`로 전달한다. `user`는 사용자 Claude 설정 디렉터리의 `skills/`, `project`는 프로젝트의 `.claude/skills/`를 Claude Code가 검색하게 한다. 해당 범위의 설정 파일도 적용되므로 환경 변수와 훅이 영향을 줄 수 있다. `project`는 Claude Code가 사용자 `.claude.json`의 `projects`에 현재 Workspace의 실제 절대 경로를 `hasTrustDialogAccepted: true`로 기록한 경우에만 전달한다. 상위 폴더의 신뢰는 상속하지 않는다. Claude 채팅은 CLI와 Studio 도구에 동일한 실제 경로를 사용한다. 등록 경로의 연결 대상이 바뀌면 유휴 앱을 다시 만든다. 기존 앱이 사용 중이면 새 메시지와 압축 요청을 409로 거절하고 진행 중인 실행의 제어 요청은 유지한다. 로컬 터미널과 WSL은 시작 전에 실제 경로를 확정하고 그 경로로 셸을 시작해 워크스페이스와 대조한다. Claude 설정을 허용할 때는 `providers.yaml`의 파일 시각과 크기가 같아도 다시 읽는다. Claude Provider 구성이 바뀌면 진행 중인 실행은 유지하고, 유휴 앱을 다시 만들 때까지 새 실행에서 두 설정 범위를 모두 제외한다. 대상 그룹 실행은 설정 파일의 로컬 훅이 실행되지 않도록 두 범위를 제외한다. 일반 실행마다 CLI가 사용할 실제 경로와 신뢰 기록을 다시 확인한다. 기록이 없거나 읽을 수 없으면 프로젝트를 제외한다. `CLAUDE_CONFIG_DIR`이 상대 경로이면 프로젝트에서 사용자 설정을 읽지 않도록 두 범위를 모두 제외한다. 플랜 모드와 모델 목록 조회에는 두 범위 모두 전달하지 않는다. `[]`로 두 범위를 모두 제외할 수 있다. 게이트웨이 인증은 `claude_isolate_gateway_settings=True`로 설정 파일을 제외해 기존 인증과 모델 조회를 유지한다. 격리된 읽기 전용 실행은 항상 설정 파일과 스킬을 끈다.
 - Claude Code의 내장 `Skill` 도구와 권한 정책을 사용한다. 대화 기록과 참고 자료에 들어 있는 명령이 실행되지 않도록 `verbatim_prompts=True`를 유지한다. 사용자 입력의 `/이름`은 CLI 명령으로 직접 실행되지 않는다.
+- [Orca의 Claude 입력 처리](https://github.com/stablyai/orca/blob/54435f96dece7b6b739bb06c48c213f0a5f7b769/src/main/claude/structured/dispatch/claude-structured-dispatch.ts)처럼 현재 입력과 부가 문맥을 구분한다. 설정 범위가 있을 때 첫 입력의 `/이름`은 사용 가능한 동명 스킬을 내장 도구로 호출하도록 요청한다. 모델의 호출이나 수동 전용 명령 실행을 보장하지 않는다. 허용된 범위가 없으면 CLI의 `--disable-slash-commands`로 스킬과 명령을 끈다.
 
 #### Local LLM 지침과 스킬
 
@@ -787,6 +793,7 @@ Studio의 인증 주체는 단일 `ssd-studio/local`이다. 데스크톱 프로�
 
 - `kind: local` 주 에이전트는 매 Run마다 agent-loom의 `WorkspaceInstructions`로 Workspace 루트의 `AGENTS.md` 및 프로젝트·서버 사용자 `CLAUDE.md`를 적용한다. Codex의 `AGENTS.override.md`와 사용자 지침, Claude의 `.claude/CLAUDE.md`, `CLAUDE.local.md`, 범위 내 `@파일` 가져오기도 지원한다. 읽는 순서와 상한은 agent-loom 아키텍처 11.1을 따른다. Studio 시스템 지시와 장치·도구 승인 정책이 우선한다.
 - 프로젝트와 서버 사용자 디렉터리에서 Claude Code와 Codex 형식의 `SKILL.md`를 찾는다. 모델은 자동 호출 가능한 스킬의 설명을 받고 `skill_load`로 관련 스킬과 참조 파일을 읽는다. `/스킬명 인수`나 `$스킬명`을 입력하면 해당 스킬을 첫 모델 요청에 넣어 도구 호출이 없는 모델에서도 선택할 수 있다. `/clear`와 `/compact`는 Studio 채팅 명령으로 유지된다. 파일 내용은 선택한 Local LLM 엔드포인트로 전송된다.
+- [OpenCode](https://github.com/anomalyco/opencode/blob/6a9f2e229eab04fd25035db2f973cf59d4f80dbc/packages/core/src/config/plugin/skill-scan.ts)와 [Pi](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/src/core/skills.ts)처럼 분류 폴더 아래도 검색하고 `SKILL.md`가 있는 폴더에서 멈춘다. 숨김 폴더와 검색 루트를 벗어나는 링크를 건너뛴다.
 - 지침 및 스킬 검색 기준은 채팅의 실제 로컬 Workspace 경로다. 터미널의 WSL·SSH 작업 폴더로 옮겨가지 않는다. 로컬 위임의 자식 QA 프로필은 기존 도구·컨텍스트 범위(6.4)를 유지한다.
 
 ### 6.6 Local LLM 작업 메모리

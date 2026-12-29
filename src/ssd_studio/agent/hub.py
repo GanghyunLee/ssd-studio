@@ -65,7 +65,8 @@ from ssd_studio.agent.qa import QA_PROMPT, RunFixtureTool
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import policy_for, studio_tools
-from ssd_studio.errors import NotFoundError, StudioError, UnavailableError
+from ssd_studio.api.errors import install_studio_error_handler
+from ssd_studio.errors import ConflictError, NotFoundError, StudioError, UnavailableError
 from ssd_studio.models import Project, Workspace
 from ssd_studio.services import StudioServices
 
@@ -368,14 +369,15 @@ class AgentApp:
     active: int = 0
     retry_when_idle: bool = False
     has_active_runs: Callable[[], bool] | None = None
-    claude_workspace: tuple[Path, Path] | None = None
+    workspace_paths: dict[Path, Path] = field(default_factory=dict)
+    registration: Workspace | None = None
 
     def workspace_changed(self) -> bool:
-        if self.claude_workspace is None:
-            return False
-        registered, target = self.claude_workspace
         try:
-            return registered.resolve(strict=True) != target
+            return any(
+                registered.resolve(strict=True) != target or not target.is_dir()
+                for registered, target in self.workspace_paths.items()
+            )
         except (OSError, RuntimeError):
             return True
 
@@ -552,6 +554,49 @@ class AgentHub:
     async def _resolve_workspace(self, workspace_id: str) -> tuple[Project, Workspace]:
         return await self._services.projects.resolve_workspace(workspace_id)
 
+    async def workspace_changed(self, slot: AgentApp) -> bool:
+        """A removed worktree can survive on disk while its cached app remains live."""
+        workspace = slot.registration
+        if workspace is None:
+            return slot.workspace_changed()
+        projects = self._services.projects
+        try:
+            if workspace.prunable:
+                return True
+            if workspace.kind == "worktree" or len(slot.workspace_paths) > 1:
+                # Reuse the review check for membership, prunable entries and Git common dir.
+                current, root, _ = await projects.review_workspace(
+                    workspace.project_id, workspace.id, require_project_directory=True
+                )
+                path = Path(current.path)
+                if path != Path(workspace.path) or not path.is_relative_to(root):
+                    return True
+                # A junction below the checkout must not redirect to its root or a sibling.
+                try:
+                    checkout = await asyncio.to_thread(root.resolve, strict=True)
+                except (OSError, RuntimeError):
+                    return True
+                # Sibling worktrees share a Git common directory, but not their checkout root.
+                if workspace.kind == "worktree" and checkout != root:
+                    return True
+                if slot.workspace_paths.get(path) != checkout / path.relative_to(root):
+                    return True
+            # The registration can disappear while Git is running.
+            project = projects.get(workspace.project_id)
+            if not project.exists or Path(project.path) not in slot.workspace_paths:
+                return True
+        except (NotFoundError, ConflictError, OSError):
+            return True
+        except UnavailableError:
+            try:
+                projects.get(workspace.project_id)
+            except (NotFoundError, OSError):
+                return True
+            if slot.workspace_changed():
+                return True
+            raise
+        return slot.workspace_changed()
+
     async def _serve(
         self,
         slot: AgentApp,
@@ -577,12 +622,22 @@ class AgentHub:
                 for target, config in zip(targets, local_configs, strict=True)
                 if config is not None
             }
-            if isinstance(entry.config, ClaudeProvider):
-                registered = Path(workspace.path)
-                target = await asyncio.to_thread(registered.resolve)
-                slot.claude_workspace = (registered, target)
+            if isinstance(entry.config, (ClaudeProvider, CodexProvider, LocalProvider)):
+                # Git may report the real worktree path even for a registered junction.
+                for path in dict.fromkeys((Path(project.path), Path(workspace.path))):
+                    slot.workspace_paths[path] = await asyncio.to_thread(path.resolve)
+                slot.registration = workspace
+                if workspace.prunable or (
+                    len(slot.workspace_paths) > 1 and await self.workspace_changed(slot)
+                ):
+                    raise UnavailableError(
+                        f"Workspace 경로와 등록한 프로젝트 폴더를 확인하세요. {project.path}",
+                        code="workspace_changed",
+                    )
+                target = slot.workspace_paths[Path(workspace.path)]
                 workspace = workspace.model_copy(update={"path": str(target)})
             app = await self._build(entry.config, entry.label, project, workspace, local_targets)
+            install_studio_error_handler(app)
             async with app.router.lifespan_context(app):
                 slot.has_active_runs = getattr(app.state, "has_active_runs", None)
                 slot.ready.set_result(app)
@@ -645,7 +700,7 @@ class AgentHub:
             local_targets=local_targets,
             codex_delegation_available=codex_child_cli is not None,
         )
-        if isinstance(config, ClaudeProvider):
+        if isinstance(config, (ClaudeProvider, CodexProvider, LocalProvider)):
             captured = Path(workspace.path)
             if await asyncio.to_thread(captured.resolve, strict=True) != captured:
                 raise UnavailableError(

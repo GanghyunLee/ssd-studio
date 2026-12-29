@@ -199,11 +199,13 @@ class ProjectService:
         return await self._workspaces(stored)
 
     async def review_workspace(
-        self, project_id: str, workspace_id: str
+        self, project_id: str, workspace_id: str, *, require_project_directory: bool = False
     ) -> tuple[Workspace, Path, str | None]:
         stored = self._stored(project_id)
         self._require_git()
-        for workspace, worktree in await self._workspace_pairs(stored, review=True):
+        for workspace, worktree in await self._workspace_pairs(
+            stored, review=True, require_project_directory=require_project_directory
+        ):
             if workspace.id != workspace_id:
                 continue
             if worktree is None:
@@ -428,7 +430,11 @@ class ProjectService:
         return [workspace for workspace, _ in await self._workspace_pairs(stored)]
 
     async def _workspace_pairs(
-        self, stored: StoredProject, *, review: bool = False
+        self,
+        stored: StoredProject,
+        *,
+        review: bool = False,
+        require_project_directory: bool = False,
     ) -> list[tuple[Workspace, _Worktree | None]]:
         project = self._project(stored)
         if not project.exists:
@@ -445,6 +451,8 @@ class ProjectService:
             if worktree.bare:
                 continue
             path = _workspace_path(worktree.path, prefix)
+            if require_project_directory and Path(path) != Path(worktree.path) / prefix:
+                continue
             is_main = index == 0
             pairs.append(
                 (

@@ -20,6 +20,7 @@ from openai_codex.generated.v2_all import (
     AskForApproval,
     ItemCompletedNotification,
     ItemStartedNotification,
+    SkillsListResponse,
     TurnCompletedNotification,
 )
 from openai_codex.models import Notification
@@ -73,6 +74,7 @@ class FakeCodex:
         self.ephemeral = True
         self.child_sandbox = "readOnly"
         self.child_network = False
+        self.skills: SkillsListResponse | None = None
         monkeypatch.setattr(_sdk, "CodexClient", self.connect)
         monkeypatch.setattr(runtime, "find_system_cli", lambda: Path("mock-codex.exe"))
         monkeypatch.setattr(agent_codex, "find_system_cli", lambda: Path("mock-codex.exe"))
@@ -132,7 +134,12 @@ class FakeCodex:
                 else (self.parent_model_override or params["model"]),
             )
 
-        def request(method: str, params: dict[str, Any], **_kwargs: Any) -> SimpleNamespace:
+        def request(
+            method: str, params: dict[str, Any], **_kwargs: Any
+        ) -> SimpleNamespace | SkillsListResponse:
+            if method == "skills/list" and self.skills is not None:
+                assert params == {"cwds": [str(config.cwd)], "forceReload": True}
+                return self.skills
             if method == "config/read":
                 return SimpleNamespace(
                     config=SimpleNamespace(model_extra={"mcp_servers": {"external": {}}})
@@ -288,6 +295,65 @@ def _message(**fields: Any) -> dict[str, Any]:
         "tool_approvals": True,
         **fields,
     }
+
+
+async def test_codex_sends_only_current_native_skill_selections(
+    world: World, codex: FakeCodex
+) -> None:
+    cwd = await asyncio.to_thread(Path(world.workspace_path).resolve)
+
+    def skill(name: str, folder: str, enabled: bool = True) -> dict[str, Any]:
+        return {
+            "name": name,
+            "path": str(cwd / folder / "SKILL.md"),
+            "description": "native only",
+            "enabled": enabled,
+            "scope": "repo",
+        }
+
+    review = skill("review", "review")
+    codex.skills = SkillsListResponse.model_validate(
+        {
+            "data": [
+                {"cwd": str(cwd.parent), "errors": [], "skills": [skill("other", "other")]},
+                {
+                    "cwd": str(cwd),
+                    "errors": [],
+                    "skills": [
+                        review,
+                        skill("style", "style"),
+                        skill("disabled", "off", False),
+                        skill("example", "example"),
+                        skill("duplicate", "first"),
+                        skill("duplicate", "second"),
+                    ],
+                },
+            ]
+        }
+    )
+    codex.args = {"instruction": "Check $review"}
+    message = "/review src $style $style $disabled $other $duplicate `$example`"
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/dev-agent/{world.workspace_id}/codex"
+        session = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{session}/messages", _message(content=message))
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.events[-1]["type"] == "run_completed"
+        follow_up = studio.stream(f"{base}/api/sessions/{session}/messages", _message())
+        await asyncio.wait_for(follow_up.start(), 10)
+        assert follow_up.events[-1]["type"] == "run_completed"
+    parent = next(mock for mock in codex.clients if mock.turn_start.called)
+    original, selected, mentioned = parent.turn_start.call_args_list[0].args[1]
+    assert original["text"].endswith(message)
+    assert selected == {"type": "skill", "name": "review", "path": review["path"]}
+    assert mentioned == {"type": "skill", "name": "style", "path": str(cwd / "style/SKILL.md")}
+    lookups = sum(
+        call.args[0] == "skills/list"
+        for mock in codex.clients
+        for call in mock.request.call_args_list
+    )
+    assert lookups == 1
+    assert "skill_load" not in str(codex.threads[0][1]["dynamicTools"])
 
 
 @pytest.mark.parametrize("mount,explicit", [("dev-agent", False), ("agent", True)])
