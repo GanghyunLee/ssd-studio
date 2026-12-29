@@ -55,6 +55,7 @@ from ssd_studio.agent.providers import (
     ClaudeProvider,
     CodexProvider,
     LocalProvider,
+    OpenAIProvider,
     ProviderCatalog,
     ProviderConfig,
     ProviderEntry,
@@ -228,11 +229,17 @@ def _codex_native_access_allowed(context: Mapping[str, object]) -> bool:
     return "target_group" not in context
 
 
-def _child_workspace(request: DelegationRequest) -> ChildWorkspace | None:
+def _local_child_workspace(request: DelegationRequest) -> ChildWorkspace | None:
     if not isinstance(request, WorkspaceReview):
         return None
     tools = workspace_tools(request.root, read_only=True)
     return ChildWorkspace(request.root.path, ToolRegistry(tools), policy_for(tools))
+
+
+def _codex_child_workspace(request: DelegationRequest) -> ChildWorkspace | None:
+    if not isinstance(request, WorkspaceReview):
+        return None
+    return ChildWorkspace(request.root.path, ToolRegistry(), policy_for(()))
 
 
 _CHILD_LANGUAGE = " Use concise English for reasoning and reports. Preserve exact evidence."
@@ -248,7 +255,7 @@ def tool_profile(
 ) -> WebToolProfile:
     """Provider 종류에 맞는 Tool, 정책, Context.
 
-    Claude Code는 자체 파일 Tool이 있으므로 나머지 Runtime에 Workspace 파일 Tool을 준다.
+    Codex와 Claude Code는 자체 파일 도구를 쓰고, Local 위임은 별도 도구를 받는다.
     """
     tools = studio_tools(scope, defer_loading=isinstance(config, LocalProvider))
     studio = "Dev Studio" if scope.dev else "SSD Studio"
@@ -269,22 +276,19 @@ def tool_profile(
             context_providers=(),
             system_prompt=QA_PROMPT.format(studio=studio) + _CHILD_LANGUAGE,
             use_local_steps=True,
-            child_workspace=_child_workspace,
+            child_workspace=_local_child_workspace,
         )
         local_configs = {id_: local for id_, (_, local) in named.items()}
     labels = {id_: label for id_, (label, _) in named.items()}
     if codex and codex_delegation_available:
-        assert root is not None
-        read_tools = workspace_tools(root, read_only=True)
         delegated_codex = WebToolProfile(
-            tools=ToolRegistry(read_tools),
-            tool_policy=policy_for(read_tools),
+            tools=ToolRegistry(),
+            tool_policy=policy_for(()),
             context_providers=(),
             system_prompt=CODEX_REVIEW_PROMPT.format(studio=studio) + _CHILD_LANGUAGE,
             codex_read_only_shell=True,
-            child_workspace=_child_workspace,
+            child_workspace=_codex_child_workspace,
             codex_max_native_calls="unlimited",
-            codex_unlimited_tools=frozenset(tool.name for tool in read_tools),
         )
     if codex and (delegated_codex is not None or named):
         assert root is not None
@@ -301,7 +305,8 @@ def tool_profile(
         tools.append(WorkspaceDelegateTaskTool(root, labels, projects=scope.services.projects))
     if not claude:
         assert root is not None
-        tools += workspace_tools(root)
+        if isinstance(config, (LocalProvider, OpenAIProvider)):
+            tools += workspace_tools(root)
         context_providers: list[ContextProvider] = [StudioContextProvider(scope)]
         if isinstance(config, LocalProvider):
             instructions = WorkspaceInstructions(root)

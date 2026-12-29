@@ -23,6 +23,7 @@ from agent_core import (
     ToolRegistry,
 )
 from agent_openai import parse_local_llm_config
+from agent_server.composition import WebToolProfile
 from agent_workspace import FS_READ_CAPABILITY, FS_WRITE_CAPABILITY
 from pydantic import ValidationError
 
@@ -31,7 +32,7 @@ from ssd_studio.agent import tools as tools_module
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
-from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, OpenAIProvider
+from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, LocalProvider, OpenAIProvider
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import (
@@ -139,15 +140,27 @@ def test_loop_providers_also_get_workspace_file_tools(world: Any) -> None:
         "fs_grep",
     }
     assert {FS_READ_CAPABILITY, FS_WRITE_CAPABILITY} <= loop.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
-    # 정책은 등록한 것만 허용한다. Claude에는 파일 Tool 권한도 열지 않는다.
-    assert FS_WRITE_CAPABILITY not in claude.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
+    local_names = {tool.name for tool in _local_profile(world).tools.list()}
+    assert loop_names <= local_names
+    codex = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    for native in (claude, codex):
+        assert not any(tool.name.startswith("fs_") for tool in native.tools.list())
+        assert isinstance(native.tool_policy, CapabilityToolPolicy)
+        assert {FS_READ_CAPABILITY, FS_WRITE_CAPABILITY}.isdisjoint(
+            native.tool_policy.allowed_capabilities
+        )
     assert "web.read" not in loop.tool_policy.allowed_capabilities  # type: ignore[attr-defined]
+
+
+def _local_profile(world: Any) -> WebToolProfile:
+    local = LocalProvider(id="l", kind="local", config=Path("local.yaml"))
+    return tool_profile(local, world.scope)
 
 
 async def test_workspace_batch_edit_uses_one_studio_approval(
     world: Any, tool_ctx: ToolContext
 ) -> None:
-    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    profile = _local_profile(world)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "change.txt"
     target.write_bytes(b"one\r\ntwo\r\n")
@@ -173,7 +186,7 @@ async def test_workspace_batch_edit_uses_one_studio_approval(
 async def test_workspace_edit_approval_and_retry(
     world: Any, tool_ctx: ToolContext, bypass: bool
 ) -> None:
-    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    profile = _local_profile(world)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "nested.py"
     original = "name = “old”\r\nif flag:\r\n    x = 1  \r\n    run(x)\t\r\n"
@@ -201,7 +214,7 @@ async def test_workspace_edit_approval_and_retry(
 
 
 async def test_workspace_edit_miss_and_exact_retry(world: Any, tool_ctx: ToolContext) -> None:
-    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    profile = _local_profile(world)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "nested.py"
     original = b"feature_enabled = False\r\nif ready:\r\n    run(1)\r\n    done()\r\n"
@@ -248,7 +261,7 @@ async def test_workspace_edit_miss_and_exact_retry(world: Any, tool_ctx: ToolCon
 
 
 async def test_workspace_batch_conflict_and_retry(world: Any, tool_ctx: ToolContext) -> None:
-    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    profile = _local_profile(world)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "settings.ini"
     original = b"mode = debug\r\nworkers = 2\r\n"
@@ -277,7 +290,7 @@ async def test_workspace_batch_conflict_and_retry(world: Any, tool_ctx: ToolCont
 
 
 async def test_workspace_edit_binds_preview_to_original(world: Any, tool_ctx: ToolContext) -> None:
-    profile = tool_profile(CodexProvider(id="c", kind="codex"), world.scope)
+    profile = _local_profile(world)
     executor = ToolExecutor(profile.tools, profile.tool_policy, RunLimits())
     target = Path(world.workspace_path) / "flags.txt"
     original = b"a=off;b=off;c=off\r\n"
@@ -305,7 +318,7 @@ async def test_workspace_edit_binds_preview_to_original(world: Any, tool_ctx: To
     assert not result.is_error and target.read_bytes() == external.replace(b"b=off", b"b=on")
 
 
-def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) -> None:
+def test_codex_gets_studio_tools_and_distinct_delegation_profiles(world: Any) -> None:
     openai = OpenAIProvider.model_validate(
         {"id": "o", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
     )
@@ -320,7 +333,7 @@ def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) ->
         codex_delegation_available=True,
     )
     assert {tool.name for tool in codex.tools.list()} == (
-        {tool.name for tool in loop.tools.list()} | {"delegate_task"}
+        {tool.name for tool in studio_tools(world.scope)} | {"delegate_task"}
     )
     assert not any(tool.defer_loading for tool in codex.tools.list())
     assert [type(provider) for provider in codex.context_providers] == [StudioContextProvider]
@@ -332,10 +345,10 @@ def test_codex_gets_openai_tools_and_distinct_delegation_profiles(world: Any) ->
     assert loop.codex_max_native_calls is None
     file_tools = {"fs_read", "fs_list", "fs_glob", "fs_grep"}
     assert codex.codex_unlimited_tools == {tool.name for tool in codex.tools.list()}
-    assert codex.delegated_codex.codex_unlimited_tools == file_tools
+    assert not codex.delegated_codex.codex_unlimited_tools
     assert not loop.codex_unlimited_tools and not codex.delegated.codex_unlimited_tools
     assert {tool.name for tool in codex.delegated.tools.list()} == file_tools | {"qa_run_fixture"}
-    assert {tool.name for tool in codex.delegated_codex.tools.list()} == file_tools
+    assert not codex.delegated_codex.tools.list()
 
 
 def test_only_read_tools_run_without_approval(world: Any, ws: str, tool_ctx: ToolContext) -> None:

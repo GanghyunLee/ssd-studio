@@ -123,6 +123,13 @@ def test_db_prompt_is_short_and_uses_only_the_selected_adapter(kind: ProviderKin
         assert not examples
 
 
+@pytest.mark.parametrize("kind", ["codex", "claude"])
+@pytest.mark.parametrize("dev", [False, True])
+def test_native_harness_prompts_omit_workspace_tools(kind: ProviderKind, dev: bool) -> None:
+    prompt = system_prompt(kind, dev=dev, local_targets={"local": "Lab"})
+    assert "fs_" not in prompt
+
+
 def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     prompt = system_prompt("claude")
     # Claude Code 기본 프롬프트를 유지하므로 agent-loom 기본 Agent Prompt를 넣지 않는다.
@@ -148,8 +155,8 @@ def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
     assert BASE_AGENT_PROMPT not in prompt
     assert prompt.startswith(load_prompt("domain"))
     assert "exact registered names" in prompt
-    assert "use them for ordinary local workspace work" in prompt
-    assert "If native tools are unavailable" in prompt
+    assert "native shell and file tools" in prompt
+    assert "deselect the group" in prompt
     assert "native shell for local Git operations" in prompt
     assert "Use `delegate_task` without `target` for read-only Studio Codex" in prompt
     assert "Review one workspace per call" in prompt

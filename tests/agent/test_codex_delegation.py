@@ -16,8 +16,6 @@ from unittest.mock import Mock
 import agent_codex
 import pytest
 from agent_codex import _sdk, runtime
-from agent_core import ToolContext
-from agent_workspace.tools import FsReadTool
 from openai_codex.generated.v2_all import (
     AskForApproval,
     ItemCompletedNotification,
@@ -25,7 +23,6 @@ from openai_codex.generated.v2_all import (
     TurnCompletedNotification,
 )
 from openai_codex.models import Notification
-from pydantic import BaseModel
 
 from ssd_studio.agent import hub, qa
 from ssd_studio.errors import UnavailableError
@@ -66,6 +63,10 @@ class FakeCodex:
         self.child_calls: list[tuple[str, dict[str, Any]]] = []
         self.parent_shell_commands = 0
         self.child_shell_commands = 0
+        self.child_read_log = False
+        self.pause_child = False
+        self.child_waiting = Event()
+        self.child_interrupted = Event()
         self.child_model = SOL
         self.parent_model_override: str | None = None
         self.ephemeral = True
@@ -144,6 +145,8 @@ class FakeCodex:
             )
             commands = self.child_shell_commands if child else self.parent_shell_commands
             if commands:
+                read_log = child and self.child_read_log
+                output = (Path(config.cwd) / "review.log").read_text() if read_log else ""
                 for index in range(commands):
                     yield Notification(
                         "item/completed",
@@ -156,7 +159,8 @@ class FakeCodex:
                                     "id": f"shell-{index}",
                                     "type": "commandExecution",
                                     "status": "completed",
-                                    "command": "git status",
+                                    "command": "cat review.log" if read_log else "git status",
+                                    "aggregatedOutput": output,
                                     "cwd": config.cwd,
                                     "commandActions": [],
                                     "exitCode": 0,
@@ -164,6 +168,9 @@ class FakeCodex:
                             }
                         ),
                     )
+            if child and self.pause_child:
+                self.child_waiting.set()
+                assert self.child_interrupted.wait(15)
             for index, (tool, args) in enumerate(calls):
                 call_id = f"{turn}-{index}"
                 yield Notification(
@@ -237,6 +244,12 @@ class FakeCodex:
         client.request.side_effect = request
         client.thread_start.side_effect = open_thread
         client.thread_resume.side_effect = lambda id_, params: open_thread(params, existing=id_)
+
+        def interrupt(thread_id: str, _turn: str) -> None:
+            if thread_id.startswith("child-"):
+                self.child_interrupted.set()
+
+        client.turn_interrupt.side_effect = interrupt
         client.turn_start.side_effect = start_turn
         client.next_turn_notification.side_effect = lambda _turn: next(notifications)
         return client
@@ -265,7 +278,8 @@ async def test_review_registered_project_with_its_own_shell_and_files(
     other.mkdir()
     (other / "review.log").write_text("EXTERNAL_CHANGE")
     (current / "review.log").write_text("ORIGINAL_CHANGE")
-    codex.child_calls = [("fs_read", {"path": "review.log"})]
+    codex.child_shell_commands = 1
+    codex.child_read_log = True
     if explicit:
         codex.args.update(workspace=str(other))
     else:
@@ -278,14 +292,16 @@ async def test_review_registered_project_with_its_own_shell_and_files(
         stream = studio.stream(path, _message())
         await asyncio.wait_for(stream.start(), 10)
         assert _delegation_result(stream.events)["run_status"] == "completed"
-        (_, parent_params), (child, params) = codex.threads
+        (_, parent_params), (_, params) = codex.threads
         assert Path(parent_params["cwd"]) == current
         assert Path(params["cwd"]) == other
         assert params["ephemeral"] and params["sandbox"] == "read-only"
         assert params["model"] == SOL and params["approvalPolicy"] == "never"
-        assert {t["name"] for t in params["dynamicTools"]} == READ_TOOLS
+        assert params["dynamicTools"] == []
         assert codex.turns[1][1] == OBJECTIVE + '\n\nReferences: ["review.log"]'
-        assert "EXTERNAL_CHANGE" in json.dumps(codex.replies[child, "fs_read"])
+        child_id = _delegation_result(stream.events)["child_session_id"]
+        record = (await client.get(f"{base}/api/sessions/{child_id}")).json()
+        assert "EXTERNAL_CHANGE" in json.dumps(record["messages"])
 
         # The cached parent must neither retain the external workspace nor stale permissions.
         world.services.projects.unregister(project.id)
@@ -296,9 +312,12 @@ async def test_review_registered_project_with_its_own_shell_and_files(
         follow_up = studio.stream(path, _message())
         await asyncio.wait_for(follow_up.start(), 10)
         assert _delegation_result(follow_up.events)["run_status"] == "completed"
-        child, params = codex.threads[-1]
+        _, params = codex.threads[-1]
         assert Path(params["cwd"]) == current
-        assert "ORIGINAL_CHANGE" in json.dumps(codex.replies[child, "fs_read"])
+        assert params["dynamicTools"] == []
+        child_id = _delegation_result(follow_up.events)["child_session_id"]
+        record = (await client.get(f"{base}/api/sessions/{child_id}")).json()
+        assert "ORIGINAL_CHANGE" in json.dumps(record["messages"])
 
 
 @pytest.mark.parametrize("main", [False, True])
@@ -461,22 +480,19 @@ async def test_review_rejects_mixed_unregistered_and_escaping_paths(
 
 
 async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex: FakeCodex) -> None:
-    byte_offset = 12 * 1024 * 1024
-    with (Path(world.workspace_path) / "review.log").open("wb") as log:
-        log.seek(byte_offset)
-        log.write(RAW_LOG.encode())
+    (Path(world.workspace_path) / "review.log").write_text(RAW_LOG)
+    codex.child_read_log = True
+    codex.child_shell_commands = 1
     blocked = [
         "host_exec_command",
+        "fs_read",
         "fs_write",
         "terminal_run",
         "disk_inventory",
         "qa_run_fixture",
         "delegate_task",
     ]
-    codex.child_calls = [
-        *((name, {}) for name in blocked),
-        ("fs_read", {"path": "review.log", "byte_offset": byte_offset}),
-    ]
+    codex.child_calls = [(name, {}) for name in blocked]
     async with running_studio(world, CODEX) as studio, studio.client() as client:
         base = f"/agent/{world.workspace_id}/codex"
         runtime_info = (await client.get(base + "/api/runtime")).json()
@@ -505,9 +521,9 @@ async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex:
         assert params["sandbox"] == "read-only" and params["approvalPolicy"] == "never"
         assert params["model"] == SOL
         assert params["config"] == {"mcp_servers.external.enabled": False}
-        assert {tool["name"] for tool in params["dynamicTools"]} == READ_TOOLS
+        assert params["dynamicTools"] == []
+        assert "fs_" not in params["developerInstructions"]
         assert all(not codex.replies[child_thread, t]["success"] for t in blocked)
-        assert RAW_LOG in json.dumps(codex.replies[child_thread, "fs_read"])
 
     # Recreate the app and its runtimes to ensure the transcript is stored on disk.
     async with running_studio(world, CODEX) as studio, studio.client() as client:
@@ -615,11 +631,8 @@ async def test_codex_to_local_requires_current_permission_and_approval(
 async def test_codex_parent_and_child_can_read_past_fifty_calls(
     world: World, codex: FakeCodex, mount: str
 ) -> None:
-    (Path(world.workspace_path) / "review.log").write_text(RAW_LOG, encoding="utf-8")
     codex.child_shell_commands = 51
     codex.parent_shell_commands = 51
-    codex.child_calls = [("fs_read", {"path": "review.log"})] * 51
-    codex.parent_calls = [*codex.child_calls, ("delegate_task", codex.args)]
     async with running_studio(world, CODEX) as studio, studio.client() as client:
         base = f"/{mount}/{world.workspace_id}/codex"
         session = await new_session(client, base)
@@ -630,10 +643,10 @@ async def test_codex_parent_and_child_can_read_past_fifty_calls(
         assert result["run_status"] == "completed"
         child = (await client.get(f"{base}/api/sessions/{result['child_session_id']}")).json()
         names = [m["tool_name"] for m in child["messages"] if m["role"] == "tool"]
-        assert names == ["codex_shell"] * 51 + ["fs_read"] * 51
+        assert names == ["codex_shell"] * 51
         assert len(codex.turns) == 2
-        for thread, _, _ in codex.turns:
-            assert RAW_LOG in json.dumps(codex.replies[thread, "fs_read"])
+        completed = [e["tool_name"] for e in stream.events if e["type"] == "tool_call_completed"]
+        assert completed == ["codex_shell"] * 51 + ["delegate_task"]
 
 
 @pytest.mark.parametrize("mount", ["agent", "dev-agent"])
@@ -695,13 +708,20 @@ async def test_codex_workspace_fixes_native_access_and_can_select_astra(
         )
         assert parent_params["model"] == ASTRA
         assert "environments" not in parent_params
+        assert not any(t["name"].startswith("fs_") for t in parent_params["dynamicTools"])
 
         grouped = studio.stream(
             path,
             {
                 "content": "Work on the target group",
                 "options": {"model": ASTRA},
-                "client_context": {"target_group": {"id": "group"}},
+                "client_context": {
+                    "target_group": {
+                        "name": "Lab",
+                        "environments": [{"id": "wsl:Ubuntu", "version": None}],
+                        "consoles": [],
+                    }
+                },
             },
         )
         await asyncio.wait_for(grouped.start(), 10)
@@ -709,8 +729,18 @@ async def test_codex_workspace_fixes_native_access_and_can_select_astra(
             row for row in codex.threads[1:] if row[0].startswith("parent-")
         )
         assert grouped_id != parent_id
+        group_input = codex.turns[-1][1]
+        if mount == "agent":
+            assert "Selected target group (1 targets): Lab" in group_input
+        else:
+            assert "Target groups are unavailable in Dev Studio" in group_input
         assert grouped_params["sandbox"] == "read-only"
         assert grouped_params["environments"] == []
+        assert (
+            "no host tools for direct workspace file access"
+            in grouped_params["developerInstructions"]
+        )
+        assert not any(t["name"].startswith("fs_") for t in grouped_params["dynamicTools"])
         assert "unavailable for target groups" in _delegation_events(grouped.events)[0]["content"]
 
         codex.parent_model_override = SOL
@@ -781,27 +811,16 @@ async def test_reconnect_and_cancel_joins_the_child_and_tool(
     monkeypatch: pytest.MonkeyPatch,
     child_kind: str,
 ) -> None:
-    started, finished = asyncio.Event(), asyncio.Event()
-
-    async def read(_tool: FsReadTool, _args: BaseModel, ctx: ToolContext) -> str:
-        assert ctx.read_only
-        started.set()
-        try:
-            await asyncio.Future()
-        finally:
-            finished.set()
-        raise AssertionError("The tool must be cancelled.")
-
-    loop = asyncio.get_running_loop()
+    started, finished = Event(), Event()
     original_fixture = qa._run_fixture
 
     def fixture(root: qa.WorkspaceRoot, manifest: str, stop: Event) -> qa.VerificationEvidence:
-        loop.call_soon_threadsafe(started.set)
+        started.set()
         try:
             assert stop.wait(10)
             return original_fixture(root, manifest, stop)
         finally:
-            loop.call_soon_threadsafe(finished.set)
+            finished.set()
 
     local = child_kind == "local"
     async with AsyncExitStack() as stack:
@@ -811,8 +830,8 @@ async def test_reconnect_and_cancel_joins_the_child_and_tool(
             codex.args.update(target="local", references=["smart_fixtures.json"])
             await stack.enter_async_context(_model_server(world, model_id="default-model"))
         else:
-            monkeypatch.setattr(FsReadTool, "run", read)
-            codex.child_calls = [("fs_read", {"path": "review.log"})]
+            codex.pause_child = True
+            started, finished = codex.child_waiting, codex.child_interrupted
         studio = await stack.enter_async_context(
             running_studio(world, CODEX_WITH_LOCAL if local else CODEX)
         )
@@ -827,7 +846,7 @@ async def test_reconnect_and_cancel_joins_the_child_and_tool(
         task = stream.start()
         if local:
             await _answer_approval(client, path, await _wait_for_approval(stream))
-        await asyncio.wait_for(started.wait(), 10)
+        assert await asyncio.to_thread(started.wait, 10)
         await stream.wait_for("subagent_updated")
         child_id = next(
             e["subagent"]["id"] for e in stream.events if e["type"] == "subagent_updated"

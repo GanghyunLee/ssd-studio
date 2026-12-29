@@ -74,9 +74,10 @@ _DEV_TOOLS: dict[ProviderKind, str] = {
     ),
     "openai": load_prompt("loop"),
     "codex": (
-        "Use native tools for local workspace work when available. Otherwise use fs_* "
-        "and host_exec_command. Use host_exec_command for other environments and terminal_run "
-        "for shared shells. Use exact tool names."
+        "Use the native shell and file tools for local workspace work. "
+        "Studio provides no host tools for direct workspace file access. "
+        "Use host_exec_command for other environments and terminal_run for shared shells. "
+        "Use exact tool names."
     ),
     "claude": (
         "Prefer native Claude subagents for delegation. Give reviewers the selected Workspace "
