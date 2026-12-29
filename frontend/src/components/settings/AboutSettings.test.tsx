@@ -1,5 +1,5 @@
 import { screen, within } from "@testing-library/react";
-import { expect, it } from "vitest";
+import { expect, it, vi } from "vitest";
 import { bootstrapFixture, renderStudio } from "../../test/harness";
 import { AboutSettings } from "./AboutSettings";
 
@@ -39,4 +39,19 @@ it("shows persistent VMs, ISO management, and both consoles when available", () 
   expect(stage).toHaveTextContent("Linux 호스트의 임시 이미지, 설치 ISO 관리");
   expect(stage).toHaveTextContent("그래픽 콘솔");
   expect(stage).toHaveTextContent("남은 작업 · 게스트 에이전트 제어");
+});
+
+it("offers native display recovery only in the desktop shell", () => {
+  const browser = renderStudio(<AboutSettings />, { routes: {} });
+  expect(screen.queryByText("화면 복구 열기")).toBeNull();
+  browser.unmount();
+  const agent = vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Edge SSDStudioDesktop");
+  try {
+    renderStudio(<AboutSettings />, { routes: {} });
+    const link = screen.getByRole("link", { name: "화면 복구 열기" });
+    expect(link).toHaveAttribute("href", "/_studio/display-recovery");
+    expect(link).toHaveAttribute("target", "_blank");
+  } finally {
+    agent.mockRestore();
+  }
 });

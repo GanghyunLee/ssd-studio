@@ -242,6 +242,7 @@ def _run_bound(
             profile,
             log_path,
             trial=trial,
+            renew_url=auth.desktop_bootstrap_url,
             relaunch=updates.desktop_command() if updates else None,
         )
     if args.dev:
@@ -343,6 +344,7 @@ def _serve_desktop(
     log_path: Path,
     *,
     trial: Trial | None = None,
+    renew_url: Callable[[], str] | None = None,
     relaunch: list[str] | None = None,
 ) -> int:
     def run_server() -> None:
@@ -371,6 +373,8 @@ def _serve_desktop(
                 profile,
                 stop,
                 lambda: not worker.is_alive(),
+                server_stopping=lambda: server.should_exit or not worker.is_alive(),
+                renew_url=renew_url,
                 on_ready=trial.ready if trial else None,
                 startup_timeout_ms=_UPDATE_DESKTOP_STARTUP_TIMEOUT_MS if trial else None,
                 relaunch=relaunch,

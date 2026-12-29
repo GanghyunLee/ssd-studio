@@ -233,7 +233,18 @@ def test_desktop_fallback_uses_ready_server_and_separate_browser_bootstrap(
         server.started = True
         assert browser_opened.wait(5)
 
-    def show(url, profile, stop, stopped, *, on_ready, startup_timeout_ms, relaunch):
+    def show(
+        url,
+        profile,
+        stop,
+        stopped,
+        *,
+        on_ready,
+        startup_timeout_ms,
+        relaunch,
+        server_stopping,
+        renew_url,
+    ):
         assert on_ready is startup_timeout_ms is relaunch is None
         assert server.started and not server.should_exit and not stopped()
         assert url == BOOTSTRAP and profile == tmp_path

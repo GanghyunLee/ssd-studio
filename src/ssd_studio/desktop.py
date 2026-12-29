@@ -7,14 +7,16 @@ import logging
 import os
 import signal
 import sys
+import time
 import webbrowser
 from collections.abc import Callable, Iterator
-from contextlib import contextmanager
+from contextlib import contextmanager, suppress
 from pathlib import Path
 from typing import Any
 from urllib.parse import urlsplit
 
 from ssd_studio import __version__, taskbar
+from ssd_studio.display_recovery import DisplayRecovery
 from ssd_studio.services.paths import make_private_dir
 
 _LOG = logging.getLogger(__name__)
@@ -91,6 +93,8 @@ def show_window(
     server_stopped: Callable[[], bool],
     on_ready: Callable[[], None] | None = None,
     *,
+    server_stopping: Callable[[], bool],
+    renew_url: Callable[[], str] | None,
     startup_timeout_ms: int | None = None,
     relaunch: list[str] | None = None,
 ) -> None:
@@ -124,11 +128,6 @@ def show_window(
             raise DesktopUnavailable(
                 f"WebView2 프로필 폴더를 준비할 수 없다 ({_error_details(exc)})."
             ) from None
-        window = webview.create_window(
-            f"{_TITLE} · 시작 중", width=1280, height=840, min_size=(720, 480)
-        )
-        if window is None:
-            raise DesktopUnavailable("pywebview 창을 만들지 못했다.")
         shell = _DesktopWindow(
             url,
             stop_server,
@@ -138,9 +137,10 @@ def show_window(
             startup_timeout_ms=startup_timeout_ms,
             relaunch=relaunch,
         )
-        window.events.before_show += shell.configure
-        window.events.closing += shell.confirm_close
-        webview.start(gui="edgechromium", private_mode=False, storage_path=str(profile))
+        shell.server_stopping = server_stopping
+        shell.renew_url = renew_url
+        shell.profile = profile.resolve()
+        shell.run()
         if shell.failure:
             raise DesktopUnavailable(shell.failure)
     except DesktopUnavailable:
@@ -149,7 +149,6 @@ def show_window(
         raise DesktopUnavailable(f"내장 창을 시작할 수 없다 ({_error_details(exc)}).") from None
     finally:
         restore_path()
-        # pywebview installs its own handler. A browser fallback uses the console handler again.
         signal.signal(signal.SIGINT, original_sigint)
 
 
@@ -192,13 +191,65 @@ class _DesktopWindow:
         self.stopping = False
         self.closed = False
 
-    def configure(self, window: Any) -> None:
-        """Runs synchronously on the WinForms STA, before any page is given to WebView2."""
-        # Loaded dynamically by pythonnet, and referenced by pywebview's WinForms backend.
+        self.server_stopping = server_stopped
+        self.renew_url: Callable[[], str] | None = None
+        self.controller: Any = None
+        self.creation: Any = None
+        self.recovery: DisplayRecovery | None = None
+        self.profile: Path
+        self.rebuilding = False
+        self.offer_rebuild = False
+        self.retry_rebuild = False
+        self.confirming = False
+        self.key_held = False
+        self.auto_recovery = True
+        self.recovery_paused = False
+        self.recovery_attempts: list[float] = []
+        self.recovery_result = "기록 없음"
+
+    def run(self) -> None:
+        # pywebview's EdgeChrome calls EnsureCoreWebView2Async(None) in its constructor.
+        # Own the STA and the controller so exclusivity is set before the first WebView.
+        from System.Threading import ApartmentState, Thread, ThreadStart  # pyright: ignore[reportMissingImports]
+
+        def start() -> None:
+            try:
+                self.configure()
+                self.forms.Application.Run(self.form)
+            except Exception as exc:
+                self.failure = f"내장 창 초기화 실패 ({_error_details(exc)})."
+            finally:
+                if not self.closed and hasattr(self, "form"):
+                    self.dispose_view()
+                    self.form.Dispose()
+
+        ctypes.WinDLL("user32").SetProcessDPIAware()
+        thread = Thread(ThreadStart(start))
+        thread.SetApartmentState(ApartmentState.STA)
+        with console_shutdown(self.stop_server):
+            thread.Start()
+            while thread.IsAlive:
+                thread.Join(500)
+
+    def configure(self) -> None:
+        from System.Drawing import Icon, Size  # pyright: ignore[reportMissingImports]
         from System.Windows import Forms  # pyright: ignore[reportMissingImports]
 
-        self.form = window.native
         self.forms = Forms
+        self.form = Forms.Form()
+        self.form.Text = f"{_TITLE} · 시작 중"
+        self.form.StartPosition = Forms.FormStartPosition.CenterScreen
+        scale = getattr(self.form, "DeviceDpi", 96) / 96
+        self.form.Size = Size(int(1280 * scale), int(840 * scale))
+        self.form.MinimumSize = Size(int(720 * scale), int(480 * scale))
+        with suppress(Exception):
+            self.form.Icon = Icon.ExtractAssociatedIcon(sys.executable)
+        self.form.FormClosing += self.on_closing
+        self.form.Resize += self.resize
+        self.form.Move += self.move
+        self.form.Activated += self.focus
+        self.form.KeyDown += self.key_down
+        self.form.KeyUp += self.key_up
         self.timer = Forms.Timer()
         self.timer.Interval = self.startup_timeout_ms or _INITIALIZATION_TIMEOUT_MS
         self.timer.Tick += self.on_timeout
@@ -210,24 +261,100 @@ class _DesktopWindow:
             self.clear_taskbar = taskbar.bind_window(self.form.Handle.ToInt64(), self.relaunch)
         self.timer.Start()
         self.server_timer.Start()
-        try:
-            browser = self.form.browser
-            control = browser.webview
-            # pywebview 6.2.1 wires up its bridge even without js_api. Replace the ready
-            # callback and detach both bridge handlers before passing the URL to the engine.
-            control.CoreWebView2InitializationCompleted -= browser.on_webview_ready
-            control.NavigationCompleted -= browser.on_navigation_completed
-            control.WebMessageReceived -= browser.on_script_notify
-            control.CoreWebView2InitializationCompleted += self.on_initialized
-            if control.CoreWebView2 is not None:
-                self.configure_core(control.CoreWebView2)
-            else:
-                # A fast failure can precede before_show. Ensure again with our handler attached.
-                initialization = control.EnsureCoreWebView2Async(None)
-                if initialization.IsFaulted and self.failure is None:
-                    self.fail_initialization(initialization.Exception.GetBaseException())
-        except Exception as exc:
-            self.fail(f"WebView2 보호 설정을 적용하지 못했다 ({_error_details(exc)}).")
+        self.begin_creation()
+
+    def begin_creation(self) -> None:
+        from Microsoft.Web.WebView2.Core import (  # pyright: ignore[reportMissingImports]
+            CoreWebView2Environment,
+            CoreWebView2EnvironmentOptions,
+        )
+
+        options = CoreWebView2EnvironmentOptions()
+        options.AdditionalBrowserArguments = "--disable-features=ElasticOverscroll"
+        options.ExclusiveUserDataFolderAccess = True
+        if not options.ExclusiveUserDataFolderAccess:
+            raise RuntimeError("WebView2 exclusive profile unavailable")
+        self.creating_environment = True
+        self.creation = CoreWebView2Environment.CreateAsync(None, str(self.profile), options)
+
+    def advance_creation(self) -> None:
+        task = self.creation
+        if task is None or not task.IsCompleted:
+            return
+        self.creation = None
+        if task.IsFaulted:
+            raise task.Exception.GetBaseException()
+        if self.creating_environment:
+            env = task.Result
+            if Path(str(env.UserDataFolder)) != self.profile:
+                raise RuntimeError("Unexpected profile")
+            self.creating_environment = False
+            self.creation = env.CreateCoreWebView2ControllerAsync(self.form.Handle)
+            return
+        self.controller = task.Result
+        self.controller.AcceleratorKeyPressed += self.accelerator
+        self.resize()
+        self.focus()
+        self.configure_core(self.controller.CoreWebView2)
+
+    def resize(self, *_: Any) -> None:
+        if self.controller is not None:
+            with suppress(Exception):
+                self.controller.IsVisible = (
+                    self.form.WindowState != self.forms.FormWindowState.Minimized
+                )
+                self.controller.Bounds = self.form.ClientRectangle
+
+    def move(self, *_: Any) -> None:
+        if self.controller is not None:
+            with suppress(Exception):
+                self.controller.NotifyParentWindowPositionChanged()
+
+    def focus(self, *_: Any) -> None:
+        from Microsoft.Web.WebView2.Core import CoreWebView2MoveFocusReason  # pyright: ignore[reportMissingImports]
+
+        if self.controller is not None and self.form == self.forms.Form.ActiveForm:
+            with suppress(Exception):
+                self.controller.MoveFocus(CoreWebView2MoveFocusReason.Programmatic)
+
+    def accelerator(self, _sender: Any, args: Any) -> None:
+        # WebView2 blocks its browser during this callback. Only consume and enqueue.
+        if args.VirtualKey != 82:
+            return
+        if str(args.KeyEventKind) == "KeyUp":
+            self.key_held = False
+        elif (
+            str(args.KeyEventKind) == "KeyDown" and int(self.forms.Control.ModifierKeys) == 0x30000
+        ):
+            args.Handled = True
+            if not args.PhysicalKeyStatus.WasKeyDown:
+                self.request_recovery()
+
+    def key_down(self, _sender: Any, args: Any) -> None:
+        if args.KeyValue == 82 and args.Control and args.Shift and not args.Alt:
+            args.Handled = True
+            if not self.key_held:
+                self.key_held = True
+                self.request_recovery()
+
+    def key_up(self, _sender: Any, args: Any) -> None:
+        if args.KeyValue == 82:
+            self.key_held = False
+
+    def sync_recovery_key(self) -> None:
+        # The modal dialog can consume the release after a native KeyDown.
+        if self.key_held:
+            import win32api  # pyright: ignore[reportMissingImports]
+
+            self.key_held = bool(win32api.GetAsyncKeyState(82) & 0x8000)
+
+    def request_recovery(self) -> None:
+        if self.confirming or self.is_stopping() or self.rebuilding:
+            return
+        if self.recovery and self.recovery.foreground():
+            self.recovery.request()
+        elif self.ready and self.recovery is None and self.form == self.forms.Form.ActiveForm:
+            self.offer_rebuild = True
 
     def configure_core(self, core: Any) -> None:
         self.restore_path()
@@ -239,28 +366,71 @@ class _DesktopWindow:
         settings.IsBuiltInErrorPageEnabled = False
         settings.IsWebMessageEnabled = False
         settings.AreHostObjectsAllowed = False
+        if self.controller is not None:
+            settings.UserAgent = f"{settings.UserAgent} SSDStudioDesktop"
+            self.recovery = DisplayRecovery(self, core)
+            self.recovery.enabled = self.auto_recovery
+            self.recovery.silenced = self.recovery_paused
+            self.recovery.attempts = self.recovery_attempts
+            self.recovery.last_result = self.recovery_result
         core.NavigationStarting += self.on_navigation
         core.NavigationCompleted += self.on_navigated
         core.NewWindowRequested += self.on_new_window
         core.LaunchingExternalUriScheme += self.cancel_request
         core.DownloadStarting += self.cancel_request
         self.navigating = True
-        if self.startup_timeout_ms is None:
+        if not self.ready and self.startup_timeout_ms is None:
             self.timer.Stop()
             self.timer.Interval = _NAVIGATION_TIMEOUT_MS
             self.timer.Start()
         core.Navigate(self.url)
 
-    def on_initialized(self, sender: Any, args: Any) -> None:
-        if self.closed or self.stopping or self.failure or self.navigating:
+    def dispose_view(self) -> None:
+        if self.recovery:
+            # The budget and the user's preferences belong to the window.
+            self.auto_recovery = self.recovery.enabled
+            self.recovery_paused = self.recovery.silenced
+            self.recovery_attempts = self.recovery.attempts
+            self.recovery_result = self.recovery.last_result
+            self.recovery.close()
+            self.recovery = None
+        if self.controller is not None:
+            with suppress(Exception):
+                self.controller.AcceleratorKeyPressed -= self.accelerator
+            with suppress(Exception):
+                self.controller.Close()
+            self.controller = None
+
+    def rebuild(self) -> None:
+        if self.renew_url is None or self.is_stopping():
             return
+        self.dispose_view()
+        self.rebuilding = True
+        self.rebuild_deadline = time.monotonic() + 45
+        self.url = self.renew_url()
+        self.begin_creation()
+
+    def confirm_rebuild(self) -> None:
+        self.offer_rebuild = False
+        self.confirming = True
+        forms = self.forms
         try:
-            if not args.IsSuccess:
-                self.fail_initialization(args.InitializationException)
-                return
-            self.configure_core(sender.CoreWebView2)
-        except Exception as exc:
-            self.fail(f"WebView2를 시작하지 못했다 ({_error_details(exc)}).")
+            choice = forms.MessageBox.Show(
+                self.form,
+                "화면을 다시 열지 못했습니다. 다시 시도하시겠습니까?\n"
+                "취소해도 Ctrl+Shift+R로 다시 시도할 수 있습니다.",
+                _TITLE,
+                forms.MessageBoxButtons.RetryCancel,
+                forms.MessageBoxIcon.Warning,
+                forms.MessageBoxDefaultButton.Button2,
+            )
+            self.retry_rebuild = choice == forms.DialogResult.Retry
+        finally:
+            self.confirming = False
+            self.sync_recovery_key()
+
+    def is_stopping(self) -> bool:
+        return self.closed or self.stopping or bool(self.failure) or self.server_stopping()
 
     def on_timeout(self, *_: Any) -> None:
         if self.ready or self.closed or self.stopping or self.failure:
@@ -274,7 +444,12 @@ class _DesktopWindow:
         self.fail(f"{reason} ({self.timer.Interval // 1000}초).")
 
     def on_navigated(self, _sender: Any, args: Any) -> None:
-        if self.ready or self.closed or self.stopping or self.failure:
+        if self.is_stopping():
+            return
+        if self.recovery:
+            self.recovery.navigated(args.IsSuccess)
+        self.rebuilding = False
+        if self.ready:
             return
         if not args.IsSuccess:
             self.fail(f"WebView2에서 SSD Studio 화면을 열지 못했다 ({args.WebErrorStatus}).")
@@ -290,6 +465,8 @@ class _DesktopWindow:
 
     def on_navigation(self, _sender: Any, args: Any) -> None:
         args.Cancel = not self.is_studio_origin(str(args.Uri))
+        if not args.Cancel and self.recovery:
+            self.recovery.navigating()
 
     def on_new_window(self, _sender: Any, args: Any) -> None:
         args.Handled = True
@@ -301,6 +478,9 @@ class _DesktopWindow:
         ):
             return
         url = str(args.Uri)
+        if self.recovery and url == f"{self.origin[0]}://{self.origin[1]}/_studio/display-recovery":
+            self.recovery.settings_requested = True
+            return
         if self.can_open_externally(url):
             try:
                 webbrowser.open(url)
@@ -344,6 +524,18 @@ class _DesktopWindow:
     def close_failed_window(self, *_: Any) -> None:
         self.form.Close()
 
+    def on_closing(self, _sender: Any, args: Any) -> None:
+        if self.server_stopped() or self.failure:
+            return
+        args.Cancel = True
+        if self.confirming or self.is_stopping():
+            return
+        self.confirming = True
+        try:
+            self.confirm_close()
+        finally:
+            self.confirming = False
+
     def confirm_close(self) -> bool:
         if self.failure or self.server_stopped():
             return True
@@ -363,23 +555,59 @@ class _DesktopWindow:
                 return False
         self.stopping = True
         self.form.Text = f"{_TITLE} · 종료 중"
-        self.form.webview.Enabled = False
+        self.form.Enabled = False
         self.timer.Stop()
         self.stop_server()
         return False
 
     def finish_close(self, *_: Any) -> None:
+        if self.closed:
+            return
         if self.server_stopped():
+            if self.recovery and self.recovery.dialog is not None:
+                self.recovery.dialog.Close()
+                return
             self.form.Close()
+            return
+        if self.is_stopping() or self.confirming:
+            return
+        try:
+            if self.offer_rebuild:
+                self.confirm_rebuild()
+                return
+            if self.retry_rebuild:
+                self.retry_rebuild = False
+                self.rebuild()
+                return
+            if self.rebuilding and time.monotonic() >= self.rebuild_deadline:
+                raise TimeoutError
+            self.advance_creation()
+            if self.ready and self.recovery:
+                self.recovery.tick()
+        except Exception as exc:
+            if not self.ready:
+                self.fail_initialization(exc)
+            elif self.rebuilding:
+                self.rebuilding = False
+                self.creation = None
+                self.dispose_view()
+                _LOG.warning("WebView2 rebuild failed %s", _error_details(exc))
+                self.offer_rebuild = True
+            else:
+                _LOG.warning("WebView2 recovery error %s", _error_details(exc))
 
     def on_closed(self, *_: Any) -> None:
         self.closed = True
+        self.dispose_view()
+        self.creation = None
         if self.clear_taskbar:
             self.clear_taskbar()
             self.clear_taskbar = None
         self.timer.Stop()
+        self.timer.Tick -= self.on_timeout
         self.timer.Dispose()
         self.server_timer.Stop()
+        self.server_timer.Tick -= self.finish_close
         self.server_timer.Dispose()
         if not self.failure:
             self.stop_server()

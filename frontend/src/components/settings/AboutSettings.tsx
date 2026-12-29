@@ -98,6 +98,18 @@ export function AboutSettings({ updates }: { updates?: StudioUpdates }) {
 
       {updates && <UpdateSettings updates={updates} />}
 
+      {navigator.userAgent.endsWith(" SSDStudioDesktop") && (
+        <div className="ss-settings-row">
+          <div className="ss-settings-row__main">
+            <span className="ss-settings-row__title">화면 복구 · Ctrl+Shift+R</span>
+            <span className="ss-muted">자동 재출력 설정과 최근 결과를 확인합니다.</span>
+          </div>
+          <a href="/_studio/display-recovery" target="_blank" rel="noopener noreferrer">
+            화면 복구 열기
+          </a>
+        </div>
+      )}
+
       <dl className="ss-settings-dl">
         <dt>사용자</dt>
         <dd>{bootstrap.user.name}</dd>
