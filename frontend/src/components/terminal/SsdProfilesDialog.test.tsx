@@ -65,6 +65,7 @@ it("browses saved rules, checks commands independently and protects edits and de
   await user.click(await button("재생 검사"));
   expect(await screen.findByText("규칙 응답 · 상태 0 · 장치 수집")).toBeVisible();
   expect(calls.find((c) => c.path.endsWith("/replay"))?.body).toEqual(command);
+  expect(calls.find((c) => c.path.endsWith("/replay"))?.search).toBe("?revision=" + ref.revision);
   fireEvent.change(screen.getByLabelText("검사할 명령 (JSON)"), { target: { value: JSON.stringify({ ...command, offset: 4 }) } });
   expect(screen.queryByText(/규칙 응답/)).not.toBeInTheDocument();
   await user.click(await button("재생 검사"));
@@ -83,6 +84,39 @@ it("browses saved rules, checks commands independently and protects edits and de
   await user.click(await button("프로파일 삭제"));
   expect(calls.find((c) => c.method === "DELETE")?.search).toEqual(`?revision=${ref.revision}`);
   expect(calls.some((c) => c.path.endsWith("/devices"))).toBe(false);
+});
+
+it("resets Vendor state and blocks stale replay until the displayed revision is reloaded", async () => {
+  const rule = { ...profile.rules[0]!, opcode: 194 };
+  let revision = ref.revision;
+  let attempt = 0;
+  const { user, calls } = setup({
+    [`GET ${base}/${ref.id}`]: () => ({ ...ref, revision, rules: [rule] }),
+    [`POST ${base}/${ref.id}/replay`]: () => {
+      if (++attempt === 2) {
+        revision = "c".repeat(64);
+        return jsonResponse({ error: { code: "conflict", message: "버전 충돌" } }, 409);
+      }
+      return { action: "respond", source: "defined", status: 0, next_state: 7, data: rule.data };
+    },
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙 보기"));
+  await user.click(await button("재생 검사"));
+  expect(await screen.findByText(/검사 상태 7/)).toBeVisible();
+  await user.click(await button("재생 검사"));
+  expect(await screen.findByRole("alert")).toHaveTextContent("검사 상태를 초기화");
+  expect(screen.getByText(/검사 상태 0/)).toBeVisible();
+  expect(JSON.parse(screen.getByLabelText<HTMLTextAreaElement>("검사할 명령 (JSON)").value).state).toBe(0);
+  await user.click(await button("명령 복원"));
+  expect(await button("재생 검사")).toBeDisabled();
+  expect(await button("프로파일 편집")).toBeDisabled();
+  await user.click(await button("프로파일 다시 조회"));
+  expect(await screen.findByText(/버전 cccccccccccc/)).toBeVisible();
+  await user.click(await button("재생 검사"));
+  expect(calls.filter((c) => c.path.endsWith("/replay")).map((c) => c.search)).toEqual(
+    [ref.revision, ref.revision, revision].map((id) => "?revision=" + id),
+  );
 });
 
 it("creates a defined rule from JSON without reading a device", async () => {
@@ -119,8 +153,8 @@ it("converts a Security Send trace into editable rules without automatically sav
   expect(screen.getByText(/외부 기록은 직접 정의/)).toBeVisible();
   await user.click(await button("Security Send 예시 넣기"));
   await user.click(await button("규칙으로 변환해 추가"));
-  expect(await screen.findByText(/규칙 1개를 추가/)).toBeVisible();
-  expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ entries: [{
+  expect(await screen.findByText(/병합 후 규칙 1개/)).toBeVisible();
+  expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ latest: true, base: [], entries: [{
     sqe: "81000100" + "00".repeat(40) + "02000000" + "00".repeat(16),
     cqe: "00".repeat(12) + "01000100", buffer: "1122",
   }] }]);
@@ -132,12 +166,58 @@ it("converts a Security Send trace into editable rules without automatically sav
   expect(calls.find((c) => c.method === "POST" && c.path === base)?.body).toEqual({ name: ref.name, rules: [edited] });
 });
 
+it("requires fresh consent for incomplete recordings after each input or file replacement", async () => {
+  const { user, calls } = setup({ [`POST ${base}/trace`]: { rules: profile.rules, preserved: 0 } });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙으로 만들기"));
+  await user.click(await button("외부 명령 기록 추가"));
+  const submit = await button("규칙으로 변환해 추가");
+  const input = screen.getByLabelText("외부 명령 기록 (JSON 배열)");
+  const entries = [{ sqe: "00".repeat(64), cqe: "00".repeat(16), buffer: "" }];
+  const source = JSON.stringify({ dropped: 0, missed: 2, entries, accept_incomplete: true });
+  fireEvent.change(input, { target: { value: source } });
+  expect(await screen.findByRole("alert")).toHaveTextContent(/dropped\) 0건.*missed\) 2건/);
+  expect(submit).toBeDisabled();
+  const consent = () => screen.getByRole("checkbox", { name: /누락된 명령/ });
+  await user.click(consent());
+  expect(submit).toBeEnabled();
+  fireEvent.change(input, { target: { value: source + " " } });
+  expect(consent()).not.toBeChecked();
+  await user.click(consent());
+  const upload = screen.getByLabelText("수집 파일 (JSON 또는 JSONL)");
+  fireEvent.change(upload, { target: { files: [{ size: source.length, text: async () => source }] } });
+  await screen.findByRole("alert");
+  expect(consent()).not.toBeChecked();
+  expect(submit).toBeDisabled();
+  expect(calls.some((c) => c.method === "POST")).toBe(false);
+  await user.click(consent());
+  await user.click(submit);
+  expect(await screen.findByText(/누락이 있는 기록/)).toBeVisible();
+  expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+    latest: true, base: [], entries, dropped: 0, missed: 2, accept_incomplete: true,
+  });
+});
+
+it("rejects malformed loss counters before sending any trace entries", async () => {
+  const { user, calls } = setup({});
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙으로 만들기"));
+  await user.click(await button("외부 명령 기록 추가"));
+  const input = screen.getByLabelText("외부 명령 기록 (JSON 배열)");
+  for (const dropped of [-1, "2", true, 0.5, null]) {
+    fireEvent.change(input, { target: { value: JSON.stringify({ dropped, entries: [{ buffer: "" }] }) } });
+    await user.click(await button("규칙으로 변환해 추가"));
+    expect(await screen.findByRole("alert")).toHaveTextContent("0 이상의 정수");
+  }
+  expect(calls.some((c) => c.method === "POST")).toBe(false);
+});
+
 it("keeps the current draft after a trace rejection and appends a successful retry", async () => {
   let failed = true;
   const rule = { ...command, offset: 8, data: "01020304", status: 0, source: "defined" };
   const { user, calls } = setup({
     [`POST ${base}/trace`]: () => failed
-      ? jsonResponse({ error: { code: "invalid_request", message: "CID 불일치" } }, 422) : { rules: [rule] },
+      ? jsonResponse({ error: { code: "invalid_request", message: "CID 불일치" } }, 422) : { rules: [...original, rule] },
   });
   await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
@@ -152,6 +232,7 @@ it("keeps the current draft after a trace rejection and appends a successful ret
   await user.click(await button("규칙으로 변환해 추가"));
   const input = await screen.findByLabelText<HTMLTextAreaElement>("응답 규칙 (JSON 배열)");
   expect(JSON.parse(input.value)).toEqual([...original, rule]);
+  expect(calls.find((c) => c.method === "POST")?.body).toMatchObject({ latest: true, base: original });
   expect(calls.some((c) => c.method === "PUT")).toBe(false);
 });
 
@@ -180,6 +261,137 @@ it("captures only after explicit local device confirmation and clears selection 
   expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{
     name: ref.name, device_id: device.id, confirmed: true,
   }]);
+});
+
+it("binds a remote read to the selected POSIX SSH host and connection version", async () => {
+  const device = { id: "c".repeat(64), path: "/dev/nvme0", model: "NVMe", serial: "SN1" };
+  const { user, calls } = setup({
+    "GET /api/studio/environments": [
+      { id: target.id, kind: "ssh", available: true, connection_version: "v1", label: "Lab" },
+    ],
+    "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+    [`GET ${base}/devices`]: { devices: [device], message: null },
+    [`POST ${base}/capture`]: profile,
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("SSH Linux 수집"));
+  await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  await user.selectOptions(await screen.findByLabelText("SSH NVMe 장치"), device.id);
+  expect(calls.find((c) => c.path.endsWith("/devices"))?.search)
+    .toBe("?environment_id=ssh%3Alab&connection_version=v1");
+  await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
+  await user.click(screen.getByRole("checkbox"));
+  await user.click(await button("수집하고 저장"));
+  expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+    name: ref.name, device_id: device.id, confirmed: true, environment_id: target.id, connection_version: "v1",
+  });
+});
+
+it("imports an entire SSH vendor session without per-command prompts and keeps observations separate", async () => {
+  const session = { session_id: "a".repeat(32), stopped: false, bdf: "0000:01:00.0", include_vendor: true };
+  const rules = Array.from({ length: 160 }, (_, i) => ({
+    ...command, opcode: 194, cdw: [i, 0, 0, 0, 0, 0], data: "00010203", status: 0,
+  }));
+  const { user, calls } = setup({
+    "GET /api/studio/environments": [
+      { id: target.id, kind: "ssh", available: true, connection_version: "v1", label: "Lab" },
+    ],
+    "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+    [`GET ${base}/collector`]: { ...session, oversize_count: 0, max_payload_bytes: 1048576 },
+    [`POST ${base}/collector`]: { rules, captured: 160, reads: 3, writes: 1, skipped: 0, other_io: 0,
+      preserved: 0, observations: [{ opcode: 128, nsid: 1, cdw: [4, 0, 0, 0, 0, 0], result: 0, status: 0, count: 1 }] },
+    [`POST ${base}`]: { ...ref, rules },
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙으로 만들기"));
+  await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
+  await user.click(await button("SSH 수집 기록 가져오기"));
+  await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  expect(await screen.findByText(/Vendor 및 Telemetry 포함/)).toHaveTextContent("Vendor Send 입력 원문");
+  expect(await screen.findByText(/최대 요청 크기 1048576바이트/)).toBeVisible();
+  const submit = await button("수집 종료 및 가져오기");
+  expect(submit).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /이 호스트의 수집을 종료/ }));
+  await user.click(submit);
+  expect(await screen.findByText(/Format NVM/)).toBeVisible();
+  expect(calls.find((c) => c.method === "POST")?.body).toEqual({
+    ...session, base: [], confirmed: true, environment_id: target.id, connection_version: "v1",
+  });
+  await user.click(await button("저장"));
+  expect(calls.find((c) => c.method === "POST" && c.path === base)?.body).toEqual({ name: ref.name, rules });
+});
+
+it("warns about an incomplete collector session before requesting the snapshot", async () => {
+  const { user, calls } = setup({
+    "GET /api/studio/environments": [
+      { id: target.id, kind: "ssh", available: true, connection_version: "v1", label: "Lab" },
+    ],
+    "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+    [`GET ${base}/collector`]: {
+      bdf: "0000:01:00.0", session_id: "a".repeat(32), stopped: true, include_vendor: true,
+      oversize_count: 3, max_payload_bytes: 1048577,
+    },
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙으로 만들기"));
+  await user.click(await button("SSH 수집 기록 가져오기"));
+  await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  expect(await screen.findByRole("alert")).toHaveTextContent(/불완전.*3건/);
+  expect(screen.getByRole("alert")).toHaveTextContent("--allow-incomplete");
+  expect(screen.getByRole("checkbox", { name: /종료된 기록/ })).toBeDisabled();
+  expect(await button("수집 종료 및 가져오기")).toBeDisabled();
+  expect(screen.getByText(/최대 요청 크기 1048577바이트/)).toBeVisible();
+  expect(calls.some((c) => c.method === "POST")).toBe(false);
+});
+
+it("pages a 16,384-rule profile and large hex fields while replaying the entire input", async () => {
+  const payload = "cc".repeat(1024 ** 2);
+  const rules = Array.from({ length: 16384 }, (_, i) => ({ ...profile.rules[0]!, offset: i * 4 }));
+  rules[0] = { ...rules[0]!, length: 1024 ** 2, data: "aa".repeat(4096) + "bb".repeat(1024 ** 2 - 4096) };
+  rules[16383] = { ...rules[0], opcode: 193, payload, data: "" };
+  const { user, calls } = setup({
+    [`GET ${base}/${ref.id}`]: { ...ref, rules },
+    [`POST ${base}/${ref.id}/replay`]: { action: "respond", source: "defined", status: 0, data: "" },
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙 보기"));
+  const select = await screen.findByLabelText<HTMLSelectElement>("저장된 규칙");
+  expect(select.options).toHaveLength(32);
+  expect(screen.getByLabelText("저장된 응답 (hex)")).toHaveValue("aa".repeat(4096));
+  await user.click(await button("다음 저장된 응답 (hex) 바이트"));
+  expect(screen.getByLabelText("저장된 응답 (hex)")).toHaveValue("bb".repeat(4096));
+  const page = screen.getByLabelText("규칙 페이지");
+  fireEvent.change(page, { target: { value: "512" } });
+  fireEvent.blur(page);
+  await user.selectOptions(select, "16383");
+  expect(screen.getByLabelText("저장된 입력 (hex)")).toHaveValue("cc".repeat(4096));
+  expect(screen.getByLabelText<HTMLTextAreaElement>("검사할 명령 (JSON)").value.length).toBeLessThan(500);
+  await user.click(await button("재생 검사"));
+  expect(calls.find((c) => c.path.endsWith("/replay"))?.body).toMatchObject({ payload });
+  await user.click(await button("프로파일 편집"));
+  expect(screen.queryByLabelText("응답 규칙 (JSON 배열)")).toBeNull();
+  expect(screen.getByText(/전체 JSON 편집 · 16384개/)).toBeVisible();
+});
+
+it("allows a 72 MiB trace file containing 16,384 records and rejects larger files before reading", async () => {
+  const { user, calls } = setup({
+    [`POST ${base}/trace`]: { rules: profile.rules, preserved: 0 },
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙으로 만들기"));
+  await user.click(await button("외부 명령 기록 추가"));
+  const input = screen.getByLabelText("수집 파일 (JSON 또는 JSONL)");
+  const line = { sqe: "00".repeat(64), cqe: "00".repeat(16), buffer: "" };
+  const text = vi.fn(async () => JSON.stringify(Array(16384).fill(line)));
+  const limit = 72 * 1024 ** 2;
+  fireEvent.change(input, { target: { files: [{ size: limit + 1, text }] } });
+  expect(await screen.findByRole("alert")).toHaveTextContent("72 MiB");
+  expect(text).not.toHaveBeenCalled();
+  fireEvent.change(input, { target: { files: [{ size: limit, text }] } });
+  await screen.findByText(/MiB를 불러왔습니다/);
+  await user.click(await button("규칙으로 변환해 추가"));
+  expect(await screen.findByText(/병합 후 규칙/)).toBeVisible();
+  expect((calls.find((c) => c.method === "POST")?.body as { entries: unknown[] }).entries).toHaveLength(16384);
 });
 
 it("starts a VM with a confirmed revision and displays the running snapshot", async () => {

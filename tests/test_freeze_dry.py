@@ -42,6 +42,8 @@ def test_lifecycle_and_replay(make_studio) -> None:
 
     assert replay(LOG) == {
         "action": "respond",
+        "result": 0,
+        "next_state": 0,
         "status": 0,
         "source": "defined",
         "data": "abcd00ff",
@@ -55,12 +57,22 @@ def test_lifecycle_and_replay(make_studio) -> None:
         dict(SEND, payload="1123"),
         dict(LOG, opcode=0xFF),
     ):
-        assert replay(command) == {"action": "abort", "status": 7, "source": None, "data": ""}
+        assert replay(command) == {
+            "action": "abort",
+            "next_state": 0,
+            "result": 0,
+            "status": 7,
+            "source": None,
+            "data": "",
+        }
     for opcode in (0, 1, 4, 5, 6, 8, 9, 10, 12):
         assert replay(dict(LOG, opcode=opcode, length=4096))["action"] == "emulate"
     edit = dict(body, name="수정", revision=saved["revision"])
     changed = client.put(url, json=edit).json()
     assert changed["revision"] != saved["revision"]
+    for revision, status in [(saved["revision"], 409), (changed["revision"], 200), ("bad", 422)]:
+        response = client.post(url + "/replay", params={"revision": revision}, json=LOG)
+        assert response.status_code == status
     assert client.put(url, json=edit).status_code == 409
     assert client.delete(url, params={"revision": saved["revision"]}).status_code == 409
     assert client.delete(url, params={"revision": changed["revision"]}).status_code == 204
@@ -74,7 +86,21 @@ def test_trace_conversion_is_a_preview(make_studio) -> None:
     cqe = struct.pack("<12xHH", 11, 15)
     entry = {"sqe": sqe.hex(), "cqe": cqe.hex(), "buffer": "1122"}
     preview = client.post(API + "/trace", json={"entries": [entry]})
-    assert preview.json() == {"rules": [dict(SEND, status=7, data="", source="defined")]}
+    assert preview.json() == {
+        "preserved": 0,
+        "rules": [
+            dict(
+                SEND,
+                smart_base="",
+                result=0,
+                state=None,
+                next_state=None,
+                status=7,
+                data="",
+                source="defined",
+            )
+        ],
+    }
     assert client.get(API).json() == {"profiles": []}
 
 
@@ -129,7 +155,7 @@ def test_capture_and_provenance(make_studio, monkeypatch: pytest.MonkeyPatch) ->
         {"offset": 2**53},
         {"source": "fake"},
         {"path": "x"},
-        {"length": 65540},
+        {"length": 1048580},
         {"status": 0x8000, "data": ""},
     ],
 )
@@ -138,14 +164,42 @@ def test_reject_invalid_rules(bad) -> None:
         Rule.model_validate({**RULE, **bad})
 
 
+def test_vendor_state_and_namespace_replay(make_studio):
+    client = make_studio().client
+    change = dict(LOG, opcode=0xC0, length=0)
+    read = dict(LOG, opcode=0xC2)
+    ns = dict(LOG, opcode=6, nsid=1, cdw=[0] * 6, length=4096)
+    rules = [
+        dict(change, data="", status=0, state=0, next_state=1),
+        dict(read, status=0, state=0, data="abcd0000"),
+        dict(read, status=0, state=1, data="abcd0001"),
+        dict(ns, status=0, data="00" * 4096),
+    ]
+    saved = client.post(API, json=dict(name="transition", rules=rules)).json()
+    url = f"{API}/{saved['id']}/replay"
+    assert client.post(url, json=read).json()["data"] == "abcd0000"
+    assert client.post(url, json=change).json()["next_state"] == 1
+    assert client.post(url, json=dict(read, state=1)).json()["data"] == "abcd0001"
+    assert client.post(url, json=dict(change, state=1)).json()["action"] == "abort"
+    assert client.post(url, json=ns).json()["action"] == "emulate"
+    assert client.post(url, json=dict(change, opcode=0x80)).json()["action"] == "emulate"
+    with pytest.raises(ValidationError):
+        ProfileDraft.model_validate(
+            dict(name="conflict", rules=[*rules, dict(rules[1], state=None)])
+        )
+    with pytest.raises(ValidationError):
+        Rule.model_validate(dict(rules[0], status=2))
+
+
 def test_duplicate_and_total_limit() -> None:
     with pytest.raises(ValidationError):
         ProfileDraft(
             name="dup",
             rules=[Rule.model_validate(RULE), Rule.model_validate(dict(RULE, data="00000000"))],
         )
-    receive = Rule.model_validate(dict(RULE, opcode=130, length=65536, data="00" * 65536))
-    rules = [receive.model_copy(update={"nsid": n}) for n in range(17)]
+    receive = Rule.model_validate(dict(RULE, opcode=130, length=1024**2, data="00" * (1024**2)))
+    rules = [receive.model_copy(update={"nsid": n}) for n in range(65)]
+    assert len(ProfileDraft(name="full", rules=rules[:-1]).rules) == 64
     with pytest.raises(ValidationError):
         ProfileDraft(name="large", rules=rules)
 

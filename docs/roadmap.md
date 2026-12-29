@@ -7,9 +7,9 @@
 | 1. Foundation | agent-loom 패키지 의존, 저장소 분리, 범용 Agent UI 재사용 | 구현 완료 |
 | 2. SSD Studio MVP | 프로젝트, Worktree, 터미널, SSH, 모델 선택, 에이전트 연동 | 구현 완료 |
 | 3. Agent Integration | 에이전트 실행 정책과 허용 디스크 관리, 산출물 배포, `sds` 조회, 공유 터미널 안정화, Windows 내장 창 및 업데이트 | 구현 완료 |
-| 4. SSD Freeze-Dry | 로컬 NVMe 조회, 외부 기록 변환, 프로파일 관리와 QEMU 정적 응답 재현 | 구현, 실장치 검증 대기 |
+| 4. SSD Freeze-Dry | 로컬·SSH NVMe 조회, Linux 실호스트 수집기, 외부 기록 변환과 QEMU 재생 | 구현, 실장치 검증 대기 |
 | 5. Virtual Machine Integration | QEMU ISO 설치·영구 VM, 임시 이미지, 사용자 그래픽·시리얼 콘솔 | 일부 구현 |
-| 6. Advanced Emulation | 상태 머신, 동적 SMART, 오류 주입, Windows/Linux Guest 검증 | 예정 |
+| 6. Advanced Emulation | Vendor 상태 규칙, 가상 Format 및 동적 SMART, Windows/Linux Guest 검증 | 일부 구현 |
 | 7. Automated QA | Build → Deploy → Test → Analyze → Fix → Retest | 예정 |
 
 ## 3. Agent Integration
@@ -47,7 +47,8 @@
 - [사용 방법](../README.md#ssd-동결건조) · [계약](architecture.md#556-ssd-동결건조) · [QEMU 빌드](../packaging/qemu/README.md)
 - Windows와 Linux 로컬 NVMe의 Identify Controller, SMART/Health 및 선택적 Firmware Slot 로그 수집을 구현했다. Security Send/Receive는 외부에서 기록한 명령과 결과를 가져온다. 자동 발행하지 않는다. 수집과 직접 정의를 구분하고, 위치·길이·입력까지 일치하는 규칙으로 완료 상태와 응답을 재현한다.
 - WSL2 Ubuntu의 QEMU 10.2.1 확장으로 [관리 큐 명령](../packaging/qemu/verify.py)과 [Studio 시작·재접속](../tests/integration/test_vm_live.py)을 확인했다. 후자는 `SSD_STUDIO_VM_LIVE=1`, `SSD_STUDIO_QEMU_SSD_DIR`에 WSL 빌드의 bin 경로를 지정하고 `test_freeze_dry_wsl`을 실행한다. [Alpine 커널 게스트](../tests/integration/verify_ssd_guest.py)에서는 합성 Identify, 1 GiB 네임스페이스, 두 번의 SMART 응답 일치와 미정의 로그 Abort를 검증했다.
-- 장치 조회는 모의 테스트로 검증했다. 실제 SSD 및 Windows 게스트 호환성, 별도 물리 호스트의 KVM과 SSH 조합은 추가 검증 대상이다. SATA/SAS와 동적 재현은 후속 범위다.
+- 장치 조회는 모의 테스트로 검증했다. 실제 SSD 및 Windows 게스트 호환성, 별도 물리 호스트의 KVM과 SSH 조합은 추가 검증 대상이다. [Linux 6.12 수집기](../packaging/nvme-collector/README.md)는 관리자가 테스트 호스트에 설치하고 Studio에서 한 세션씩 가져온다. 커널 객체를 빌드했으며 실장치 검증은 남아 있다.
+- 전용 QEMU에서 가상 Format에 따른 LBA 크기 변경, Set/Get Features, Vendor 명령 상태 변화와 대량 Telemetry를 qtest로 검증했다. Alpine 게스트에서 가상 읽기 전후의 SMART 증가를 확인했다. SATA/SAS와 임의의 펌웨어 동작은 지원하지 않는다.
 
 ## 5. Virtual Machine Integration
 

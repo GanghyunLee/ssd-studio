@@ -28,6 +28,9 @@ import type {
   PathApp,
   Project,
   ReviewComment,
+  SsdCaptureTarget,
+  SsdCollection,
+  SsdCollectorSession,
   SsdCommand,
   SsdDevice,
   SsdProfile,
@@ -432,14 +435,22 @@ export function createStudioApi(http: HttpClient) {
     createSsdProfile: (input: Pick<SsdProfile, "name" | "rules">) => http.post<SsdProfile>("/ssd-profiles", input),
     updateSsdProfile: (id: string, input: Omit<SsdProfile, "id">) => http.put<SsdProfile>(profilePath(id), input),
     deleteSsdProfile: (id: string, revision: string) => http.delete(profilePath(id), { query: { revision } }),
-    listSsdDevices: (signal?: AbortSignal) =>
-      http.get<{ devices: SsdDevice[]; message: string | null }>("/ssd-profiles/devices", { signal }),
-    captureSsdProfile: (deviceId: string, name: string) =>
-      http.post<SsdProfile>("/ssd-profiles/capture", { device_id: deviceId, name, confirmed: true }),
-    convertSsdTrace: (entries: SsdTraceEntry[]) =>
-      http.post<{ rules: SsdRule[] }>("/ssd-profiles/trace", { entries }),
-    replaySsdCommand: (id: string, command: SsdCommand) =>
-      http.post<SsdReplay>(`${profilePath(id)}/replay`, command),
+    listSsdDevices: (signal?: AbortSignal, target?: SsdCaptureTarget) =>
+      http.get<{ devices: SsdDevice[]; message: string | null }>(`/ssd-profiles/devices${target ? `?${new URLSearchParams({ ...target })}` : ""}`, { signal }),
+    captureSsdProfile: (deviceId: string, name: string, target?: SsdCaptureTarget) =>
+      http.post<SsdProfile>("/ssd-profiles/capture", { device_id: deviceId, name, confirmed: true, ...target }),
+    ssdCollectionSession: (target: SsdCaptureTarget, signal?: AbortSignal) =>
+      http.get<SsdCollectorSession>(`/ssd-profiles/collector?${new URLSearchParams({ ...target })}`, { signal }),
+    collectSsdTrace: ({ environment_id, connection_version, bdf, session_id, stopped, include_vendor, base }:
+      SsdCaptureTarget & SsdCollectorSession & { base: SsdRule[] }) =>
+      http.post<SsdCollection>("/ssd-profiles/collector", {
+        environment_id, connection_version, bdf, session_id, stopped, include_vendor, base, confirmed: true,
+      }),
+    convertSsdTrace: (entries: SsdTraceEntry[], base: SsdRule[],
+      incomplete?: { dropped: number; missed: number; accept_incomplete: true }) =>
+      http.post<{ rules: SsdRule[]; preserved: number }>("/ssd-profiles/trace", { entries, latest: true, base, ...incomplete }),
+    replaySsdCommand: (id: string, command: SsdCommand, revision: string) =>
+      http.post<SsdReplay>(`${profilePath(id)}/replay`, command, { query: { revision } }),
 
     // Isolated virtual machines
     listVmTargets: (signal?: AbortSignal) => http.get<VmTarget[]>("/vms/targets", { signal }),

@@ -15,7 +15,7 @@ printf '%s  %s\n' "$sha" "$archive" | sha256sum -c -
 tar -C "$dest" -xf "$archive"
 cd "$dest/qemu-10.2.1"
 patch --batch --fuzz=0 -p1 < "$here/nvme.patch"
-cp "$here/ssd-profile.c.inc" hw/nvme/
+cp "$here/ssd-profile.c.inc" "$here/ssd-format.c.inc" hw/nvme/
 
 mkdir "$dest/build" "$dest/bin"
 cd "$dest/build"
@@ -24,5 +24,6 @@ cd "$dest/build"
     --disable-docs --disable-debug-info --disable-werror
 ninja -j "${JOBS:-4}" qemu-system-x86_64
 python3 "$here/verify.py" "$dest/build/qemu-system-x86_64"
+python3 "$here/verify_vendor.py" "$dest/build/qemu-system-x86_64"
 ln -s ../build/qemu-system-x86_64 "$dest/bin/qemu-system-x86_64-ssd"
 printf 'Add the following directory to the VM host PATH: %s/bin\n' "$dest"

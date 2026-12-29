@@ -139,6 +139,18 @@ def host(tmp_path, monkeypatch):
     return vm, add_disk
 
 
+def test_freeze_dry_requires_extended_qemu_before_launch(host, monkeypatch):
+    vm, _ = host
+    monkeypatch.setitem(vm, "_profile_qemu", lambda: "qemu-test")
+    result = SimpleNamespace(returncode=0, stdout=b"ssd-profile=<str>")
+    monkeypatch.setitem(vm, "subprocess", SimpleNamespace(run=Mock(return_value=result)))
+    assert not vm["_supports_profiles"]()
+    result.stdout += b"\nssd-profile-v2-1m=<bool>"
+    assert vm["_supports_profiles"]()
+    result.returncode = 1
+    assert not vm["_supports_profiles"]()
+
+
 def test_inventory_blocks_system_mounts_swaps_holders_and_bad_geometry(host):
     vm, add = host
     add("sdb", 16)

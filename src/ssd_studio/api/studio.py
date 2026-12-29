@@ -68,6 +68,12 @@ from ssd_studio.services.git_studio import (
     GitStatus,
     GitStudioService,
 )
+from ssd_studio.services.nvme_ssh import (
+    CollectorPreview,
+    CollectorRequest,
+    CollectorStatus,
+    SshCapture,
+)
 from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
 from ssd_studio.services.path_open import PathApp
 from ssd_studio.services.projects import WorktreeRemoval
@@ -225,6 +231,8 @@ class ProfileCapture(_Request):
     device_id: PhysicalDiskId
     name: ProfileName
     confirmed: bool = Field(strict=True)
+    environment_id: str | None = None
+    connection_version: str | None = None
 
     @model_validator(mode="after")
     def _check_confirmation(self) -> Self:
@@ -399,13 +407,37 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         return services.profiles.summaries()
 
     @router.get("/ssd-profiles/devices")
-    def capture_devices() -> nvme_capture.CaptureDevices:
-        return nvme_capture.list_devices()
+    async def capture_devices(
+        environment_id: str | None = None, connection_version: str | None = None
+    ) -> nvme_capture.CaptureDevices:
+        if environment_id is None and connection_version is None:
+            return await asyncio.to_thread(nvme_capture.list_devices)
+        remote = SshCapture(environments, services.exec, environment_id, connection_version)
+        return await remote.list_devices()
 
     @router.post("/ssd-profiles/capture")
-    def capture_profile(body: ProfileCapture) -> Profile:
-        draft = ProfileDraft(name=body.name, rules=nvme_capture.capture(body.device_id))
-        return services.profiles.create(draft, captured=True)
+    async def capture_profile(body: ProfileCapture) -> Profile:
+        if body.environment_id is None and body.connection_version is None:
+            rules = await asyncio.to_thread(nvme_capture.capture, body.device_id)
+        else:
+            remote = SshCapture(
+                environments, services.exec, body.environment_id, body.connection_version
+            )
+            rules = await remote.capture(body.device_id)
+        draft = ProfileDraft(name=body.name, rules=rules)
+        return await asyncio.to_thread(services.profiles.create, draft, captured=True)
+
+    @router.get("/ssd-profiles/collector")
+    async def collector_session(environment_id: str, connection_version: str) -> CollectorStatus:
+        remote = SshCapture(environments, services.exec, environment_id, connection_version)
+        return await remote.session()
+
+    @router.post("/ssd-profiles/collector")
+    async def import_collector(body: CollectorRequest) -> CollectorPreview:
+        remote = SshCapture(
+            environments, services.exec, body.environment_id, body.connection_version
+        )
+        return await remote.collector(body)
 
     @router.post("/ssd-profiles/trace")
     def convert_trace(body: TraceRequest) -> TraceRules:
@@ -428,8 +460,10 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         services.profiles.delete(profile_id, revision)
 
     @router.post("/ssd-profiles/{profile_id}/replay")
-    def replay_profile(profile_id: ProfileId, body: Command) -> Replay:
-        return services.profiles.get(profile_id).replay(body)
+    def replay_profile(
+        profile_id: ProfileId, body: Command, revision: Revision | None = None
+    ) -> Replay:
+        return services.profiles.get(profile_id, revision).replay(body)
 
     @router.get("/vms/targets")
     async def vm_targets() -> list[VmTarget]:

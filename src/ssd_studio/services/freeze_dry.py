@@ -14,6 +14,7 @@ from typing import Annotated, Literal, Self
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
 from ssd_studio.errors import ConflictError, NotFoundError, UnavailableError
+from ssd_studio.services.nvme_snapshot import MAX_COMMAND_BYTES
 
 ProfileId = Annotated[str, Field(pattern="^[0-9a-f]{32}$")]
 Revision = Annotated[str, Field(pattern="^[0-9a-f]{64}$")]
@@ -21,14 +22,24 @@ ProfileName = Annotated[
     str,
     StringConstraints(strip_whitespace=True, min_length=1, max_length=64, pattern=r"^[^\p{C}]+$"),
 ]
+MAX_RULES = 16_384
+MAX_PROFILE_BYTES = 64 * 1024**2
+VendorState = Annotated[int, Field(ge=0, le=65535)]
 Word = Annotated[int, Field(ge=0, le=0xFFFFFFFF)]
 Hex = Annotated[
-    str, StringConstraints(max_length=131072, pattern="^([0-9a-fA-F]{2})*$", to_lower=True)
+    str,
+    StringConstraints(
+        max_length=2 * MAX_COMMAND_BYTES, pattern="^([0-9a-fA-F]{2})*$", to_lower=True
+    ),
 ]
 Source = Literal["captured", "defined"]
 IDENTIFY, GET_LOG, SEND, RECEIVE = 6, 2, 129, 130
 # Queue management, Identify, Abort, Set/Get Features, Asynchronous Event Request.
-EMULATED = {0, 1, 4, 5, IDENTIFY, 8, 9, 10, 12}
+EMULATED = {0, 1, 4, 5, IDENTIFY, 8, 9, 10, 12, 0x80}
+
+
+def is_send(opcode: int) -> bool:
+    return opcode == SEND or (opcode >= 0xC0 and opcode & 3 == 1)
 
 
 class Command(BaseModel):
@@ -37,8 +48,9 @@ class Command(BaseModel):
     nsid: Word
     cdw: list[Word] = Field(min_length=6, max_length=6)
     offset: int = Field(ge=0, le=2**53 - 1)
-    length: int = Field(ge=0, le=65536)
+    length: int = Field(ge=0, le=MAX_COMMAND_BYTES)
     payload: Hex
+    state: VendorState | None = None
 
     @model_validator(mode="after")
     def validate_command(self) -> Self:
@@ -53,30 +65,59 @@ class Command(BaseModel):
             raise ValueError("Identify 응답은 4096바이트입니다.")
         if self.opcode in (SEND, RECEIVE) and self.cdw[1]:
             raise ValueError("Security 명령의 CDW11은 0으로 입력하세요.")
-        if len(self.payload) != (self.length * 2 if self.opcode == SEND else 0):
-            raise ValueError("Security Send 입력 길이를 확인하세요. 다른 명령은 입력이 없습니다.")
+        if self.opcode >= 0xC0 and self.opcode & 3 == 0 and self.length:
+            raise ValueError("전송 없는 Vendor 명령의 길이는 0이어야 합니다.")
+        if len(self.payload) != (self.length * 2 if is_send(self.opcode) else 0):
+            raise ValueError("Send 입력 길이를 확인하세요. 다른 명령은 입력이 없습니다.")
         return self
 
-    def key(self) -> tuple:
+    def request_key(self) -> tuple:
         return self.opcode, self.nsid, tuple(self.cdw), self.offset, self.length, self.payload
+
+    def key(self) -> tuple:
+        key = self.request_key()
+        return key if self.state is None else (*key, self.state)
 
 
 class Rule(Command):
+    smart_base: Hex = ""
+    next_state: VendorState | None = None
+    result: Word = 0
     status: int = Field(ge=0, le=0x7FFF)
     data: Hex
     source: Source = "defined"
 
     @model_validator(mode="after")
     def validate_response(self) -> Self:
-        if self.opcode not in (IDENTIFY, GET_LOG, SEND, RECEIVE):
+        if self.smart_base and not (
+            self.status and self.full_smart() and len(self.smart_base) == 1024
+        ):
+            raise ValueError("SMART 기준값은 실패한 전체 조회의 이전 512바이트 응답만 허용합니다.")
+        if self.opcode not in (IDENTIFY, GET_LOG, SEND, RECEIVE) and (
+            self.opcode < 0xC0 or self.opcode & 3 == 3
+        ):
             raise ValueError("지원하지 않는 규칙 opcode입니다.")
-        size = 0 if self.status or self.opcode == SEND else self.length
+        if self.opcode < 0xC0 and (self.state is not None or self.next_state is not None):
+            raise ValueError("상태 조건과 전이는 Vendor 명령에만 지정할 수 있습니다.")
+        if self.status and self.next_state is not None:
+            raise ValueError("오류 응답에는 상태 변경을 지정할 수 없습니다.")
+        size = 0 if self.status or is_send(self.opcode) else self.length
         if len(self.data) != size * 2:
             raise ValueError("응답 길이가 요청과 다릅니다. 실패 또는 Send 응답은 비워 두세요.")
         return self
 
+    def full_smart(self) -> bool:
+        return (
+            self.opcode == GET_LOG
+            and self.cdw[0] & 255 == 2
+            and not self.offset
+            and self.length == 512
+        )
+
 
 class Replay(BaseModel):
+    next_state: VendorState = 0
+    result: Word = 0
     action: Literal["respond", "emulate", "abort"]
     status: int | None
     data: str = ""
@@ -86,14 +127,26 @@ class Replay(BaseModel):
 class ProfileDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: ProfileName
-    rules: list[Rule] = Field(min_length=1, max_length=128)
+    rules: list[Rule] = Field(min_length=1, max_length=MAX_RULES)
 
     @model_validator(mode="after")
     def validate_rules(self) -> Self:
-        if sum(len(r.payload) + len(r.data) for r in self.rules) > 2 * 1024**2:
-            raise ValueError("프로파일 데이터는 1 MiB 이하여야 합니다.")
+        if (
+            sum(len(r.payload) + len(r.data) + len(r.smart_base) for r in self.rules)
+            > 2 * MAX_PROFILE_BYTES
+        ):
+            raise ValueError("프로파일 데이터는 64 MiB 이하여야 합니다.")
         if len({r.key() for r in self.rules}) != len(self.rules):
             raise ValueError("같은 명령을 두 번 정의할 수 없습니다.")
+        unconditional = {r.request_key() for r in self.rules if r.state is None}
+        lengths = {}
+        for rule in self.rules:
+            if rule.opcode >= 0xC0:
+                if rule.state is not None and rule.request_key() in unconditional:
+                    raise ValueError("같은 Vendor 요청에 조건부와 무조건 규칙을 섞을 수 없습니다.")
+                key = (rule.opcode, rule.nsid, tuple(rule.cdw))
+                if lengths.setdefault(key, rule.length) != rule.length:
+                    raise ValueError("같은 Vendor 명령에 서로 다른 길이를 지정할 수 없습니다.")
         return self
 
 
@@ -120,20 +173,44 @@ class Profile(ProfileUpdate):
     id: ProfileId
 
     def replay(self, command: Command) -> Replay:
-        key = command.key()
+        state = command.state or 0
+        key = command.request_key()
         for rule in self.rules:
-            if rule.key() == key:
+            if rule.request_key() == key and rule.state in (None, state):
+                if rule.opcode == IDENTIFY and (rule.cdw[0] & 255) != 1 and not rule.status:
+                    break
                 return Replay(
-                    action="respond", status=rule.status, data=rule.data, source=rule.source
+                    next_state=state if rule.next_state is None else rule.next_state,
+                    action="respond",
+                    status=rule.status,
+                    result=rule.result,
+                    data=rule.data,
+                    source=rule.source,
                 )
         if command.opcode in EMULATED:
-            return Replay(action="emulate", status=None)
-        return Replay(action="abort", status=7)
+            return Replay(action="emulate", status=None, next_state=state)
+        return Replay(action="abort", status=7, next_state=state)
 
     def binary(self) -> bytes:
-        data = bytearray(struct.pack("<8sI", b"SSDFDR01", len(self.rules)))
+        extended = (
+            len(self.rules) > 128
+            or sum(len(r.payload) + len(r.data) for r in self.rules) > 2 * 1024**2
+            or any(
+                rule.opcode >= 0xC0 or rule.result or rule.length > 65536 or rule.smart_base
+                for rule in self.rules
+            )
+        )
+        magic = b"SSDFDR02" if extended else b"SSDFDR01"
+        data = bytearray(struct.pack("<8sI", magic, len(self.rules)))
         for rule in self.rules:
-            payload = bytes.fromhex(rule.payload)
+            offset = rule.offset
+            if rule.opcode >= 0xC0:
+                # Vendor commands have no log offset. Zero encodes an absent state.
+                if rule.state is not None:
+                    offset |= rule.state + 1
+                if rule.next_state is not None:
+                    offset |= (rule.next_state + 1) << 32
+            payload = bytes.fromhex(rule.payload or rule.smart_base)
             response = bytes.fromhex(rule.data)
             data.extend(
                 struct.pack(
@@ -141,13 +218,15 @@ class Profile(ProfileUpdate):
                     rule.opcode,
                     rule.nsid,
                     *rule.cdw,
-                    rule.offset,
+                    offset,
                     rule.length,
                     rule.status,
                     len(payload),
                     len(response),
                 )
             )
+            if extended:
+                data.extend(struct.pack("<I", rule.result))
             data.extend(payload)
             data.extend(response)
         return bytes(data)
@@ -228,7 +307,7 @@ class ProfileService:
             rules = []
             for rule in change.rules:
                 original = originals.get(rule.key())
-                if original and (original.status, original.data) == (rule.status, rule.data):
+                if original and original == rule.model_copy(update={"source": "captured"}):
                     rules.append(original)
                 else:
                     rules.append(rule.model_copy(update={"source": "defined"}))

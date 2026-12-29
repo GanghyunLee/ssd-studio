@@ -15,6 +15,7 @@ import pytest
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError, UnsupportedError
 from ssd_studio.services import nvme_capture as nvme
+from ssd_studio.services import nvme_linux
 
 
 def _identify(serial=b"SN", *, firmware=True) -> bytes:
@@ -28,9 +29,9 @@ def _identify(serial=b"SN", *, firmware=True) -> bytes:
 @pytest.fixture
 def linux(monkeypatch, tmp_path):
     monkeypatch.setattr(nvme, "_PLATFORM", "linux")
-    monkeypatch.setattr(nvme, "_SYSFS", tmp_path)
-    monkeypatch.setattr(nvme, "_linux_open", lambda _: nullcontext(99))
-    monkeypatch.setattr(nvme, "_linux_ioctl", lambda *_: pytest.fail("unexpected ioctl"))
+    monkeypatch.setattr(nvme_linux, "_SYSFS", tmp_path)
+    monkeypatch.setattr(nvme_linux, "_open", lambda _: nullcontext(99))
+    monkeypatch.setattr(nvme_linux, "_ioctl", lambda *_: pytest.fail("unexpected ioctl"))
     if sys.platform == "linux":
         original = os.fstat
         fake = SimpleNamespace(st_mode=stat.S_IFCHR, st_rdev=os.makedev(240, 7))
@@ -72,7 +73,7 @@ def test_linux_capture_restricts_admin_packets_and_normalizes_log_fields(monkeyp
         ctypes.memmove(address, data, length)
         return 0
 
-    monkeypatch.setattr(nvme, "_linux_ioctl", ioctl)
+    monkeypatch.setattr(nvme_linux, "_ioctl", ioctl)
     rules = nvme.capture(linux.id)
     assert calls == [
         (6, 0, 4096, 1),
@@ -98,24 +99,24 @@ def test_linux_device_replaced_before_open_or_on_identify(linux, monkeypatch, tm
         assert cmd.opcode == 6
         return _identify(b"replacement")
 
-    monkeypatch.setattr(nvme, "_linux_read", replaced)
+    monkeypatch.setattr(nvme_linux, "_read", replaced)
     with pytest.raises(ConflictError):
         nvme.capture(linux.id)
     (tmp_path / "nvme7" / "serial").write_text("changed", encoding="ascii")
-    monkeypatch.setattr(nvme, "_linux_open", lambda _: pytest.fail("stale selection"))
+    monkeypatch.setattr(nvme_linux, "_open", lambda _: pytest.fail("stale selection"))
     with pytest.raises(ConflictError):
         nvme.capture(linux.id)
 
 
 def test_linux_nonzero_completion_and_insufficient_access_do_not_save_data(linux, monkeypatch):
-    monkeypatch.setattr(nvme, "_linux_ioctl", lambda *_: 1)
+    monkeypatch.setattr(nvme_linux, "_ioctl", lambda *_: 1)
     with pytest.raises(UnavailableError):
         nvme.capture(linux.id)
 
     def denied(_):
         raise PermissionError("private detail")
 
-    monkeypatch.setattr(nvme, "_linux_open", denied)
+    monkeypatch.setattr(nvme_linux, "_open", denied)
     with pytest.raises(UnavailableError, match="권한") as error:
         nvme.capture(linux.id)
     assert "private detail" not in str(error.value)

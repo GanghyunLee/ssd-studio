@@ -1,0 +1,12 @@
+# Private captures and local kbuild products.
+*.json
+*.jsonl
+*.bin
+*.cmd
+*.o
+*.ko
+*.mod
+*.mod.c
+Module.symvers
+modules.order
+test_read_index

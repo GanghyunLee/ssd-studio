@@ -220,6 +220,7 @@ export interface Terminal {
 }
 
 export interface SsdCommand {
+  state?: number | null;
   opcode: number;
   nsid: number;
   cdw: [number, number, number, number, number, number];
@@ -229,12 +230,50 @@ export interface SsdCommand {
 }
 
 export interface SsdRule extends SsdCommand {
+  smart_base?: string;
+  next_state?: number | null;
+  result?: number;
   status: number;
   data: string;
   source?: "defined" | "captured";
 }
 
+export interface SsdObservation {
+  opcode: number;
+  nsid: number;
+  cdw: number[];
+  status: number;
+  result: number;
+  count: number;
+}
+
+export interface SsdCollection {
+  preserved: number;
+  rules: SsdRule[];
+  observations: SsdObservation[];
+  reads: number;
+  writes: number;
+  other_io: number;
+  skipped: number;
+  captured: number;
+}
+
+export interface SsdCollectorSession {
+  oversize_count?: number;
+  max_payload_bytes?: number;
+  bdf: string;
+  session_id: string;
+  stopped: boolean;
+  include_vendor: boolean;
+}
+
+export interface SsdCaptureTarget {
+  environment_id: string;
+  connection_version: string;
+}
+
 export interface SsdTraceEntry {
+  length?: number;
   sqe: string;
   cqe: string;
   buffer: string;
@@ -256,6 +295,8 @@ export interface SsdProfile extends SsdProfileRef {
 }
 
 export interface SsdReplay {
+  next_state?: number;
+  result?: number;
   action: "respond" | "emulate" | "abort";
   status: number | null;
   data: string;

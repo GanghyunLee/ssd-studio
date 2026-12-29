@@ -1,0 +1,3 @@
+# SPDX-License-Identifier: GPL-2.0-only
+obj-m := ssd_capture.o
+ccflags-y += -I$(if $(NVME_SRC),$(NVME_SRC),$(srctree))/drivers/nvme/host

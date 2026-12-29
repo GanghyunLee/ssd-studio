@@ -708,7 +708,11 @@ def _supports_profiles():
             capture_output=True,
             timeout=3,
         )
-        return result.returncode == 0 and b"ssd-profile=<str>" in result.stdout
+        return (
+            result.returncode == 0
+            and b"ssd-profile=<str>" in result.stdout
+            and b"ssd-profile-v2-1m=<bool>" in result.stdout
+        )
     except (OSError, subprocess.TimeoutExpired):
         return False
 
@@ -717,7 +721,7 @@ def profile_capabilities(caps):
     binary = _profile_qemu()
     selected = probe(binary) if binary != QEMU else caps.copy()
     if not selected["accelerator"] or not selected["freeze_dry"]:
-        raise Conflict("동결건조용 QEMU를 초기화할 수 없습니다.")
+        raise Conflict("최신 동결건조용 QEMU(SSDFDR02·1 MiB)와 가속 설정을 확인하세요.")
     return selected
 
 

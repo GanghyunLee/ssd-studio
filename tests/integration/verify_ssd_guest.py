@@ -43,6 +43,7 @@ def _synthetic_profile(name: str, temperature: int, marker: int) -> SyntheticPro
     identify[64:72] = b"1.0".ljust(8)
     identify[77] = 7  # MDTS
     struct.pack_into("<I", identify, 80, 0x10400)
+    identify[256] = 2  # OACS Format NVM on the private null-co device.
     identify[512], identify[513], identify[516] = 0x66, 0x44, 1  # SQES, CQES, NN
     identify[-1] = marker  # Controller vendor-specific data
     smart = bytearray(512)
@@ -126,7 +127,14 @@ int main(void) {
         .addr=(unsigned long long)data, .data_len=sizeof(data), .timeout_ms=5000
     };
     admin(fd, "smart-1", &cmd);
+    unsigned char block[4096];
+    struct nvme_passthru_cmd read_cmd = {
+        .opcode=2, .nsid=1, .cdw12=7, .addr=(unsigned long long)block,
+        .data_len=sizeof(block), .timeout_ms=5000
+    };
+    if (ioctl(disk, NVME_IOCTL_IO_CMD, &read_cmd)) return 3;
     admin(fd, "smart-2", &cmd);
+    admin(fd, "smart-3", &cmd);
     cmd.cdw10 = (127 << 16) | 3;
     admin(fd, "undefined-log", &cmd);
     reboot(RB_POWER_OFF);
@@ -144,7 +152,7 @@ def _entry(name: str, data: bytes, ino: int) -> bytes:
 
 def _check_response(
     output: list[str], profile: str, command: str, label: str, expected: bytes | None
-) -> None:
+) -> bytes:
     prefix = f"NVME {label} "
     record = next((line[len(prefix) :] for line in output if line.startswith(prefix)), "")
     status, _, data = record.partition(" ")
@@ -156,7 +164,7 @@ def _check_response(
     if status != str(expected_status):
         raise SystemExit(context)
     if expected is None:
-        return
+        return b""
     try:
         actual = bytes.fromhex(data)
     except ValueError as exc:
@@ -164,11 +172,14 @@ def _check_response(
     if len(actual) != len(expected):
         raise SystemExit(f"{context}; expected {len(expected)} response bytes, got {len(actual)}")
     for offset, (wanted, received) in enumerate(zip(expected, actual, strict=True)):
+        if label in {"smart-1", "smart-2"} and (32 <= offset < 48 or 64 <= offset < 80):
+            continue  # Linux scans the partition table before init can issue SMART.
         if wanted != received:
             raise SystemExit(
                 f"{context}; first differing byte at offset {offset:#x}, "
                 f"expected {wanted:#04x}, got {received:#04x}"
             )
+    return actual
 
 
 def _verify_profile(
@@ -235,12 +246,17 @@ def _verify_profile(
         if not line.startswith("NVME "):
             print(f"{expected.name}: {line}")
     _check_response(output, expected.name, "Identify Controller", "identify", expected.identify)
-    _check_response(output, expected.name, "SMART/Health #1", "smart-1", expected.smart)
-    _check_response(output, expected.name, "SMART/Health #2", "smart-2", expected.smart)
+    first = _check_response(output, expected.name, "SMART/Health #1", "smart-1", expected.smart)
+    second = _check_response(output, expected.name, "SMART/Health #2", "smart-2", expected.smart)
+    _check_response(output, expected.name, "SMART/Health #3", "smart-3", second)
+    units = [int.from_bytes(data[32:48], "little") for data in (expected.smart, first, second)]
+    reads = [int.from_bytes(data[64:80], "little") for data in (first, second)]
+    if not units[0] <= units[1] <= units[2] <= units[1] + 1 or reads[1] != reads[0] + 1:
+        raise SystemExit(f"{expected.name}: invalid SMART counters {units=}, {reads=}")
     _check_response(output, expected.name, "Get Log Page (LID 0x03)", "undefined-log", None)
     if result.returncode:
         raise SystemExit(f"{expected.name}: QEMU exited with status {result.returncode}")
-    print(f"{expected.name}: PASS (Identify Controller, SMART/Health twice, undefined log Abort)")
+    print(f"{expected.name}: PASS (Identify, dynamic SMART {reads=}, undefined log Abort)")
 
 
 def verify(executable: Path, kernel: Path, modloop: Path) -> None:
