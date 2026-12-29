@@ -60,6 +60,7 @@ class FakeCodex:
         self.replies: dict[tuple[str, str], dict[str, Any]] = {}
         self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
         self.parent_calls: list[tuple[str, dict[str, Any]]] = []
+        self.question: dict[str, Any] | None = None
         self.child_calls: list[tuple[str, dict[str, Any]]] = []
         self.parent_shell_commands = 0
         self.child_shell_commands = 0
@@ -143,6 +144,26 @@ class FakeCodex:
             calls = (
                 self.child_calls if child else self.parent_calls or [("delegate_task", self.args)]
             )
+            if self.question and not child:
+                calls = []
+                if turn == "turn-1":
+                    yield Notification(
+                        "item/completed",
+                        ItemCompletedNotification.model_validate(
+                            {
+                                "threadId": thread,
+                                "turnId": turn,
+                                "completedAtMs": 1,
+                                "item": {
+                                    "id": "ask",
+                                    "type": "agentMessage",
+                                    "delivery": "async",
+                                    "questions": [self.question],
+                                    "text": f"{self.question['title']}\n- 로컬\n- WSL",
+                                },
+                            }
+                        ),
+                    )
             commands = self.child_shell_commands if child else self.parent_shell_commands
             if commands:
                 read_log = child and self.child_read_log
@@ -678,6 +699,42 @@ async def test_dev_codex_can_use_studio_tools_after_fifty_native_commands(
         assert stream.events[-1]["type"] == "run_completed"
         tools = [e["tool_name"] for e in stream.events if e["type"] == "tool_call_completed"]
         assert tools == ["codex_shell"] * 50 + ["terminal_list"]
+
+
+@pytest.mark.parametrize("mount", ["agent", "dev-agent"])
+async def test_codex_choice_popup_round_trip(world: World, codex: FakeCodex, mount: str) -> None:
+    title = '배포할까요?"="예", "어디서 빌드할까요?'
+    codex.question = {"title": title, "options": ["로컬", "WSL"]}
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/{mount}/{world.workspace_id}/codex"
+        session = await new_session(client, base)
+        path = f"{base}/api/sessions/{session}"
+        call = studio.stream(f"{path}/messages", _message(user_input=True))
+        task = call.start()
+        await call.wait_for("user_input_requested")
+        event = next(e for e in call.events if e["type"] == "user_input_requested")
+        assert event["tool_name"] == "AskUserQuestion"
+        question = event["request"]["questions"][0]
+        assert question["question"] == title
+        assert [o["label"] for o in question["options"]] == ["로컬", "WSL"]
+        answer = await client.post(
+            f"{path}/runs/{event['run_id']}/inputs/{event['request_id']}",
+            json={"action": "answer", "answers": {title: "WSL"}},
+        )
+        assert answer.status_code == 204
+        await asyncio.wait_for(task, 10)
+        assert call.events[-1]["type"] == "run_completed"
+        assert title not in "".join(e["text"] for e in call.events if e["type"] == "text_delta")
+        ((thread, params),) = codex.threads
+        assert params["config"]["features.default_mode_request_user_input"] is True
+        assert params["config"]["mcp_servers.external.enabled"] is False
+        assert "request_user_input_async" in params["developerInstructions"]
+        assert [(t, p["model"]) for t, _, p in codex.turns] == [(thread, SOL), (thread, SOL)]
+        completed = next(e for e in call.events if e["type"] == "tool_call_completed")
+        assert completed["content"] == codex.turns[1][1]
+        assert json.loads(codex.turns[1][1]) == {
+            "answers": [{"assistant_question": title, "user_answer": "WSL"}]
+        }
 
 
 @pytest.mark.parametrize("mount", ["agent", "dev-agent"])

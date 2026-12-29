@@ -703,7 +703,8 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - 질문은 한 페이지에 하나씩 표시한다. 이전·다음으로 이동하거나 팝업을 접어도 선택, 기타 입력과 메모를 보존한다. 마지막 답변까지 작성한 뒤 한 번에 제출한다. 전체 건너뛰기는 질문 묶음 전체에 적용한다. 계획 검토와 처리된 질문 기록은 기존 표시를 유지한다.
 
 - 켜기: `AgentChat`은 `createHttpAgentClient`의 `respondToUserInput`을 그대로 넘기므로 chat-ui가 메시지마다 `user_input: true`를 보내고 질문·계획 카드를 띄운다. 응답 POST는 4.4의 마운트를 거쳐 그 Run을 가진 앱에 닿는다.
-- 도구: 세 Provider 종류 모두 agent-loom 기본값(모두 켬)이다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
+- Claude와 Loop Provider는 agent-loom 기본값(모두 켬)을 쓴다. `providers.yaml`에는 끄는 설정이 없다. Local LLM은 모델 YAML의 `interactive_tools`로 모델별로 끌 수 있다.
+- SSD·Dev의 Codex 주 대화는 App Server의 비동기 메시지에 포함된 선택형 질문과 직접 응답을 기다리는 질문을 같은 질문 팝업으로 표시한다. 비동기 답변은 실행 중인 턴에 보내고, 이미 완료된 경우 같은 Run과 스레드에서 답변으로 다음 턴을 시작한다. 일반 텍스트는 질문으로 추정하지 않는다. 격리된 DB·Excel과 위임 자식은 제외한다.
 - Loop Provider는 `AskUserQuestion`의 질문과 선택지 정의를 요청 안에 직접 넣고 질문 길이 한도를 1999자로 표시한다. 중첩 스키마와 길이 한도를 처리하는 로컬 서버의 문법 생성기와 호환하기 위해서다(agent-loom 12.9).
 - Claude는 로컬 전체 권한과 읽기 전용 플랜만 노출한다. 모드 변경은 다음 메시지부터 적용한다. 플랜에서는 대화로 계획을 전달하며 사용자가 로컬 전체 권한을 선택해 실행을 요청한다.
 - Local·OpenAI 호환은 계획 승인 뒤 일반(`default`)·모두 허용(`bypassPermissions`)으로 이어 갈 수 있다.
