@@ -1,6 +1,7 @@
 import { createHttpAgentClient, type AgentClient, type AgentEvent, type SessionSummary } from "@agent-loom/chat-ui";
 import { useLayoutEffect, useMemo, useRef } from "react";
 import type { AgentActivity } from "../../state/agentActivity";
+import { useProviderModels } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { followExcelApproval, type ExcelAutoApproval } from "../excel/excelApproval";
 
@@ -67,6 +68,8 @@ async function* trackStream(
 }
 
 interface ChatClientOptions {
+  providerId: string;
+  runtimeBusy: boolean;
   baseUrl: string;
   isolated: boolean;
   isDb: boolean;
@@ -77,8 +80,12 @@ interface ChatClientOptions {
 
 /** Keep the HTTP client stable through panel updates, including callback changes during a run. */
 export function useAgentChatClient({
-  baseUrl, isolated, isDb, isCodex, onActivity, onSessionListStart,
+  baseUrl, isolated, isDb, isCodex, providerId, runtimeBusy, onActivity, onSessionListStart,
 }: ChatClientOptions) {
+  const models = useProviderModels(providerId);
+  const busyRef = useRef(runtimeBusy);
+  useLayoutEffect(() => { busyRef.current = runtimeBusy; }, [runtimeBusy]);
+  useLayoutEffect(() => runtimeBusy ? models.hold(baseUrl) : undefined, [runtimeBusy, models, baseUrl]);
   const { fetch: fetchOverride, session } = useStudioDeps();
   const onActivityRef = useRef(onActivity);
   const onSessionListStartRef = useRef(onSessionListStart);
@@ -170,25 +177,33 @@ export function useAgentChatClient({
       delete client.decideToolApproval;
       delete client.respondToUserInput;
     }
-    const getRuntime = base.getRuntime;
-    if ((isolated || isCodex) && getRuntime) {
-      client.getRuntime = async (signal) => {
-        const info = await getRuntime(signal);
-        const { catalog } = info;
-        if (!catalog) return info;
-        return {
-          ...info,
-          catalog: {
-            ...catalog,
-            permission_modes: [],
-            defaults: {
-              ...catalog.defaults,
-              permission_mode: null,
-            },
+    client.getRuntime = async (signal) => {
+      const shared = await Promise.resolve(models.forRuntime(baseUrl)).catch((error: unknown) => {
+        // The shared lookup may have raced a YAML save while this workspace kept
+        // the previous runtime. Its mounted catalog still owns the active run.
+        if (!isCodex && busyRef.current && base.getRuntime) return base.getRuntime(signal);
+        throw error;
+      });
+      const info = "previous_mounts" in shared && shared.previous_mounts?.includes(baseUrl) && base.getRuntime
+        ? await base.getRuntime(signal)
+        : shared;
+      if (isolated && isCodex && "isolated_available" in info && info.isolated_available === false) {
+        throw new Error("도구 격리를 지원하는 Codex CLI가 필요합니다.");
+      }
+      const { catalog } = info;
+      if (!catalog || !(isolated || isCodex)) return info;
+      return {
+        ...info,
+        catalog: {
+          ...catalog,
+          permission_modes: [],
+          defaults: {
+            ...catalog.defaults,
+            permission_mode: null,
           },
-        };
+        },
       };
-    }
+    };
     if (!isolated && compact) {
       client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
     }
@@ -209,7 +224,7 @@ export function useAgentChatClient({
       };
     }
     return client;
-  }, [fetchAgent, baseUrl, isolated, isDb, isCodex]);
+  }, [fetchAgent, baseUrl, isolated, isDb, isCodex, models]);
 
   return { client, currentRun, excelApproval };
 }

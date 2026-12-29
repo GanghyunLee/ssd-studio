@@ -29,8 +29,7 @@ const routes = {
     providers: [{ id: "claude", label: "Claude", kind: "claude", available: true }],
     config_path: "C:\\providers.yaml",
   },
-  [`GET ${mainAgent}/runtime`]: { catalog: null },
-  [`GET ${featureAgent}/runtime`]: { catalog: null },
+  "GET /api/studio/agent/models/claude": { catalog: null },
   [`GET ${mainWorkspace}/files/status`]: [],
   [`GET ${featureWorkspace}/files/status`]: [],
 };
@@ -274,7 +273,7 @@ describe("AppShell", () => {
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
       "GET /api/studio/terminals": [terminalFixture()],
-      "GET /agent/w1/claude/api/runtime": { catalog: null },
+      "GET /api/studio/agent/models/claude": { catalog: null },
     } });
     const composer = () => screen.getByRole("textbox", { name: "메시지 입력" });
     expect(screen.queryByRole("button", { name: /환경 그룹/ })).toBeNull();
@@ -934,7 +933,7 @@ describe("AppShell", () => {
     const { container } = renderStudio(<AppShell />, { routes: {
       ...routes,
       "GET /api/studio/terminals": [terminalFixture()],
-      [`GET ${agent}/runtime`]: { catalog: null },
+      "GET /api/studio/agent/models/claude": { catalog: null },
       [`GET ${agent}/sessions/s1`]: { id: "s1", messages: savedPlans("터미널 검증 계획") },
     } });
     if (!dev) await user.click(screen.getByRole("tab", { name: "SSD Studio" }));

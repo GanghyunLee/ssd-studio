@@ -458,7 +458,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
           onChange={(event) => setIncludePlan(event.target.checked)} /> 실행 계획도 조회</label>
       </Dialog>}
       {agentHost && provider && createPortal(<DbConversation key={JSON.stringify([key, provider.id])} workspace={workspace} provider={provider}
-        active={agentActive} onActivity={onActivity} pickerProps={pickerProps} db={{ sourceId: source.id, markdown,
+        active={agentActive} runtimeBusy={isBusy(activity)} onActivity={onActivity} pickerProps={pickerProps} db={{ sourceId: source.id, markdown,
           canSend: () => !currentOperation.current && !confirmation && !sourceChanging,
           onColumns: (page) => setCandidates({ key, page }),
           onDraft: (id) => void loadDraft("draft", id),
@@ -467,16 +467,18 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   );
 }
 
-function DbConversation({ workspace, provider, active, onActivity, db, pickerProps }: {
+function DbConversation({ workspace, provider, active, runtimeBusy, onActivity, db, pickerProps }: {
   workspace: Workspace;
   provider: AgentProvider;
   active: boolean;
+  runtimeBusy: boolean;
   onActivity: (activity: AgentActivity) => void;
   db: NonNullable<AgentChatProps["db"]>;
   pickerProps: StudioAgentPickerProps;
 }) {
   const [session, setSession] = useState<string>();
   return <AgentChat workspace={workspace} provider={provider} active={active} sessionId={session}
+    runtimeBusy={runtimeBusy}
     onSessionChange={(id) => setSession(id ?? undefined)} activeTerminal={null} onActivity={onActivity} db={db}
     {...pickerProps} />;
 }

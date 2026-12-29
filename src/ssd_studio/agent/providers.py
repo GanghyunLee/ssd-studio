@@ -16,11 +16,14 @@ import os
 import re
 import stat as stat_module
 from collections.abc import Callable, Iterable
-from dataclasses import dataclass, replace
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import TYPE_CHECKING, Annotated, Any, Literal, Self
+from uuid import uuid4
 
 import yaml
+from agent_core import RuntimeCatalog
+from agent_core.runtime.discovery import ModelDiscoveryCache
 from pydantic import (
     AnyHttpUrl,
     BaseModel,
@@ -33,6 +36,7 @@ from pydantic import (
 )
 
 from ssd_studio.errors import UnavailableError
+from ssd_studio.services.state import ModelEdit, StateStore
 
 if TYPE_CHECKING:
     from agent_claude import CliVerifier
@@ -483,6 +487,17 @@ def _merge(
     return ProviderFile(entries=tuple(entries), error=base.error)
 
 
+@dataclass
+class ProviderModels:
+    key: object
+    edits: tuple[ModelEdit, ...]
+    cache: ModelDiscoveryCache
+    lock: asyncio.Lock = field(default_factory=asyncio.Lock)
+    catalog: RuntimeCatalog | None = None
+    steering: bool = False
+    revision: str = field(default_factory=lambda: uuid4().hex)
+
+
 class ProviderCatalog:
     """`providers.yaml`과 관리 디렉터리(`local-llms/`)를 읽고 항목별 사용 가능 여부를 판단한다.
     파일이 바뀌면 다시 읽는다."""
@@ -493,6 +508,7 @@ class ProviderCatalog:
         *,
         managed_dir: Path | None = None,
         on_reload: Callable[[frozenset[str]], None] | None = None,
+        state: StateStore | None = None,
     ) -> None:
         """`managed_dir`: 설정 화면에서 관리하는 Local LLM 디렉터리. 생략하면 `path` 옆의
         `local-llms/`.
@@ -510,10 +526,36 @@ class ProviderCatalog:
         """마지막으로 읽은 `providers.yaml`의 id(소문자). 잠깐 읽지 못할 때 겹침 검사에 쓴다."""
         self._managed_stamp: _ManagedStamp | None = None
         self._managed: tuple[_ManagedFile, ...] = ()
-        self._local_stamp: tuple[tuple[int, int] | None, ...] | None = ()
+        self._local_stamp: tuple[tuple[int, int, int] | None, ...] | None = ()
         self._file = ProviderFile()
         self._cli_checks: dict[Path | None, CliVerifier] = {}
         self._codex_reserved = self._legacy_codex_id()
+        self._state = state
+        self._models: dict[str, ProviderModels] = {}
+
+    def models(self, config: ProviderConfig, label: str) -> ProviderModels:
+        entry = self.load().find(config.id)
+        if entry is None or entry.config != config or entry.label != label:
+            # Workspace initialization can finish after a newer provider has already loaded.
+            raise UnavailableError("Provider 설정이 바뀌었습니다. 다시 불러오세요.")
+        stamp = _file_stamp(config.config) if isinstance(config, LocalProvider) else None
+        key = (config, label, stamp)
+        current = self._models.get(config.id)
+        if current and current.key == key:
+            return current
+        saved = self._state.snapshot().agent_models if self._state else ()
+        edits = next(
+            (
+                item.models
+                for item in saved
+                if item.provider_id == config.id and item.kind == config.kind
+            ),
+            (),
+        )
+        cache = ModelDiscoveryCache(tuple(item.id for item in edits if item.added))
+        current = ProviderModels(key, edits, cache)
+        self._models[config.id] = current
+        return current
 
     def _legacy_codex_id(self) -> bool:
         """이전 버전의 로컬 대화 대상은 자동으로 클라우드 Provider로 바꾸지 않는다."""
@@ -740,12 +782,12 @@ class ProviderCatalog:
         return "Claude Code CLI가 너무 오래됐거나 확인할 수 없다(2.1.248 이상 필요)."
 
 
-def _file_stamp(path: Path) -> tuple[int, int] | None:
+def _file_stamp(path: Path) -> tuple[int, int, int] | None:
     try:
         stat = path.stat()
     except OSError:
         return None
-    return (stat.st_mtime_ns, stat.st_size)
+    return (stat.st_mtime_ns, stat.st_size, stat.st_ino)
 
 
 def _local_key_variables(path: Path) -> frozenset[str] | None:

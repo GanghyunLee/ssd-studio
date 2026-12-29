@@ -1,5 +1,6 @@
 import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useState } from "react";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
 import type { AgentPanelActivity } from "../../state/agentActivity";
@@ -9,6 +10,7 @@ import type { Resource } from "../../state/useResource";
 import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { GeneralSettings } from "../settings/GeneralSettings";
+import { SettingsDialog } from "../settings/SettingsDialog";
 import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels } from "./AgentSidebar";
 import claudeIcon from "./brands/claude.svg";
 import codexIcon from "./brands/codex.png";
@@ -55,7 +57,7 @@ function eventStream() {
 function agentRoutes(workspaceId: string, extra: Record<string, unknown> = {}, providerId = "claude") {
   const base = `/agent/${workspaceId}/${providerId}/api`;
   return {
-    [`GET ${base}/runtime`]: { catalog: null },
+    [`GET /api/studio/agent/models/${providerId}`]: { catalog: null },
     [`GET ${base}/sessions`]: { sessions: [] },
     [`POST ${base}/sessions`]: { id: `s-${workspaceId}`, created_at: "2026-12-18T00:00:00Z" },
     ...extra,
@@ -615,7 +617,7 @@ describe("AgentSidebar", () => {
         ...providerRoutes("w1", "codex"),
         "GET /agent/w1/codex/api/sessions/saved": { id: "saved", messages: [] },
         ...agentRoutes("w1", {
-          "GET /agent/w1/claude/api/runtime": { catalog: {
+          "GET /api/studio/agent/models/claude": { catalog: {
             provider: "claude", label: "Claude", auth_methods: [], efforts: [], permission_modes: [],
             defaults: { model: "haiku" },
             models: [
@@ -667,7 +669,7 @@ describe("AgentSidebar", () => {
           "GET /api/studio/projects/p1/workspaces": [main],
           "GET /api/studio/agent/providers": providers,
           ...agentRoutes("w1", {
-            "GET /agent/w1/claude/api/runtime": { catalog: {
+            "GET /api/studio/agent/models/claude": { catalog: {
               provider: "claude", label: "Claude", auth_methods: [], efforts: [],
               models: [{ id: "claude-haiku-5-5", label: "Haiku", available: true, efforts: [] }],
               permission_modes: [
@@ -826,7 +828,7 @@ describe("AgentSidebar", () => {
           "GET /api/studio/agent/providers": {
             ...providers, providers: [{ id: kind, label: kind, kind, available: true }],
           },
-          [`GET ${base}/runtime`]: { ...runtimeFixture(kind, "test-model"), steering: true },
+          [`GET /api/studio/agent/models/${kind}`]: { ...runtimeFixture(kind, "test-model"), steering: true },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "parent", created_at: "2026-12-18T00:00:00Z" },
           [`POST ${path}`]: () => (++sends === 1 ? review : followup).response(),
@@ -1077,7 +1079,7 @@ describe("AgentSidebar", () => {
           providers: [{ kind: "local", id: "local", label: "Lab", available: true }],
         },
         ...agentRoutes("w1", {
-          [`GET ${base}/runtime`]: () => jsonResponse({ catalog: {
+          "GET /api/studio/agent/models/local": () => jsonResponse({ catalog: {
             provider: "local", auth_methods: [], efforts: [],
             model_discovery: [{ endpoint: "lab", stale: false, error: null }],
             permission_modes: [{ id: "plan", label: "계획", available: true }],
@@ -1118,6 +1120,11 @@ describe("AgentSidebar", () => {
     await user.click(screen.getByRole("button", { name: "reload providers" }));
     expect(screen.getByRole("button", { name: "Lab · other · 계획" })).toBeVisible();
     expect(stream.state.cancelled).toBe(false);
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(await screen.findByRole("button", { name: "Lab · other · 계획" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Lab · other · 계획" }));
+    expect(screen.getByRole("radio", { name: "other" })).toBeChecked();
+    await user.keyboard("{Escape}");
     act(() => {
       stream.send({ type: "run_completed", run_id: "run" });
       stream.close();
@@ -1125,15 +1132,26 @@ describe("AgentSidebar", () => {
     expect(await screen.findByRole("button", { name: "Lab · old · 계획" })).toBeVisible();
   });
 
-  it("refreshes models from the header without replacing history or the draft", async () => {
+  it("loads models once and refreshes from settings without replacing history or the draft", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";
     const session = `${base}/sessions/kept`;
     window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/local": "kept" }));
     const status = { endpoint: "lab", stale: false, error: null };
     const model = (id: string) => ({ id, label: id, available: true, efforts: [] });
-    let refreshed = false;
-    const { calls } = renderStudio(<AgentSidebar hidden={false} />, {
+    const info = (models: ReturnType<typeof model>[]) => ({
+      catalog: { provider: "local", label: "Lab", auth_methods: [], permission_modes: [], efforts: [],
+        defaults: { model: "first" }, model_discovery: [status], models }, models: [],
+    });
+    function Panel() {
+      const [opened, open] = useState(false);
+      return <>
+        <AgentSidebar hidden={false} />
+        <button onClick={() => open(true)}>Settings</button>
+        {opened && <SettingsDialog initialTarget="models" onClose={() => open(false)} />}
+      </>;
+    }
+    const { calls } = renderStudio(<Panel />, {
       routes: {
         "GET /api/studio/projects": [projectFixture()],
         "GET /api/studio/projects/p1/workspaces": [main],
@@ -1141,15 +1159,8 @@ describe("AgentSidebar", () => {
           providers: [{ kind: "local", id: "local", label: "Lab", available: true }],
         },
         ...agentRoutes("w1", {
-          [`GET ${base}/runtime`]: () => jsonResponse({ catalog: {
-            provider: "local", label: "Lab", auth_methods: [], permission_modes: [], efforts: [],
-            defaults: { model: "first" }, model_discovery: [status],
-            models: refreshed ? [model("first"), model("next")] : [model("first")],
-          } }),
-          [`POST ${base}/runtime/models/refresh`]: () => {
-            refreshed = true;
-            return jsonResponse({ status, models: [model("first"), model("next")] });
-          },
+          "GET /api/studio/agent/models/local": info([model("first")]),
+          "POST /api/studio/agent/models/local": info([model("first"), model("next")]),
           [`GET ${session}`]: { id: "kept", messages: [
             { role: "user", id: "u", content: "기존 질문" },
             { role: "assistant", id: "a", content: "기존 답변", tool_calls: [] },
@@ -1163,14 +1174,19 @@ describe("AgentSidebar", () => {
     await user.type(input, "후속 질문");
     await user.click(await screen.findByRole("button", { name: "Lab · first" }));
     const dialog = within(screen.getByRole("dialog", { name: "모델 설정" }));
-    const refresh = dialog.getByRole("button", { name: "모델 목록 새로고침" });
-    const close = dialog.getByRole("button", { name: "닫기" });
-    expect(refresh.nextElementSibling).toBe(close);
-    expect(refresh.textContent + close.textContent).toBe("");
     expect(dialog.queryByRole("radio", { name: "next" })).toBeNull();
-    await user.click(refresh);
-    await user.click(await dialog.findByRole("radio", { name: "next" }));
-    await user.click(close);
+    fireEvent.focus(window);
+    await user.keyboard("{Escape}");
+    await user.click(screen.getByRole("button", { name: "Settings" }));
+    expect(calls.filter((call) => call.path.endsWith("/models/local"))).toHaveLength(1);
+    await user.click(screen.getByRole("button", { name: "새로고침" }));
+    await screen.findByText("next");
+    await user.keyboard("{Escape}");
+    await user.click(await screen.findByRole("button", { name: "Lab · first" }));
+    const updated = within(screen.getByRole("dialog", { name: "모델 설정" }));
+    await user.click(await updated.findByRole("radio", { name: "next" }));
+    await user.click(updated.getByRole("button", { name: "닫기" }));
+    expect(calls.filter((call) => call.path.endsWith("/models/local")).map((call) => call.method)).toEqual(["GET", "POST"]);
     expect(screen.getByRole("button", { name: "Lab · next" })).toHaveFocus();
     expect(log.getByText("기존 질문")).toBeVisible();
     expect(log.getByText("기존 답변")).toBeVisible();
@@ -1286,7 +1302,7 @@ function ReloadProviders() {
 function providerRoutes(workspaceId: string, providerId: string) {
   const base = `/agent/${workspaceId}/${providerId}/api`;
   return {
-    [`GET ${base}/runtime`]: { catalog: null },
+    [`GET /api/studio/agent/models/${providerId}`]: { catalog: null },
     [`GET ${base}/sessions`]: { sessions: [] },
   };
 }

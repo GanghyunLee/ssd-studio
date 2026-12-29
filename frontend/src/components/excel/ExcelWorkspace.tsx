@@ -622,6 +622,7 @@ function ExcelConversation({
       })}
       {createPortal(
         <AgentChat workspace={workspace} provider={provider} active={active}
+          runtimeBusy={runningRun}
           sessionId={sessionId} onSessionChange={changeSession}
           activeTerminal={null} onActivity={onActivity}
           {...pickerProps}

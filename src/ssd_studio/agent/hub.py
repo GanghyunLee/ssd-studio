@@ -13,7 +13,7 @@ import logging
 import os
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
-from dataclasses import dataclass, field
+from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
 
@@ -362,7 +362,7 @@ class AgentApp:
     """캐시된 앱 하나. `active`는 처리 중인 HTTP 요청 수다."""
 
     key: tuple[str, str]
-    fingerprint: object
+    fingerprint: tuple[object, ...]
     ready: asyncio.Future[ASGIApp | StudioError]
     stop: asyncio.Event = field(default_factory=asyncio.Event)
     worker: asyncio.Task[None] | None = None
@@ -441,10 +441,7 @@ class AgentHub:
                     self._close(slot)
                 raise
             targets = self._delegation_targets(entry.config)
-            fingerprint = (
-                _fingerprint(entry),
-                tuple(_fingerprint(target) for target in targets),
-            )
+            fingerprint = self._app_fingerprint(entry, targets)
             if slot is not None and (
                 slot.retry_when_idle or slot.fingerprint != fingerprint or slot.workspace_changed()
             ):
@@ -511,6 +508,23 @@ class AgentHub:
                 f"Provider를 찾을 수 없다: {provider_id}", code="provider_not_found"
             )
         return entry
+
+    def previous_mounts(self, provider_id: str, revision: str) -> list[str]:
+        """Busy apps still serving an earlier provider configuration in any browser tab."""
+        return [
+            workspace_id
+            for (workspace_id, key), slot in self._apps.items()
+            if key == provider_id and slot.busy and slot.fingerprint[-1] != revision
+        ]
+
+    def _app_fingerprint(
+        self, entry: ProviderEntry, targets: tuple[ProviderEntry, ...]
+    ) -> tuple[object, ...]:
+        return (
+            _fingerprint(entry),
+            tuple(_fingerprint(target) for target in targets),
+            self.providers.models(entry.config, entry.label).revision if entry.config else None,
+        )
 
     def _delegation_targets(self, parent: ProviderConfig | None) -> tuple[ProviderEntry, ...]:
         if not isinstance(parent, (ClaudeProvider, CodexProvider, LocalProvider)):
@@ -639,6 +653,10 @@ class AgentHub:
             app = await self._build(entry.config, entry.label, project, workspace, local_targets)
             install_studio_error_handler(app)
             async with app.router.lifespan_context(app):
+                current = self._entry(entry.id)
+                current_targets = self._delegation_targets(current.config)
+                if slot.fingerprint != self._app_fingerprint(current, current_targets):
+                    raise ConflictError("시작 중 Provider 설정이 변경되었습니다. 다시 시도하세요.")
                 slot.has_active_runs = getattr(app.state, "has_active_runs", None)
                 slot.ready.set_result(app)
                 await slot.stop.wait()
@@ -710,6 +728,7 @@ class AgentHub:
         sessions = SQLiteSessionStore(
             self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"
         )
+        profile = replace(profile, model_cache=self.providers.models(config, label).cache)
         return self._compose_app(settings, profile, sessions)
 
     def _compose_app(

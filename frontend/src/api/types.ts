@@ -580,6 +580,19 @@ export interface AgentProviderCatalog {
   error?: string | null;
 }
 
+export interface ModelEdit {
+  id: string;
+  label: string;
+  added: boolean;
+}
+
+export type ProviderModels = import("@agent-loom/chat-ui").RuntimeInfo & {
+  models: ModelEdit[];
+  revision: string;
+  isolated_available: boolean;
+  previous_mounts?: string[];
+};
+
 export interface GatewayBudget {
   used_usd: number;
   limit_usd: number;

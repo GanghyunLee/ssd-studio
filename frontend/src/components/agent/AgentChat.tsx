@@ -267,11 +267,11 @@ export function AgentChat({
   }, [preview, sessionId, restorePlanFocus]);
 
   const { client, currentRun, excelApproval } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, onActivity, onSessionListStart,
+    baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
   });
   const notify = useNotify();
   const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
-  const runtime = useAgentRuntime({ client, storageKey, provider, active, runtimeBusy });
+  const runtime = useAgentRuntime({ client, storageKey, provider, active, runtimeBusy, isolated });
   const { setOptions } = runtime;
 
   // Keep the selection when the first message creates this conversation.

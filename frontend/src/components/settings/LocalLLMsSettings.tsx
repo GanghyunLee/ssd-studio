@@ -2,6 +2,7 @@ import { Cpu, Pencil, Plus, Trash } from "lucide-react";
 import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
 import { ApiError, errorMessage, type AgentProvider, type LocalLLMServerType } from "../../api";
 import { useApi } from "../../state/StudioContext";
+import { notifyModelChange } from "../../state/providerModels";
 import { useResource } from "../../state/useResource";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
@@ -105,6 +106,7 @@ export function LocalLLMsSettings({ providers, onChanged }: { providers: readonl
             onCancel={() => finishEditing({ kind: "add" })}
             onSubmit={async (values) => {
               await api.createLocalLLM(toLocalLLMInput(values));
+              notifyModelChange();
               onChanged();
               finishEditing({ kind: "add" });
             }}
@@ -230,6 +232,7 @@ function DeleteLocalLLM({
       }
       onConfirm={async () => {
         await api.deleteLocalLLM(fileId);
+        notifyModelChange();
         deleted.current = true;
         onDeleted();
       }}
@@ -457,7 +460,7 @@ interface LocalLLMEditorProps {
 }
 
 /** Raw YAML editor for one managed file. The server validates before replacing it. */
-function LocalLLMEditor({ localLlmId, label, onCancel, onSaved }: LocalLLMEditorProps) {
+export function LocalLLMEditor({ localLlmId, label, onCancel, onSaved }: LocalLLMEditorProps) {
   const api = useApi();
   const file = useResource(`local-llm:${localLlmId}`, (signal) => api.getLocalLLM(localLlmId, signal));
   const [text, setText] = useState<string | null>(null);
@@ -471,7 +474,9 @@ function LocalLLMEditor({ localLlmId, label, onCancel, onSaved }: LocalLLMEditor
     setBusy(true);
     setSaveError(null);
     try {
-      await api.updateLocalLLM(localLlmId, shown);
+      if (!file.data) return;
+      await api.updateLocalLLM(localLlmId, shown, file.data.text);
+      notifyModelChange();
       onSaved();
     } catch (error) {
       setSaveError(error);

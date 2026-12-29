@@ -49,6 +49,7 @@ class PlannerHub(AgentHub):
             tool_policy=policy_for([tool]),
             context_providers=(),
             isolated_read_only=True,
+            model_cache=self.providers.models(config, label).cache,
             codex_isolated_cli=cli,
             use_local_steps=True,
         )

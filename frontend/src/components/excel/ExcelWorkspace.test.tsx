@@ -369,7 +369,7 @@ describe("Excel Studio", () => {
         { id: "claude", kind: "claude", label: "Claude", available: true },
         local,
       ], config_path: "" },
-      [`GET ${excelAgent}/runtime`]: { catalog: {
+      "GET /api/studio/agent/models/local": { catalog: {
         provider: "local", label: "Local", auth_methods: [], permission_modes: [], efforts: [],
         defaults: { model: "qwen3:8b", effort: null, permission_mode: null, auth: null, fast: false, thinking: null },
         models: [{ id: "qwen3:8b", label: "qwen3:8b", available: true, efforts: [], supports_fast: false }],
@@ -631,7 +631,7 @@ it("keeps discovery out of result tabs and shows an explicitly requested mapping
   const events = stagedEvents();
   const { calls } = renderStudio(<AppShell />, { routes: {
     ...routes,
-    [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+    "GET /api/studio/agent/models/local": runtimeFixture("local", "local-model"),
     [`GET ${excelAgent}/sessions`]: { sessions: [] },
     [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
     [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
@@ -670,7 +670,7 @@ describe("Excel change permission", () => {
       columns: ["원본 시트", "count(*)"], rows: [["Sales", 1], ["Summary", 2]], total: 2, chart: "bar" };
     renderStudio(<AppShell />, { routes: {
       ...routes,
-      [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+      "GET /api/studio/agent/models/local": runtimeFixture("local", "local-model"),
       [`GET ${excelAgent}/sessions`]: { sessions: [] },
       [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
       [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
@@ -708,7 +708,7 @@ describe("Excel change permission", () => {
     let latest: typeof undo | null = null;
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
-      [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+      "GET /api/studio/agent/models/local": runtimeFixture("local", "local-model"),
       [`GET ${excelAgent}/sessions`]: { sessions: [] },
       [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
       [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
@@ -780,7 +780,7 @@ describe("Excel change permission", () => {
     const events = stagedEvents();
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
-      [`GET ${excelAgent}/runtime`]: runtimeFixture("local", "local-model"),
+      "GET /api/studio/agent/models/local": runtimeFixture("local", "local-model"),
       [`GET ${excelAgent}/sessions`]: { sessions: [] },
       [`POST ${excelAgent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
       [`POST ${excelAgent}/sessions/s1/messages`]: events.response,
@@ -845,7 +845,7 @@ describe("Excel change permission", () => {
         { id: "claude", kind: "claude", label: "Claude", available: true },
       ], config_path: "" },
       "GET /api/studio/agent/gateway-budget": { used_usd: 2, limit_usd: 10, used_percent: 20 },
-      [`GET ${agent}/runtime`]: runtimeFixture("claude", "gateway-default"),
+      "GET /api/studio/agent/models/claude": runtimeFixture("claude", "gateway-default"),
       [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
     } });
     await openExcel(user);
@@ -874,7 +874,7 @@ describe("Excel change permission", () => {
     const { calls } = renderStudio(<AppShell />, { routes: {
       ...routes,
       "GET /api/studio/agent/providers": { providers: [provider], config_path: "" },
-      [`GET ${agent}/runtime`]: runtimeFixture(kind, defaultModel, [...new Set([defaultModel, expected])]),
+      [`GET /api/studio/agent/models/${kind}`]: runtimeFixture(kind, defaultModel, [...new Set([defaultModel, expected])]),
       [`GET ${agent}/sessions`]: { sessions: [] },
       [`POST ${agent}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
       [`POST ${agent}/sessions/s1/messages`]: events.response,

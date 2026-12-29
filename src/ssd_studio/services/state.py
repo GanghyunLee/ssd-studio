@@ -18,7 +18,7 @@ from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
 
-from pydantic import BaseModel, ConfigDict, ValidationError
+from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ssd_studio.models import Artifact, ReviewCommentCreate, SshHost
 from ssd_studio.services.db_models import StoredDbFavorite, StoredDbSource
@@ -48,6 +48,20 @@ class VmDiskCheck(BaseModel):
     endpoint: str
 
 
+class ModelEdit(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True, frozen=True)
+
+    id: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")
+    label: str = Field(min_length=1, max_length=128, pattern=r"^[^\x00-\x1f\x7f]+$")
+    added: bool
+
+
+class StoredModels(BaseModel):
+    provider_id: str
+    kind: str
+    models: tuple[ModelEdit, ...] = Field(max_length=128)
+
+
 class StudioState(BaseModel):
     model_config = ConfigDict(extra="ignore")
 
@@ -59,6 +73,7 @@ class StudioState(BaseModel):
     artifacts: list[Artifact] = []
     review_comments: list[StoredReviewComment] = []
     vm_disk_checks: list[VmDiskCheck] = []
+    agent_models: list[StoredModels] = []
 
 
 _ITEM_MODELS: dict[str, type[BaseModel]] = {
@@ -69,6 +84,7 @@ _ITEM_MODELS: dict[str, type[BaseModel]] = {
     "artifacts": Artifact,
     "review_comments": StoredReviewComment,
     "vm_disk_checks": VmDiskCheck,
+    "agent_models": StoredModels,
 }
 
 

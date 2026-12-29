@@ -217,14 +217,33 @@ class LocalLLMStore:
         self._catalog.load()
         return LocalLLMFile(id=local_llm_id, path=str(target), text=text)
 
-    async def update(self, local_llm_id: str, text: str) -> LocalLLMFile:
+    async def update(
+        self, local_llm_id: str, text: str, *, expected_text: str | None = None
+    ) -> LocalLLMFile:
         target = self._existing(local_llm_id)
         temp = self._validated_temp(text)
+
+        def replace_if_current() -> None:
+            # Check again on every retry, without yielding between the check and replace.
+            if expected_text is not None:
+                try:
+                    current = target.read_text(encoding="utf-8-sig")
+                except FileNotFoundError:
+                    raise _not_found(local_llm_id) from None
+                except UnicodeError:
+                    raise InvalidRequestError("파일을 UTF-8로 읽지 못했다.") from None
+                if current != expected_text:
+                    raise ConflictError(
+                        "다른 창에서 파일을 변경했습니다. 편집기를 다시 열어 주세요."
+                    )
+            os.replace(temp, target)
+
         try:
-            await _retry(lambda: os.replace(temp, target))
+            await _retry(replace_if_current)
         except OSError as exc:
-            _discard(temp)
             raise UnavailableError(f"파일을 저장하지 못했다: {exc.strerror or exc}") from None
+        finally:
+            _discard(temp)
         self._catalog.load()
         return LocalLLMFile(id=local_llm_id, path=str(target), text=text)
 

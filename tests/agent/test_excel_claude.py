@@ -65,13 +65,17 @@ async def test_studios_share_gateway_catalog_and_planners_require_explicit_model
     monkeypatch.setattr(ClaudeCodeRuntime, "run", connect)
     providers = "providers:\n  - {id: claude, kind: claude}\n"
     async with running_studio(world, providers) as studio, studio.client() as client:
+        url = "/api/studio/agent/models/claude"
+        (await client.get(url)).raise_for_status()
         for mount_name in ("agent", "dev-agent", "excel-agent", "db-agent"):
             path = f"/{mount_name}/{world.workspace_id}/claude/api/runtime"
             actual = (await client.get(path)).raise_for_status().json()["catalog"]
             assert [m["id"] for m in actual["models"]] == ["gateway-default", "haiku", "custom"]
             assert actual["defaults"]["model"] == "gateway-default"
             assert actual["defaults"]["auth"] == "gateway"
-        assert gateway.await_count == 4
+        assert gateway.await_count == 1
+        (await client.post(url)).raise_for_status()
+        assert gateway.await_count == 2
         assert all(call.args[0].setting_sources == [] for call in gateway.await_args_list)
         assert all(
             call.args[0].env["ANTHROPIC_BASE_URL"] == URL for call in gateway.await_args_list

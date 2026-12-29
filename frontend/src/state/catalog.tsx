@@ -1,4 +1,5 @@
-import { createContext, useCallback, useContext, useMemo, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { MODEL_CHANGE_KEY, modelLists, type ModelList } from "./providerModels";
 import type { AgentProviderCatalog, Bootstrap, Environment } from "../api";
 import { useStudioEvents } from "./events";
 import { useApi } from "./StudioContext";
@@ -14,6 +15,7 @@ interface CatalogContextValue {
   /** Re-detects local shells and WSL distributions (`?refresh=true`), then reloads the list. */
   refreshEnvironments: () => Promise<void>;
   providers: Resource<AgentProviderCatalog>;
+  models: (id: string) => ModelList;
 }
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
@@ -22,6 +24,26 @@ export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap;
   const api = useApi();
   const environments = useResource("environments", (signal) => api.listEnvironments({ signal }));
   const providers = useResource("providers", (signal) => api.listAgentProviders(signal));
+  const models = useMemo(() => modelLists(api), [api]);
+  useEffect(() => {
+    const onStorage = (event: StorageEvent) => {
+      if (event.key === MODEL_CHANGE_KEY) providers.reload();
+    };
+    window.addEventListener("storage", onStorage);
+    return () => window.removeEventListener("storage", onStorage);
+  }, [providers.reload]);
+  const previous = useRef<AgentProviderCatalog | undefined>(undefined);
+  useEffect(() => {
+    if (!providers.data || previous.current === providers.data) return;
+    const reload = !!previous.current;
+    previous.current = providers.data;
+    for (const provider of providers.data.providers) {
+      if (!provider.available) continue;
+      const list = models(provider.id);
+      if (reload) void list.reload();
+      else void list.read();
+    }
+  }, [models, providers.data]);
   useStudioEvents(["environments_changed"], environments.reload);
 
   const { reload: reloadEnvironments } = environments;
@@ -32,8 +54,8 @@ export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap;
   }, [api, reloadEnvironments]);
 
   const value = useMemo(
-    () => ({ bootstrap, environments, refreshEnvironments, providers }),
-    [bootstrap, environments, refreshEnvironments, providers],
+    () => ({ bootstrap, environments, refreshEnvironments, providers, models }),
+    [bootstrap, environments, refreshEnvironments, providers, models],
   );
   return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
 }
@@ -58,4 +80,8 @@ export function useRefreshEnvironments(): () => Promise<void> {
 
 export function useAgentProviders(): Resource<AgentProviderCatalog> {
   return useCatalog().providers;
+}
+
+export function useProviderModels(id: string): ModelList {
+  return useCatalog().models(id);
 }

@@ -27,6 +27,7 @@ from ssd_studio.agent.excel import ExcelHub
 from ssd_studio.agent.gateway_budget import GatewayBudget, GatewayBudgetReader
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
+from ssd_studio.agent.models import model_router
 from ssd_studio.agent.network import db_network
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.providers import FILE_NAME, ProviderCatalog
@@ -175,6 +176,7 @@ class LocalLLMText(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
     text: str = Field(max_length=MAX_TEXT)
+    expected_text: str | None = Field(default=None, max_length=MAX_TEXT)
 
 
 def local_llm_router(store: LocalLLMStore, guard: SessionGuard) -> APIRouter:
@@ -197,7 +199,7 @@ def local_llm_router(store: LocalLLMStore, guard: SessionGuard) -> APIRouter:
 
     @router.put("/{local_llm_id}")
     async def update_local_llm(local_llm_id: str, body: LocalLLMText) -> LocalLLMFile:
-        return await store.update(local_llm_id, body.text)
+        return await store.update(local_llm_id, body.text, expected_text=body.expected_text)
 
     @router.delete("/{local_llm_id}", status_code=204)
     async def delete_local_llm(local_llm_id: str) -> Response:
@@ -222,7 +224,9 @@ def install_agent(
     """
     data_dir = data_dir if data_dir is not None else services.data_dir
     providers = ProviderCatalog(
-        data_dir / FILE_NAME, on_reload=KeyProtection(services.environments).update
+        data_dir / FILE_NAME,
+        on_reload=KeyProtection(services.environments).update,
+        state=services.state,
     )
     providers.ensure_default()
     # 첫 에이전트 요청 전에 사용자가 여는 터미널에도 키가 넘어가지 않게 지금 읽는다.
@@ -289,6 +293,16 @@ def install_agent(
     app.include_router(db_router(db), dependencies=[Depends(auth.require_session)])
     app.mount("/db-agent", auth.protect(AgentDispatcher(db_hub)), name="db-agent")
     app.state.db_hub = db_hub
+    mounts = {
+        MOUNT_PATH: hub,
+        "/dev-agent": dev_hub,
+        "/excel-agent": excel_hub,
+        "/db-agent": db_hub,
+    }
+    app.include_router(
+        model_router(providers, services.state, mounts),
+        dependencies=[Depends(auth.require_session)],
+    )
 
     # Settings remain accessible before any provider or database is selected.
     try:

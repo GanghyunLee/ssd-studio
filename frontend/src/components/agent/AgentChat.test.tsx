@@ -5,13 +5,38 @@ import { useState } from "react";
 import { describe, expect, it, vi } from "vitest";
 import type { AgentProvider } from "../../api";
 import type { AgentActivity } from "../../state/agentActivity";
+import { MODEL_CHANGE_KEY } from "../../state/providerModels";
 import { usePcTargets } from "../../state/selection";
-import { environmentFixture, projectFixture, renderStudio, runtimeFixture, terminalFixture, workspaceFixture } from "../../test/harness";
+import { environmentFixture, jsonResponse, projectFixture, renderStudio, runtimeFixture, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./AgentChat";
 
 const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
 const localProvider: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+it("blocks the previous Codex selection after another tab triggers a failed login check", async () => {
+  const codex: AgentProvider = { id: "codex", label: "Codex", kind: "codex", available: true };
+  let signedIn = true;
+  const { calls } = renderStudio(
+    <AgentChat workspace={workspaceFixture()} provider={codex} active activeTerminal={null}
+      sessionId="s1" onSessionChange={() => {}} />,
+    { routes: {
+      "GET /api/studio/agent/providers": () => ({ providers: [codex] }),
+      "GET /api/studio/agent/models/codex": () => signedIn ? runtimeFixture("codex", "gpt-6.2-sol")
+        : jsonResponse({ error: { code: "unavailable", message: "로그인 필요" } }, 503),
+      "GET /agent/w1/codex/api/runtime/subscription-usage": { weekly_used_percent: 0 },
+      "GET /agent/w1/codex/api/sessions/s1": { id: "s1", messages: [] },
+    } },
+  );
+  await screen.findByRole("button", { name: /gpt-6.2-sol/i });
+  signedIn = false;
+  fireEvent(window, new StorageEvent("storage", { key: MODEL_CHANGE_KEY }));
+  await screen.findByText(/모델 설정을 불러오지 못했어요/);
+  expect(screen.queryByRole("button", { name: /gpt-6.2-sol/i })).not.toBeInTheDocument();
+  await userEvent.setup().type(screen.getByRole("textbox", { name: "메시지 입력" }), "test{Enter}");
+  await screen.findByText(/사용할 모델을 확인/);
+  expect(calls.some((call) => call.path.endsWith("/messages"))).toBe(false);
+});
 
 function screenshot() {
   return new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "screen.png", { type: "image/png" });
@@ -83,7 +108,7 @@ describe("AgentChat", () => {
       <AgentChat workspace={workspaceFixture()} provider={agent} active sessionId="saved"
         onSessionChange={() => {}} activeTerminal={null} />,
       { routes: {
-        ["GET " + base + "/runtime"]: { catalog: null },
+        [`GET /api/studio/agent/models/${agent.id}`]: { catalog: null },
         ["GET " + base + "/sessions/saved"]: {
           id: "saved", messages: [
             { id: "u", role: "user", content: "확인해 줘" },
@@ -119,7 +144,7 @@ describe("AgentChat", () => {
       <AgentChat {...props} workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
         onSessionChange={() => {}} activeTerminal={null} />,
       { routes: {
-        ["GET " + base + "/runtime"]: { catalog: null },
+        "GET /api/studio/agent/models/local": { catalog: null },
         ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
         ["POST " + base + "/sessions/live/messages"]: () => stream.response(),
       } },
@@ -157,7 +182,7 @@ describe("AgentChat", () => {
       </>;
     }
     const { calls } = renderStudio(<Panel />, { routes: {
-      ["GET " + base + "/runtime"]: { catalog: null },
+      "GET /api/studio/agent/models/local": { catalog: null },
       ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
       ["POST " + base + "/sessions/live/messages"]: vi.fn(() => eventStream().response()).mockImplementationOnce(() => stream.response()),
     } });
@@ -185,7 +210,7 @@ describe("AgentChat", () => {
       <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
         onSessionChange={() => {}} activeTerminal={null} />,
       { routes: {
-        ["GET " + base + "/runtime"]: { catalog: null, steering: true },
+        "GET /api/studio/agent/models/local": { catalog: null, steering: true },
         ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
         ["POST " + base + "/sessions/live/messages"]: () => stream.response(),
       } },
@@ -235,7 +260,7 @@ describe("AgentChat", () => {
       <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId="live"
         onSessionChange={() => {}} activeTerminal={null} />,
       { routes: {
-        ["GET " + base + "/runtime"]: { catalog: null, steering: true },
+        "GET /api/studio/agent/models/claude": { catalog: null, steering: true },
         ["GET " + base + "/sessions/live"]: { id: "live", messages: [] },
         ["POST " + base + "/sessions/live/messages"]: () => stream.response(),
       } },
@@ -287,7 +312,7 @@ describe("AgentChat", () => {
       "GET /api/studio/environments": targets.map(({ id, version }) => environmentFixture({
         id, kind: "ssh", location: "remote", label: id, connection_version: version,
       })),
-      [`GET ${base}/runtime`]: { catalog: null },
+      "GET /api/studio/agent/models/local": { catalog: null },
       [`GET ${base}/sessions/live`]: { id: "live", messages: [] },
       [`POST ${base}/sessions/live/messages`]: () => stream.response(),
     } });
@@ -350,7 +375,7 @@ describe("AgentChat", () => {
       </>;
     }
     const { calls } = renderStudio(<Panel />, { routes: {
-      [`GET ${base}/runtime`]: { catalog: null },
+      "GET /api/studio/agent/models/local": { catalog: null },
       ...Object.fromEntries(chats.flatMap(({ id, stream }) => [
         [`GET ${base}/sessions/${id}`, { id, messages: [] }],
         [`POST ${base}/sessions/${id}/messages`, vi.fn(() => eventStream().response())
@@ -391,7 +416,7 @@ describe("AgentChat", () => {
           terminalFixture({ id: "serial", vm_id: "vm1", title: "Linux 게스트" }),
           terminalFixture({ id: "other", vm_id: "vm2", title: "비공개", workspace_id: "w2" }),
         ],
-        [`GET ${base}/runtime`]: { catalog: null, steering: true },
+        "GET /api/studio/agent/models/local": { catalog: null, steering: true },
         [`GET ${base}/sessions/live`]: { id: "live", messages: [] },
         [`POST ${base}/sessions/live/messages`]: () => stream.response(),
       } },
@@ -469,7 +494,7 @@ describe("AgentChat", () => {
       <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId={undefined}
         onSessionChange={() => {}} activeTerminal={null} />,
       { routes: {
-        [`GET ${base}/runtime`]: { catalog },
+        [`GET /api/studio/agent/models/${provider.id}`]: { catalog },
         [`GET ${base}/runtime/subscription-usage`]: { weekly_used_percent: 0 },
       } },
     );
@@ -506,7 +531,7 @@ describe("AgentChat", () => {
     }
     const { calls } = renderStudio(<ChatSwitcher />, {
       routes: {
-        [`GET ${base}/runtime`]: { catalog: null, steering: true },
+        "GET /api/studio/agent/models/local": { catalog: null, steering: true },
         [`GET ${base}/sessions/live`]: { id: "live", created_at, messages: [] },
         [`POST ${base}/sessions/live/messages`]: () => stream.response(),
         [`POST ${base}/sessions/live/runs/r1/steer`]: () => new Response(null, { status: 204 }),
@@ -613,7 +638,7 @@ describe("AgentChat", () => {
     }
     renderStudio(<ChatSwitcher />, {
       routes: {
-        [`GET ${base}/runtime`]: { catalog: null },
+        "GET /api/studio/agent/models/claude": { catalog: null },
         [`GET ${base}/sessions/live`]: { id: "live", created_at, messages: [] },
         [`POST ${base}/sessions/live/messages`]: () => stream.response(),
         [`GET ${base}/sessions/saved`]: {
@@ -700,7 +725,7 @@ describe("AgentChat", () => {
         onSessionChange={() => {}} activeTerminal={null} localDelegationAvailable />,
       {
         routes: {
-          "GET /agent/w1/codex/api/runtime": runtimeFixture("codex", "gpt-6.2-sol"),
+          "GET /api/studio/agent/models/codex": runtimeFixture("codex", "gpt-6.2-sol"),
           [`GET ${path}/run`]: { run: null },
           [`GET ${path}`]: { id: "parent", created_at, messages: [] },
           [`POST ${path}/messages`]: () => (finished ? second : first).response(),
@@ -811,7 +836,7 @@ describe("AgentChat", () => {
       />,
       {
         routes: {
-          [`GET ${base}/runtime`]: { catalog: kind === "local" ? reasoningCatalog() : null },
+          [`GET /api/studio/agent/models/${parentProvider.id}`]: { catalog: kind === "local" ? reasoningCatalog() : null },
           [`GET ${base}/sessions/parent`]: () => ({
             id: "parent",
             created_at,
@@ -895,7 +920,7 @@ describe("AgentChat", () => {
             environmentFixture(),
             environmentFixture({ id: "wsl:Ubuntu", kind: "wsl", location: "wsl", label: "Ubuntu" }),
           ],
-          [`GET ${base}/runtime`]: { catalog: null },
+          "GET /api/studio/agent/models/claude": { catalog: null },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-18T00:00:00Z" },
           [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
@@ -988,7 +1013,7 @@ describe("AgentChat", () => {
             environmentFixture({ id: "ssh:lab", kind: "ssh", location: "remote", label: "Linux lab" }),
           ],
           "GET /api/studio/ssh-hosts": [],
-          [`GET ${base}/runtime`]: { catalog: provider.kind === "local" ? reasoningCatalog() : null },
+          [`GET /api/studio/agent/models/${provider.id}`]: { catalog: provider.kind === "local" ? reasoningCatalog() : null },
           [`GET ${base}/sessions/s1`]: { id: "s1", messages: [] },
           [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
           [`POST ${registration}`]: ({ body }: { body: unknown }) => ({ id: "a1", project_id: "p1", ...(body as object) }),
@@ -1057,7 +1082,7 @@ describe("AgentChat", () => {
       <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId="s1"
         onSessionChange={() => {}} activeTerminal={null} onActivity={(activity) => activities.push(activity)} />,
       { routes: {
-        [`GET ${base}/runtime`]: { catalog },
+        "GET /api/studio/agent/models/claude": { catalog },
         [`GET ${base}/sessions/s1`]: { id: "s1", messages: [] },
         [`POST ${messages}`]: vi.fn().mockImplementationOnce(() => stream.response()).mockImplementationOnce(() => next.response()),
       } },
@@ -1094,7 +1119,7 @@ describe("AgentChat", () => {
       <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
         onSessionChange={() => {}} activeTerminal={null} />,
       { routes: {
-        [`GET ${base}/runtime`]: { catalog: null },
+        "GET /api/studio/agent/models/local": { catalog: null },
         [`GET ${base}/sessions/live`]: { id: "live", messages: [] },
         [`POST ${base}/sessions/live/messages`]: () => stream.response(),
         [`POST ${path}/approvals/a1`]: () => new Response(null, { status: 204 }),
@@ -1194,7 +1219,7 @@ describe("AgentChat", () => {
         routes: {
           "GET /api/studio/projects": [projectFixture()],
           "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
-          [`GET ${base}/runtime`]: { catalog },
+          "GET /api/studio/agent/models/local": { catalog },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-18T00:00:00Z" },
           [`POST ${base}/sessions/s1/messages`]: () => streams[sent++]!.response(),
@@ -1304,7 +1329,7 @@ describe("AgentChat", () => {
       routes: {
         "GET /api/studio/projects": [projectFixture()],
         "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
-        [`GET ${base}/runtime`]: { catalog: reasoningCatalog() },
+        "GET /api/studio/agent/models/local": { catalog: reasoningCatalog() },
         [`GET ${base}/sessions`]: { sessions: [] },
         [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
         [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
@@ -1373,7 +1398,7 @@ describe("AgentChat", () => {
         onActivity={(activity) => activities.push(activity)} />,
       {
         routes: {
-          [`GET ${base}/runtime`]: { catalog },
+          "GET /api/studio/agent/models/codex": { catalog },
           [`GET ${base}/runtime/subscription-usage`]: { weekly_used_percent: 37 },
           [`GET ${base}/sessions/s1`]: { id: "s1", messages: [{ role: "user", id: "m1", content: "이전 요청" }] },
           [`POST ${messages}`]: () => stream.response(),
@@ -1469,7 +1494,7 @@ describe("AgentChat", () => {
         routes: {
           "GET /api/studio/projects": [projectFixture()],
           "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
-          [`GET ${base}/runtime`]: { catalog: reasoningCatalog() },
+          "GET /api/studio/agent/models/local": { catalog: reasoningCatalog() },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-20T00:00:00Z" },
           [`POST ${base}/sessions/s1/messages`]: () => message.response(),
@@ -1541,7 +1566,7 @@ describe("AgentChat", () => {
         routes: {
           "GET /api/studio/projects": [projectFixture()],
           "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
-          [`GET ${base}/runtime`]: { catalog: null },
+          [`GET /api/studio/agent/models/${searchProvider.id}`]: { catalog: null },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
           [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
@@ -1579,7 +1604,7 @@ describe("AgentChat", () => {
     }
     const { calls } = renderStudio(<Panel />, {
       routes: {
-        [`GET ${base}/runtime`]: { catalog: null },
+        "GET /api/studio/agent/models/local": { catalog: null },
         [`GET ${base}/sessions`]: { sessions: [] },
         [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
         [`POST ${base}/sessions/s1/messages`]: () => stream.response(),
@@ -1594,7 +1619,7 @@ describe("AgentChat", () => {
     });
     await waitFor(() => expect(second).toHaveBeenCalledWith("completed", "테스트"));
     expect(first).toHaveBeenLastCalledWith("running", "테스트");
-    expect(calls.filter(({ path }) => path === `${base}/runtime`)).toHaveLength(1);
+    expect(calls.filter(({ path }) => path === "/api/studio/agent/models/local")).toHaveLength(1);
   });
 
   it("shows reasoning without changing approval waits or workspace reloads", async () => {
@@ -1616,7 +1641,7 @@ describe("AgentChat", () => {
         routes: {
           "GET /api/studio/projects": [projectFixture()],
           "GET /api/studio/projects/p1/workspaces": [workspaceFixture()],
-          [`GET ${base}/runtime`]: { catalog: null },
+          "GET /api/studio/agent/models/local": { catalog: null },
           [`GET ${base}/sessions`]: { sessions: [] },
           [`POST ${base}/sessions`]: { id: "s1", created_at: "2026-12-19T00:00:00Z" },
           [`POST ${base}/sessions/s1/messages`]: () => stream.response(),

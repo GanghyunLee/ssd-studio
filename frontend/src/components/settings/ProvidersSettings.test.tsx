@@ -264,7 +264,10 @@ describe("ProvidersSettings", () => {
     const loadsBefore = providerLoads(calls);
     await user.click(within(editor).getByRole("button", { name: "저장" }));
     await waitFor(() => expect(screen.queryByRole("form", { name: "실험실 Ollama 편집" })).toBeNull());
-    expect(saved).toEqual([{ text: "label: [" }, { text: "label: 고침" }]);
+    expect(saved).toEqual([
+      { text: "label: [", expected_text: LAB_YAML },
+      { text: "label: 고침", expected_text: LAB_YAML },
+    ]);
     expect(providerLoads(calls)).toBeGreaterThan(loadsBefore);
     // Focus returns to the item's own 편집 button.
     expect(screen.getByRole("button", { name: "실험실 Ollama 편집" })).toHaveFocus();

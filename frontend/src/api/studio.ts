@@ -3,6 +3,8 @@ import { websocketUrl } from "./socket";
 import type { GitAction, GitDiff, GitDiffQuery, GitRepository, GitStatus } from "./git";
 import type {
   AgentProviderCatalog,
+  ModelEdit,
+  ProviderModels,
   Artifact,
   ArtifactDeployInput,
   ArtifactDeployResult,
@@ -539,6 +541,12 @@ export function createStudioApi(http: HttpClient) {
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),
+    getModels: (id: string) => http.get<ProviderModels>(`/agent/models/${seg(id)}`),
+    getModelMounts: (id: string) =>
+      http.get<{ revision: string; previous_mounts: string[] }>(`/agent/models/${seg(id)}/mounts`),
+    refreshModels: (id: string) => http.post<ProviderModels>(`/agent/models/${seg(id)}`, {}),
+    saveModels: (id: string, kind: string, revision: string, expected: ModelEdit[], models: ModelEdit[]) =>
+      http.put<ProviderModels>(`/agent/models/${seg(id)}`, { kind, revision, expected, models }),
     getGatewayBudget: (signal?: AbortSignal) =>
       http.get<GatewayBudget | null>("/agent/gateway-budget", { signal }),
     /** 409 `provider_exists` when the id is taken (case-insensitive); 422 when invalid. */
@@ -546,8 +554,8 @@ export function createStudioApi(http: HttpClient) {
     getLocalLLM: (localLlmId: string, signal?: AbortSignal) =>
       http.get<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { signal }),
     /** Replaces the whole file; 422 with the reason (file unchanged) when it does not validate. */
-    updateLocalLLM: (localLlmId: string, text: string) =>
-      http.put<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { text }),
+    updateLocalLLM: (localLlmId: string, text: string, expected_text: string) =>
+      http.put<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { text, expected_text }),
     /** Removes the file; the provider's chat history stays. */
     deleteLocalLLM: (localLlmId: string) => http.delete(`/agent/local-llms/${seg(localLlmId)}`),
   };

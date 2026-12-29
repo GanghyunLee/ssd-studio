@@ -4,6 +4,7 @@
 
 from __future__ import annotations
 
+import asyncio
 from pathlib import Path
 from typing import Any
 
@@ -270,6 +271,18 @@ async def test_unknown_or_invalid_ids_are_not_found(tmp_path: Path, missing: str
     assert sorted(p.name for p in catalog.managed_dir.iterdir()) == ["other.yaml"]
 
 
+async def test_update_retries_a_locked_comparison_read(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    catalog, _ = setup(tmp_path)
+    path = managed(catalog, "lab.yaml")
+    state = locked(monkeypatch, path)
+    asyncio.get_running_loop().call_soon(state.update, {"locked": False})
+    text = LOCAL_YAML.replace("수동 LLM", "새 이름")
+    await LocalLLMStore(catalog).update("lab", text, expected_text=LOCAL_YAML)
+    assert path.read_text(encoding="utf-8") == text
+
+
 async def test_update_replaces_the_file_and_reloads(tmp_path: Path) -> None:
     catalog, reloads = setup(tmp_path)
     store = LocalLLMStore(catalog)
@@ -279,6 +292,8 @@ async def test_update_replaces_the_file_and_reloads(tmp_path: Path) -> None:
         "    models:", "    api_key_env: SSD_TEST_EDITED_KEY\n    models:"
     )
     saved = await store.update("lab", text)
+    with pytest.raises(ConflictError):
+        await store.update("lab", LOCAL_YAML, expected_text=LOCAL_YAML)
     assert (saved.id, saved.text) == ("lab", text)
     assert path.read_text(encoding="utf-8") == text
     assert reloads[-1] == {"SSD_TEST_EDITED_KEY"}

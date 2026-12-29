@@ -11,6 +11,8 @@ import {
 import { RotateCw, Sparkles } from "lucide-react";
 import { useEffect, useLayoutEffect, useMemo, useRef, type ReactNode } from "react";
 import type { AgentProvider } from "../../api";
+import { useProviderModels } from "../../state/catalog";
+import { useModelSnapshot } from "../../state/providerModels";
 
 /** Where chat-ui's `useRuntimeOptions` keeps a provider's model selection. */
 export function runOptionsStorageKey(providerId: string): string {
@@ -65,29 +67,34 @@ function sameSelection(a: Partial<RunOptions>, b: Partial<RunOptions>): boolean 
 
 /** Synchronize the provider catalog and persisted options across visible and hidden panels. */
 export function useAgentRuntime({
-  client, storageKey, provider, active, runtimeBusy,
+  client, storageKey, provider, active, runtimeBusy, isolated,
 }: {
   client: AgentClient;
   storageKey: string;
   provider: AgentProvider;
   active: boolean;
   runtimeBusy: boolean;
+  isolated: boolean;
 }) {
   const runtime = useRuntimeOptions({ client, storageKey });
   const { reload, selection, setOptions } = runtime;
 
-  // Settings reloads the provider list even when only YAML contents changed. Model discovery
-  // refreshes existing IDs only. A full runtime read also picks up added/removed IDs and defaults.
-  const loadedProvider = useRef<AgentProvider | null>(provider);
+  const models = useProviderModels(provider.id);
+  const { version, data, error } = useModelSnapshot(models);
+  const waitingForMount = Boolean(data?.previous_mounts?.length);
   useEffect(() => {
-    if (provider.kind !== "local") return;
-    if (!active || (runtime.refreshing && runtime.catalog?.model_discovery?.length)) {
-      loadedProvider.current = null;
-    } else if (loadedProvider.current !== provider && !runtimeBusy && !runtime.refreshing) {
-      loadedProvider.current = provider;
-      reload();
-    }
-  }, [provider, active, runtimeBusy, runtime.refreshing, runtime.catalog?.model_discovery?.length, reload]);
+    if (!active || !waitingForMount) return;
+    const timer = window.setInterval(() => {
+      void models.checkMounts().catch(() => { /* Retry a transient failure on the next tick. */ });
+    }, 3000);
+    return () => window.clearInterval(timer);
+  }, [active, waitingForMount, models]);
+  const loaded = useRef(runtimeBusy ? -1 : version);
+  useEffect(() => {
+    if (!active || runtimeBusy || loaded.current === version) return;
+    loaded.current = version;
+    reload();
+  }, [active, runtimeBusy, version, reload]);
 
   const lastCatalog = useRef(runtime.catalog);
   useLayoutEffect(() => {
@@ -104,13 +111,6 @@ export function useAgentRuntime({
     }
   }, [active, provider.kind, runtime.catalog, selection, setOptions]);
 
-  // Coming back to the window picks up login and provider setting changes (the visible panel).
-  useEffect(() => {
-    if (!active) return undefined;
-    window.addEventListener("focus", reload);
-    return () => window.removeEventListener("focus", reload);
-  }, [active, reload]);
-
   // Another panel of the same provider may have changed the model while this one was hidden.
   const selectionRef = useRef(selection);
   useEffect(() => {
@@ -122,7 +122,22 @@ export function useAgentRuntime({
     if (!sameSelection(stored, selectionRef.current)) setOptions(stored);
   }, [active, storageKey, setOptions]);
 
-  return runtime;
+  const retry = () => {
+    void models.refresh();
+    reload();
+  };
+  // chat-ui keeps the last successful catalog on a failed reload. A failed
+  // account check must also invalidate the picker and the send guard.
+  if (provider.kind === "codex" && (error != null || (isolated && data?.isolated_available === false))) {
+    const message = error instanceof Error ? error.message : error != null
+      ? "Codex 모델을 확인하지 못했습니다."
+      : "도구 격리를 지원하는 Codex CLI가 필요합니다.";
+    return {
+      ...runtime, status: "error" as const, catalog: null, steering: false,
+      error: { code: "codex_unavailable", message }, reload: retry, refresh: retry,
+    };
+  }
+  return { ...runtime, reload: retry, refresh: retry };
 }
 
 interface PickerControl {
@@ -151,14 +166,8 @@ export function useRuntimeActions(runtime: UseRuntimeOptionsResult, picker: Pick
         status={runtime.status}
         error={runtime.error}
         onRetry={runtime.reload}
-        onRefresh={runtime.refresh}
-        refreshing={runtime.refreshing}
         options={runtime.options}
         onChange={runtime.setOptions}
-        // Opening re-reads the options (login state), but not while the first load is in flight
-        // (a panel shown by a provider switch opens as it mounts) nor after a failure: there the
-        // dialog shows why, with its own retry.
-        onOpen={runtime.status === "ready" || runtime.status === "unsupported" ? runtime.reload : undefined}
         providers={picker.providers}
         open={picker.open}
         onOpenChange={picker.onOpenChange}
@@ -172,9 +181,6 @@ export function useRuntimeActions(runtime: UseRuntimeOptionsResult, picker: Pick
         catalog={catalog}
         options={runtime.options}
         onChange={runtime.setOptions}
-        onOpen={runtime.reload}
-        onRefresh={runtime.refresh}
-        refreshing={runtime.refreshing}
       />
     );
   }

@@ -1,5 +1,5 @@
 import { NetworkSettingsPanel } from "@agent-loom/chat-ui";
-import { Bot, Info, KeyRound, Network, Package, Server, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
+import { Bot, Cpu, Info, KeyRound, Network, Package, Server, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
 import { useBootstrap } from "../../state/catalog";
 import { usePreferences } from "../../state/preferences";
@@ -11,10 +11,11 @@ import { ArtifactsSettings } from "./ArtifactsSettings";
 import { CliSettings } from "./CliSettings";
 import { EnvironmentsSettings } from "./EnvironmentsSettings";
 import { GeneralSettings } from "./GeneralSettings";
+import { ModelsSettings } from "./ModelsSettings";
 import { ProvidersSettings } from "./ProvidersSettings";
 import { SshHostsSettings } from "./SshHostsSettings";
 
-type SettingsSection = "general" | "network" | "ssh" | "environments" | "artifacts" | "providers" | "cli" | "about";
+type SettingsSection = "general" | "network" | "ssh" | "environments" | "artifacts" | "providers" | "models" | "cli" | "about";
 export type SettingsTarget = SettingsSection | "ssh-add" | { sshHostId: string };
 
 const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
@@ -24,6 +25,7 @@ const SECTIONS: { id: SettingsSection; label: string; Icon: LucideIcon }[] = [
   { id: "environments", label: "실행 환경", Icon: Server },
   { id: "artifacts", label: "실행 파일", Icon: Package },
   { id: "providers", label: "Provider", Icon: Bot },
+  { id: "models", label: "모델", Icon: Cpu },
   { id: "cli", label: "sds CLI", Icon: SquareTerminal },
   { id: "about", label: "정보", Icon: Info },
 ];
@@ -140,6 +142,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
         {active === "environments" && <EnvironmentsSettings />}
         {active === "artifacts" && <ArtifactsSettings />}
         {active === "providers" && <ProvidersSettings />}
+        {active === "models" && <ModelsSettings openProviders={() => select("providers")} />}
         {active === "cli" && features.sds_cli && <CliSettings />}
         {active === "about" && <AboutSettings updates={updates} />}
       </div>
