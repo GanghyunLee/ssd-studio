@@ -1,5 +1,5 @@
-import { createHttpAgentClient, type AgentClient, type AgentEvent, type SessionSummary } from "@agent-loom/chat-ui";
-import { useLayoutEffect, useMemo, useRef, useState } from "react";
+import { createHttpAgentClient, type AgentClient, type AgentEvent, type RunStatus, type SessionSummary } from "@agent-loom/chat-ui";
+import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentActivity } from "../../state/agentActivity";
 import { useProviderModels } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
@@ -15,13 +15,13 @@ async function isForbidden(response: Response): Promise<boolean> {
   }
 }
 
-/** Each stream owns its waits and outcome. A late close after cancellation cannot update a newer run. */
+/** A late close after cancellation cannot update a newer run. */
 async function* trackStream(
   events: AsyncIterable<AgentEvent>,
   signal: AbortSignal | undefined,
   publish: (status: AgentActivity, interrupted?: boolean) => void,
+  resuming = false,
 ): AsyncGenerator<AgentEvent> {
-  const waits = new Set<string>();
   let ended = false;
   const finish = (status: "completed" | "failed" | "cancelled") => {
     if (ended) return;
@@ -31,23 +31,12 @@ async function* trackStream(
   const cancel = () => finish("cancelled");
   if (signal?.aborted) return;
   signal?.addEventListener("abort", cancel);
-  publish("running");
+  // A new connection to an existing run must not overwrite its pending requests.
+  if (!resuming) publish("running");
   try {
     for await (const event of events) {
       if (ended) return;
       switch (event.type) {
-        case "tool_approval_requested":
-        case "user_input_requested":
-          waits.add(`${event.type}:${event.request_id}`);
-          publish("awaiting_user");
-          break;
-        case "tool_approval_resolved":
-        case "user_input_resolved": {
-          const request = event.type === "tool_approval_resolved" ? "tool_approval_requested" : "user_input_requested";
-          waits.delete(`${request}:${event.request_id}`);
-          if (!waits.size) publish("running");
-          break;
-        }
         case "run_completed":
           finish("completed");
           break;
@@ -70,7 +59,6 @@ async function* trackStream(
 interface ChatClientOptions {
   providerId: string;
   runtimeBusy: boolean;
-  composerReady: boolean;
   baseUrl: string;
   isolated: boolean;
   isDb: boolean;
@@ -81,7 +69,7 @@ interface ChatClientOptions {
 
 /** Keep the HTTP client stable through panel updates, including callback changes during a run. */
 export function useAgentChatClient({
-  baseUrl, isolated, isDb, isCodex, providerId, runtimeBusy, composerReady, onActivity, onSessionListStart,
+  baseUrl, isolated, isDb, isCodex, providerId, runtimeBusy, onActivity, onSessionListStart,
 }: ChatClientOptions) {
   const models = useProviderModels(providerId);
   const busyRef = useRef(runtimeBusy);
@@ -95,8 +83,9 @@ export function useAgentChatClient({
   const settleDrop = useRef<((status: "failed" | "completed" | "cancelled") => void) | null>(null);
   useLayoutEffect(() => {
     onActivityRef.current = onActivity;
-    return () => { onActivityRef.current = undefined; };
   }, [onActivity]);
+  // Child layout effects can report a run change while the parent listener is being replaced.
+  useLayoutEffect(() => () => { onActivityRef.current = undefined; }, []);
   useLayoutEffect(() => {
     onSessionListStartRef.current = onSessionListStart;
   }, [onSessionListStart]);
@@ -106,11 +95,14 @@ export function useAgentChatClient({
     id?: string;
     handledCalls?: Set<string>;
   } | null>(null);
-  // Restored runs only expose per-attempt signals. If retries end without a
-  // history reload, the composer becoming ready releases the restored run.
-  useLayoutEffect(() => {
-    if (composerReady) settleDrop.current?.("failed");
-  }, [composerReady]);
+  // ChatPanel reconciles open requests across replay, gaps and restored runs.
+  // Its run error also covers failed restores with no original request signal.
+  const onRunStateChange = useCallback((status: RunStatus, waitingForUser: boolean) => {
+    if (status === "error") settleDrop.current?.("failed");
+    if ((status === "running" || status === "cancelling") && currentRun.current) {
+      onActivityRef.current?.(waitingForUser ? "awaiting_user" : "running", runTitle.current);
+    }
+  }, []);
   const excelApproval = useRef<{
     bookId: string;
     sessionId?: string;
@@ -283,7 +275,8 @@ export function useAgentChatClient({
         else if (isCodex && (currentRun.current?.session !== id || currentRun.current.id !== runId)) {
           currentRun.current = { session: id, id: runId };
         }
-        return trackStream(resumeRun(id, runId, input, signal), signal, publish);
+        settleDrop.current = null;
+        return trackStream(resumeRun(id, runId, input, signal), signal, publish, true);
       };
     }
     const listSessions = base.listSessions;
@@ -298,5 +291,5 @@ export function useAgentChatClient({
     return client;
   }, [fetchAgent, baseUrl, isolated, isDb, isCodex, models]);
 
-  return { client, currentRun, excelApproval, checkingRun: pendingLookups > 0 };
+  return { client, currentRun, excelApproval, onRunStateChange, checkingRun: pendingLookups > 0 };
 }

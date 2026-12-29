@@ -268,8 +268,8 @@ export function AgentChat({
     setPreview(null);
   }, [preview, sessionId, restorePlanFocus]);
 
-  const { client, currentRun, excelApproval, checkingRun } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, composerReady, onActivity, onSessionListStart,
+  const { client, currentRun, excelApproval, onRunStateChange, checkingRun } = useAgentChatClient({
+    baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
   });
   useLayoutEffect(() => {
     if (!panelKey || !checkingRun) return;
@@ -495,6 +495,7 @@ export function AgentChat({
         resolveImageUrl={isolated ? undefined : resolveImageUrl}
         composerDraft={isolated ? isolatedDraft : draft.composerDraft}
         onComposerReadyChange={handleComposerReady}
+        onRunStateChange={onRunStateChange}
         sessionId={sessionId}
         onSessionChange={onSessionChange}
         onNewConversation={onNewConversation}

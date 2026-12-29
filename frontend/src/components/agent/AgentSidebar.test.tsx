@@ -6,6 +6,7 @@ import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "..
 import type { AgentPanelActivity } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
 import { isWorkspaceGone, type WorkspaceList } from "../../state/projects";
+import { usePcTargets } from "../../state/selection";
 import type { Resource } from "../../state/useResource";
 import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
@@ -838,6 +839,98 @@ describe("AgentSidebar", () => {
     await user.click(screen.getByRole("menuitem", { name: new RegExp(`Codex.*${outcome}`) }));
     await user.click(screen.getByRole("button", { name: "새 대화" }));
     expect(screen.queryByRole("button", { name: /에이전트 작업 1개|에이전트 대화/ })).not.toBeInTheDocument();
+  });
+
+  describe("restored Codex activity", () => {
+    const path = "/agent/w1/codex/api/sessions/s1";
+    const approval = {
+      type: "tool_approval_requested", run_id: "r1", request_id: "a", tool_name: "terminal_run", details: "make",
+    };
+    const question = {
+      type: "user_input_requested", run_id: "r1", request_id: "q", call_id: "c", tool_name: "AskUserQuestion",
+      request: { kind: "ask_user_question", questions: [{
+        header: "대상", question: "빌드 대상은?", options: [{ label: "debug" }, { label: "release" }], multiSelect: false,
+      }] }, expires_at: null,
+    };
+    function TargetControls() {
+      const { setPcTargets } = usePcTargets("w1");
+      return <>
+        <button onClick={() => setPcTargets([])}>선택 해제</button>
+        <button onClick={() => setPcTargets([{ id: "ssh:a", version: "old" }])}>이전 접속 설정</button>
+      </>;
+    }
+    function restore(snapshot: Record<string, unknown>, events: () => Response) {
+      window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/codex": "s1" }));
+      return renderStudio(<><TargetControls /><AgentSidebar hidden={false} /></>, {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": [main],
+          "GET /api/studio/agent/providers": {
+            ...providers, providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }],
+          },
+          ...agentRoutes("w1", {
+            "GET /api/studio/agent/models/codex": runtimeFixture("codex", "test-model"),
+            [`GET ${path}`]: { id: "s1", messages: [] },
+            [`GET ${path}/run`]: { run: {
+              session_id: "s1", run_id: "r1", status: "running", reconnectable: true, kind: "message",
+              turn_id: "turn", user_message: "빌드", first_seq: 1, last_seq: 1, pending_approvals: [], pending_inputs: [],
+              ...snapshot,
+            } },
+            [`GET ${path}/runs/r1/events`]: events,
+          }, "codex"),
+        },
+      });
+    }
+    const badge = (name: string) => screen.findByRole("button", { name: `에이전트 작업 1개 · ${name} 1개` });
+
+    it("retains a pending approval outside the reconnect replay window", async () => {
+      const first = eventStream();
+      const second = eventStream();
+      let attempts = 0;
+      restore({}, () => (++attempts === 1 ? first : second).response());
+      await badge("실행 중");
+      act(() => {
+        first.send({ type: "run_started", run_id: "r1", session_id: "s1", seq: 1 });
+        first.send({ ...approval, seq: 2 });
+        first.send({ type: "text_delta", run_id: "r1", text: "진행", seq: 3 });
+      });
+      await badge("응답 대기");
+      act(() => first.close());
+      await waitFor(() => expect(attempts).toBe(2));
+      act(() => second.send({ type: "text_delta", run_id: "r1", text: "계속", seq: 4 }));
+      await screen.findByText(/진행계속/);
+      await badge("응답 대기");
+      act(() => second.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a", resolution: "allow", seq: 5 }));
+      await badge("실행 중");
+    });
+
+    it("uses all pending requests from a snapshot after an event gap", async () => {
+      const stream = eventStream();
+      restore({ first_seq: 3, last_seq: 5, pending_approvals: [approval], pending_inputs: [question] }, stream.response);
+      await badge("응답 대기");
+      act(() => stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a", resolution: "allow", seq: 6 }));
+      await screen.findByText("빌드 대상은?");
+      await badge("응답 대기");
+      act(() => stream.send({ type: "user_input_resolved", run_id: "r1", request_id: "q", resolution: "answered", seq: 7 }));
+      await badge("실행 중");
+    });
+
+    it.each(["선택 해제", "이전 접속 설정"])("releases a failed restored run with a blocked composer (%s)", async (choice) => {
+      const user = userEvent.setup();
+      const first = eventStream();
+      let attempts = 0;
+      restore({}, () => ++attempts === 1 ? first.response()
+        : jsonResponse({ error: { code: "not_available", message: "실행 복구 실패" } }, 403));
+      await badge("실행 중");
+      await user.click(screen.getByRole("button", { name: choice }));
+      await screen.findByText(/선택한 PC .*재선택 필요/);
+      act(() => first.close());
+      await waitFor(() => expect(attempts).toBe(2));
+      await user.click(await screen.findByRole("button", { name: "에이전트 작업 1개" }));
+      await user.click(screen.getByRole("menuitem", { name: /Codex.*실패/ }));
+      await user.click(screen.getByRole("button", { name: "새 대화" }));
+      expect(screen.queryByRole("button", { name: /에이전트 작업 1개|에이전트 대화/ })).not.toBeInTheDocument();
+    });
   });
 
   it("keeps a hidden Codex run reconnecting above the panel cache limit", async () => {
