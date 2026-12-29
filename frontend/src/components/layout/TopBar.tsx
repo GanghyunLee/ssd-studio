@@ -69,7 +69,7 @@ export function TopBar({
             key={id}
             type="button"
             role="tab"
-            aria-label={id === "excel" ? `${label} 실험 중` : label}
+            aria-label={label}
             id={`ss-studio-tab-${id}`}
             aria-controls={`ss-studio-panel-${id === "dev" || id === "ssd" ? "code" : id}`}
             aria-selected={studio === id}
@@ -79,7 +79,6 @@ export function TopBar({
           >
             {icon}
             <span>{label.split(" ")[0]}<span className="ss-studio-tabs__suffix"> Studio</span></span>
-            {id === "excel" && <>{" "}<span className="ss-studio-tabs__experimental">실험 중</span></>}
           </button>
         ))}
       </div>

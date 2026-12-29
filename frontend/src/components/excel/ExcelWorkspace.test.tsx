@@ -28,7 +28,7 @@ const routes = {
 };
 
 async function openExcel(user: ReturnType<typeof userEvent.setup>, apply = true) {
-  await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+  await user.click(screen.getByRole("tab", { name: "Excel Studio" }));
   await user.click(screen.getByRole("button", { name: "열린 통합 문서 새로 고침" }));
   const book = await screen.findByRole("checkbox", { name: "Pilot.xlsx" });
   expect(book).not.toBeChecked();
@@ -61,7 +61,7 @@ describe("Excel Studio", () => {
   it("shows data sharing and header guidance before looking up open workbooks", async () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<AppShell />, { routes });
-    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    await user.click(screen.getByRole("tab", { name: "Excel Studio" }));
     expect(calls.some(({ path }) => path === `${base}/books`)).toBe(false);
     const explorer = within(screen.getByRole("complementary", { name: "Excel 탐색기" }));
     expect(explorer.getByText("자동화와 반출이 허용된 문서만 열어 두세요.")).toBeVisible();
@@ -79,7 +79,7 @@ describe("Excel Studio", () => {
       ...routes,
       [`GET ${base}/books`]: () => jsonResponse({ error: { code: "unavailable", message } }, 503),
     } });
-    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    await user.click(screen.getByRole("tab", { name: "Excel Studio" }));
     await user.click(screen.getByRole("button", { name: "열린 통합 문서 새로 고침" }));
     expect(await screen.findByRole("alert")).toHaveTextContent(message);
   });
@@ -456,7 +456,7 @@ describe("Excel Studio", () => {
         content: JSON.stringify({ result_id: "result1" }), is_error: false });
       send({ type: "run_completed", run_id: "r1" });
     });
-    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    await user.click(screen.getByRole("tab", { name: "Excel Studio" }));
     expect(await screen.findByRole("cell", { name: "20" })).toBeVisible();
     await act(() => resolveIntermediate({
       id: "intermediate", book_id: "first", sheet: null, columns: ["Sheet"], rows: [["Stale"]],
@@ -528,7 +528,7 @@ describe("Excel Studio", () => {
     expect(screen.getByRole("tab", { name: "차트", selected: true })).toBeVisible();
     expect(screen.getByRole("checkbox", { name: /이 표에서 이어서 조회/ })).not.toBeChecked();
     await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
-    await user.click(screen.getByRole("tab", { name: "Excel Studio 실험 중" }));
+    await user.click(screen.getByRole("tab", { name: "Excel Studio" }));
     expect(tabs.getAllByRole("tab")).toHaveLength(2);
     expect(screen.getByRole("tab", { name: "차트", selected: true })).toBeVisible();
     second.focus();

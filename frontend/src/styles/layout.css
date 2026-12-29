@@ -89,11 +89,6 @@
   color: var(--ss-accent);
 }
 
-.ss-studio-tabs__experimental {
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-2xs);
-}
-
 .ss-breadcrumb {
   display: flex;
   min-width: 0;

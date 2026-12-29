@@ -105,7 +105,7 @@ function renderPlanRun(extraRoutes: Record<string, unknown> = {}) {
 }
 
 describe("AppShell", () => {
-  it.each(["Dev Studio", "SSD Studio", "DB Studio", "Excel Studio 실험 중"])("opens network settings from %s's Settings dialog", async (studio) => {
+  it.each(["Dev Studio", "SSD Studio", "DB Studio", "Excel Studio"])("opens network settings from %s's Settings dialog", async (studio) => {
     const user = userEvent.setup();
     const saved = { proxy_mode: "system", proxy_url: null, no_proxy: "db.example", use_system_ca: true, ca_bundle: null };
     let finishSave!: () => void;
@@ -159,7 +159,8 @@ describe("AppShell", () => {
     const ssd = screen.getByRole("tab", { name: "SSD Studio" });
     await user.click(ssd);
     const db = screen.getByRole("tab", { name: "DB Studio" });
-    const excel = screen.getByRole("tab", { name: "Excel Studio 실험 중" });
+    const excel = screen.getByRole("tab", { name: "Excel Studio" });
+    expect(excel).toHaveTextContent(/^Excel Studio$/);
     const git = screen.getByRole("tab", { name: "Git Studio" });
     expect(within(screen.getByRole("tablist", { name: "스튜디오" })).getAllByRole("tab")).toEqual([dev, ssd, git, db, excel]);
     function expectStudioIcons() {
@@ -208,7 +209,7 @@ describe("AppShell", () => {
     expect(excel).toHaveFocus();
     expect(excel).toHaveAttribute("aria-selected", "true");
     expectStudioIcons();
-    expect(screen.getByRole("tabpanel", { name: "Excel Studio 실험 중" })).toBeVisible();
+    expect(screen.getByRole("tabpanel", { name: "Excel Studio" })).toBeVisible();
     expect(screen.getByRole("complementary", { name: "Excel 에이전트" })).toBeVisible();
     expect(dbPanel).toHaveAttribute("inert");
     expect(dbPanel).toHaveAttribute("hidden");

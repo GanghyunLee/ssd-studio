@@ -1364,7 +1364,7 @@ Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받
 
 ## 11. Studio 전환
 
-AppShell의 상단 탭은 Dev Studio(초기값), SSD Studio, Git Studio, DB Studio, Excel Studio(실험 중) 순서다.
+AppShell의 상단 탭은 Dev Studio(초기값), SSD Studio, Git Studio, DB Studio, Excel Studio 순서다.
 각 탭 이름 앞에는 코드·드라이브·브랜치·데이터베이스·스프레드시트 아이콘을 표시하고 선택한 탭의 아이콘을 강조한다. 창 너비가 1100px 이하면 공통 접미사 Studio를, 900px 이하면 아이콘도 생략한다. 접근성 이름은 유지한다.
 프로젝트·Workspace 선택, 패널 너비와 접힘, 설정은 공유한다. 기본 너비는 창 너비에 따라 왼쪽 프로젝트 16%(200~290px), 오른쪽 패널 29%(300~535px)로 조절한다. 앱을 열면 이전 배치에 상관없이 두 패널을 기본 너비로 펼친다. 패널을 조절하거나 접은 상태는 현재 창에서만 유지한다. 기본 배치는 좁은 창에서 중앙 작업 영역 360px을 확보할 수 있도록 줄어들며, 창을 넓히면 기본 너비로 돌아온다. Dev와 SSD는 셸과 편집기·파일 탭·검토를 공유한다.
 대화는 Studio별로 유지한다. 숨은 화면은 포커스를 받지 않고 전환만으로 실행을 취소하지 않는다.
@@ -1513,7 +1513,7 @@ JSON·필드 오류와 반복 호출 제어는 agent-loom에 맡기고 서비스
   한 응답 안의 중복은 거절한다. UI는 기존처럼 같은 ID의 재전송을 무시한다.
   일반 Studio의 위임 지침은 위임 기능이 실제 제공되는 범위에서 독립 조사와 검증을 우선 위임한다.
 
-### 11.1 Excel Studio 실험 계약
+### 11.1 Excel Studio 계약
 
 Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는 한 COM
 어댑터를 쓴다. Windows에서 pywin32로 이미 실행 중인 Excel만 연결한다. 전용 STA 작업자
