@@ -171,6 +171,7 @@ providers:
     kind: codex
   - id: claude
     kind: claude            # Claude Code CLI. 환경에 맞는 인증 자동 선택
+    setting_sources: [user, project]  # 기본값. 설정 파일의 훅도 적용될 수 있다
     # api_key_env: ANTHROPIC_API_KEY   # API 키 인증도 쓰려면 환경 변수 "이름"을 적는다
   - id: local
     kind: local             # agent-loom Local LLM YAML (../agent-loom/examples/local-llm.example.yaml)
@@ -211,11 +212,17 @@ Ollama에서 Qwen 3.5를 쓰면 도구 결과를 보낼 때 같은 턴의 추론
 - `401`이면 서버가 요구하는 인증 방식과 Studio를 실행한 환경의 `api_key_env` 설정을 확인한다. [Ollama의 기본 로컬 API](https://docs.ollama.com/api/authentication)는 키 없이 쓸 수 있다.
 - `403`이거나 HTML 응답을 받았다면 서버의 접근 정책과 중간 프록시의 차단 기록을 확인한다. 다른 PC의 IP를 직접 입력해도 Studio가 시스템 프록시를 사용하면 오류에 **프록시 경유**가 표시된다.
 
+### Codex와 Claude 스킬
+
+일반 채팅에서 Codex와 Claude Code는 각 CLI의 내장 스킬 기능을 사용합니다. Claude Code는 기본적으로 `~/.claude/skills/`와 신뢰한 프로젝트의 `.claude/skills/`를 검색합니다. 프로젝트 스킬을 쓰려면 해당 Workspace 경로에서 Claude Code를 열고 신뢰 여부를 확인하세요. Studio는 Claude Code의 신뢰 기록을 확인할 수 없으면 프로젝트 설정을 제외합니다. 채팅에 “review 스킬로 변경 사항을 검토해 줘”라고 요청하세요. Studio는 Claude의 `/스킬명`을 CLI 명령으로 직접 실행하지 않습니다.
+
+**기존 Claude 항목에도 기본값이 적용됩니다.** 해당 범위의 설정 파일에서 환경 변수와 훅도 적용될 수 있습니다. 신뢰하지 않는 프로젝트를 열 때는 `providers.yaml`의 Claude 항목에서 `setting_sources: [user]`를 사용하세요. `[project]`는 프로젝트만, `[]`는 두 범위를 모두 제외합니다. 플랜 모드, 대상 그룹 실행, 모델 목록 조회, 게이트웨이 인증, 격리된 읽기 전용 실행에서는 두 범위를 항상 제외합니다.
+
 ### Local LLM 지침과 스킬
 
 Local LLM 채팅은 선택한 Workspace의 `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`와 Studio 서버를 실행한 사용자의 `~/.claude/CLAUDE.md`를 자동으로 읽습니다. `CLAUDE_CONFIG_DIR`을 설정했다면 그 디렉터리를 사용합니다. 파일을 바꾸면 다음 메시지부터 반영됩니다.
 
-Workspace의 `.agents/skills/<이름>/SKILL.md`, `.claude/skills/<이름>/SKILL.md`와 사용자 스킬 폴더에서 스킬을 찾습니다. 관련 작업을 요청하면 도구 호출을 지원하는 모델이 필요한 스킬을 불러옵니다. `/스킬명 인수` 또는 `$스킬명`을 입력해 직접 선택할 수도 있습니다. 지침 파일과 불러온 스킬 내용은 선택한 Local LLM 엔드포인트에 전달됩니다. [파일 검색 순서와 지원 범위](docs/architecture.md#65-local-llm-지침과-스킬)
+Workspace의 `.agents/skills/<이름>/SKILL.md`, `.claude/skills/<이름>/SKILL.md`와 사용자 스킬 폴더에서 스킬을 찾습니다. 관련 작업을 요청하면 도구 호출을 지원하는 모델이 필요한 스킬을 불러옵니다. `/스킬명 인수` 또는 `$스킬명`을 입력해 직접 선택할 수도 있습니다. 지침 파일과 불러온 스킬 내용은 선택한 Local LLM 엔드포인트에 전달됩니다. [파일 검색 순서와 지원 범위](docs/architecture.md#65-지침과-스킬)
 
 Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉터리>/memory/<workspace_id>/LOCAL_MEMORY.md`에 기록하고, 같은 Workspace의 이후 채팅에서 참고합니다. 채팅에서 지속적으로 기억할 내용이나 정정·삭제할 항목을 요청할 수 있습니다. [작업 메모리 범위와 저장 정책](docs/architecture.md#66-local-llm-작업-메모리)
 

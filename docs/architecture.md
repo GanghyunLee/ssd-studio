@@ -584,7 +584,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
   - Local LLM 대화(Dev·SSD·DB·Excel)와 Local 위임은 agent-loom 3.9의 `use_local_steps` 또는 `use_config_steps`를 켠다. [Pi](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts#L188-L327)처럼 도구 호출이나 추가 지시가 있으면 50단계 이후에도 계속한다. [OpenCode](https://opencode.ai/docs/agents/#steps)처럼 Local YAML 최상위에 양의 정수 `steps`를 지정하면 마지막 단계는 도구 없는 답변 전용이고 새 사용자 지시를 반영하면 처음부터 센다. 같은 도구와 인자가 세 번 연속 나오면 실행 전에 별도로 확인한다. 거절·만료·승인 채널 부재 시 남은 호출을 실행하지 않고 결과를 요약한다. Run 시간과 수동 압축 한도는 유지한다.
   - Codex는 App Server의 `turn/completed` 상태로 성공과 실패를 구분한다. 사용자 중지나 시간 만료 시 진행 중인 턴에 `turn/interrupt`를 요청하고 응답이 없으면 연결을 닫는다. 승인·질문·계획 카드 대기도 2시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.
 - Provider는 `providers.yaml`에서 읽는다. `codex`(Codex SDK), `claude`(CLI 존재 시 사용 가능), `local`(Local LLM YAML), `openai`(base_url, model, API 키 환경 변수 이름). API 키 값은 파일에 저장하지 않는다.
-  - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
+  - 파일이 없으면 주석이 달린 기본 파일(`codex`, `claude` 순)을 만든다. 항목: `id`, `kind`, `label?`, `enabled?`와 종류별 필드(`claude`: `cli_path?`, `api_key_env?`, `auth?`, `setting_sources?` / `local`: `config` / `openai`: `base_url`, `model`, `models?`, `api_key_env` 또는 `no_api_key: true`).
   - Codex는 기존 기본 파일에도 보이도록 이전 버전의 기본 파일만 읽을 때 메모리에서 앞에 추가한다. 사용자가 편집한 파일에는 `- {id: codex, kind: codex}`를 직접 추가한다. 기존 선택과 세션은 유지한다. PATH의 Codex CLI와 그 CLI의 ChatGPT 로그인을 쓴다. Windows에서는 PATH의 `codex.exe` 또는 PATH의 `codex.cmd`와 함께 설치된 공식 npm 패키지의 `codex.exe`를 실행한다. 인증되지 않은 경우 `codex login`을 안내하고 API 키로 전환하지 않는다.
   - Claude는 `cli_path`가 있으면 지정한 CLI를, 생략하면 PATH 또는 Claude Code 기본 설치 위치에서 찾은 CLI를 쓴다. 계정 조회와 모델 조회, Run은 검증한 CLI 경로를 사용한다. Studio는 소스 실행과 Windows 배포 모두 agent-loom의 시스템 CLI 전용 모드를 사용한다. 설치된 CLI를 찾을 수 없으면 Provider에서 그 이유를 표시한다.
   - 기존 관리 파일이나 대화 기록이 codex id를 쓰면 기본 항목을 자동 추가하지 않는다. Codex 대화는 다른 종류의 같은 id가 남긴 기록과 섞이지 않도록 `sessions/<workspace_id>/<provider_id>.codex.sqlite3`에 저장한다.
@@ -772,7 +772,15 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 
 `맡기기` 목록은 도구 실행과 같은 스타일로 접고 펼치며, 네이티브 상태와 Studio 관리 Codex·로컬 위임을 구분한다. 진행 중인 항목은 입력창 위에 표시하며, 하나라도 있으면 제목 오른쪽에 스피너를 표시한다. 완료·상태 미확인 항목은 위임을 시작한 대화 차례에 표시한다. 차례 정보가 없는 예전 기록은 대화 목록 상단에 표시한다. 실시간 목록과 저장된 대화 모두 접힌 제목에서 진행 중·완료·상태 미확인 건수를 볼 수 있다. 실패·중단 항목은 실시간 업데이트와 저장된 대화에서 숨기며 표시할 항목이 없으면 목록도 숨긴다. 목록에 표시된 Studio 자식의 기록은 실행 중에도 열 수 있으며, 종료하면 마지막 기록을 다시 읽는다. Run 종료 시 상태를 저장하므로 대화를 다시 열어도 기록을 열 수 있다. Codex 부모의 스트림이 끊기면 최대 30초 안에 같은 Run으로 재연결한다. 유예가 끝나거나 부모를 취소하면 실행 중인 자식도 정리한다. 종료 상태가 보고되지 않은 네이티브 항목은 `상태 미확인`으로 표시한다.
 
-### 6.5 Local LLM 지침과 스킬
+### 6.5 지침과 스킬
+
+- Codex와 Claude의 일반 채팅에서는 각 CLI가 스킬을 검색하고 본문을 읽는다. Studio는 이 두 Provider에 Local LLM의 스킬 목록이나 `skill_load`를 추가하지 않는다.
+- Claude의 `setting_sources`(기본값 `[user, project]`)는 agent-loom의 `claude_setting_sources`로 전달한다. `user`는 사용자 Claude 설정 디렉터리의 `skills/`, `project`는 프로젝트의 `.claude/skills/`를 Claude Code가 검색하게 한다. 해당 범위의 설정 파일도 적용되므로 환경 변수와 훅이 영향을 줄 수 있다. `project`는 Claude Code가 사용자 `.claude.json`의 `projects`에 현재 Workspace의 실제 절대 경로를 `hasTrustDialogAccepted: true`로 기록한 경우에만 전달한다. 상위 폴더의 신뢰는 상속하지 않는다. Claude 채팅은 CLI와 Studio 도구에 동일한 실제 경로를 사용한다. 등록 경로의 연결 대상이 바뀌면 유휴 앱을 다시 만든다. 기존 앱이 사용 중이면 새 메시지와 압축 요청을 409로 거절하고 진행 중인 실행의 제어 요청은 유지한다. 로컬 터미널과 WSL은 시작 전에 실제 경로를 확정하고 그 경로로 셸을 시작해 워크스페이스와 대조한다. Claude 설정을 허용할 때는 `providers.yaml`의 파일 시각과 크기가 같아도 다시 읽는다. Claude Provider 구성이 바뀌면 진행 중인 실행은 유지하고, 유휴 앱을 다시 만들 때까지 새 실행에서 두 설정 범위를 모두 제외한다. 대상 그룹 실행은 설정 파일의 로컬 훅이 실행되지 않도록 두 범위를 제외한다. 일반 실행마다 CLI가 사용할 실제 경로와 신뢰 기록을 다시 확인한다. 기록이 없거나 읽을 수 없으면 프로젝트를 제외한다. `CLAUDE_CONFIG_DIR`이 상대 경로이면 프로젝트에서 사용자 설정을 읽지 않도록 두 범위를 모두 제외한다. 플랜 모드와 모델 목록 조회에는 두 범위 모두 전달하지 않는다. `[]`로 두 범위를 모두 제외할 수 있다. 게이트웨이 인증은 `claude_isolate_gateway_settings=True`로 설정 파일을 제외해 기존 인증과 모델 조회를 유지한다. 격리된 읽기 전용 실행은 항상 설정 파일과 스킬을 끈다.
+- Claude Code의 내장 `Skill` 도구와 권한 정책을 사용한다. 대화 기록과 참고 자료에 들어 있는 명령이 실행되지 않도록 `verbatim_prompts=True`를 유지한다. 사용자 입력의 `/이름`은 CLI 명령으로 직접 실행되지 않는다.
+
+#### Local LLM 지침과 스킬
+
+Studio의 인증 주체는 단일 `ssd-studio/local`이다. 데스크톱 프로필은 실행 중인 OS 사용자의 홈과 해당 채팅의 Workspace를 `WorkspaceInstructions`로 조회한다. 브라우저별 사용자를 구분하지 않는다. 별도의 다중 사용자 웹 호스트는 agent-loom 11.1.1의 `StoredSkillInstructions`를 사용한다.
 
 - `kind: local` 주 에이전트는 매 Run마다 agent-loom의 `WorkspaceInstructions`로 Workspace 루트의 `AGENTS.md` 및 프로젝트·서버 사용자 `CLAUDE.md`를 적용한다. Codex의 `AGENTS.override.md`와 사용자 지침, Claude의 `.claude/CLAUDE.md`, `CLAUDE.local.md`, 범위 내 `@파일` 가져오기도 지원한다. 읽는 순서와 상한은 agent-loom 아키텍처 11.1을 따른다. Studio 시스템 지시와 장치·도구 승인 정책이 우선한다.
 - 프로젝트와 서버 사용자 디렉터리에서 Claude Code와 Codex 형식의 `SKILL.md`를 찾는다. 모델은 자동 호출 가능한 스킬의 설명을 받고 `skill_load`로 관련 스킬과 참조 파일을 읽는다. `/스킬명 인수`나 `$스킬명`을 입력하면 해당 스킬을 첫 모델 요청에 넣어 도구 호출이 없는 모델에서도 선택할 수 있다. `/clear`와 `/compact`는 Studio 채팅 명령으로 유지된다. 파일 내용은 선택한 Local LLM 엔드포인트로 전송된다.

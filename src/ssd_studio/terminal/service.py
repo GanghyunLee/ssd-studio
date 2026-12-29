@@ -15,6 +15,7 @@ import re
 import secrets
 from collections.abc import Awaitable, Callable
 from dataclasses import replace
+from pathlib import Path
 from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
@@ -134,6 +135,20 @@ class TerminalService:
         _check_size(cols, rows)
         title = self._clean_title(title) if title is not None else None
         generation = self._host_generations.get(environment_id, 0)
+        requested_cwd = cwd
+        launch_cwd = None
+        if (
+            cwd
+            and workspace_id
+            and not environment_id.startswith("ssh:")
+            and command is None
+            and Path(cwd).is_absolute()
+        ):
+            try:
+                launch_cwd = str(await asyncio.to_thread(Path(cwd).resolve, strict=True))
+            except (OSError, RuntimeError, ValueError) as exc:
+                raise InvalidRequestError("터미널 시작 경로를 확인할 수 없습니다.") from exc
+            cwd = launch_cwd
         terminal_deployment = None
         if deployment is not None:
             report, marker, spec = deployment
@@ -183,7 +198,8 @@ class TerminalService:
                 cols=cols,
                 rows=rows,
                 workspace_id=workspace_id,
-                cwd=cwd,
+                cwd=requested_cwd,
+                launch_cwd=launch_cwd,
                 artifact_id=artifact_id,
                 command=command,
                 deployment=terminal_deployment,

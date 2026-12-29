@@ -122,6 +122,19 @@ class AgentDispatcher:
             await response(scope, receive, send)
             return
         try:
+            # An in-use app still owns approvals and cancellation for the previous target.
+            if (
+                scope["method"] == "POST"
+                and route.rstrip("/").endswith(("/messages", "/compact"))
+                and slot.workspace_changed()
+            ):
+                response = error_response(
+                    409,
+                    "workspace_changed",
+                    "Workspace 연결 대상이 바뀌었습니다. 기존 실행이 끝나면 다시 시도하세요.",
+                )
+                await response(scope, receive, send)
+                return
             child = dict(scope)
             child["root_path"] = f"{root_path}/{workspace_id}/{provider_id}"
             await slot.asgi(child, receive, send)

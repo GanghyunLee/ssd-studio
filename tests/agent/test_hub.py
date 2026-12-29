@@ -7,6 +7,7 @@ from __future__ import annotations
 
 import asyncio
 import json
+import os
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from typing import Any, cast
@@ -29,7 +30,12 @@ from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, Transport
 
 from ssd_studio.agent import hub as hub_module
 from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
-from ssd_studio.agent.mount import CREDENTIAL_ENV, KeyProtection, StudioAuthenticator
+from ssd_studio.agent.mount import (
+    CREDENTIAL_ENV,
+    AgentDispatcher,
+    KeyProtection,
+    StudioAuthenticator,
+)
 from ssd_studio.agent.prompt import load_prompt
 from ssd_studio.agent.providers import (
     ClaudeProvider,
@@ -1078,11 +1084,64 @@ async def test_claude_catalog_explains_api_key_auth_in_terms_of_providers_yaml(
         assert keyed["available"] is True and keyed["detail"] is None
 
 
+def test_claude_settings_exclude_groups_and_revoked_providers(world: World) -> None:
+    path = world.data_dir / "providers.yaml"
+    original = "providers:\n  - {id: c, kind: claude, setting_sources: [user, project]}\n"
+    path.write_text(original, encoding="utf-8")
+    stamp = path.stat()
+    providers = ProviderCatalog(path)
+    config = ClaudeProvider(id="c", kind="claude")
+    profile = hub_module.tool_profile(config, world.scope, providers=providers)
+    allowed = profile.claude_settings_allowed
+    assert allowed is not None and allowed({})
+    assert not allowed({"target_group": {"name": "lab"}})
+    path.write_text(original.replace("user, project", " " * 13), encoding="utf-8")
+    os.utime(path, ns=(stamp.st_atime_ns, stamp.st_mtime_ns))
+    assert path.stat().st_size == stamp.st_size
+    assert not allowed({})
+
+
+def _trust_claude_workspace(directory: Path, workspace: Path) -> None:
+    projects = {workspace.resolve().as_posix(): {"hasTrustDialogAccepted": True}}
+    (directory / ".claude.json").write_text(json.dumps({"projects": projects}), encoding="utf-8")
+
+
+def test_claude_project_settings_require_exact_trust(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", str(tmp_path))
+    config = ClaudeProvider(id="claude", kind="claude")
+    workspace = tmp_path / "project"
+    workspace.mkdir()
+
+    def sources() -> list[str]:
+        return [
+            s
+            for s in config.setting_sources
+            if hub_module._claude_source_allowed(workspace.resolve(), "bypassPermissions", s)
+        ]
+
+    assert sources() == ["user"]
+    _trust_claude_workspace(tmp_path, tmp_path)
+    assert sources() == ["user"]
+    _trust_claude_workspace(tmp_path, workspace)
+    assert sources() == ["user", "project"]
+    for source in config.setting_sources:
+        assert not hub_module._claude_source_allowed(workspace, None, source)
+        assert not hub_module._claude_source_allowed(workspace, "plan", source)
+    (tmp_path / ".claude.json").write_text("{", encoding="utf-8")
+    assert sources() == ["user"]
+    for override in (".claude", "~/.claude"):
+        monkeypatch.setenv("CLAUDE_CONFIG_DIR", override)
+        assert sources() == []
+
+
 def test_claude_settings_run_in_the_workspace(tmp_path: Path) -> None:
     config = ClaudeProvider(id="claude", kind="claude")
     settings = provider_settings(config, "Claude", str(tmp_path))
     assert settings.runtime == "claude"
     assert settings.claude_cwd == tmp_path
+    assert settings.claude_setting_sources == ["user", "project"]
     assert settings.claude_cli_path is None
     assert settings.claude_system_cli_only is True
     assert settings.claude_effort == "medium"
@@ -1572,6 +1631,43 @@ async def test_ollama_qwen_recovers_thinking_only(
         assert not any(message["role"] == "assistant" for message in stored)
 
 
+async def test_busy_app_rejects_new_runs_after_retarget(world: World, builds: FakeBuilds) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    slot = await hub.acquire(world.workspace_id, "mock")
+    slot.claude_workspace = (Path(world.workspace_path), world.data_dir / "former")
+    transport = httpx.ASGITransport(app=AgentDispatcher(hub))
+    base = f"/{world.workspace_id}/mock/api"
+    try:
+        async with httpx.AsyncClient(transport=transport, base_url="http://test") as client:
+            for action in ("messages", "compact"):
+                response = await client.post(f"{base}/sessions/test/{action}", json={})
+                assert response.status_code == 409
+            assert (await client.get(f"{base}/health")).status_code == 200
+        assert slot.active == 1
+    finally:
+        hub.release(slot)
+        await hub.aclose()
+
+
+async def test_claude_app_detects_workspace_retarget(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    slot = AgentApp(("workspace", "claude"), (), asyncio.get_running_loop().create_future())
+    registered = tmp_path / "alias"
+    first = tmp_path / "first"
+    slot.claude_workspace = (registered, first)
+    resolve = Path.resolve
+    target = first
+
+    def redirected(path: Path, strict: bool = False) -> Path:
+        return target if path == registered else resolve(path, strict=strict)
+
+    monkeypatch.setattr(Path, "resolve", redirected)
+    assert not slot.workspace_changed()
+    target = tmp_path / "second"
+    assert slot.workspace_changed()
+
+
 async def test_claude_provider_is_built_by_agent_loom_in_the_workspace(
     world: World, monkeypatch: pytest.MonkeyPatch
 ) -> None:
@@ -1694,6 +1790,52 @@ def mock_claude_sdk(
     return transport, launches
 
 
+@pytest.mark.parametrize(
+    ("config", "override", "expected"),
+    [
+        ("", None, ["user", "project"]),
+        ("setting_sources: [user]", None, ["user"]),
+        ("setting_sources: [user]", ".claude", []),
+        ("setting_sources: [project]", None, ["project"]),
+        ("setting_sources: []", None, []),
+    ],
+)
+async def test_claude_native_skill_options_reach_sdk(
+    world: World,
+    mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
+    monkeypatch: pytest.MonkeyPatch,
+    tmp_path: Path,
+    config: str,
+    override: str | None,
+    expected: list[str],
+) -> None:
+    monkeypatch.setenv("CLAUDE_CONFIG_DIR", override or str(tmp_path))
+    _trust_claude_workspace(tmp_path, Path(world.workspace_path))
+    transport, launches = mock_claude_sdk
+    providers = (
+        f"providers:\n  - id: claude\n    kind: claude\n    auth: subscription\n    {config}\n"
+    )
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/claude"
+        session = await new_session(client, base)
+        call = studio.stream(
+            f"{base}/api/sessions/{session}/messages",
+            {"content": "Use the review skill", "options": {"model": "claude-haiku-5-5"}},
+        )
+        async with asyncio.timeout(10):
+            running = call.start()
+            first = await transport.prompts.get()
+            transport.result([first["uuid"]])
+            await running
+        assert call.events[-1]["type"] == "run_completed"
+        options = launches[0]
+        assert options.setting_sources == expected
+        assert options.skills is None  # Claude Code discovers skills under the selected sources.
+        assert "Skill" not in options.disallowed_tools
+        assert not any(name.endswith("skill_load") for name in options.allowed_tools)
+        assert options.verbatim_prompts is True
+
+
 async def test_image_only_message_reaches_claude_sdk_and_saved_history(
     world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
 ) -> None:
@@ -1786,6 +1928,7 @@ async def test_mounted_claude_plan_and_retired_modes(
             await running
         assert call.events[-1]["type"] == "run_completed"
         assert [launch.permission_mode for launch in launches] == ["plan"]
+        assert launches[0].setting_sources == []
 
 
 @pytest.mark.parametrize("mount", ["dev-agent", "agent"])

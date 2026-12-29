@@ -108,7 +108,10 @@ providers:
 """
 
 _DEFAULT_FILE_WITHOUT_CODEX = _PREVIOUS_DEFAULT_FILE.replace(
-    "생략하면 Claude Agent SDK에 포함된 CLI", "생략하면 이 PC에 설치된 Claude Code CLI"
+    "    # auth: auto",
+    "    # auth: auto\n"
+    "    # Claude Code 스킬과 설정(훅 포함). project는 Claude Code에서 신뢰한 경로만 적용한다.\n"
+    "    # setting_sources: [user, project]",
 )
 DEFAULT_FILE = _DEFAULT_FILE_WITHOUT_CODEX.replace(
     "providers:\n",
@@ -138,6 +141,8 @@ class CodexProvider(_Entry):
 
 class ClaudeProvider(_Entry):
     kind: Literal["claude"]
+    setting_sources: tuple[Literal["user", "project"], ...] = ("user", "project")
+    """Claude Code가 스킬과 설정 파일을 읽을 범위. 게이트웨이 인증에서는 제외한다."""
     cli_path: Path | None = None
     """None이면 이 PC에 설치된 Claude Code CLI를 찾는다."""
     api_key_env: _EnvName | None = None
@@ -148,6 +153,8 @@ class ClaudeProvider(_Entry):
 
     @model_validator(mode="after")
     def _check(self) -> Self:
+        if len(set(self.setting_sources)) != len(self.setting_sources):
+            raise ValueError("setting_sources에 같은 범위가 두 번 있다")
         # 없으면 앱을 만들 때 agent-loom이 SSD Studio가 읽지 않는 AGENT_CLAUDE_API_KEY를 요구한다.
         if self.auth == "api_key" and self.api_key_env is None:
             raise ValueError("auth: api_key에는 api_key_env(환경 변수 이름)가 필요하다")
@@ -534,7 +541,9 @@ class ProviderCatalog:
         except FileExistsError:
             pass
 
-    def load(self) -> ProviderFile:
+    def load(self, *, refresh: bool = False) -> ProviderFile:
+        if refresh:
+            self._stamp = None
         managed_stamp = _managed_stamp(self.managed_dir)
         self._codex_reserved |= any(
             name.removesuffix(MANAGED_SUFFIX).casefold() == "codex" for name, *_ in managed_stamp

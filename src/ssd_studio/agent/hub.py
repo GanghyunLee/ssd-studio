@@ -8,7 +8,9 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import logging
+import os
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
 from dataclasses import dataclass, field
@@ -116,6 +118,27 @@ class _Settings(ServerSettings):
         return (init_settings,)
 
 
+def _claude_source_allowed(workspace: Path, mode: str | None, source: str) -> bool:
+    """Check the runtime's canonical launch directory each time it requests project settings."""
+    if mode != "bypassPermissions":
+        return False
+    try:
+        # A relative override would be resolved against the child's project directory.
+        home = Path(os.environ.get("CLAUDE_CONFIG_DIR") or Path.home())
+        if not home.is_absolute() or workspace.resolve(strict=True) != workspace:
+            return False
+        if source != "project":
+            return source == "user"
+        data = json.loads((home / ".claude.json").read_text(encoding="utf-8-sig"))
+        projects = data.get("projects") if isinstance(data, dict) else None
+        if not isinstance(projects, dict):
+            return False
+        project = projects.get(workspace.as_posix())
+        return isinstance(project, dict) and project.get("hasTrustDialogAccepted") is True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def provider_settings(
     config: ProviderConfig,
     label: str,
@@ -155,6 +178,8 @@ def provider_settings(
         values |= {
             "runtime": "claude",
             "claude_cwd": Path(workspace_path),
+            "claude_setting_sources": list(config.setting_sources),
+            "claude_isolate_gateway_settings": True,
             "claude_cli_path": config.cli_path,
             "claude_system_cli_only": True,
             "claude_effort": "medium",
@@ -217,6 +242,7 @@ def tool_profile(
     config: ProviderConfig,
     scope: WorkspaceScope,
     *,
+    providers: ProviderCatalog | None = None,
     local_targets: LocalTargets | None = None,
     codex_delegation_available: bool = False,
 ) -> WebToolProfile:
@@ -302,11 +328,23 @@ def tool_profile(
             codex_max_native_calls="unlimited" if codex else None,
             codex_unlimited_tools=frozenset(tool.name for tool in tools) if codex else frozenset(),
         )
+
+    def settings_allowed(context: Mapping[str, object]) -> bool:
+        if "target_group" in context or providers is None:
+            return False
+        # A busy app may outlive a settings opt-out. Never grant a stale scope to a new run.
+        current = providers.load(refresh=True).find(config.id)
+        return current is not None and current.config == config
+
     return WebToolProfile(
         tools=ToolRegistry(tools),
         tool_policy=policy_for(tools),
         context_providers=(StudioContextProvider(scope),),
         command_policy=claude_command_policy(scope.services, dev=scope.dev),
+        claude_setting_source_allowed=lambda cwd, mode, source: (
+            cwd == Path(scope.workspace_path) and _claude_source_allowed(cwd, mode, source)
+        ),
+        claude_settings_allowed=settings_allowed,
         permission_mode_labels=CLAUDE_PERMISSION_MODE_LABELS,
         delegated=delegated,
         delegated_local_configs=local_configs,
@@ -325,6 +363,16 @@ class AgentApp:
     active: int = 0
     retry_when_idle: bool = False
     has_active_runs: Callable[[], bool] | None = None
+    claude_workspace: tuple[Path, Path] | None = None
+
+    def workspace_changed(self) -> bool:
+        if self.claude_workspace is None:
+            return False
+        registered, target = self.claude_workspace
+        try:
+            return registered.resolve(strict=True) != target
+        except (OSError, RuntimeError):
+            return True
 
     @property
     def busy(self) -> bool:
@@ -390,7 +438,9 @@ class AgentHub:
                 _fingerprint(entry),
                 tuple(_fingerprint(target) for target in targets),
             )
-            if slot is not None and (slot.retry_when_idle or slot.fingerprint != fingerprint):
+            if slot is not None and (
+                slot.retry_when_idle or slot.fingerprint != fingerprint or slot.workspace_changed()
+            ):
                 # 설정(providers.yaml, Local LLM YAML)이 바뀌었다. 유휴 상태이므로 다시 만든다.
                 self._close(slot)
                 slot = None
@@ -522,6 +572,11 @@ class AgentHub:
                 for target, config in zip(targets, local_configs, strict=True)
                 if config is not None
             }
+            if isinstance(entry.config, ClaudeProvider):
+                registered = Path(workspace.path)
+                target = await asyncio.to_thread(registered.resolve)
+                slot.claude_workspace = (registered, target)
+                workspace = workspace.model_copy(update={"path": str(target)})
             app = await self._build(entry.config, entry.label, project, workspace, local_targets)
             async with app.router.lifespan_context(app):
                 slot.has_active_runs = getattr(app.state, "has_active_runs", None)
@@ -581,9 +636,16 @@ class AgentHub:
         profile = tool_profile(
             config,
             scope,
+            providers=self.providers,
             local_targets=local_targets,
             codex_delegation_available=codex_child_cli is not None,
         )
+        if isinstance(config, ClaudeProvider):
+            captured = Path(workspace.path)
+            if await asyncio.to_thread(captured.resolve, strict=True) != captured:
+                raise UnavailableError(
+                    "Workspace 연결 대상이 바뀌었습니다.", code="workspace_changed"
+                )
         suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
         sessions = SQLiteSessionStore(
             self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"

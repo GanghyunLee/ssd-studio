@@ -63,7 +63,13 @@ class WorkspaceScope:
         # A missing local or WSL cwd starts in the user's home directory.
         if not terminal.cwd:
             return False
-        return Path(os.path.normpath(terminal.cwd)).is_relative_to(self.workspace_path)
+        if terminal.launch_cwd is None:
+            return Path(os.path.normpath(terminal.cwd)).is_relative_to(self.workspace_path)
+        # A shell stays at its launch target when the registered junction is retargeted.
+        try:
+            return Path(terminal.launch_cwd).is_relative_to(Path(self.workspace_path).resolve())
+        except (OSError, RuntimeError, ValueError):
+            return False
 
     def dev_environment(self, active_id: object) -> Environment | None:
         """Resolve the viewed shell on the server. Never default to another machine."""

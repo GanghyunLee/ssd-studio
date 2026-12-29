@@ -334,6 +334,7 @@ class TerminalSession:
         workspace_id: str | None,
         cwd: str | None,
         on_change: Callable[[], None],
+        launch_cwd: str | None = None,
         on_test_devices_cleared: Callable[[str], None] | None = None,
         artifact_id: str | None = None,
         command: str | None = None,
@@ -354,6 +355,7 @@ class TerminalSession:
         self._title = title
         self._environment = environment
         self._cwd = cwd
+        self._launch_cwd = launch_cwd
         self._created_at = datetime.now(UTC)
         self._proc = proc
         self._on_change = on_change
@@ -451,6 +453,7 @@ class TerminalSession:
             environment=environment,
             workspace_id=self.workspace_id,
             cwd=self._cwd,
+            launch_cwd=self._launch_cwd,
             status="exited" if self._status == "exited" else "running",
             exit_code=self._exit_code,
             created_at=self._created_at,

@@ -72,6 +72,7 @@ async def test_studios_share_gateway_catalog_and_planners_require_explicit_model
             assert actual["defaults"]["model"] == "gateway-default"
             assert actual["defaults"]["auth"] == "gateway"
         assert gateway.await_count == 4
+        assert all(call.args[0].setting_sources == [] for call in gateway.await_args_list)
         assert all(
             call.args[0].env["ANTHROPIC_BASE_URL"] == URL for call in gateway.await_args_list
         )

@@ -179,6 +179,7 @@ class Terminal(_Model):
     environment: Environment
     workspace_id: str | None = None
     cwd: str | None = None
+    launch_cwd: str | None = Field(default=None, exclude=True)
     status: Literal["running", "exited"] = "running"
     exit_code: int | None = None
     created_at: datetime

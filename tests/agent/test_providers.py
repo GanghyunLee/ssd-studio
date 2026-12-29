@@ -53,6 +53,7 @@ def test_default_file_is_created_once_with_codex_before_claude(tmp_path: Path) -
     text = catalog.path.read_text(encoding="utf-8")
     assert "api_key_env" in text and text.lstrip().startswith("#")
     assert "# auth: auto" in text
+    assert "# setting_sources: [user, project]" in text
     # Local LLM은 설정 화면에서도 추가할 수 있다(이 파일이 아닌 local-llms/에 만든다).
     assert "Local LLM 추가" in text and "local-llms/" in text
 
@@ -66,6 +67,12 @@ def test_default_file_is_created_once_with_codex_before_claude(tmp_path: Path) -
     catalog.path.write_text("providers: []\n", encoding="utf-8")
     catalog.ensure_default()
     assert catalog.path.read_text(encoding="utf-8") == "providers: []\n"
+
+
+@pytest.mark.parametrize("sources", ["[user, user]", "[unknown]", "user"])
+def test_invalid_claude_setting_sources(sources: str) -> None:
+    entry = only(f"  - {{id: claude, kind: claude, setting_sources: {sources}}}")
+    assert entry.config is None and "setting_sources" in (entry.error or "")
 
 
 def test_deleted_file_is_recreated_on_load(tmp_path: Path) -> None:
