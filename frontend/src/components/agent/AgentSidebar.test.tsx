@@ -373,7 +373,10 @@ describe("AgentSidebar", () => {
   });
 
   it("previews right drags and applies them only on release to the visible conversation", async () => {
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/claude": "saved" }));
+    const otherSessions = { "w1/codex": "other-provider", "w2/claude": "other-workspace" };
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({
+      "w1/claude": "saved", "w1/claude/previous": "older", ...otherSessions,
+    }));
     const { calls } = renderStudio(<><AgentSidebar hidden={false} /><GeneralSettings /></>, {
       routes: {
         "GET /api/studio/projects": [projectFixture()],
@@ -463,20 +466,23 @@ describe("AgentSidebar", () => {
     expect(answer).toBeVisible();
     expect(release(118, 109)).toBe(false);
     expect(list.scrollTop).toBe(0);
-    expect(answer).not.toBeVisible();
+    expect(answer).not.toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem("ssd-studio.agent.sessions")!)).toEqual(otherSessions);
+    expect(within(panel).queryByRole("button", { name: "에이전트 대화" })).not.toBeInTheDocument();
     expect(within(panel).getByRole("button", { name: "새 대화" })).toBeDisabled();
     expect(calls.some(({ method }) => method === "POST")).toBe(false);
   });
 
-  it("reopens a completed chat after eviction and keeps it available after /clear", async () => {
+  it("removes a completed chat from both menu sections on /clear and reopens it from history", async () => {
     const user = userEvent.setup();
     const stream = eventStream();
     const others = [2, 3, 4, 5].map((i) => ({ ...feature, id: `w${i}`, branch: `test-${i}` }));
     const reply = { role: "assistant", id: "msg", content: "저장된 결과", tool_calls: [] };
+    const time = "2026-12-18T00:00:00Z";
     const { calls } = renderStudio(
       <>
         <ProjectSidebar hidden={false} />
-        <AgentSidebar hidden={false} />
+        <ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>
       </>,
       {
         routes: {
@@ -484,6 +490,9 @@ describe("AgentSidebar", () => {
           "GET /api/studio/projects/p1/workspaces": [main, ...others],
           "GET /api/studio/agent/providers": providers,
           ...agentRoutes("w1", {
+            "GET /agent/w1/claude/api/sessions": {
+              sessions: [{ id: "s-w1", title: "시작", created_at: time, updated_at: time, message_count: 2 }],
+            },
             "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response(),
             "GET /agent/w1/claude/api/sessions/s-w1": { id: "s-w1", messages: [reply] },
           }),
@@ -508,8 +517,12 @@ describe("AgentSidebar", () => {
     expect(calls.filter((call) => call.path.endsWith("/sessions/s-w1"))).toHaveLength(1);
     await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "/clear{Enter}");
     expect(within(screen.getByRole("log", { name: "대화 내용" })).queryByText(reply.content)).not.toBeInTheDocument();
-    await user.click(screen.getByRole("button", { name: "에이전트 작업 1개" }));
-    await user.click(screen.getByRole("menuitem", { name: /main.*완료/ }));
+    expect(screen.queryByRole("button", { name: /에이전트 작업 1개|에이전트 대화/ })).not.toBeInTheDocument();
+    expect(JSON.parse(window.localStorage.getItem("ssd-studio.agent.sessions")!)).toEqual({});
+    expect(calls.some(({ method }) => method === "DELETE")).toBe(false);
+    await user.click(screen.getByRole("button", { name: "대화 기록" }));
+    const dialog = within(screen.getByRole("dialog", { name: "대화 기록" }));
+    await user.click(await dialog.findByRole("button", { name: /시작.*메시지/ }));
     expect(await screen.findByText(reply.content)).toBeVisible();
   });
 
@@ -571,6 +584,10 @@ describe("AgentSidebar", () => {
 
     expect(swipeConversation("right")).toBe("다음 대화");
     expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    await user.click(screen.getByRole("button", { name: "에이전트 작업 2개 · 실행 중 1개 · 응답 대기 1개" }));
+    await user.click(screen.getByRole("menuitem", { name: /빌드해 줘.*응답 대기/ }));
+    expect(screen.getByRole("button", { name: "이번만 허용" })).toBeVisible();
     expect(swipeConversation("left")).toBe("이전 대화");
     expect(visibleLog().getByText("질문이 있어")).toBeVisible();
     expect(sends().every((call) => !call.signal?.aborted)).toBe(true);
@@ -759,9 +776,10 @@ describe("AgentSidebar", () => {
     await openSession("보관할 대화");
     holdList = true;
     await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(Object.values(JSON.parse(window.localStorage.getItem("ssd-studio.agent.sessions")!))).toEqual(["remove"]);
     holdList = false;
     expect(swipeConversation("left")).toBe("이전 대화");
-    expect(within(screen.getByRole("log")).getByText("보관할 대화")).toBeVisible();
+    expect(await within(screen.getByRole("log")).findByText("보관할 대화")).toBeVisible();
 
     const dialog = await openHistory();
     await user.click(await dialog.findByRole("button", { name: "삭제할 대화 삭제" }));
@@ -775,6 +793,145 @@ describe("AgentSidebar", () => {
     const menu = within(screen.getByRole("menu"));
     expect(menu.queryByRole("menuitem", { name: /새 대화/ })).not.toBeInTheDocument();
     expect(menu.getAllByRole("menuitem", { name: /보관할 대화/ })).toHaveLength(1);
+  });
+
+  it.each(["실패", "완료", "취소"])("settles a dropped Codex run as %s even if history fails", async (outcome) => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const path = "/agent/w1/codex/api/sessions/s-w1";
+    const { calls } = renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          ...providers, providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }],
+        },
+        ...agentRoutes("w1", {
+          "GET /api/studio/agent/models/codex": runtimeFixture("codex", "test-model"),
+          [`POST ${path}/messages`]: () => stream.response(),
+          [`GET ${path}`]: () => jsonResponse({ error: { code: "unavailable", message: "기록 조회 실패" } }, 503),
+          [`GET ${path}/runs/r1/events`]: () => outcome === "취소"
+            ? new Response("", { status: 503 })
+            : jsonResponse({ error: { code: "run_not_found", message: "실행 없음" } }, 404),
+          [`POST ${path}/runs/r1/cancel`]: { cancelled: true },
+          [`GET ${path}/run`]: () => ({
+            run: {
+              client_request_id: (calls.find((call) => call.path === `${path}/messages`)!.body as { client_request_id: string }).client_request_id,
+              run_id: "r1", status: "finished", terminal: { type: "run_completed", run_id: "r1" },
+            },
+          }),
+        }, "codex"),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업 시작{Enter}");
+    await waitFor(() => expect(calls.some((call) => call.path === `${path}/messages`)).toBe(true));
+    act(() => {
+      if (outcome !== "완료") stream.send({ type: "run_started", run_id: "r1", session_id: "s-w1", seq: 1 });
+      stream.close();
+    });
+    if (outcome === "취소") {
+      await screen.findByText(/연결이 끊겨 다시 연결하는 중/);
+      await user.click(screen.getByRole("button", { name: "중지" }));
+    }
+    await waitFor(() => expect(calls.some((call) => call.path === path)).toBe(true));
+    await user.click(await screen.findByRole("button", { name: "에이전트 작업 1개" }));
+    await user.click(screen.getByRole("menuitem", { name: new RegExp(`Codex.*${outcome}`) }));
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(screen.queryByRole("button", { name: /에이전트 작업 1개|에이전트 대화/ })).not.toBeInTheDocument();
+  });
+
+  it("keeps a hidden Codex run reconnecting above the panel cache limit", async () => {
+    const user = userEvent.setup();
+    const streams = Array.from({ length: 4 }, () => eventStream());
+    const base = "/agent/w1/codex/api/sessions";
+    let created = 0;
+    const { calls } = renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          ...providers, providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }],
+        },
+        ...agentRoutes("w1", {
+          "GET /api/studio/agent/models/codex": runtimeFixture("codex", "test-model"),
+          [`POST ${base}`]: () => ({ id: `s${created++}` }),
+          ...Object.fromEntries(streams.map((stream, i) => [`POST ${base}/s${i}/messages`, () => stream.response()])),
+          [`GET ${base}/s0/run`]: () => new Promise(() => {}),
+        }, "codex"),
+      },
+    });
+    for (let i = 0; i < streams.length; i++) {
+      await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업{Enter}");
+      await waitFor(() => expect(calls.some((call) => call.path === `${base}/s${i}/messages`)).toBe(true));
+      await user.click(screen.getByRole("button", { name: "새 대화" }));
+    }
+    act(() => streams[0]!.close());
+    await waitFor(() => expect(calls.find((call) => call.path === `${base}/s0/run`)?.signal?.aborted).toBe(false));
+    expect(screen.getByText(/연결이 끊겨 다시 연결하는 중/)).not.toBeVisible();
+  });
+
+  it.each(["restore", "reconnect", "expired replay"])("keeps a Codex run when opening a new chat during %s", async (phase) => {
+    const user = userEvent.setup();
+    if (phase !== "reconnect") {
+      window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/codex": "s-w1" }));
+    }
+    const stream = eventStream();
+    const resumed = eventStream();
+    const path = "/agent/w1/codex/api/sessions/s-w1";
+    let resolveLookup!: (result: unknown) => void;
+    let lookups = 0;
+    const { calls } = renderStudio(<AgentSidebar hidden={false} />, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": {
+          ...providers, providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }],
+        },
+        ...agentRoutes("w1", {
+          "GET /api/studio/agent/models/codex": runtimeFixture("codex", "test-model"),
+          [`GET ${path}`]: { id: "s-w1", messages: [] },
+          [`POST ${path}/messages`]: () => stream.response(),
+          [`GET ${path}/run`]: () => ++lookups === 1
+            ? new Promise((resolve) => { resolveLookup = resolve; })
+            : { run: {
+              run_id: "r1", status: "finished", terminal: { type: "run_completed", run_id: "r1" },
+              first_seq: 2, last_seq: 3, pending_approvals: [], pending_inputs: [],
+            } },
+          [`GET ${path}/runs/r1/events`]: () => phase === "expired replay"
+            ? jsonResponse({ error: { code: "run_events_expired", message: "이벤트 만료" } }, 410)
+            : resumed.response(),
+        }, "codex"),
+      },
+    });
+    let clientRequestId: string | undefined;
+    if (phase === "reconnect") {
+      await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업 시작{Enter}");
+      const request = () => calls.find((call) => call.path === `${path}/messages`);
+      await waitFor(() => expect(request()).toBeDefined());
+      clientRequestId = (request()!.body as { client_request_id: string }).client_request_id;
+      act(() => stream.close());
+      await screen.findByText(/연결이 끊겨 다시 연결하는 중/);
+    }
+    await waitFor(() => expect(resolveLookup).toBeDefined());
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(calls.find((call) => call.path === `${path}/run`)?.signal?.aborted).toBe(false);
+    await act(async () => resolveLookup({ run: {
+      client_request_id: clientRequestId, run_id: "r1", status: "running", reconnectable: true, first_seq: 1,
+      kind: "message", turn_id: "turn", user_message: "작업 시작", pending_approvals: [], pending_inputs: [],
+    } }));
+    if (phase === "expired replay") {
+      await waitFor(() => expect(lookups).toBe(2));
+    } else {
+      await screen.findByRole("button", { name: /에이전트 작업 1개 · 실행 중/ });
+      act(() => {
+        resumed.send({ type: "run_started", run_id: "r1", session_id: "s-w1", seq: 1 });
+        resumed.send({ type: "run_completed", run_id: "r1", seq: 2 });
+      });
+    }
+    await user.click(await screen.findByRole("button", { name: "에이전트 작업 1개" }));
+    await user.click(screen.getByRole("menuitem", { name: /Codex.*완료/ }));
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    expect(screen.queryByRole("button", { name: /에이전트 작업 1개|에이전트 대화/ })).not.toBeInTheDocument();
   });
 
   it.each([

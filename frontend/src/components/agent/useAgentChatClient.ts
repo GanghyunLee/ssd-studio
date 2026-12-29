@@ -1,5 +1,5 @@
 import { createHttpAgentClient, type AgentClient, type AgentEvent, type SessionSummary } from "@agent-loom/chat-ui";
-import { useLayoutEffect, useMemo, useRef } from "react";
+import { useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentActivity } from "../../state/agentActivity";
 import { useProviderModels } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
@@ -19,7 +19,7 @@ async function isForbidden(response: Response): Promise<boolean> {
 async function* trackStream(
   events: AsyncIterable<AgentEvent>,
   signal: AbortSignal | undefined,
-  publish: (status: AgentActivity) => void,
+  publish: (status: AgentActivity, interrupted?: boolean) => void,
 ): AsyncGenerator<AgentEvent> {
   const waits = new Set<string>();
   let ended = false;
@@ -63,13 +63,14 @@ async function* trackStream(
   } finally {
     signal?.removeEventListener("abort", cancel);
     // EOF or transport error without a terminal event.
-    finish("failed");
+    if (!ended) publish("failed", true);
   }
 }
 
 interface ChatClientOptions {
   providerId: string;
   runtimeBusy: boolean;
+  composerReady: boolean;
   baseUrl: string;
   isolated: boolean;
   isDb: boolean;
@@ -80,7 +81,7 @@ interface ChatClientOptions {
 
 /** Keep the HTTP client stable through panel updates, including callback changes during a run. */
 export function useAgentChatClient({
-  baseUrl, isolated, isDb, isCodex, providerId, runtimeBusy, onActivity, onSessionListStart,
+  baseUrl, isolated, isDb, isCodex, providerId, runtimeBusy, composerReady, onActivity, onSessionListStart,
 }: ChatClientOptions) {
   const models = useProviderModels(providerId);
   const busyRef = useRef(runtimeBusy);
@@ -90,6 +91,8 @@ export function useAgentChatClient({
   const onActivityRef = useRef(onActivity);
   const onSessionListStartRef = useRef(onSessionListStart);
   const runTitle = useRef<string | undefined>(undefined);
+  const [pendingLookups, setPendingLookups] = useState(0);
+  const settleDrop = useRef<((status: "failed" | "completed" | "cancelled") => void) | null>(null);
   useLayoutEffect(() => {
     onActivityRef.current = onActivity;
     return () => { onActivityRef.current = undefined; };
@@ -103,6 +106,11 @@ export function useAgentChatClient({
     id?: string;
     handledCalls?: Set<string>;
   } | null>(null);
+  // Restored runs only expose per-attempt signals. If retries end without a
+  // history reload, the composer becoming ready releases the restored run.
+  useLayoutEffect(() => {
+    if (composerReady) settleDrop.current?.("failed");
+  }, [composerReady]);
   const excelApproval = useRef<{
     bookId: string;
     sessionId?: string;
@@ -126,9 +134,26 @@ export function useAgentChatClient({
       baseUrl,
       fetch: fetchAgent,
     });
-    const publish = (status: AgentActivity) => {
+    const reconnect = isCodex && !isolated;
+    let requestId: string | undefined;
+    const publish = (status: AgentActivity, dropped = false) => {
+      if (reconnect && dropped) {
+        // Keep the busy status across attempts. A resumed stream supersedes this failure.
+        settleDrop.current = (outcome) => publish(outcome);
+        return;
+      }
+      settleDrop.current = null;
       if (status === "completed" || status === "cancelled" || status === "failed") currentRun.current = null;
       onActivityRef.current?.(status, runTitle.current);
+    };
+    // For new messages and compaction chat-ui aborts the original signal when
+    // the entire run settles, even if a subsequent history load fails.
+    const watchRun = (id?: string, signal?: AbortSignal) => {
+      if (!reconnect) return;
+      requestId = id;
+      signal?.addEventListener("abort", () => {
+        if (requestId === id) settleDrop.current?.("failed");
+      }, { once: true });
     };
     // The spread keeps `decideToolApproval` and `respondToUserInput`: with them chat-ui shows
     // approval, question and plan cards and sends `tool_approvals`/`user_input` with each message.
@@ -150,6 +175,7 @@ export function useAgentChatClient({
         }
       },
       sendMessage(id, input, signal) {
+        watchRun(input.clientRequestId, signal);
         runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
           (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
         currentRun.current = {
@@ -205,12 +231,58 @@ export function useAgentChatClient({
       };
     };
     if (!isolated && compact) {
-      client.compact = (id, input, signal) => trackStream(compact(id, input, signal), signal, publish);
+      client.compact = (id, input, signal) => {
+        if (reconnect) currentRun.current = { session: id };
+        watchRun(input.clientRequestId, signal);
+        return trackStream(compact(id, input, signal), signal, publish);
+      };
+    }
+    // On restore, chat-ui reads history and checks for a live run before resumeRun publishes activity.
+    const getActiveRun = base.getActiveRun;
+    if (reconnect && getActiveRun) {
+      const lookup = async <T>(request: () => Promise<T>) => {
+        setPendingLookups((count) => count + 1);
+        try {
+          return await request();
+        } finally {
+          setPendingLookups((count) => count - 1);
+        }
+      };
+      client.getSession = (id, signal) => lookup(() => {
+        // The same client reads child transcripts. Only the parent's own
+        // history reload ends recovery, even if reading that history fails.
+        if (currentRun.current?.session === id) settleDrop.current?.("failed");
+        return base.getSession(id, signal);
+      });
+      client.getActiveRun = (id, signal) => lookup(async () => {
+        const run = await getActiveRun(id, signal);
+        const active = currentRun.current;
+        const matches = active?.id
+          ? active.session === id && run?.run_id === active.id
+          : requestId && run?.client_request_id === requestId;
+        if (!signal?.aborted && matches && run?.status === "finished") {
+          const end = run.terminal?.type;
+          settleDrop.current?.(end === "run_completed" ? "completed" : end === "run_cancelled" ? "cancelled" : "failed");
+        }
+        return run;
+      });
+      const cancelRun = base.cancelRun;
+      if (cancelRun) client.cancelRun = (id, runId, signal) => {
+        publish("cancelled");
+        return cancelRun(id, runId, signal);
+      };
+      client.cancel = (id, signal) => {
+        publish("cancelled");
+        return base.cancel(id, signal);
+      };
     }
     const resumeRun = base.resumeRun;
     if (resumeRun) {
       client.resumeRun = (id, runId, input, signal) => {
         if (isolated) currentRun.current = { session: id, id: runId, handledCalls: new Set() };
+        else if (isCodex && (currentRun.current?.session !== id || currentRun.current.id !== runId)) {
+          currentRun.current = { session: id, id: runId };
+        }
         return trackStream(resumeRun(id, runId, input, signal), signal, publish);
       };
     }
@@ -226,5 +298,5 @@ export function useAgentChatClient({
     return client;
   }, [fetchAgent, baseUrl, isolated, isDb, isCodex, models]);
 
-  return { client, currentRun, excelApproval };
+  return { client, currentRun, excelApproval, checkingRun: pendingLookups > 0 };
 }

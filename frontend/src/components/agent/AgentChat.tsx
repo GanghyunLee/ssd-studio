@@ -113,6 +113,7 @@ export interface AgentChatProps {
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onImageDraftChange?: (key: string, attached: boolean) => void;
   onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
+  onRunRecoveryChange?: (key: string, recovering: boolean) => void;
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
   onNewConversation?: () => void;
@@ -181,6 +182,7 @@ export function AgentChat({
   onDraftChange,
   onImageDraftChange,
   onSteeringOutstandingChange,
+  onRunRecoveryChange,
   sessionId,
   onSessionChange,
   onNewConversation,
@@ -266,9 +268,14 @@ export function AgentChat({
     setPreview(null);
   }, [preview, sessionId, restorePlanFocus]);
 
-  const { client, currentRun, excelApproval } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
+  const { client, currentRun, excelApproval, checkingRun } = useAgentChatClient({
+    baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, composerReady, onActivity, onSessionListStart,
   });
+  useLayoutEffect(() => {
+    if (!panelKey || !checkingRun) return;
+    onRunRecoveryChange?.(panelKey, true);
+    return () => onRunRecoveryChange?.(panelKey, false);
+  }, [panelKey, checkingRun, onRunRecoveryChange]);
   const notify = useNotify();
   const storageKey = runOptionsStorageKey(dev ? `dev.${provider.id}` : isolated ? `${isDb ? "db" : "excel"}.${provider.id}` : provider.id);
   const runtime = useAgentRuntime({ client, storageKey, provider, active, runtimeBusy, isolated });
@@ -351,9 +358,12 @@ export function AgentChat({
   const reloadTimer = useRef<ReturnType<typeof setTimeout> | null>(null);
   useEffect(
     () => () => {
-      if (reloadTimer.current) clearTimeout(reloadTimer.current);
+      if (!reloadTimer.current) return;
+      clearTimeout(reloadTimer.current);
+      reloadTimer.current = null;
+      reloadWorkspaces(projectId);
     },
-    [],
+    [reloadWorkspaces, projectId],
   );
   const handleEvent = useCallback(
     (event: AgentEvent) => {
@@ -414,7 +424,10 @@ export function AgentChat({
           if (!dev) onToolCompleted(event, currentRun.current?.session ?? null);
           if (READ_ONLY_TOOL.test(event.tool_name)) return;
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
-          reloadTimer.current = setTimeout(() => reloadWorkspaces(projectId), WORKSPACE_RELOAD_DELAY_MS);
+          reloadTimer.current = setTimeout(() => {
+            reloadTimer.current = null;
+            reloadWorkspaces(projectId);
+          }, WORKSPACE_RELOAD_DELAY_MS);
           return;
         default:
           return;

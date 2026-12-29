@@ -50,16 +50,17 @@ interface ConversationHistory {
 
 function usePanelFlags() {
   const [keys, setKeys] = useState(() => new Set<string>());
+  // The composer clears the /clear draft and requests a new conversation in the same event.
+  const latest = useRef(keys);
   const report = useCallback((key: string, enabled: boolean) => {
-    setKeys((previous) => {
-      if (previous.has(key) === enabled) return previous;
-      const next = new Set(previous);
-      if (enabled) next.add(key);
-      else next.delete(key);
-      return next;
-    });
+    if (latest.current.has(key) === enabled) return;
+    const next = new Set(latest.current);
+    if (enabled) next.add(key);
+    else next.delete(key);
+    latest.current = next;
+    setKeys(next);
   }, []);
-  return [keys, report] as const;
+  return [keys, report, (key: string) => latest.current.has(key)] as const;
 }
 
 /** Keep the user's choice when available. Default to Codex, then follow catalog order. */
@@ -259,9 +260,10 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       return next;
     });
   };
-  const [draftKeys, reportDraft] = usePanelFlags();
+  const [draftKeys, reportDraft, hasDraft] = usePanelFlags();
   const [imageKeys, reportImages] = usePanelFlags();
   const [steeringKeys, reportSteering] = usePanelFlags();
+  const [recoveringKeys, reportRecovery] = usePanelFlags();
   const transferDraft = useProviderDraftTransfer(dev, sessions);
 
   // Every visited conversation keeps its chat mounted, hidden while another is shown:
@@ -331,6 +333,10 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     });
   }, [panels, activity, draftKeys, imageKeys]);
 
+  const keepPanel = useCallback((key: string) =>
+    isBusy(activity.get(key)?.status) || recoveringKeys.has(key) || steeringKeys.has(key) || imageKeys.has(key),
+  [activity, recoveringKeys, steeringKeys, imageKeys]);
+
   // A panel goes only when its workspace is really gone (worktree removed, project unregistered)
   // or, once idle, its provider (e.g. a Local LLM deleted in Settings); never because a list
   // failed to load (or `providers.yaml` could not be read), or to make room while it is busy.
@@ -346,11 +352,11 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       prunePanels(previous, {
         activeKey,
         isGone: (panel) => gone(panel.key, panel.projectId, panel.workspace.id, panel.provider.id),
-        isBusy: (key) => busy(key) || steeringKeys.has(key) || imageKeys.has(key),
+        isBusy: keepPanel,
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, steeringKeys, imageKeys]);
+  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, keepPanel]);
 
   const changeSession = (key: string, sessionId: string | null) => {
     if (sessionId) {
@@ -396,6 +402,19 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 
   const openConversation = (workspace: Workspace, chosen: AgentProvider, sessionId?: string) => {
     const scope = sessionKey(workspace.id, chosen.id);
+    if (!sessionId) {
+      // Close idle panels, including sessions remembered from a previous page load.
+      // Server history stays available for the history dialog and horizontal gestures.
+      const closed = new Set([...Object.keys(sessions), ...activity.keys(), ...panels.map(({ key }) => key)]
+        .filter((key) => inConversationScope(key, scope) && !keepPanel(key) && !hasDraft(key)));
+      for (const key of closed) {
+        reportActivity(key, null);
+        shownAt.current.delete(key);
+      }
+      setPanels((previous) => previous.filter(({ key }) => !closed.has(key)));
+      setClaudePlans((previous) => new Set([...previous].filter((key) => !closed.has(key))));
+      setSessions((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => !closed.has(key))));
+    }
     const existing = sessionId ? conversationInScope(scope, sessionId) : undefined;
     const key = existing ?? `${scope}/${crypto.randomUUID()}`;
     if (!existing && sessionId) setSessions((previous) => ({ ...previous, [key]: sessionId }));
@@ -613,6 +632,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onDraftChange={reportDraft}
                 onImageDraftChange={reportImages}
                 onSteeringOutstandingChange={reportSteering}
+                onRunRecoveryChange={reportRecovery}
                 sessionId={sessions[panel.key] || undefined}
                 onSessionChange={(id) => changeSession(panel.key, id)}
                 onNewConversation={() => openConversation(workspace, currentProvider(panel))}
