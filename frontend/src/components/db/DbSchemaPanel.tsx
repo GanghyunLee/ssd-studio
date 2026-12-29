@@ -19,6 +19,7 @@ interface DbSchemaPanelProps {
   onScope?: (settings: DbSourceSettings) => Promise<void>;
   scopeLocked?: boolean;
   candidates?: ColumnCandidates;
+  onNames?: (tables: string[], columns: string[]) => void;
   scoped?: boolean;
 }
 
@@ -26,7 +27,7 @@ export function DbSchemaPanel(props: DbSchemaPanelProps) {
   return <SchemaBrowser key={props.sourceId} {...props} />;
 }
 
-function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, onScope, scoped, scopeLocked, candidates }: DbSchemaPanelProps) {
+function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, onScope, scoped, scopeLocked, candidates, onNames }: DbSchemaPanelProps) {
   const { api } = useStudioDeps();
   const [catalog, setCatalog] = useState(!!onScope);
   const [mode, setMode] = useState<"table" | "column">("table");
@@ -55,6 +56,12 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
   const tables = useResource(!catalog && byTable ? query : null,
     (signal) => api.inspectDbSchema(sourceId, undefined, signal, query || undefined));
   const matches = useResource(catalog || byTable ? null : query, (signal) => api.searchDbColumns(sourceId, query ?? "", signal));
+  useEffect(() => {
+    if (tables.data) onNames?.(tables.data.tables, []);
+    if (matches.data) onNames?.(matches.data.columns.map((item) => item.table), matches.data.columns.map((item) => item.column));
+    if (selection && fields.data) onNames?.([selection.table], fields.data.columns.map((item) => item.name));
+  }, [tables.data, matches.data, selection, fields.data, onNames]);
+
   const results = byTable ? tables : matches;
   const loading = canSearch && (query === null || results.status === "loading");
 

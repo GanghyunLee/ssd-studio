@@ -1,6 +1,6 @@
 import { Copy, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { DbDraft, DbResult } from "../../api/studio";
+import type { DbDraft, DbResult, DbTabSnapshot } from "../../api/studio";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import type { DbParametersMap } from "./DbParameters";
@@ -36,6 +36,7 @@ interface QueryTab {
     table?: string;
     executedSql: string;
     edited: boolean;
+    elapsed: number;
     previous?: boolean;
   } | null;
 }
@@ -44,12 +45,12 @@ function newTab(id: number, sql = "", draft: DbDraft | null = null, values = dra
   return { id, sql, draft, values, error: null, result: null };
 }
 
-export function useDbTabs() {
-  const nextId = useRef(2);
+export function useDbTabs(initial?: DbTabSnapshot) {
+  const nextId = useRef((initial?.sql.length ?? 1) + 1);
   const editor = useRef<HTMLTextAreaElement>(null);
   const focusEditor = useRef(false);
-  const [tabs, setTabs] = useState(() => [newTab(1)]);
-  const [selected, select] = useState(1);
+  const [tabs, setTabs] = useState(() => initial?.sql.map((sql, i) => newTab(i + 1, sql)) ?? [newTab(1)]);
+  const [selected, select] = useState((initial?.selected ?? 0) + 1);
   const [pending, setPending] = useState<Pick<QueryTab, "sql" | "values"> | null>(null);
   const tab = tabs.find((item) => item.id === selected)!;
 

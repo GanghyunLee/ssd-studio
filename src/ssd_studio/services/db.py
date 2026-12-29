@@ -33,8 +33,10 @@ from ssd_studio.services.db_models import (
     DbSourceEdit,
     DbSourceInput,
     DbSourceSettings,
+    DbTabSnapshot,
     StoredDbFavorite,
     StoredDbSource,
+    StoredDbTabs,
 )
 from ssd_studio.services.db_query import DbQuery, query_template
 from ssd_studio.services.state import StateStore, StudioState
@@ -49,11 +51,16 @@ class DbSource(BaseModel):
     engine: DbEngine
     tls: bool
     credential_status: Literal["saved", "session", "missing"]
+    tabs: DbTabSnapshot | None = Field(
+        default=None, repr=False, exclude_if=lambda value: value is None
+    )
+    tab_generation: int | None = Field(default=None, exclude_if=lambda value: value is None)
     oracle_scoped: bool = Field(default=False, exclude_if=lambda value: not value)
 
 
 class DbDraft(BaseModel):
     model_config = ConfigDict(frozen=True)
+    cancelled: bool = Field(default=False, exclude=True)
     id: str
     source_id: str
     sql: str
@@ -77,6 +84,8 @@ class DbService:
         self._export_drafts: dict[str, DbDraft] = {}
         self._exports: dict[str, ExportJob] = {}
         self._export_tasks: set[asyncio.Task[None]] = set()
+        self._queries: dict[tuple[str, str], db_driver.QueryCancellation] = {}
+        self._waiting: dict[db_driver.QueryCancellation, asyncio.Task[Any]] = {}
         self._slots = asyncio.Semaphore(4)
         self._pending: dict[asyncio.Task[Any], DbSourceInput] = {}
 
@@ -88,7 +97,7 @@ class DbService:
     def _source_id(source: StoredDbSource) -> str:
         return f"{source.id}-{source.revision}"
 
-    def _view(self, source: StoredDbSource) -> DbSource:
+    def _view(self, source: StoredDbSource, saved_tabs: StoredDbTabs | None = None) -> DbSource:
         key = self._source_id(source)
         status: Literal["saved", "session", "missing"] = "missing"
         if key in self._session_passwords:
@@ -107,11 +116,33 @@ class DbService:
             engine=source.engine,
             tls=source.tls,
             credential_status=status,
+            tabs=saved_tabs.tabs if saved_tabs else None,
+            tab_generation=saved_tabs.generation if saved_tabs else None,
             oracle_scoped=source.oracle_scope is not None,
         )
 
     def list_sources(self) -> list[DbSource]:
-        return [self._view(source) for source in self._state.snapshot().db_sources]
+        state = self._state.snapshot()
+        tabs = {entry.source_id: entry for entry in state.db_tabs}
+        return [
+            self._view(source, tabs.get(self._source_id(source))) for source in state.db_sources
+        ]
+
+    def save_tabs(self, key: str, tabs: DbTabSnapshot | None, generation: int | None) -> int:
+        self._stored(key)
+
+        def mutate(state: StudioState) -> int:
+            current = next((item for item in state.db_tabs if item.source_id == key), None)
+            if generation != (current.generation if current else None):
+                raise ConflictError("탭 복원 설정이 바뀌었습니다. 새로고침하세요.")
+            if current:
+                state.db_tabs.remove(current)
+            # Retain the counter on disable so a delayed first enable cannot restore SQL.
+            revision = (generation or 0) + 1
+            state.db_tabs.append(StoredDbTabs(source_id=key, tabs=tabs, generation=revision))
+            return revision
+
+        return self._state.update(mutate)
 
     def _stored(self, key: str) -> StoredDbSource:
         for source in self._state.snapshot().db_sources:
@@ -164,7 +195,8 @@ class DbService:
             except (InvalidRequestError, UnavailableError):
                 unchanged = False
             if unchanged and (edit.password is None or key not in self._session_passwords):
-                return self._view(previous)
+                saved = self._state.snapshot().db_tabs
+                return self._view(previous, next((t for t in saved if t.source_id == key), None))
         stored = StoredDbSource(
             id=previous.id,
             revision=previous.revision + 1,
@@ -273,6 +305,7 @@ class DbService:
                     self._credentials.delete(previous)
                     removed = old_password
                 sources.pop(index)
+                state.db_tabs = [item for item in state.db_tabs if item.source_id != previous_key]
                 if stored is None:
                     state.db_favorites = [
                         item for item in state.db_favorites if item.source_id != previous.id
@@ -322,7 +355,10 @@ class DbService:
         operation: Callable[[DbSourceInput, DbNetwork], T],
         *,
         export: ExportJob | None = None,
+        query_key: tuple[str, str] | None = None,
     ) -> T:
+        query = self._queries[query_key] if query_key else None
+
         def run() -> T:
             try:
                 network = self._network(source)
@@ -341,18 +377,26 @@ class DbService:
             nonlocal started
             async with self._slots:
                 started = True
+                if query:
+                    self._waiting.pop(query, None)
+                    query.check()
                 if export is not None:
                     export.waiter = None
                 return await asyncio.to_thread(run)
 
         def finished(task: asyncio.Task[T]) -> None:
             self._pending.pop(task, None)
+            if query and query_key:
+                self._waiting.pop(query, None)
+                self._queries.pop(query_key, None)
             if not task.cancelled():
                 task.exception()  # A disconnected client may no longer be awaiting it.
 
         task = asyncio.create_task(dispatch())
         if export is not None and not started:
             export.waiter = task
+        if query and not started:
+            self._waiting[query] = task
         self._pending[task] = source
         task.add_done_callback(finished)
         try:
@@ -514,6 +558,8 @@ class DbService:
     def get_draft(self, draft_id: str) -> DbDraft:
         if draft_id not in self._drafts:
             raise NotFoundError("초안이 만료되었거나 이미 실행되었습니다.")
+        if self._drafts[draft_id].cancelled:
+            raise ConflictError("조회를 취소했습니다.", code="db_query_cancelled")
         return self._drafts[draft_id]
 
     async def execute(
@@ -526,9 +572,41 @@ class DbService:
         if draft.source_id != source_id:
             raise ConflictError("초안과 선택한 DB 소스가 다릅니다.")
         del self._drafts[draft_id]
-        return await self._call(
-            source, partial(db_driver.execute_query, sql=draft.sql, include_plan=include_plan)
-        )
+        key = (source_id, draft_id)
+        query = self._queries[key] = db_driver.QueryCancellation()
+        try:
+            result = await self._call(
+                source,
+                partial(
+                    db_driver.execute_query, sql=draft.sql, include_plan=include_plan, cancel=query
+                ),
+                query_key=key,
+            )
+            query.check()
+            return result
+        except (StudioError, asyncio.CancelledError):
+            query.check()
+            raise
+
+    async def cancel_query(self, source_id: str, draft_id: str) -> None:
+        query = self._queries.get((source_id, draft_id))
+        if not query:
+            # The two HTTP requests may arrive out of order. Keep the marker in
+            # the bounded draft registry until expiry, without retaining SQL.
+            draft = self._drafts.get(draft_id)
+            if draft and draft.source_id == source_id:
+                self._drafts[draft_id] = DbDraft(
+                    id=draft_id, source_id=source_id, sql="", cancelled=True
+                )
+                return
+            raise NotFoundError("실행 중인 조회를 찾을 수 없습니다.")
+        if query.requested.is_set():
+            return
+        query.requested.set()
+        if waiter := self._waiting.get(query):
+            waiter.cancel()
+        else:
+            await asyncio.to_thread(query.interrupt)
 
     def start_export(
         self, source_id: str, draft_id: str, *, confirmed: bool, format: ExportFormat, folder: str

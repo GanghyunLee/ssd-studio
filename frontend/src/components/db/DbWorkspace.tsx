@@ -20,6 +20,8 @@ import { DbResultTable } from "./DbResultTable";
 import { StudioDock } from "../ui/StudioDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
+import { DbSqlEditor, useDbNames } from "./DbSqlEditor";
+import { useDbRecovery } from "./useDbRecovery";
 import { DbTabs, fitsResultBudget, useDbTabs } from "./DbTabs";
 import "./DbWorkspace.css";
 
@@ -53,6 +55,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const { api } = useStudioDeps();
   const [agentBody, setAgentBody] = useState<HTMLDivElement | null>(null);
   const [sources, setSources] = useState<DbSource[]>([]);
+  const recovery = useDbRecovery(sources);
   const [sourceId, setSourceId] = useState("");
   const [histories, setHistories] = useState<Record<string, DbHistoryItem[]>>({});
   const [loading, setLoading] = useState(false);
@@ -183,7 +186,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
           </div>
         </>, agentHost,
       )}
-      {ready && source && label ? <DbSourcePane key={source.id} workspace={chatWorkspace} source={source}
+      {ready && source && label ? <DbSourcePane key={source.id} recovery={recovery} workspace={chatWorkspace} source={source}
         onScope={(updated) => {
           setSources((current) => current.map((item) => item.id === source.id ? updated : item));
           setSourceId(updated.id);
@@ -205,10 +208,11 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 type DraftOperation = "draft" | "review" | "preview";
 type QueryOperation = DraftOperation | "execute" | "export" | "suggestedExport" | "scope";
 
-function DbSourcePane({ workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging, onScope,
+function DbSourcePane({ recovery, workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging, onScope,
   reportLock, markdown, onMarkdownChange, history, onHistory,
 }: {
   workspace: Workspace;
+  recovery: ReturnType<typeof useDbRecovery>;
   source: DbSource;
   label: string;
   provider: AgentProvider | undefined;
@@ -226,7 +230,17 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
 }) {
   const { api } = useStudioDeps();
   const [candidates, setCandidates] = useState<{ key: string; page: ColumnCandidates }>();
-  const model = useDbTabs();
+  const { remember, flush } = recovery;
+  const entry = recovery.get(source.id);
+  const enabled = entry?.enabled ?? !!source.tabs;
+  const model = useDbTabs(entry?.snapshot ?? source.tabs);
+  const { names, add } = useDbNames();
+  const [running, setRunning] = useState<{ id: string; start: number } | null>(null);
+  const snapshot = { sql: model.tabs.map((item) => item.sql), selected: model.tabs.indexOf(model.tab) };
+  useEffect(() => {
+    remember(source, { sql: model.tabs.map((item) => item.sql), selected: model.tabs.indexOf(model.tab) });
+  }, [remember, source, model.tabs, model.tab]);
+  useEffect(() => () => { void flush(source.id); }, [flush, source.id]);
   const { tab, update } = model;
   const { sql, draft, values, result, error } = tab;
   const others = model.tabs.flatMap((item) => item.id === tab.id || !item.result ? [] : [{
@@ -334,11 +348,12 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
     setConfirmation(null);
     update({ error: null, result: result && { ...result, previous: true } });
     const record = { sql: table === undefined ? sql : approved.input_sql ?? approved.sql, at: Date.now() };
+    setRunning({ id: approved.id, start: record.at });
     updateOperation("execute");
     try {
       const data = await api.executeDbDraft(source.id, approved.id, includePlan);
       if (fitsResultBudget([...others.map((other) => other.result), data])) {
-        update({ result: { draftId: approved.id, data, table, executedSql: approved.sql, edited: false } });
+        update({ result: { draftId: approved.id, data, table, executedSql: approved.sql, edited: false, elapsed: Date.now() - record.at } });
       } else {
         update({ error: new Error("조회는 성공했지만 결과 보관 한도를 넘었습니다. 다른 탭을 닫거나 조회 범위를 줄여 다시 실행하세요.") });
       }
@@ -347,6 +362,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
       update({ error: failure });
       onHistory({ ...record, success: false });
     } finally {
+      setRunning(null);
       updateOperation(null);
     }
   }
@@ -371,7 +387,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
   return (
     <>
       <StudioDock title="DB 탐색기" label="데이터베이스 탐색" inspector={(expanded) => <>
-          <DbSchemaPanel visible={active && expanded} sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
+          <DbSchemaPanel onNames={add} visible={active && expanded} sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
             candidates={candidates?.key === key ? candidates.page : undefined}
             scopeLocked={exportJob.busy} scoped={source.oracle_scoped}
             onScope={source.engine !== "oracle" ? undefined : async (edit) => {
@@ -400,29 +416,35 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
               </div>
             </header>
             <DbTabs model={model} locked={locked} active={active} />
-            {model.tabs.map((item) => <textarea key={item.id} hidden={item !== tab} ref={item === tab ? model.editor : null}
-              className="ss-textarea ss-db__sql" aria-label="SQL" spellCheck={false} maxLength={16000}
-              placeholder="SELECT … WHERE serial = :serial" title="파라미터 이름은 콜론(:) 뒤에 영문이나 _로 시작합니다."
-              value={item.sql} readOnly={locked || item !== tab}
-              onKeyDown={(event) => {
-                if (event.key === "Enter" && (event.ctrlKey || event.metaKey) &&
-                  !event.nativeEvent.isComposing && event.keyCode !== 229 && !event.repeat) {
-                  event.preventDefault();
-                  review();
-                }
-              }}
-              onChange={(event) => {
-                const input = event.target.value;
-                const names = new Set(parameterNames(input));
-                edit(input, Object.fromEntries(Object.entries(values).filter(([name]) => names.has(name))));
+            {model.tabs.map((item) => <DbSqlEditor key={item.id} editor={item === tab ? model.editor : null}
+              hidden={item !== tab} locked={locked} sql={item.sql} engine={source.engine} scoped={source.oracle_scoped}
+              names={names} onReview={review}
+              onEdit={(input) => {
+                const used = new Set(parameterNames(input));
+                edit(input, Object.fromEntries(Object.entries(values).filter(([name]) => used.has(name))));
               }} />)}
             <DbParameters key={`params-${tab.id}`} sql={sql} values={values} locked={locked} onChange={(next) => edit(sql, next)} />
+            <div className="ss-db__toolbar-actions ss-db__hint">
+              <label className="ss-db__plan-option">
+                <input type="checkbox" checked={enabled} disabled={locked}
+                  onChange={(e) => remember(source, snapshot, e.target.checked)} /> 재시작 후 탭 복원
+              </label>
+              <span>SQL 원문 평문 저장 · 입력 파라미터 및 결과 제외</span>
+              {entry?.status === "pending" && <span>저장 중…</span>}
+              {entry?.status === "saved" && <span>저장됨</span>}
+              {entry?.status === "conflict" && <span role="alert">저장본과 달라 자동 저장이 중지되었습니다.
+                <Button size="sm" disabled={locked} onClick={() => remember(source, snapshot, true)}>현재 탭으로 덮어쓰기</Button>
+              </span>}
+              {entry?.status === "failed" && <span role="alert">저장 변경 실패 · 소스 목록 새로 고침으로 저장 상태를 확인하세요.
+                <Button size="sm" onClick={() => remember(source, snapshot, enabled)}>다시 시도</Button>
+              </span>}
+            </div>
             <div className="ss-db__editor-footer">
               <span className="ss-db__hint" role="status">
-                {operation === "execute" ? "조회 실행 중…" : operation === "draft" ? "에이전트 초안 불러오는 중…"
+                {running ? <QueryProgress start={running.start} onCancel={() => api.cancelDbQuery(source.id, running.id)} /> : operation === "draft" ? "에이전트 초안 불러오는 중…"
                   : operation === "preview" ? "미리보기 SQL 검증 중…"
                   : operation === "review" ? "SQL 검증 중…" : draft ? "검증된 SQL 초안"
-                  : model.tabs.length > 1 || sql.trim() || result ? "소스 변경 시 SQL 탭 초기화" : null}
+                  : "자동 완성 Ctrl+Space · 실행 검토 Ctrl+Enter"}
               </span>
               <div className="ss-db__toolbar-actions">
                 <Button icon={<Download size={15} aria-hidden />} disabled={locked || !sql.trim() || exportJob.busy}
@@ -436,7 +458,7 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
           <DbExportProgress {...exportJob} />
           {result?.previous && <p role="status" className="ss-db__warning">이전 조회 결과를 표시하고 있습니다.</p>}
           {result?.table && <p className="ss-db__hint ss-db__confirmation-source">{result.table} 미리보기 · 최대 50행</p>}
-          {result && <DbResultTable key={result.draftId} result={result.data} previewTable={result.table}
+          {result && <DbResultTable key={result.draftId} result={result.data} elapsed={result.elapsed} previewTable={result.table}
             active={active} executedSql={result.executedSql} edited={result.edited}
             others={others} />}
         </div>
@@ -465,6 +487,22 @@ function DbSourcePane({ workspace, source, label, provider, active, agentActive,
         }} />, agentHost)}
     </>
   );
+}
+
+function QueryProgress({ start, onCancel }: { start: number; onCancel: () => Promise<void> }) {
+  const [seconds, setSeconds] = useState(0);
+  const [state, setState] = useState<"running" | "cancelling" | "failed">("running");
+  useEffect(() => {
+    const timer = window.setInterval(() => setSeconds(Math.floor((Date.now() - start) / 1000)), 1000);
+    return () => window.clearInterval(timer);
+  }, [start]);
+  return <>
+    {state === "cancelling" ? "취소 요청 중 · 연결 정리 대기" : state === "failed" ? "취소 요청 실패" : "조회 실행 중…"} {seconds}초{" "}
+    <Button size="sm" disabled={state === "cancelling"} onClick={() => {
+      setState("cancelling");
+      void onCancel().catch(() => setState("failed"));
+    }}>조회 취소</Button>
+  </>;
 }
 
 function DbConversation({ workspace, provider, active, runtimeBusy, onActivity, db, pickerProps }: {

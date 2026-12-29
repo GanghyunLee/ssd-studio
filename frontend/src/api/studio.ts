@@ -125,7 +125,14 @@ export interface DbFavorite {
   sql: string;
 }
 
+export interface DbTabSnapshot {
+  sql: string[];
+  selected: number;
+}
+
 export interface DbSource {
+  tabs?: DbTabSnapshot;
+  tab_generation?: number;
   id: string;
   credential_status: "saved" | "session" | "missing";
   oracle_scoped?: boolean;
@@ -136,7 +143,7 @@ export interface DbSource {
 
 export interface OracleSelection { owner: string; tables: string[] | null }
 
-export interface DbSourceSettings extends Omit<DbSource, "id" | "credential_status" | "oracle_scoped"> {
+export interface DbSourceSettings extends Omit<DbSource, "id" | "credential_status" | "oracle_scoped" | "tabs" | "tab_generation"> {
   oracle_sid?: boolean;
   oracle_scope?: OracleSelection[];
   host: string;
@@ -352,6 +359,10 @@ export function createStudioApi(http: HttpClient) {
     cancelDbExport: (id: string) => http.post<DbExportStatus>(`/db/exports/${seg(id)}/cancel`, {}),
     openDbExport: (id: string, app: "default" | "explorer") =>
       http.post<void>(`/db/exports/${seg(id)}/open`, { app }),
+    saveDbTabs: (id: string, tabs: DbTabSnapshot | null, generation: number | null) =>
+      http.put<{ generation: number }>(`/db/sources/${seg(id)}/tabs`, { tabs, generation }),
+    cancelDbQuery: (sourceId: string, draftId: string) =>
+      http.post<void>(`/db/execute/${seg(draftId)}/cancel`, { source_id: sourceId }),
     executeDbDraft: (sourceId: string, draftId: string, includePlan = false) =>
       http.post<DbResult>("/db/execute", {
         source_id: sourceId, draft_id: draftId, confirmed: true, ...(includePlan && { include_plan: true }),

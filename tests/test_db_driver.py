@@ -1,6 +1,7 @@
 import asyncio
 import socket
 import ssl
+from collections.abc import Iterator
 from types import SimpleNamespace
 from unittest.mock import AsyncMock, MagicMock, call, patch
 
@@ -671,7 +672,17 @@ def test_plan_uses_just_approved_query_on_same_connection(engine: DbEngine) -> N
         plan_rows = (
             iter([("SCAN",)])
             if engine == "mysql"
-            else iter([("other text",), ("| Id | Operation |",), ("|  0 | SELECT STATEMENT |",)])
+            else iter(
+                [
+                    ("| 0 | private SQL |",),
+                    ("  | Id | Operation | Name | Rows |",),
+                    ("------------------------",),
+                    ("  |  0 | SELECT STATEMENT | | 2 |",),
+                    ("|- *1 |   TABLE ACCESS FULL | A|B | 2 |",),
+                    ("------------------------",),
+                    ("| 2 | private diagnostics |",),
+                ]
+            )
         )
         cursor.__iter__.side_effect = lambda: (
             main_rows if cursor.execute.call_args == call(sql) else plan_rows
@@ -685,7 +696,50 @@ def test_plan_uses_just_approved_query_on_same_connection(engine: DbEngine) -> N
             assert plan_sql == "EXPLAIN " + sql and result.plan.rows == [["SCAN"]]
         else:
             assert "SYS.DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL," in plan_sql
-            assert result.plan.rows == [["|  0 | SELECT STATEMENT |"]]
+            assert result.plan.columns == ["Id", "Operation", "Name", "Rows"]
+            assert result.plan.rows == [
+                ["0", " SELECT STATEMENT", "", "2"],
+                ["- *1", "   TABLE ACCESS FULL", "A|B", "2"],
+            ]
+
+
+@pytest.mark.parametrize("failure", ["drain", "execute", "fetch", "error_packet"])
+def test_mysql_lost_connection_during_explain_keeps_completed_rows(failure: str) -> None:
+    sql = driver.validate_sql("mysql", "SELECT id FROM orders")
+    with patch.object(driver, "_connect") as connect:
+        connection = connect.return_value
+        connection.open = True
+        connection.rollback.side_effect = RuntimeError("lost connection")
+        cursor = connection.cursor.return_value
+        cursor.description = [("id",)]
+        cursor._result.unbuffered_active = True
+
+        def disconnect() -> None:
+            connection.open = failure == "error_packet"
+            raise RuntimeError("lost connection")
+
+        def close() -> None:
+            if cursor._result.unbuffered_active:
+                raise RuntimeError("cannot drain a disconnected cursor")
+
+        def rows() -> Iterator[tuple[int]]:
+            if cursor.__iter__.call_count == 1:
+                yield (12,)
+            elif failure == "drain" or cursor.__iter__.call_count == 3:
+                disconnect()
+
+        def run(statement: str) -> None:
+            if failure in ("execute", "error_packet") and statement.startswith("EXPLAIN "):
+                disconnect()
+
+        cursor.close.side_effect = close
+        cursor.__iter__.side_effect = rows
+        cursor.execute.side_effect = run
+        result = driver.execute_query(source("mysql"), network(), sql, include_plan=True)
+        assert result.rows == [["12"]] and result.plan is None and result.plan_error
+        cursor.close.assert_called_once()
+        connection.rollback.assert_not_called()
+        connection.close.assert_called_once()
 
 
 @pytest.mark.parametrize("diagnostics_as_data", [True, False])
@@ -697,7 +751,7 @@ def test_oracle_plan_denied_preserves_results_and_redacts_diagnostics(
         cursor = connect.return_value.cursor.return_value
         cursor.description = [("id",)]
         cursor.fetchmany.return_value = [("ORDERS", "ID")]
-        cursor.__iter__.side_effect = [iter([(12,)]), iter([("ORA-xxxxx password1",)])]
+        cursor.__iter__.side_effect = [iter([(12,)]), iter([("| 1 | ORA-xxxxx password1 |",)])]
         if not diagnostics_as_data:
             cursor.execute.side_effect = [None, None, None, Exception("ORA-xxxxx password1")]
         result = driver.execute_query(source("oracle"), network(), sql, include_plan=True)
@@ -797,3 +851,23 @@ def test_oracle_dual_is_only_for_constants() -> None:
     for sql in ("SELECT no_arg FROM dual", "SELECT * FROM SYS.DUAL"):
         with pytest.raises(InvalidRequestError):
             driver.validate_sql("oracle", sql)
+
+
+@pytest.mark.parametrize(
+    ("message", "hint"),
+    [
+        ("User has no SELECT privilege on V$SESSION", "권한이 부족"),
+        ("cannot fetch plan for SQL_ID", "직전 커서의 계획을 찾지"),
+    ],
+)
+def test_oracle_plan_diagnostics_are_classified_without_echo(message: str, hint: str) -> None:
+    sql = driver.validate_sql("oracle", "SELECT id FROM orders")
+    with patch.object(driver, "_connect") as connect:
+        cursor = connect.return_value.cursor.return_value
+        cursor.description = [("id",)]
+        cursor.fetchmany.return_value = [("ORDERS", "ID")]
+        cursor.__iter__.side_effect = [iter([(12,)]), iter([(message + " secret",)])]
+        result = driver.execute_query(source("oracle"), network(), sql, include_plan=True)
+        assert result.rows == [["12"]] and result.plan is None
+        assert hint in (result.plan_error or "")
+        assert "secret" not in result.model_dump_json()

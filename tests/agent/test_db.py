@@ -16,7 +16,7 @@ from pydantic import SecretStr, ValidationError
 from ssd_studio.agent import network
 from ssd_studio.agent.db import DbPlan, DbTool
 from ssd_studio.agent.prompt import db_system_prompt
-from ssd_studio.errors import UnavailableError
+from ssd_studio.errors import ConflictError, UnavailableError
 from ssd_studio.services import db_driver, path_open
 from ssd_studio.services.credentials import DbCredentials
 from ssd_studio.services.db import DbService
@@ -1395,6 +1395,8 @@ async def test_disconnected_query_keeps_source_pinned_until_driver_closes(
             with pytest.raises(asyncio.CancelledError):
                 await query
             assert studio.app.state.db_hub.has_active_work
+            url = f"{API}/execute/{draft['id']}/cancel"
+            assert (await client.post(url, json={"source_id": key})).status_code == 204
             assert (await client.delete(f"{API}/sources/{key}")).status_code == 409
             edited = await client.put(f"{SOURCES}/{key}", json={**SOURCE, "port": 3307})
             assert edited.status_code == 409
@@ -1403,6 +1405,7 @@ async def test_disconnected_query_keeps_source_pinned_until_driver_closes(
         async with asyncio.timeout(5):
             while studio.app.state.db_hub.has_active_work:  # noqa: ASYNC110 - public busy flag
                 await asyncio.sleep(0.01)
+        assert (await client.post(url, json={"source_id": key})).status_code == 404
         assert (await client.delete(f"{API}/sources/{key}")).status_code == 204
         assert await _register(client) != key
 
@@ -1427,3 +1430,121 @@ def test_system_environment_bypass_and_ca(monkeypatch: pytest.MonkeyPatch) -> No
     assert network.db_network(source).ssl_context is context
     context.load_default_certs.assert_called_once()
     context.load_verify_locations.assert_called_once_with(cafile=pem)
+
+
+async def test_db_tab_recovery_is_opt_in_and_bound_to_source_revision(world: World) -> None:
+    tabs = {"sql": [SQL, "select :id from orders"], "selected": 1}
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client)
+        url = f"{SOURCES}/{key}/tabs"
+        assert "tabs" not in (await client.get(SOURCES)).json()[0]
+        enable = {"tabs": tabs, "generation": None}
+        for invalid in [dict(tabs, selected=2), dict(tabs, sql=[""] * 9), dict(tabs, values={})]:
+            assert (await client.put(url, json={**enable, "tabs": invalid})).status_code == 422
+        generation = (await client.put(url, json=enable)).raise_for_status().json()["generation"]
+        assert generation == 1
+    async with running_studio(world) as studio, studio.client() as client:
+        saved = (await client.get(SOURCES)).json()[0]
+        assert saved["tabs"] == tabs and saved["credential_status"] == "saved"
+        assert saved["tab_generation"] == generation
+        assert (await client.put(f"{SOURCES}/{key}", json=SOURCE)).json() == saved
+        edit = {"tabs": tabs, "generation": generation}
+        updated = (await client.put(url, json=edit)).json()["generation"]
+        assert updated == generation + 1
+        assert (await client.put(url, json=edit)).status_code == 409
+        assert (await client.put(url, json=enable)).status_code == 409
+        edit["generation"] = updated
+        disable = {"tabs": None, "generation": updated}
+        disabled = (await client.put(url, json=disable)).json()["generation"]
+        assert disabled == updated + 1
+        assert (await client.put(url, json=edit)).status_code == 409
+        assert (await client.put(url, json=enable)).status_code == 409
+        cleared = (await client.get(SOURCES)).json()[0]
+        assert "tabs" not in cleared and cleared["tab_generation"] == disabled
+        resume = {**enable, "generation": disabled}
+        assert (await client.put(url, json=resume)).json()["generation"] == disabled + 1
+        assert (await client.put(url, json=disable)).status_code == 409
+        assert (await client.put(url, json=edit)).status_code == 409
+        (await client.put(f"{SOURCES}/{key}", json={**SOURCE, "port": 3307})).raise_for_status()
+        assert "tabs" not in (await client.get(SOURCES)).json()[0]
+        assert (await client.put(url, json=enable)).status_code == 404
+
+
+@pytest.mark.parametrize("engine", ["mysql", "oracle"])
+async def test_cancel_only_matching_execution_and_wait_for_cleanup(
+    world: World, monkeypatch: pytest.MonkeyPatch, engine: str
+) -> None:
+    started, interrupted, release = Event(), Event(), Event()
+    connection = MagicMock()
+    cursor = connection.cursor.return_value
+    cursor.fetchmany.return_value = [("ORDERS", "ID"), ("ORDERS", "QTY")]
+
+    def run(sql: str, *args: object) -> None:
+        if sql.startswith("SELECT id"):
+            started.set()
+            assert interrupted.wait(5)
+            raise RuntimeError("private failure")
+
+    connection.cancel.side_effect = interrupted.set
+    connection._sock.shutdown.side_effect = lambda how: interrupted.set()
+    connection.close.side_effect = lambda: release.wait(5)
+    cursor.execute.side_effect = run
+    monkeypatch.setattr(db_driver, "_connect", Mock(return_value=connection))
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client, {**SOURCE, "engine": engine})
+        draft = (await client.post(f"{API}/drafts", json={"source_id": key, "sql": SQL})).json()
+        url = f"{API}/execute/{draft['id']}/cancel"
+        target = {"source_id": key}
+        query = asyncio.create_task(
+            client.post(
+                f"{API}/execute", json={**target, "draft_id": draft["id"], "confirmed": True}
+            )
+        )
+        try:
+            assert await asyncio.to_thread(started.wait, 5)
+            assert (await client.post(url, json={"source_id": "wrong"})).status_code == 404
+            assert not interrupted.is_set()
+            assert (await client.post(url, json=target)).status_code == 204
+            assert interrupted.is_set() and not query.done()
+            assert (await client.delete(f"{SOURCES}/{key}")).status_code == 409
+        finally:
+            release.set()
+        result = await query
+        assert result.status_code == 409 and "db_query_cancelled" in result.text
+        assert "private failure" not in result.text
+        assert (await client.post(url, json=target)).status_code == 404
+        connection.close.assert_called_once()
+
+
+async def test_cancel_before_execute_blocks_only_the_matching_draft(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    execute = Mock()
+    monkeypatch.setattr(db_driver, "execute_query", execute)
+    async with running_studio(world) as studio, studio.client() as client:
+        key = await _register(client)
+        draft = (await client.post(f"{API}/drafts", json={"source_id": key, "sql": SQL})).json()
+        url = f"{API}/execute/{draft['id']}/cancel"
+        assert (await client.post(url, json={"source_id": "wrong"})).status_code == 404
+        assert (await client.get(f"{API}/drafts/{draft['id']}")).is_success
+        assert (await client.post(url, json={"source_id": key})).status_code == 204
+        body = {"source_id": key, "draft_id": draft["id"], "confirmed": True}
+        result = await client.post(f"{API}/execute", json=body)
+        assert result.status_code == 409 and "db_query_cancelled" in result.text
+        execute.assert_not_called()
+
+
+async def test_cancel_queued_query_never_opens_connection(world: World) -> None:
+    network = Mock()
+    db = DbService(network, world.services.state)
+    key = db.register(DbSourceInput.model_validate(SOURCE)).id
+    draft = await db.draft(key, SQL)
+    db._slots = asyncio.Semaphore(0)
+    task = asyncio.create_task(db.execute(key, draft.id, confirmed=True))
+    await asyncio.sleep(0)
+    await db.cancel_query(key, draft.id)
+    with pytest.raises(ConflictError) as error:
+        await asyncio.wait_for(task, 2)
+    assert error.value.code == "db_query_cancelled"
+    assert not db.has_active_work
+    network.assert_not_called()

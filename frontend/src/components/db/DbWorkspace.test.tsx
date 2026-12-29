@@ -1,4 +1,4 @@
-import { act, fireEvent, renderHook, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, render, renderHook, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
@@ -6,6 +6,7 @@ import { useAgentProviders } from "../../state/catalog";
 import { jsonResponse, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { fitsResultBudget, useDbTabs } from "./DbTabs";
 import { DbWorkspace } from "./DbWorkspace";
+import { DbSqlEditor } from "./DbSqlEditor";
 
 const base = "/api/studio/db";
 const first = { id: "sales", name: "Sales", engine: "mysql", tls: true, credential_status: "saved" };
@@ -531,6 +532,143 @@ describe("DB Studio", () => {
       engine: "oracle", database: "orders", port: 1621, oracle_sid: true, tls: false,
     });
   });
+
+it("completes keywords and inspected table names locally while keeping literals intact", async () => {
+  const user = userEvent.setup();
+  const { calls } = renderStudio(<DbHarness />, { routes: previewRoutes });
+  await selectSource(user);
+  await user.click(screen.getByRole("button", { name: "테이블 불러오기" }));
+  await screen.findByRole("button", { name: "ORDERS" });
+  const sql = screen.getByRole("textbox", { name: "SQL" });
+  await user.type(sql, "sel{Tab} * FROM or{Tab}");
+  expect(sql).toHaveValue("SELECT * FROM `ORDERS`");
+  await user.keyboard(" WHERE name = 'sel");
+  expect(screen.queryByRole("listbox")).toBeNull();
+  expect(calls.filter(({ path }) => path.endsWith("/schema"))).toHaveLength(1);
+  expect(calls.some(({ path }) => path.endsWith("/execute"))).toBe(false);
+});
+
+it("completes the exact quoted Oracle owner with spaces around the separator", async () => {
+  const user = userEvent.setup();
+  const names = { current: { tables: ["SALES EAST.OTHER", "Sales East.ORDERS"], columns: ["ORIGINAL"] } };
+  function Editor() {
+    const [sql, edit] = useState('SELECT * FROM "Sales East" . ');
+    return <DbSqlEditor editor={null} hidden={false} locked={false} sql={sql} engine="oracle" scoped
+      names={names} onEdit={edit} onReview={() => undefined} />;
+  }
+  render(<Editor />);
+  const sql = screen.getByRole("textbox", { name: "SQL" });
+  await user.type(sql, "OR{Tab}");
+  expect(sql).toHaveValue('SELECT * FROM "Sales East" . "ORDERS"');
+});
+
+it("restores selected SQL without values and only persists tabs on opt-in", async () => {
+  const user = userEvent.setup();
+  const tabs = { sql: ["SELECT 1", "SELECT :serial"], selected: 1 };
+  const { calls } = renderStudio(<DbHarness />, { routes: {
+    ...previewRoutes, [`GET ${base}/sources`]: [{ ...first, tabs, tab_generation: 1 }, second],
+    [`PUT ${base}/sources/sales/tabs`]: ({ body }: { body: { tabs: unknown } }) => ({
+      generation: body.tabs ? 3 : 2,
+    }),
+  } });
+  const picker = await selectSource(user);
+  const editor = () => screen.getByRole("textbox", { name: "SQL" });
+  expect(editor()).toHaveValue("SELECT :serial");
+  await user.type(screen.getByLabelText(":serial 값"), "secret");
+  const restore = screen.getByLabelText("재시작 후 탭 복원");
+  await user.click(restore);
+  await user.selectOptions(picker, second.id);
+  expect(editor()).toHaveValue("");
+  await user.type(editor(), "SELECT 2");
+  await user.selectOptions(picker, first.id);
+  expect(editor()).toHaveValue("SELECT :serial");
+  expect(screen.getByLabelText(":serial 값")).toHaveValue("");
+  await user.click(screen.getByLabelText("재시작 후 탭 복원"));
+  await screen.findByText("저장됨");
+  // Even if a list response from before both writes arrives now, the latest version wins.
+  await user.click(screen.getByRole("button", { name: "소스 목록 새로 고침" }));
+  await user.type(editor(), " ");
+  await user.selectOptions(picker, second.id);
+  expect(calls.filter(({ path }) => path.endsWith("/tabs")).map(({ body }) => body)).toEqual([
+    { tabs: null, generation: 1 }, { tabs, generation: 2 },
+    { tabs: { ...tabs, sql: ["SELECT 1", "SELECT :serial "] }, generation: 3 },
+  ]);
+  expect(editor()).toHaveValue("SELECT 2");
+});
+
+it.each(["during", "after"])("keeps local SQL when refreshed %s a conflicting save", async (timing) => {
+  const user = userEvent.setup();
+  let version = "initial";
+  let finish!: () => void;
+  const pending = new Promise<void>((resolve) => { finish = resolve; });
+  const { calls } = renderStudio(<DbHarness />, { routes: {
+    ...previewRoutes,
+    [`GET ${base}/sources`]: () => [{
+      ...first, tabs: { sql: ["SELECT 1"], selected: 0 }, tab_generation: version === "initial" ? 1 : 2,
+    }, { ...second, name: version }],
+    [`PUT ${base}/sources/sales/tabs`]: async () => {
+      if (version === "initial") {
+        await pending;
+        throw new Error("conflict");
+      }
+      return { generation: 3 };
+    },
+  } });
+  const picker = await selectSource(user);
+  const editor = () => screen.getByRole("textbox", { name: "SQL" });
+  await user.type(editor(), "2");
+  await user.selectOptions(picker, second.id);
+  await user.selectOptions(picker, first.id);
+  if (timing === "after") {
+    finish();
+    await screen.findByText(/저장 변경 실패/);
+  }
+  version = "remote";
+  await user.click(screen.getByRole("button", { name: "소스 목록 새로 고침" }));
+  await within(picker).findByRole("option", { name: /remote/ });
+  finish();
+  const replace = await screen.findByRole("button", { name: "현재 탭으로 덮어쓰기" });
+  expect(editor()).toHaveValue("SELECT 12");
+  await user.type(editor(), "3");
+  await user.click(replace);
+  await screen.findByText("저장됨");
+  expect(calls.filter(({ path }) => path.endsWith("/tabs")).map(({ body }) => body)).toEqual([
+    { tabs: { sql: ["SELECT 12"], selected: 0 }, generation: 1 },
+    { tabs: { sql: ["SELECT 123"], selected: 0 }, generation: 2 },
+  ]);
+});
+
+it("waits for query cancellation cleanup and keeps previous rows", async () => {
+  const user = userEvent.setup();
+  let finish!: () => void;
+  const wait = new Promise<void>((resolve) => { finish = resolve; });
+  let count = 0;
+  const { calls } = renderStudio(<DbHarness />, { routes: {
+    ...previewRoutes,
+    [`POST ${base}/drafts`]: () => ({ id: "q" + ++count, source_id: first.id, sql: "SELECT 1" }),
+    [`POST ${base}/execute`]: async () => {
+      if (count === 1) return { columns: ["name"], rows: [["previous"]], truncated: false };
+      await wait;
+      return jsonResponse({ error: { code: "db_query_cancelled", message: "조회를 취소했습니다." } }, 409);
+    },
+    [`POST ${base}/execute/q2/cancel`]: null,
+  } });
+  const picker = await selectSource(user);
+  await user.type(screen.getByRole("textbox", { name: "SQL" }), "SELECT 1");
+  const click = async (name: string) => user.click(await screen.findByRole("button", { name }));
+  await click("실행 검토");
+  await click("조회 실행");
+  await screen.findByText("previous");
+  await click("실행 검토");
+  await click("조회 실행");
+  await click("조회 취소");
+  expect(picker).toBeDisabled();
+  expect(calls.find(({ path }) => path.endsWith("/q2/cancel"))?.body).toEqual({ source_id: first.id });
+  act(() => finish());
+  expect(await screen.findByRole("alert")).toHaveTextContent("조회를 취소했습니다.");
+  expect(screen.getByText("previous")).toBeVisible();
+  expect(picker).toBeEnabled();
+});
 
   it("tests and registers a TLS source with the engine port and no Workspace", async () => {
     const user = userEvent.setup();

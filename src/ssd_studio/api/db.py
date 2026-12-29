@@ -18,6 +18,7 @@ from ssd_studio.services.db_models import (
     DbSourceEdit,
     DbSourceInput,
     DbSourceSettings,
+    DbTabSnapshot,
     OracleName,
 )
 
@@ -25,6 +26,12 @@ from ssd_studio.services.db_models import (
 class _Target(BaseModel):
     model_config = ConfigDict(extra="forbid")
     source_id: str
+
+
+class _Tabs(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    tabs: DbTabSnapshot | None
+    generation: int | None = Field(ge=1, strict=True)
 
 
 class _Catalog(_Target):
@@ -102,6 +109,10 @@ def db_router(db: DbService) -> APIRouter:
         db.remove(source_id)
         return Response(status_code=204)
 
+    @router.put("/sources/{source_id}/tabs")
+    async def save_tabs(source_id: str, body: _Tabs) -> dict[str, int]:
+        return {"generation": db.save_tabs(source_id, body.tabs, body.generation)}
+
     @router.get("/sources/{source_id}/favorites")
     async def favorites(source_id: str, response: Response) -> list[DbFavorite]:
         response.headers["Cache-Control"] = "no-store"
@@ -166,6 +177,11 @@ def db_router(db: DbService) -> APIRouter:
         return await db.execute(
             body.source_id, body.draft_id, confirmed=body.confirmed, include_plan=body.include_plan
         )
+
+    @router.post("/execute/{draft_id}/cancel", status_code=204)
+    async def cancel_query(draft_id: str, body: _Target) -> Response:
+        await db.cancel_query(body.source_id, draft_id)
+        return Response(status_code=204)
 
     @router.post("/export-drafts")
     async def export_draft(body: _Draft) -> DbDraft:

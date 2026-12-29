@@ -6,16 +6,17 @@ import socket
 import ssl
 from base64 import b64encode
 from collections.abc import Callable, Iterator
-from contextlib import closing, contextmanager
+from contextlib import closing, contextmanager, nullcontext, suppress
 from itertools import groupby
 from operator import itemgetter
+from threading import Event, Lock
 from typing import Any, Literal
 from urllib.parse import SplitResult, unquote, urlsplit
 
 import oracledb
 import pymysql
 
-from ssd_studio.errors import InvalidRequestError, StudioError, UnavailableError
+from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError, UnavailableError
 from ssd_studio.services import db_oracle as ora
 from ssd_studio.services.db_models import (
     DbCatalog,
@@ -137,8 +138,53 @@ def _connect(
     )
 
 
+class QueryCancellation:
+    """Only interrupt the private connection while its worker owns the query."""
+
+    def __init__(self) -> None:
+        self.requested = Event()
+        self._lock = Lock()
+        self._interrupt: Callable[[], None] | None = None
+
+    def check(self) -> None:
+        if self.requested.is_set():
+            raise ConflictError("조회를 취소했습니다.", code="db_query_cancelled")
+
+    def interrupt(self) -> None:
+        with self._lock:
+            if self._interrupt:
+                # Even if already closed, the worker still checks the flag.
+                with suppress(Exception):
+                    self._interrupt()
+
+    @contextmanager
+    def bind(self, connection: Any, engine: str) -> Iterator[None]:
+        with self._lock:
+            self.check()
+            if engine == "oracle":
+                self._interrupt = connection.cancel
+            else:
+                # PyMySQL has no per-query cancel API. Do not issue KILL on another session.
+                self._interrupt = lambda: connection._sock.shutdown(socket.SHUT_RDWR)
+        try:
+            yield
+        finally:
+            with self._lock:
+                self._interrupt = None
+
+
+class _DiscardAfterExplain(Exception):
+    """The SELECT is complete, but the optional EXPLAIN left the session unsafe to reuse."""
+
+
 @contextmanager
-def _cursor(source: DbSourceInput, network: DbNetwork, *, export: bool = False) -> Iterator[Any]:
+def _cursor(
+    source: DbSourceInput,
+    network: DbNetwork,
+    *,
+    export: bool = False,
+    cancel: QueryCancellation | None = None,
+) -> Iterator[Any]:
     timeout = _EXPORT_CALL_TIMEOUT if export else _CALL_TIMEOUT
     abandon = False
     try:
@@ -146,7 +192,9 @@ def _cursor(source: DbSourceInput, network: DbNetwork, *, export: bool = False) 
             try:
                 if source.engine == "oracle":
                     connection.call_timeout = timeout * 1000
-                with closing(connection.cursor()) as cursor:
+                # SSCursor.close can drain rows past the display limit. Keep it interruptible.
+                binding = cancel.bind(connection, source.engine) if cancel else nullcontext()
+                with binding, closing(connection.cursor()) as cursor:
                     if source.engine == "mysql":
                         if not export:
                             cursor.execute(
@@ -157,17 +205,24 @@ def _cursor(source: DbSourceInput, network: DbNetwork, *, export: bool = False) 
                         cursor.execute("SET TRANSACTION READ ONLY")
                     try:
                         yield cursor
+                    except _DiscardAfterExplain:
+                        # A server error may precede socket loss. Avoid both drain and rollback.
+                        abandon = True
                     except BaseException:
-                        if export and source.engine == "mysql":
-                            # SSCursor.close and rollback otherwise drain every remaining row.
-                            # Discard this private connection and let disconnect roll it back.
+                        if source.engine == "mysql" and (
+                            export or (cancel and cancel.requested.is_set())
+                        ):
                             abandon = True
+                        raise
+                    finally:
+                        # SSCursor.close drains even after a failed EXPLAIN fetch.
+                        # A discarded or disconnected session cannot supply more packets.
+                        if source.engine == "mysql" and (abandon or not connection.open):
                             result = getattr(cursor, "_result", None)
                             if result is not None:
                                 result.unbuffered_active = False
-                        raise
             finally:
-                if not abandon:
+                if not abandon and (source.engine != "mysql" or connection.open):
                     connection.rollback()
     except StudioError:
         raise
@@ -767,12 +822,14 @@ def _cell(value: Any) -> str | None:
     return str(value)
 
 
-def _read_grid(cursor: Any) -> DbGrid:
+def _read_grid(cursor: Any, cancel: QueryCancellation | None = None) -> DbGrid:
     if not cursor.description or len(cursor.description) > 256:
         raise InvalidRequestError("표시할 열을 1~256개로 지정하세요.")
     result = DbGrid(columns=[col[0] for col in cursor.description], rows=[])
     remaining = _MAX_CHARS
     for record in cursor:
+        if cancel:
+            cancel.check()
         if len(result.rows) >= MAX_ROWS:
             result.truncated = True
             break
@@ -789,26 +846,74 @@ def _read_grid(cursor: Any) -> DbGrid:
     return result
 
 
-def _read_plan(cursor: Any, source: DbSourceInput, sql: str) -> DbGrid:
+class _PlanUnavailable(Exception):
+    """Fixed messages only. Never forward Oracle's diagnostic rows to the UI."""
+
+
+def _read_plan(
+    cursor: Any, source: DbSourceInput, sql: str, cancel: QueryCancellation | None
+) -> DbGrid:
     if source.engine == "mysql":
         # Exhaust an unbuffered result before issuing EXPLAIN on the same connection.
         for _ in cursor:
-            pass
+            if cancel:
+                cancel.check()
+        if cancel:
+            cancel.check()
         cursor.execute("EXPLAIN " + sql)
-        plan = _read_grid(cursor)
+        plan = _read_grid(cursor, cancel)
     else:
         # The session is fresh. NULL selects its immediately preceding statement.
         # DISPLAY_CURSOR can return diagnostics as data when privileges are missing.
+        if cancel:
+            cancel.check()
         cursor.execute(
             "SELECT PLAN_TABLE_OUTPUT FROM TABLE("
             "SYS.DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'BASIC +ROWS +COST'))"
         )
-        plan = _read_grid(cursor)
-        for row in plan.rows:
-            if re.match(r"^\| *Id *\|", row[0] or "", re.IGNORECASE):
-                plan.columns = [row[0] or "PLAN_TABLE_OUTPUT"]
+        plan = _read_grid(cursor, cancel)
+        # Keep only the plan table. Oracle also returns SQL and diagnostics
+        # as free text, and adaptive plans mark inactive steps with '-'.
+        lines = [(row[0] or "").strip() for row in plan.rows]
+        plan.rows = []
+        output = iter(lines)
+        for line in output:
+            if re.fullmatch(r"\|\s*Id\s*\|\s*Operation\s*\|(?:.*\|)?", line, re.I):
+                plan.columns = [name.strip() for name in line[1:-1].split("|")]
                 break
-        plan.rows = [row for row in plan.rows if re.match(r"^\|[ *]*\d+ *\|", row[0] or "")]
+        for line in output:
+            if not plan.rows and re.fullmatch(r"-+", line):
+                continue
+            if not re.match(r"^\|[\s*\-+]*\d+\s*\|", line):
+                break
+            fields = line[1:-1].split("|")
+            # Quoted object names may contain pipes. Count the trailing metrics from the right.
+            if len(fields) > len(plan.columns) and "Name" in plan.columns:
+                name = plan.columns.index("Name")
+                end = name + 1 + len(fields) - len(plan.columns)
+                fields[name:end] = ["|".join(fields[name:end])]
+            if not line.endswith("|") or len(fields) != len(plan.columns):
+                raise UnavailableError("계획 열을 확인할 수 없습니다.")
+            plan.rows.append(
+                [value.rstrip() if i == 1 else value.strip() for i, value in enumerate(fields)]
+            )
+        if not plan.rows:
+            if any(
+                re.search(r"no select privilege|insufficient privileges|ORA-01031", line, re.I)
+                for line in lines
+            ):
+                raise _PlanUnavailable(
+                    "Oracle 실행 계획 조회 권한이 부족합니다. DBMS_XPLAN 실행 권한과 "
+                    "V$SESSION, V$SQL, V$SQL_PLAN, V$SQL_PLAN_STATISTICS_ALL 권한을 확인하세요."
+                )
+            if any(
+                re.search(r"cannot fetch plan|could not be found|no longer in", line, re.I)
+                for line in lines
+            ):
+                raise _PlanUnavailable(
+                    "Oracle에서 직전 커서의 계획을 찾지 못했습니다. "
+                    "커서가 공유 풀에서 제거되었을 수 있습니다."
+                )
     if not plan.rows:
         raise UnavailableError("실행 계획을 확인할 수 없습니다.")
     return plan
@@ -850,23 +955,45 @@ def export_cursor(source: DbSourceInput, network: DbNetwork, sql: str) -> Iterat
 
 
 def execute_query(
-    source: DbSourceInput, network: DbNetwork, sql: str, *, include_plan: bool = False
+    source: DbSourceInput,
+    network: DbNetwork,
+    sql: str,
+    *,
+    include_plan: bool = False,
+    cancel: QueryCancellation | None = None,
 ) -> DbResult:
     if validate_sql(source.engine, sql, oracle_scope=source.oracle_scope) != sql:
         raise InvalidRequestError("검증된 SQL 초안을 다시 확인하세요.")
-    with _cursor(source, network) as cursor:
+    if cancel:
+        cancel.check()
+    with _cursor(source, network, cancel=cancel) as cursor:
         if source.engine == "oracle":
             check_oracle_references(
                 sql,
                 lambda names: _oracle_columns(cursor, names, source.oracle_scope),
                 source.oracle_scope,
             )
+        if cancel:
+            cancel.check()
         cursor.execute(sql)
-        grid = _read_grid(cursor)
+        grid = _read_grid(cursor, cancel)
+        if cancel:
+            cancel.check()
         result = DbResult(columns=grid.columns, rows=grid.rows, truncated=grid.truncated)
         if include_plan:
             try:
-                result.plan = _read_plan(cursor, source, sql)
+                result.plan = _read_plan(cursor, source, sql, cancel)
+            except _PlanUnavailable as error:
+                result.plan_error = str(error)
             except Exception:
-                result.plan_error = "실행 계획을 불러오지 못했습니다. 조회 권한을 확인하세요."
-        return result
+                result.plan_error = (
+                    "Oracle 실행 계획을 읽지 못했습니다. 직전 커서가 남아 있는지, "
+                    "DBMS_XPLAN과 V$SQL_PLAN 등 성능 뷰에 접근할 수 있는지 확인하세요."
+                    if source.engine == "oracle"
+                    else "MySQL EXPLAIN 실패. 권한과 서버 지원 여부를 확인하세요."
+                )
+                if source.engine == "mysql":
+                    raise _DiscardAfterExplain from None
+    if cancel:
+        cancel.check()
+    return result

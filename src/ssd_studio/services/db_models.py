@@ -107,6 +107,27 @@ class StoredDbSource(DbSourceSettings):
     revision: int = Field(ge=1, strict=True)
 
 
+class DbTabSnapshot(BaseModel):
+    model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
+
+    sql: tuple[Annotated[str, Field(max_length=16000)], ...] = Field(
+        min_length=1, max_length=8, repr=False
+    )
+    selected: int = Field(ge=0, strict=True)
+
+    @model_validator(mode="after")
+    def _selection(self) -> Self:
+        if self.selected >= len(self.sql):
+            raise ValueError("선택한 SQL 탭을 확인하세요.")
+        return self
+
+
+class StoredDbTabs(BaseModel):
+    generation: int = Field(ge=1, strict=True)
+    source_id: str
+    tabs: DbTabSnapshot | None
+
+
 class DbFavoriteInput(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)
 

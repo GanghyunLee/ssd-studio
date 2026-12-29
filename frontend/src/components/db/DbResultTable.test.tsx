@@ -36,3 +36,59 @@ it("allows picker cancellation without an error and reports failed saves", async
   await user.click(save);
   expect(await screen.findByRole("alert")).toHaveTextContent("파일을 열 수 없습니다");
 });
+
+it("filters, sorts exact decimals, pins a column, and copies the visible rectangle safely", async () => {
+  const user = userEvent.setup();
+  const copy = vi.spyOn(navigator.clipboard, "writeText").mockResolvedValue();
+  const grid = { columns: ["name", "score"], rows: [
+    ["=A", "9007199254740993"], ["a", "9007199254740992"], [null, "0"],
+  ], truncated: false };
+  render(<DbResultTable result={grid} elapsed={1250} />);
+  const button = (name: string) => screen.getByRole("button", { name });
+  await user.type(screen.getByLabelText("name 필터"), "a");
+  await user.click(button("score 정렬"));
+  await user.click(button("score 고정"));
+  const cells = screen.getAllByRole("cell");
+  expect(cells.map((cell) => cell.textContent)).toEqual(["9007199254740992", "a", "9007199254740993", "=A"]);
+  await user.click(cells[0]!);
+  await user.pointer([{ target: document.body, keys: "[MouseLeft>]" }, { target: cells[3]! }, "[/MouseLeft]"]);
+  expect(screen.getByText("1행 × 1열")).toBeVisible();
+  await user.keyboard("{Shift>}");
+  await user.click(cells[3]!);
+  await user.keyboard("{/Shift}");
+  await user.click(button("범위 복사"));
+  expect(copy).toHaveBeenCalledWith("9007199254740992\ta\r\n9007199254740993\t'=A");
+  await user.click(button("셀 상세"));
+  expect(screen.getByRole("dialog")).toHaveTextContent("=A");
+  await user.keyboard("{Escape}");
+  await user.click(button("표 초기화"));
+  expect(screen.getAllByRole("cell")).toHaveLength(6);
+  expect(button("범위 복사")).toBeDisabled();
+  copy.mockRestore();
+});
+
+it("sorts scientific notation by magnitude without expanding the exponent", async () => {
+  const user = userEvent.setup();
+  const rows = ["1e+20", "2.0", "-1E-6", "0e9", "0.03"].map((value) => [value]);
+  render(<DbResultTable result={{ columns: ["x"], rows, truncated: false }} />);
+  await user.click(screen.getByRole("button", { name: "x 정렬" }));
+  expect(screen.getAllByRole("cell").map((cell) => cell.textContent))
+    .toEqual(["-1E-6", "0e9", "0.03", "2.0", "1e+20"]);
+});
+
+it("keeps plan errors visible before the result and renders the received rows", () => {
+  render(<DbResultTable result={{ ...result, plan_error: "Oracle 커서 확인" }} />);
+  expect(screen.getByRole("alert")).toHaveTextContent("Oracle 커서 확인");
+  expect(screen.getByRole("region", { name: "실행 계획" }).compareDocumentPosition(
+    screen.getByRole("region", { name: "조회 결과" })) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+});
+
+it("supports a keyboard-only selection and inspection", async () => {
+  const user = userEvent.setup();
+  render(<DbResultTable result={result} />);
+  screen.getByRole("region", { name: "결과 표 스크롤" }).focus();
+  await user.keyboard("{ArrowDown}{Shift>}{ArrowRight}{ArrowDown}{/Shift}");
+  expect(screen.getByText("2행 × 2열")).toBeVisible();
+  await user.keyboard("{Enter}");
+  expect(screen.getByRole("dialog")).toHaveTextContent("2행 · text");
+});

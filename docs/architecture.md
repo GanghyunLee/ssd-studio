@@ -2005,7 +2005,14 @@ Codex CLI는 실행 환경의 설정을 따른다.
 include_plan:boolean(기본 false)을 더한다. Result.plan은 {columns:string[],rows:(string|null)[][],
 truncated:boolean} 또는 null, plan_error는 안전한 오류 메시지 또는 null이다. 같은 연결에서
 승인된 SELECT의 MySQL EXPLAIN 또는 Oracle 직전 커서 DBMS_XPLAN.DISPLAY_CURSOR만 조회한다.
+Oracle은 계획의 표 머리글과 작업 행만 열별로 나눠 표시하고 원본 진단 문구와 SQL은 버린다.
 Oracle PLAN_TABLE에는 쓰지 않는다. 권한 부족 등 계획 조회 실패는 결과 표를 지우지 않는다.
+인증된 POST /execute/{draft_id}/cancel {source_id} → 204는 해당 소스의 일회용 조회만 취소한다.
+실행 요청보다 먼저 도착하면 해당 초안에 취소를 기록하고 뒤따르는 실행을 차단한다.
+대기 중이면 실행을 생략하고 Oracle은 cancel(), MySQL은 전용 연결의
+소켓을 종료한다. DB 서버의 즉시 중단은 보장하지 않는다. 정리 후 /execute는 취소 시
+409 db_query_cancelled를 반환한다. 실행 요청의 연결이 끊겨도 작업 정리까지 취소 요청을 받는다.
+화면은 정리까지 잠금을 유지하고 이전 결과를 보존한다.
 POST /relations {source_id}는 양쪽 테이블이 조회 범위에 있는 외래 키를
 {relations:[{table,column,referenced_table,referenced_column}],truncated:boolean}로 반환한다.
 UI는 선택한 테이블을 중심으로 연결된 테이블과 열을 표시한다. 실행 계획은 UI에서만 요청한다.
@@ -2191,8 +2198,7 @@ sql과 입력이 다를 때 input_sql을 함께 반환한다. 편집기에 입�
 ### 12.10 SQL 작업 공간
 
 한 소스에서 SQL 탭을 최대 8개 열고 탭마다 입력, 검증 초안, 파라미터 값, 오류와 최근 결과를
-메모리에 분리한다. 확인·조회·에이전트 작업 중에는 탭을 잠근다. 소스를 전환하면 탭을
-초기화한다. 승인 후 시도한 조회의 이력은 소스 ID별로 현재 화면 세션에만 최대 100건 유지한다.
+메모리에 분리한다. 확인·조회·에이전트 작업 중에는 탭을 잠근다. 소스를 전환하면 소스 ID별로 편집 SQL과 선택 위치만 기억한다. 승인 후 시도한 조회의 이력은 소스 ID별로 현재 화면 세션에만 최대 100건 유지한다.
 결과와 입력한 파라미터 값은 이력과 즐겨찾기에 넣지 않는다. SQL 원문에 직접 쓴 값은 포함된다.
 이력·즐겨찾기는 새 탭에서 열고 실행에는 기존 검증과 확인을 다시 거친다.
 전체 탭의 결과와 실행 계획은 합계 120만 셀·2,000만 UTF-16 코드 단위까지 보관한다.
@@ -2200,6 +2206,19 @@ sql과 입력이 다를 때 input_sql을 함께 반환한다. 편집기에 입�
 탭이 가득 차면 최근 에이전트 초안 한 건의 SQL과 형식이 있는 파라미터 값만 메모리에 보관한다.
 빈자리가 생겨 대기 초안을 열면 기존 초안 ID는 재사용하지 않고 실행·내보내기 전에 재검증한다.
 
+- 재시작 복원은 소스별 기본 꺼짐이다. 인증된 PUT /api/studio/db/sources/{source_id}/tabs
+  {tabs:{sql:string[],selected:number}|null,generation:number|null} → {generation:number}.
+  최초 요청은 generation=null이며 저장·해제 시 서버가 소스별 번호를 1씩 올린다.
+  해제 시 SQL은 삭제하고 번호만 남긴다. 클라이언트는 늦게 도착한 이전 번호의 응답을 무시한다.
+  저장·해제 요청의 generation이 현재 값과 다르면 409로 거절한다. 소스 목록을 새로 고치면
+  편집 중인 SQL을 유지하고 다른 저장본과 충돌 시 명시적으로 저장할 때까지 자동 저장을 멈춘다.
+  켜면 1~8개 SQL 원문(각 16,000자 이내)과
+  선택 인덱스(0부터)를 studio.json의 db_tabs에 평문 저장하고 GET /sources와 변경 없는 소스 편집 응답의 선택 필드 tabs·tab_generation으로
+  반환한다. 소스 삭제·revision 변경 시 번호와 탭을 제거한다. 파라미터 입력값, 결과, 실행 승인과
+  초안 ID는 복원하지 않는다. 복원 후 다시 검증한다.
+- 자동 완성은 SQL 키워드와 현재 소스에서 탐색한 테이블·열만 로컬에서 제안한다.
+- 결과 표 정렬·열 필터·열 고정·범위 복사·셀 상세는 브라우저에서 수행한다. CSV는 현재
+  필터와 표시 순서를 적용하며 분석과 비교는 원래 수신한 결과를 사용한다.
 - 인증된 /api/studio/db/sources/{source_id}/favorites에 GET → Favorite[], POST
   {name,folder,sql} → Favorite, 하위 /{id}에 PUT {name,folder,sql} → Favorite,
   DELETE → 204. Favorite은 {id,name,folder,sql}이다. 명시적으로 저장한 SQL만 studio.json에
