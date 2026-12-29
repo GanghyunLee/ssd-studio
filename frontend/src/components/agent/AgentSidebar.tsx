@@ -12,6 +12,7 @@ import {
   combineAgentActivity,
   isBusy,
   useAgentActivity,
+  useRegisterAgentOpener,
   useReportAgentActivity,
   type AgentActivity,
   type AgentActivitySnapshot,
@@ -150,7 +151,7 @@ export function providerGroups(
         icon: providerIcon(kind),
         providers: members.map((provider) => {
           const status = combineAgentActivity(workspaceActivity
-            .filter((item) => item.providerId === provider.id).map((item) => item.status));
+            .filter((item) => item.provider.id === provider.id).map((item) => item.status));
           return {
             id: provider.id,
             label: provider.label,
@@ -237,11 +238,12 @@ export function prunePanels<T extends { key: string }>(
   return next.length === panels.length ? panels : next;
 }
 
-export function AgentSidebar({ hidden, planHost, dev = false, selected = true, onPreview, onClearPreview }: {
+export function AgentSidebar({ hidden, planHost, dev = false, selected = true, onReveal, onPreview, onClearPreview }: {
   hidden: boolean;
   planHost?: PlanViewHost | null;
   dev?: boolean;
   selected?: boolean;
+  onReveal?: () => void;
   onPreview?: (url: string) => void;
   onClearPreview?: () => void;
 }) {
@@ -294,13 +296,16 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   // The provider each workspace last showed (see keptProvider).
   const [shownProvider, setShownProvider] = useState<Record<string, string>>({});
   const remembered = workspaceId ? providerByWorkspace[workspaceId] : undefined;
+  // During a worktree transfer the source panel still owns the run and its approvals.
+  const livePanelKey = (key: string | null) =>
+    Object.values(following).find((item) => item.targetKey === key)?.panel.key ?? key;
   // A removed or unavailable provider can still have an approval or cancel endpoint in use.
   const requested = remembered ?? (workspaceId && shownProvider[workspaceId]);
   const requestedKey = workspaceId && requested
-    ? rememberedConversation(sessionKey(workspaceId, requested), selectedConversations)
+    ? livePanelKey(rememberedConversation(sessionKey(workspaceId, requested), selectedConversations))
     : null;
   const liveProvider =
-    requestedKey && isBusy(activity.get(requestedKey)?.status)
+    requestedKey && (following[requestedKey] || isBusy(activity.get(requestedKey)?.status))
       ? panels.find((panel) => panel.key === requestedKey)?.provider
       : null;
   const provider =
@@ -312,8 +317,10 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const selectedKey = workspaceId && provider
     ? rememberedConversation(sessionKey(workspaceId, provider.id), selectedConversations)
     : null;
-  // The new workspace displays the originating live panel until its stream finishes.
-  const activeKey = Object.values(following).find((item) => item.targetKey === selectedKey)?.panel.key ?? selectedKey;
+  const panelKey = livePanelKey(selectedKey);
+  // A deleted checkout can remain selected after teardown. Never restore a session there.
+  const missingCheckout = activeWorkspace?.prunable && !panels.some((panel) => panel.key === panelKey);
+  const activeKey = missingCheckout ? null : panelKey;
   if (workspaceId && provider && shownProvider[workspaceId] !== provider.id) {
     setShownProvider({ ...shownProvider, [workspaceId]: provider.id });
   }
@@ -325,7 +332,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const [picker, setPicker] = useState<PickerState | null>(null);
   if (picker && picker.key !== activeKey) setPicker(null);
 
-  if (activeKey && activeWorkspace && provider && !panels.some((panel) => panel.key === activeKey)) {
+  // A followed key may only reveal an existing source panel, never mount it at the destination.
+  if (activeKey && activeKey === selectedKey && activeWorkspace && provider && !panels.some((panel) => panel.key === activeKey)) {
     if (!firstOpened.includes(activeKey)) setFirstOpened([...firstOpened, activeKey]);
     setPanels([...panels, { key: activeKey, projectId: activeWorkspace.project_id, workspace: activeWorkspace, provider }]);
   }
@@ -333,11 +341,11 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const shownAt = useRef(new Map<string, number>());
   const focusAfterSwitch = useRef<string | null>(null);
   useLayoutEffect(() => {
-    if (activeKey && focusAfterSwitch.current === activeKey) {
+    if (!hidden && activeKey && focusAfterSwitch.current === activeKey) {
       focusAfterSwitch.current = null;
       titleRef.current?.focus({ preventScroll: true });
     }
-  }, [activeKey]);
+  }, [activeKey, hidden]);
   useEffect(() => {
     if (activeKey) shownAt.current.set(activeKey, performance.now());
   }, [activeKey]);
@@ -355,26 +363,34 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     !!following[key] || isBusy(activity.get(key)?.status) || recoveringKeys.has(key) || steeringKeys.has(key) || imageKeys.has(key),
   [activity, following, recoveringKeys, steeringKeys, imageKeys]);
 
+  // Git may still list a deleted checkout until its worktree metadata is pruned.
+  const sourceMissing = useCallback(({ panel }: Follow) => {
+    const list = workspaces[panel.projectId];
+    return isWorkspaceGone(projects, workspaces, panel.projectId, panel.workspace.id) ||
+      (list?.status === "ready" && list.data?.some((entry) => entry.id === panel.workspace.id && entry.prunable));
+  }, [projects, workspaces]);
+
   // A panel goes only when its workspace is really gone (worktree removed, project unregistered)
   // or, once idle, its provider (e.g. a Local LLM deleted in Settings); never because a list
   // failed to load (or `providers.yaml` could not be read), or to make room while it is busy.
   useEffect(() => {
     const busy = (key: string) => isBusy(activity.get(key)?.status);
     const gone = (key: string, projectId: string, workspaceId: string, providerId: string) =>
-      isWorkspaceGone(projects, workspaces, projectId, workspaceId) ||
-      (isProviderGone(catalog, providerId) && !busy(key));
+      (following[key] ? sourceMissing(following[key]) : isWorkspaceGone(projects, workspaces, projectId, workspaceId)) ||
+      (isProviderGone(catalog, providerId) && !busy(key) && !following[key]);
     for (const [key, item] of activity) {
-      if (gone(key, item.projectId, item.workspaceId, item.providerId)) reportActivity(key, null);
+      if (gone(key, item.projectId, item.workspaceId, item.provider.id)) reportActivity(key, null);
     }
+    const activeTransfer = activeKey && following[activeKey];
     setPanels((previous) =>
       prunePanels(previous, {
-        activeKey,
+        activeKey: activeTransfer && sourceMissing(activeTransfer) ? null : activeKey,
         isGone: (panel) => gone(panel.key, panel.projectId, panel.workspace.id, panel.provider.id),
         isBusy: keepPanel,
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, keepPanel]);
+  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, keepPanel, following, sourceMissing]);
 
   const changeSession = (key: string, sessionId: string | null) => {
     if (sessionId) {
@@ -420,12 +436,12 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 
   // After a reload only the originating mount can resume the run and its approvals.
   useEffect(() => {
-    if (!selectedKey || !provider || !activeWorkspace || sessions[selectedKey]) return;
+    if (!selectedKey || !provider || !activeWorkspace || activeWorkspace.prunable || sessions[selectedKey]) return;
     const source = pendingSources[selectedKey];
     if (!source || following[source] || !sessions[source]) return;
     const original = workspaces[activeWorkspace.project_id]?.data?.find((entry) =>
       inConversationScope(source, sessionKey(entry.id, provider.id)));
-    if (!original) return;
+    if (!original || original.prunable) return;
     showPanel(original, provider, source);
     setPendingSources((previous) => Object.fromEntries(Object.entries(previous).filter(([, key]) => key !== source)));
   }, [selectedKey, provider, activeWorkspace, sessions, pendingSources, following, workspaces, showPanel, setPendingSources]);
@@ -437,7 +453,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         !current || sessions[key] !== session || target.id === panel.workspace.id ||
         current.status === "cancelled" || current.status === "failed") return;
     const targetKey = `${sessionKey(target.id, provider.id)}/${crypto.randomUUID()}`;
-    reportActivity(key, { ...current, workspaceId: target.id });
+    // A pending approval can arrive in the same render as the worktree change.
+    reportActivity(key, (latest) => ({ ...latest, workspaceId: target.id }));
     const scope = sessionKey(panel.workspace.id, provider.id);
     const targetScope = sessionKey(target.id, provider.id);
     const fresh = `${scope}/${crypto.randomUUID()}`;
@@ -462,6 +479,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       const { key, provider, workspace } = panel;
       const current = activity.get(key);
       const destination = workspaces[panel.projectId]?.data?.find((entry) => entry.id === target.id);
+      const sourceGone = sourceMissing(item);
       const finish = (id?: string) => {
         if (stale) return;
         transfers.current.delete(item);
@@ -476,8 +494,9 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
           delete next[key];
           return next;
         });
+        if (sourceGone) return;
         if (!id || !current) {
-          if (current) reportActivity(key, { ...current, workspaceId: workspace.id });
+          reportActivity(key, (latest) => ({ ...latest, workspaceId: workspace.id }));
           const scope = sessionKey(workspace.id, provider.id);
           if (sessions[key] === session && !sessions[item.placeholder] && !draftKeys.has(item.placeholder) && !imageKeys.has(item.placeholder)) {
             setSelectedConversations((previous) => previous[scope] === item.placeholder
@@ -499,7 +518,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         if (!reopened) changeClaudePlan(key, false);
         if (selectedKey === targetKey) notify.info(`${workspaceLabel(target)} 워크트리에서 대화를 이어갑니다.`);
       };
-      if (!current || sessions[key] !== session || !destination || destination.prunable ||
+      if (sourceGone || !current || sessions[key] !== session || !destination || destination.prunable ||
           destination.branch !== target.branch || current.status === "cancelled" || current.status === "failed") {
         finish();
         continue;
@@ -525,7 +544,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       });
     }
     return () => { stale = true; };
-  }, [activity, api, claudePlans, dev, draftKeys, following, imageKeys, notify, recoveringKeys, reportActivity,
+  }, [activity, api, claudePlans, dev, draftKeys, following, imageKeys, notify, sourceMissing, recoveringKeys, reportActivity,
     selectedConversations, selectedKey, sessions, setSessions, setSelectedConversations, setPendingSources, showPanel, steeringKeys, workspaces]);
 
   const openConversation = (workspace: Workspace, chosen: AgentProvider, sessionId?: string) => {
@@ -677,21 +696,28 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   let placeholder = null;
   if (selected && (!activeWorkspace || !activeProject)) {
     placeholder = <EmptyState compact title="Workspace 미선택" />;
+  } else if (selected && missingCheckout) {
+    placeholder = <EmptyState compact title="Worktree 폴더가 없습니다" />;
   } else if (selected && !provider) {
     placeholder = <AgentProviderStatus providers={providers} />;
   }
 
+  const savedTitle = (key: string) => {
+    const id = sessions[key];
+    if (!id) return undefined;
+    // During transfer the saved history still belongs to the source conversation.
+    const scope = key.split("/", 2).join("/");
+    return histories[scope]?.titles.get(id) ?? `대화 ${id.slice(0, 8)}`;
+  };
   const taskItem = (key: string, workspace: Workspace, chosen: AgentProvider, status?: AgentActivity, title?: string): TaskItem => {
     const project = projects.data?.find((entry) => entry.id === workspace.project_id);
     const branch = workspace.head && !workspace.branch
       ? `${basename(workspace.path)} · ${workspaceLabel(workspace)}` : workspaceLabel(workspace);
-    const id = sessions[key];
-    const titles = histories[sessionKey(workspace.id, chosen.id)]?.titles;
     return {
       key,
       status,
       place: project ? `${project.name} · ${branch}` : branch,
-      title: title ?? (id ? (titles?.get(id) ?? `대화 ${id.slice(0, 8)}`) : "새 대화"),
+      title: title ?? savedTitle(key) ?? "새 대화",
       workspace,
       provider: chosen,
       unavailable: !catalog?.providers.some((entry) => entry.id === chosen.id && entry.available) && !isBusy(status),
@@ -702,8 +728,28 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     // An idle panel may already have been evicted. Its saved session reopens on selection.
     const panel = panels.find((entry) => entry.key === key);
     const workspace = workspaces[item.projectId]?.data?.find((entry) => entry.id === item.workspaceId) ?? panel?.workspace;
-    const chosen = catalog?.providers.find((entry) => entry.id === item.providerId) ?? panel?.provider;
+    const chosen = catalog?.providers.find((entry) => entry.id === item.provider.id) ?? panel?.provider;
     return workspace && chosen ? [taskItem(key, workspace, chosen, item.status, item.title)] : [];
+  });
+  // History and provider metadata can arrive after the first activity on a restored stream.
+  useLayoutEffect(() => {
+    for (const { key, provider, title, status } of tasks) {
+      if (!isBusy(status)) continue;
+      const current = activity.get(key);
+      if (!current || (current.provider.label === provider.label && current.provider.kind === provider.kind &&
+          (current.title || current.fallbackTitle === title))) continue;
+      reportActivity(key, (latest) => ({ ...latest, provider, fallbackTitle: latest.title ? undefined : title }));
+    }
+  }, [activity, tasks, reportActivity]);
+  const showTask = (workspace: Workspace, chosen: AgentProvider, key: string) =>
+    showPanel(workspace, chosen, following[key]?.targetKey ?? key);
+  useRegisterAgentOpener(dev, (key) => {
+    const task = tasks.find((item) => item.key === key);
+    if (!task || !isBusy(task.status)) return;
+    onReveal?.();
+    if (hidden || activeKey !== key) focusAfterSwitch.current = key;
+    else titleRef.current?.focus({ preventScroll: true });
+    showTask(task.workspace, task.provider, key);
   });
   const idleKeys = new Set([...Object.keys(sessions).filter((key) => sessions[key]), ...draftKeys, ...imageKeys]);
   const idleConversations = [...idleKeys].flatMap((key) => {
@@ -726,7 +772,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         <AgentTasks
           items={tasks}
           idleConversations={idleConversations}
-          onShow={(workspace, chosen, key) => showPanel(workspace, chosen, key ? following[key]?.targetKey ?? key : key)}
+          onShow={showTask}
           onCreate={canCreate && provider ? () => setCreating({ project: activeProject, provider }) : undefined}
         />
       </AgentPanelHeader>}
@@ -750,7 +796,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onWorktree={(target, session, run) => follow(panel, target, session, run)}
                 provider={currentProvider(panel)}
                 runtimeBusy={panel.provider.kind === "local" && [...activity.values()].some((run) =>
-                  run.workspaceId === workspace.id && run.providerId === panel.provider.id && isBusy(run.status))}
+                  run.workspaceId === workspace.id && run.provider.id === panel.provider.id && isBusy(run.status))}
                 active={shown}
                 dev={dev}
                 onPreview={onPreview}
@@ -772,9 +818,10 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onActivity={(status, title) => reportActivity(panel.key, {
                   status,
                   title,
+                  fallbackTitle: title ? undefined : savedTitle(panel.key),
                   projectId: panel.projectId,
                   workspaceId: following[panel.key]?.target.id ?? workspace.id,
-                  providerId: panel.provider.id,
+                  provider: currentProvider(panel),
                 })}
                 activeTerminal={shown && workspace.id === workspaceId ? activeTerminal : null}
                 localDelegationAvailable={catalog?.providers.some((entry) => entry.kind === "local" && entry.available)}

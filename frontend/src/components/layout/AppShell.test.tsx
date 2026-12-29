@@ -267,6 +267,34 @@ describe("AppShell", () => {
     expect(screen.queryByRole("button", suggestion)).toBeNull();
   });
 
+  it("opens the matching Studio and chat from the tree when Dev and SSD share a panel key", async () => {
+    const user = userEvent.setup();
+    const { startRun, cancelled } = renderPlanRun({
+      "GET /agent/w1/claude/api/sessions": { sessions: [] },
+      "POST /agent/w1/claude/api/sessions": { id: "ssd" },
+      "POST /agent/w1/claude/api/sessions/ssd/messages": () => new Response(new ReadableStream(), {
+        headers: { "Content-Type": "text/event-stream" },
+      }),
+    });
+    await startRun(user);
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    (await screen.findByRole("textbox", { name: "메시지 입력" })).focus();
+    await user.keyboard("디스크 확인{Enter}");
+    const ssd = await screen.findByRole("button", { name: /대화 열기 · SSD Studio.*디스크 확인/ });
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    const dev = screen.getByRole("button", { name: /대화 열기 · Dev Studio.*계획 세워 줘/ });
+    dev.focus();
+    await user.keyboard("{Enter}");
+    expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "에이전트", selected: true })).toBeVisible();
+    expect(screen.getByRole("heading", { name: "에이전트" })).toHaveFocus();
+    expect(within(screen.getByRole("log", { name: "대화 내용" })).getByText("계획 세워 줘")).toBeVisible();
+    await user.click(ssd);
+    expect(screen.getByRole("tab", { name: "SSD Studio", selected: true })).toBeVisible();
+    expect(within(screen.getByRole("log", { name: "대화 내용" })).getByText("디스크 확인")).toBeVisible();
+    expect(cancelled).not.toHaveBeenCalled();
+  });
+
   it("keeps Dev and SSD drafts isolated and shares only the requested URL without query or hash", async () => {
     const user = userEvent.setup();
     selectMain();

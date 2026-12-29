@@ -42,6 +42,7 @@
   display: flex;
   flex-direction: column;
   padding: 0 var(--ss-space-1);
+  container-type: inline-size;
 }
 
 .ss-tree__project + .ss-tree__project {
@@ -195,31 +196,68 @@
   box-shadow: 0 0 0 1px var(--ss-accent-border);
 }
 
-/* An agent chat of this workspace runs (or waits for an approval), possibly while hidden. */
+.ss-tree__agents {
+  display: flex;
+  flex-wrap: wrap;
+  justify-content: flex-end;
+  gap: 2px;
+  max-width: 40%;
+  padding: 2px 0;
+}
+
+/* Give multiple buttons their own line before the branch and worktree tag run out of space. */
+@container (width < 250px) {
+  .ss-tree__row:has(.ss-tree__agent:nth-child(2)) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto;
+  }
+
+  .ss-tree__agents:has(:nth-child(2)) {
+    grid-row: 2;
+    max-width: none;
+    padding: 0 0 4px 26px;
+    justify-content: flex-start;
+  }
+}
+
 .ss-tree__agent {
+  position: relative;
   display: inline-grid;
   flex: none;
   place-items: center;
-  width: 18px;
-  height: 16px;
-  margin-left: auto;
-  border-radius: 8px;
+  width: 24px;
+  height: 24px;
+  padding: 0;
+  border: 0;
+  border-radius: var(--ss-radius-sm);
   background: var(--ss-accent-soft);
   color: var(--ss-accent);
 }
 
-.ss-tree__terminals + .ss-tree__agent {
-  margin-left: 4px;
+.ss-tree__agent:hover {
+  box-shadow: inset 0 0 0 1px currentColor;
+  background: var(--ss-surface-active);
 }
 
-.ss-tree__agent[data-state="running"] svg {
+.ss-tree__agent::after {
+  content: "";
+  position: absolute;
+  right: 1px;
+  bottom: 1px;
+  width: 5px;
+  height: 5px;
+  border-radius: 50%;
+  background: currentColor;
+}
+
+.ss-tree__agent[data-status="running"]::after {
   animation: ss-tree-agent-pulse 1.6s var(--ss-ease) infinite;
 }
 
-.ss-tree__agent[data-state="approval"] {
+.ss-tree__agent[data-status="awaiting_user"] {
   background: var(--ss-warning-soft);
   color: var(--ss-warning);
-  box-shadow: 0 0 0 1px color-mix(in srgb, var(--ss-warning) 45%, transparent);
+  border: 1px solid color-mix(in srgb, var(--ss-warning) 45%, transparent);
 }
 
 @keyframes ss-tree-agent-pulse {

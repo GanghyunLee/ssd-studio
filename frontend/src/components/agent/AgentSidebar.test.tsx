@@ -84,7 +84,14 @@ describe("AgentSidebar", () => {
     expect(worktreeCommand("Read", '{"command":"git worktree add ../linked"}')).toBe(false);
   });
 
-  it.each([true, false])("follows a live worktree creation and continues in its mount (dev=%s)", async (dev) => {
+  it.each([
+    { dev: true, removed: "none" },
+    { dev: false, removed: "none" },
+    { dev: true, removed: "provider" },
+    { dev: false, removed: "source" },
+    { dev: true, removed: "prunable" },
+    { dev: true, removed: "reopened" },
+  ])("follows a live worktree creation and continues in its mount (dev=$dev, removed=$removed)", async ({ dev, removed }) => {
     const user = userEvent.setup();
     const stream = eventStream();
     const next = eventStream();
@@ -92,19 +99,29 @@ describe("AgentSidebar", () => {
     const original = `${base}/w1/claude/api/sessions/s-w1`;
     const moved = `${base}/w2/claude/api/sessions/s-w2`;
     let created = false;
-    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} dev={dev} /></>, {
+    let sourceGone = false;
+    const removeProvider = removed === "provider";
+    let catalog = providers;
+    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} dev={dev} /><ReloadProviders /></>, {
       routes: {
         "GET /api/studio/projects": [projectFixture()],
-        "GET /api/studio/projects/p1/workspaces": () => created ? [main, feature] : [main],
-        "GET /api/studio/agent/providers": providers,
+        "GET /api/studio/projects/p1/workspaces": () => {
+          if (sourceGone) return removed === "source" ? [feature] : [{ ...main, prunable: true }, feature];
+          return created ? [main, feature] : [main];
+        },
+        "GET /api/studio/agent/providers": () => catalog,
         "GET /api/studio/agent/models/claude": { catalog: null },
-        [`GET ${base}/w1/claude/api/sessions`]: { sessions: [] },
+        [`GET ${base}/w1/claude/api/sessions`]: () => ({ sessions: created ? [{
+          id: "s-w1", title: "원래 요청", message_count: 1, created_at: "2026-12-18T00:00:00Z", updated_at: "2026-12-18T00:00:00Z",
+        }] : [] }),
         [`GET ${base}/w2/claude/api/sessions`]: { sessions: [] },
         [`POST ${base}/w1/claude/api/sessions`]: { id: "s-w1" },
         [`POST ${original}/messages`]: () => stream.response(),
         [`POST ${original}/runs/r1/approvals/req`]: () => new Response(null, { status: 204 }),
         "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: feature.branch },
-        "POST /api/studio/agent/worktree-session": { session_id: "s-w2" },
+        "POST /api/studio/agent/worktree-session": () => removeProvider
+          ? jsonResponse({ error: { code: "provider_missing", message: "removed" } }, 409)
+          : { session_id: "s-w2" },
         [`GET ${moved}`]: { id: "s-w2", messages: [{ id: "a1", role: "user", content: "원래 요청" }] },
         [`POST ${moved}/messages`]: () => next.response(),
       },
@@ -122,6 +139,45 @@ describe("AgentSidebar", () => {
     await waitFor(() => expect(screen.getByRole("button", { name: /^feature\/x worktree/ })).toHaveAttribute("aria-current", "true"));
     expect(stream.state.cancelled).toBe(false);
     expect(calls.some((c) => c.path.endsWith("/worktree-session"))).toBe(false);
+    if (removed === "prunable" || removed === "reopened") {
+      if (removed === "reopened") {
+        await user.click(screen.getByRole("button", { name: "main" }));
+        await user.click(screen.getByRole("button", { name: "대화 기록" }));
+        const dialog = screen.getByRole("dialog", { name: "대화 기록" });
+        await user.click(await within(dialog).findByRole("button", { name: /원래 요청.*메시지/ }));
+        expect(screen.getByRole("button", { name: "이번만 허용" })).toBeVisible();
+      }
+      sourceGone = true;
+      await user.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" }));
+      await screen.findByText("정리 필요");
+      await waitFor(() => expect(calls.find((c) => c.path === original + "/messages")?.signal?.aborted).toBe(true));
+      await waitFor(() => expect(screen.queryByRole("button", { name: /^대화 열기 ·/ })).toBeNull());
+      if (removed === "reopened") {
+        expect(await screen.findByText("Worktree 폴더가 없습니다")).toBeVisible();
+        expect(calls.some((c) => c.path === original)).toBe(false);
+      } else {
+        expect(screen.getByRole("button", { name: "feature/x worktree" })).toHaveAttribute("aria-current", "true");
+      }
+      expect(calls.some((c) => c.path.endsWith("/worktree-session"))).toBe(false);
+      return;
+    }
+    await user.click(screen.getByRole("button", { name: "main" }));
+    if (removed === "source") {
+      sourceGone = true;
+      await user.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" }));
+      await waitFor(() => expect(screen.queryByRole("button", { name: "main" })).toBeNull());
+      expect(screen.queryByRole("button", { name: /^대화 열기 ·/ })).toBeNull();
+      await user.click(screen.getByRole("button", { name: "feature/x worktree" }));
+      expect(calls.some((c) => c.path.includes("/w2/claude/api/sessions/s-w1"))).toBe(false);
+      return;
+    }
+    if (removeProvider) {
+      catalog = { ...providers, providers: [] };
+      await user.click(screen.getByRole("button", { name: "reload providers" }));
+      await screen.findByText("사용할 수 있는 Provider가 없습니다");
+    }
+    await user.click(await screen.findByRole("button", { name: /대화 열기 · .*feature\/x.*원래 요청.*응답 대기/ }));
+    expect(screen.getByRole("button", { name: "feature/x worktree" })).toHaveAttribute("aria-current", "true");
     expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeDisabled();
     await user.click(await screen.findByRole("button", { name: "이번만 허용" }));
     expect(calls.some((c) => c.path === original + "/runs/r1/approvals/req")).toBe(true);
@@ -129,6 +185,11 @@ describe("AgentSidebar", () => {
       stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "req", resolution: "allow" });
       stream.send({ type: "run_completed", run_id: "r1" });
     });
+    if (removeProvider) {
+      await screen.findByText(/워크트리로 대화를 옮기지 못했습니다/);
+      expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true");
+      return;
+    }
     await waitFor(() => expect(calls.some((c) => c.path === moved)).toBe(true));
     expect(calls.filter((c) => c.path.endsWith("/worktree-session"))).toMatchObject([{ body: {
       dev, project_id: "p1", workspace_id: "w1", target_id: "w2", branch: "feature/x", session_id: "s-w1", run_id: "r1",
@@ -202,7 +263,10 @@ describe("AgentSidebar", () => {
       restored.send({ ...pending, seq: 2 });
     });
     expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeEnabled();
-    expect(screen.getByRole("button", { name: /^main .*승인이나 답변/ })).toHaveAttribute("aria-current", "true");
+    expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true");
+    const marker = screen.getByRole("button", { name: /대화 열기 · .*main.*Codex.*응답 대기/ });
+    expect(marker).toHaveAccessibleName(/Codex · 작업 · 응답 대기/);
+    expect(marker.querySelector("img")).toHaveAttribute("src", codexIcon);
   });
 
   it.each(["background", "failed", "cancelled", "away", "existing", "unrelated", "changed branch", "reopened", "rejected", "recreated", "queued"])(
@@ -254,7 +318,8 @@ describe("AgentSidebar", () => {
       const cancelled = scenario === "cancelled" || scenario === "away";
       if (scenario === "queued") {
         await waitFor(() => expect(calls.some((call) => call.path.endsWith("/worktree-target"))).toBe(true));
-        expect(screen.getByRole("button", { name: "main 에이전트 작업 중" })).toHaveAttribute("aria-current", "true");
+        expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true");
+        expect(screen.getByRole("button", { name: /대화 열기 · .*main.*실행 중/ })).toBeVisible();
         expect(screen.getByRole("button", { name: "1번 예약 취소" })).toBeVisible();
         return;
       }
@@ -414,6 +479,14 @@ describe("AgentSidebar", () => {
       b.send({ type: "text_delta", run_id: "rb", text: "B 진행 중" });
     });
     expect(await screen.findByText("B 진행 중")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "firmware" }));
+    expect(screen.getAllByRole("button", { name: /^대화 열기 ·/ })).toHaveLength(2);
+    const marker = screen.getByRole("button", { name: /대화 열기 · .*feature\/x.*작업 A.*응답 대기/ });
+    if (provider.kind === "local") expect(marker.querySelector(".lucide-cpu")).toBeInTheDocument();
+    await user.click(marker);
+    expect(screen.getByRole("button", { name: "firmware" })).toHaveAttribute("aria-expanded", "true");
+    expect(screen.getByRole("button", { name: "이번만 허용" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /대화 열기 · .*작업 B.*실행 중/ }));
     const tasks = await menu();
     const rowA = tasks.getByRole("menuitem", { name: /firmware · feature\/x/ });
     expect(rowA).toHaveTextContent(`${provider.label} · 응답 대기`);
@@ -775,7 +848,7 @@ describe("AgentSidebar", () => {
         },
       }),
     };
-    const { calls, unmount } = renderStudio(<AgentSidebar hidden={false} />, { routes });
+    const { calls, unmount } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, { routes });
     const visibleLog = () => within(screen.getByRole("log", { name: "대화 내용" }));
     const sends = () => calls.filter((call) => call.path.endsWith("/messages"));
 
@@ -800,6 +873,13 @@ describe("AgentSidebar", () => {
     });
     await screen.findByRole("button", { name: "에이전트 작업 2개 · 실행 중 1개 · 응답 대기 1개" });
 
+    const markers = screen.getAllByRole("button", { name: /^대화 열기 · .*Claude/ });
+    expect(markers).toHaveLength(2);
+    expect(markers[0]?.querySelector("img")).toHaveAttribute("src", claudeIcon);
+    await user.click(screen.getByRole("button", { name: /대화 열기 · .*빌드해 줘.*응답 대기/ }));
+    expect(screen.getByRole("button", { name: "이번만 허용" })).toBeVisible();
+    await user.click(screen.getByRole("button", { name: /대화 열기 · .*질문이 있어.*실행 중/ }));
+    expect(visibleLog().getByText("질문이 있어")).toBeVisible();
     expect(swipeConversation("right")).toBe("다음 대화");
     expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "새 대화" }));
@@ -1378,8 +1458,8 @@ describe("AgentSidebar", () => {
     expect(cancels).toEqual([]);
     expect(stream.state.cancelled).toBe(false);
     expect(screen.queryByRole("button", { name: "중지" })).not.toBeInTheDocument();
-    const mainRow = screen.getByRole("button", { name: "main 에이전트 작업 중" });
-    expect(within(mainRow).getByText("에이전트 작업 중")).toBeInTheDocument();
+    const marker = screen.getByRole("button", { name: /대화 열기 · .*main.*빌드해 줘.*실행 중/ });
+    expect(marker).toBeVisible();
     expect(screen.getByRole("button", { name: "에이전트 작업 1개 · 실행 중 1개" })).toBeInTheDocument();
 
     // A tool approval requested meanwhile is pointed out in the tree and the agent header.
@@ -1393,7 +1473,7 @@ describe("AgentSidebar", () => {
         expires_at: "2026-12-18T01:00:00Z",
       }),
     );
-    await waitFor(() => expect(within(mainRow).getByText("에이전트가 승인이나 답변을 기다립니다")).toBeInTheDocument());
+    await waitFor(() => expect(marker).toHaveAccessibleName(/응답 대기/));
 
     // A failed refresh of the workspace list is not a removal: nothing is cancelled or deselected.
     listFails = true;
@@ -1418,7 +1498,7 @@ describe("AgentSidebar", () => {
       stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "a1", resolution: "allow" });
       stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 1, output_tokens: 1 } });
     });
-    await waitFor(() => expect(within(mainRow).queryByText(/에이전트/)).not.toBeInTheDocument());
+    await waitFor(() => expect(marker).not.toBeInTheDocument());
     expect(cancels).toEqual([]);
 
     // Removing the worktree (a successful listing without it) lets its panel go.
@@ -1784,7 +1864,8 @@ describe("providerGroups", () => {
   });
   const busy = (providerId: string, awaitingUser: boolean): [string, AgentPanelActivity] => [
     `w1/${providerId}`,
-    { status: awaitingUser ? "awaiting_user" : "running", projectId: "p1", workspaceId: "w1", providerId },
+    { status: awaitingUser ? "awaiting_user" : "running", projectId: "p1", workspaceId: "w1",
+      provider: provider(providerId, providerId === "claude" ? "claude" : "local") },
   ];
 
   it("groups by kind in a fixed order with activity, reasons and the remembered provider", () => {
@@ -1803,8 +1884,8 @@ describe("providerGroups", () => {
         activity: new Map([
           busy("claude", false),
           busy("local-a", true),
-          ["w2/local-b", { status: "running", projectId: "p1", workspaceId: "w2", providerId: "local-b" }],
-          ["w1/local-b", { status: "completed", projectId: "p1", workspaceId: "w1", providerId: "local-b" }],
+          ["w2/local-b", { status: "running", projectId: "p1", workspaceId: "w2", provider: provider("local-b", "local") }],
+          ["w1/local-b", { status: "completed", projectId: "p1", workspaceId: "w1", provider: provider("local-b", "local") }],
         ]),
         preferredByKind: { local: "local-a" },
         onManageLocal,

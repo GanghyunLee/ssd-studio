@@ -5,6 +5,10 @@ import { useProviderModels } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { followExcelApproval, type ExcelAutoApproval } from "../excel/excelApproval";
 
+function requestTitle(content: string | null) {
+  return content?.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) || undefined;
+}
+
 /** The auth layer's 403 (`{error: {code: "forbidden"}}`), as opposed to an agent-level denial. */
 async function isForbidden(response: Response): Promise<boolean> {
   try {
@@ -172,7 +176,7 @@ export function useAgentChatClient({
       sendMessage(id, input, signal) {
         onSend.current?.();
         watchRun(input.clientRequestId, signal);
-        runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
+        runTitle.current = requestTitle(input.content) ??
           (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
         currentRun.current = {
           session: id,
@@ -229,6 +233,7 @@ export function useAgentChatClient({
     };
     if (!isolated && compact) {
       client.compact = (id, input, signal) => {
+        runTitle.current = "대화 요약";
         if (reconnect) currentRun.current = { session: id };
         watchRun(input.clientRequestId, signal);
         return trackStream(compact(id, input, signal), signal, publish);
@@ -236,6 +241,7 @@ export function useAgentChatClient({
     }
     // On restore, chat-ui reads history and checks for a live run before resumeRun publishes activity.
     const getActiveRun = base.getActiveRun;
+    let restored: { session: string; run: string; title?: string } | undefined;
     if (reconnect && getActiveRun) {
       const lookup = async <T>(request: () => Promise<T>) => {
         setPendingLookups((count) => count + 1);
@@ -253,6 +259,10 @@ export function useAgentChatClient({
       });
       client.getActiveRun = (id, signal) => lookup(async () => {
         const run = await getActiveRun(id, signal);
+        if (!signal?.aborted && run && run.status !== "finished") {
+          restored = { session: id, run: run.run_id,
+            title: run.kind === "compaction" ? "대화 요약" : requestTitle(run.user_message) };
+        }
         const active = currentRun.current;
         const matches = active?.id
           ? active.session === id && run?.run_id === active.id
@@ -285,6 +295,7 @@ export function useAgentChatClient({
       client.resumeRun = (id, runId, input, signal) => {
         if (isolated) currentRun.current = { session: id, id: runId, handledCalls: new Set() };
         else if (isCodex && (currentRun.current?.session !== id || currentRun.current.id !== runId)) {
+          runTitle.current = restored?.session === id && restored.run === runId ? restored.title : undefined;
           currentRun.current = { session: id, id: runId };
         }
         settleDrop.current = null;

@@ -1,4 +1,5 @@
-import { createContext, useContext, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import { createContext, useContext, useLayoutEffect, useMemo, useState, useSyncExternalStore, type ReactNode } from "react";
+import type { AgentProvider } from "../api";
 
 export type BusyActivity = "running" | "awaiting_user";
 export type AgentActivity = BusyActivity | "completed" | "failed" | "cancelled";
@@ -7,8 +8,9 @@ export interface AgentPanelActivity {
   status: AgentActivity;
   projectId: string;
   workspaceId: string;
-  providerId: string;
+  provider: Pick<AgentProvider, "id" | "kind" | "label">;
   title?: string;
+  fallbackTitle?: string;
 }
 
 export function isBusy(status: AgentActivity | undefined): status is BusyActivity {
@@ -19,24 +21,29 @@ export function isBusy(status: AgentActivity | undefined): status is BusyActivit
 export type AgentActivitySnapshot = ReadonlyMap<string, AgentPanelActivity>;
 
 interface AgentActivityStore {
+  openers: Map<boolean, (key: string) => void>;
   get: () => AgentActivitySnapshot;
   subscribe: (listener: () => void) => () => void;
   /** Clear the entry when the conversation changes or its workspace/provider is removed. */
-  report: (key: string, activity: AgentPanelActivity | null) => void;
+  report: (key: string, activity: AgentPanelActivity | null | ((current: AgentPanelActivity) => AgentPanelActivity)) => void;
 }
 
 export function createAgentActivityStore(): AgentActivityStore {
   let snapshot: AgentActivitySnapshot = new Map();
   const listeners = new Set<() => void>();
   return {
+    openers: new Map(),
     get: () => snapshot,
     subscribe: (listener) => {
       listeners.add(listener);
       return () => listeners.delete(listener);
     },
-    report: (key, activity) => {
+    report: (key, update) => {
       const previous = snapshot.get(key);
+      const activity = typeof update === "function" ? previous && update(previous) : update;
       if (previous?.status === activity?.status && previous?.title === activity?.title &&
+          previous?.fallbackTitle === activity?.fallbackTitle &&
+          previous?.provider.label === activity?.provider.label && previous?.provider.kind === activity?.provider.kind &&
           previous?.workspaceId === activity?.workspaceId) return;
       const next = new Map(snapshot);
       if (activity) next.set(key, activity);
@@ -92,8 +99,29 @@ export function combineAgentActivity(items: Iterable<AgentActivity | null>): Bus
   return running ? "running" : null;
 }
 
-export function workspaceAgentActivity(snapshot: AgentActivitySnapshot, workspaceId: string): BusyActivity | null {
-  return combineAgentActivity(
-    [...snapshot.values()].filter((item) => item.workspaceId === workspaceId).map((item) => item.status),
-  );
+/** Resolve a tree click against the owning sidebar's current tasks, including worktree transfers. */
+export function useRegisterAgentOpener(dev: boolean, open: (key: string) => void) {
+  const { openers } = useStore();
+  useLayoutEffect(() => {
+    openers.set(dev, open);
+    return () => { openers.delete(dev); };
+  }, [openers, dev, open]);
+}
+
+export interface BusyAgentTask extends AgentPanelActivity {
+  key: string;
+  dev: boolean;
+  status: BusyActivity;
+  open: () => void;
+}
+
+export function useBusyAgentTasks(): BusyAgentTask[] {
+  const activity = useAgentActivity();
+  const { openers } = useStore();
+  return useMemo(() => [...activity].flatMap(([key, item]) => {
+    if (!isBusy(item.status)) return [];
+    const dev = key.startsWith(DEV_PREFIX);
+    const open = () => openers.get(dev)?.(dev ? key.slice(DEV_PREFIX.length) : key);
+    return [{ ...item, title: item.title ?? item.fallbackTitle, status: item.status, key, dev, open }];
+  }), [activity, openers]);
 }

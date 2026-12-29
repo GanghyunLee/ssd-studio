@@ -222,17 +222,27 @@ export function AppShell() {
     fileToggle.current?.focus({ preventScroll: true });
   }
 
+  function selectStudio(next: StudioTab) {
+    if (next === "ssd" || next === "dev") setShellStudio(next);
+    if (next !== "dev") setEdgeSuggestion(null);
+    setStudio(next);
+  }
+
+  function revealAgent(studio: "dev" | "ssd") {
+    // The conversation heading takes focus instead of the Studio tab for tree navigation.
+    previousStudio.current = studio;
+    selectStudio(studio);
+    setRightTab("agent");
+    rightRef.current?.expand();
+  }
+
   return (
     <ReviewTargetProvider onReveal={() => { setRightTab("agent"); rightRef.current?.expand(); }}>
       <ShellContext.Provider value={shell}>
         <div className="ss-app">
           <TopBar
             studio={studio}
-            onSelectStudio={(next) => {
-              if (next === "ssd" || next === "dev") setShellStudio(next);
-              if (next !== "dev") setEdgeSuggestion(null);
-              setStudio(next);
-            }}
+            onSelectStudio={selectStudio}
             leftCollapsed={collapsed.left}
             rightCollapsed={collapsed.right}
             rightPanelLabel={git ? "변경 사항" : !coding || rightTab === "agent" ? "에이전트" : "파일"}
@@ -359,9 +369,10 @@ export function AppShell() {
                   )}
                   <RightSidebar hidden={collapsed.right} dev={dev} tab={rightTab} onSelect={setRightTab}
                     agent={<>
-                      <AgentSidebar dev selected={dev} onPreview={suggestEdgeAddress} onClearPreview={clearEdgeSuggestion}
+                      <AgentSidebar dev selected={dev} onReveal={() => revealAgent("dev")}
+                        onPreview={suggestEdgeAddress} onClearPreview={clearEdgeSuggestion}
                         hidden={!dev || collapsed.right || rightTab !== "agent"} planHost={planHost} />
-                      <AgentSidebar selected={ssd} hidden={!ssd || collapsed.right || rightTab !== "agent"}
+                      <AgentSidebar selected={ssd} onReveal={() => revealAgent("ssd")} hidden={!ssd || collapsed.right || rightTab !== "agent"}
                         planHost={planHost} />
                     </>}
                     files={<WorkspaceFileTree key={scope} workspace={scope ? activeWorkspace : null}

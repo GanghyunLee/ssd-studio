@@ -1,5 +1,4 @@
 import {
-  Bot,
   ChevronRight,
   CircleExclamationPoint,
   Ellipsis,
@@ -10,21 +9,15 @@ import {
   GitBranchPlus,
   Lock,
   Pencil,
-  ShieldQuestion,
   Trash,
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { errorMessage, type Project, type Terminal, type Workspace } from "../../api";
-import {
-  combineAgentActivity,
-  useAgentActivity,
-  workspaceAgentActivity,
-  type BusyActivity,
-  type AgentActivitySnapshot,
-} from "../../state/agentActivity";
+import { useBusyAgentTasks, type BusyAgentTask } from "../../state/agentActivity";
 import { useProjects, type WorkspaceList } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { useTerminals } from "../../state/terminals";
+import { ProviderIcon } from "../agent/ProviderIcon";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -69,7 +62,7 @@ export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }
   const { projects, workspaces } = useProjects();
   const { state, dispatch } = useSelection();
   const { terminals } = useTerminals();
-  const agents = useAgentActivity();
+  const agents = useBusyAgentTasks();
   const [dialog, setDialog] = useState<DialogState>(null);
   const activity = useMemo(() => activityByWorkspace(terminals), [terminals]);
 
@@ -114,7 +107,7 @@ export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }
             expanded={!state.collapsedProjects.includes(project.id)}
             activeWorkspaceId={state.projectId === project.id ? state.workspaceId : null}
             activity={activity}
-            agents={agents}
+            agents={agents.filter((task) => task.projectId === project.id)}
             onDialog={setDialog}
           />
         ))}
@@ -174,7 +167,7 @@ interface ProjectNodeProps {
   expanded: boolean;
   activeWorkspaceId: string | null;
   activity: Map<string, TerminalActivity>;
-  agents: AgentActivitySnapshot;
+  agents: BusyAgentTask[];
   onDialog: (dialog: DialogState) => void;
 }
 
@@ -187,10 +180,6 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
   const groupId = `ss-project-${project.id}`;
   const ProjectIcon = project.is_git ? FolderGit2 : Folder;
   const list = workspaces?.data ?? [];
-  // A collapsed project still shows that an agent works (or waits) in one of its workspaces.
-  const hiddenAgent = expanded
-    ? null
-    : combineAgentActivity(list.map((workspace) => workspaceAgentActivity(agents, workspace.id)));
 
   return (
     <li className="ss-tree__project" data-missing={!project.exists || undefined}>
@@ -220,9 +209,9 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
                 Git 아님
               </span>
             )}
-            {hiddenAgent && <AgentMarker activity={hiddenAgent} />}
           </button>
         )}
+        {!renaming && !expanded && <AgentMarkers agents={agents} workspaces={list} />}
         {!renaming && (
           <div className="ss-tree__actions">
             {project.is_git && project.exists && (
@@ -306,9 +295,10 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
               key={workspace.id}
               project={project}
               workspace={workspace}
+              workspaces={list}
               active={workspace.id === activeWorkspaceId}
               activity={activity.get(workspace.id)}
-              agent={workspaceAgentActivity(agents, workspace.id)}
+              agents={agents.filter((task) => task.workspaceId === workspace.id)}
               onDialog={onDialog}
             />
           ))}
@@ -321,26 +311,42 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
 interface WorkspaceRowProps {
   project: Project;
   workspace: Workspace;
+  workspaces: Workspace[];
   active: boolean;
   activity: TerminalActivity | undefined;
-  /** The workspace's agent panels: a run in progress or waiting for the user. */
-  agent: BusyActivity | null;
+  agents: BusyAgentTask[];
   onDialog: (dialog: DialogState) => void;
 }
 
-/** Small agent mark: pulsing while a run goes on, a warning colour while it waits for the user. */
-function AgentMarker({ activity }: { activity: BusyActivity }) {
-  const waiting = activity === "awaiting_user";
-  const text = waiting ? "에이전트가 승인이나 답변을 기다립니다" : "에이전트 작업 중";
+function AgentMarkers({ agents, workspaces }: { agents: BusyAgentTask[]; workspaces: Workspace[] }) {
+  if (!agents.length) return null;
   return (
-    <span className="ss-tree__agent" data-state={waiting ? "approval" : "running"} title={text}>
-      {waiting ? <ShieldQuestion size={12} aria-hidden /> : <Bot size={12} aria-hidden />}
-      <span className="ss-visually-hidden">{text}</span>
-    </span>
+    <div className="ss-tree__agents">
+      {agents.map(({ key, dev, workspaceId, provider, title, status, open }, index) => {
+        const workspace = workspaces.find((item) => item.id === workspaceId);
+        const place = workspace ? workspaceLabel(workspace) : workspaceId;
+        const sharedLabel = workspaces.some((item) => item.id !== workspaceId && workspaceLabel(item) === place);
+        const duplicate = agents.some((other) => other.key !== key && other.dev === dev &&
+          other.workspaceId === workspaceId && other.provider.label === provider.label && other.title === title);
+        const label = [
+          dev ? "Dev Studio" : "SSD Studio",
+          workspace && (sharedLabel || (!workspace.branch && workspace.head)) ? `${place} (${workspace.path})` : place,
+          provider.kind === "local" ? `Local LLM (${provider.label})` : provider.label,
+          duplicate ? `${title ?? "새 대화"} (대화 ${index + 1})` : title ?? "새 대화",
+          status === "awaiting_user" ? "응답 대기" : "실행 중",
+        ].join(" · ");
+        return (
+          <button key={key} type="button" className="ss-tree__agent" data-status={status}
+            title={label} aria-label={`대화 열기 · ${label}`} onClick={open}>
+            <ProviderIcon kind={provider.kind} size={15} />
+          </button>
+        );
+      })}
+    </div>
   );
 }
 
-function WorkspaceRow({ project, workspace, active, activity, agent, onDialog }: WorkspaceRowProps) {
+function WorkspaceRow({ project, workspace, workspaces, active, activity, agents, onDialog }: WorkspaceRowProps) {
   const { dispatch } = useSelection();
   const rowRef = useRef<HTMLLIElement>(null);
   const pathSections = usePathMenuSections({
@@ -383,8 +389,8 @@ function WorkspaceRow({ project, workspace, active, activity, agent, onDialog }:
             {activity.count}
           </span>
         )}
-        {agent && <AgentMarker activity={agent} />}
       </button>
+      <AgentMarkers agents={agents} workspaces={workspaces} />
       <div className="ss-tree__actions">
         <MenuButton
           label={`${label} 작업`}

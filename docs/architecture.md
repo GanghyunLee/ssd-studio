@@ -246,6 +246,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 ### 3.4 프로젝트 트리
 
+- Dev·SSD Studio에서 실행 중이거나 응답을 기다리는 대화마다 Workspace 행에 Provider 아이콘 버튼을 하나씩 표시한다. 프로젝트를 접으면 그 프로젝트의 버튼을 프로젝트 행에 모은다. 버튼의 설명에는 Studio, Workspace, Provider, 요청 제목과 상태를 표시한다.
+- 아이콘을 누르면 해당 Studio와 Workspace를 선택하고 오른쪽 에이전트 탭을 펼쳐 기존 대화를 연다. 같은 Provider의 여러 대화와 새 워크트리로 이동 중인 대화도 헤더 작업 메뉴와 같은 대화 키로 구분한다.
 - 프로젝트와 Workspace를 우클릭하면 행의 `…` 버튼과 같은 작업 메뉴가 포인터 위치에 열린다.
 - `경로 복사`는 해당 행의 `Project.path` 또는 `Workspace.path`를 브라우저 클립보드에 그대로 쓰고, 성공 또는 실패를 알림으로 표시한다.
 
