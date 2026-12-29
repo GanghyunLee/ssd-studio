@@ -29,7 +29,9 @@ def rule(op, ns, dw10, length, *, off=0, payload=b"", data=b"", status=0, result
     )
 
 
-def image(*rules, v2=False):
+def image(*rules, v2=False, serial=None):
+    if serial is not None:
+        return struct.pack("<8sI", b"SSDFDR03", len(rules)) + serial.ljust(20) + b"".join(rules)
     return struct.pack("<8sI", b"SSDFDR02" if v2 else b"SSDFDR01", len(rules)) + b"".join(rules)
 
 
@@ -147,6 +149,7 @@ class Controller:
 def verify(executable):
     help_text = subprocess.check_output([executable, "-device", "nvme,help"], timeout=5)
     assert b"ssd-profile-v2-1m=<bool>" in help_text
+    assert b"ssd-profile-v3=<bool>" in help_text
     identify = rule(6, 0, 1, 4096, data=IDENTIFY)
     profile = image(
         identify,
@@ -185,7 +188,12 @@ def verify(executable):
     with machine(executable, profile) as proc:
         dev = Controller(proc)
         controller = bytearray(IDENTIFY)
-        controller[256] |= 2
+        controller[78:80] = bytes(2)
+        controller[93] |= 1
+        controller[256] |= 10
+        controller[257] &= ~1
+        controller[261] |= 7
+        controller[280:312] = (1 << 30).to_bytes(32, "little")
         struct.pack_into("<I", controller, 516, 1)
         controller[524] = 0
         dev.admin(6, 0, 1, data=controller)
@@ -194,7 +202,10 @@ def verify(executable):
         dev.admin(2, ALL, 127 << 16 | 2, data=SMART)
         dev.admin(2, ALL, 3, 0, 4, 1, data=b"TEST")
         dev.admin(2, ALL, 3, 0, 4, 0, status=7)
-        dev.admin(2, ALL, 16383 << 16 | 5, data=MAX_LOG)
+        effects = bytearray(MAX_LOG)
+        for opcode, flags in ((0x0D, 9), (0x15, 25), (0x80, 7)):
+            struct.pack_into("<I", effects, opcode * 4, (2 << 16) | flags)
+        dev.admin(2, ALL, 16383 << 16 | 5, data=effects)
         dev.admin(2, ALL, 127 << 16 | 2, 1, status=7)
         dev.admin(129, 0, 1, 4, payload=b"ABCD", status=0x4102)
         dev.admin(129, 0, 1, 4, payload=b"EFGH")
@@ -230,8 +241,91 @@ def verify(executable):
         dev.admin(6, 1, 0)
 
     verify_smart(executable)
+    verify_namespaces(executable)
     verify_format(executable)
     verify_telemetry(executable)
+
+
+def verify_namespaces(executable):
+    identify = rule(6, 0, 1, 4096, data=IDENTIFY, result=0)
+    serial = b"LAB,SSD-1"
+    for invalid in (b" ", b"\x00", b"123\x7f"):
+        with machine(executable, image(identify, serial=invalid)) as proc:
+            assert proc.wait(timeout=5) == 1
+    with machine(executable, image(identify, serial=serial)) as proc:
+        dev = Controller(proc)
+        dev.admin(6, 0, 1, data=IDENTIFY[:4] + serial.ljust(20) + IDENTIFY[24:64])
+        ctrl = int(dev.call(f"readw {DATA + 78}"), 0)
+        controllers = struct.pack("<HH", 1, ctrl).ljust(4096, b"\0")
+        assert int(dev.call(f"readw {DATA + 256}"), 0) & 10 == 10
+        dev.admin(2, ALL, 1023 << 16 | 5)
+        for opcode in (0x0D, 0x15, 0x80):
+            flags = int(dev.call(f"readl {DATA + 4 * opcode}"), 0)
+            assert flags & 1 and (flags >> 16) & 3 == 2
+        assert int(dev.call(f"readl {DATA + 4 * 0x7C}"), 0) == 0
+        dev.admin(5, 0, 31 << 16 | 1, 1, prp=IO_CQ)
+        dev.admin(1, 0, 31 << 16 | 1, 1 << 16 | 1, prp=IO_SQ)
+        dev.command(1, 1, 1, 0, 0, 7, payload=b"W" * 4096)
+        dev.admin(0x0D, 2, 1, status=0x400B)
+        dev.admin(0x0D, 1, 1)
+        dev.admin(6, 0, 1)
+        assert int(dev.call(f"readq {DATA + 296}"), 0) == 1 << 30
+        dev.admin(6, 0, 2, data=bytes(8))
+        dev.admin(6, 0, 0x10, data=bytes(8))
+        dev.admin(6, ALL, 0, data=bytes(24))
+        assert int(dev.call(f"readb {DATA + 146}"), 0) == 12
+        dev.admin(0x80, 1, 4, status=0x400B)
+        dev.admin(0x0D, 1, 1, status=0x400B)
+        dev.command(1, 2, 1, status=0x4002)
+        dev.admin(2, ALL, 1023 << 16 | 4, data=struct.pack("<II", 1, 0))
+        dev.admin(2, ALL, 1023 << 16 | 4, data=bytes(8))
+
+        def create(blocks, lbaf=4, status=0):
+            payload = struct.pack("<QQ10xB", blocks, blocks, lbaf).ljust(4096, b"\0")
+            dev.admin(0x0D, 0, 0, payload=payload, status=status, dw0=0 if status else 1)
+
+        create(2**18 + 1, status=0x4115)
+        create(0, status=0x4002)
+        create(1, 1, status=0x410A)
+        create(2**17)
+        create(2**17, status=0x4116)
+        dev.admin(6, 0, 2, data=bytes(8))
+        dev.admin(6, 0, 0x10, data=struct.pack("<II", 1, 0))
+        dev.admin(6, 1, 0x11, data=struct.pack("<Q", 2**17))
+        dev.admin(0x15, 1, 0, payload=bytes(4096), status=0x411C)
+        dev.admin(0x15, 1, 0, payload=controllers)
+        dev.admin(6, 1, 0, data=struct.pack("<Q", 2**17))
+        dev.command(1, 2, 1, 2**17 - 1)
+        dev.command(1, 2, 1, 2**17, status=0x4080)
+        dev.admin(0x80, 1, 0)
+        dev.admin(6, 1, 0, data=struct.pack("<Q", 2**20))
+        dev.admin(0x15, 1, 1, payload=controllers)
+        dev.admin(0x0D, 1, 1)
+        dev.admin(2, ALL, 15 << 16 | 2, 0, 32, data=struct.pack("<Q8x", 1) * 4)
+
+    # No Identify or SMART records. Exercise the native identity and counters.
+    profile = image(rule(0xC0, 0, 1, 0, result=0), serial=serial)
+    with machine(executable, profile) as proc:
+        dev = Controller(proc)
+        dev.admin(6, 0, 1, data=bytes.fromhex("361b f41a") + serial.ljust(20))
+        dev.admin(5, 0, 31 << 16 | 1, 1, prp=IO_CQ)
+        dev.admin(1, 0, 31 << 16 | 1, 1 << 16 | 1, prp=IO_SQ)
+        dev.admin(0x80, 1, 4)
+        dev.command(1, 2, 1, 0, 0, 124, data=bytes(512000))
+        dev.command(1, 2, 1)
+        dev.command(1, 1, 1, payload=b"W" * 4096)
+        for nsid in (1, ALL):
+            dev.admin(
+                2,
+                nsid,
+                15 << 16 | 0x8002,
+                0,
+                32,
+                data=struct.pack("<Q8x", 2)
+                + struct.pack("<Q8x", 1)
+                + struct.pack("<Q8x", 2)
+                + struct.pack("<Q8x", 1),
+            )
 
 
 def verify_telemetry(executable):
@@ -308,15 +402,71 @@ def verify_format(executable):
         dev.admin(0x80, ALL, 0)
         geometry(0)
 
+    # Withhold the CQ head update. Only one completion fits, so the second
+    # request must remain pending and block changes to the namespace.
+    with machine(executable, profile) as proc:
+        dev = Controller(proc)
+        dev.admin(5, 0, 1 << 16 | 1, 1, prp=IO_CQ)
+        dev.admin(1, 0, 3 << 16 | 1, 1 << 16 | 1, prp=IO_SQ)
+        for cid in (0, 1):
+            read = struct.pack("<BBHI16xQ32x", 2, 0, cid, 1, DATA)
+            dev.call(f"write {IO_SQ + 64 * cid} 64 0x{read.hex()}")
+        dev.call(f"writel {BAR + 0x1008} 2")
+        dev.call("clock_step 100000")
+        dev.admin(0x80, 1, 4, status=0x400C)
+        dev.admin(0x0D, 1, 1, status=0x400C)
+        dev.admin(0x15, 1, 1, status=0x400C)
+        dev.call(f"writel {BAR + 0x100C} 1")
+        dev.call("clock_step 100000")
+        dev.admin(0x80, 1, 4)
+
     # Raw wrapper over a disposable null-co node, no host drives involved.
     with machine(executable, profile, raw_wrapper=True) as proc:
         dev = Controller(proc)
         dev.admin(6, 0, 1)
         assert not int(dev.call(f"readw {DATA + 256}"), 0) & 2
         dev.admin(0x80, 1, 4, status=0x4001)
+        dev.admin(0x0D, 1, 1, status=0x4001)
+        dev.admin(0x15, 1, 1, status=0x4001)
 
 
 def verify_smart(executable):
+    for length in (4, 512):
+        captured = b"\x01" + bytes(length - 1)
+        with machine(executable, image(rule(2, ALL, 2, length, data=captured))) as proc:
+            dev = Controller(proc)
+            dev.admin(9, 0, 4, 1)
+            dev.admin(2, ALL, (length // 4 - 1) << 16 | 2, data=b"\x03" + captured[1:])
+            dev.admin(9, 0, 4, 400)
+            dev.admin(2, ALL, (length // 4 - 1) << 16 | 2, data=captured)
+
+    legacy = image(
+        rule(2, 7, 2, 512, data=SMART, result=42),
+        rule(2, 0, 2, 4, data=b"ZERO", result=7),
+        rule(2, 1, 2, 512, data=SMART, result=0),
+        rule(2, ALL, 5, 8, off=48, data=b"KEEP" + bytes(4), result=13),
+        v2=True,
+    )
+    with machine(executable, legacy) as proc:
+        dev = Controller(proc)
+        dev.admin(2, ALL, 1 << 16 | 5, 0, 48, data=b"KEEP" + struct.pack("<I", 0x20009), dw0=13)
+        dev.admin(2, 7, 127 << 16 | 2, data=SMART, dw0=42)
+        dev.admin(2, 0, 2, data=b"ZERO", dw0=7)
+        dev.admin(2, 7, 2, status=0x400B)
+        dev.admin(0x0D, 1, 1)
+        dev.admin(2, 1, 127 << 16 | 2, status=0x400B)
+        dev.admin(2, 7, 127 << 16 | 2, data=SMART, dw0=42)
+
+    partial = rule(2, ALL, 2, 16, off=64, data=(17).to_bytes(16, "little"), result=3)
+    with machine(executable, image(partial, v2=True)) as proc:
+        dev = Controller(proc)
+        dev.admin(5, 0, 31 << 16 | 1, 1, prp=IO_CQ)
+        dev.admin(1, 0, 31 << 16 | 1, 1 << 16 | 1, prp=IO_SQ)
+        dev.command(1, 2, 1)
+        dev.admin(2, ALL, 3 << 16 | 2, 0, 64, data=(18).to_bytes(16, "little"), dw0=3)
+        dev.admin(9, 0, 4, 1)  # Set a high temperature threshold of 1 K.
+        dev.admin(2, ALL, 2, data=b"\x02")
+
     saved = rule(2, ALL, 2, 512, status=2, payload=SMART, result=11)
     other = rule(2, ALL, 0x8002, 512, data=bytes(512), result=23)
     for invalid in (
@@ -391,6 +541,7 @@ def verify_smart(executable):
         struct.pack_into("<Q", base, 128, 1)
         dev.admin(2, ALL, 127 << 16 | 2, data=base)
         dev.admin(2, ALL, 15 << 16 | 0x8002, 0, 32, data=base[32:96])
+        dev.admin(2, 1, 15 << 16 | 2, 0, 32, data=base[32:96])
         dev.admin(2, ALL, 2, 0, 64, status=2)
         dev.admin(2, ALL, 127 << 16 | 2, data=base)
 
@@ -400,4 +551,4 @@ if __name__ == "__main__":
         raise SystemExit("Run without Python optimization to enable verification")
     signal.alarm(30)
     verify(sys.argv[1])
-    print("NVMe 64 MiB profile, 1 MiB telemetry, SMART, Format and default controller passed")
+    print("NVMe profile, serial, namespace, telemetry, SMART and Format checks passed")

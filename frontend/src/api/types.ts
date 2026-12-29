@@ -291,6 +291,7 @@ export interface SsdProfileSummary extends SsdProfileRef {
 }
 
 export interface SsdProfile extends SsdProfileRef {
+  serial?: string | null;
   rules: SsdRule[];
 }
 

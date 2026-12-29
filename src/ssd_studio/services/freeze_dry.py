@@ -34,8 +34,9 @@ Hex = Annotated[
 ]
 Source = Literal["captured", "defined"]
 IDENTIFY, GET_LOG, SEND, RECEIVE = 6, 2, 129, 130
-# Queue management, Identify, Abort, Set/Get Features, Asynchronous Event Request.
-EMULATED = {0, 1, 4, 5, IDENTIFY, 8, 9, 10, 12, 0x80}
+# Queue management, Identify, Abort, Features, AER, namespace commands and Format.
+EMULATED = {0, 1, 4, 5, IDENTIFY, 8, 9, 10, 12, 0x0D, 0x15, 0x80}
+Serial = Annotated[str, StringConstraints(min_length=1, max_length=20, pattern=r"^ *[!-~][ -~]*$")]
 
 
 def is_send(opcode: int) -> bool:
@@ -127,6 +128,7 @@ class Replay(BaseModel):
 class ProfileDraft(BaseModel):
     model_config = ConfigDict(extra="forbid", strict=True)
     name: ProfileName
+    serial: Serial | None = None
     rules: list[Rule] = Field(min_length=1, max_length=MAX_RULES)
 
     @model_validator(mode="after")
@@ -177,31 +179,59 @@ class Profile(ProfileUpdate):
         key = command.request_key()
         for rule in self.rules:
             if rule.request_key() == key and rule.state in (None, state):
-                if rule.opcode == IDENTIFY and (rule.cdw[0] & 255) != 1 and not rule.status:
-                    break
+                data = rule.data
+                if not rule.status:
+                    if rule.opcode == IDENTIFY:
+                        if rule.cdw[0] & 255 != 1:
+                            break
+                        if self.serial:
+                            data = (
+                                data[:8] + self.serial.ljust(20).encode("ascii").hex() + data[48:]
+                            )
+                    if rule.opcode == GET_LOG:
+                        lid = rule.cdw[0] & 255
+                        if lid == 4 or (
+                            lid == 5
+                            and any(
+                                rule.offset <= 4 * op < rule.offset + rule.length
+                                for op in (0x0D, 0x15, 0x7C, 0x80)
+                            )
+                        ):
+                            break
                 return Replay(
                     next_state=state if rule.next_state is None else rule.next_state,
                     action="respond",
                     status=rule.status,
                     result=rule.result,
-                    data=rule.data,
+                    data=data,
                     source=rule.source,
                 )
-        if command.opcode in EMULATED:
+        dynamic_log = command.opcode == GET_LOG and (
+            command.cdw[0] & 255 in (4, 5)
+            or (
+                command.cdw[0] in (2, 0x8002)
+                and not any(command.cdw[1:])
+                and command.offset + command.length <= 512
+            )
+        )
+        if command.opcode in EMULATED or dynamic_log:
             return Replay(action="emulate", status=None, next_state=state)
         return Replay(action="abort", status=7, next_state=state)
 
     def binary(self) -> bytes:
         extended = (
-            len(self.rules) > 128
+            self.serial is not None
+            or len(self.rules) > 128
             or sum(len(r.payload) + len(r.data) for r in self.rules) > 2 * 1024**2
             or any(
                 rule.opcode >= 0xC0 or rule.result or rule.length > 65536 or rule.smart_base
                 for rule in self.rules
             )
         )
-        magic = b"SSDFDR02" if extended else b"SSDFDR01"
+        magic = b"SSDFDR03" if self.serial else b"SSDFDR02" if extended else b"SSDFDR01"
         data = bytearray(struct.pack("<8sI", magic, len(self.rules)))
+        if self.serial:
+            data.extend(self.serial.ljust(20).encode("ascii"))
         for rule in self.rules:
             offset = rule.offset
             if rule.opcode >= 0xC0:
@@ -268,15 +298,24 @@ class ProfileService:
         if revision is not None and revision != row["revision"]:
             raise ConflictError("SSD 프로파일이 변경되었습니다. 다시 조회하세요.")
         draft = ProfileDraft.model_validate_json(row["body"])
-        return Profile(id=profile_id, revision=row["revision"], name=draft.name, rules=draft.rules)
+        return Profile(
+            id=profile_id,
+            revision=row["revision"],
+            name=draft.name,
+            serial=draft.serial,
+            rules=draft.rules,
+        )
 
     def get(self, profile_id: str, revision: str | None = None) -> Profile:
         with self._database() as db:
             return self._read(db, profile_id, revision)
 
     @staticmethod
-    def _write(db: sqlite3.Connection, profile_id: str, name: str, rules: list[Rule]) -> Profile:
-        body = ProfileDraft(name=name, rules=rules).model_dump_json()
+    def _write(
+        db: sqlite3.Connection, profile_id: str, draft: ProfileDraft, rules: list[Rule]
+    ) -> Profile:
+        name, serial = draft.name, draft.serial
+        body = ProfileDraft(name=name, serial=serial, rules=rules).model_dump_json()
         revision = hashlib.sha256(body.encode()).hexdigest()
         db.execute(
             "INSERT OR REPLACE INTO profiles VALUES(?,?,?,?,?,?)",
@@ -289,7 +328,7 @@ class ProfileService:
                 body,
             ),
         )
-        return Profile(id=profile_id, revision=revision, name=name, rules=rules)
+        return Profile(id=profile_id, revision=revision, name=name, serial=serial, rules=rules)
 
     def create(self, draft: ProfileDraft, *, captured: bool = False) -> Profile:
         rules = [
@@ -297,7 +336,7 @@ class ProfileService:
             for r in draft.rules
         ]
         with self._database() as db:
-            return self._write(db, uuid.uuid4().hex, draft.name, rules)
+            return self._write(db, uuid.uuid4().hex, draft, rules)
 
     def update(self, profile_id: str, change: ProfileUpdate) -> Profile:
         with self._database() as db:
@@ -311,7 +350,7 @@ class ProfileService:
                     rules.append(original)
                 else:
                     rules.append(rule.model_copy(update={"source": "defined"}))
-            return self._write(db, profile_id, change.name, rules)
+            return self._write(db, profile_id, change, rules)
 
     def delete(self, profile_id: str, revision: str) -> None:
         with self._database() as db:

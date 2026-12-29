@@ -432,7 +432,7 @@ export function createStudioApi(http: HttpClient) {
     listSsdProfiles: (signal?: AbortSignal) =>
       http.get<{ profiles: SsdProfileSummary[] }>("/ssd-profiles", { signal }),
     getSsdProfile: (id: string, signal?: AbortSignal) => http.get<SsdProfile>(profilePath(id), { signal }),
-    createSsdProfile: (input: Pick<SsdProfile, "name" | "rules">) => http.post<SsdProfile>("/ssd-profiles", input),
+    createSsdProfile: (input: Pick<SsdProfile, "name" | "serial" | "rules">) => http.post<SsdProfile>("/ssd-profiles", input),
     updateSsdProfile: (id: string, input: Omit<SsdProfile, "id">) => http.put<SsdProfile>(profilePath(id), input),
     deleteSsdProfile: (id: string, revision: string) => http.delete(profilePath(id), { query: { revision } }),
     listSsdDevices: (signal?: AbortSignal, target?: SsdCaptureTarget) =>

@@ -1032,7 +1032,7 @@ def main():
             raise ValueError("Linux 또는 WSL2에서만 실행할 수 있습니다.")
         if action == "machine_start" and value.get("ssd_profile_id"):
             size = value["profile_size"]
-            if not 68 <= size <= 12 + 16384 * 60 + 64 * 1024**2:
+            if not 68 <= size <= 32 + 16384 * 60 + 64 * 1024**2:
                 raise Conflict("SSD 프로파일 크기가 올바르지 않습니다.")
             data = sys.stdin.buffer.read(size)
             if len(data) != size or hashlib.sha256(data).hexdigest() != value["profile_digest"]:

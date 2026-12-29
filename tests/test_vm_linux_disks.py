@@ -146,6 +146,8 @@ def test_freeze_dry_requires_extended_qemu_before_launch(host, monkeypatch):
     monkeypatch.setitem(vm, "subprocess", SimpleNamespace(run=Mock(return_value=result)))
     assert not vm["_supports_profiles"]()
     result.stdout += b"\nssd-profile-v2-1m=<bool>"
+    assert not vm["_supports_profiles"]()
+    result.stdout += b"\nssd-profile-v3=<bool>"
     assert vm["_supports_profiles"]()
     result.returncode = 1
     assert not vm["_supports_profiles"]()

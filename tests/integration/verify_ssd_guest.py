@@ -43,7 +43,10 @@ def _synthetic_profile(name: str, temperature: int, marker: int) -> SyntheticPro
     identify[64:72] = b"1.0".ljust(8)
     identify[77] = 7  # MDTS
     struct.pack_into("<I", identify, 80, 0x10400)
-    identify[256] = 2  # OACS Format NVM on the private null-co device.
+    identify[93] = 1  # OAES namespace attribute changes.
+    identify[256] = 10  # OACS Format NVM and Namespace Management.
+    identify[261] = 7  # LPA per-namespace SMART, effects and offsets.
+    struct.pack_into("<Q", identify, 280, 1 << 30)
     identify[512], identify[513], identify[516] = 0x66, 0x44, 1  # SQES, CQES, NN
     identify[-1] = marker  # Controller vendor-specific data
     smart = bytearray(512)
@@ -114,7 +117,7 @@ int main(void) {
     if (disk < 0 || ioctl(disk, BLKGETSIZE64, &size) || size != 1073741824ULL)
         return 2;
     printf("Linux guest /dev/nvme0n1: %llu bytes\n", size);
-    int fd = open("/dev/nvme0", O_RDONLY);
+    int fd = open("/dev/nvme0", O_RDWR);
     unsigned char identify[4096];
     struct nvme_admin_cmd identify_cmd = {
         .opcode=6, .cdw10=1, .addr=(unsigned long long)identify,
@@ -137,6 +140,24 @@ int main(void) {
     admin(fd, "smart-3", &cmd);
     cmd.cdw10 = (127 << 16) | 3;
     admin(fd, "undefined-log", &cmd);
+    close(disk);
+    struct nvme_admin_cmd format = {
+        .opcode=0x80, .nsid=1, .cdw10=4, .timeout_ms=5000
+    };
+    struct nvme_admin_cmd remove_ns = {
+        .opcode=0x0d, .nsid=1, .cdw10=1, .timeout_ms=5000
+    };
+    int status = ioctl(fd, NVME_IOCTL_ADMIN_CMD, &format);
+    identify_cmd.nsid = 1;
+    identify_cmd.cdw10 = 0;
+    if (!status) status = ioctl(fd, NVME_IOCTL_ADMIN_CMD, &identify_cmd);
+    if (!status && identify[26] == 4 && identify[146] == 12) {
+        status = ioctl(fd, NVME_IOCTL_ADMIN_CMD, &remove_ns);
+        identify_cmd.nsid = 0;
+        identify_cmd.cdw10 = 2;
+        if (!status) admin(fd, "active-after-delete", &identify_cmd);
+    }
+    if (status) printf("Format or namespace command failed: %d\n", status);
     reboot(RB_POWER_OFF);
     return 0;
 }
@@ -186,9 +207,14 @@ def _verify_profile(
     executable: Path, kernel: Path, root: Path, env: dict[str, str], expected: SyntheticProfile
 ) -> None:
     with tempfile.TemporaryFile(dir=root) as profile:
-        profile.write(struct.pack("<8sI", b"SSDFDR01", 2))
+        override = expected.name == "synthetic-b"
+        profile.write(struct.pack("<8sI", b"SSDFDR03" if override else b"SSDFDR01", 2))
+        controller = bytearray(expected.identify)
+        if override:
+            profile.write(controller[4:24])
+            controller[4:24] = b"ORIGINAL".ljust(20)
         for opcode, nsid, cdw10, data in (
-            (6, 0, 1, expected.identify),
+            (6, 0, 1, controller),
             (2, 0xFFFFFFFF, 2, expected.smart),
         ):
             profile.write(
@@ -196,6 +222,8 @@ def _verify_profile(
                     "<8IQ4I", opcode, nsid, cdw10, 0, 0, 0, 0, 0, 0, len(data), 0, 0, len(data)
                 )
             )
+            if override:
+                profile.write(bytes(4))  # SSDFDR03 result DW0
             profile.write(data)
         profile.flush()
         device = f"nvme,drive=stub,serial=STUDIO,ssd-profile=/proc/self/fd/{profile.fileno()}"
@@ -254,9 +282,12 @@ def _verify_profile(
     if not units[0] <= units[1] <= units[2] <= units[1] + 1 or reads[1] != reads[0] + 1:
         raise SystemExit(f"{expected.name}: invalid SMART counters {units=}, {reads=}")
     _check_response(output, expected.name, "Get Log Page (LID 0x03)", "undefined-log", None)
+    _check_response(
+        output, expected.name, "Format and Delete NS", "active-after-delete", bytes(4096)
+    )
     if result.returncode:
         raise SystemExit(f"{expected.name}: QEMU exited with status {result.returncode}")
-    print(f"{expected.name}: PASS (Identify, dynamic SMART {reads=}, undefined log Abort)")
+    print(f"{expected.name}: PASS (Identify, dynamic SMART {reads=}, Format, Delete NS)")
 
 
 def verify(executable: Path, kernel: Path, modloop: Path) -> None:

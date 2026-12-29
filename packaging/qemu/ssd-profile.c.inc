@@ -19,6 +19,7 @@ static unsigned ssd_max_transfer(unsigned header)
 typedef struct SsdProfile {
     unsigned count, header;
     bool large_transfer;
+    const uint8_t *serial;
     const uint8_t *index[SSD_MAX_RULES];
     uint8_t data[];
 } SsdProfile;
@@ -115,19 +116,39 @@ static bool ssd_valid(SsdProfile *profile, size_t size)
     uint32_t count, header;
 
     if (size < 12 || (memcmp(buf, "SSDFDR01", 8) &&
-                      memcmp(buf, "SSDFDR02", 8))) {
+                      memcmp(buf, "SSDFDR02", 8) &&
+                      memcmp(buf, "SSDFDR03", 8))) {
         return false;
     }
-    header = buf[7] == '2' ? SSD_V2 : SSD_V1;
+    header = buf[7] == '1' ? SSD_V1 : SSD_V2;
+    r = buf + 12;
+    profile->serial = NULL;
+    if (buf[7] == '3') {
+        bool nonblank = false;
+
+        if (size < 32) {
+            return false;
+        }
+        for (unsigned i = 0; i < 20; i++) {
+            if (r[i] < 0x20 || r[i] > 0x7e) {
+                return false;
+            }
+            nonblank |= r[i] != ' ';
+        }
+        if (!nonblank) {
+            return false;
+        }
+        profile->serial = r;
+        r += 20;
+    }
     count = ldl_le_p(buf + 8);
     if (!count || count > (header == SSD_V1 ? 128 : SSD_MAX_RULES) ||
-        size > 12 + count * header + (header == SSD_V1 ? MiB : SSD_MAX_DATA)) {
+        end - r > count * header + (header == SSD_V1 ? MiB : SSD_MAX_DATA)) {
         return false;
     }
     profile->count = count;
     profile->header = header;
     profile->large_transfer = false;
-    r = buf + 12;
     for (unsigned i = 0; i < count; i++, r = ssd_next(r, header)) {
         uint32_t op, len, status, in, out;
         bool saved_smart;
@@ -219,7 +240,7 @@ static SsdProfile *ssd_load(const char *path, Error **errp)
         return NULL;
     }
     if (fstat(fd, &st) == 0 && S_ISREG(st.st_mode) && st.st_size >= 12 &&
-        st.st_size <= 12 + SSD_MAX_RULES * SSD_V2 + SSD_MAX_DATA) {
+        st.st_size <= 32 + SSD_MAX_RULES * SSD_V2 + SSD_MAX_DATA) {
         profile = g_malloc(sizeof(*profile) + st.st_size);
         if (read(fd, profile->data, st.st_size) == st.st_size &&
             ssd_valid(profile, st.st_size)) {
@@ -233,11 +254,15 @@ static SsdProfile *ssd_load(const char *path, Error **errp)
 }
 
 /* Carry into the upper half of the little-endian 128-bit SMART fields. */
-static void ssd_add(void *counter, uint64_t delta)
+static void ssd_add(void *counter, uint64_t delta, const uint8_t *baseline_start)
 {
     uint8_t *p = counter;
     uint64_t lo = ldq_le_p(p), hi = ldq_le_p(p + 8);
 
+    /* A partial capture may omit the low bytes needed to compute carry. */
+    if (p < baseline_start) {
+        return;
+    }
     if (lo + delta < lo) {
         if (hi == UINT64_MAX) {
             stq_le_p(p, UINT64_MAX);
@@ -248,13 +273,15 @@ static void ssd_add(void *counter, uint64_t delta)
     stq_le_p(p, lo + delta);
 }
 
-static uint16_t ssd_smart(NvmeCtrl *n, NvmeRequest *req, const uint8_t *base,
+static uint16_t ssd_smart(NvmeCtrl *n, NvmeRequest *req, const uint8_t *rule,
                           unsigned off, unsigned len)
 {
     uint32_t nsid = le32_to_cpu(req->cmd.nsid);
     uint64_t elapsed = qemu_clock_get_ms(QEMU_CLOCK_VIRTUAL) - n->starttime_ms;
     SsdStats total = { 0 };
-    NvmeSmartLog smart;
+    NvmeSmartLog smart = { .temperature = cpu_to_le16(n->temperature),
+                           .available_spare = 100 };
+    uint8_t *base = (uint8_t *)&smart;
 
     for (unsigned i = 1; i <= NVME_MAX_NAMESPACES; i++) {
         SsdStats *s = &n->ssd_stats[i];
@@ -267,12 +294,22 @@ static uint16_t ssd_smart(NvmeCtrl *n, NvmeRequest *req, const uint8_t *base,
         total.read_bytes += s->read_bytes;
         total.written_bytes += s->written_bytes;
     }
-    memcpy(&smart, base, sizeof(smart));
-    ssd_add(smart.host_read_commands, total.reads);
-    ssd_add(smart.host_write_commands, total.writes);
-    ssd_add(smart.data_units_read, DIV_ROUND_UP(total.read_bytes >> 9, 1000));
-    ssd_add(smart.data_units_written, DIV_ROUND_UP(total.written_bytes >> 9, 1000));
-    ssd_add(smart.power_on_hours, elapsed / 3600000);
+    if (rule) {
+        /* Either a complete baseline or the exact, in-bounds partial read. */
+        base += ldq_le_p(rule + 32);
+        memcpy(base, rule + n->ssd_rules->header, ldl_le_p(rule + 40));
+    }
+    /* Never mask an active alert with a historical warning byte. */
+    smart.critical_warning |= n->smart_critical_warning;
+    if (n->temperature >= n->features.temp_thresh_hi ||
+        n->temperature <= n->features.temp_thresh_low) {
+        smart.critical_warning |= NVME_SMART_TEMPERATURE;
+    }
+    ssd_add(smart.host_read_commands, total.reads, base);
+    ssd_add(smart.host_write_commands, total.writes, base);
+    ssd_add(smart.data_units_read, DIV_ROUND_UP(total.read_bytes >> 9, 1000), base);
+    ssd_add(smart.data_units_written, DIV_ROUND_UP(total.written_bytes >> 9, 1000), base);
+    ssd_add(smart.power_on_hours, elapsed / 3600000, base);
     if (!(le32_to_cpu(req->cmd.cdw10) & 0x8000)) {
         nvme_clear_events(n, NVME_AER_TYPE_SMART);
     }
@@ -300,6 +337,45 @@ static const uint8_t *ssd_smart_base(const SsdProfile *p, const uint8_t *key)
     return latest;
 }
 
+static uint16_t ssd_effects(NvmeCtrl *n, NvmeRequest *req, const uint8_t *match,
+                            uint64_t off, uint32_t len)
+{
+    static const uint8_t ops[] = {
+        SSD_NS_MANAGEMENT, NVME_ADM_CMD_NS_ATTACHMENT, NVME_ADM_CMD_FORMAT_NVM,
+        NVME_ADM_CMD_DBBUF_CONFIG
+    };
+    g_autofree uint8_t *data = NULL;
+    unsigned header = n->ssd_rules->header;
+    bool enabled = ssd_capacity(n) != 0;
+    /* CSE=2: ssd_namespace_cmd requires all I/O queues to be idle. */
+    const uint32_t exclusive = NVME_CMD_EFF_CSUPP | (2u << 16);
+
+    n->cse.acs[SSD_NS_MANAGEMENT] = enabled ?
+        exclusive | NVME_CMD_EFF_NIC : 0;
+    n->cse.acs[NVME_ADM_CMD_NS_ATTACHMENT] = enabled ?
+        exclusive | NVME_CMD_EFF_NIC | NVME_CMD_EFF_CCC : 0;
+    n->cse.acs[NVME_ADM_CMD_FORMAT_NVM] = enabled ?
+        exclusive | NVME_CMD_EFF_LBCC | NVME_CMD_EFF_NCC : 0;
+    n->cse.acs[NVME_ADM_CMD_DBBUF_CONFIG] = 0;
+    if (!match) {
+        return nvme_get_log(n, req);
+    }
+    if (header == SSD_V2) {
+        req->cqe.result = cpu_to_le32(ldl_le_p(match + SSD_V1));
+    }
+    /* Keep unrelated captured effects, including vendor opcodes. Both
+     * the offset and the transfer length are multiples of a DWORD. */
+    data = g_memdup2(match + header, len);
+    for (unsigned i = 0; i < ARRAY_SIZE(ops); i++) {
+        unsigned pos = 4 * ops[i];
+
+        if (pos >= off && pos - off < len) {
+            stl_le_p(data + (pos - off), n->cse.acs[ops[i]]);
+        }
+    }
+    return nvme_c2h(n, data, len, req);
+}
+
 /* Compare CDW10..15 in wire order. NUMD straddles CDW10 and CDW11. */
 static uint16_t ssd_admin(NvmeCtrl *n, NvmeRequest *req)
 {
@@ -316,8 +392,10 @@ static uint16_t ssd_admin(NvmeCtrl *n, NvmeRequest *req)
     memcpy(key + 4, &cmd->nsid, 4);
     memcpy(key + 8, &cmd->cdw10, 24);
     switch (cmd->opcode) {
+    case SSD_NS_MANAGEMENT:
+    case NVME_ADM_CMD_NS_ATTACHMENT:
     case NVME_ADM_CMD_FORMAT_NVM:
-        return ssd_format(n, req);
+        return ssd_namespace_cmd(n, req);
     case NVME_ADM_CMD_IDENTIFY:
         len = 4096;
         break;
@@ -379,30 +457,63 @@ static uint16_t ssd_admin(NvmeCtrl *n, NvmeRequest *req)
         match = r;
         break;
     }
+    /* Captured NSIDs outside the live device have no runtime counters.
+     * Leave exact responses (including DW0) to the normal replay path. */
+    if (smart_query && match && le32_to_cpu(cmd->nsid) != 1 &&
+        le32_to_cpu(cmd->nsid) != NVME_NSID_BROADCAST) {
+        smart_query = false;
+    }
     if (smart_query && (!match || !ldl_le_p(match + 44))) {
+        uint32_t nsid = le32_to_cpu(cmd->nsid);
+
+        if (nsid != NVME_NSID_BROADCAST && !nvme_ns(n, nsid)) {
+            return NVME_INVALID_NSID | NVME_DNR;
+        }
         smart = ssd_smart_base(profile, key);
-        if (smart && !match) {
-            match = smart;
+        if (!smart && nsid == 1 && ssd_capacity(n)) {
+            stl_le_p(key + 4, NVME_NSID_BROADCAST);
+            smart = ssd_smart_base(profile, key);
+        }
+        if (smart || match || (!(ldl_le_p(key + 8) & ~0x8002u) &&
+                               !ldl_le_p(key + 12) && !ldq_le_p(key + 24))) {
+            const uint8_t *completion = match ? match : smart;
+
+            /* A saved baseline must not carry its error completion's DW0. */
+            if (completion && !ldl_le_p(completion + 44) && header == SSD_V2) {
+                req->cqe.result = cpu_to_le32(ldl_le_p(completion + SSD_V1));
+            }
+            return ssd_smart(n, req, smart ? smart : match, ldq_le_p(key + 32), len);
         }
     }
-    if (match) {
-        if (op == NVME_ADM_CMD_IDENTIFY && !ldl_le_p(match + 44)) {
-            if ((le32_to_cpu(cmd->cdw10) & 0xff) != NVME_ID_CNS_CTRL) {
-                return nvme_identify(n, req);
-            }
-            if (header == SSD_V2) {
+    if (op == NVME_ADM_CMD_GET_LOG_PAGE && (!match || !ldl_le_p(match + 44))) {
+        if (key[8] == NVME_LOG_CMD_EFFECTS) {
+            return ssd_effects(n, req, match, ldq_le_p(key + 32), len);
+        }
+        if (key[8] == NVME_LOG_CHANGED_NSLIST) {
+            return nvme_get_log(n, req);
+        }
+    }
+    if (op == NVME_ADM_CMD_IDENTIFY && (!match || !ldl_le_p(match + 44))) {
+        if (key[8] == NVME_ID_CNS_CTRL) {
+            if (match && header == SSD_V2) {
                 req->cqe.result = cpu_to_le32(ldl_le_p(match + SSD_V1));
             }
-            return ssd_identify_ctrl(n, req, match + header);
+            return ssd_identify_ctrl(n, req, match ? match + header :
+                                     (const uint8_t *)&n->id_ctrl, profile->serial);
         }
-        if (match == smart && ldl_le_p(match + 44)) {
-            /* The error completion's DW0 does not belong to the saved data. */
-            req->cqe.result = 0;
-        } else if (header == SSD_V2) {
+        if (key[8] == NVME_ID_CNS_NS &&
+            le32_to_cpu(cmd->nsid) == NVME_NSID_BROADCAST && ssd_capacity(n)) {
+            /* Common format capabilities remain discoverable after delete. */
+            NvmeIdNs id = { .nlbaf = n->namespace.id_ns.nlbaf };
+
+            memcpy(id.lbaf, n->namespace.id_ns.lbaf, sizeof(id.lbaf));
+            return nvme_c2h(n, (uint8_t *)&id, sizeof(id), req);
+        }
+        return nvme_identify(n, req);
+    }
+    if (match) {
+        if (header == SSD_V2) {
             req->cqe.result = cpu_to_le32(ldl_le_p(match + SSD_V1));
-        }
-        if (smart) {
-            return ssd_smart(n, req, smart + header, ldq_le_p(key + 32), len);
         }
         uint16_t status = ldl_le_p(match + 52)
             ? nvme_c2h(n, (void *)(match + header), len, req)
@@ -413,10 +524,5 @@ static uint16_t ssd_admin(NvmeCtrl *n, NvmeRequest *req)
         }
         return status;
     }
-    if (op == NVME_ADM_CMD_IDENTIFY &&
-        (le32_to_cpu(cmd->cdw10) & 0xff) == NVME_ID_CNS_CTRL) {
-        return ssd_identify_ctrl(n, req, (const uint8_t *)&n->id_ctrl);
-    }
-    return cmd->opcode == NVME_ADM_CMD_IDENTIFY ? nvme_identify(n, req)
-                                                 : NVME_CMD_ABORT_REQ;
+    return NVME_CMD_ABORT_REQ;
 }

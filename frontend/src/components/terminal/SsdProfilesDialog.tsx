@@ -37,6 +37,15 @@ const OPERATIONS: Record<number, string> = {
 const SOURCES = { captured: "장치 수집", defined: "직접 정의" };
 const ACTIONS = { respond: "규칙 응답", emulate: "QEMU 기본 처리", abort: "명령 중단 (Abort)" };
 
+function originalSerial(rules: SsdRule[] | null) {
+  const identify = rules?.find((r) => r?.opcode === 6 && r.nsid === 0 && r.status === 0 &&
+    Array.isArray(r.cdw) && r.cdw[0] === 1 && r.cdw.slice(1).every((v) => v === 0));
+  if (typeof identify?.data !== "string") return "SSD-STUDIO-FROZEN";
+  const hex = identify.data.slice(8, 48);
+  if (!/^[0-9a-f]{40}$/i.test(hex)) return "";
+  return hex.replace(/../g, (byte) => String.fromCharCode(parseInt(byte, 16))).replace(/[^ -~]/g, "").trimEnd();
+}
+
 type View =
   | { page: "list" | "capture" | "remote" }
   | { page: "open"; id: string }
@@ -212,6 +221,9 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
   const [deviceId, setDeviceId] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [name, setName] = useState(profile?.name ?? "");
+  const [serial, setSerial] = useState(profile?.serial ?? "");
+  const serialError = serial && (!/^[ -~]{1,20}$/.test(serial) || !serial.trim())
+    ? "일련번호는 공백만으로 구성할 수 없습니다. 출력 가능한 ASCII 문자 1~20자를 입력하세요." : null;
   const [rules, setRules] = useState<SsdRule[] | string>(() => profile?.rules ?? "");
   const [trace, setTraceText] = useState<string | null>(null);
   const [accepted, setAccepted] = useState(false);
@@ -262,7 +274,7 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
   const [error, setError] = useState<unknown>(null);
   const selected = inventory.data?.devices.find((d) => d.id === deviceId);
   const hasRules = typeof rules === "string" ? !!rules.trim() : !!rules.length;
-  const ready = name.trim() && (capture ? selected && confirmed : hasRules);
+  const ready = name.trim() && (capture ? selected && confirmed : hasRules && !serialError);
 
   function refresh() {
     setAttempt((n) => n + 1);
@@ -305,7 +317,7 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
         onSaved(await api.captureSsdProfile(deviceId, name.trim(), target));
       } else {
         if (!draft) throw new Error("규칙의 JSON 형식과 배열을 확인하세요.");
-        const input = { name: name.trim(), rules: draft };
+        const input = { name: name.trim(), rules: draft, serial: serial || undefined };
         onSaved(profile ? await api.updateSsdProfile(profile.id, { ...input, revision: profile.revision })
           : await api.createSsdProfile(input));
       }
@@ -415,6 +427,11 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
           </label>
         </>}
       </> : <>
+        <Field label="일련번호 (Serial Number)" error={serialError}
+          hint="Identify Controller 응답에 사용할 ASCII 문자 1~20자입니다. 비워 두면 원래 값을 사용합니다. 수집 원본은 유지되며 실행 중인 VM에는 적용되지 않습니다.">
+          <input className="ss-input ss-input--mono" disabled={busy} value={serial} spellCheck={false}
+            placeholder={originalSerial(draft)} onChange={(e) => setSerial(e.target.value)} />
+        </Field>
         <div className="ss-vm-dock__row">
           <Button size="sm" disabled={busy || !draft} onClick={() => { setError(null); setCollecting(true); }}>SSH 수집 기록 가져오기</Button>
           <Button size="sm" disabled={busy} onClick={() => { setError(null); setTrace(""); }}>외부 명령 기록 추가</Button>
@@ -525,6 +542,7 @@ function ProfileDetail({ profile, onBack, onEdit, onReload }: {
       </>}>
       <div className="ss-vm-dock__row">
         <strong>{profile.name}</strong><code className="ss-muted" title={profile.revision}>버전 {profile.revision.slice(0, 12)}</code>
+        <span>Identify S/N <code>{profile.serial ?? originalSerial(profile.rules)}</code></span>
       </div>
       <SsdPager label="규칙" count={profile.rules.length} start={start} size={RULE_PAGE} disabled={busy} onChange={selectRule} />
       <Field label="저장된 규칙">

@@ -50,9 +50,7 @@ def test_lifecycle_and_replay(make_studio) -> None:
     }
     assert replay(SEND)["status"] == 0x4002
     for command in (
-        dict(LOG, nsid=1),
-        dict(LOG, length=8),
-        dict(LOG, offset=4),
+        dict(LOG, offset=512),
         dict(LOG, cdw=[2, 0, 0, 0, 0, 1]),
         dict(SEND, payload="1123"),
         dict(LOG, opcode=0xFF),
@@ -65,7 +63,15 @@ def test_lifecycle_and_replay(make_studio) -> None:
             "source": None,
             "data": "",
         }
-    for opcode in (0, 1, 4, 5, 6, 8, 9, 10, 12):
+    for command in (
+        dict(LOG, nsid=1),
+        dict(LOG, length=8),
+        dict(LOG, offset=4),
+        dict(LOG, cdw=[4, 0, 0, 0, 0, 0]),
+        dict(LOG, cdw=[5, 0, 0, 0, 0, 0]),
+    ):
+        assert replay(command)["action"] == "emulate"
+    for opcode in (0, 1, 4, 5, 6, 8, 9, 10, 12, 0x0D, 0x15):
         assert replay(dict(LOG, opcode=opcode, length=4096))["action"] == "emulate"
     edit = dict(body, name="수정", revision=saved["revision"])
     changed = client.put(url, json=edit).json()
@@ -78,6 +84,47 @@ def test_lifecycle_and_replay(make_studio) -> None:
     assert client.delete(url, params={"revision": changed["revision"]}).status_code == 204
     assert client.get(url).status_code == 404
     assert client.get(API).json() == {"profiles": []}
+
+
+def test_command_effects_preview(tmp_path):
+    effects = dict(RULE, cdw=[5, 0, 0, 0, 0, 0])
+    rules = [Rule.model_validate(dict(effects, offset=4 * op)) for op in (0x0D, 0x15, 0x80, 0xC0)]
+    profile = ProfileService(tmp_path).create(ProfileDraft(name="effects", rules=rules))
+    for rule in rules[:3]:
+        assert profile.replay(rule).action == "emulate"
+    assert profile.replay(rules[3]).action == "respond"
+
+
+def test_serial_override_preserves_original_and_applies_only_to_controller(make_studio):
+    studio = make_studio()
+    client = studio.client
+    service = ProfileService(studio.services.data_dir)
+    cmd = dict(LOG, opcode=6, nsid=0, cdw=[1, 0, 0, 0, 0, 0], length=4096)
+    data = bytes(range(256)) * 16
+    rule = Rule.model_validate(dict(cmd, status=0, data=data.hex()))
+    error = rule.model_copy(update={"nsid": 1, "data": "", "status": 2})
+    original = service.create(ProfileDraft(name="test", rules=[rule, error]), captured=True)
+    url = f"{API}/{original.id}"
+    body = original.model_dump(exclude={"id"})
+    for invalid in ("", "   ", "a" * 21, "한글", "a\nb", "a\x7f", 42):
+        assert client.put(url, json=dict(body, serial=invalid)).status_code == 422
+    for serial in ("A" * 20, "LAB-7", None):
+        saved = client.put(url, json=dict(body, serial=serial)).json()
+        assert saved["revision"] != body["revision"]
+        assert saved["serial"] == serial
+        assert saved["rules"] == body["rules"]
+        assert client.get(url).json() == saved
+        profile = service.get(original.id)
+        if serial:
+            sn = serial.encode("ascii").ljust(20)
+            assert profile.binary()[:32] == struct.pack("<8sI20s", b"SSDFDR03", 2, sn)
+            expected = data[:4] + sn + data[24:]
+        else:
+            assert profile.binary() == original.binary()
+            expected = data
+        assert client.post(url + "/replay", json=cmd).json()["data"] == expected.hex()
+        assert client.post(url + "/replay", json=dict(cmd, nsid=1)).json()["status"] == 2
+        body["revision"] = saved["revision"]
 
 
 def test_trace_conversion_is_a_preview(make_studio) -> None:

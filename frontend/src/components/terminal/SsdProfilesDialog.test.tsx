@@ -86,6 +86,34 @@ it("browses saved rules, checks commands independently and protects edits and de
   expect(calls.some((c) => c.path.endsWith("/devices"))).toBe(false);
 });
 
+it("overrides Identify SN without rewriting captured bytes and restores the original", async () => {
+  const rule = { ...profile.rules[0]!, opcode: 6, nsid: 0, cdw: [1, 0, 0, 0, 0, 0], length: 4096,
+    data: "00".repeat(4) + "414243" + "20".repeat(17) + "00".repeat(4072) };
+  const saved = { ...ref, rules: [rule] };
+  const { user, calls } = setup({
+    [`GET ${base}/${ref.id}`]: saved,
+    [`PUT ${base}/${ref.id}`]: { ...saved, serial: "LAB-7" },
+  });
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙 보기"));
+  expect(await screen.findByText("ABC")).toBeVisible();
+  await user.click(await button("프로파일 편집"));
+  const field = screen.getByLabelText("일련번호 (Serial Number)");
+  expect(field).toHaveAttribute("placeholder", "ABC");
+  for (const value of ["한글", " ", "X".repeat(21)]) {
+    fireEvent.change(field, { target: { value } });
+    expect(await button("저장")).toBeDisabled();
+  }
+  fireEvent.change(field, { target: { value: "LAB-7" } });
+  await user.click(await button("저장"));
+  expect(await screen.findByText("LAB-7")).toBeVisible();
+  await user.click(await button("프로파일 편집"));
+  await user.clear(screen.getByLabelText("일련번호 (Serial Number)"));
+  await user.click(await button("저장"));
+  const input = { name: saved.name, revision: saved.revision, rules: [rule] };
+  expect(calls.filter((c) => c.method === "PUT").map((c) => c.body)).toEqual([{ ...input, serial: "LAB-7" }, input]);
+});
+
 it("resets Vendor state and blocks stale replay until the displayed revision is reloaded", async () => {
   const rule = { ...profile.rules[0]!, opcode: 194 };
   let revision = ref.revision;
