@@ -36,7 +36,8 @@ export function createAgentActivityStore(): AgentActivityStore {
     },
     report: (key, activity) => {
       const previous = snapshot.get(key);
-      if (previous?.status === activity?.status && previous?.title === activity?.title) return;
+      if (previous?.status === activity?.status && previous?.title === activity?.title &&
+          previous?.workspaceId === activity?.workspaceId) return;
       const next = new Map(snapshot);
       if (activity) next.set(key, activity);
       else next.delete(key);

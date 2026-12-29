@@ -19,6 +19,7 @@ import {
 import { useAgentProviders } from "../../state/catalog";
 import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
+import { useApi } from "../../state/StudioContext";
 import { parseStringRecord, usePersistentState } from "../../state/storage";
 import { useShell } from "../layout/shellContext";
 import { basename } from "../paths";
@@ -28,6 +29,7 @@ import { Button } from "../ui/Button";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { MenuButton } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
+import { useNotify } from "../ui/Toasts";
 import { AgentChat } from "./AgentChat";
 import type { ConversationNavigation } from "./AgentMouseGestures";
 import { AgentPanelHeader } from "./AgentPanelHeader";
@@ -195,6 +197,15 @@ interface Panel {
   provider: AgentProvider;
 }
 
+interface Follow {
+  panel: Panel;
+  placeholder: string;
+  target: Workspace;
+  targetKey: string;
+  session: string;
+  run: string;
+}
+
 /**
  * The panels to keep: without those whose workspace is confirmed gone, and with the least
  * recently shown idle ones let go beyond `MAX_KEPT_PANELS`. Returns `panels` itself when unchanged.
@@ -270,6 +281,11 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   // unmounting a chat cancels its run and drops its pending approval requests. First-visit order
   // (not recency), so a shown panel is never moved in the DOM.
   const [panels, setPanels] = useState<Panel[]>([]);
+  const api = useApi();
+  const notify = useNotify();
+  const [following, setFollowing] = useState<Record<string, Follow>>({});
+  const [pendingSources, setPendingSources] = usePersistentState(`${storage}.pendingSources`, {}, parseStringRecord);
+  const transfers = useRef(new Map<Follow, Promise<{ session_id: string }>>());
   const [firstOpened, setFirstOpened] = useState<string[]>([]);
 
   const [creating, setCreating] = useState<{ project: Project; provider: AgentProvider } | null>(null);
@@ -293,9 +309,11 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         keptProvider(catalog, panels, workspaceId, remembered, shownProvider[workspaceId]) ??
         pickProvider(catalog.providers, remembered))
       : null;
-  const activeKey = workspaceId && provider
+  const selectedKey = workspaceId && provider
     ? rememberedConversation(sessionKey(workspaceId, provider.id), selectedConversations)
     : null;
+  // The new workspace displays the originating live panel until its stream finishes.
+  const activeKey = Object.values(following).find((item) => item.targetKey === selectedKey)?.panel.key ?? selectedKey;
   if (workspaceId && provider && shownProvider[workspaceId] !== provider.id) {
     setShownProvider({ ...shownProvider, [workspaceId]: provider.id });
   }
@@ -334,8 +352,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   }, [panels, activity, draftKeys, imageKeys]);
 
   const keepPanel = useCallback((key: string) =>
-    isBusy(activity.get(key)?.status) || recoveringKeys.has(key) || steeringKeys.has(key) || imageKeys.has(key),
-  [activity, recoveringKeys, steeringKeys, imageKeys]);
+    !!following[key] || isBusy(activity.get(key)?.status) || recoveringKeys.has(key) || steeringKeys.has(key) || imageKeys.has(key),
+  [activity, following, recoveringKeys, steeringKeys, imageKeys]);
 
   // A panel goes only when its workspace is really gone (worktree removed, project unregistered)
   // or, once idle, its provider (e.g. a Local LLM deleted in Settings); never because a list
@@ -377,7 +395,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   };
 
   const currentWorkspace = (panel: Panel): Workspace =>
-    panel.key === activeKey && activeWorkspace
+    panel.key === activeKey && activeWorkspace?.id === panel.workspace.id
       ? activeWorkspace
       : (workspaces[panel.projectId]?.data?.find((workspace) => workspace.id === panel.workspace.id) ?? panel.workspace);
   const currentProvider = (panel: Panel): AgentProvider =>
@@ -399,6 +417,116 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 
   const conversationInScope = (scope: string, id: string) =>
     Object.keys(sessions).find((key) => inConversationScope(key, scope) && sessions[key] === id);
+
+  // After a reload only the originating mount can resume the run and its approvals.
+  useEffect(() => {
+    if (!selectedKey || !provider || !activeWorkspace || sessions[selectedKey]) return;
+    const source = pendingSources[selectedKey];
+    if (!source || following[source] || !sessions[source]) return;
+    const original = workspaces[activeWorkspace.project_id]?.data?.find((entry) =>
+      inConversationScope(source, sessionKey(entry.id, provider.id)));
+    if (!original) return;
+    showPanel(original, provider, source);
+    setPendingSources((previous) => Object.fromEntries(Object.entries(previous).filter(([, key]) => key !== source)));
+  }, [selectedKey, provider, activeWorkspace, sessions, pendingSources, following, workspaces, showPanel, setPendingSources]);
+
+  const follow = (panel: Panel, target: Workspace, session: string, run: string) => {
+    const { key, provider } = panel;
+    const current = activity.get(key);
+    if (following[key] || hasDraft(key) || imageKeys.has(key) || steeringKeys.has(key) ||
+        !current || sessions[key] !== session || target.id === panel.workspace.id ||
+        current.status === "cancelled" || current.status === "failed") return;
+    const targetKey = `${sessionKey(target.id, provider.id)}/${crypto.randomUUID()}`;
+    reportActivity(key, { ...current, workspaceId: target.id });
+    const scope = sessionKey(panel.workspace.id, provider.id);
+    const targetScope = sessionKey(target.id, provider.id);
+    const fresh = `${scope}/${crypto.randomUUID()}`;
+    setPendingSources((previous) => ({ ...previous, [fresh]: key, [targetKey]: key }));
+    setFollowing((previous) => ({ ...previous, [key]: { panel, target, targetKey, session, run, placeholder: fresh } }));
+    setSelectedConversations((previous) => ({
+      ...previous,
+      ...(rememberedConversation(scope, previous) === key && { [scope]: fresh }),
+      ...(!previous[targetScope] && workspaceId !== target.id && { [targetScope]: targetKey }),
+    }));
+    if (workspaceId !== target.id) {
+      setProviderByWorkspace((previous) => previous[target.id] ? previous : { ...previous, [target.id]: provider.id });
+    }
+    if (activeKey === key) showPanel(target, provider, targetKey);
+  };
+
+  // A transfer can finish after a manual switch. Only the original selection follows it.
+  useEffect(() => {
+    let stale = false;
+    for (const item of Object.values(following)) {
+      const { panel, target, targetKey, session, run } = item;
+      const { key, provider, workspace } = panel;
+      const current = activity.get(key);
+      const destination = workspaces[panel.projectId]?.data?.find((entry) => entry.id === target.id);
+      const finish = (id?: string) => {
+        if (stale) return;
+        transfers.current.delete(item);
+        setPendingSources((previous) => {
+          const next = { ...previous };
+          delete next[targetKey];
+          delete next[item.placeholder];
+          return next;
+        });
+        setFollowing((previous) => {
+          const next = { ...previous };
+          delete next[key];
+          return next;
+        });
+        if (!id || !current) {
+          if (current) reportActivity(key, { ...current, workspaceId: workspace.id });
+          const scope = sessionKey(workspace.id, provider.id);
+          if (sessions[key] === session && !sessions[item.placeholder] && !draftKeys.has(item.placeholder) && !imageKeys.has(item.placeholder)) {
+            setSelectedConversations((previous) => previous[scope] === item.placeholder
+              ? { ...previous, [scope]: key } : previous);
+          }
+          if (selectedKey === targetKey && sessions[key] === session) showPanel(workspace, provider, key);
+          return;
+        }
+        const reopened = rememberedConversation(sessionKey(workspace.id, provider.id), selectedConversations) === key;
+        setSessions((previous) => {
+          const next = { ...previous, [targetKey]: id };
+          if (!reopened) delete next[key];
+          return next;
+        });
+        if (!reopened) setPanels((previous) => previous.filter((entry) => entry.key !== key));
+        reportActivity(key, null);
+        reportActivity(targetKey, { ...current, workspaceId: target.id });
+        if (claudePlans.has(key)) changeClaudePlan(targetKey, true);
+        if (!reopened) changeClaudePlan(key, false);
+        if (selectedKey === targetKey) notify.info(`${workspaceLabel(target)} 워크트리에서 대화를 이어갑니다.`);
+      };
+      if (!current || sessions[key] !== session || !destination || destination.prunable ||
+          destination.branch !== target.branch || current.status === "cancelled" || current.status === "failed") {
+        finish();
+        continue;
+      }
+      if (isBusy(current.status) || recoveringKeys.has(key)) continue;
+      if (draftKeys.has(key) || imageKeys.has(key) || steeringKeys.has(key)) {
+        notify.info("작성 중인 메시지를 유지하기 위해 원래 대화에 남았습니다.");
+        finish();
+        continue;
+      }
+      let request = transfers.current.get(item);
+      if (!request) {
+        request = api.continueInWorktree({
+          dev, project_id: panel.projectId, workspace_id: workspace.id, target_id: target.id,
+          session_id: session, provider_id: provider.id, run_id: run, branch: target.branch,
+        });
+        transfers.current.set(item, request);
+      }
+      void request.then(({ session_id }) => finish(session_id), (error: unknown) => {
+        if (stale) return;
+        notify.error("워크트리로 대화를 옮기지 못했습니다", error);
+        finish();
+      });
+    }
+    return () => { stale = true; };
+  }, [activity, api, claudePlans, dev, draftKeys, following, imageKeys, notify, recoveringKeys, reportActivity,
+    selectedConversations, selectedKey, sessions, setSessions, setSelectedConversations, setPendingSources, showPanel, steeringKeys, workspaces]);
 
   const openConversation = (workspace: Workspace, chosen: AgentProvider, sessionId?: string) => {
     const scope = sessionKey(workspace.id, chosen.id);
@@ -598,7 +726,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         <AgentTasks
           items={tasks}
           idleConversations={idleConversations}
-          onShow={showPanel}
+          onShow={(workspace, chosen, key) => showPanel(workspace, chosen, key ? following[key]?.targetKey ?? key : key)}
           onCreate={canCreate && provider ? () => setCreating({ project: activeProject, provider }) : undefined}
         />
       </AgentPanelHeader>}
@@ -618,6 +746,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
             <div key={panel.key} className="ss-agent__panel" hidden={!shown}>
               <AgentChat
                 workspace={workspace}
+                transferring={!!following[panel.key]}
+                onWorktree={(target, session, run) => follow(panel, target, session, run)}
                 provider={currentProvider(panel)}
                 runtimeBusy={panel.provider.kind === "local" && [...activity.values()].some((run) =>
                   run.workspaceId === workspace.id && run.providerId === panel.provider.id && isBusy(run.status))}
@@ -635,7 +765,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onRunRecoveryChange={reportRecovery}
                 sessionId={sessions[panel.key] || undefined}
                 onSessionChange={(id) => changeSession(panel.key, id)}
-                onNewConversation={() => openConversation(workspace, currentProvider(panel))}
+                onNewConversation={() => openConversation(following[panel.key]?.target ?? workspace, currentProvider(panel))}
                 onOpenConversation={(id) => openConversation(workspace, currentProvider(panel), id)}
                 onConversationDeleted={(id) => removeConversation(workspace, currentProvider(panel), id)}
                 onSessionListStart={() => beginHistoryLoad(sessionKey(workspace.id, panel.provider.id))}
@@ -643,10 +773,10 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                   status,
                   title,
                   projectId: panel.projectId,
-                  workspaceId: workspace.id,
+                  workspaceId: following[panel.key]?.target.id ?? workspace.id,
                   providerId: panel.provider.id,
                 })}
-                activeTerminal={shown ? activeTerminal : null}
+                activeTerminal={shown && workspace.id === workspaceId ? activeTerminal : null}
                 localDelegationAvailable={catalog?.providers.some((entry) => entry.kind === "local" && entry.available)}
                 planHost={planHost}
                 agentTitleRef={titleRef}

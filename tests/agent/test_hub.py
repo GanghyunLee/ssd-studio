@@ -8,10 +8,12 @@ from __future__ import annotations
 import asyncio
 import json
 import os
+import shutil
+import subprocess
 from collections.abc import AsyncIterator, Iterable
 from pathlib import Path
 from typing import Any, cast
-from unittest.mock import AsyncMock
+from unittest.mock import AsyncMock, Mock
 
 import agent_claude
 import httpx
@@ -32,6 +34,7 @@ from ssd_studio.agent import hub as hub_module
 from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
 from ssd_studio.agent.mount import (
     CREDENTIAL_ENV,
+    STUDIO_PRINCIPAL,
     AgentDispatcher,
     KeyProtection,
     StudioAuthenticator,
@@ -46,6 +49,7 @@ from ssd_studio.agent.providers import (
     parse_providers,
 )
 from ssd_studio.agent.scope import WorkspaceScope
+from ssd_studio.agent.worktree_runs import Checkout, WorktreeRuns, checkout_command
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import CommandResult, Workspace
@@ -85,6 +89,453 @@ async def new_session(client: httpx.AsyncClient, base: str) -> str:
 
 
 # --- Run 전체 흐름 ---
+
+
+def test_worktree_match_uses_explicit_local_paths(tmp_path: Path) -> None:
+    root = tmp_path / "project"
+    expected = Checkout(tmp_path / "my tree", "feature/x")
+    shell = "powershell.exe -Command \"git worktree add -b feature/x '../my tree' HEAD\""
+    assert checkout_command("codex_shell", {"command": shell}, root) == expected
+    quoted = 'git worktree add "../one\'"'
+    assert checkout_command("bash", {"command": quoted}, root) == Checkout(
+        tmp_path / "one'", "one'"
+    )
+    assert checkout_command("bash", {"command": shell, "run_in_background": True}, root) is None
+    for args, branch, ref in [
+        ("../linked", "linked", None),
+        ("../linked feature/x", "feature/x", "feature/x"),
+        ("--detach ../linked", None, None),
+    ]:
+        assert checkout_command("bash", {"command": f"git worktree add {args}"}, root) == Checkout(
+            tmp_path / "linked", branch, ref
+        )
+    assert (
+        checkout_command(
+            "bash",
+            {
+                "command": 'git -C .. worktree add -b feature/x "my tree"',
+                "cwd": str(root),
+            },
+            root,
+        )
+        == expected
+    )
+    for tool, command in [
+        ("terminal_run", "git worktree add ../ambiguous"),
+        ("Bash", "echo git worktree add ../linked"),
+        ("Bash", 'echo /bin/bash -c "git worktree add ../linked"'),
+        ("Bash", 'echo ok && /bin/bash -c "git worktree add ../linked"'),
+        ("Bash", "git worktree add $HOME/linked"),
+        ("Bash", 'git worktree add -b two "../my tree"-2'),
+        ("Bash", "git -C ~/repo worktree add --detach ../linked HEAD"),
+        ("Bash", "git worktree add ../linked && git status"),
+        ("codex_shell", "git worktree list"),
+    ]:
+        assert checkout_command(tool.lower(), {"command": command}, root) is None
+
+
+@pytest.mark.parametrize("replayed", [None, "one", "two"])
+@pytest.mark.parametrize(
+    "second", ["add ../two", "add ../one", 'add "../one"-2', '"add" "../two"-2']
+)
+async def test_worktree_follow_rejects_multiple_parallel_checkouts(
+    world: World, monkeypatch: pytest.MonkeyPatch, replayed: str | None, second: str
+) -> None:
+    [source] = await world.services.projects.workspaces(world.project.id)
+    targets = [
+        source.model_copy(update={"id": name, "kind": "worktree", "branch": name})
+        for name in ("one", "two")
+    ]
+    lookup = AsyncMock(side_effect=targets)
+    monkeypatch.setattr(world.services.projects, "worktree_by_root", lookup)
+    runs = WorktreeRuns(source, world.services)
+    runs.start("session", "run", frozenset({source.id}))
+
+    async def emit(kind: str, **data: object) -> None:
+        frame = json.dumps({"type": kind, "run_id": "run", **data})
+        await runs._frame(frame.encode(), starting=data.get("call_id") != replayed)
+
+    for name, args in (("one", "add ../one"), ("two", second)):
+        if name == replayed:
+            args = args.replace(" ", " --detach ", 1)
+        await emit(
+            "tool_call_started",
+            call_id=name,
+            tool_name="Bash",
+            arguments=json.dumps({"command": f"git worktree {args}"}),
+        )
+    await emit("tool_call_completed", call_id="one", content="", is_error=False)
+    assert bool(runs.get("session", "run")) == (replayed != "one")
+    await emit("tool_call_completed", call_id="one", content="", is_error=False)
+    assert lookup.await_count == (0 if replayed == "one" else 1)
+    await emit("tool_call_completed", call_id="two", content="", is_error=False)
+    await emit("run_completed")
+    assert lookup.await_count <= 1
+    assert runs.get("session", "run") is None
+
+
+async def test_worktree_replay_ignores_invalid_tool_arguments(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    [source] = await world.services.projects.workspaces(world.project.id)
+    runs = WorktreeRuns(source, world.services)
+    runs.start("s", "r")
+    get_environment = Mock()
+    monkeypatch.setattr(world.services.environments, "get", get_environment)
+    target = source.model_copy(update={"id": "ok", "kind": "worktree", "branch": "ok"})
+    monkeypatch.setattr(world.services.projects, "worktree_by_root", AsyncMock(return_value=target))
+    event = {
+        "type": "tool_call_started",
+        "run_id": "r",
+        "tool_name": "exec_command",
+    }
+    for i, arguments in enumerate(
+        [
+            '{"command": "git worktree add',
+            "[" * 2000,
+            '{"command":"git worktree add ../w","environment_id":null}',
+        ]
+    ):
+        event.update(call_id=str(i), arguments=arguments)
+        await runs._frame(json.dumps(event).encode(), starting=False)
+    get_environment.assert_not_called()
+    assert runs.get("s", "r") is None
+    event.update(call_id="ok", tool_name="Bash", arguments='{"command":"git worktree add ../ok"}')
+    await runs._frame(json.dumps(event).encode(), starting=False)
+    completed = dict(event, type="tool_call_completed", is_error=False, content="")
+    await runs._frame(json.dumps(completed).encode(), starting=False)
+    assert runs.get("s", "r") is not None
+
+
+@pytest.mark.parametrize("first,failed", [(True, False), (False, False), (False, True)])
+@pytest.mark.parametrize("relative", [True, False])
+@pytest.mark.parametrize("bound", [True, False])
+async def test_unverified_terminal_add_cannot_select_a_worktree(
+    world: World,
+    monkeypatch: pytest.MonkeyPatch,
+    first: bool,
+    failed: bool,
+    relative: bool,
+    bound: bool,
+) -> None:
+    [source] = await world.services.projects.workspaces(world.project.id)
+    world.terminals.add("t1", workspace_id=source.id if bound else None, title="git")
+    target = source.model_copy(update={"id": "one", "kind": "worktree", "branch": "one"})
+    monkeypatch.setattr(world.services.projects, "worktree_by_root", AsyncMock(return_value=target))
+    runs = WorktreeRuns(source, world.services)
+    runs.start("s", "r")
+
+    async def emit(kind: str, call_id: str, **data: object) -> None:
+        event = {"type": kind, "run_id": "r", "call_id": call_id, **data}
+        await runs._frame(json.dumps(event).encode(), starting=True)
+
+    await emit(
+        "tool_call_started",
+        "a",
+        tool_name="Bash",
+        arguments=json.dumps({"command": "git worktree add ../one"}),
+    )
+    root = Path(source.path).parent / "two"
+    args = "../two" if relative else f'--no-track -b feat "{root}" origin/main'
+    await emit(
+        "tool_call_started",
+        "b",
+        tool_name="terminal_run",
+        arguments=json.dumps({"terminal_id": "t1", "command": f"git worktree add {args}"}),
+    )
+    for call_id in "ba" if first else "ab":
+        code = 1 if failed and call_id == "b" else 0
+        await emit(
+            "tool_call_completed",
+            call_id,
+            is_error=False,
+            content=f"Target: shell [local]\nExit code: {code}",
+        )
+    assert bool(runs.get("s", "r")) == failed
+
+
+@pytest.mark.parametrize("case", ["gap", "overlap", "closed_terminal"])
+async def test_worktree_follow_requires_continuous_unique_evidence(
+    world: World, monkeypatch: pytest.MonkeyPatch, case: str
+) -> None:
+    [source] = await world.services.projects.workspaces(world.project.id)
+    runs = WorktreeRuns(source, world.services)
+    target = source.model_copy(update={"id": "new", "kind": "worktree", "branch": "one"})
+    started = asyncio.Event()
+    release = asyncio.Event()
+
+    async def lookup(*_: object) -> Workspace:
+        started.set()
+        await release.wait()
+        return target
+
+    monkeypatch.setattr(world.services.projects, "worktree_by_root", lookup)
+    forward = runs.observe(AsyncMock(), starting=True)
+
+    async def emit(seq: int, kind: str, **data: object) -> None:
+        event = json.dumps({"type": kind, "run_id": "run", **data})
+        body = f"id: {seq}\nevent: {kind}\ndata: {event}\n\n".encode()
+        await forward({"type": "http.response.body", "body": body})
+
+    await emit(1, "run_started", session_id="s")
+    await emit(
+        2,
+        "tool_call_started",
+        tool_name="Bash",
+        call_id="a",
+        arguments=json.dumps({"command": "git worktree add ../one"}),
+    )
+    pending = asyncio.create_task(
+        emit(3, "tool_call_completed", call_id="a", content="", is_error=False)
+    )
+    await asyncio.wait_for(started.wait(), 5)
+    if case != "closed_terminal":
+        release.set()
+        await pending
+        assert runs.get("s", "run")
+    forward = runs.observe(AsyncMock(), starting=False, run_id="run", replay_through=5)
+    if case == "closed_terminal":
+        await emit(
+            4,
+            "tool_call_started",
+            tool_name="terminal_run",
+            call_id="b",
+            arguments=json.dumps(
+                {
+                    "terminal_id": "closed",
+                    "command": f'git worktree add "{Path(source.path).parent / "two"}"',
+                }
+            ),
+        )
+        await emit(
+            5,
+            "tool_call_completed",
+            call_id="b",
+            is_error=False,
+            content="Target: shell [local]\nExit code: 0",
+        )
+        release.set()
+        await pending
+    elif case == "overlap":
+        await emit(3, "tool_call_completed", call_id="a", content="", is_error=False)
+        await emit(4, "text_delta", text="done")
+        await emit(5, "text_delta", text=".")
+    await emit(6, "run_completed")
+    assert bool(runs.get("s", "run")) == (case == "overlap")
+
+
+async def test_worktree_reconnect_checks_host_and_pins_branch(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    [source] = await world.services.projects.workspaces(world.project.id)
+    target = source.model_copy(update={"id": "new", "kind": "worktree", "branch": None})
+    lookup = AsyncMock(return_value=target)
+    monkeypatch.setattr(world.services.projects, "worktree_by_root", lookup)
+    runs = WorktreeRuns(source, world.services)
+    runs.start("session", "old")
+    runs.remember("session", "request", frozenset({source.id}))
+    runs.remember("session", "request", frozenset({source.id, target.id}))
+    runs.resume("session", "current", "request")
+    forward = runs.observe(AsyncMock(), starting=False, replay_through=2, run_id="current")
+    sequence = 0
+    frames: list[bytes] = []
+
+    async def emit(kind: str, **data: object) -> None:
+        nonlocal sequence
+        sequence += 1
+        event = json.dumps({"type": kind, "run_id": "current", **data})
+        body = f"id: {sequence}\nevent: {kind}\ndata: {event}\n\n".encode()
+        frames.append(body)
+        await forward({"type": "http.response.body", "body": body})
+
+    async def command(environment: str, result: str) -> None:
+        call_id = f"call-{sequence}"
+        await emit(
+            "tool_call_started",
+            call_id=call_id,
+            tool_name="host_exec_command",
+            arguments=json.dumps(
+                {"environment_id": environment, "command": "git worktree add -d ../w"}
+            ),
+        )
+        await emit("tool_call_completed", call_id=call_id, content=result, is_error=False)
+
+    success = "Target: shell [local], cwd=.\nExit code: 0 (42 ms)"
+    await command("powershell", success)
+    lookup.assert_not_awaited()
+    await command("ssh:lab", success)
+    await command("powershell", "Exit code: 0")
+    await command("powershell", "Target: [local] [remote: lab]\nExit code: 0")
+    await command("powershell", "Target: shell [local]\nExit code: 01")
+    lookup.assert_not_awaited()
+    # The original call also arrives on the live stream during reconnect.
+    live = runs.observe(AsyncMock(), starting=True, run_id="current")
+    await live({"type": "http.response.body", "body": frames[1]})
+    runs.start("session", "current")
+    lookup.return_value = target.model_copy(update={"branch": "changed"})
+    await emit("run_completed")
+    proof = runs.get("session", "current")
+    assert proof and proof.completed and proof.target == target
+    assert proof.before == frozenset({source.id})
+    lookup.assert_awaited_once()
+    tagged = target.model_copy(update={"head": "deadbeef"})
+    lookup.return_value = tagged
+    git = AsyncMock(side_effect=[b"refs/tags/v1.0\n", b"deadbeef\n"])
+    monkeypatch.setattr(world.services.projects, "run_review_git", git)
+    assert await runs._lookup(Checkout(Path(source.path), None, "HEAD"), replay=True) is None
+    assert await runs._lookup(Checkout(Path(source.path), None, "deadbeef"), replay=True) is None
+    tag = Checkout(Path(source.path), "v1.0", "v1.0", Path(source.path))
+    assert await runs._lookup(Checkout(Path(source.path), None, "HEAD")) is None
+    assert await runs._lookup(tag) == tagged
+    lookup.return_value = tagged.model_copy(update={"branch": "v1.0"})
+    assert await runs._lookup(tag, replay=True) is None
+    lookup.return_value = tagged
+    git.side_effect = [b"deadbeef\n"]
+    checkout = checkout_command(
+        "bash",
+        {"command": "git -C other worktree add --detach ../linked HEAD"},
+        Path(source.path),
+    )
+    assert checkout and await runs._lookup(checkout) == tagged
+    assert git.await_args and git.await_args.args[0] == Path(source.path) / "other"
+
+
+@pytest.mark.parametrize(
+    ("dev", "disconnect", "detached"),
+    [(True, False, False), (False, False, False), (False, True, False), (True, False, True)],
+)
+async def test_continue_session_in_registered_worktree(
+    studio: Studio,
+    builds: FakeBuilds,
+    monkeypatch: pytest.MonkeyPatch,
+    dev: bool,
+    disconnect: bool,
+    detached: bool,
+) -> None:
+    if disconnect:
+
+        def reconnectable_build(settings: Any, **kwargs: Any) -> ComposedService:
+            return builds(
+                settings.model_copy(update={"reconnect_grace": 30, "run_retention": 30}), **kwargs
+            )
+
+        monkeypatch.setattr(hub_module, "build_agent_service", reconnectable_build)
+    git = shutil.which("git")
+    if not git:
+        pytest.skip("Git required")
+    world = studio.world
+    root = Path(world.workspace_path)
+    monkeypatch.setattr(world.services.projects, "_git", git)
+
+    def command(*args: str) -> None:
+        subprocess.run([git, "-C", str(root), *args], check=True, capture_output=True)
+
+    command("init", "-b", "main")
+    command(
+        "-c",
+        "user.name=test",
+        "-c",
+        "user.email=test@example.com",
+        "commit",
+        "--allow-empty",
+        "-m",
+        "base",
+    )
+    scoped = root / "sub"
+    scoped.mkdir()
+    (scoped / "README").write_text("test", encoding="utf-8")
+    command("add", "sub")
+    command("-c", "user.name=test", "-c", "user.email=test@example.com", "commit", "-m", "sub")
+    project = world.services.projects.register(str(scoped))
+    [source] = await world.services.projects.workspaces(project.id)
+    world.terminals.add("t1", workspace_id=source.id, title="git")
+    checkout = root.parent / "linked"
+    flags = ["--detach"] if detached else ["-b", "feature/x"]
+
+    def create_checkout(*_: object) -> CommandResult:
+        command("worktree", "add", *flags, str(checkout))
+        return CommandResult(output="done", exit_code=0)
+
+    world.terminals.on_run = create_checkout
+    mount = "/dev-agent" if dev else "/agent"
+    base = f"{mount}/{source.id}/mock"
+    builds.script = lambda: [
+        tool_call_response(
+            "terminal_run",
+            {"terminal_id": "t1", "command": f'git worktree add {" ".join(flags)} "{checkout}"'},
+            "c1",
+        ),
+        text_response("continued"),
+    ]
+    endpoint = "/api/studio/agent/worktree-session"
+    async with studio.client() as client:
+        session = await new_session(client, base)
+        message = f"{base}/api/sessions/{session}"
+        call = studio.stream(
+            f"{message}/messages",
+            {"content": "new worktree", "tool_approvals": True, "reconnect": disconnect},
+        )
+        task = call.start()
+        await call.wait_for("tool_approval_requested")
+        approval = next(e for e in call.events if e["type"] == "tool_approval_requested")
+        if disconnect:
+            call.disconnect()
+            await task
+        approved = await client.post(
+            f"{message}/runs/{approval['run_id']}/approvals/{approval['request_id']}",
+            json={"decision": "allow"},
+        )
+        assert approved.status_code == 204
+        await task
+        if disconnect:
+            slot = await studio.hub.acquire(source.id, "mock")
+            try:
+                service = cast(Any, slot.asgi).state.studio_service
+                handle = await service.attach_run(STUDIO_PRINCIPAL, session, approval["run_id"])
+                await asyncio.wait_for(handle.wait(), 10)
+            finally:
+                studio.hub.release(slot)
+        _, target = await world.services.projects.workspaces(project.id)
+        assert Path(target.path) == checkout / "sub"
+        destination = f"{mount}/{target.id}/mock/api/sessions"
+        run = next(e for e in call.events if e["type"] == "run_started")
+        body = {
+            "dev": dev,
+            "workspace_id": source.id,
+            "project_id": source.project_id,
+            "session_id": session,
+            "provider_id": "mock",
+            "run_id": run["run_id"],
+        }
+        async with studio.client(login=False) as anonymous:
+            assert (await anonymous.post(endpoint, json=body)).status_code == 401
+        response = await client.post("/api/studio/agent/worktree-target", json=body)
+        assert response.json() == {
+            "target_id": target.id,
+            "branch": target.branch,
+            "fresh": True,
+        }, response.text
+        body.update(target_id=target.id, branch=target.branch)
+        for invalid in (
+            {"branch": "wrong"},
+            {"target_id": source.id},
+            {"dev": not dev},
+            {"run_id": "fake"},
+        ):
+            assert (await client.post(endpoint, json=body | invalid)).status_code in (404, 409)
+        response = await client.post(endpoint, json=body)
+        assert response.status_code == 200, response.text
+        next_id = response.json()["session_id"]
+        assert next_id != session
+        original = (await client.get(message)).json()
+        moved = (await client.get(f"{destination}/{next_id}")).json()
+        assert moved["messages"] == original["messages"] and len(moved["messages"]) == 4
+        assert (await client.post(endpoint, json=body)).json() == response.json()
+        builds.script = lambda: [text_response("continued")]
+        follow = studio.stream(f"{destination}/{next_id}/messages", {"content": "continue"})
+        await follow.start()
+        assert target.path in str(builds.llms[-1].requests[-1].system)
+        assert (await client.get(message)).json()["messages"] == original["messages"]
 
 
 async def test_dev_hub_shares_shell_state_and_isolates_sessions(

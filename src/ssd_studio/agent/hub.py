@@ -19,7 +19,18 @@ from typing import Any
 
 from agent_claude import PermissionModeLabel
 from agent_codex import find_system_cli
-from agent_core import ContextProvider, SessionStore, SQLiteSessionStore, ToolRegistry
+from agent_core import (
+    AgentService,
+    ContextProvider,
+    Principal,
+    RunEventsExpiredError,
+    RunNotFoundError,
+    Session,
+    SessionNotFoundError,
+    SessionStore,
+    SQLiteSessionStore,
+    ToolRegistry,
+)
 from agent_core.delegation import DelegationRequest
 from agent_core.tools.web_config import WebToolsConfig
 from agent_openai import LocalLLMConfig, parse_local_llm_config
@@ -65,6 +76,7 @@ from ssd_studio.agent.qa import QA_PROMPT, RunFixtureTool
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
 from ssd_studio.agent.tools import policy_for, studio_tools
+from ssd_studio.agent.worktree_runs import WorktreeRun, WorktreeRuns
 from ssd_studio.api.errors import install_studio_error_handler
 from ssd_studio.errors import ConflictError, NotFoundError, StudioError, UnavailableError
 from ssd_studio.models import Project, Workspace
@@ -371,6 +383,7 @@ class AgentApp:
     has_active_runs: Callable[[], bool] | None = None
     workspace_paths: dict[Path, Path] = field(default_factory=dict)
     registration: Workspace | None = None
+    worktree_runs: WorktreeRuns | None = None
 
     def workspace_changed(self) -> bool:
         try:
@@ -495,6 +508,148 @@ class AgentHub:
         return self._sessions_dir
 
     # --- 내부 ---
+
+    def _worktree_run(
+        self, project_id: str, workspace_id: str, provider_id: str, session_id: str, run_id: str
+    ) -> WorktreeRun:
+        slot = self._apps.get((workspace_id, provider_id))
+        runs = slot.worktree_runs if slot else None
+        if runs and runs.workspace.project_id == project_id:
+            run = runs.get(session_id, run_id)
+            if run:
+                return run
+        raise ConflictError("워크트리를 만든 실행을 확인할 수 없습니다.")
+
+    async def worktree_target(
+        self,
+        principal: Principal,
+        project_id: str,
+        workspace_id: str,
+        provider_id: str,
+        session_id: str,
+        run_id: str,
+    ) -> tuple[Workspace, bool]:
+        slot = self._apps.get((workspace_id, provider_id))
+        if slot and slot.worktree_runs and slot.worktree_runs.workspace.project_id == project_id:
+            runs = slot.worktree_runs
+            observed = runs.get(session_id, run_id)
+            if not observed or not observed.completed:
+                assert isinstance(slot.asgi, FastAPI)
+                service: AgentService = slot.asgi.state.studio_service
+                try:
+                    active = await service.get_active_run(principal, session_id)
+                    if (
+                        active
+                        and active.run_id == run_id
+                        and active.terminal
+                        and active.terminal.type == "run_completed"
+                    ):
+                        runs.resume(session_id, run_id, active.client_request_id)
+                        await runs.recover(await service.attach_run(principal, session_id, run_id))
+                except (RunEventsExpiredError, RunNotFoundError, SessionNotFoundError):
+                    pass
+        run = self._worktree_run(project_id, workspace_id, provider_id, session_id, run_id)
+        assert run.target
+        return run.target, run.before is not None
+
+    async def continue_in_worktree(
+        self,
+        principal: Principal,
+        *,
+        project_id: str,
+        workspace_id: str,
+        target_id: str,
+        provider_id: str,
+        session_id: str,
+        run_id: str,
+        branch: str | None,
+    ) -> str:
+        projects = self._services.projects
+        proof = self._worktree_run(project_id, workspace_id, provider_id, session_id, run_id)
+        if (
+            workspace_id == target_id
+            or not proof.completed
+            or not proof.target
+            or proof.target.id != target_id
+            or proof.target.branch != branch
+        ):
+            raise ConflictError("다른 워크트리를 선택하세요.")
+        await projects.review_workspace(project_id, workspace_id, require_project_directory=True)
+        target, _, _ = await projects.review_workspace(
+            project_id, target_id, require_project_directory=True
+        )
+        if target.kind != "worktree" or target.branch != branch:
+            raise ConflictError("워크트리 또는 브랜치가 바뀌었습니다.")
+        source = await self.acquire(workspace_id, provider_id)
+        try:
+            destination = await self.acquire(target_id, provider_id)
+            try:
+                if (
+                    source.fingerprint != destination.fingerprint
+                    or await self.workspace_changed(source)
+                    or await self.workspace_changed(destination)
+                ):
+                    raise ConflictError("작업공간 또는 제공자 설정이 바뀌었습니다.")
+                assert isinstance(source.asgi, FastAPI) and isinstance(destination.asgi, FastAPI)
+                service: AgentService = source.asgi.state.studio_service
+                store: SessionStore = destination.asgi.state.studio_sessions
+                session = await service.get_session(principal, session_id)
+                run = await service.get_active_run(principal, session_id)
+                if (
+                    self._worktree_run(project_id, workspace_id, provider_id, session_id, run_id)
+                    is not proof
+                    or session.delegation
+                    or not session.messages
+                    or (
+                        run
+                        and (
+                            run.run_id != run_id
+                            or not run.terminal
+                            or run.terminal.type != "run_completed"
+                        )
+                    )
+                ):
+                    raise ConflictError("완료된 대화만 워크트리에서 이어갈 수 있습니다.")
+                # Provider continuation handles and delegated runs belong to the original root.
+                async with proof.lock:
+                    if proof.continued:
+                        return proof.continued
+                    continued = Session.new(principal)
+                    continued.messages = session.messages
+                    continued.tool_results = session.tool_results
+                    continued.history_checkpoint = session.history_checkpoint
+                    continued.compactions = session.compactions
+                    live, root, _ = await projects.review_workspace(
+                        project_id, target_id, require_project_directory=True
+                    )
+                    if (
+                        live.kind != "worktree"
+                        or live.branch != branch
+                        or (branch is None and live.head != proof.target.head)
+                    ):
+                        raise ConflictError(
+                            "대화를 옮기는 동안 워크트리 또는 브랜치가 바뀌었습니다."
+                        )
+                    if branch is None:
+                        symbolic = await projects.run_review_git(
+                            root, "rev-parse", "--symbolic-full-name", "HEAD"
+                        )
+                        head = await projects.run_review_git(root, "rev-parse", "--verify", "HEAD")
+                        if (
+                            symbolic.strip() != b"HEAD"
+                            or not proof.target.head
+                            or head.strip() != proof.target.head.encode()
+                        ):
+                            raise ConflictError("워크트리의 HEAD가 바뀌었습니다.")
+                    await store.save(continued)
+                    proof.continued = continued.id
+                    return continued.id
+            finally:
+                self.release(destination)
+        except SessionNotFoundError:
+            raise NotFoundError("원본 대화를 찾을 수 없습니다.") from None
+        finally:
+            self.release(source)
 
     def _entry(self, provider_id: str) -> ProviderEntry:
         file = self.providers.load()
@@ -651,6 +806,7 @@ class AgentHub:
                 target = slot.workspace_paths[Path(workspace.path)]
                 workspace = workspace.model_copy(update={"path": str(target)})
             app = await self._build(entry.config, entry.label, project, workspace, local_targets)
+            slot.worktree_runs = WorktreeRuns(workspace, self._services, dev=self._dev)
             install_studio_error_handler(app)
             async with app.router.lifespan_context(app):
                 current = self._entry(entry.id)
@@ -736,6 +892,8 @@ class AgentHub:
     ) -> FastAPI:
         composed = build_agent_service(settings, profile=profile, sessions=sessions)
         app = create_app(composed, self._authenticator, settings)
+        app.state.studio_service = composed.service
+        app.state.studio_sessions = sessions
         app.state.has_active_runs = composed.service.has_active_runs
         return app
 

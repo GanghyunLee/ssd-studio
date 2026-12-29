@@ -282,6 +282,8 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | DELETE | `/projects/{id}` | 등록만 해제. 파일은 지우지 않는다 |
 | GET | `/projects/{id}/workspaces` | `Workspace[]` (Git이 없거나 Git 저장소가 아니면 root 하나). Git 저장소인데 `git worktree list`가 실패하면 root만 돌려주지 않고 503 `unavailable`(git stderr 포함) |
 | POST | `/projects/{id}/worktrees` | `{branch, new_branch, base?, path?}` → `Workspace` |
+| POST | `/agent/worktree-target` | 인증된 Dev·SSD 요청 `{dev, project_id, workspace_id, provider_id, session_id, run_id}` → `{target_id:string, branch:string|null, fresh:boolean}`. 서버는 요청 직전 Git 목록에서 대상이 없었는지 확인하고 로컬 도구가 성공한 시점에 체크아웃 루트와 브랜치를 확인한다. 재연결로 서버의 초기 목록이 누락되면 요청 직전 화면 목록을 사용한다. |
+| POST | `/agent/worktree-session` | 위 요청에 `{target_id, branch}` 추가 → `{session_id}`. 같은 프로젝트의 등록된 새 워크트리와 브랜치를 다시 검증하고 같은 Provider에서 완료된 대화를 이어 간다. |
 | DELETE | `/projects/{id}/worktrees/{workspace_id}` | `?force=&close_terminals=` → `{removed, already_removed, leftover_path}`. main worktree는 거부(409 `main_worktree`). 실행 중인 터미널이 있으면 409 `worktree_in_use`(`close_terminals=true`면 그 Workspace의 터미널을 닫고 진행). Git 등록이 지워졌으면 폴더 삭제에 실패해도 성공으로 보고 남은 폴더를 `leftover_path`로 알린다(빈 폴더만 지우고 재귀 삭제하지 않음). 이미 제거한 Workspace 재요청은 `already_removed: true` |
 | GET | `/environments?refresh=` | `Environment[]`. `refresh=true`면 로컬 셸을 다시 탐지한다 |
 | GET | `/environments/{id}/disks?refresh=&compare=` | `DiskInventory`(5.4). 캐시가 없거나 `refresh=true`면 조회한다. `compare=true`면 성공 응답에 직전 성공 목록(`previous_success`)도 포함한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
@@ -737,7 +739,12 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - 이벤트: `thinking_started`·`thinking_delta`·`thinking_completed`는 `AgentChat`의 `onEvent`에서 아무것도 하지 않는 기본 분기로 간다.
   - 패널 활동(Run 진행, 승인·질문·계획 대기)은 Run·승인·입력 이벤트와 메시지 스트림의 시작·끝(`trackStream`)으로만 바뀐다.
   - `AgentChat`이 일으키는 Workspace 목록 새로 고침은 `READ_ONLY_TOOL`에 없는 Tool의 `tool_call_completed`로만 일어난다.
-- 백엔드: 바꾸지 않는다. 마운트(4.4)는 이벤트를 거르지 않고 그대로 중계한다. 추론은 세션 DB의 어시스턴트 메시지(`thinking`)에 함께 저장되고, 그전에 저장된 메시지는 추론 없이 읽힌다.
+- Dev·SSD 대화에서 직접 실행한 셸의 `git worktree add`가 성공하면 실행 전 목록에 없고 명령의 경로·브랜치와 일치하는 워크트리 하나를 찾는다. 새 작업 위치를 작업 메뉴와 프로젝트 트리에 반영하고 현재 보고 있는 대화라면 중앙 작업공간도 전환한다. 다른 대화·외부에서 만든 워크트리, 실패, 기록 재생, 대상이 불분명한 경우에는 선택을 유지한다.
+- 같은 실행에서 서로 다른 워크트리 생성 호출이 둘 이상 성공하면 경로 표기가 같아도 대화를 옮기지 않고 자동 전환한 화면을 원래 대화로 되돌린다. 같은 호출의 이벤트 재생은 한 번만 센다. 작성 중인 초안이나 예약 메시지가 있으면 기존 작업공간을 유지한다. 자동 전환이 시작되면 옮기기가 끝날 때까지 메시지 입력·예약·끼어들기를 막고 원래 실행의 승인·응답·중지는 허용한다.
+- 전환 도중 화면을 새로고침하면 임시 선택에 연결된 원래 대화로 돌아가 실행을 복원한다. 자동 전환은 현재 화면에서 보낸 요청에만 적용한다. 새로고침으로 복원한 실행은 이후 워크트리를 만들어도 자동 전환하지 않는다. 같은 화면의 재연결에서는 서버가 확인한 마지막 이벤트 번호보다 큰 SSE 이벤트를 새 작업으로 처리한다. 재생된 성공 이벤트도 여러 생성 경로가 있는지 판정할 때 포함한다.
+- 서버에서 관찰한 이벤트 번호에 공백이 생기거나 공유 터미널의 상대 경로처럼 위치를 확정할 수 없는 로컬 생성 명령이 성공하면 자동 전환을 중단한다. 이미 닫힌 터미널에서 성공한 로컬 생성 기록은 여러 경로가 있는지 확인할 때만 사용한다.
+- 실행 중인 대화의 스트림·승인·취소와 실행 루트는 시작한 앱에 남는다. 성공 후 대상 앱의 새 세션에 메시지·도구 결과·압축 이력을 이어 붙이고 다음 요청부터 대상 루트를 사용한다. 원본 기록은 보존한다. 제공자 스레드, 위임 관계, 비용·권한과 작업공간별 설정은 넘기지 않는다. 변경된 대상, 실행 실패 또는 중단 시 원래 대화를 유지한다. DB·Excel은 전환하지 않는다.
+- 마운트(4.4)는 이벤트를 그대로 중계한다. Dev·SSD의 실행과 도구 이벤트에서 워크트리 생성에 필요한 실행 식별자·경로·브랜치·성공 여부만 앱 메모리에 한시적으로 보관한다. 공유 터미널에서 현재 경로를 확인할 수 없으면 절대 경로를 사용한다. 추론은 세션 DB의 어시스턴트 메시지(`thinking`)에 함께 저장되고, 그전에 저장된 메시지는 추론 없이 읽힌다.
 - 추론은 표시 전용이다.
   - 추론은 Local YAML의 `replay: current_turn`에서만 같은 모델의 현재 턴에 재전송한다. Ollama Qwen 3.5는 이 설정이 기본이다(아래).
   - Claude는 Claude Code CLI가 서명된 사고를 자기 이력에 보존해 다음 요청에 직접 보낸다(agent-loom 13.2 F8). Studio가 보내는 것이 아니다.

@@ -379,6 +379,13 @@ export function createStudioApi(http: HttpClient) {
       http.post<void>(`${projectPath(projectId)}/open`, { app }),
     listWorkspaces: (projectId: string, signal?: AbortSignal) =>
       http.get<Workspace[]>(`${projectPath(projectId)}/workspaces`, { signal }),
+    worktreeTarget: (body: {
+      dev: boolean; project_id: string; workspace_id: string; provider_id: string; session_id: string; run_id: string;
+    }) => http.post<{ target_id: string; branch: string | null; fresh: boolean }>("/agent/worktree-target", body),
+    continueInWorktree: (body: {
+      dev: boolean; project_id: string; workspace_id: string; target_id: string;
+      provider_id: string; session_id: string; run_id: string; branch: string | null;
+    }) => http.post<{ session_id: string }>("/agent/worktree-session", body),
     createWorktree: (projectId: string, input: CreateWorktreeInput) =>
       http.post<Workspace>(`${projectPath(projectId)}/worktrees`, input),
     /**

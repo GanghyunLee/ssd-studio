@@ -16,6 +16,7 @@ import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels
 import claudeIcon from "./brands/claude.svg";
 import codexIcon from "./brands/codex.png";
 import { ReviewTargetProvider } from "./reviewTarget";
+import { worktreeCommand } from "./worktreeCommand";
 
 const main = workspaceFixture();
 const feature = workspaceFixture({
@@ -76,6 +77,222 @@ function swipeConversation(direction: "left" | "right") {
 }
 
 describe("AgentSidebar", () => {
+  it("requests verification only for relevant shell events", () => {
+    const command = (value: string) => worktreeCommand("codex_shell", JSON.stringify({ command: value }));
+    expect(command('powershell.exe -Command "git worktree add -b feature/x ../firmware-x main"')).toBe(true);
+    expect(command("git worktree list")).toBe(false);
+    expect(worktreeCommand("Read", '{"command":"git worktree add ../linked"}')).toBe(false);
+  });
+
+  it.each([true, false])("follows a live worktree creation and continues in its mount (dev=%s)", async (dev) => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const next = eventStream();
+    const base = dev ? "/dev-agent" : "/agent";
+    const original = `${base}/w1/claude/api/sessions/s-w1`;
+    const moved = `${base}/w2/claude/api/sessions/s-w2`;
+    let created = false;
+    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} dev={dev} /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": () => created ? [main, feature] : [main],
+        "GET /api/studio/agent/providers": providers,
+        "GET /api/studio/agent/models/claude": { catalog: null },
+        [`GET ${base}/w1/claude/api/sessions`]: { sessions: [] },
+        [`GET ${base}/w2/claude/api/sessions`]: { sessions: [] },
+        [`POST ${base}/w1/claude/api/sessions`]: { id: "s-w1" },
+        [`POST ${original}/messages`]: () => stream.response(),
+        [`POST ${original}/runs/r1/approvals/req`]: () => new Response(null, { status: 204 }),
+        "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: feature.branch },
+        "POST /api/studio/agent/worktree-session": { session_id: "s-w2" },
+        [`GET ${moved}`]: { id: "s-w2", messages: [{ id: "a1", role: "user", content: "원래 요청" }] },
+        [`POST ${moved}/messages`]: () => next.response(),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "원래 요청{Enter}");
+    await waitFor(() => expect(calls.some((c) => c.path === original + "/messages")).toBe(true));
+    const tool = { run_id: "r1", tool_name: "Bash", call_id: "c" };
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s-w1" });
+      stream.send({ ...tool, type: "tool_call_started", arguments: JSON.stringify({ command: "git worktree add -b feature/x ../firmware-x" }) });
+      created = true;
+      stream.send({ ...tool, type: "tool_call_completed", is_error: false, content: "" });
+      stream.send({ type: "tool_approval_requested", run_id: "r1", request_id: "req", tool_name: "terminal_run", details: "test" });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^feature\/x worktree/ })).toHaveAttribute("aria-current", "true"));
+    expect(stream.state.cancelled).toBe(false);
+    expect(calls.some((c) => c.path.endsWith("/worktree-session"))).toBe(false);
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeDisabled();
+    await user.click(await screen.findByRole("button", { name: "이번만 허용" }));
+    expect(calls.some((c) => c.path === original + "/runs/r1/approvals/req")).toBe(true);
+    act(() => {
+      stream.send({ type: "tool_approval_resolved", run_id: "r1", request_id: "req", resolution: "allow" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(calls.some((c) => c.path === moved)).toBe(true));
+    expect(calls.filter((c) => c.path.endsWith("/worktree-session"))).toMatchObject([{ body: {
+      dev, project_id: "p1", workspace_id: "w1", target_id: "w2", branch: "feature/x", session_id: "s-w1", run_id: "r1",
+    } }]);
+    expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("원래 요청")).toBeVisible();
+    await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "다음 요청{Enter}");
+    await waitFor(() => expect(calls.find((c) => c.path === moved + "/messages")?.body)
+      .toMatchObject({ client_context: { active_workspace_id: "w2" } }));
+  });
+
+  it.each([true, false])("follows the originating Codex request after reconnect without replaying run_started (finished=%s)", async (finished) => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const resumed = eventStream();
+    const path = "/agent/w1/codex/api/sessions/s-w1";
+    let requestId = "";
+    let created = false;
+    const mount = () => renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": () => created ? [main, feature] : [main],
+        "GET /api/studio/agent/providers": {
+          ...providers, providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }],
+        },
+        ...agentRoutes("w1", {
+          "GET /api/studio/agent/models/codex": runtimeFixture("codex", "test-model"),
+          [`POST ${path}/messages`]: () => stream.response(),
+          [`GET ${path}/run`]: () => ({ run: {
+            client_request_id: requestId, run_id: "r1", status: finished ? "finished" : "running", reconnectable: true, first_seq: 1,
+            ...(finished && { terminal: { type: "run_completed", run_id: "r1" } }),
+            kind: "message", turn_id: "turn", user_message: "작업", pending_approvals: [], pending_inputs: [],
+          } }),
+          [`GET ${path}/runs/r1/events`]: () => created ? restored.response() : resumed.response(),
+          [`GET ${path}`]: { id: "s-w1", messages: [{ id: "a1", role: "user", content: "작업" }] },
+        }, "codex"),
+        "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: feature.branch },
+        "POST /api/studio/agent/worktree-session": { session_id: "s-w2" },
+        "GET /agent/w2/codex/api/sessions/s-w2": { id: "s-w2", messages: [] },
+        "GET /agent/w2/codex/api/sessions/s-w2/run": { run: null },
+      },
+    });
+    const restored = eventStream();
+    const { calls, unmount } = mount();
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업{Enter}");
+    const request = () => calls.find((call) => call.path === `${path}/messages`);
+    await waitFor(() => expect(request()).toBeDefined());
+    requestId = (request()!.body as { client_request_id: string }).client_request_id;
+    created = finished;
+    act(() => stream.close());
+    if (finished) {
+      await waitFor(() => expect(calls.some((call) => call.path.endsWith("/worktree-session"))).toBe(true));
+      expect(calls.some((call) => call.path.endsWith("/events"))).toBe(false);
+      return;
+    }
+    await waitFor(() => expect(calls.some((call) => call.path.endsWith("/events"))).toBe(true));
+    const tool = { run_id: "r1", call_id: "c1", tool_name: "codex_shell" };
+    act(() => {
+      resumed.send({ ...tool, type: "tool_call_started", seq: 1, arguments: JSON.stringify({ command: "git worktree add ../firmware-x" }) });
+      created = true;
+      resumed.send({ ...tool, type: "tool_call_completed", seq: 2, content: "Exit code: 0", is_error: false });
+    });
+    await waitFor(() => expect(screen.getByRole("button", { name: /^feature\/x worktree/ })).toHaveAttribute("aria-current", "true"));
+    const pending = { type: "tool_approval_requested", run_id: "r1", request_id: "req", tool_name: "terminal_run", details: "make" };
+    act(() => resumed.send({ ...pending, seq: 3 }));
+    await screen.findByRole("button", { name: "이번만 허용" });
+    unmount();
+    const reloaded = mount();
+    await waitFor(() => expect(reloaded.calls.some((call) => call.path === `${path}/runs/r1/events`)).toBe(true));
+    act(() => {
+      restored.send({ type: "run_started", run_id: "r1", session_id: "s-w1", seq: 1 });
+      restored.send({ ...pending, seq: 2 });
+    });
+    expect(await screen.findByRole("button", { name: "이번만 허용" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: /^main .*승인이나 답변/ })).toHaveAttribute("aria-current", "true");
+  });
+
+  it.each(["background", "failed", "cancelled", "away", "existing", "unrelated", "changed branch", "reopened", "rejected", "recreated", "queued"])(
+    "keeps an independent workspace selection for a %s worktree command",
+    async (scenario) => {
+      const user = userEvent.setup();
+      const stream = eventStream();
+      let created = scenario === "existing" || scenario === "recreated";
+      let resolveTransfer!: (id: { session_id: string }) => void;
+      const pending = new Promise<{ session_id: string }>((resolve) => { resolveTransfer = resolve; });
+      const time = "2026-12-18T00:00:00Z";
+      const other = { ...feature, id: "w3", branch: "other", path: "D:\\work\\other" };
+      const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+        routes: {
+          "GET /api/studio/projects": [projectFixture()],
+          "GET /api/studio/projects/p1/workspaces": () => created ? [main, other, feature] : [main, other],
+          "GET /api/studio/agent/providers": providers,
+          ...agentRoutes("w1", {
+            "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response(),
+            "GET /agent/w1/claude/api/sessions": () => ({ sessions: created ? [
+              { id: "s-w1", title: "작업", created_at: time, updated_at: time, message_count: 1 },
+            ] : [] }),
+          }),
+          ...agentRoutes("w3"),
+          "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: scenario === "changed branch" ? null : feature.branch,
+            fresh: scenario === "recreated" },
+          "POST /api/studio/agent/worktree-session": () => scenario === "reopened" ? pending
+            : scenario === "rejected" ? jsonResponse({ error: { code: "conflict", message: "branch changed" } }, 409)
+            : { session_id: "continued" },
+        },
+      });
+      await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업{Enter}");
+      await waitFor(() => expect(calls.some((c) => c.path.endsWith("/messages"))).toBe(true));
+      if (scenario === "background") await user.click(screen.getByRole("button", { name: "other worktree" }));
+      if (scenario === "queued") {
+        await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "원래 폴더에서 계속{Enter}");
+        await screen.findByRole("button", { name: "1번 예약 취소" });
+      }
+      const tool = { run_id: "r", call_id: "c1", tool_name: "codex_shell" };
+      act(() => {
+        stream.send({ type: "run_started", run_id: "r", session_id: "s-w1" });
+        stream.send({ ...tool, type: "tool_call_started", arguments: JSON.stringify({
+          command: scenario === "unrelated" ? "git status" : "git worktree add ../firmware-x",
+        }) });
+        created = true;
+        stream.send({ ...tool, type: "tool_call_completed", content: scenario === "failed" ? "Exit code: 1" : "Exit code: 0", is_error: false });
+      });
+      const button = await screen.findByRole("button", { name: /^feature\/x worktree/ }, { timeout: 3000 });
+      const cancelled = scenario === "cancelled" || scenario === "away";
+      if (scenario === "queued") {
+        await waitFor(() => expect(calls.some((call) => call.path.endsWith("/worktree-target"))).toBe(true));
+        expect(screen.getByRole("button", { name: "main 에이전트 작업 중" })).toHaveAttribute("aria-current", "true");
+        expect(screen.getByRole("button", { name: "1번 예약 취소" })).toBeVisible();
+        return;
+      }
+      if (cancelled || scenario === "recreated") await waitFor(() => expect(button).toHaveAttribute("aria-current", "true"));
+      if (scenario === "recreated") return;
+      if (scenario === "away") await user.click(screen.getByRole("button", { name: "other worktree" }));
+      act(() => stream.send({ type: cancelled ? "run_cancelled" : "run_completed", run_id: "r" }));
+      await screen.findByRole("button", { name: "에이전트 작업 1개" });
+      if (scenario === "away") {
+        await user.click(screen.getByRole("button", { name: "main" }));
+        expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("작업")).toBeVisible();
+      }
+      const switched = () => calls.some((c) => c.path.endsWith("/worktree-session"));
+      if (scenario === "rejected") {
+        await waitFor(() => expect(switched()).toBe(true));
+        await waitFor(() => expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true"));
+        expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("작업")).toBeVisible();
+        return;
+      }
+      if (scenario === "reopened") {
+        await waitFor(() => expect(switched()).toBe(true));
+        await user.click(screen.getByRole("button", { name: "main" }));
+        await user.click(screen.getByRole("button", { name: "대화 기록" }));
+        const dialog = screen.getByRole("dialog", { name: "대화 기록" });
+        await user.click(await within(dialog).findByRole("button", { name: /작업.*메시지/ }));
+        await user.click(screen.getByRole("button", { name: "other worktree" }));
+        await act(async () => resolveTransfer({ session_id: "continued" }));
+        await user.click(screen.getByRole("button", { name: "main" }));
+        expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("작업")).toBeVisible();
+        return;
+      }
+      if (scenario === "background") await waitFor(() => expect(switched()).toBe(true));
+      else expect(switched()).toBe(false);
+      const name = scenario === "background" ? "other worktree" : "main";
+      await waitFor(() => expect(screen.getByRole("button", { name })).toHaveAttribute("aria-current", "true"));
+    },
+  );
+
   beforeEach(() => {
     FakeWebSocket.reset();
     window.localStorage.setItem("ssd-studio.selection", JSON.stringify({ projectId: "p1", workspaceId: "w1" }));

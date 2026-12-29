@@ -79,6 +79,8 @@ export function useAgentChatClient({
   const onActivityRef = useRef(onActivity);
   const onSessionListStartRef = useRef(onSessionListStart);
   const runTitle = useRef<string | undefined>(undefined);
+  const onRecovered = useRef<((session: string, run: string) => void) | null>(null);
+  const onSend = useRef<(() => void) | null>(null);
   const [pendingLookups, setPendingLookups] = useState(0);
   const settleDrop = useRef<((status: "failed" | "completed" | "cancelled") => void) | null>(null);
   useLayoutEffect(() => {
@@ -92,6 +94,7 @@ export function useAgentChatClient({
 
   const currentRun = useRef<{
     session: string;
+    sentHere?: boolean;
     id?: string;
     handledCalls?: Set<string>;
   } | null>(null);
@@ -167,11 +170,13 @@ export function useAgentChatClient({
         }
       },
       sendMessage(id, input, signal) {
+        onSend.current?.();
         watchRun(input.clientRequestId, signal);
         runTitle.current = input.content.trim().split(/\r\n?|\n/, 1)[0]?.trim().slice(0, 100) ||
           (input.images?.length ? "이미지 " + input.images.length + "장" : undefined);
         currentRun.current = {
           session: id,
+          sentHere: true,
           ...(isolated && { handledCalls: new Set<string>() }),
         };
         const approval = excelApproval.current;
@@ -252,8 +257,15 @@ export function useAgentChatClient({
         const matches = active?.id
           ? active.session === id && run?.run_id === active.id
           : requestId && run?.client_request_id === requestId;
+        if (!signal?.aborted && active?.sentHere && active.session === id && matches && run) {
+          active.id = run.run_id;
+        }
         if (!signal?.aborted && matches && run?.status === "finished") {
           const end = run.terminal?.type;
+          // chat-ui reloads history instead of replaying events for finished snapshots.
+          if (end === "run_completed" && active?.sentHere && active.session === id) {
+            onRecovered.current?.(id, run.run_id);
+          }
           settleDrop.current?.(end === "run_completed" ? "completed" : end === "run_cancelled" ? "cancelled" : "failed");
         }
         return run;
@@ -291,5 +303,5 @@ export function useAgentChatClient({
     return client;
   }, [fetchAgent, baseUrl, isolated, isDb, isCodex, models]);
 
-  return { client, currentRun, excelApproval, onRunStateChange, checkingRun: pendingLookups > 0 };
+  return { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun: pendingLookups > 0 };
 }

@@ -198,6 +198,23 @@ class ProjectService:
         stored = self._stored(project_id)
         return await self._workspaces(stored)
 
+    async def worktree_by_root(self, project_id: str, checkout: Path) -> Workspace | None:
+        """Match the checkout itself even for a project registered below its root."""
+        pairs = await self._workspace_pairs(
+            self._stored(project_id), review=True, require_project_directory=True
+        )
+        return next(
+            (
+                ws
+                for ws, tree in pairs
+                if tree
+                and ws.kind == "worktree"
+                and not ws.prunable
+                and Path(tree.path) == checkout
+            ),
+            None,
+        )
+
     async def review_workspace(
         self, project_id: str, workspace_id: str, *, require_project_directory: bool = False
     ) -> tuple[Workspace, Path, str | None]:

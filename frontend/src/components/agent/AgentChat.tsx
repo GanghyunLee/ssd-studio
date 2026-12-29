@@ -20,6 +20,7 @@ import { workspaceImageUrl } from "../../api/studio";
 import type { AgentActivity } from "../../state/agentActivity";
 import { usePreferences } from "../../state/preferences";
 import { useProjects } from "../../state/projects";
+import { useApi } from "../../state/StudioContext";
 import { usePcTargets } from "../../state/selection";
 import {
   excelToolResult,
@@ -41,6 +42,7 @@ import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useReviewDraft } from "./reviewTarget";
 import { useAgentChatClient } from "./useAgentChatClient";
+import { worktreeCommand } from "./worktreeCommand";
 import { runOptionsStorageKey, useAgentRuntime, useRuntimeActions } from "./useAgentRuntime";
 
 export { runOptionsStorageKey };
@@ -79,6 +81,8 @@ export function agentBaseUrl(workspaceId: string, providerId: string, dev = fals
 }
 
 export interface AgentChatProps {
+  transferring?: boolean;
+  onWorktree?: (target: Workspace, session: string, run: string) => void;
   dev?: boolean;
   onPreview?: (url: string) => void;
   db?: {
@@ -168,6 +172,8 @@ function readDelegation(result: string | null, codexParent: boolean) {
  * chat-ui `ChatPanel` bound to one conversation. The workspace and provider determine its API mount.
  */
 export function AgentChat({
+  transferring = false,
+  onWorktree,
   dev = false,
   onPreview,
   db,
@@ -268,7 +274,7 @@ export function AgentChat({
     setPreview(null);
   }, [preview, sessionId, restorePlanFocus]);
 
-  const { client, currentRun, excelApproval, onRunStateChange, checkingRun } = useAgentChatClient({
+  const { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun } = useAgentChatClient({
     baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
   });
   useLayoutEffect(() => {
@@ -329,8 +335,54 @@ export function AgentChat({
   // Terminal and artifact lists already follow the events socket (`terminals_changed`, ...).
   // Git state has no event, and a shell command or `terminal_run` may have switched the branch or
   // added a worktree, so the project's workspaces are re-read after such tool calls.
-  const { reloadWorkspaces } = useProjects();
+  const { reloadWorkspaces, workspaces } = useProjects();
   const projectId = workspace.project_id;
+  const listing = workspaces[projectId];
+  const api = useApi();
+  const additions = useRef(new Set<string>());
+  const knownAtSend = useRef<Set<string> | null>(null);
+  const latestRun = useRef("");
+  const [created, setCreated] = useState<{
+    id: string; branch: string | null; session: string; run: string;
+  } | null>(null);
+  const verifyCheckout = useCallback((session: string, run: string, known: Set<string>) => {
+    void api.worktreeTarget({
+      dev, project_id: projectId, workspace_id: workspace.id, provider_id: provider.id,
+      session_id: session, run_id: run,
+    }).then(({ target_id, branch, fresh }) => {
+      if (target_id && (fresh || !known.has(target_id)) && latestRun.current === run) {
+        setCreated({ id: target_id, branch, session, run });
+      }
+    }).catch(() => { /* Unverified checkout: keep the original conversation. */ });
+    reloadWorkspaces(projectId);
+  }, [api, dev, projectId, provider.id, reloadWorkspaces, workspace.id]);
+  useLayoutEffect(() => {
+    onSend.current = () => {
+      latestRun.current = "";
+      additions.current.clear();
+      setCreated(null);
+      knownAtSend.current = onWorktree && !pcTargets && !targetGroup && listing?.data
+        ? new Set(listing.data.map((item) => item.id)) : null;
+    };
+    onRecovered.current = (session, run) => {
+      if (!knownAtSend.current) return;
+      latestRun.current = run;
+      verifyCheckout(session, run, knownAtSend.current);
+    };
+    return () => { onRecovered.current = null; onSend.current = null; };
+  }, [onSend, onRecovered, onWorktree, pcTargets, targetGroup, listing, verifyCheckout]);
+  useEffect(() => {
+    if (!created || listing?.status !== "ready") return;
+    const target = listing.data?.find((entry) => entry.id === created.id && entry.kind === "worktree" && !entry.prunable);
+    if (!target || target.branch !== created.branch) return;
+    setCreated(null);
+    onWorktree?.(target, created.session, created.run);
+  }, [created, listing, onWorktree]);
+  useEffect(() => {
+    if (!created) return;
+    const timeout = setTimeout(() => setCreated(null), 15000);
+    return () => clearTimeout(timeout);
+  }, [created]);
   const draft = useReviewDraft(workspace, provider, sessionId, !isolated && active && !child && !preview, panelKey, onDraftChange, dev);
   const { setReady: setDraftReady } = draft;
   const handleComposerReady = useCallback((ready: boolean) => {
@@ -369,6 +421,11 @@ export function AgentChat({
     (event: AgentEvent) => {
       switch (event.type) {
         case "run_started":
+          if (latestRun.current !== event.run_id) {
+            latestRun.current = event.run_id;
+            additions.current.clear();
+            setCreated(null);
+          }
           if (isolated && (currentRun.current?.session !== event.session_id ||
             (currentRun.current.id && currentRun.current.id !== event.run_id))) return;
           if (currentRun.current?.session !== event.session_id) {
@@ -394,6 +451,15 @@ export function AgentChat({
               : current);
           }
           return;
+        case "tool_call_started": {
+          const run = currentRun.current;
+          if (!knownAtSend.current || !run?.sentHere || run.id !== event.run_id) return;
+          if (worktreeCommand(event.tool_name, event.arguments)) {
+            latestRun.current = event.run_id;
+            additions.current.add(event.call_id);
+          }
+          return;
+        }
         case "tool_call_completed":
           if (isolated) {
             const run = currentRun.current;
@@ -422,6 +488,16 @@ export function AgentChat({
             return;
           }
           if (!dev) onToolCompleted(event, currentRun.current?.session ?? null);
+          if (additions.current.delete(event.call_id) && knownAtSend.current) {
+            const known = knownAtSend.current;
+            const run = currentRun.current;
+            const status = event.content.split(/\r?\n/, 2);
+            const failed = status.some((line) => /^(?:Exit code: (?!0\b)|Timed out after |Interrupted:)/i.test(line));
+            if (run?.sentHere && run.id === event.run_id && !event.is_error && !failed) {
+              verifyCheckout(run.session, event.run_id, known);
+              return;
+            }
+          }
           if (READ_ONLY_TOOL.test(event.tool_name)) return;
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
           reloadTimer.current = setTimeout(() => {
@@ -433,7 +509,8 @@ export function AgentChat({
           return;
       }
     },
-    [db, excel, dev, active, onPreview, isolated, reloadWorkspaces, projectId, onToolCompleted],
+    [db, excel, dev, active, onPreview, isolated, reloadWorkspaces, projectId, onToolCompleted,
+      verifyCheckout],
   );
 
   // "고정" buttons on agent command calls (architecture.md §9.4).
@@ -485,9 +562,9 @@ export function AgentChat({
         reconnect={isCodex}
         requestPopups
         showTodos={false}
-        queueMessages={!pcBlocked}
-        queueBlocked={db ? !db.canSend() : !!excel?.updating || pcBlocked}
-        steering={isDb || pcBlocked ? undefined : runtime.steering}
+        queueMessages={!pcBlocked && !transferring}
+        queueBlocked={db ? !db.canSend() : !!excel?.updating || pcBlocked || transferring}
+        steering={isDb || pcBlocked || transferring ? undefined : runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
         allowImagePaste

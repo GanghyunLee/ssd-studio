@@ -9,11 +9,11 @@ from __future__ import annotations
 
 import logging
 from collections.abc import AsyncIterator, Iterable
-from contextlib import AsyncExitStack, asynccontextmanager
+from contextlib import AsyncExitStack, asynccontextmanager, suppress
 from pathlib import Path
 from typing import Any, Protocol
 
-from agent_core import InvalidInputError, Principal
+from agent_core import AgentService, InvalidInputError, Principal, SessionNotFoundError
 from agent_network import NetworkConfigurationError, NetworkSettings, default_settings_path
 from agent_server.auth import AccessDeniedError, AuthenticationError
 from agent_server.network import network_settings_router
@@ -75,6 +75,21 @@ class SessionGuard(Protocol):
     def protect(self, app: ASGIApp) -> ASGIApp: ...
 
 
+class WorktreeTarget(BaseModel):
+    model_config = ConfigDict(extra="forbid", strict=True)
+    dev: bool
+    project_id: str
+    workspace_id: str
+    provider_id: str
+    session_id: str
+    run_id: str
+
+
+class WorktreeSession(WorktreeTarget):
+    target_id: str
+    branch: str | None
+
+
 class StudioAuthenticator:
     """agent-loom API의 인증을 SSD Studio 세션 검사(쿠키, Host, Origin)에 맡긴다."""
 
@@ -87,6 +102,11 @@ class StudioAuthenticator:
             await check()
         failure = self._guard.verify(request)
         if failure is None:
+            if remember := request.scope.get("studio.worktree_request"):
+                with suppress(ValueError):
+                    body = await request.json()
+                    if isinstance(body, dict) and isinstance(body.get("client_request_id"), str):
+                        remember(body["client_request_id"])
             return STUDIO_PRINCIPAL
         if failure == "unauthenticated":
             raise AuthenticationError()
@@ -100,8 +120,9 @@ class AgentDispatcher:
     하위 앱이 `/api/...`로 보도록 `root_path`만 늘린다.
     """
 
-    def __init__(self, hub: AgentHub) -> None:
+    def __init__(self, hub: AgentHub, *, follow: bool = False) -> None:
         self._hub = hub
+        self._follow = follow
 
     async def __call__(self, scope: Scope, receive: Receive, send: Send) -> None:
         if scope["type"] == "websocket":
@@ -140,6 +161,31 @@ class AgentDispatcher:
             if scope["method"] == "POST" and route.rstrip("/").endswith(("/messages", "/compact")):
                 child["studio.check_workspace"] = check_workspace
             child["root_path"] = f"{root_path}/{workspace_id}/{provider_id}"
+            if self._follow and slot.worktree_runs and len(parts) == 3:
+                runs = slot.worktree_runs
+                match scope["method"], parts[2].strip("/").split("/"):
+                    case "POST", ["api", "sessions", session, "messages"]:
+                        before = await runs.snapshot()
+                        if before is not None:
+
+                            def remember(request_id: str) -> None:
+                                if 0 < len(request_id) <= 256:
+                                    runs.remember(session, request_id, before)
+
+                            child["studio.worktree_request"] = remember
+                        send = runs.observe(send, starting=True, before=before)
+                    case "GET", ["api", "sessions", session, "runs", run_id, "events"]:
+                        assert isinstance(slot.asgi, FastAPI)
+                        service: AgentService = slot.asgi.state.studio_service
+                        try:
+                            active = await service.get_active_run(STUDIO_PRINCIPAL, session)
+                        except SessionNotFoundError:
+                            active = None
+                        if active and active.run_id == run_id:
+                            runs.resume(session, run_id, active.client_request_id)
+                            send = runs.observe(
+                                send, starting=False, replay_through=active.last_seq, run_id=run_id
+                            )
             await slot.asgi(child, receive, send)
         finally:
             self._hub.release(slot)
@@ -258,7 +304,7 @@ def install_agent(
     app.include_router(local_llm_router(store, auth))
     # 하위 앱도 요청마다 같은 검사를 하지만, 인증되지 않은 요청이 Runtime 생성을 일으키지 않게
     # 디스패처 앞에서 먼저 막는다.
-    app.mount(MOUNT_PATH, auth.protect(AgentDispatcher(hub)), name="agent")
+    app.mount(MOUNT_PATH, auth.protect(AgentDispatcher(hub, follow=True)), name="agent")
     dev_hub = AgentHub(
         services,
         data_dir=data_dir,
@@ -267,8 +313,24 @@ def install_agent(
         dev=True,
         terminal_inputs=hub.terminal_inputs,
     )
-    app.mount("/dev-agent", auth.protect(AgentDispatcher(dev_hub)), name="dev-agent")
+    app.mount("/dev-agent", auth.protect(AgentDispatcher(dev_hub, follow=True)), name="dev-agent")
     app.state.dev_hub = dev_hub
+
+    @app.post("/api/studio/agent/worktree-target", dependencies=[Depends(auth.require_session)])
+    async def worktree_target(body: WorktreeTarget) -> dict[str, str | bool | None]:
+        selected = dev_hub if body.dev else hub
+        target, fresh = await selected.worktree_target(
+            STUDIO_PRINCIPAL, **body.model_dump(exclude={"dev"})
+        )
+        return {"target_id": target.id, "branch": target.branch, "fresh": fresh}
+
+    @app.post("/api/studio/agent/worktree-session", dependencies=[Depends(auth.require_session)])
+    async def worktree_session(body: WorktreeSession) -> dict[str, str]:
+        selected = dev_hub if body.dev else hub
+        session_id = await selected.continue_in_worktree(
+            STUDIO_PRINCIPAL, **body.model_dump(exclude={"dev"})
+        )
+        return {"session_id": session_id}
 
     excel = ExcelService()
     excel_hub = ExcelHub(
