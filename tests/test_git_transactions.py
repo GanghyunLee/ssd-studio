@@ -23,6 +23,64 @@ def _ref_process(monkeypatch: pytest.MonkeyPatch, tree: Mock) -> Mock:
     return process
 
 
+@pytest.mark.parametrize("hang", [False, True])
+async def test_job_failure_waits_for_exit_across_repeated_cancellation(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, hang: bool
+) -> None:
+    process = _ref_process(monkeypatch, Mock())
+    monkeypatch.setattr(projects, "ProcessTree", Mock(side_effect=OSError("job failed")))
+    reaped = asyncio.Event()
+
+    async def wait() -> int:
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+        if hang:
+            await asyncio.Event().wait()
+        reaped.set()
+        return 1
+
+    process.wait.side_effect = wait
+    task = asyncio.create_task(projects._run_bounded_git(["git"], str(tmp_path), {}, 100, None))
+    with pytest.raises(asyncio.CancelledError):
+        await task
+    process.kill.assert_called_once()
+    if hang:
+        process._transport.close.assert_called_once()
+    else:
+        assert reaped.is_set()
+
+
+async def test_stderr_failure_after_submission_waits_for_ack(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = Mock()
+    process = _ref_process(monkeypatch, tree)
+    receipt = projects.GitRefReceipt("test")
+    sent = asyncio.Event()
+    process.stdin.write.side_effect = lambda data: sent.set() if data == b"commit\n" else None
+    task = asyncio.create_task(
+        projects._run_bounded_git(
+            ["git"],
+            str(tmp_path),
+            {},
+            100,
+            b"start\nprepare\n",
+            before_ref_commit=AsyncMock(),
+            ref_receipt=receipt,
+        )
+    )
+    await asyncio.wait_for(sent.wait(), 2)
+    process.stderr.set_exception(OSError("stderr closed"))
+    await asyncio.sleep(0.05)
+    process.stdout.feed_data(b"commit: ok\n")
+    process.stdout.feed_eof()
+    with pytest.raises(OSError, match="stderr closed"):
+        await task
+    assert receipt.outcome == "committed"
+    tree.close.assert_called_once()
+
+
 @pytest.mark.parametrize("reply", [b"", b"commit: ok\n", b"commit: unexpected\n"])
 async def test_cancel_while_waiting_for_ref_acknowledgement(
     reply: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch
@@ -71,8 +129,9 @@ async def test_cancel_while_waiting_for_ref_acknowledgement(
     process.wait.assert_awaited_once()
 
 
+@pytest.mark.parametrize("interruption", ["cancel", "stderr", "timeout"])
 async def test_cancellation_before_ref_commit_stops_prepared_callback(
-    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch, interruption: str
 ) -> None:
     receipt = projects.GitRefReceipt("reset")
     tree = Mock()
@@ -91,11 +150,18 @@ async def test_cancellation_before_ref_commit_stops_prepared_callback(
     process.wait.side_effect = exit_on_close
 
     async def cancel_before_commit() -> None:
-        task.cancel()
+        if interruption == "cancel":
+            task.cancel()
+        elif interruption == "stderr":
+            process.stderr.set_exception(OSError("stderr closed"))
         try:
-            await asyncio.sleep(0)
+            await asyncio.sleep(0 if interruption == "cancel" else 3)
             pytest.fail("publication continued after cancellation")
         finally:
+            if interruption == "timeout":
+                task.cancel()
+                await asyncio.sleep(0)
+                task.cancel()
             # stderr is still open. Its cancellation must not hide a running checkout.
             # Nested process shutdown can outlast the parent Git exit grace period.
             await asyncio.sleep(2.1)
@@ -110,9 +176,10 @@ async def test_cancellation_before_ref_commit_stops_prepared_callback(
             b"start\nprepare\n",
             before_ref_commit=cancel_before_commit,
             ref_receipt=receipt,
+            seconds=1 if interruption == "timeout" else 10,
         )
     )
-    with pytest.raises(asyncio.CancelledError):
+    with pytest.raises(OSError if interruption == "stderr" else asyncio.CancelledError):
         await task
     assert stopped.is_set()
     assert receipt.outcome == "aborted"

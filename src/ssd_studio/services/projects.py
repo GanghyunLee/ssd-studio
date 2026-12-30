@@ -833,6 +833,18 @@ async def defer_git_cancellation[T](work: Coroutine[object, object, T]) -> T:
     return result
 
 
+async def _wait_for_git_exit(
+    process: asyncio.subprocess.Process, *readers: Awaitable[object]
+) -> None:
+    try:
+        await asyncio.wait_for(asyncio.gather(*readers, process.wait(), return_exceptions=True), 2)
+    except TimeoutError:
+        # asyncio.Process has no public close method for its read pipes.
+        transport = getattr(process, "_transport", None)
+        if transport is not None:
+            transport.close()
+
+
 async def _run_bounded_git(
     args: list[str],
     cwd: str,
@@ -858,9 +870,9 @@ async def _run_bounded_git(
     try:
         tree = ProcessTree(process.pid, require_job=True)
     except OSError:
-        with suppress(ProcessLookupError, TimeoutError):
+        with suppress(ProcessLookupError):
             process.kill()
-            await asyncio.wait_for(process.wait(), 2)
+        await defer_git_cancellation(_wait_for_git_exit(process))
         raise
     assert process.stdout is not None and process.stderr is not None
     stdout_reader = (
@@ -872,12 +884,21 @@ async def _run_bounded_git(
     errors = asyncio.create_task(_read_git_output(process.stderr, 4096))
     capture = asyncio.gather(output, errors)
 
+    async def stop_process() -> None:
+        try:
+            if process.returncode is None:
+                await asyncio.to_thread(tree.kill)
+        finally:
+            # Git may have exited while an SSH helper still owns the pipes.
+            tree.close()
+            await _wait_for_git_exit(process, capture, output, errors)
+
     async def cleanup(submitted: bool) -> None:
         try:
-            # A malformed late response can also raise during this grace period.
-            if submitted and not capture.done():
+            # stderr may fail before the commit acknowledgement reaches stdout.
+            if submitted and not output.done():
                 with suppress(TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(capture), 2)
+                    await asyncio.wait_for(asyncio.shield(output), 2)
             elif before_ref_commit is not None and not submitted:
                 # A failed stderr reader can finish capture before the checkout unwinds.
                 # Start Git's exit grace only after the callback has had a chance to abort.
@@ -888,24 +909,7 @@ async def _run_bounded_git(
         finally:
             if submitted and not output.done():
                 output.cancel()
-            try:
-                if process.returncode is None:
-                    await asyncio.to_thread(tree.kill)
-            finally:
-                # Git may have exited while an SSH helper still owns the pipes.
-                tree.close()
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(
-                            capture, output, errors, process.wait(), return_exceptions=True
-                        ),
-                        2,
-                    )
-                except TimeoutError:
-                    # asyncio.Process has no public close method for its read pipes.
-                    transport = getattr(process, "_transport", None)
-                    if transport is not None:
-                        transport.close()
+            await stop_process()
 
     try:
         async with asyncio.timeout(seconds):
