@@ -31,7 +31,7 @@
 
 실제 사용에서 아래 항목을 확인하고, 문제가 발견되면 재현 조건을 기록해 수정한다.
 
-1. **실제 테스트 PC와 SSD.** 원격 `sshd` 접속과 디스크 조회, SSD 재연결 후 목록 갱신과 지정 해제, 시스템 디스크 승인 표시, Studio 정책을 단 Claude 자체 셸의 승인 흐름을 확인한다. [현재 검증 범위](../README.md#검증하지-못한-범위)
+1. **실제 테스트 PC와 SSD.** 원격 `sshd` 접속과 디스크 조회, SSD 재연결 후 목록 갱신과 지정 해제, 시스템 디스크 승인 표시, Studio 정책을 단 Claude 자체 셸의 승인 흐름을 확인한다. [현재 검증 범위](verification.md#검증하지-못한-범위)
 2. **테스트 PC 계정의 장치 권한.** 운영체제에서 에이전트 실행 계정에 필요한 장치 접근만 부여한다. 미지정 장치와 시스템 디스크에 대한 접근이 거부되는지 확인하고, 장치 재연결과 SSH 재접속 뒤에도 권한이 올바른 대상에 적용되는지 확인한다. [아키텍처 7.8절](architecture-safety.md#78-범위와-한계)
 3. **실제 VM의 게스트 명령.** POSIX 게스트 시리얼에서 개별 승인, 사용자 조작 뒤 승인 무효화, 실행 중 제어권 회수를 확인한다. 게스트만 선택한 그룹에서는 명령이 호스트나 다른 콘솔에 전달되지 않는지 확인한다.
 
@@ -44,7 +44,7 @@
 
 ## 4. SSD Freeze-Dry (동결건조)
 
-- [사용 방법](../README.md#ssd-동결건조) · [계약](architecture-vm.md#556-ssd-동결건조) · [QEMU 빌드](../packaging/qemu/README.md)
+- [사용 방법](virtual-machines.md#ssd-동결건조) · [계약](architecture-vm.md#556-ssd-동결건조) · [QEMU 빌드](../packaging/qemu/README.md)
 - Windows와 Linux 로컬 NVMe의 Identify Controller, SMART/Health 및 선택적 Firmware Slot 로그 수집을 구현했다. Security Send/Receive는 외부에서 기록한 명령과 결과를 가져온다. 자동 발행하지 않는다. 수집과 직접 정의를 구분하고, 위치·길이·입력까지 일치하는 규칙으로 완료 상태와 응답을 재현한다.
 - WSL2 Ubuntu의 QEMU 10.2.1 확장으로 [관리 큐 명령](../packaging/qemu/verify.py)과 [Studio 시작·재접속](../tests/integration/test_vm_live.py)을 확인했다. 후자는 `SSD_STUDIO_VM_LIVE=1`, `SSD_STUDIO_QEMU_SSD_DIR`에 WSL 빌드의 bin 경로를 지정하고 `test_freeze_dry_wsl`을 실행한다. [Alpine 커널 게스트](../tests/integration/verify_ssd_guest.py)에서는 합성 Identify, 1 GiB 네임스페이스, 두 번의 SMART 응답 일치와 미정의 로그 Abort를 검증했다.
 - 장치 조회는 모의 테스트로 검증했다. 실제 SSD 및 Windows 게스트 호환성, 별도 물리 호스트의 KVM과 SSH 조합은 추가 검증 대상이다. [Linux 6.12 수집기](../packaging/nvme-collector/README.md)는 관리자가 테스트 호스트에 설치하고 Studio에서 한 세션씩 가져온다. 커널 객체를 빌드했으며 실장치 검증은 남아 있다.
@@ -52,7 +52,7 @@
 
 ## 5. Virtual Machine Integration
 
-터미널 탭 줄 오른쪽의 **가상 머신**에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 동시에 실행한다. 개별 탭을 닫아도 관리 목록에서 다시 열 수 있다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 실제 데이터 디스크는 실행별로 선택하며 게스트 네트워크와 폴더 공유는 비활성화한다. [사용법](../README.md#격리된-qemu-가상-머신) · [호스트 잠금과 QMP 계약](architecture-vm.md#55-격리된-qemu-가상-머신)
+터미널 탭 줄 오른쪽의 **가상 머신**에서 로컬 Windows·Linux, WSL2 또는 SSH로 등록한 Windows·Linux 호스트를 선택한다. 설치 ISO를 전송하고 Linux 또는 Windows Server 2025 프로필로 전용 qcow2 디스크를 만든다. 대상 계정별로 여러 VM을 보관하고 동시에 실행한다. 개별 탭을 닫아도 관리 목록에서 다시 열 수 있다. 임시 raw 스냅샷은 Linux 호스트에서 제공한다. 사용자는 그래픽·시리얼 콘솔에 다시 연결할 수 있다. 실제 데이터 디스크는 실행별로 선택하며 게스트 네트워크와 폴더 공유는 비활성화한다. [사용법](virtual-machines.md) · [호스트 잠금과 QMP 계약](architecture-vm.md#55-격리된-qemu-가상-머신)
 
 ### 검증 환경
 
@@ -70,7 +70,7 @@
 | Chrome → Studio → WSL2 Ubuntu | Alpine virt ISO 업로드, VM 생성·시작, noVNC 입력·화면 확대·재접속, 로그인과 커널 버전 확인, 시리얼 콘솔 열기 |
 | Windows OpenSSH → 같은 WSL2 Ubuntu의 임시 OpenSSH 서버 | Studio 재시작 후 실행 UUID와 디스크 복구, 단절 시 상태 확인 불가와 중복 실행 차단, 콘솔 재연결, ACPI 정상 종료와 재시작 후 파일 보존 |
 
-[실제 VM 테스트](../tests/integration/test_vm_live.py)는 격리된 임시 홈과 자체 BIOS 시리얼 응답 이미지를 사용한다. 설치 시나리오는 [Alpine Extended 3.25.1 x86_64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-extended-3.25.1-x86_64.iso.sha256)의 공식 SHA-256을 확인한다. 게스트는 네트워크 인터페이스가 루프백뿐이고 9p·virtiofs 공유가 없음을 검사한다. 기본 테스트의 모의 응답·전송 검증과 구분해 [별도 실행](../README.md#격리된-qemu-가상-머신)한다.
+[실제 VM 테스트](../tests/integration/test_vm_live.py)는 격리된 임시 홈과 자체 BIOS 시리얼 응답 이미지를 사용한다. 설치 시나리오는 [Alpine Extended 3.25.1 x86_64](https://dl-cdn.alpinelinux.org/alpine/v3.25/releases/x86_64/alpine-extended-3.25.1-x86_64.iso.sha256)의 공식 SHA-256을 확인한다. 게스트는 네트워크 인터페이스가 루프백뿐이고 9p·virtiofs 공유가 없음을 검사한다. 기본 테스트의 모의 응답·전송 검증과 구분해 [별도 실행](verification.md#검증한-범위)한다.
 
 네이티브 Windows 자동 검증은 [실행 방법](vm-windows.md#검증-방법)과 [테스트](../tests/integration/test_vm_windows_live.py)를 참고한다. 이 PC에서 WHPX와 max CPU 조합은 2 vCPU 부팅 정지, 1 vCPU 설치 중 게스트 오류가 발생했다. WHPX는 Westmere로 변경해 1 vCPU로 설치했다. Windows 첫 관리자 암호는 설정하지 않았다. Windows 설치 데이터의 보존은 설치 매체 없는 재부팅으로 확인했고 게스트 로그인 후 사용자 파일 검증은 하지 않았다.
 
@@ -83,7 +83,7 @@
 
 ### VM별 실제 데이터 디스크 연결
 
-- [영구 VM 시작 시 선택](../README.md#실제-데이터-디스크-연결)한 호스트 디스크 한 개를 전용 qcow2와 함께 사용한다. 로컬과 SSH에서 같은 검사를 수행한다. 호스트·VM·장치와 쓰기 위험을 매번 확인하며 전원을 끄면 선택이 해제된다. 콘솔 재접속은 기존 실행의 연결을 유지한다. WSL 대상, ESXi, PCI 컨트롤러 전달은 제외한다.
+- [영구 VM 시작 시 선택](virtual-machines.md#실제-데이터-디스크-연결)한 호스트 디스크를 전용 qcow2와 함께 사용한다. [연결 한도](architecture-vm.md#553-실행별-실제-데이터-디스크) 안에서 여러 개를 선택할 수 있다. 로컬과 SSH에서 같은 검사를 수행한다. 호스트·VM·장치와 쓰기 위험을 매번 확인하며 전원을 끄면 선택이 해제된다. 콘솔 재접속은 기존 실행의 연결을 유지한다. WSL 대상, ESXi, PCI 컨트롤러 전달은 제외한다.
 - **기능 검증**에는 폐기 가능한 임시 저장소만 사용했다. Ubuntu의 QEMU 10.2.1은 루프 장치, Windows QEMU 11.2.0은 파일을 `host_device`로 열었다. 두 호스트에서 32 GiB 가상 부팅 디스크와 512 MiB 추가 디스크, ISO를 함께 연결했다. Alpine Linux 3.23.8에서 `vda`·`vdb`와 추가 장치 일련번호를 확인했다. Windows Server 2025 설치 ISO로 부팅하는 동안 두 호스트 모두 QMP `query-blockstats`에서 추가 디스크의 읽기 2,048바이트와 쓰기 512바이트를 확인했다. 별도 BIOS 부팅 코드로 virtio와 SATA 각각 두 번째 디스크의 쓰기 결과도 대조했다.
 - [Linux 블록 장치 테스트](../tests/integration/test_vm_linux_block.py)는 격리된 Linux 시험 환경에서 `SSD_STUDIO_VM_LINUX_BLOCK_LIVE=1`을 설정하고 루프 장치 생성 권한으로 실행한다. 새 파일을 연결한 루프 장치만 후보가 되도록 테스트용 sysfs 경로를 설정한다. 실제 QEMU의 fd 점유, QMP 검증, 시작 후 중복 점유 거절, 종료 후 해제를 확인했다. WSL2 안에서 이 어댑터를 따로 시험했으며 제품의 WSL 실행 대상에서는 실제 디스크 선택을 차단한다.
 - [Windows SSH 테스트](../tests/integration/test_vm_windows_ssh.py)는 임시 파일 한 개만 반환하는 모의 장치 목록으로 실제 WMI 관리자와 QEMU를 시작한다. SSH 단절·복구 이후 같은 디스크와 VM을 재확인한다. 물리 SSD, Windows의 오프라인 `PhysicalDrive` 핸들, 별도 물리 PC 간 SSH 연결은 추가 검증 대상이다.

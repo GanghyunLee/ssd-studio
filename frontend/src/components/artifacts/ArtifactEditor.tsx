@@ -11,7 +11,7 @@ import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
-import { Field } from "../ui/Field";
+import { Field, TextField } from "../ui/Field";
 import { groupEnvironments, LOCATION_META } from "../terminal/environment";
 import { cleanPath } from "../paths";
 import { joinArgs, splitArgs } from "./args";
@@ -235,15 +235,8 @@ export function ArtifactEditor({
             프로젝트 <strong>{projectName}</strong>
           </p>
         )}
-        <Field label="이름" error={errorOf("name")}>
-          <input
-            className="ss-input"
-            value={form.name}
-            onChange={(event) => update({ name: event.currentTarget.value })}
-            placeholder="예: nvme-cli 빌드"
-            autoComplete="off"
-          />
-        </Field>
+        <TextField label="이름" error={errorOf("name")} placeholder="예: nvme-cli 빌드"
+          value={form.name} onValueChange={(value) => update({ name: value })} />
         <Field label="실행 환경" error={errorOf("environment")} hint={environmentHint}>
           <select
             className="ss-select"
@@ -282,37 +275,21 @@ export function ArtifactEditor({
         </fieldset>
         {form.kind === "program" ? (
           <>
-            <Field
+            <TextField
               label="경로"
               className="ss-field--wide"
               error={errorOf("path")}
               hint={isSsh ? "SSH 호스트의 경로를 입력하세요." :
                 "상대 경로는 실행 시 선택한 Workspace 기준입니다. 이름만 입력하면 PATH에서 찾습니다." +
-                (environmentId.startsWith("wsl:") ? " WSL은 Windows 경로를 /mnt/…로 변환합니다." : "")}
-            >
-              <input
-                className="ss-input ss-input--mono"
-                value={form.path}
-                onChange={(event) => update({ path: event.currentTarget.value })}
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </Field>
-            <Field
+                (environmentId.startsWith("wsl:") ? " WSL은 Windows 경로를 /mnt/…로 변환합니다." : "")} mono
+              value={form.path} onValueChange={(value) => update({ path: value })} />
+            <TextField
               label="기본 인자"
               optional
               className="ss-field--wide"
               error={errorOf("args")}
-              hint={'공백으로 구분합니다. 공백이 든 인자는 "따옴표"로 묶으세요.'}
-            >
-              <input
-                className="ss-input ss-input--mono"
-                value={form.args}
-                onChange={(event) => update({ args: event.currentTarget.value })}
-                spellCheck={false}
-                autoComplete="off"
-              />
-            </Field>
+              hint={'공백으로 구분합니다. 공백이 든 인자는 "따옴표"로 묶으세요.'} mono
+              value={form.args} onValueChange={(value) => update({ args: value })} />
           </>
         ) : (
           <Field
@@ -341,21 +318,13 @@ export function ArtifactEditor({
             {commandLines}줄 · {command.length.toLocaleString("ko-KR")} / {MAX_COMMAND_LENGTH.toLocaleString("ko-KR")}자
           </p>
         )}
-        <Field
+        <TextField
           label="작업 폴더"
           optional
           className="ss-field--wide"
           error={errorOf("cwd")}
-          hint={prefill?.cwdHint ? `${CWD_HINT} ${prefill.cwdHint}` : CWD_HINT}
-        >
-          <input
-            className="ss-input ss-input--mono"
-            value={form.cwd}
-            onChange={(event) => update({ cwd: event.currentTarget.value })}
-            spellCheck={false}
-            autoComplete="off"
-          />
-        </Field>
+          hint={prefill?.cwdHint ? `${CWD_HINT} ${prefill.cwdHint}` : CWD_HINT} mono
+          value={form.cwd} onValueChange={(value) => update({ cwd: value })} />
         <Field label="설명" optional className="ss-field--wide">
           <textarea
             className="ss-textarea"

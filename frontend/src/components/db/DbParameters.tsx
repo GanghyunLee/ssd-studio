@@ -1,3 +1,4 @@
+import { useMemo } from "react";
 import type { DbParametersMap } from "../../api/studio";
 import "./DbParameters.css";
 
@@ -63,7 +64,7 @@ export function DbParameters({ sql, values, locked, onChange }: {
   locked: boolean;
   onChange: (values: DbParametersMap) => void;
 }) {
-  const names = parameterNames(sql);
+  const names = useMemo(() => parameterNames(sql), [sql]);
   const error = parameterError(names);
   if (error) return <p className="ss-db__warning" role="alert">{error}</p>;
   if (!names.length) return null;

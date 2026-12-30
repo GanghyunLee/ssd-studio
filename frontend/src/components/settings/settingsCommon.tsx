@@ -1,4 +1,6 @@
-import { useContext, useEffect, useState, type ReactNode } from "react";
+import { useContext, useEffect, useState, type ReactNode, type Ref } from "react";
+import { errorMessage } from "../../api";
+import { Button } from "../ui/Button";
 import type { Resource } from "../../state/useResource";
 import { InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
@@ -18,6 +20,23 @@ export function SettingsListStatus({ resource, loading, failure, onRetry = resou
   if (resource.status === "ready" && resource.error === null) return null;
   const title = resource.status === "error" ? failure : "목록을 새로 고치지 못했습니다";
   return <InlineError title={title} error={resource.error} onRetry={onRetry} />;
+}
+
+export function SettingsFormActions({ busy, onCancel, label, error = null, submitRef, disabled }: {
+  busy: boolean;
+  onCancel: () => void;
+  label: string;
+  error?: unknown;
+  submitRef?: Ref<HTMLButtonElement>;
+  disabled?: boolean;
+}) {
+  return <>
+    {error !== null && <p className="ss-field__error" role="alert">{errorMessage(error)}</p>}
+    <div className="ss-settings-form__actions">
+      <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>취소</Button>
+      <Button ref={submitRef} type="submit" variant="primary" size="sm" busy={busy} disabled={disabled}>{label}</Button>
+    </div>
+  </>;
 }
 
 export function SettingsHeader({

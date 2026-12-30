@@ -2,6 +2,21 @@
 
 [아키텍처와 전체 계약 목록](architecture.md)
 
+[Excel 전용 계약](architecture-excel.md) · [DB 전용 계약](architecture-db.md) · [모델별 평가 방법](local-planners.md)
+
+## 대화 격리
+
+`/excel-agent`와 `/db-agent`는 각각 `auth.protect(AgentDispatcher(hub))`로 마운트한다.
+`PlannerHub`는 AgentHub의 수명 관리를 공유한다. 세션은 메모리에만 두고
+`WebToolProfile(isolated_read_only=True)`에 각 Studio의 계획 도구 하나만 등록한다.
+Codex는 격리된 동적 도구를 지원하는 CLI에서만 사용한다. Claude는 전용 임시 디렉터리에서
+CLI 세션 저장을 끄고 두 번째 요청부터 메모리 대화 기록을 전달한다. Claude 기본 도구,
+외부 MCP, 사용자·프로젝트 설정 파일의 도구 및 대화형 도구를 열지 않는다.
+Claude와 Codex는 공통 카탈로그에서 선택한 모델 ID를 요청에 명시하고 확인할 수 없으면 중단한다.
+Claude는 게이트웨이 모델과 CLI 별칭을 유지한다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
+
+## 모델과 계획 검증
+
 14~24B Local LLM을 설계 기준으로 삼고 7~8B는 기본 호환, 27~32B는 복합 작업 권장 대상으로 본다.
 모델 크기로 성공률을 보장하지 않는다. 도구 호출, 한국어 이해, 구조화 출력과 문맥 길이는 별도 평가한다.
 합성 데이터용 `benchmarks/planner_eval.py`는 기본적으로 오프라인 재생만 한다. 명시적 Local 평가에서는

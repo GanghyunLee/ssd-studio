@@ -1,8 +1,9 @@
 import { ArrowDown, ArrowUp, ChevronsUpDown, Copy, Download, ListTree, Pin, Table2 } from "lucide-react";
 import { Dialog } from "../ui/Dialog";
-import { memo, useEffect, useMemo, useRef, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import { isAbortError } from "../../api";
 import type { DbGrid, DbResult } from "../../api/studio";
+import { bounds, useGridSelection, type CellPosition } from "../ui/useGridSelection";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 import { resultView, type Sort } from "./dbResultView";
@@ -71,35 +72,20 @@ export function DbResultTable({ result, previewTable, active = true, others = []
   const [filters, setFilters] = useState<Record<number, string>>({});
   const [pinned, pin] = useState<number | null>(null);
   const [sort, setSort] = useState<Sort | null>(null);
-  const [range, select] = useState<{ start: Cell; end: Cell } | null>(null);
-  const dragging = useRef(false);
-  useEffect(() => {
-    const stop = () => { dragging.current = false; };
-    window.addEventListener("mouseup", stop, true);
-    window.addEventListener("pointercancel", stop, true);
-    window.addEventListener("blur", stop);
-    return () => {
-      window.removeEventListener("mouseup", stop, true);
-      window.removeEventListener("pointercancel", stop, true);
-      window.removeEventListener("blur", stop);
-    };
-  }, []);
-  const [detail, showDetail] = useState<Cell | null>(null);
+  const { selection: range, setSelection, select, startDrag, moveDrag, stop } = useGridSelection();
+  const [detail, showDetail] = useState<CellPosition | null>(null);
   const [notice, notify] = useState("");
   const view = useMemo(() => resultView(result, filters, pinned, sort), [result, filters, pinned, sort]);
   const { filtered } = view;
 
   function clearSelection() {
-    dragging.current = false;
-    select(null);
+    stop();
+    setSelection(null);
     notify("");
     showDetail(null);
   }
 
-  const top = range ? Math.min(range.start.row, range.end.row) : -1;
-  const bottom = range ? Math.max(range.start.row, range.end.row) : -1;
-  const left = range ? Math.min(range.start.col, range.end.col) : -1;
-  const right = range ? Math.max(range.start.col, range.end.col) : -1;
+  const { top, bottom, left, right } = range ? bounds(range) : { top: -1, bottom: -1, left: -1, right: -1 };
 
   const resultRows = useMemo(() => view.rows.map((row, r) => {
     const selected = r >= top && r <= bottom;
@@ -161,7 +147,7 @@ export function DbResultTable({ result, previewTable, active = true, others = []
         </p>}
         <div className="ss-db__toolbar-actions ss-db__hint">
           <Button size="sm" disabled={!range} onClick={() => void copy()} icon={<Copy size={13} aria-hidden />}>범위 복사</Button>
-          <Button size="sm" disabled={!range} onClick={() => showDetail(range!.end)}>셀 상세</Button>
+          <Button size="sm" disabled={!range} onClick={() => showDetail(range!.focus)}>셀 상세</Button>
           <Button size="sm" disabled={!filtered && pinned === null && !sort} onClick={() => {
             clearSelection(); setFilters({}); setSort(null); pin(null);
           }}>표 초기화</Button>
@@ -176,21 +162,21 @@ export function DbResultTable({ result, previewTable, active = true, others = []
             } else if (event.key === "Escape") clearSelection();
             else if (range && event.key === "Enter") {
               event.preventDefault();
-              showDetail(range.end);
+              showDetail(range.focus);
             }
             else if (view.rows.length && ["ArrowDown", "ArrowUp", "ArrowLeft", "ArrowRight"].includes(event.key)) {
               event.preventDefault();
-              const end = { row: 0, col: 0 };
+              const end = { row: 0, column: 0 };
               if (range) {
-                const { row, col } = range.end;
+                const { row, column } = range.focus;
                 const dr = event.key === "ArrowUp" ? -1 : event.key === "ArrowDown" ? 1 : 0;
                 const dc = event.key === "ArrowLeft" ? -1 : event.key === "ArrowRight" ? 1 : 0;
                 end.row = Math.max(0, Math.min(view.rows.length - 1, row + dr));
-                end.col = Math.max(0, Math.min(view.columns.length - 1, col + dc));
+                end.column = Math.max(0, Math.min(view.columns.length - 1, column + dc));
               }
-              select({ start: event.shiftKey && range ? range.start : end, end });
+              select(end, event.shiftKey);
               notify("");
-              event.currentTarget.querySelector(`tbody tr:nth-child(${end.row + 1}) td:nth-child(${end.col + 1})`)
+              event.currentTarget.querySelector(`tbody tr:nth-child(${end.row + 1}) td:nth-child(${end.column + 1})`)
                 ?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
             }
           }}>
@@ -218,15 +204,14 @@ export function DbResultTable({ result, previewTable, active = true, others = []
               if (event.button !== 0) return;
               const end = locate(event.target);
               if (!end) return;
-              dragging.current = true;
               event.preventDefault();
               event.currentTarget.closest<HTMLElement>("[role=region]")?.focus({ preventScroll: true });
               notify("");
-              select({ start: event.shiftKey && range ? range.start : end, end });
+              startDrag(end, event.shiftKey);
             }} onMouseOver={(event) => {
-              if (!dragging.current || event.buttons !== 1 || !range) return;
+              if (event.buttons !== 1) return;
               const end = locate(event.target);
-              if (end) select({ start: range.start, end });
+              if (end) moveDrag(end);
             }} onDoubleClick={(event) => showDetail(locate(event.target))}>
               {resultRows}
             </tbody>
@@ -234,8 +219,8 @@ export function DbResultTable({ result, previewTable, active = true, others = []
         </div>
         {!view.rows.length && <p className="ss-db__hint">조건에 일치하는 행이 없습니다.</p>}
         {active && detail && <Dialog title="셀 상세" onClose={() => showDetail(null)}>
-          <p>{detail.row + 1}행 · {view.columns[detail.col]}</p>
-          <pre className="ss-db__confirmation-sql">{view.rows[detail.row]![detail.col] ?? "NULL"}</pre>
+          <p>{detail.row + 1}행 · {view.columns[detail.column]}</p>
+          <pre className="ss-db__confirmation-sql">{view.rows[detail.row]![detail.column] ?? "NULL"}</pre>
           {result.truncated && <span className="ss-db__hint">표시 한도로 잘린 값일 수 있습니다.</span>}
         </Dialog>}
       </section>
@@ -243,12 +228,10 @@ export function DbResultTable({ result, previewTable, active = true, others = []
   );
 }
 
-interface Cell { row: number; col: number }
-
-function locate(target: EventTarget): Cell | null {
+function locate(target: EventTarget): CellPosition | null {
   const cell = target instanceof Element ? target.closest("td") : null;
   const row = cell?.closest("tr");
-  return row && cell ? { row: row.sectionRowIndex, col: cell.cellIndex } : null;
+  return row && cell ? { row: row.sectionRowIndex, column: cell.cellIndex } : null;
 }
 
 // Dragging a selection should not re-render unrelated rows in a large result.
@@ -267,11 +250,7 @@ const GridTable = memo(function GridTable({ grid, label }: { grid: DbGrid; label
       <table className="ss-db__result-table" aria-label={label}>
         <thead><tr>{grid.columns.map((name, index) => <th scope="col" key={index}>{name}</th>)}</tr></thead>
         <tbody>
-          {grid.rows.map((row, rowIndex) => <tr key={rowIndex}>
-            {row.map((cell, columnIndex) => <td key={columnIndex}>
-              {cell === null ? <span className="ss-db__null">NULL</span> : cell}
-            </td>)}
-          </tr>)}
+          {grid.rows.map((row, i) => <ResultRow key={i} row={row} left={-1} right={-1} />)}
         </tbody>
       </table>
     </div>

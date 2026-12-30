@@ -34,8 +34,9 @@ export function useDbRecovery(sources: DbSource[]) {
 
   useEffect(() => {
     let changed = false;
+    const byId = new Map(sources.map(source => [source.id, source]));
     for (const [id, entry] of cache.current) {
-      const source = sources.find((item) => item.id === id);
+      const source = byId.get(id);
       if (!source) {
         window.clearTimeout(entry.timer);
         cache.current.delete(id);
@@ -101,12 +102,13 @@ export function useDbRecovery(sources: DbSource[]) {
     current.snapshot = snapshot;
     current.enabled = enabled;
     if (toggle === undefined && (!enabled || current.status === "conflict" || current.status === "failed")) return;
+    const alreadyPending = current.status === "pending";
     current.version++;
     current.status = "pending";
     window.clearTimeout(current.timer);
     if (toggle === undefined) current.timer = window.setTimeout(() => void flush(source.id), 500);
     else void flush(source.id);
-    refresh((n) => n + 1);
+    if (!alreadyPending || toggle !== undefined) refresh((n) => n + 1);
   }, [flush]);
 
   return { get: (id: string) => cache.current.get(id), remember, flush };

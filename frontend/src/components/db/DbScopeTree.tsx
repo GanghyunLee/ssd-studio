@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight } from "lucide-react";
-import { useMemo, useEffect, useState, type ReactNode } from "react";
+import { memo, useCallback, useMemo, useEffect, useState, type ReactNode } from "react";
 import type { DbSourceSettings, OracleSelection } from "../../api/studio";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -19,7 +19,7 @@ interface Props {
 
 type Picks = Map<string, Set<string> | null>;
 
-function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, applied, onOpen, selected, columns }: {
+const Page = memo(function CatalogPage({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, applied, onOpen, selected, columns }: {
   applied: Picks | undefined;
   onOpen: Props["onOpen"];
   selected?: string;
@@ -95,11 +95,13 @@ function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, appl
       <Button size="sm" disabled={!data.truncated} onClick={() => setOffset(offset + 100)}>다음</Button>
     </div>}
   </>;
-}
+});
 
 export function DbScopeTree(props: Props) {
   const { api } = useStudioDeps();
-  const { data, error, reload } = useResource(props.sourceId, (signal) => api.getDbSourceSettings(props.sourceId, signal));
+  const [opened, setOpened] = useState(props.visible);
+  if (props.visible && !opened) setOpened(true);
+  const { data, error, reload } = useResource(opened ? props.sourceId : null, (signal) => api.getDbSourceSettings(props.sourceId, signal));
   if (error) return <InlineError error={error} onRetry={reload} />;
   if (!data) return <p role="status">접속 정보 불러오는 중…</p>;
   return <ScopeEditor {...props} settings={data} />;
@@ -127,12 +129,14 @@ function ScopeEditor({ sourceId, locked, visible, onSave, settings, onOpen, sele
   const whole = selection.filter(({ tables }) => tables === null).length;
   const count = selection.reduce((sum, { tables }) => sum + (tables?.length ?? 0), 0);
   const tooMany = picks.size > 128 || count > 1000;
-  function setPick(owner: string, tables: Set<string> | null | undefined) {
-    const next = new Map(picks);
-    if (tables === undefined || tables?.size === 0) next.delete(owner); else next.set(owner, tables);
-    setPicks(next);
+  const setPick = useCallback((owner: string, tables: Set<string> | null | undefined) => {
+    setPicks(current => {
+      const next = new Map(current);
+      if (tables === undefined || tables?.size === 0) next.delete(owner); else next.set(owner, tables);
+      return next;
+    });
     setError(null);
-  }
+  }, []);
   async function save() {
     if (saving || locked) return;
     setSaving(true);

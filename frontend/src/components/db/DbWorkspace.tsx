@@ -2,7 +2,7 @@ import { Database, Download, FileCode2, Pencil, Plus, RefreshCw, ShieldCheck, Tr
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
-import type { DbDraft, DbSource } from "../../api/studio";
+import type { DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { scheduleRead } from "../../state/startRead";
 import { useStudioDeps } from "../../state/StudioContext";
@@ -12,17 +12,18 @@ import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useS
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
-import { DbExportDialog, DbExportProgress, useDbExport, type ExportTable } from "./DbExport";
+import { DbExportDialog, DbExportProgress } from "./DbExport";
 import { DbLibrary, type DbHistoryItem } from "./DbLibrary";
 import { DbMarkdown } from "./DbMarkdown";
-import { DbParameters, parameterNames, queryParameters, type DbParametersMap } from "./DbParameters";
+import { DbParameters, parameterNames, type DbParametersMap } from "./DbParameters";
 import { DbResultTable } from "./DbResultTable";
 import { StudioDock } from "../ui/StudioDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
 import { DbSqlEditor, useDbNames } from "./DbSqlEditor";
+import { useDbOperations, type DbSelection } from "./useDbOperations";
 import { useDbRecovery } from "./useDbRecovery";
-import { DbTabs, fitsResultBudget, useDbTabs } from "./DbTabs";
+import { DbTabs, useDbTabs } from "./DbTabs";
 import "./DbWorkspace.css";
 
 interface DbWorkspaceProps {
@@ -30,11 +31,6 @@ interface DbWorkspaceProps {
   active: boolean;
   agentHost: HTMLElement | null;
   agentVisible: boolean;
-}
-
-interface DbSelection {
-  workspace: Workspace;
-  provider: AgentProvider | undefined;
 }
 
 const standalone: Workspace = {
@@ -98,6 +94,12 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
     setHistories((current) => Object.keys(current).every((id) => labels.has(id)) ? current :
       Object.fromEntries(Object.entries(current).filter(([id]) => labels.has(id))));
   }, [labels]);
+
+  function replaceSource(updated: DbSource) {
+    setSources(current => current.map(item => item.id === sourceId ? updated : item));
+    setSourceId(updated.id);
+    setDialog(null);
+  }
 
   function selectCreated(created: DbSource) {
     setSources((current) => [...current, created]);
@@ -168,11 +170,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
       </header>
       {active && dialog === "register" && <DbSourceDialog onClose={() => setDialog(null)} onCreated={selectCreated} />}
       {active && dialog === "edit" && source && (
-        <DbSourceEditor source={source} onClose={() => setDialog(null)} onSaved={(updated) => {
-          setSources((current) => current.map((item) => item.id === source.id ? updated : item));
-          setSourceId(updated.id);
-          setDialog(null);
-        }} />
+        <DbSourceEditor source={source} onClose={() => setDialog(null)} onSaved={replaceSource} />
       )}
       {active && removing && <ConfirmDialog tone="danger" title="데이터 소스 제거" confirmLabel="소스 제거"
         message={<p>{labels.get(removing.id)} 소스와 저장된 비밀번호, SQL 즐겨찾기를 삭제할까요?</p>}
@@ -193,10 +191,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         empty={ready ? null : source ? "비밀번호 필요" : "데이터 소스 미연결"} />
       <StudioDraftProvider scope={scope}>
         {ready && source && label ? <DbSourcePane key={source.id} recovery={recovery} workspace={chatWorkspace} source={source}
-          onScope={(updated) => {
-            setSources((current) => current.map((item) => item.id === source.id ? updated : item));
-            setSourceId(updated.id);
-          }}
+          onScope={replaceSource}
           history={histories[source.id] ?? []} onHistory={(entry) => setHistories((current) => ({
             ...current, [source.id]: entry ? [entry, ...(current[source.id] ?? [])].slice(0, 100) : [],
           }))}
@@ -211,9 +206,6 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
     </div>
   );
 }
-
-type DraftOperation = "draft" | "review" | "preview";
-type QueryOperation = DraftOperation | "execute" | "export" | "suggestedExport" | "scope";
 
 function DbSourcePane({ recovery, workspace, source, label, provider, active, agentActive, agentHost, pickerProps, sourceChanging, onScope,
   reportLock, markdown, onMarkdownChange, history, onHistory,
@@ -242,7 +234,6 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
   const enabled = entry?.enabled ?? !!source.tabs;
   const model = useDbTabs(entry?.snapshot ?? source.tabs);
   const { names, add } = useDbNames();
-  const [running, setRunning] = useState<{ id: string; start: number } | null>(null);
   const snapshot = useMemo(() => ({
     sql: model.tabs.map((item) => item.sql), selected: model.tabs.indexOf(model.tab),
   }), [model.tabs, model.tab]);
@@ -250,141 +241,11 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
   useEffect(() => () => { void flush(source.id); }, [flush, source.id]);
   const { tab, update } = model;
   const { sql, draft, values, result, error } = tab;
-  const others = model.tabs.flatMap((item) => item.id === tab.id || !item.result ? [] : [{
-    id: item.id, label: `SQL ${item.id}${item.result.table ? " · " + item.result.table : ""}`, result: item.result.data,
-  }]);
-  const [exportTable, setExportTable] = useState<ExportTable | null>(null);
-  const [exportValues, setExportValues] = useState<DbParametersMap>();
-  const exportJob = useDbExport(source.id);
-  const [confirmation, setConfirmation] = useState<{ draft: DbDraft; table?: string } | null>(null);
-  const [includePlan, setIncludePlan] = useState(false);
-  const [activity, setActivity] = useState<AgentActivity>();
-  const [operation, setOperation] = useState<QueryOperation | null>(null);
-  const agentActivity = useRef<AgentActivity | undefined>(undefined);
-  const currentOperation = useRef<QueryOperation | null>(null);
-  const request = useRef<AbortController | null>(null);
-  const cancel = useRef<HTMLButtonElement>(null);
-  const locked = isBusy(activity) || operation !== null || sourceChanging || confirmation !== null;
   const key = workspaceKey(workspace);
-  useEffect(() => () => request.current?.abort(), []);
-
-  const updateOperation = useCallback((next: QueryOperation | null) => {
-    currentOperation.current = next;
-    setOperation(next);
-    reportLock(isBusy(agentActivity.current) || next !== null ? { workspace, provider } : null);
-  }, [reportLock, workspace, provider]);
-
-  const onActivity = useCallback((activity: AgentActivity) => {
-    agentActivity.current = activity;
-    setActivity(activity);
-    updateOperation(currentOperation.current);
-  }, [updateOperation]);
-
-  // The stream and the draft GET can finish in either order. Check the latest job at review time.
-  const exportAvailable = exportJob.job !== undefined && !exportJob.busy && !exportJob.error;
-  useEffect(() => {
-    if (operation !== "suggestedExport" || isBusy(activity) || currentOperation.current !== operation) return;
-    updateOperation(activity === "completed" && exportAvailable ? "export" : null);
-  }, [activity, operation, exportAvailable, updateOperation]);
-
-  async function loadDraft(kind: DraftOperation, input: string) {
-    if (confirmation || sourceChanging || (kind !== "draft" && isBusy(agentActivity.current))) return;
-    const current = currentOperation.current;
-    const replacesDraft = kind === "draft" && (current === "draft" || current === "suggestedExport");
-    if (current && !replacesDraft) return;
-    request.current?.abort();
-    const controller = new AbortController();
-    request.current = controller;
-    update({ error: null, ...(kind === "review" && { draft: null }) });
-    setIncludePlan(false);
-    updateOperation(kind);
-    let after: QueryOperation | null = null;
-    try {
-      const next = kind === "draft" ? await api.getDbDraft(input, controller.signal)
-        : kind === "preview" ? await api.createDbPreview(source.id, input, controller.signal)
-          : await api.createDbDraft(source.id, input, controller.signal, queryParameters(input, values));
-      if (controller.signal.aborted) return;
-      if (next.source_id !== source.id || (kind === "draft" && next.id !== input)) {
-        throw new Error("선택한 소스의 SQL 초안을 찾을 수 없습니다.");
-      }
-      if (kind === "preview") {
-        // A profile may have been changed in another window while the draft was in flight.
-        const sources = await api.listDbSources(controller.signal);
-        if (controller.signal.aborted) return;
-        if (!sources.some(({ id }) => id === source.id)) {
-          throw new Error("DB 소스를 찾을 수 없습니다. 소스 목록을 새로 고치세요.");
-        }
-        setConfirmation({ draft: next, table: input });
-      } else if (kind === "draft") {
-        const proposed = next.input_sql ?? next.sql;
-        if (sql.trim() || result) {
-          if (!model.open(proposed, next)) return;
-        } else update({ sql: proposed, draft: next, values: next.parameters ?? {} });
-        if (next.export_format) {
-          setExportTable(null);
-          setExportValues(next.parameters);
-          after = "suggestedExport";
-        }
-      } else {
-        update({ sql: next.input_sql ?? next.sql, draft: next });
-        setConfirmation({ draft: next });
-      }
-    } catch (failure) {
-      if (!controller.signal.aborted) update({ error: failure });
-    } finally {
-      if (!controller.signal.aborted) updateOperation(after);
-    }
-  }
-
-  function review() {
-    if (isBusy(agentActivity.current) || currentOperation.current || !sql.trim() || sourceChanging || confirmation) return;
-    if (draft && (draft.input_sql ?? draft.sql) === sql) {
-      setIncludePlan(false);
-      setConfirmation({ draft });
-    } else void loadDraft("review", sql);
-  }
-
-  async function execute() {
-    if (!confirmation || confirmation.draft.source_id !== source.id || isBusy(agentActivity.current) ||
-      currentOperation.current || sourceChanging) return;
-    const { draft: approved, table } = confirmation;
-    if (table === undefined) {
-      if (approved !== draft || sql !== (approved.input_sql ?? approved.sql)) return;
-      update({ draft: null });
-    }
-    setConfirmation(null);
-    update({ error: null, result: result && { ...result, previous: true } });
-    const record = { sql: table === undefined ? sql : approved.input_sql ?? approved.sql, at: Date.now() };
-    setRunning({ id: approved.id, start: record.at });
-    updateOperation("execute");
-    try {
-      const data = await api.executeDbDraft(source.id, approved.id, includePlan);
-      if (fitsResultBudget([...others.map((other) => other.result), data])) {
-        update({ result: { draftId: approved.id, data, table, executedSql: approved.sql, edited: false, elapsed: Date.now() - record.at } });
-      } else {
-        update({ error: new Error("조회는 성공했지만 결과 보관 한도를 넘었습니다. 다른 탭을 닫거나 조회 범위를 줄여 다시 실행하세요.") });
-      }
-      onHistory({ ...record, success: true, rows: data.rows.length });
-    } catch (failure) {
-      update({ error: failure });
-      onHistory({ ...record, success: false });
-    } finally {
-      setRunning(null);
-      updateOperation(null);
-    }
-  }
-
-  function openExport(table: ExportTable | null) {
-    if (locked || isBusy(agentActivity.current) || currentOperation.current || exportJob.busy) return;
-    try {
-      setExportValues(table ? undefined : queryParameters(sql, values));
-    } catch (error) {
-      update({ error });
-      return;
-    }
-    setExportTable(table);
-    updateOperation("export");
-  }
+  const {
+    others, operation, activity, onActivity, locked, saveScope, loadDraft, review, execute,
+    exportJob, openExport, closeExport, confirmation, closeConfirmation, canSend,
+  } = useDbOperations({ model, source, sourceChanging, workspace, provider, reportLock, onScope, onHistory });
 
   function edit(input: string, parameters: DbParametersMap) {
     update({ sql: input, values: parameters, draft: null, error: null,
@@ -397,17 +258,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
           <DbSchemaPanel onNames={add} visible={active && expanded} sourceId={source.id} locked={locked} onPreview={(table) => void loadDraft("preview", table)}
             candidates={candidates?.key === key ? candidates.page : undefined}
             scopeLocked={exportJob.busy} scoped={source.oracle_scoped}
-            onScope={source.engine !== "oracle" ? undefined : async (edit) => {
-              if (locked || currentOperation.current || isBusy(agentActivity.current) || exportJob.busy) {
-                throw new Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
-              }
-              updateOperation("scope");
-              try {
-                onScope(await api.updateDbSource(source.id, edit));
-              } finally {
-                updateOperation(null);
-              }
-            }}
+            onScope={source.engine === "oracle" ? saveScope : undefined}
             onExport={exportJob.busy ? undefined : openExport} />
           <DbMarkdown key={key} workspace={workspace === standalone ? null : workspace} paths={markdown} locked={locked} active={active}
             onChange={onMarkdownChange} />
@@ -427,6 +278,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
               hidden={item !== tab} locked={locked} sql={item.sql} engine={source.engine} scoped={source.oracle_scoped}
               names={names} onReview={review}
               onEdit={(input) => {
+                if (!Object.keys(values).length) return edit(input, values);
                 const used = new Set(parameterNames(input));
                 edit(input, Object.fromEntries(Object.entries(values).filter(([name]) => used.has(name))));
               }} />)}
@@ -448,15 +300,15 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
             </div>
             <div className="ss-db__editor-footer">
               <span className="ss-db__hint" role="status">
-                {running ? <QueryProgress start={running.start} onCancel={() => api.cancelDbQuery(source.id, running.id)} /> : operation === "draft" ? "에이전트 초안 불러오는 중…"
-                  : operation === "preview" ? "미리보기 SQL 검증 중…"
-                  : operation === "review" ? "SQL 검증 중…" : draft ? "검증된 SQL 초안"
+                {operation?.kind === "execute" ? <QueryProgress start={operation.start} onCancel={() => api.cancelDbQuery(source.id, operation.id)} /> : operation?.kind === "draft" ? "에이전트 초안 불러오는 중…"
+                  : operation?.kind === "preview" ? "미리보기 SQL 검증 중…"
+                  : operation?.kind === "review" ? "SQL 검증 중…" : draft ? "검증된 SQL 초안"
                   : "자동 완성 Ctrl+Space · 실행 검토 Ctrl+Enter"}
               </span>
               <div className="ss-db__toolbar-actions">
                 <Button icon={<Download size={15} aria-hidden />} disabled={locked || !sql.trim() || exportJob.busy}
                   onClick={() => openExport(null)}>SQL 결과 내보내기</Button>
-                <Button variant="primary" busy={operation === "review"} disabled={locked || !sql.trim()}
+                <Button variant="primary" busy={operation?.kind === "review"} disabled={locked || !sql.trim()}
                   title="실행 검토 (Ctrl+Enter)" onClick={review}>실행 검토</Button>
               </div>
             </div>
@@ -470,30 +322,44 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
             others={others} />}
         </div>
       </StudioDock>
-      {active && operation === "export" && <DbExportDialog source={source} label={label} table={exportTable} sql={sql} parameters={exportValues}
-        workspacePath={workspace.prunable ? "" : workspace.path} initialFormat={exportTable ? undefined : draft?.export_format}
-        onClose={() => updateOperation(null)} onStartError={exportJob.reload} onStarted={(job) => {
+      {active && operation?.kind === "export" && <DbExportDialog source={source} label={label} table={operation.table} sql={sql} parameters={operation.parameters}
+        workspacePath={workspace.prunable ? "" : workspace.path} initialFormat={operation.table ? undefined : draft?.export_format}
+        onClose={closeExport} onStartError={exportJob.reload} onStarted={(job) => {
           exportJob.started(job);
-          updateOperation(null);
+          closeExport();
         }} />}
-      {active && confirmation && <Dialog title="SQL 실행 확인" size="lg" onClose={() => setConfirmation(null)}
-        initialFocusRef={cancel} footer={<>
-          <Button ref={cancel} variant="ghost" onClick={() => setConfirmation(null)}>취소</Button>
-          <Button variant="primary" onClick={() => void execute()}>조회 실행</Button>
-        </>}>
-        <p className="ss-db__confirmation-source"><strong>데이터 소스</strong> {label}</p>
-        <pre className="ss-db__confirmation-sql">{confirmation.draft.sql}</pre>
-        <label className="ss-db__plan-option"><input type="checkbox" checked={includePlan}
-          onChange={(event) => setIncludePlan(event.target.checked)} /> 실행 계획도 조회</label>
-      </Dialog>}
+      {confirmation && <QueryConfirmation active={active} label={label} sql={confirmation.draft.sql}
+        onClose={closeConfirmation} execute={execute} />}
       {agentHost && provider && createPortal(<DbConversation key={JSON.stringify([key, provider.id])} workspace={workspace} provider={provider}
         active={agentActive} runtimeBusy={isBusy(activity)} onActivity={onActivity} pickerProps={pickerProps} db={{ sourceId: source.id, markdown,
-          canSend: () => !currentOperation.current && !confirmation && !sourceChanging,
+          canSend,
           onColumns: (page) => setCandidates({ key, page }),
           onDraft: (id) => void loadDraft("draft", id),
         }} />, agentHost)}
     </>
   );
+}
+
+function QueryConfirmation({ active, label, sql, onClose, execute }: {
+  active: boolean;
+  label: string;
+  sql: string;
+  onClose: () => void;
+  execute: (includePlan: boolean) => Promise<void>;
+}) {
+  const cancel = useRef<HTMLButtonElement>(null);
+  const [includePlan, setIncludePlan] = useState(false);
+  if (!active) return null;
+  return <Dialog title="SQL 실행 확인" size="lg" onClose={onClose}
+    initialFocusRef={cancel} footer={<>
+      <Button ref={cancel} variant="ghost" onClick={onClose}>취소</Button>
+      <Button variant="primary" onClick={() => void execute(includePlan)}>조회 실행</Button>
+    </>}>
+    <p className="ss-db__confirmation-source"><strong>데이터 소스</strong> {label}</p>
+    <pre className="ss-db__confirmation-sql">{sql}</pre>
+    <label className="ss-db__plan-option"><input type="checkbox" checked={includePlan}
+      onChange={(event) => setIncludePlan(event.target.checked)} /> 실행 계획도 조회</label>
+  </Dialog>;
 }
 
 function QueryProgress({ start, onCancel }: { start: number; onCancel: () => Promise<void> }) {

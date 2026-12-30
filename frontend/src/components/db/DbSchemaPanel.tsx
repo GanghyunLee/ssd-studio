@@ -1,5 +1,5 @@
 import { ListTree, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useState } from "react";
+import { useCallback, useEffect, useMemo, useState } from "react";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
@@ -38,12 +38,12 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
   const selectedTable = selection?.table;
   const fields = useResource(selectedTable ?? null,
     (signal) => api.inspectDbSchema(sourceId, selection!.table, signal));
-  const columns = selection && fields.data && <div className="ss-db-scope__children" role="group"
+  const columns = useMemo(() => selection && fields.data && <div className="ss-db-scope__children" role="group"
     aria-label={selection.table + " 열 이름"}>
     {fields.data.columns.map(({ name }) =>
       <button className="ss-db__tree-entry" key={name} disabled={locked} aria-current={selection.column === name || undefined}
         onClick={() => setSelection({ table: selection.table, column: name })}>{name}</button>)}
-  </div>;
+  </div>, [selection, fields.data, locked]);
   const byTable = mode === "table";
   const canSearch = byTable ? search !== null : Boolean(search?.trim());
   const searchLabel = byTable ? "테이블 검색" : "열 검색";

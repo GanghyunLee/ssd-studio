@@ -11,6 +11,7 @@ from typing import Any
 from uuid import uuid4
 
 from ssd_studio.services.excel_columns import MAX_COLUMN, MAX_FILTER_COLUMNS, column_letter
+from ssd_studio.services.excel_port import ExcelGrid, ExcelLayout
 
 _XL_SHEET_VISIBLE = -1
 _BLOCK_CELLS = 100_000
@@ -18,23 +19,6 @@ _BLOCK_CELLS = 100_000
 
 class _ExcelError(RuntimeError):
     pass
-
-
-@dataclass(frozen=True)
-class ExcelLayout:
-    top: int
-    left: int
-    bottom: int
-    header_row: int
-    headers: tuple[str, ...]
-    selection: str | None = None
-
-
-@dataclass(frozen=True)
-class ExcelGrid:
-    layout: ExcelLayout
-    rows: Iterable[list[object]]
-    read_columns: Callable[[list[int], bool], Iterable[list[object]]] | None = None
 
 
 def _matrix(value: Any) -> list[list[object]]:

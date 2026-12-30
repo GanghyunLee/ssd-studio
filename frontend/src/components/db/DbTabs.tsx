@@ -7,19 +7,35 @@ import type { DbParametersMap } from "./DbParameters";
 
 const MAX_TABS = 8;
 
+// A query returns a new immutable grid. Reuse its size until the tab releases it.
+const sizes = new WeakMap<DbResult, { units: number; cells: number }>();
+
+function resultSize(result: DbResult) {
+  const cached = sizes.get(result);
+  if (cached) return cached;
+  let units = 0;
+  let cells = 0;
+  for (const grid of [result, result.plan]) {
+    if (!grid) continue;
+    for (const column of grid.columns) units += column.length;
+    for (const row of grid.rows) {
+      cells += row.length;
+      for (const cell of row) units += cell?.length ?? 0;
+    }
+  }
+  const size = { units, cells };
+  sizes.set(result, size);
+  return size;
+}
+
 export function fitsResultBudget(results: DbResult[]) {
   let units = 0;
   let cells = 0;
   for (const result of results) {
-    for (const grid of [result, result.plan]) {
-      if (!grid) continue;
-      for (const column of grid.columns) units += column.length;
-      for (const row of grid.rows) {
-        cells += row.length;
-        for (const cell of row) units += cell?.length ?? 0;
-      }
-      if (cells > 1_200_000 || units > 20_000_000) return false;
-    }
+    const size = resultSize(result);
+    units += size.units;
+    cells += size.cells;
+    if (cells > 1_200_000 || units > 20_000_000) return false;
   }
   return true;
 }

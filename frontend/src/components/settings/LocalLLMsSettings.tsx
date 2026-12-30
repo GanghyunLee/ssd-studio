@@ -7,7 +7,7 @@ import { useResource } from "../../state/useResource";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
-import { Field } from "../ui/Field";
+import { Field, TextField } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { ProviderRow } from "./ProviderRow";
 import {
@@ -19,6 +19,7 @@ import {
   withServerType,
   type LocalLLMFormValues,
 } from "./localLlmForm";
+import { SettingsFormActions } from "./settingsCommon";
 import { useSettingsForm } from "./useSettingsForm";
 
 /** Editing is tied to the file (`local_llm_id`): error entries' list ids (`managed-N`) can shift. */
@@ -271,16 +272,8 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
       aria-label="새 Local LLM"
     >
       <div className="ss-settings-llm-form__grid">
-        <Field label="이름" error={errors.label}>
-          <input
-            className="ss-input"
-            value={values.label}
-            onChange={(event) => change("label", event.currentTarget.value)}
-            placeholder="사내 Ollama"
-            autoFocus
-            autoComplete="off"
-          />
-        </Field>
+        <TextField label="이름" error={errors.label} placeholder="사내 Ollama" autoFocus
+          value={values.label} onValueChange={(value) => change("label", value)} />
         <Field label="서버 종류">
           <select
             className="ss-select"
@@ -294,20 +287,12 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
             ))}
           </select>
         </Field>
-        <Field
+        <TextField
           label="서버 주소"
           className="ss-settings-llm-form__wide"
           hint="OpenAI 호환 API 주소 (일반적으로 /v1로 끝남)"
-          error={errors.base_url}
-        >
-          <input
-            className="ss-input ss-input--mono"
-            value={values.base_url}
-            onChange={(event) => change("base_url", event.currentTarget.value)}
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
+          error={errors.base_url} mono
+          value={values.base_url} onValueChange={(value) => change("base_url", value)} />
         <Field
           label="모델"
           className="ss-settings-llm-form__wide"
@@ -323,71 +308,31 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
             spellCheck={false}
           />
         </Field>
-        <Field
+        <TextField
           label="컨텍스트 길이"
           optional
           hint="모든 모델에 적용합니다. 서버에서 조회하지 못할 때 쓰는 한도입니다."
-          error={errors.context_window}
-        >
-          <input
-            className="ss-input ss-input--mono"
-            value={values.context_window}
-            onChange={(event) => change("context_window", event.currentTarget.value)}
-            placeholder="8192"
-            inputMode="numeric"
-            autoComplete="off"
-          />
-        </Field>
-        <Field
+          error={errors.context_window} mono placeholder="8192" inputMode="numeric"
+          value={values.context_window} onValueChange={(value) => change("context_window", value)} />
+        <TextField
           label="API 키 환경 변수"
           optional
           hint="API 키 값은 입력하지 마세요. 환경 변수 이름만 지정합니다."
-          error={errors.api_key_env}
-        >
-          <input
-            className="ss-input ss-input--mono"
-            value={values.api_key_env}
-            onChange={(event) => change("api_key_env", event.currentTarget.value)}
-            placeholder="MY_LLM_KEY"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
-        <Field
+          error={errors.api_key_env} mono placeholder="MY_LLM_KEY"
+          value={values.api_key_env} onValueChange={(value) => change("api_key_env", value)} />
+        <TextField
           label="id"
           optional
           className="ss-settings-llm-form__wide"
           hint="비워 두면 이름에서 만듭니다(지운 Local LLM의 대화 기록이 남은 id는 피합니다). 대화 기록은 id별로 저장됩니다."
-          error={errors.id}
-        >
-          <input
-            ref={idRef}
-            className="ss-input ss-input--mono"
-            value={values.id}
-            onChange={(event) => change("id", event.currentTarget.value)}
-            placeholder="lab-ollama"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
+          error={errors.id} mono ref={idRef} placeholder="lab-ollama"
+          value={values.id} onValueChange={(value) => change("id", value)} />
       </div>
       <p className="ss-settings-llm-form__note">
         추가하면 {EXAMPLE_HINT}과 같은 형식의 YAML 파일이 만들어집니다. 추론 모델 설정처럼 더 자세한 값은 추가한 뒤
         편집에서 고칩니다.
       </p>
-      {submitError !== null && (
-        <p className="ss-field__error" role="alert">
-          {errorMessage(submitError)}
-        </p>
-      )}
-      <div className="ss-settings-llm-form__actions">
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
-          취소
-        </Button>
-        <Button ref={submitRef} type="submit" variant="primary" size="sm" busy={busy}>
-          추가
-        </Button>
-      </div>
+      <SettingsFormActions busy={busy} error={submitError} onCancel={onCancel} label="추가" submitRef={submitRef} />
     </form>
   );
 }
@@ -455,14 +400,7 @@ export function LocalLLMEditor({ localLlmId, label, onCancel, onSaved }: LocalLL
           />
         </Field>
       )}
-      <div className="ss-settings-llm-form__actions">
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
-          취소
-        </Button>
-        <Button type="submit" variant="primary" size="sm" busy={busy} disabled={!file.data}>
-          저장
-        </Button>
-      </div>
+      <SettingsFormActions busy={busy} onCancel={onCancel} label="저장" disabled={!file.data} />
     </form>
   );
 }

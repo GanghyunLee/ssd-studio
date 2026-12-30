@@ -1,10 +1,11 @@
-import { memo, useEffect, useLayoutEffect, useRef, useState, type ReactNode } from "react";
+import { memo, useLayoutEffect, useRef, useState, type ReactNode } from "react";
 import type { ExcelResult } from "../../api/studio";
 import { useResource } from "../../state/useResource";
+import { bounds, useGridSelection, type Selection } from "../ui/useGridSelection";
 import { InlineError } from "../ui/Feedback";
 import {
-  bounds, copyTableText, ExcelCopyButton, readPage, useExcelCopy,
-  type BuildText, type LoadPage, type Row, type Selection,
+  copyTableText, ExcelCopyButton, readPage, useExcelCopy,
+  type BuildText, type LoadPage, type Row,
 } from "./excelCopy";
 
 const count = new Intl.NumberFormat("ko-KR");
@@ -74,23 +75,11 @@ export const ExcelTable = memo(function ExcelTable({ result, loadPage }: { resul
   const showControls = pageable && total > Math.min(10, max);
   const continuous = showControls && preferred === 0;
   const size = pageable ? Math.min(preferred || 100, max) : max;
-  const [selection, setSelection] = useState<Selection | null>(null);
+  const { selection, setSelection, startDrag, moveDrag } = useGridSelection();
   const selected = selection && bounds(selection);
-  const dragging = useRef<number | null>(null);
   const clipboard = useExcelCopy();
   const full = { anchor: { row: -1, column: 0 }, focus: { row: result.total - 1, column: result.columns.length - 1 } };
   const complete = remote || total === result.total;
-  useEffect(() => {
-    function stop() { dragging.current = null; }
-    window.addEventListener("pointerup", stop);
-    window.addEventListener("pointercancel", stop);
-    window.addEventListener("blur", stop);
-    return () => {
-      window.removeEventListener("pointerup", stop);
-      window.removeEventListener("pointercancel", stop);
-      window.removeEventListener("blur", stop);
-    };
-  }, []);
 
   function tableText(cells: Selection): BuildText {
     return (signal, progress) => copyTableText(result, loadPage, signal, cells, progress);
@@ -189,18 +178,12 @@ export const ExcelTable = memo(function ExcelTable({ result, loadPage }: { resul
           if (!cell) return;
           event.preventDefault();
           event.currentTarget.focus({ preventScroll: true });
-          dragging.current = event.pointerId;
-          const focus = { row: Number(cell.dataset.row), column: cell.cellIndex };
-          setSelection({ anchor: event.shiftKey && selection ? selection.anchor : focus, focus });
+          startDrag({ row: Number(cell.dataset.row), column: cell.cellIndex }, event.shiftKey, event.pointerId);
           clipboard.clear();
         }}
         onPointerOver={(event) => {
-          if (dragging.current !== event.pointerId) return;
           const cell = (event.target as HTMLElement).closest<HTMLTableCellElement>("[data-row]");
-          if (!cell) return;
-          const focus = { row: Number(cell.dataset.row), column: cell.cellIndex };
-          setSelection(prev => prev && (prev.focus.row !== focus.row || prev.focus.column !== focus.column)
-            ? { ...prev, focus } : prev);
+          if (cell) moveDrag({ row: Number(cell.dataset.row), column: cell.cellIndex }, event.pointerId);
         }}
         onKeyDown={(event) => {
           if (event.target !== event.currentTarget) return;

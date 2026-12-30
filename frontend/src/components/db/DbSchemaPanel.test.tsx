@@ -40,6 +40,31 @@ function Harness({ onPreview }: { onPreview: (table: string) => void }) {
 }
 
 describe("DB schema browser", () => {
+  it("loads Oracle settings only on first display and retains edits when hidden", async () => {
+    function Browser() {
+      const [visible, show] = useState(false);
+      return <>
+        <button onClick={() => show(!visible)}>toggle</button>
+        <DbSchemaPanel sourceId="s1" visible={visible} locked={false} onScope={vi.fn()} onPreview={vi.fn()} />
+      </>;
+    }
+    const path = "/api/studio/db/sources/s1";
+    const { calls } = renderStudio(<Browser />, { routes: {
+      [`GET ${path}`]: { engine: "oracle" },
+      "POST /api/studio/db/catalog": { names: ["MFG"], truncated: false },
+    } });
+    const toggle = screen.getByText("toggle");
+    await act(async () => {});
+    expect(calls.filter(call => call.path === path)).toHaveLength(0);
+    fireEvent.click(toggle);
+    const owner = await screen.findByLabelText("MFG 전체");
+    fireEvent.click(owner);
+    fireEvent.click(toggle);
+    fireEvent.click(toggle);
+    expect(screen.getByLabelText("MFG 전체")).toBeChecked();
+    expect(calls.filter(call => call.path === path)).toHaveLength(1);
+  });
+
   it("clamps pointer and keyboard resizing to the available dock width", () => {
     let measure!: () => void;
     vi.stubGlobal("ResizeObserver", class {

@@ -12,9 +12,9 @@ import { useResource } from "../../state/useResource";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
-import { Field } from "../ui/Field";
+import { Field, TextField } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { SettingsHeader, SettingsListStatus, useDevStudio } from "./settingsCommon";
+import { SettingsFormActions, SettingsHeader, SettingsListStatus, useDevStudio } from "./settingsCommon";
 import {
   discoveredToInput,
   formValuesFromHost,
@@ -239,46 +239,14 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
       aria-label={initial ? `${initial.name} 편집` : "새 SSH 호스트"}
     >
       <div className="ss-settings-ssh-form__grid">
-        <Field label="이름" error={errors.name}>
-          <input
-            ref={nameRef}
-            className="ss-input"
-            value={values.name}
-            onChange={(event) => change("name", event.currentTarget.value)}
-            placeholder="lab-server"
-            autoFocus={!nameRef}
-            autoComplete="off"
-          />
-        </Field>
-        <Field label="호스트" error={errors.host}>
-          <input
-            className="ss-input ss-input--mono"
-            value={values.host}
-            onChange={(event) => change("host", event.currentTarget.value)}
-            placeholder="192.168.0.10"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
-        <Field label="포트" error={errors.port}>
-          <input
-            className="ss-input ss-input--mono"
-            value={values.port}
-            onChange={(event) => change("port", event.currentTarget.value)}
-            inputMode="numeric"
-            autoComplete="off"
-          />
-        </Field>
-        <Field label="사용자" optional error={errors.user}>
-          <input
-            className="ss-input ss-input--mono"
-            value={values.user}
-            onChange={(event) => change("user", event.currentTarget.value)}
-            placeholder="ssh 기본값"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
+        <TextField label="이름" error={errors.name} ref={nameRef} placeholder="lab-server" autoFocus={!nameRef}
+          value={values.name} onValueChange={(value) => change("name", value)} />
+        <TextField label="호스트" error={errors.host} mono placeholder="192.168.0.10"
+          value={values.host} onValueChange={(value) => change("host", value)} />
+        <TextField label="포트" error={errors.port} mono inputMode="numeric"
+          value={values.port} onValueChange={(value) => change("port", value)} />
+        <TextField label="사용자" optional error={errors.user} mono placeholder="ssh 기본값"
+          value={values.user} onValueChange={(value) => change("user", value)} />
         <Field label="원격 셸" className="ss-settings-ssh-form__shell" hint="공유 터미널의 명령 구문을 결정합니다.">
           <select
             className="ss-select"
@@ -305,30 +273,11 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
             <option value="shared">직접 연결만 사용</option>
           </select>
         </Field>
-        <Field label="키 파일" optional className="ss-settings-ssh-form__wide" hint="비워 두면 ssh 기본 키와 ~/.ssh/config 설정을 사용합니다.">
-          <input
-            className="ss-input ss-input--mono"
-            value={values.identity_file}
-            onChange={(event) => change("identity_file", event.currentTarget.value)}
-            placeholder="~/.ssh/id_ed25519"
-            autoComplete="off"
-            spellCheck={false}
-          />
-        </Field>
+        <TextField label="키 파일" optional className="ss-settings-ssh-form__wide"
+          hint="비워 두면 ssh 기본 키와 ~/.ssh/config 설정을 사용합니다." mono placeholder="~/.ssh/id_ed25519"
+          value={values.identity_file} onValueChange={(value) => change("identity_file", value)} />
       </div>
-      {submitError !== null && (
-        <p className="ss-field__error" role="alert">
-          {errorMessage(submitError)}
-        </p>
-      )}
-      <div className="ss-settings-ssh-form__actions">
-        <Button variant="ghost" size="sm" onClick={onCancel} disabled={busy}>
-          취소
-        </Button>
-        <Button type="submit" variant="primary" size="sm" busy={busy}>
-          {initial ? "저장" : "추가"}
-        </Button>
-      </div>
+      <SettingsFormActions busy={busy} error={submitError} onCancel={onCancel} label={initial ? "저장" : "추가"} />
     </form>
   );
 }

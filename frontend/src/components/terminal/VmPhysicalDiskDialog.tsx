@@ -1,4 +1,4 @@
-import { useId, useState, type FormEvent } from "react";
+import { useId, useMemo, useState, type FormEvent } from "react";
 import { ApiError, type VmMachine, type VmPhysicalDisk, type VmTarget } from "../../api";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -8,6 +8,7 @@ import { InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
 import { describeDisk, formatSize } from "./disks";
 import { AttachmentConsent, useVmAttachment } from "./VmAttachment";
+import { VmNamespaces } from "./VmStorage";
 
 interface VmPhysicalDiskDialogProps {
   nvme?: boolean;
@@ -50,7 +51,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const { confirmed, starting, error } = attachment;
   const disks = inventory.data?.disks ?? [];
   const unmapped = inventory.data?.unmapped_controllers ?? [];
-  const choices = diskChoices(disks);
+  const choices = useMemo(() => diskChoices(inventory.data?.disks ?? []), [inventory.data]);
   const controllers = inventory.data?.controllers ?? [];
   const limit = nvme ? (inventory.data?.multi ? 16 : 1) : 64;
   const selectedDisks = new Set(choices.filter((c) => ids.includes(c.id)).flatMap((c) => c.members));
@@ -127,8 +128,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
                   {item.subsysnqn && <><br />{item.subsysnqn} · CNTLID {item.cntlid}</>}
                   <br />드라이버 {item.driver || "없음"} · IOMMU 그룹 {item.group || "미확인"}
                   <br />네임스페이스 {item.namespaces.length}개
-                  <span className="ss-vm-namespaces">{item.namespaces.map((ns) =>
-                    <span key={ns.name}>{ns.name} · {ns.nsid ? "NSID " + ns.nsid + " · " : ""}{formatSize(ns.size)}</span>)}</span>
+                  <VmNamespaces controller={item} />
                   {item.blocked_reason && <><br /><strong>선택 불가 · {item.blocked_reason}</strong></>}
                 </label>
               ))}

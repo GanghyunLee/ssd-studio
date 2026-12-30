@@ -1,21 +1,13 @@
 import { ClipboardCheck, ClipboardCopy } from "lucide-react";
 import { useEffect, useRef, useState } from "react";
 import type { ExcelResult } from "../../api/studio";
+import { bounds, type Selection } from "../ui/useGridSelection";
 import { Button } from "../ui/Button";
 
 export type LoadPage = (id: string, offset: number, limit: number, signal: AbortSignal) => Promise<ExcelResult>;
 export type Row = ExcelResult["rows"][number];
-export interface CellPosition { row: number; column: number }
-export interface Selection { anchor: CellPosition; focus: CellPosition }
 type Progress = (done: number, total: number) => void;
 export type BuildText = (signal: AbortSignal, progress: Progress) => Promise<string>;
-
-export function bounds({ anchor, focus }: Selection) {
-  return {
-    top: Math.min(anchor.row, focus.row), bottom: Math.max(anchor.row, focus.row),
-    left: Math.min(anchor.column, focus.column), right: Math.max(anchor.column, focus.column),
-  };
-}
 
 export async function readPage(result: ExcelResult, loadPage: LoadPage | undefined,
   offset: number, size: number, signal: AbortSignal) {

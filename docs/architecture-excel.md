@@ -1,10 +1,17 @@
 # §11.1–11.10 Excel 범위, 결과와 문서 변경
 
-[아키텍처와 전체 계약 목록](architecture.md)
+[아키텍처와 전체 계약 목록](architecture.md) · [공통 계획과 격리](architecture-data.md) · [사용 방법](excel-studio.md)
+
+- [11.2 Excel 에이전트와 결과 전송](#112-excel-에이전트와-결과-전송) · [11.3 승인 환경의 모델 없는 사전 확인](#113-승인-환경의-모델-없는-사전-확인) · [11.4 변경 대상 확인](#114-변경-대상-확인)
+- [11.5 결과 탭과 이전 표 참조](#115-결과-탭과-이전-표-참조) · [11.6 Excel 문서 변경과 되돌리기](#116-excel-문서-변경과-되돌리기) · [11.7 Excel 변경 권한과 Claude 격리](#117-excel-변경-권한과-claude-격리)
+- [11.8 Excel 원본 열 주소와 헤더](#118-excel-원본-열-주소와-헤더) · [11.9 Excel 창의 선택 영역](#119-excel-창의-선택-영역) · [11.10 Excel 탐색기와 복수 시트 범위](#1110-excel-탐색기와-복수-시트-범위)
 
 ## 11.1 Excel Studio 계약
 
-`services/excel_query.py`는 ExcelPlan 검증과 메모리의 행에 대한 조건 검사·열 선택·집계·정렬을 담당한다.
+`services/excel_port.py`에 시트 접근 계약과 레이아웃을 두고 `excel_com.py`가 구현한다.
+`excel_scope.py`는 선택 범위와 열 주소를 검증한다. `excel_preview.py`는 이 계약을 통해
+단일·복수 시트를 읽고 미리보기를 만든다. 페이지 조회는 요청한 행만 캐시와 분리해 반환한다.
+`excel_query.py`는 ExcelPlan 검증과 메모리의 행에 대한 조건 검사·열 선택·집계·정렬을 담당한다.
 `services/excel.py`는 기존 ExcelPlan·Condition·HeaderRow 가져오기 경로를 유지하고,
 STA 작업자에서 통합 문서와 적용 범위 확인, 결과 캐시, 변경 및 되돌리기를 관리한다.
 조회 계산 모듈은 COM이나 ExcelService에 의존하지 않는다.
@@ -45,14 +52,11 @@ ExcelResults 컴포넌트는 result, onInsert, inserting, inserted, undone, disa
 
 ### 11.2 Excel 에이전트와 결과 전송
 
-문서와 Workspace를 선택하면 오른쪽에 대화 입력창을 표시한다. 왼쪽 **Excel 탐색기**은 에이전트의 Provider 선택과 독립적으로 동작한다. Excel 전용 대화는
+문서와 Workspace를 선택하면 오른쪽에 대화 입력창을 표시한다. 왼쪽 **Excel 탐색기**는 에이전트의 Provider 선택과 독립적으로 동작한다. Excel 전용 대화는
 통합 문서에 연결되며 SSD의 터미널 및 Workspace 변경 도구와 분리된다.
 
-/agent와 분리한 /excel-agent/{workspace_id}/{provider_id}/api는 같은 인증·AgentDispatcher·
-AgentHub 수명 관리와 chat-ui를 쓴다. 세션은 메모리에만 둔다. Codex는 격리된 동적 도구를
-지원하는 CLI에서만 사용한다. Local LLM과 OpenAI 호환은 웹·대화형 도구를 끈다.
-Excel과 DB는 §11.7의 격리 프로필을 사용한다. 실행 시작 시
-client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
+`/excel-agent/{workspace_id}/{provider_id}/api`는 [§11.0 대화 격리](architecture-data.md#대화-격리)와 chat-ui를 쓴다.
+실행 시작 시 client_context.excel_book_id를 고정한다. 모델에는 이 값을 인자로 받지 않는 읽기 전용
 excel_plan 도구만 준다. action은 sheets, columns, query, filter, clear_filter, chart 및 §11.0의 Local review다.
 대형 시트의 조회와 STA 대기를 고려해 ExcelTool.timeout은 호출당 300초다. 다른 도구와
 전체 Run의 제한은 바꾸지 않는다. 취소 시 이미 실행 중인 COM 호출을 강제로 끊지 않는다.
@@ -173,13 +177,8 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   만든다. ExcelService.plan(...,run=...)은 실행 출처를 메모리에만 보관한다.
   ExcelService.auto_apply(book_id,result_id,run)는 출처와 최종 계획, 변경 종류를 확인하여
   기존 apply와 같은 STA에서 대상·정책·1회 실행·저장 보호·되돌리기를 적용한다.
-- Claude는 ClaudeCodeRuntime의 격리된 SDK 요청에 한해 허용한다. Claude 기본 도구,
-  외부 MCP, 사용자·프로젝트 설정 파일의 도구 및 대화형 도구를 열지 않는다.
-  mcp__host__excel_plan 하나만 제공하고 Excel 프롬프트를 쓴다.
-  PlannerHub는 WebToolProfile(isolated_read_only=True)과 메모리 저장소를 사용한다.
-  Claude와 Codex는 공통 카탈로그에서 선택한 모델 ID를 요청에 명시하고 확인할 수 없으면 중단한다.
-  Claude는 게이트웨이 모델과 CLI 별칭을 유지한다. agent-loom이 전용 임시 디렉터리에서
-  CLI 세션 저장을 끄고 두 번째 요청부터 메모리 대화 기록을 전달한다.
+- Claude는 [공통 격리 정책](architecture-data.md#대화-격리)을 적용한 ClaudeCodeRuntime의 SDK 요청에 한해 허용한다.
+  `mcp__host__excel_plan` 하나만 제공하고 Excel 프롬프트를 쓴다.
 
 ### 11.8 Excel 원본 열 주소와 헤더
 
@@ -218,7 +217,7 @@ Excel Studio의 Claude, Codex, Local LLM 대화에서만 **기본 승인**(초�
   rows_truncated는 일부만 보낸 경우다. 이전 대화에 전달한 값은 회수되지 않는다.
   UI는 열 주소와 헤더 행을 표시한다. 결과의 **표**에서는 열 머리글
   오른쪽 경계를 드래그하거나 키보드로 각 열의 표시 너비를 조절한다. 원본 문서는 변경하지 않는다.
-- services/excel_com.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
+- services/excel_port.py의 ExcelLayout(top:int,left:int,bottom:int,header_row:int,
   headers:tuple[str,...],selection:str|None=None)은 고정된 원본 범위와 헤더다.
   top,left,bottom은 UsedRange 또는 §11.9에서 지정한 선택 영역의
   실제 시작 행·시작 열·마지막 행이며 너비는 len(headers)다. ExcelGrid(layout:ExcelLayout,

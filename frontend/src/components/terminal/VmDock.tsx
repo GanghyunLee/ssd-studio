@@ -1,5 +1,5 @@
 import { Snowflake } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { VmGuest, VmMachine, VmRun, VmStatus, VmTarget } from "../../api";
 import type { VmTab } from "../../state/selection";
 import { useBootstrap } from "../../state/catalog";
@@ -11,7 +11,7 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { describeDisk, formatSize } from "./disks";
+import { attachedControllers, attachedDisks, VmStorage } from "./VmStorage";
 import { SsdProfilesDialog } from "./SsdProfilesDialog";
 import { terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { useVmStatus } from "./useVmStatus";
@@ -21,6 +21,7 @@ import { VM_GUEST_LABELS, VmMachineDialog } from "./VmMachineDialog";
 import { VmPhysicalDiskDialog } from "./VmPhysicalDiskDialog";
 import { VmSsdProfileDialog } from "./VmSsdProfileDialog";
 
+const spaceFormat = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1 });
 const GIB = 2 ** 30;
 const MIB = 2 ** 20;
 
@@ -62,14 +63,6 @@ interface VmViewProps {
   onOpenConsole: (targetId: string, vmId: string, version?: string | null) => Promise<void>;
 }
 
-function attachedControllers(run: VmRun) {
-  return run.nvme_controllers?.length ? run.nvme_controllers : run.nvme_controller ? [run.nvme_controller] : [];
-}
-
-function attachedDisks(run: VmRun) {
-  return run.physical_disks?.length ? run.physical_disks : run.physical_disk ? [run.physical_disk] : [];
-}
-
 function vmRuns(status?: VmStatus | null): VmRun[] {
   if (!status) return [];
   if (status.instances) return status.instances;
@@ -86,9 +79,24 @@ function byMachine<T extends { machine_id: string | null }>(items: T[]) {
   return index;
 }
 
+function vmInventory(status: VmStatus | null | undefined, tab?: VmTab) {
+  const runs = vmRuns(status);
+  const running = runs.filter((run) => run.state === "running" && run.vm_id);
+  const state = status?.state === "running" && !running.length ? "unknown" : status?.state ?? "unknown";
+  const allMachines = status?.machines ?? [];
+  const machineById = byMachine(allMachines);
+  const runByMachine = byMachine(running);
+  const machines = tab ? allMachines.filter((machine) => machine.machine_id === tab.machineId) : allMachines;
+  const extra = running.filter((run) => (run.machine_id === null || !machineById.has(run.machine_id))
+    && (!tab || (tab.machineId ? tab.machineId === run.machine_id : tab.vmId === run.vm_id)));
+  const nameCounts = new Map<string, number>();
+  for (const { name } of machines) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
+  return { runs, running, state, allMachines, machineById, runByMachine, machines, extra, nameCounts };
+}
+
 function freeSpace(bytes: number): string {
   const gib = bytes >= GIB;
-  const size = new Intl.NumberFormat("ko-KR", { maximumFractionDigits: 1 }).format(bytes / (gib ? GIB : MIB));
+  const size = spaceFormat.format(bytes / (gib ? GIB : MIB));
   return `${size} ${gib ? "GiB" : "MiB"}`;
 }
 
@@ -225,20 +233,11 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const [shutdownRequested, setShutdownRequested] = useState<ReadonlySet<string>>(() => new Set());
   const [dialog, setDialog] = useState<VmDialog | null>(null);
   const status = result?.status;
-  const runs = vmRuns(status);
-  const running = runs.filter((run) => run.state === "running" && run.vm_id);
-  const state = status?.state === "running" && !running.length ? "unknown" : status?.state ?? "unknown";
-  const allMachines = status?.machines ?? [];
-  const machineById = byMachine(allMachines);
-  const runByMachine = byMachine(running);
-  const machines = tab ? allMachines.filter((machine) => machine.machine_id === tab.machineId) : allMachines;
-  const extra = running.filter((run) => (run.machine_id === null || !machineById.has(run.machine_id))
-    && (!tab || (tab.machineId ? tab.machineId === run.machine_id : tab.vmId === run.vm_id)));
+  const { runs, running, state, allMachines, machineById, runByMachine, machines, extra, nameCounts } =
+    useMemo(() => vmInventory(status, tab), [status, tab]);
   const hostGraphics = status?.host_graphics ?? status?.graphics;
   const hostAccel = status?.host_accelerator === undefined ? status?.accelerator : status.host_accelerator;
   const badge = STATE_BADGES[state];
-  const nameCounts = new Map<string, number>();
-  for (const { name } of machines) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
   const isos = status?.isos ?? [];
   const images = status?.images ?? [];
   const image = images.includes(selectedImage) ? selectedImage : "";
@@ -343,32 +342,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           }}>ISO 분리</Button>
         )}
       </div>
-      {run.iso && <p>연결된 ISO · {run.iso}</p>}
-      {run.ssd_profile && <p className="ss-vm-disk-summary">
-        <Badge tone="accent">SSD 프로파일</Badge> {run.ssd_profile.name} · 버전 <code title={run.ssd_profile.revision}>{run.ssd_profile.revision.slice(0, 12)}</code>
-        {" · "}1 GiB 가상 NVMe · 쓰기 미보존
-      </p>}
-      {attachedControllers(run).map((item) => (
-        <details key={item.id} className="ss-vm-disk-summary">
-          <summary>
-            <Badge tone="warning">NVMe PCIe 직접 연결</Badge> {item.controller} {item.bdf} · {item.model} · {item.serial}
-            {" · "}시작 시 네임스페이스 {item.namespaces.length}개
-          </summary>
-          {item.subsysnqn && <p>{item.subsysnqn} · CNTLID {item.cntlid}</p>}
-          <span className="ss-vm-namespaces">{item.namespaces.map((ns) => (
-            <span key={ns.name}>{ns.name} · {ns.nsid ? "NSID " + ns.nsid + " · " : ""}{formatSize(ns.size)}</span>
-          ))}</span>
-          Windows 드라이버와 현재 구성은 게스트에서 확인하세요.
-        </details>
-      ))}
-      {attachedDisks(run).map((disk, index) => (
-        <p key={disk.id} className="ss-vm-disk-summary">
-          <Badge tone="warning">원본 쓰기</Badge> 연결된 실제 디스크 · {disk.controllers?.length ? <>{disk.controllers.map((c) => c.path).join(", ")} → </> : null}
-          <code>{disk.path}</code> · {[describeDisk(disk), formatSize(disk.size)].filter(Boolean).join(" · ")}
-          {!!disk.alternate_paths?.length && <> · 함께 잠근 경로 {disk.alternate_paths.map((p) => p.path).join(", ")}</>}
-          {" · "}게스트 일련번호 <code>SSD-STUDIO-DATA{index ? `-${index + 1}` : ""}</code>
-        </p>
-      ))}
+      <VmStorage run={run} />
       {shutdownRequested.has(vmId) && <p role="status">종료 신호를 보냈습니다. 게스트가 종료하면 상태가 갱신됩니다.</p>}
     </>;
   }

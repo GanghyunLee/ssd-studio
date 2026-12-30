@@ -424,6 +424,7 @@
 
 /* ---- SSH hosts ---------------------------------------------------------------------------- */
 
+.ss-settings-llm-form,
 .ss-settings-ssh-form {
   display: flex;
   flex-direction: column;
@@ -440,11 +441,13 @@
   grid-column: 2 / -1;
 }
 
+.ss-settings-llm-form__wide,
 .ss-settings-ssh-form__wide {
   grid-column: 1 / -1;
 }
 
-.ss-settings-ssh-form__actions {
+.ss-settings-llm-form__actions,
+.ss-settings-form__actions {
   display: flex;
   justify-content: flex-end;
   gap: var(--ss-space-2);
@@ -479,12 +482,6 @@
 }
 
 /* ---- Local LLMs (Provider) ---------------------------------------------------------------- */
-
-.ss-settings-llm-form {
-  display: flex;
-  flex-direction: column;
-  gap: var(--ss-space-3);
-}
 
 /* YAML editor heading: which Local LLM is open (it replaces that item's row). */
 .ss-settings-llm-form__head {
@@ -522,20 +519,10 @@
   gap: var(--ss-space-3);
 }
 
-.ss-settings-llm-form__wide {
-  grid-column: 1 / -1;
-}
-
 .ss-settings-llm-form__note {
   color: var(--ss-text-subtle);
   font-size: var(--ss-text-xs);
   line-height: 1.5;
-}
-
-.ss-settings-llm-form__actions {
-  display: flex;
-  justify-content: flex-end;
-  gap: var(--ss-space-2);
 }
 
 .ss-settings-yaml {

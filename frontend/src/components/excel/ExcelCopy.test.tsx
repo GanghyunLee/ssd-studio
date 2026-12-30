@@ -20,6 +20,9 @@ it("copies reverse drags and Shift selections without including address badges",
   render(<ExcelResults result={result} {...actions} />);
   const area = screen.getByRole("region", { name: "결과 표 스크롤 영역" });
   fireEvent.pointerDown(screen.getByText("8"), { pointerId: 2, button: 0 });
+  fireEvent.pointerUp(window, { pointerId: 1 });
+  fireEvent.pointerCancel(window, { pointerId: 3 });
+  fireEvent.blur(screen.getByText("8"));
   fireEvent.pointerOver(screen.getByText("2월"), { pointerId: 2 });
   fireEvent.pointerUp(window, { pointerId: 2 });
   expect(area).toHaveFocus();

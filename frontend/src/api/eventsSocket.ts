@@ -1,12 +1,9 @@
 import type { SessionEndReason } from "./session";
 import {
   ReconnectingSocket,
-  SESSION_CHECK_AFTER_FAILURES,
-  sessionEndFromClose,
   websocketUrl,
-  type BackoffOptions,
+  type StudioSocketOptions,
   type SocketStatus,
-  type WebSocketFactory,
 } from "./socket";
 import { STUDIO_API_BASE } from "./studio";
 import { STUDIO_EVENT_TYPES, type StudioEvent, type StudioEventType } from "./types";
@@ -39,13 +36,7 @@ export interface StudioEventsHandlers {
   onSessionEnd: (reason: SessionEndReason) => void;
 }
 
-export interface StudioEventsOptions {
-  createSocket?: WebSocketFactory;
-  backoff?: BackoffOptions;
-  url?: string;
-  /** Checks the browser session over REST after repeated failed handshakes (see `socket.ts`). */
-  checkSession?: () => void;
-}
+export type StudioEventsOptions = StudioSocketOptions;
 
 /**
  * The single `/api/studio/events` socket (architecture.md §4.3). Reconnects after any drop (the
@@ -59,15 +50,8 @@ export class StudioEventsSocket {
       url: options.url ?? websocketUrl(EVENTS_SOCKET_PATH),
       createSocket: options.createSocket,
       backoff: options.backoff,
-      shouldReconnect: (code) => {
-        const sessionEnd = sessionEndFromClose(code);
-        if (!sessionEnd) return true;
-        handlers.onSessionEnd(sessionEnd);
-        return false;
-      },
-      onHandshakeFailure: (failures) => {
-        if (failures >= SESSION_CHECK_AFTER_FAILURES) options.checkSession?.();
-      },
+      checkSession: options.checkSession,
+      onSessionEnd: (reason) => handlers.onSessionEnd(reason),
       onOpen: (info) => handlers.onResync(info),
       onMessage: (text) => {
         const event = parseStudioEvent(text);

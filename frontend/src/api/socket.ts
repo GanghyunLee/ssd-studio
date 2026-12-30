@@ -65,28 +65,29 @@ export type SocketStatus = "connecting" | "open" | "waiting" | "stopped";
 
 export type WebSocketFactory = (url: string) => WebSocket;
 
-export interface ReconnectingSocketOptions {
-  url: string;
+export interface StudioSocketOptions {
+  url?: string;
   createSocket?: WebSocketFactory;
   backoff?: BackoffOptions;
+  checkSession?: () => void;
+}
+
+export interface ReconnectingSocketOptions extends StudioSocketOptions {
+  url: string;
+  onSessionEnd: (reason: SessionEndReason) => void;
   /**
-   * Checked after every close with its close code (`null` when the socket could not even be
-   * created); `false` stops reconnecting.
+   * Session rejection (4401/4403) goes directly to onSessionEnd. For other closes
+   * or creation failures (null), return false to stop reconnecting.
    */
   shouldReconnect?: (closeCode: number | null) => boolean;
-  /**
-   * Called after every handshake that failed (closed without opening) with the number of such
-   * failures in a row; an open resets the count.
-   */
-  onHandshakeFailure?: (failures: number) => void;
   onOpen?: (info: { reconnect: boolean }) => void;
   onMessage?: (data: string) => void;
   onStatus?: (status: SocketStatus, info: { attempt: number }) => void;
 }
 
 /**
- * A WebSocket that reconnects with exponential backoff until `stop()` (or `shouldReconnect`
- * returns false). The backoff resets after every successful open.
+ * Reconnects until stopped, the session ends, or shouldReconnect returns false.
+ * A successful open resets the exponential backoff.
  */
 export class ReconnectingSocket {
   private socket: WebSocket | null = null;
@@ -172,9 +173,8 @@ export class ReconnectingSocket {
       detach(socket);
       if (this.socket !== socket) return;
       this.socket = null;
-      if (!opened) {
-        this.failedHandshakes += 1;
-        this.options.onHandshakeFailure?.(this.failedHandshakes);
+      if (!opened && ++this.failedHandshakes >= SESSION_CHECK_AFTER_FAILURES) {
+        this.options.checkSession?.();
       }
       this.scheduleReconnect(event.code);
     };
@@ -183,7 +183,9 @@ export class ReconnectingSocket {
 
   private scheduleReconnect(closeCode: number | null): void {
     if (this.stopped) return;
-    if (this.options.shouldReconnect && !this.options.shouldReconnect(closeCode)) {
+    const reason = sessionEndFromClose(closeCode);
+    if (reason || this.options.shouldReconnect?.(closeCode) === false) {
+      if (reason) this.options.onSessionEnd(reason);
       this.stopped = true;
       this.setStatus("stopped");
       return;

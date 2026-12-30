@@ -2,17 +2,23 @@
 
 from collections import OrderedDict
 from dataclasses import dataclass
-from typing import TYPE_CHECKING
 from uuid import uuid4
 
 from pydantic import BaseModel, ConfigDict, Field
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError
 from ssd_studio.services.excel_columns import MAX_COLUMN, Address, column_number
-from ssd_studio.services.excel_com import ExcelLayout
+from ssd_studio.services.excel_port import ExcelLayout, ExcelPort
 
-if TYPE_CHECKING:
-    from ssd_studio.services.excel import ExcelPort
+
+def scope_indices(layout: ExcelLayout, addresses: list[str]) -> list[int]:
+    try:
+        indices = sorted(column_number(address) - layout.left for address in addresses)
+    except ValueError:
+        raise InvalidRequestError("선택한 열 주소를 확인하세요.") from None
+    if indices[0] < 0 or indices[-1] >= len(layout.headers) or len(set(indices)) != len(indices):
+        raise InvalidRequestError("선택한 열이 원본 범위를 벗어나거나 중복됩니다.")
+    return indices
 
 
 class SheetPick(BaseModel):
@@ -31,7 +37,7 @@ class Binding:
     layout: ExcelLayout
     indices: list[int] | None = None
 
-    def verify(self, port: "ExcelPort", *, headers: bool = False) -> None:
+    def verify(self, port: ExcelPort, *, headers: bool = False) -> None:
         if port.sheet_identity(self.book_id, self.sheet) != self.identity:
             raise ConflictError("선택한 시트가 교체됐습니다. 다시 선택하세요.")
         if (
@@ -74,7 +80,7 @@ class ExcelScopes:
         self.headers.move_to_end(header_id)
         return binding
 
-    def bind(self, port: "ExcelPort", book_id: str, pick: SheetPick) -> Binding:
+    def bind(self, port: ExcelPort, book_id: str, pick: SheetPick) -> Binding:
         if pick.catalog_id is not None:
             snapshot = self.catalogs.get(pick.catalog_id)
             if not snapshot or snapshot[0] != book_id or pick.sheet not in snapshot[1]:
@@ -100,13 +106,7 @@ class ExcelScopes:
         header.verify(port, headers=True)
         if pick.columns is None:
             return header
-        indices = sorted(column_number(a) - header.layout.left for a in pick.columns)
-        if (
-            indices[0] < 0
-            or indices[-1] >= len(header.layout.headers)
-            or len(set(indices)) != len(indices)
-        ):
-            raise InvalidRequestError("선택한 열이 원본 범위를 벗어나거나 중복됩니다.")
+        indices = scope_indices(header.layout, pick.columns)
         return Binding(book_id, pick.sheet, header.identity, header.layout, indices)
 
     def save(self, scope: Scope) -> str:

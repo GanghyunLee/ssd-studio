@@ -331,6 +331,14 @@ async def test_result_cap_preserves_total_and_cache_returns_defensive_copies(
     assert cached.rows[0] == [0]
     cached.rows.clear()
     assert len((await service.result(result.id)).rows) == MAX_ROWS
+    last = await service.result(result.id, offset=MAX_ROWS, limit=1)
+    last.rows[0][0] = "changed"
+    last.columns.clear()
+    last.column_addresses.clear()
+    again = await service.result(result.id, offset=MAX_ROWS, limit=1)
+    assert again.rows == [[MAX_ROWS]]
+    assert again.columns == ["Value"]
+    assert again.column_addresses == ["A"]
 
 
 async def test_oldest_result_is_evicted(excel: tuple[ExcelService, FakeExcel]) -> None:

@@ -1,4 +1,4 @@
-import { cloneElement, useId, type ReactElement, type ReactNode } from "react";
+import { cloneElement, useId, type ComponentPropsWithRef, type ReactElement, type ReactNode } from "react";
 
 export interface FieldProps {
   label: ReactNode;
@@ -51,4 +51,22 @@ export function Field({ label, hint, error, optional = false, children, action, 
       )}
     </div>
   );
+}
+
+type TextFieldProps = Omit<FieldProps, "children"> &
+  Pick<ComponentPropsWithRef<"input">, "ref" | "autoFocus" | "inputMode" | "placeholder"> & {
+    value: string;
+    onValueChange: (value: string) => void;
+    mono?: boolean;
+  };
+
+export function TextField({
+  value, onValueChange, mono, ref, autoFocus, inputMode, placeholder, ...field
+}: TextFieldProps) {
+  return <Field {...field}>
+    <input ref={ref} className={mono ? "ss-input ss-input--mono" : "ss-input"}
+      value={value} onChange={(event) => onValueChange(event.currentTarget.value)}
+      placeholder={placeholder} autoFocus={autoFocus} inputMode={inputMode}
+      autoComplete="off" spellCheck={mono && !inputMode ? false : undefined} />
+  </Field>;
 }

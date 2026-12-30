@@ -1,13 +1,10 @@
 import type { SessionEndReason } from "./session";
 import {
   ReconnectingSocket,
-  SESSION_CHECK_AFTER_FAILURES,
-  sessionEndFromClose,
   websocketUrl,
   WS_CLOSE,
-  type BackoffOptions,
+  type StudioSocketOptions,
   type SocketStatus,
-  type WebSocketFactory,
 } from "./socket";
 import { STUDIO_API_BASE } from "./studio";
 import type { Terminal, TerminalClientMessage, TerminalServerMessage } from "./types";
@@ -98,13 +95,8 @@ export interface TerminalSocketHandlers {
   onSessionEnd: (reason: SessionEndReason) => void;
 }
 
-export interface TerminalSocketOptions {
-  createSocket?: WebSocketFactory;
-  backoff?: BackoffOptions;
-  url?: string;
+export interface TerminalSocketOptions extends StudioSocketOptions {
   reconnect?: boolean;
-  /** Checks the browser session over REST after repeated failed handshakes (see `socket.ts`). */
-  checkSession?: () => void;
 }
 
 /**
@@ -125,18 +117,10 @@ export class TerminalSocket {
       url: options.url ?? websocketUrl(terminalSocketPath(terminalId)),
       createSocket: options.createSocket,
       backoff: options.backoff,
-      shouldReconnect: (code) => {
-        const sessionEnd = sessionEndFromClose(code);
-        if (sessionEnd) {
-          this.handlers.onSessionEnd(sessionEnd);
-          return false;
-        }
-        if (code === WS_CLOSE.normal || code === WS_CLOSE.notFound) return false;
-        return options.reconnect !== false && !this.exited;
-      },
-      onHandshakeFailure: (failures) => {
-        if (failures >= SESSION_CHECK_AFTER_FAILURES) options.checkSession?.();
-      },
+      checkSession: options.checkSession,
+      onSessionEnd: (reason) => handlers.onSessionEnd(reason),
+      shouldReconnect: (code) => code !== WS_CLOSE.normal && code !== WS_CLOSE.notFound &&
+        options.reconnect !== false && !this.exited,
       onOpen: () => {
         this.hasConnected = true;
         this.handlers.onReset();
