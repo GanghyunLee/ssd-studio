@@ -19,10 +19,11 @@ import subprocess
 import sys
 import time
 from collections import OrderedDict
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine
 from contextlib import suppress
 from dataclasses import dataclass
 from pathlib import Path
+from typing import Literal
 
 from pydantic import BaseModel
 
@@ -76,6 +77,13 @@ class GitRefReceipt:
     message: str
     submitted: bool = False
     committed: bool = False
+
+    @property
+    def outcome(self) -> Literal["committed", "aborted", "unknown"]:
+        if self.committed:
+            return "committed"
+        # A later ref value or reflog entry cannot prove a lost acknowledgement.
+        return "unknown" if self.submitted else "aborted"
 
 
 @dataclass(frozen=True)
@@ -810,6 +818,21 @@ class ProjectService:
         return any(normalize_path(w.path) == key for w in worktrees)
 
 
+async def defer_git_cancellation[T](work: Coroutine[object, object, T]) -> T:
+    """Keep locks and temporary files alive until a critical Git step has settled."""
+    task = asyncio.create_task(work)
+    cancelled = None
+    while not task.done():
+        try:
+            await asyncio.shield(task)
+        except asyncio.CancelledError as exc:
+            cancelled = exc
+    result = task.result()
+    if cancelled is not None:
+        raise cancelled
+    return result
+
+
 async def _run_bounded_git(
     args: list[str],
     cwd: str,
@@ -845,7 +868,45 @@ async def _run_bounded_git(
         if before_ref_commit is not None
         else _read_git_output(process.stdout, limit + 1)
     )
-    capture = asyncio.gather(stdout_reader, _read_git_output(process.stderr, 4096))
+    output = asyncio.create_task(stdout_reader)
+    errors = asyncio.create_task(_read_git_output(process.stderr, 4096))
+    capture = asyncio.gather(output, errors)
+
+    async def cleanup(submitted: bool) -> None:
+        try:
+            # A malformed late response can also raise during this grace period.
+            if submitted and not capture.done():
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(capture), 2)
+            elif before_ref_commit is not None and not submitted:
+                # A failed stderr reader can finish capture before the checkout unwinds.
+                # Start Git's exit grace only after the callback has had a chance to abort.
+                await asyncio.gather(output, return_exceptions=True)
+                if process.returncode is None:
+                    with suppress(TimeoutError):
+                        await asyncio.wait_for(process.wait(), 2)
+        finally:
+            if submitted and not output.done():
+                output.cancel()
+            try:
+                if process.returncode is None:
+                    await asyncio.to_thread(tree.kill)
+            finally:
+                # Git may have exited while an SSH helper still owns the pipes.
+                tree.close()
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(
+                            capture, output, errors, process.wait(), return_exceptions=True
+                        ),
+                        2,
+                    )
+                except TimeoutError:
+                    # asyncio.Process has no public close method for its read pipes.
+                    transport = getattr(process, "_transport", None)
+                    if transport is not None:
+                        transport.close()
+
     try:
         async with asyncio.timeout(seconds):
             if data is not None:
@@ -858,32 +919,11 @@ async def _run_bounded_git(
             stdout, stderr = await asyncio.shield(capture)
             returncode = await process.wait()
     finally:
-        try:
-            # A malformed late response can also raise during this grace period.
-            if ref_receipt is not None and ref_receipt.submitted and not capture.done():
-                with suppress(TimeoutError):
-                    await asyncio.wait_for(asyncio.shield(capture), 2)
-        finally:
-            if before_ref_commit is not None and not capture.done():
-                capture.cancel()
-            try:
-                if process.returncode is None:
-                    await asyncio.to_thread(tree.kill)
-            finally:
-                # Git may have exited while an SSH helper still owns the pipes.
-                tree.close()
-                if before_ref_commit is not None:
-                    # The checkout callback can have its own Git process to stop before rollback.
-                    await asyncio.gather(capture, return_exceptions=True)
-                try:
-                    await asyncio.wait_for(
-                        asyncio.gather(capture, process.wait(), return_exceptions=True), 2
-                    )
-                except TimeoutError:
-                    # asyncio.Process has no public close method for its read pipes.
-                    transport = getattr(process, "_transport", None)
-                    if transport is not None:
-                        transport.close()
+        submitted = ref_receipt is not None and ref_receipt.submitted
+        # Stop an unsubmitted callback before yielding to any other task.
+        if before_ref_commit is not None and not submitted and not output.done():
+            output.cancel()
+        await defer_git_cancellation(cleanup(submitted))
     if len(stdout) > limit:
         if not truncate_output:
             raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
@@ -907,10 +947,11 @@ async def _read_git_ref_transaction(
                 try:
                     await before_commit()
                 except BaseException:
-                    with suppress(OSError):
-                        process.stdin.write(b"abort\n")
-                        await process.stdin.drain()
-                        await process.stdout.readline()
+                    with suppress(OSError, TimeoutError):
+                        async with asyncio.timeout(2):
+                            process.stdin.write(b"abort\n")
+                            await process.stdin.drain()
+                            await process.stdout.readline()
                     raise
                 process.stdin.write(b"commit\n")
                 if receipt is not None:
