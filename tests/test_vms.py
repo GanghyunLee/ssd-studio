@@ -477,6 +477,21 @@ PHYSICAL = {
 }
 
 
+def test_inventory_resolves_ssh_peers_once_per_response(vm_api, monkeypatch):
+    studio, env, run = vm_api
+    target = _target(vm_api)
+    vms = studio.services.vms
+    endpoints = Mock(wraps=vms._ssh_endpoints)
+    monkeypatch.setattr(vms, "_ssh_endpoints", endpoints)
+    disks = [PHYSICAL, dict(PHYSICAL, id="a" * 64, path="/dev/sdc")]
+    run.return_value = reply({"disks": disks})
+    designated = Mock(side_effect=lambda peer, paths: peer == env and "/dev/sdc" in paths)
+    monkeypatch.setattr(studio.services.disks, "host_designated", designated)
+    first, second = studio.client.get(f"{API}/physical-disks", params=target).json()["disks"]
+    assert not first["blocked_reason"] and second["blocked_reason"]
+    endpoints.assert_called_once_with()
+
+
 def test_physical_disk_excludes_host_designation_and_rechecks_before_start(vm_api, monkeypatch):
     studio, env, run = vm_api
     target = _target(vm_api)

@@ -17,7 +17,7 @@ from ssd_studio.models import Terminal
 from ssd_studio.services import StudioServices
 from ssd_studio.services.exec import ExecPipe
 from ssd_studio.services.freeze_dry import ProfileId, Revision
-from ssd_studio.services.vms import (
+from ssd_studio.services.vm_models import (
     DiskGb,
     IsoName,
     MachineId,
@@ -29,10 +29,10 @@ from ssd_studio.services.vms import (
     VmNvmeControllers,
     VmPayload,
     VmPhysicalDisks,
-    VmService,
     VmStatus,
     VmTarget,
 )
+from ssd_studio.services.vms import VmService
 
 GRAPHICS_IO_TIMEOUT = 30.0
 

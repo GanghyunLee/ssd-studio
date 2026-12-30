@@ -1,5 +1,6 @@
 import { useCallback, useId, useRef, useState, type Ref } from "react";
 import type { DbSource } from "../../api/studio";
+import { quoteIdentifier } from "./dbSql";
 
 const keywords = ["SELECT", "FROM", "WHERE", "ORDER BY", "GROUP BY", "HAVING", "DISTINCT", "JOIN", "LEFT JOIN",
   "INNER JOIN", "ON", "AS", "AND", "OR", "IS NULL", "IS NOT NULL", "BETWEEN", "LIKE", "IN", "ASC", "DESC",
@@ -44,14 +45,11 @@ export function DbSqlEditor({ editor, sql, hidden, locked, engine, scoped, names
     if ((!explicit && word.length < 2) || before[start - 1] === ":") return;
     const options: Option[] = [];
     const prefix = word.toUpperCase();
-    const quote = engine === "oracle" ? '"' : "`";
     function add(list: string[], kind: string) {
       for (const label of list) {
         if (options.length >= 8) break;
         if (!label.toUpperCase().startsWith(prefix)) continue;
-        const parts = kind === "테이블" && scoped && !owner ? label.split(".") : [label];
-        const value = kind === "키워드" ? label : parts.map((part) =>
-          quote + part.replaceAll(quote, quote + quote) + quote).join(".");
+        const value = kind === "키워드" ? label : quoteIdentifier(engine, label, kind === "테이블" && scoped && !owner);
         if (value !== word && target.value.length - word.length + value.length <= 16000) options.push({ label, value, kind });
       }
     }

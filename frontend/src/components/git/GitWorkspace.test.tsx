@@ -89,6 +89,16 @@ describe("Git Studio", () => {
     expect(dialog.getByLabelText("원격 브랜치")).toHaveValue("topic/one");
   });
 
+  it("keeps the tab strip reachable when the selected module becomes unavailable", async () => {
+    const module = { ...root, repo: ["widget"] };
+    const { user } = setup([root, module]);
+    await user.click(await screen.findByRole("tab", { name: /^widget/ }));
+    module.initialized = false;
+    await user.click(screen.getByLabelText("Git 새로 고침"));
+    await waitFor(() => expect(screen.getByRole("tab", { name: /^widget/ })).toBeDisabled());
+    expect(screen.getByRole("tab", { name: /^firmware/ })).toHaveAttribute("tabindex", "0");
+  });
+
   it("loads nested repositories once, filters the overview and switches directly by full path", async () => {
     const { calls, user } = setup([
       root, { ...root, repo: ["lib/widget"] },

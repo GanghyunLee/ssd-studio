@@ -53,3 +53,88 @@ it("matches pinned models and previous mounts by project even at a shared URL", 
   await models.checkMounts();
   expect(usesPreviousMount(await models.forRuntime(runtimeKey(url, "p2")), url, "p2")).toBe(true);
 });
+
+function mockPollingClock() {
+  vi.useFakeTimers();
+  return vi.spyOn(AbortSignal, "timeout").mockImplementation(ms => {
+    const controller = new AbortController();
+    window.setTimeout(() => controller.abort(), ms);
+    return controller.signal;
+  });
+}
+
+function stalledRead(_id: string, signal?: AbortSignal) {
+  return new Promise<never>((_, reject) => signal?.addEventListener("abort", () => reject(signal.reason)));
+}
+
+it("shares mount polling until the last active panel leaves and retries transient errors", async () => {
+  const deadline = mockPollingClock();
+  try {
+    const data = { revision: "1", previous_mounts: ["/old"] };
+    const getModelMounts = vi.fn(stalledRead).mockRejectedValueOnce(new Error("offline"));
+    const models = new ModelList({ ...studioApi, getModels: vi.fn().mockResolvedValue(data), getModelMounts }, "lab");
+    await models.read();
+    const first = models.watchMounts();
+    const second = models.watchMounts();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(getModelMounts).toHaveBeenCalledTimes(1);
+    first();
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(getModelMounts).toHaveBeenCalledTimes(2);
+    await vi.advanceTimersByTimeAsync(27_000);
+    expect(getModelMounts).toHaveBeenCalledTimes(2);
+    expect(deadline).toHaveBeenCalledWith(30_000);
+    await vi.advanceTimersByTimeAsync(6000);
+    expect(getModelMounts.mock.calls[1]![1]?.aborted).toBe(true);
+    expect(getModelMounts).toHaveBeenCalledTimes(3);
+    second();
+    expect(getModelMounts.mock.calls[2]![1]?.aborted).toBe(true);
+    await vi.advanceTimersByTimeAsync(30_000);
+    expect(getModelMounts).toHaveBeenCalledTimes(3);
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});
+
+it("resumes mount checks after a manual reload supersedes a stalled revision update", async () => {
+  const data = { revision: "1", previous_mounts: ["/old"] };
+  const getModels = vi.fn().mockResolvedValueOnce(data).mockReturnValueOnce(new Promise(() => {}))
+    .mockResolvedValueOnce({ ...data, revision: "2" });
+  const getModelMounts = vi.fn().mockResolvedValue({ revision: "2", previous_mounts: [] });
+  const models = new ModelList({ ...studioApi, getModels, getModelMounts }, "lab");
+  await models.read();
+  await models.checkMounts();
+  expect(models.snapshot().pending).toBe(true);
+  expect(getModels.mock.calls[1]![1]).toBeInstanceOf(AbortSignal);
+  await models.reload();
+  await models.checkMounts();
+  expect(models.snapshot().data?.previous_mounts).toEqual([]);
+});
+
+it("retries a timed-out model update on the next mount poll without a manual reload", async () => {
+  mockPollingClock();
+  try {
+    const data = { revision: "1", previous_mounts: ["/old"] };
+    const next = { revision: "2", previous_mounts: [] };
+    const getModels = vi.fn().mockResolvedValueOnce(data).mockImplementationOnce(stalledRead).mockResolvedValueOnce(next);
+    // Finish the mount lookup between ticks so the timeout and retry are distinct.
+    const getModelMounts = vi.fn().mockImplementationOnce(() =>
+      new Promise(resolve => window.setTimeout(() => resolve(next), 100))).mockResolvedValue(next);
+    const models = new ModelList({ ...studioApi, getModels, getModelMounts }, "lab");
+    await models.read();
+    const stop = models.watchMounts();
+    await vi.advanceTimersByTimeAsync(33_099);
+    expect(models.snapshot().pending).toBe(true);
+    await vi.advanceTimersByTimeAsync(1);
+    expect(models.snapshot().pending).toBe(false);
+    expect(getModelMounts).toHaveBeenCalledTimes(1);
+    await vi.advanceTimersByTimeAsync(3000);
+    expect(getModelMounts).toHaveBeenCalledTimes(2);
+    expect(models.snapshot().data).toBe(next);
+    stop();
+  } finally {
+    vi.restoreAllMocks();
+    vi.useRealTimers();
+  }
+});

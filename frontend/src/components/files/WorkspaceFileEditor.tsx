@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { Markdown } from "@agent-loom/chat-ui";
 import { Eye, FileText, Pencil, RotateCw, Save, SquareTerminal, X } from "lucide-react";
 import { useCallback, useEffect, useEffectEvent, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
@@ -82,28 +83,13 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
 
   function handleTabKey(event: KeyboardEvent<HTMLButtonElement>, path: string) {
     const index = paths.indexOf(path);
-    let next = path;
-    switch (event.key) {
-      case "ArrowLeft":
-        next = paths[(index - 1 + paths.length) % paths.length]!;
-        break;
-      case "ArrowRight":
-        next = paths[(index + 1) % paths.length]!;
-        break;
-      case "Home":
-        next = paths[0]!;
-        break;
-      case "End":
-        next = paths[paths.length - 1]!;
-        break;
-      case "Delete":
-        event.preventDefault();
-        close(path);
-        return;
-      default:
-        return;
+    if (event.key === "Delete") {
+      event.preventDefault();
+      close(path);
+      return;
     }
-    event.preventDefault();
+    const next = tabDestination(event, paths, index);
+    if (next === undefined) return;
     onSelect(next);
     event.currentTarget.ownerDocument.getElementById(tabId(next))?.focus();
   }
@@ -119,15 +105,15 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
             const status = statuses.get(path);
             return (
               <div className="ss-file-editor__tab" key={path} data-active={current || undefined} role="presentation">
-                <button type="button" role="tab" id={tabId(path)} ref={current ? activeTab : undefined}
-                  aria-label={parent ? path : undefined} aria-controls={panelId(path)} aria-selected={current} tabIndex={current ? 0 : -1}
+                <TabButton id={tabId(path)} ref={current ? activeTab : undefined}
+                  aria-label={parent ? path : undefined} aria-controls={panelId(path)} selected={current}
                   aria-description={status?.dirty ? "저장하지 않은 변경 사항" : undefined}
                   title={path} onClick={() => onSelect(path)} onKeyDown={(event) => handleTabKey(event, path)}>
                   <FileText size={14} aria-hidden />
                   <span className="ss-truncate">{name}</span>
                   {parent && <small className="ss-truncate">{parent}</small>}
                   {status?.dirty && <span className="ss-file-editor__dirty" aria-hidden />}
-                </button>
+                </TabButton>
                 <IconButton size="sm" label={`${parent ? path : name} 닫기`} icon={<X size={14} aria-hidden />}
                   tabIndex={current ? 0 : -1} disabled={status?.saving} onClick={() => close(path)} />
               </div>

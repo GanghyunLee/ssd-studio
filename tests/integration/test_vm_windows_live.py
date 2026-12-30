@@ -11,7 +11,7 @@ import pytest
 
 from ssd_studio.errors import ConflictError
 from ssd_studio.services import create_services
-from ssd_studio.services.vms import VmPayload
+from ssd_studio.services.vm_models import VmPayload
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32" or os.environ.get("SSD_STUDIO_VM_WINDOWS_LIVE") != "1",

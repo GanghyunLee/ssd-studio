@@ -48,3 +48,25 @@ export function pollRead<T>(
     window.clearTimeout(timer);
   };
 }
+
+// Fixed cadence for background checks. Focus and timer ticks share the same pending read.
+export function intervalRead<T>(
+  interval: number,
+  load: (signal: AbortSignal) => Promise<T>,
+  onValue?: (value: T | null) => void,
+) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  let pending = false;
+  async function refresh() {
+    if (pending || signal.aborted) return;
+    pending = true;
+    try {
+      await read(signal, load, value => onValue?.(value), () => onValue?.(null));
+    } finally {
+      pending = false;
+    }
+  }
+  const timer = window.setInterval(refresh, interval);
+  return { refresh, stop: () => { window.clearInterval(timer); controller.abort(); } };
+}

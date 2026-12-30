@@ -33,7 +33,7 @@ from ssd_studio.models import Environment, LaunchSpec
 from ssd_studio.services import StudioServices, create_services
 from ssd_studio.services.environments import EnvironmentService, SshHostSpec, find_ssh, find_wsl
 from ssd_studio.services.freeze_dry import ProfileDraft, Rule
-from ssd_studio.services.vms import VmPayload, VmStatus
+from ssd_studio.services.vm_models import VmPayload, VmStatus
 from ssd_studio.terminal import StateEvent
 from ssd_studio.terminal.pty_pipe import PipeProcess
 

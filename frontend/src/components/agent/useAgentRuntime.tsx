@@ -84,10 +84,7 @@ export function useAgentRuntime({
   const waitingForMount = Boolean(data?.previous_mounts?.length);
   useEffect(() => {
     if (!active || !waitingForMount) return;
-    const timer = window.setInterval(() => {
-      void models.checkMounts().catch(() => { /* Retry a transient failure on the next tick. */ });
-    }, 3000);
-    return () => window.clearInterval(timer);
+    return models.watchMounts();
   }, [active, waitingForMount, models]);
   const loaded = useRef(runtimeBusy ? -1 : version);
   useEffect(() => {

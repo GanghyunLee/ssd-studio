@@ -28,7 +28,7 @@ from ssd_studio.services.nvme_ssh import (
     SshCapture,
 )
 from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
-from ssd_studio.services.vms import PhysicalDiskId
+from ssd_studio.services.vm_models import PhysicalDiskId
 
 
 class ProfileCapture(StudioRequest):

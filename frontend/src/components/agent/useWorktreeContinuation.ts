@@ -1,7 +1,8 @@
 import { useCallback } from "react";
 import { ApiError, type Workspace } from "../../api";
 import { API_ERROR_CODES } from "../../api/http";
-import { sameCheckout, useProjects, type CheckoutWatch } from "../../state/projects";
+import { sameCheckout } from "../../state/workspaceSnapshot";
+import { useProjects, type CheckoutWatch } from "../../state/projects";
 import { useApi } from "../../state/StudioContext";
 
 export function missingDirectory(workspace: Workspace) {

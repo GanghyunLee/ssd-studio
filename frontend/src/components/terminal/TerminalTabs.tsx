@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { Cpu, Unplug, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Terminal } from "../../api";
@@ -74,24 +75,8 @@ export function TerminalTabs({
     document.getElementById(terminalTabId(terminalId))?.focus();
   }
 
-  const tabs = [...terminals, ...vmTabs];
-
   function handleKeyDown(event: KeyboardEvent<HTMLButtonElement>, terminal: Terminal | VmTab) {
-    const index = tabs.findIndex((item) => item.id === terminal.id);
-    let next: Terminal | VmTab | undefined;
     switch (event.key) {
-      case "ArrowRight":
-        next = tabs[(index + 1) % tabs.length];
-        break;
-      case "ArrowLeft":
-        next = tabs[(index - 1 + tabs.length) % tabs.length];
-        break;
-      case "Home":
-        next = tabs[0];
-        break;
-      case "End":
-        next = tabs[tabs.length - 1];
-        break;
       case "F2":
         event.preventDefault();
         if ("environment" in terminal) setRenaming(terminal.id);
@@ -105,10 +90,9 @@ export function TerminalTabs({
         event.preventDefault();
         onSelect(terminal.id, true);
         return;
-      default:
-        return;
     }
-    event.preventDefault();
+    const tabs = [...terminals, ...vmTabs];
+    const next = tabDestination(event, tabs, tabs.findIndex(item => item.id === terminal.id));
     if (next) {
       onSelect(next.id, false);
       focusTab(next.id);
@@ -182,12 +166,10 @@ export function TerminalTabs({
                   }}
                 />
               ) : (
-                <button
-                  type="button"
-                  role="tab"
+                <TabButton
                   id={terminalTabId(terminal.id)}
                   className="ss-tab__button"
-                  aria-selected={active}
+                  selected={active}
                   aria-controls={terminalPanelId(terminal.id)}
                   aria-label={accessibleName}
                   tabIndex={active || (vmOpen && index === 0) ? 0 : -1}
@@ -209,7 +191,7 @@ export function TerminalTabs({
                       {exitCode ?? "–"}
                     </span>
                   )}
-                </button>
+                </TabButton>
               )}
               <button
                 type="button"
@@ -229,13 +211,13 @@ export function TerminalTabs({
           const label = `VM ${tab.name}`;
           return (
             <div key={tab.id} className="ss-tab" role="presentation" data-active={active || undefined}>
-              <button type="button" role="tab" className="ss-tab__button"
+              <TabButton className="ss-tab__button"
                 id={terminalTabId(tab.id)} aria-controls={terminalPanelId(tab.id)}
-                aria-selected={active} tabIndex={active || (!activeId && !terminals.length && !index) ? 0 : -1}
+                selected={active} tabIndex={active || (!activeId && !terminals.length && !index) ? 0 : -1}
                 title={`${label} · ${tab.target.label} · ${tab.machineId ?? tab.vmId}`}
                 onClick={() => onSelect(tab.id, false)} onKeyDown={(event) => handleKeyDown(event, tab)}>
                 <Cpu size={13} aria-hidden /><span className="ss-tab__title">{label}</span>
-              </button>
+              </TabButton>
               <button type="button" className="ss-tab__close" tabIndex={active ? 0 : -1}
                 aria-label={`${label} 닫기`} title="보기만 닫기" onClick={() => onCloseVm(tab.id)}>
                 <X size={12} aria-hidden />

@@ -1,3 +1,4 @@
+import { sameSnapshot } from "./sameSnapshot";
 import type { Terminal } from "../api";
 
 export interface TerminalsState {
@@ -53,16 +54,6 @@ function reconcile(previous: Terminal | undefined, incoming: Terminal): Terminal
   if (incoming.state_version != null && previous.state_version != null &&
       incoming.state_version < previous.state_version) return previous;
   return incoming.state_version === previous.state_version && sameSnapshot(previous, incoming) ? previous : incoming;
-}
-
-// REST and socket snapshots are plain JSON. Include nested environment, command and deployment
-// fields even when the terminal session version has not changed.
-function sameSnapshot(a: unknown, b: unknown): boolean {
-  if (a === b) return true;
-  if (!a || !b || typeof a !== "object" || typeof b !== "object" || Array.isArray(a) !== Array.isArray(b)) return false;
-  const keys = Object.keys(a);
-  return keys.length === Object.keys(b).length &&
-    keys.every((key) => Object.hasOwn(b, key) && sameSnapshot(Reflect.get(a, key), Reflect.get(b, key)));
 }
 
 /**

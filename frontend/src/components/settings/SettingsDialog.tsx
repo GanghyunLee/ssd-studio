@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { NetworkSettingsPanel } from "@agent-loom/chat-ui";
 import { Bot, Cpu, Info, KeyRound, Network, Package, Server, SlidersHorizontal, SquareTerminal, type LucideIcon } from "lucide-react";
 import { useId, useRef, useState, type KeyboardEvent } from "react";
@@ -63,25 +64,7 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
 
   function handleKeyDown(event: KeyboardEvent<HTMLDivElement>) {
     const index = sections.findIndex((section) => section.id === active);
-    let next: number | null = null;
-    switch (event.key) {
-      case "ArrowDown":
-        next = (index + 1) % sections.length;
-        break;
-      case "ArrowUp":
-        next = (index - 1 + sections.length) % sections.length;
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = sections.length - 1;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    const section = sections[next];
+    const section = tabDestination(event, sections, index, "vertical");
     if (section) select(section.id);
   }
 
@@ -102,25 +85,22 @@ export function SettingsDialog({ initialTarget = "general", onClose, updates }: 
         onKeyDown={handleKeyDown}
       >
         {sections.map(({ id, label, Icon }) => (
-          <button
+          <TabButton
             key={id}
             ref={(element) => {
               tabRefs.current[id] = element;
               if (id === active) initialTabRef.current = element;
             }}
             id={tabId(id)}
-            type="button"
-            role="tab"
             className="ss-settings__tab"
             disabled={networkSaving}
-            aria-selected={active === id}
+            selected={active === id}
             aria-controls={panelId(id)}
-            tabIndex={active === id ? 0 : -1}
             onClick={() => select(id)}
           >
             <Icon size={15} aria-hidden className="ss-settings__tab-icon" />
             <span className="ss-truncate">{label}</span>
-          </button>
+          </TabButton>
         ))}
       </div>
       <div

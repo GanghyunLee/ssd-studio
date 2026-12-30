@@ -2,7 +2,7 @@ import { Database, Download, FileCode2, Pencil, Plus, RefreshCw, ShieldCheck, Tr
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
-import type { DbSource } from "../../api/studio";
+import type { DbParametersMap, DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { startRead } from "../../state/startRead";
 import { useStudioDeps } from "../../state/StudioContext";
@@ -15,7 +15,8 @@ import { EmptyState, InlineError } from "../ui/Feedback";
 import { DbExportDialog, DbExportProgress } from "./DbExport";
 import { DbLibrary, type DbHistoryItem } from "./DbLibrary";
 import { DbMarkdown } from "./DbMarkdown";
-import { DbParameters, parameterNames, type DbParametersMap } from "./DbParameters";
+import { DbParameters } from "./DbParameters";
+import { parameterNames } from "./dbSql";
 import { DbResultTable } from "./DbResultTable";
 import { StudioDock } from "../ui/StudioDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";

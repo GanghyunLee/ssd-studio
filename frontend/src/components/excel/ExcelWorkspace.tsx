@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { ChartColumn, FileSpreadsheet, ShieldCheck, X } from "lucide-react";
 import { useCallback, useEffect, useId, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import { createPortal } from "react-dom";
@@ -248,19 +249,13 @@ function ExcelConversation({
   function onResultKeyDown(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
     const { tabs } = history;
-    let next: ResultTab;
-    switch (event.key) {
-      case "ArrowLeft": next = tabs[(index + tabs.length - 1) % tabs.length]!; break;
-      case "ArrowRight": next = tabs[(index + 1) % tabs.length]!; break;
-      case "Home": next = tabs[0]!; break;
-      case "End": next = tabs[tabs.length - 1]!; break;
-      case "Delete":
-        event.preventDefault();
-        if (!event.repeat) closeResult(tabs[index]!);
-        return;
-      default: return;
+    if (event.key === "Delete") {
+      event.preventDefault();
+      if (!event.repeat) closeResult(tabs[index]!);
+      return;
     }
-    event.preventDefault();
+    const next = tabDestination(event, tabs, index);
+    if (!next) return;
     selectResult(next);
     document.getElementById(tabId(next))?.focus();
   }
@@ -382,11 +377,11 @@ function ExcelConversation({
         <div className="ss-excel__result-navigation">
           <div role="tablist" aria-label="Excel 실행 결과" className="ss-excel__result-tabs">
             {history.tabs.map((tab, index) => (
-              <button key={tab.runId} type="button" role="tab" id={tabId(tab)} aria-controls={panelId(tab)}
-                title={resultLabel(tab)} aria-selected={tab === selected} tabIndex={tab === selected ? 0 : -1}
+              <TabButton key={tab.runId} id={tabId(tab)} aria-controls={panelId(tab)}
+                title={resultLabel(tab)} selected={tab === selected}
                 onClick={() => selectResult(tab)} onKeyDown={(event) => onResultKeyDown(event, index)}>
                 {resultLabel(tab)}
-              </button>
+              </TabButton>
             ))}
           </div>
           <Button size="sm" aria-label={`${resultLabel(selected)} 탭 닫기`}

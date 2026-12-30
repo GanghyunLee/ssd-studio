@@ -1,4 +1,6 @@
 import { useSyncExternalStore } from "react";
+import { intervalRead } from "./startRead";
+import { sameSnapshot } from "./sameSnapshot";
 import type { ModelEdit, ProviderModels, StudioApi } from "../api";
 
 export const MODEL_CHANGE_KEY = "ssd-studio.models.changed";
@@ -20,6 +22,8 @@ export function usesPreviousMount(models: ProviderModels, baseUrl: string, proje
   return !projectId || !models.previous_mount_projects || models.previous_mount_projects[baseUrl] === projectId;
 }
 
+const MOUNT_READ_TIMEOUT = 30_000;
+
 interface Snapshot {
   data?: ProviderModels;
   pending: boolean;
@@ -30,6 +34,7 @@ interface Snapshot {
 /** One request shared by all panels. Unmounting a consumer must not cancel it. */
 export class ModelList {
   private state: Snapshot = { pending: false, version: 0 };
+  private mountWatch?: { stop: () => void; panels: number };
   private listeners = new Set<() => void>();
   private request?: Promise<ProviderModels>;
   private busy = new Map<string, { data: ProviderModels | Promise<ProviderModels>; panels: number }>();
@@ -54,15 +59,31 @@ export class ModelList {
 
   forRuntime = (key: string) => this.busy.get(key)?.data ?? this.state.data ?? this.read();
 
-  async checkMounts() {
+  watchMounts() {
+    const watch = this.mountWatch ??= {
+      panels: 0,
+      stop: intervalRead(3000, signal => this.checkMounts(signal)).stop,
+    };
+    watch.panels++;
+    return () => {
+      if (--watch.panels) return;
+      watch.stop();
+      this.mountWatch = undefined;
+    };
+  }
+
+  async checkMounts(signal?: AbortSignal) {
     const { data, pending } = this.state;
     if (pending || !data?.previous_mounts?.length) return;
-    const mounts = await this.api.getModelMounts(this.id);
-    if (this.state.data !== data || this.state.pending) return;
+    const timeout = AbortSignal.timeout(MOUNT_READ_TIMEOUT);
+    const request = signal ? AbortSignal.any([signal, timeout]) : timeout;
+    const mounts = await this.api.getModelMounts(this.id, request);
+    if (request.aborted || this.state.data !== data || this.state.pending) return;
     if (mounts.revision !== data.revision) {
-      await this.reload();
-    } else if (JSON.stringify(mounts.previous_mounts) !== JSON.stringify(data.previous_mounts) ||
-               JSON.stringify(mounts.previous_mount_projects) !== JSON.stringify(data.previous_mount_projects)) {
+      // ModelList tracks pending loads itself. A later refresh may supersede this one.
+      this.load(this.api.getModels(this.id, AbortSignal.timeout(MOUNT_READ_TIMEOUT)));
+    } else if (!sameSnapshot(mounts.previous_mounts, data.previous_mounts) ||
+               !sameSnapshot(mounts.previous_mount_projects, data.previous_mount_projects)) {
       this.publish({ ...this.state, data: { ...data, ...mounts }, version: this.state.version + 1 });
     }
   }

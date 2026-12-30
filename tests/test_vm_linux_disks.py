@@ -642,7 +642,7 @@ def multi_controller(host, monkeypatch):
 
 def test_shared_paths_are_bound_to_both_selections_and_attached_once(multi_controller):
     from ssd_studio.services import vm_host
-    from ssd_studio.services.vms import VmPhysicalDisks
+    from ssd_studio.services.vm_models import VmPhysicalDisks
 
     vm, entries, _ = multi_controller
     disks = vm["physical_disks"]()

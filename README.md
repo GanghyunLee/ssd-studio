@@ -187,7 +187,7 @@ Local LLM은 기본적으로 50단계를 넘어도 작업을 계속한다. 실�
 
 단계를 제한하려면 Local LLM YAML의 `default_model`과 같은 깊이에 `steps: 50`처럼 양의 정수를 적는다. 이 경우 최대 49단계까지 도구를 쓸 수 있고 50번째는 답변 전용이다. 응답 하나에 도구 호출이 여러 개 있어도 한 단계로 센다. 실행 중 추가 지시를 반영하면 1단계부터 다시 센다.
 
-추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다([추론 설정 §6.3](docs/architecture-agent.md#63-추론생각-표시)).
+추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다([추론 설정 §6.3](docs/architecture-agent-chat.md#63-추론생각-표시)).
 
 Ollama에서 Qwen 3.5를 쓰면 도구 결과를 보낼 때 같은 턴의 추론도 입력 한도 안에서 함께 보낸다. 서버에서 한도를 조회할 수 없으면 모델 항목에 실제 `context_window`를 지정한다. 추론을 다시 보내지 않으려면 `reasoning: {replay: none}`을 지정한다.
 
@@ -211,9 +211,9 @@ Ollama에서 Qwen 3.5를 쓰면 도구 결과를 보낼 때 같은 턴의 추론
 
 Local LLM 채팅은 선택한 Workspace의 `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`와 Studio 서버를 실행한 사용자의 `~/.claude/CLAUDE.md`를 자동으로 읽습니다. `CLAUDE_CONFIG_DIR`을 설정했다면 그 디렉터리를 사용합니다. 파일을 바꾸면 다음 메시지부터 반영됩니다.
 
-Workspace의 `.agents/skills/<이름>/SKILL.md`, `.claude/skills/<이름>/SKILL.md`와 사용자 스킬 폴더에서 스킬을 찾습니다. `.agents/skills/team/review/SKILL.md`처럼 분류 폴더 아래에도 둘 수 있습니다. 관련 작업을 요청하면 도구 호출을 지원하는 모델이 필요한 스킬을 불러옵니다. `/스킬명 인수` 또는 `$스킬명`을 입력해 직접 선택할 수도 있습니다. 지침 파일과 불러온 스킬 내용은 선택한 Local LLM 엔드포인트에 전달됩니다. [파일 검색 순서와 지원 범위](docs/architecture-agent.md#65-지침과-스킬)
+Workspace의 `.agents/skills/<이름>/SKILL.md`, `.claude/skills/<이름>/SKILL.md`와 사용자 스킬 폴더에서 스킬을 찾습니다. `.agents/skills/team/review/SKILL.md`처럼 분류 폴더 아래에도 둘 수 있습니다. 관련 작업을 요청하면 도구 호출을 지원하는 모델이 필요한 스킬을 불러옵니다. `/스킬명 인수` 또는 `$스킬명`을 입력해 직접 선택할 수도 있습니다. 지침 파일과 불러온 스킬 내용은 선택한 Local LLM 엔드포인트에 전달됩니다. [파일 검색 순서와 지원 범위](docs/architecture-agent-tools.md#65-지침과-스킬)
 
-Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉터리>/memory/<workspace_id>/LOCAL_MEMORY.md`에 기록하고, 같은 Workspace의 이후 채팅에서 참고합니다. 채팅에서 지속적으로 기억할 내용이나 정정·삭제할 항목을 요청할 수 있습니다. [작업 메모리 범위와 저장 정책](docs/architecture-agent.md#66-local-llm-작업-메모리)
+Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉터리>/memory/<workspace_id>/LOCAL_MEMORY.md`에 기록하고, 같은 Workspace의 이후 채팅에서 참고합니다. 채팅에서 지속적으로 기억할 내용이나 정정·삭제할 항목을 요청할 수 있습니다. [작업 메모리 범위와 저장 정책](docs/architecture-agent-tools.md#66-local-llm-작업-메모리)
 
 ## 기능 확인 방법
 

@@ -10,7 +10,7 @@
 - [§1–2 agent-loom 의존성과 chat-ui 확장](architecture-loom.md)
 - [§5–5.4 터미널, 명령 실행, 디스크 목록](architecture-terminal.md)
 - [§5.5 QEMU, 직접 할당, SSD 동결건조](architecture-vm.md)
-- [§6 Provider, 대화, 도구, 위임, Local LLM](architecture-agent.md)
+- [§6 Provider와 병렬 작업](architecture-agent.md) · [대화와 워크트리 이동](architecture-agent-chat.md) · [도구, 위임, 스킬과 메모리](architecture-agent-tools.md)
 - [§7 승인 정책, 장치 판정, 입력 중재와 한계](architecture-safety.md)
 - [§9 산출물, Worktree 검토, 파일 편집과 배포](architecture-workspace.md)
 - [§10 Windows 실행 파일, 업데이트와 폴더 선택](architecture-distribution.md)
@@ -73,6 +73,7 @@ Agent Tool ───────────┘            (StudioServices)
 [실행 파일 목록](architecture-workspace.md#92-화면) · [디스크 조회와 선택](architecture-terminal.md#디스크-화면) · [VM 상태와 작업](architecture-vm.md#vm-화면)
 
 - `SelectionProvider`는 Dev용 터미널 목록과 선택을 한 번 계산해 헤더·탭·대화에 제공한다. VM 시리얼은 Dev에서 제외한다.
+- `ProjectsProvider`는 워크트리 조회 순서와 취소를 관리한다. `state/workspaceSnapshot.ts`에서 체크아웃 경로의 최신 판정과 목록을 병합한다. 터미널과 Workspace 목록은 내용과 순서가 같은 재조회 결과로 구독 화면을 다시 그리지 않는다. 오류 복구와 대상 재검증은 그대로 수행한다.
 - 파일 트리는 행마다 네이티브 이벤트 리스너를 등록하지 않고 React 이벤트로 포인터와 키보드 메뉴를 연다. 경로 작업은 열린 메뉴에서만 구성한다.
 - 설정의 실행 환경·SSH 호스트·Provider·실행 파일 목록은 `SettingsRow`로 제목과 상세 정보, 작업 버튼을 배치하고 최초 로딩과 새로고침 오류 표시를 공유한다. SSH 가져오기는 등록 이름과 접속 대상(호스트·포트·사용자)을 각각 비교한다.
 - 터미널 메뉴와 설정이 동시에 실행 환경을 다시 탐지하면 진행 중인 요청을 공유한다. 성공 후 목록 조회와 소켓 이벤트에 따른 동기화는 유지한다.
@@ -81,6 +82,7 @@ Agent Tool ───────────┘            (StudioServices)
 - [DB·Excel의 대화 대상과 초안](architecture-data.md#화면의-대화-대상과-초안)은 두 Studio가 공유하는 선택기와 대화 패널에서 관리한다.
 - 프로젝트 등록과 DB 내보내기는 `useFolderPicker`로 Windows 폴더 선택 요청을 관리한다. 화면이 닫히면 요청을 취소하고 뒤늦은 응답은 무시한다.
 - `state/startRead.ts`는 `useResource`, 터미널 목록, Git과 변경분 조회에서 effect가 즉시 정리되면 호출을 생략하고, 진행 중인 조회는 취소하고 늦은 응답을 무시한다. Git 캐시가 소유하는 조회는 구독만 해제한다.
+- `intervalRead`는 사용량과 이전 모델 설정 확인에 쓰는 고정 주기 조회를 관리한다. 요청 중인 주기는 건너뛰고 종료하면 타이머와 요청을 취소한다. 사용량은 첫 표시와 포커스 복귀 시에도 조회한다.
 - `useResource`의 새로고침은 기본적으로 기존 데이터를 유지한다. 산출물은 다시 읽는 중임을 표시하고, 파일 재조회와 VM·SSD 장치 선택은 이전 조회 결과를 즉시 비운다. 편집기 초안과 장치 연결 동의는 화면에서 별도로 관리한다.
 - 산출물 배포와 SSD 원격 수집은 등록된 POSIX SSH 환경 ID를 집합으로 조회한다. 배포는 WSL도 허용하며 원격 수집에는 SSH 연결 버전이 필요하다.
 - DB 범위 선택과 검색 목록은 같은 테이블 펼침 버튼을 쓴다. Oracle 범위의 편집 상태는 소유자별 집합으로 두고 저장 시 기존 배열 형식으로 변환한다.
@@ -154,7 +156,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 - 같은 탭에서 화면을 새로고침할 때 Dev·SSD별로 실행 중이던 Codex 대화 키와 세션 ID를 sessionStorage에서 읽는다. 저장된 세션이 일치하고 원래 프로젝트와 Workspace를 확인한 패널만 다시 열어 서버에 실행 상태를 확인한다. 현재 선택은 유지하고, 복원 중인 대화는 유휴 패널 정리에서 제외한다.
 - 아이콘을 누르면 해당 Studio와 Workspace를 선택하고 오른쪽 에이전트 탭을 펼쳐 기존 대화를 연다. 같은 Provider의 여러 대화와 새 워크트리로 이동 중인 대화도 헤더 작업 메뉴와 같은 대화 키로 구분한다.
 - 프로젝트와 Workspace를 우클릭하면 행의 `…` 버튼과 같은 작업 메뉴가 포인터 위치에 열린다.
-- `경로 복사`는 해당 행의 `Project.path` 또는 `Workspace.path`를 브라우저 클립보드에 그대로 쓰고, 성공 또는 실패를 알림으로 표시한다.
+- [경로 복사와 전체 경로 복사](architecture-workspace.md#99-workspace-파일-탐색과-편집)는 파일 트리와 같은 규칙을 쓰고 성공 또는 실패를 알림으로 표시한다.
 
 ## 4. HTTP/WS 계약
 
@@ -215,8 +217,8 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 
 - `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
-- 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, 질문·계획 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
-- 실행 중 추가 입력은 대화별로 예약한다. 사용자가 끼어들기를 선택한 항목만 `POST /api/sessions/{id}/runs/{run_id}/steer`로 전송한다(6.7).
+- 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, [질문·계획](architecture-agent-chat.md#62-질문계획할-일) 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
+- [실행 중 끼어들기](architecture-agent-chat.md#67-실행-중-끼어들기)는 `POST /api/sessions/{id}/runs/{run_id}/steer`를 사용한다.
 - 없는 Workspace·Provider는 404(`not_found`, `provider_not_found`), 쓸 수 없는 Provider는 503(`provider_unavailable`, `message`가 이유)이다. 형식은 4.2와 같다.
 - 인증은 4.1과 같다. 세션이 없는 요청은 Runtime을 만들기 전에 거부한다.
 - UI는 메시지를 보낼 때 `client_context.active_terminal_id`에 사용자가 보고 있는 터미널 id를 넣는다. 서버는 이 값을 신뢰하지 않고, 그 Workspace에 실제로 있는 터미널일 때만 Context에 표시한다.
@@ -236,6 +238,8 @@ agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한�
 5. 검증: 자동 테스트, 실제 실행 확인, README
 
 ## 11. Studio 전환
+
+가로 탭과 설정의 세로 탭은 `ui/Tabs.tsx`에서 방향키 순환과 Home·End 이동을 처리한다. 활성 탭의 접근성 속성은 `TabButton`에서 설정한다. 포커스 이동, 닫기와 이름 변경 규칙은 각 화면이 유지한다.
 
 AppShell의 상단 탭은 Dev Studio(초기값), SSD Studio, Git Studio, DB Studio, Excel Studio 순서다.
 각 탭 이름 앞에는 코드·드라이브·브랜치·데이터베이스·스프레드시트 아이콘을 표시하고 선택한 탭의 아이콘을 강조한다. 창 너비가 1100px 이하면 공통 접미사 Studio를, 900px 이하면 아이콘도 생략한다. 접근성 이름은 유지한다.

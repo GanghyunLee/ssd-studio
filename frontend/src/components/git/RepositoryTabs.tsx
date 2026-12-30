@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { AlertCircle, Boxes, GitBranch, ListTree, PackageOpen, RefreshCw } from "lucide-react";
 import { useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { errorMessage, type Workspace } from "../../api";
@@ -17,6 +18,10 @@ interface Props {
   repo: string[];
   navigate: (repo: string[], manage?: boolean) => void;
   preload: (repo: string[], phase: "status" | "diff") => Promise<void>;
+}
+
+function selectable(row: GitRepository) {
+  return !row.repo.length || (row.initialized && !row.error);
 }
 
 function branch(row: GitRepository) {
@@ -69,6 +74,7 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
   const root = workspace.path.split(/[\\/]/).pop() || workspace.path;
   const key = JSON.stringify(repo);
   const selected = rows.findIndex((row) => JSON.stringify(row.repo) === key);
+  const focusable = selected >= 0 && selectable(rows[selected]!) ? selected : rows.findIndex(selectable);
 
   useEffect(() => {
     return startRead((signal) => api.gitRepositories(workspace, signal), (result) => {
@@ -119,7 +125,7 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
   function choose(row: GitRepository) {
     if (locked) return;
     setExpanded(false);
-    if ((!row.initialized || row.error) && row.repo.length) {
+    if (!selectable(row)) {
       navigate(row.repo.slice(0, -1), true);
     } else if (JSON.stringify(row.repo) !== key) navigate(row.repo);
   }
@@ -127,15 +133,9 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
     const tabs = Array.from(event.currentTarget.querySelectorAll<HTMLButtonElement>('button:not(:disabled)'));
     const i = tabs.indexOf(event.target as HTMLButtonElement);
     if (i < 0) return;
-    const destinations: Record<string, number> = {
-      ArrowLeft: (i + tabs.length - 1) % tabs.length, ArrowRight: (i + 1) % tabs.length,
-      Home: 0, End: tabs.length - 1,
-    };
-    const next = destinations[event.key];
-    if (next === undefined) return;
-    event.preventDefault();
-    tabs[next]?.focus();
-    tabs[next]?.click();
+    const next = tabDestination(event, tabs, i);
+    next?.focus();
+    next?.click();
   }
   const changed = expanded ? rows.filter((r) => r.changed || r.error || !r.initialized || r.ahead || r.behind ||
     (r.index && r.index !== r.head)) : [];
@@ -152,16 +152,15 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
       </button>
       <div className="gs-tabs" role="tablist" ref={strip} aria-label="Git 저장소" onKeyDown={move}>
         {rows.map((row, i) => {
-          const unavailable = !!row.repo.length && (!row.initialized || !!row.error);
           const title = [path(row), branch(row), row.upstream, tracking(row), details(row)].filter(Boolean).join(" · ");
           const Icon = row.error ? AlertCircle : !row.initialized ? PackageOpen : row.repo.length ? Boxes : GitBranch;
-          return <button role="tab" key={JSON.stringify(row.repo)} title={title} aria-label={title}
-            aria-selected={i === selected} aria-controls="gs-repository" tabIndex={i === Math.max(0, selected) ? 0 : -1}
-            disabled={locked || unavailable} onClick={() => choose(row)}>
+          return <TabButton key={JSON.stringify(row.repo)} title={title} aria-label={title}
+            selected={i === selected} aria-controls="gs-repository" tabIndex={i === focusable ? 0 : -1}
+            disabled={locked || !selectable(row)} onClick={() => choose(row)}>
             <span><Icon size={13} /><strong>{names[i]}</strong>
               {!!row.changed && <b data-conflict={!!row.conflicts}>{row.conflicts ? "!" : ""}{row.changed}</b>}</span>
             <small><span>{branch(row)}</span>{(row.ahead || row.behind) ? tracking(row) : ""}</small>
-          </button>;
+          </TabButton>;
         })}
       </div>
     </div>}

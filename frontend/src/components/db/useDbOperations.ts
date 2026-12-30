@@ -1,11 +1,11 @@
 import { useCallback, useEffect, useRef, useState } from "react";
 import type { StudioAgentTarget } from "../agent/useStudioAgentPicker";
-import type { DbDraft, DbSource, DbSourceSettings } from "../../api/studio";
+import type { DbParametersMap, DbDraft, DbSource, DbSourceSettings } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useDbExport, type ExportTable } from "./DbExport";
 import type { DbHistoryItem } from "./DbLibrary";
-import { queryParameters, type DbParametersMap } from "./DbParameters";
+import { queryParameters } from "./dbSql";
 import { fitsResultBudget, type useDbTabs } from "./DbTabs";
 
 type DraftOperation = "draft" | "review" | "preview";

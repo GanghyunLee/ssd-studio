@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { useId, useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { ExcelResult } from "../../api/studio";
@@ -137,15 +138,8 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>) {
     if (tabs.length < 2) return;
-    let next: View;
-    switch (event.key) {
-      case "Home": next = "table"; break;
-      case "End": next = tabs.at(-1)!; break;
-      case "ArrowLeft":
-      case "ArrowRight": next = tabs[(tabs.indexOf(view) + tabs.length + (event.key === "ArrowLeft" ? -1 : 1)) % tabs.length]!; break;
-      default: return;
-    }
-    event.preventDefault();
+    const next = tabDestination(event, tabs, tabs.indexOf(view));
+    if (!next) return;
     setTab(next);
     event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-view="${next}"]`)?.focus();
   }
@@ -169,11 +163,11 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
       </header>
       <div className="excel-result-tabs" role="tablist" aria-label="결과 보기">
         {tabs.map((name) => (
-          <button key={name} type="button" id={`${id}-${name}-tab`} role="tab" data-view={name}
-            aria-controls={`${id}-${name}`} aria-selected={view === name} tabIndex={view === name ? 0 : -1}
+          <TabButton key={name} id={`${id}-${name}-tab`} data-view={name}
+            aria-controls={`${id}-${name}`} selected={view === name}
             onKeyDown={moveTab} onClick={() => setTab(name)}>
             {viewLabels[name]}
-          </button>
+          </TabButton>
         ))}
       </div>
       <div id={`${id}-table`} role="tabpanel" aria-labelledby={`${id}-table-tab`} hidden={view !== "table"}>

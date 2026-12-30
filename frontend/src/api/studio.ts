@@ -351,9 +351,9 @@ export function createStudioApi(http: HttpClient) {
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),
-    getModels: (id: string) => http.get<ProviderModels>(modelsPath(id)),
-    getModelMounts: (id: string) =>
-      http.get<{ revision: string; previous_mounts: string[]; previous_mount_projects?: Record<string, string> }>(`${modelsPath(id)}/mounts`),
+    getModels: (id: string, signal?: AbortSignal) => http.get<ProviderModels>(modelsPath(id), { signal }),
+    getModelMounts: (id: string, signal?: AbortSignal) =>
+      http.get<{ revision: string; previous_mounts: string[]; previous_mount_projects?: Record<string, string> }>(`${modelsPath(id)}/mounts`, { signal }),
     refreshModels: (id: string) => http.post<ProviderModels>(modelsPath(id), {}),
     saveModels: (id: string, kind: string, revision: string, expected: ModelEdit[], models: ModelEdit[]) =>
       http.put<ProviderModels>(modelsPath(id), { kind, revision, expected, models }),

@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { ChevronRight, CodeXml, Database, FileSpreadsheet, GitBranch, PanelLeft, PanelRight, Unplug } from "lucide-react";
 import type { KeyboardEvent, ReactNode, Ref } from "react";
 import { useEventsConnection } from "../../state/events";
@@ -40,46 +41,26 @@ export function TopBar({
 
   function onStudioKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
     const index = studios.findIndex(({ id }) => id === studio);
-    let next: number;
-    switch (event.key) {
-      case "ArrowLeft":
-        next = (index + studios.length - 1) % studios.length;
-        break;
-      case "ArrowRight":
-        next = (index + 1) % studios.length;
-        break;
-      case "Home":
-        next = 0;
-        break;
-      case "End":
-        next = studios.length - 1;
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    onSelectStudio(studios[next]!.id);
+    const next = tabDestination(event, studios, index);
+    if (next) onSelectStudio(next.id);
   }
 
   return (
     <header className="ss-topbar">
       <div className="ss-studio-tabs" role="tablist" aria-label="스튜디오">
         {studios.map(({ id, label, icon }) => (
-          <button
+          <TabButton
             key={id}
-            type="button"
-            role="tab"
             aria-label={label}
             id={`ss-studio-tab-${id}`}
             aria-controls={`ss-studio-panel-${id === "dev" || id === "ssd" ? "code" : id}`}
-            aria-selected={studio === id}
-            tabIndex={studio === id ? 0 : -1}
+            selected={studio === id}
             onClick={() => onSelectStudio(id)}
             onKeyDown={onStudioKeyDown}
           >
             {icon}
             <span>{label.split(" ")[0]}<span className="ss-studio-tabs__suffix"> Studio</span></span>
-          </button>
+          </TabButton>
         ))}
       </div>
       <IconButton

@@ -9,6 +9,8 @@ import {
   type ReactNode,
 } from "react";
 import { ApiError, type CreateProjectInput, type CreateWorktreeInput, type Project, type Workspace, type WorktreeRemoval } from "../api";
+import { sameSnapshot } from "./sameSnapshot";
+import { confirmedCheckout, mergeCheck, sameCheckout, type WorkspaceSnapshot } from "./workspaceSnapshot";
 import { useStudioEvents } from "./events";
 import { useApi } from "./StudioContext";
 import { useResource, type Resource } from "./useResource";
@@ -61,21 +63,12 @@ interface WorkspaceRequest {
   supersede: (next: Promise<Workspace[]>) => void;
 }
 
-interface WorkspaceReads {
+interface WorkspaceReads extends WorkspaceSnapshot {
   watches?: Map<CheckoutWatch, number>;
   pending: Map<string, WorkspaceRequest>;
   sequence: number;
-  published: number;
   refreshAfter?: boolean;
   membership?: number;
-  // Keep provisional roots for out-of-order probes, but never publish them to the UI.
-  snapshot?: Workspace[];
-  data?: Workspace[];
-}
-
-export function sameCheckout(a: Workspace, b: Workspace) {
-  return a.id === b.id && a.checkout_root_id === b.checkout_root_id && a.kind === b.kind && a.branch === b.branch &&
-    (a.branch !== null || a.head === b.head);
 }
 
 function cancelChangedChecks(reads: WorkspaceReads, sequence: number, entries: Workspace[]) {
@@ -103,32 +96,6 @@ function cancelChangedChecks(reads: WorkspaceReads, sequence: number, entries: W
   }
 }
 
-// Independent checks cover different destinations. Only a newer list can replace the tree,
-// but an older check can still supply availability for a checkout that hasn't changed.
-function mergeCheck(reads: WorkspaceReads, sequence: number, data: Workspace[], id?: string) {
-  const stale = sequence < reads.published;
-  const base = stale ? reads.snapshot ?? reads.data ?? [] : data;
-  const other = stale ? data : reads.data;
-  if (!other) return base;
-  return base.map((entry) => {
-    // Compare probe order per root. A cached path retains its original revision.
-    if (entry.checkout_root_id) {
-      const newer = other.find((item) => item.checkout_root_id === entry.checkout_root_id);
-      if (newer && (newer.path_revision ?? 0) > (entry.path_revision ?? 0)) {
-        const mapped = { ...entry, id: newer.id, path: newer.path, path_revision: newer.path_revision };
-        if (mapped.id !== entry.id) {
-          mapped.checkout_available = sameCheckout(mapped, newer) && !newer.prunable ? newer.checkout_available : null;
-        }
-        entry = mapped;
-      }
-    }
-    if (id === undefined || entry.prunable || (stale ? entry.id !== id : entry.id === id)) return entry;
-    const verified = other.find((item) => sameCheckout(entry, item));
-    if (verified?.checkout_available == null || verified.prunable) return entry;
-    return { ...entry, checkout_available: verified.checkout_available };
-  });
-}
-
 export function ProjectsProvider({ children }: { children: ReactNode }) {
   const api = useApi();
   const projects = useResource("projects", (signal) => api.listProjects(signal));
@@ -150,14 +117,12 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
         }
         verification = undefined;
       }
-      setWorkspaces((previous) => ({
-        ...previous,
-        [projectId]: {
-          status: previous[projectId]?.data ? "ready" : "loading",
-          data: previous[projectId]?.data,
-          error: null,
-        },
-      }));
+      setWorkspaces((previous) => {
+        const list = previous[projectId];
+        if (list && list.error === null && list.status !== "error") return previous;
+        const data = list?.data;
+        return { ...previous, [projectId]: { status: data ? "ready" : "loading", data, error: null } };
+      });
       requests.current.set(projectId, reads);
 
       const discoveryDeadline = verification && typeof verification === "object" && "discover" in verification
@@ -194,29 +159,22 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
             reads.published = Math.max(reads.published, sequence);
             cancelChangedChecks(reads, sequence, merged);
             reads.snapshot = snapshot;
-            reads.data = merged;
-            setWorkspaces((previous) => ({ ...previous, [projectId]: { status: "ready", data: merged, error: null } }));
+            const visible = reads.data && sameSnapshot(reads.data, merged) ? reads.data : merged;
+            reads.data = visible;
+            setWorkspaces((previous) => {
+              const list = previous[projectId];
+              if (list?.data === visible && list.status === "ready" && list.error === null) return previous;
+              return { ...previous, [projectId]: { status: "ready", data: visible, error: null } };
+            });
             reads.pending.delete(key);
-            // Binding requires both this request's own observation and the latest snapshot.
-            if (discover) {
-              const observed = data.find((entry) => entry.id === discover);
-              const current = merged.find((entry) => entry.id === discover);
-              if (!observed || !current || observed.prunable || current.prunable ||
-                  observed.checkout_available === false || current.checkout_available === false ||
-                  !sameCheckout(observed, current)) {
-                reads.refreshAfter = true;
-                return [];
-              }
+            if (discover && !confirmedCheckout(data, visible, discover, false)) {
+              reads.refreshAfter = true;
+              return [];
             }
-            if (check) {
-              const verified = data.find((entry) => entry.id === key);
-              const latest = merged.find((entry) => entry.id === key);
-              if (!verified || !latest || verified.prunable || !verified.checkout_available ||
-                  !sameCheckout(verified, latest) || latest.prunable || !latest.checkout_available) {
-                throw new Error("대상 워크트리가 바뀌었습니다.");
-              }
+            if (check && !confirmedCheckout(data, visible, key, true)) {
+              throw new Error("대상 워크트리가 바뀌었습니다.");
             }
-            return merged;
+            return visible;
           }).then(resolve, reject);
         });
         const request: WorkspaceRequest = { controller, supersede, verification: check, result, discover };
@@ -277,9 +235,13 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       for (const watch of request.watches?.keys() ?? []) watch.controller.abort(new Error("프로젝트가 삭제되었습니다."));
       for (const pending of request.pending.values()) pending.controller.abort();
     }
-    setWorkspaces((previous) =>
-      Object.fromEntries(Object.entries(previous).filter(([id]) => ids.has(id))),
-    );
+    setWorkspaces((previous) => {
+      const removed = Object.keys(previous).filter(id => !ids.has(id));
+      if (!removed.length) return previous;
+      const next = { ...previous };
+      for (const id of removed) delete next[id];
+      return next;
+    });
     for (const id of ids) fetchWorkspaces(id, undefined, manual);
   }, [projects.data, projects.error, fetchWorkspaces]);
 

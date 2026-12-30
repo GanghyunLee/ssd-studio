@@ -1,17 +1,17 @@
 import { Download, ExternalLink, FolderOpen } from "lucide-react";
 import { useEffect, useState } from "react";
 import { ApiError } from "../../api";
-import type { DbExportStatus, DbSchema, DbSource } from "../../api/studio";
+import type { DbParametersMap, DbExportStatus, DbSchema, DbSource } from "../../api/studio";
 import { useBootstrap } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { pollRead } from "../../state/startRead";
 import { useResource } from "../../state/useResource";
 import { useFolderPicker } from "../useFolderPicker";
+import { quoteIdentifier } from "./dbSql";
 import { cleanPath } from "../paths";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
-import type { DbParametersMap } from "./DbParameters";
 
 export interface ExportTable {
   name: string;
@@ -19,13 +19,11 @@ export interface ExportTable {
 }
 
 function tableSql(source: DbSource, table: ExportTable, column: string, year: string) {
-  const quote = source.engine === "mysql" ? "`" : '"';
-  const identifier = (name: string) => quote + name.replaceAll(quote, quote + quote) + quote;
-  const target = source.oracle_scoped ? table.name.split(".").map(identifier).join(".") : identifier(table.name);
+  const target = quoteIdentifier(source.engine, table.name, source.oracle_scoped);
   const select = `SELECT * FROM ${target}`;
   if (!column) return select;
   if (!/^[1-9]\d{3}$/.test(year) || Number(year) >= 9999) return null;
-  const field = identifier(column);
+  const field = quoteIdentifier(source.engine, column);
   return `${select} WHERE ${field} >= DATE '${year}-01-01' AND ${field} < DATE '${Number(year) + 1}-01-01'`;
 }
 

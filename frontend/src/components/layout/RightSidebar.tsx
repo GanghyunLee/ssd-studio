@@ -1,3 +1,4 @@
+import { TabButton, tabDestination } from "../ui/Tabs";
 import { Bot, Files } from "lucide-react";
 import type { KeyboardEvent, ReactNode } from "react";
 import { useAgentActivity } from "../../state/agentActivity";
@@ -25,46 +26,29 @@ export function RightSidebar({ hidden, dev, tab, onSelect, agent, files }: {
   const awaiting = tab === "files" && [...activity.values()].some(({ status }) => status === "awaiting_user");
 
   function onKeyDown(event: KeyboardEvent<HTMLButtonElement>) {
-    let next: RightSidebarTab;
-    switch (event.key) {
-      case "ArrowLeft":
-      case "ArrowRight":
-        next = tab === "agent" ? "files" : "agent";
-        break;
-      case "Home":
-        next = "agent";
-        break;
-      case "End":
-        next = "files";
-        break;
-      default:
-        return;
-    }
-    event.preventDefault();
-    onSelect(next);
-    event.currentTarget.ownerDocument.getElementById(rightSidebarTabId(next))?.focus();
+    const next = tabDestination(event, tabs, tabs.findIndex(item => item.id === tab));
+    if (!next) return;
+    onSelect(next.id);
+    event.currentTarget.ownerDocument.getElementById(rightSidebarTabId(next.id))?.focus();
   }
 
   return (
     <div className="ss-right-sidebar" hidden={hidden}>
       <div className="ss-right-sidebar__tabs" role="tablist" aria-label="오른쪽 패널">
         {tabs.map(({ id, label, Icon }) => (
-          <button
+          <TabButton
             key={id}
-            type="button"
-            role="tab"
             id={rightSidebarTabId(id)}
             aria-controls={`ss-right-panel-${id}`}
-            aria-selected={tab === id}
+            selected={tab === id}
             aria-description={id === "agent" && awaiting ? "응답 대기 중인 작업이 있습니다" : undefined}
-            tabIndex={tab === id ? 0 : -1}
             onClick={tab === id ? undefined : () => onSelect(id)}
             onKeyDown={onKeyDown}
           >
             <Icon size={15} aria-hidden />
             {label}
             {id === "agent" && awaiting && <span className="ss-right-sidebar__attention" aria-hidden />}
-          </button>
+          </TabButton>
         ))}
       </div>
       <div id="ss-right-panel-agent" className="ss-right-sidebar__body" role="tabpanel"

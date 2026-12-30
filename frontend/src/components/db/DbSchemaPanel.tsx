@@ -1,10 +1,10 @@
 import { ListTree, RefreshCw } from "lucide-react";
-import { useCallback, useEffect, useMemo, useState } from "react";
+import { memo, useCallback, useEffect, useMemo, useState, type ReactNode } from "react";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
-import type { DbSourceSettings } from "../../api/studio";
+import type { DbColumns, DbSchema, DbSourceSettings } from "../../api/studio";
 import type { ColumnCandidates } from "../agent/AgentChat";
 import { DbTableButton } from "./DbTableButton";
 import { DbScopeTree } from "./DbScopeTree";
@@ -55,16 +55,16 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
     return () => window.clearTimeout(timer);
   }, [search, query, locked, canSearch, mode, catalog, visible]);
 
-  const tables = useResource(!catalog && byTable ? query : null,
-    (signal) => api.inspectDbSchema(sourceId, undefined, signal, query || undefined));
-  const matches = useResource(catalog || byTable ? null : query, (signal) => api.searchDbColumns(sourceId, query ?? "", signal));
+  const results = useResource(catalog || query === null ? null : mode + ":" + query, async signal =>
+    byTable ? { tables: await api.inspectDbSchema(sourceId, undefined, signal, query || undefined) }
+      : { matches: await api.searchDbColumns(sourceId, query ?? "", signal) });
+  const { tables, matches } = results.data ?? {};
   useEffect(() => {
-    if (tables.data) onNames?.(tables.data.tables, []);
-    if (matches.data) onNames?.(matches.data.columns.map((item) => item.table), matches.data.columns.map((item) => item.column));
+    if (tables) onNames?.(tables.tables, []);
+    if (matches) onNames?.(matches.columns.map((item) => item.table), matches.columns.map((item) => item.column));
     if (selectedTable && fields.data) onNames?.([selectedTable], fields.data.columns.map((item) => item.name));
-  }, [tables.data, matches.data, selectedTable, fields.data, onNames]);
+  }, [tables, matches, selectedTable, fields.data, onNames]);
 
-  const results = byTable ? tables : matches;
   const loading = canSearch && (query === null || results.status === "loading");
 
   const toggleTable = useCallback((table: string) => {
@@ -141,46 +141,63 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
         {!byTable && !canSearch && <p className="ss-db__hint">열 이름의 일부를 입력하세요.</p>}
         {loading && <p className="ss-db__hint" role="status">{search ? `${searchLabel} 중…` : "테이블 불러오는 중…"}</p>}
         {results.error != null && <InlineError error={results.error} onRetry={locked ? undefined : refreshSearch} />}
-        {tables.data && (
-          <>
-            {tables.data.tables.length > 0 ? <div className="ss-db__tree" role="group" aria-label="테이블">
-              {tables.data.tables.map((name) => {
-                const open = selection?.table === name;
-                return <div key={name}>
-                  <DbTableButton name={name} table={name} open={open} disabled={locked} onOpen={toggleTable} />
-                  {open && columns}
-                </div>;
-              })}
-            </div> : <p className="ss-db__hint" role="status">
-              {search ? "검색 결과가 없습니다." : "조회 가능한 테이블이 없습니다."}
-            </p>}
-            {tables.data.truncated && <p className="ss-db__hint" role="status">
-              테이블 1,000개만 표시합니다. 검색어를 더 입력해 보세요.
-            </p>}
-          </>
-        )}
-        {matches.data && <>
-          {matches.data.columns.length > 0 ? <ul className="ss-db__column-matches" aria-label="열 검색 결과">
-            {matches.data.columns.map(({ table, column, type, comment }) => (
-              <li key={JSON.stringify([table, column])}>
-                <Button size="sm" variant="ghost" className="ss-db__column-match" disabled={locked}
-                  aria-label={`${table} · ${column}`} aria-current={(selection?.table === table && selection.column === column) || undefined}
-                  onClick={() => setSelection({ table, column })}>
-                  <span className="ss-db__hint">{table}</span>
-                  <strong>{column}</strong>
-                  <span className="ss-db__hint">{type}</span>
-                  {comment && <span className="ss-db__hint ss-db__comment">{comment}</span>}
-                </Button>
-              </li>
-            ))}
-          </ul> : <p className="ss-db__hint" role="status">검색 결과가 없습니다.</p>}
-          {matches.data.truncated && <p className="ss-db__warning" role="status">
-            열 검색 결과의 일부가 생략되었거나 설명이 잘렸습니다.
-          </p>}
-        </>}
+        <SearchResults tables={tables} matches={matches} search={search} locked={locked}
+          selection={selection} setSelection={setSelection} toggleTable={toggleTable} columns={columns} />
       </>}
       {selection && <DbTableDetails key={selection.table} fields={fields} sourceId={sourceId} locked={locked}
         table={selection.table} column={selection.column} onPreview={onPreview} onExport={onExport} />}
     </section>
   );
 }
+
+// Typing SQL re-renders the editor and its inspector, but leaves these lists unchanged.
+const SearchResults = memo(function SearchResults({ tables, matches, search, locked, selection, setSelection, toggleTable, columns }: {
+  tables?: DbSchema;
+  matches?: DbColumns;
+  search: string | null;
+  locked: boolean;
+  selection: { table: string; column?: string } | null;
+  setSelection: (item: { table: string; column: string }) => void;
+  toggleTable: (table: string) => void;
+  columns: ReactNode;
+}) {
+  return <>
+    {tables && (
+      <>
+        {tables.tables.length > 0 ? <div className="ss-db__tree" role="group" aria-label="테이블">
+          {tables.tables.map((name) => {
+            const open = selection?.table === name;
+            return <div key={name}>
+              <DbTableButton name={name} table={name} open={open} disabled={locked} onOpen={toggleTable} />
+              {open && columns}
+            </div>;
+          })}
+        </div> : <p className="ss-db__hint" role="status">
+          {search ? "검색 결과가 없습니다." : "조회 가능한 테이블이 없습니다."}
+        </p>}
+        {tables.truncated && <p className="ss-db__hint" role="status">
+          테이블 1,000개만 표시합니다. 검색어를 더 입력해 보세요.
+        </p>}
+      </>
+    )}
+    {matches && <>
+      {matches.columns.length > 0 ? <ul className="ss-db__column-matches" aria-label="열 검색 결과">
+        {matches.columns.map(({ table, column, type, comment }) => (
+          <li key={JSON.stringify([table, column])}>
+            <Button size="sm" variant="ghost" className="ss-db__column-match" disabled={locked}
+              aria-label={`${table} · ${column}`} aria-current={(selection?.table === table && selection.column === column) || undefined}
+              onClick={() => setSelection({ table, column })}>
+              <span className="ss-db__hint">{table}</span>
+              <strong>{column}</strong>
+              <span className="ss-db__hint">{type}</span>
+              {comment && <span className="ss-db__hint ss-db__comment">{comment}</span>}
+            </Button>
+          </li>
+        ))}
+      </ul> : <p className="ss-db__hint" role="status">검색 결과가 없습니다.</p>}
+      {matches.truncated && <p className="ss-db__warning" role="status">
+        열 검색 결과의 일부가 생략되었거나 설명이 잘렸습니다.
+      </p>}
+    </>}
+  </>;
+});

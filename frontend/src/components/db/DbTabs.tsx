@@ -1,9 +1,9 @@
+import { tabDestination } from "../ui/Tabs";
 import { Copy, Plus, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
-import type { DbDraft, DbResult, DbTabSnapshot } from "../../api/studio";
+import type { DbParametersMap, DbDraft, DbResult, DbTabSnapshot } from "../../api/studio";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
-import type { DbParametersMap } from "./DbParameters";
 
 const MAX_TABS = 8;
 
@@ -145,21 +145,15 @@ export function DbTabs({ model, locked, active }: {
 
   function navigate(event: KeyboardEvent<HTMLButtonElement>, index: number) {
     if (event.nativeEvent.isComposing || event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
-    let next: number;
-    switch (event.key) {
-      case "ArrowLeft": next = (index + tabs.length - 1) % tabs.length; break;
-      case "ArrowRight": next = (index + 1) % tabs.length; break;
-      case "Home": next = 0; break;
-      case "End": next = tabs.length - 1; break;
-      case "Delete":
-        event.preventDefault();
-        if (!event.repeat) requestClose(tabs[index]!);
-        return;
-      default: return;
+    if (event.key === "Delete") {
+      event.preventDefault();
+      if (!event.repeat) requestClose(tabs[index]!);
+      return;
     }
-    event.preventDefault();
-    if (tabs[next] !== tab) {
-      select(tabs[next]!.id);
+    const next = tabDestination(event, tabs, index);
+    if (!next) return;
+    if (next !== tab) {
+      select(next.id);
       focusAfterChange.current = true;
     } else current.current?.focus();
   }

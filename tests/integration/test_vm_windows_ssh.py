@@ -18,7 +18,7 @@ if TYPE_CHECKING:
     from asyncssh import SSHServerProcess
     from conftest import RemoteSession, SshStudio
 
-    from ssd_studio.services.vms import VmPayload
+    from ssd_studio.services.vm_models import VmPayload
 
 pytestmark = pytest.mark.skipif(
     sys.platform != "win32" or os.environ.get("SSD_STUDIO_VM_WINDOWS_LIVE") != "1",

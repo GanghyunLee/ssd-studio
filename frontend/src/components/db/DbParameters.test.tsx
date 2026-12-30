@@ -2,7 +2,15 @@ import { render, screen } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { expect, it } from "vitest";
-import { DbParameters, type DbParametersMap, parameterNames, queryParameters } from "./DbParameters";
+import type { DbParametersMap } from "../../api/studio";
+import { DbParameters } from "./DbParameters";
+import { parameterNames, queryParameters, quoteIdentifier } from "./dbSql";
+
+it("quotes scoped table names separately and preserves dots within column names", () => {
+  expect(quoteIdentifier("oracle", 'OPS.T"A', true)).toBe('"OPS"."T""A"');
+  expect(quoteIdentifier("oracle", "T.A")).toBe('"T.A"');
+  expect(quoteIdentifier("mysql", "a`b.c")).toBe("`a``b.c`");
+});
 
 it("recognizes distinct parameters outside quoted strings and identifiers", () => {
   expect(parameterNames("SELECT 'A'':x', \":x\", `:x`, :p, :_2, :p, :P")).toEqual(["p", "_2", "P"]);
