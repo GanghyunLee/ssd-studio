@@ -1,5 +1,5 @@
 import { Download, KeyRound, KeySquare, Pencil, Plus, RotateCw, Server, Trash, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type FormEvent, type KeyboardEvent, type RefObject } from "react";
+import { useLayoutEffect, useRef, useState, type RefObject } from "react";
 import {
   errorMessage,
   type DiscoveredSshHost,
@@ -23,9 +23,9 @@ import {
   sshDestination,
   toSshHostInput,
   validateSshHostForm,
-  type SshHostFormErrors,
   type SshHostFormValues,
 } from "./sshHostForm";
+import { useSettingsForm } from "./useSettingsForm";
 
 type Editing =
   | { mode: "create"; nameRef?: RefObject<HTMLInputElement | null> }
@@ -232,41 +232,9 @@ interface SshHostFormProps {
 
 function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps) {
   const dev = useDevStudio();
-  const [values, setValues] = useState(() => formValuesFromHost(initial));
-  const [errors, setErrors] = useState<SshHostFormErrors>({});
-  const [attempted, setAttempted] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [submitError, setSubmitError] = useState<unknown>(null);
-
-  function change<K extends keyof SshHostFormValues>(key: K, value: SshHostFormValues[K]) {
-    const next = { ...values, [key]: value };
-    setValues(next);
-    if (attempted) setErrors(validateSshHostForm(next));
-  }
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setAttempted(true);
-    const found = validateSshHostForm(values);
-    setErrors(found);
-    if (Object.keys(found).length > 0) return;
-    setBusy(true);
-    setSubmitError(null);
-    try {
-      await onSubmit(values);
-    } catch (error) {
-      setSubmitError(error);
-      setBusy(false);
-    }
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLFormElement>) {
-    // Escape cancels the form instead of closing the whole settings dialog.
-    if (event.key === "Escape" && !busy) {
-      event.stopPropagation();
-      onCancel();
-    }
-  }
+  const { values, errors, busy, submitError, change, submit, handleKeyDown } = useSettingsForm(
+    () => formValuesFromHost(initial), validateSshHostForm, onSubmit, onCancel,
+  );
 
   return (
     <form

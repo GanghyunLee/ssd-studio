@@ -5,6 +5,7 @@ import { isAbortError } from "../../api";
 import type { DbGrid, DbResult } from "../../api/studio";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
+import { resultView, type Sort } from "./dbResultView";
 import { DbAnalysis } from "./DbAnalysis";
 
 function safeField(value: string | null) {
@@ -69,7 +70,7 @@ export function DbResultTable({ result, previewTable, active = true, others = []
 
   const [filters, setFilters] = useState<Record<number, string>>({});
   const [pinned, pin] = useState<number | null>(null);
-  const [sort, setSort] = useState<{ column: number; direction: 1 | -1 } | null>(null);
+  const [sort, setSort] = useState<Sort | null>(null);
   const [range, select] = useState<{ start: Cell; end: Cell } | null>(null);
   const dragging = useRef(false);
   useEffect(() => {
@@ -85,26 +86,8 @@ export function DbResultTable({ result, previewTable, active = true, others = []
   }, []);
   const [detail, showDetail] = useState<Cell | null>(null);
   const [notice, notify] = useState("");
-  const filtered = Object.values(filters).some(Boolean);
-  const view = useMemo(() => {
-    const indices = result.columns.map((_, i) => i);
-    if (pinned !== null) indices.unshift(...indices.splice(pinned, 1));
-    const checks = Object.entries(filters).filter(([, value]) => value).map(([key, value]) =>
-      ({ column: Number(key), term: value.toLowerCase() }));
-    const rows = result.rows.filter((row) => checks.every(({ column, term }) =>
-      (row[column] ?? "NULL").toLowerCase().includes(term)));
-    if (sort) {
-      const col = sort.column;
-      const numbers = rows.every((row) => row[col] == null || /^[+-]?\d+(\.\d+)?(e[+-]?\d{1,9})?$/i.test(row[col]));
-      rows.sort((a, b) => {
-        const x = a[col], y = b[col];
-        if (x == null || y == null) return x === y ? 0 : x == null ? 1 : -1;
-        return sort.direction * (numbers ? compareNumbers(x, y) : x.localeCompare(y, "ko"));
-      });
-    }
-    return { indices, columns: indices.map((i) => result.columns[i]!),
-      rows: rows.map((row) => indices.map((i) => row[i] ?? null)), truncated: result.truncated };
-  }, [result, filters, pinned, sort]);
+  const view = useMemo(() => resultView(result, filters, pinned, sort), [result, filters, pinned, sort]);
+  const { filtered } = view;
 
   function clearSelection() {
     dragging.current = false;
@@ -117,6 +100,11 @@ export function DbResultTable({ result, previewTable, active = true, others = []
   const bottom = range ? Math.max(range.start.row, range.end.row) : -1;
   const left = range ? Math.min(range.start.col, range.end.col) : -1;
   const right = range ? Math.max(range.start.col, range.end.col) : -1;
+
+  const resultRows = useMemo(() => view.rows.map((row, r) => {
+    const selected = r >= top && r <= bottom;
+    return <ResultRow key={r} row={row} left={selected ? left : -1} right={selected ? right : -1} />;
+  }), [view.rows, top, bottom, left, right]);
 
   async function copy() {
     if (!range) return;
@@ -240,8 +228,7 @@ export function DbResultTable({ result, previewTable, active = true, others = []
               const end = locate(event.target);
               if (end) select({ start: range.start, end });
             }} onDoubleClick={(event) => showDetail(locate(event.target))}>
-              {view.rows.map((row, r) => <ResultRow key={r} row={row}
-                left={r >= top && r <= bottom ? left : -1} right={r >= top && r <= bottom ? right : -1} />)}
+              {resultRows}
             </tbody>
           </table>
         </div>
@@ -274,22 +261,7 @@ const ResultRow = memo(function ResultRow({ row, left, right }: {
     </td>)}</tr>;
 });
 
-// Avoid rounding large identifiers and decimal values through Number.
-function compareNumbers(a: string, b: string) {
-  function parts(value: string) {
-    const [mantissa = "", exponent = "0"] = value.replace(/^[+-]/, "").split(/e/i);
-    const [whole = "", fraction = ""] = mantissa.split(".");
-    const digits = (whole + fraction).replace(/^0+/, "");
-    const sign = !digits ? 0 : value.startsWith("-") ? -1 : 1;
-    return { sign, digits, scale: digits.length - fraction.length + Number(exponent) };
-  }
-  const x = parts(a), y = parts(b);
-  const width = Math.max(x.digits.length, y.digits.length);
-  return x.sign - y.sign || x.sign * (x.scale - y.scale ||
-    x.digits.padEnd(width, "0").localeCompare(y.digits.padEnd(width, "0")));
-}
-
-function GridTable({ grid, label }: { grid: DbGrid; label: string }) {
+const GridTable = memo(function GridTable({ grid, label }: { grid: DbGrid; label: string }) {
   return (
     <div className="ss-db__result-scroll" tabIndex={0} role="region" aria-label={`${label} 스크롤`}>
       <table className="ss-db__result-table" aria-label={label}>
@@ -304,4 +276,4 @@ function GridTable({ grid, label }: { grid: DbGrid; label: string }) {
       </table>
     </div>
   );
-}
+});

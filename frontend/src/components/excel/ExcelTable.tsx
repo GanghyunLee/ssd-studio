@@ -62,7 +62,7 @@ function PageRows({ result, offset, size, start, end, loadPage, continuous, sele
   });
 }
 
-export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage?: LoadPage }) {
+export const ExcelTable = memo(function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage?: LoadPage }) {
   const scroll = useRef<HTMLDivElement>(null);
   const pageInput = useRef<HTMLInputElement>(null);
   const [preferred, setPreferred] = useState(savedSize);
@@ -232,7 +232,7 @@ export function ExcelTable({ result, loadPage }: { result: ExcelResult; loadPage
       </div>
     )}
   </>;
-}
+});
 
 const minWidth = 64;
 const maxWidth = 2048;

@@ -4,16 +4,19 @@ import asyncio
 import sys
 import time
 from pathlib import Path
+from unittest.mock import AsyncMock
 
 import pytest
+from fastapi import WebSocket
 from starlette.requests import Request
 from starlette.types import Message
 
 from ssd_studio.agent.claude_policy import local_environment_id
-from ssd_studio.api.studio import _verify_workspaces
+from ssd_studio.api.studio import _stream_events, _verify_workspaces
 from ssd_studio.app import CSP
 from ssd_studio.errors import InvalidRequestError
 from ssd_studio.services import environments as environments_module
+from ssd_studio.services.events import EventBus
 
 API = "/api/studio"
 LOCAL_ENV = "cmd" if sys.platform == "win32" else "bash"
@@ -113,6 +116,27 @@ def test_projects(make_studio, tmp_path: Path) -> None:
 
     assert client.delete(f"{API}/projects/{created['id']}").status_code == 204
     _error(client.delete(f"{API}/projects/{created['id']}"), 404, "not_found")
+
+
+async def test_cancelled_event_stream_joins_receiver() -> None:
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def receive() -> None:
+        started.set()
+        try:
+            await asyncio.Event().wait()
+        finally:
+            stopped.set()
+
+    socket = AsyncMock(spec=WebSocket)
+    socket.receive.side_effect = receive
+    stream = asyncio.create_task(_stream_events(socket, EventBus()))
+    await asyncio.wait_for(started.wait(), timeout=2)
+    stream.cancel()
+    with pytest.raises(asyncio.CancelledError):
+        await stream
+    assert stopped.is_set()
 
 
 async def test_disconnect_stops_checkout_verification(make_studio, monkeypatch) -> None:

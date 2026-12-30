@@ -191,7 +191,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
   const { reloadWorkspaces } = useProjects();
   const [renaming, setRenaming] = useState(false);
   const rowRef = useRef<HTMLDivElement>(null);
-  const pathSections = usePathMenuSections({ projectId: project.id, root: project.path, available: project.exists });
+  const getPathSections = usePathMenuSections({ projectId: project.id, root: project.path, available: project.exists });
   const groupId = `ss-project-${project.id}`;
   const ProjectIcon = project.is_git ? FolderGit2 : Folder;
   const list = workspaces?.data ?? [];
@@ -250,7 +250,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
               className="ss-tree__action"
               align="end"
               contextTrigger={rowRef}
-              sections={[
+              getSections={() => [
                 {
                   id: "project",
                   items: [
@@ -272,7 +272,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
                     },
                   ],
                 },
-                ...pathSections,
+                ...getPathSections(),
                 {
                   id: "danger",
                   items: [
@@ -389,7 +389,7 @@ function AgentMarkers({ markers }: { markers?: AgentMarker[] }) {
 function WorkspaceRow({ project, workspace, active, activity, markers, onDialog }: WorkspaceRowProps) {
   const { dispatch } = useSelection();
   const rowRef = useRef<HTMLLIElement>(null);
-  const pathSections = usePathMenuSections({
+  const getPathSections = usePathMenuSections({
     projectId: project.id, workspaceId: workspace.id, root: workspace.path,
     available: project.exists && !workspace.prunable,
   });
@@ -437,8 +437,8 @@ function WorkspaceRow({ project, workspace, active, activity, markers, onDialog 
           className="ss-tree__action"
           align="end"
           contextTrigger={rowRef}
-          sections={[
-            ...pathSections,
+          getSections={() => [
+            ...getPathSections(),
             {
               id: "danger",
               items: removable

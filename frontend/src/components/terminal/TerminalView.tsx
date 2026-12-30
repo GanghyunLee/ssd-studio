@@ -2,7 +2,7 @@ import { FitAddon } from "@xterm/addon-fit";
 import { WebLinksAddon } from "@xterm/addon-web-links";
 import { Terminal as XTerm } from "@xterm/xterm";
 import { Unplug } from "lucide-react";
-import { useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
+import { memo, useContext, useEffect, useEffectEvent, useLayoutEffect, useRef, useState, type KeyboardEvent } from "react";
 import type { Terminal } from "../../api";
 import { TerminalSocket, type TerminalConnectionState } from "../../api/terminalSocket";
 import type { ResolvedTheme } from "../../state/preferences";
@@ -61,7 +61,7 @@ export interface TerminalViewProps {
  * One xterm.js instance bound to a terminal socket. The socket replays the server's scrollback
  * on every (re)connect; the view is reset first so nothing is duplicated.
  */
-export function TerminalView(props: TerminalViewProps) {
+export const TerminalView = memo(function TerminalView(props: TerminalViewProps) {
   const { terminal, querySocketUrl, active, focusRequest, fontSize, theme } = props;
   const { api, createSocket, session } = useStudioDeps();
   const openTerminalLink = useContext(ShellContext)?.openTerminalLink;
@@ -352,7 +352,7 @@ export function TerminalView(props: TerminalViewProps) {
       )}
     </div>
   );
-}
+});
 
 // Some IMEs still intercept the first letter in a native password field. Handle only
 // physical letter keys before composition starts. Pasted passwords are never rewritten.

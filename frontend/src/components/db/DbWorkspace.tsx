@@ -1,5 +1,5 @@
 import { Database, Download, FileCode2, Pencil, Plus, RefreshCw, ShieldCheck, Trash2 } from "lucide-react";
-import { useCallback, useEffect, useRef, useState } from "react";
+import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
 import type { DbDraft, DbSource } from "../../api/studio";
@@ -7,7 +7,7 @@ import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat, type AgentChatProps, type ColumnCandidates } from "../agent/AgentChat";
 import { AgentPanelHeader } from "../agent/AgentPanelHeader";
-import { AgentProviderStatus } from "../agent/AgentSidebar";
+import { AgentProviderStatus } from "../agent/AgentProviders";
 import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
@@ -236,10 +236,10 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
   const model = useDbTabs(entry?.snapshot ?? source.tabs);
   const { names, add } = useDbNames();
   const [running, setRunning] = useState<{ id: string; start: number } | null>(null);
-  const snapshot = { sql: model.tabs.map((item) => item.sql), selected: model.tabs.indexOf(model.tab) };
-  useEffect(() => {
-    remember(source, { sql: model.tabs.map((item) => item.sql), selected: model.tabs.indexOf(model.tab) });
-  }, [remember, source, model.tabs, model.tab]);
+  const snapshot = useMemo(() => ({
+    sql: model.tabs.map((item) => item.sql), selected: model.tabs.indexOf(model.tab),
+  }), [model.tabs, model.tab]);
+  useEffect(() => { remember(source, snapshot); }, [remember, source, snapshot]);
   useEffect(() => () => { void flush(source.id); }, [flush, source.id]);
   const { tab, update } = model;
   const { sql, draft, values, result, error } = tab;

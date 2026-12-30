@@ -340,6 +340,8 @@ describe("Excel Studio", () => {
     const encoder = new TextEncoder();
     let controller!: ReadableStreamDefaultController<Uint8Array>;
     const send = (event: object) => controller.enqueue(encoder.encode(`data: ${JSON.stringify(event)}\n\n`));
+    let finishPreview!: () => void;
+    const pendingPreview = new Promise<void>((resolve) => { finishPreview = resolve; });
     let resolveIntermediate!: (result: object) => void;
     const intermediate = new Promise<object>((resolve) => { resolveIntermediate = resolve; });
     const undoFilter = { undo_id: "undo1", book_id: "first", sheet: "Summary", action: "filter", result_id: "result1" };
@@ -380,11 +382,11 @@ describe("Excel Studio", () => {
         new ReadableStream<Uint8Array>({ start: (value) => { controller = value; } }),
         { headers: { "Content-Type": "text/event-stream" } },
       ),
-      [`GET ${base}/results/result1`]: {
+      [`GET ${base}/results/result1`]: () => pendingPreview.then(() => ({
         id: "result1", book_id: "first", sheet: "Summary", columns: ["Amount"], rows: [[20]],
         selection: "A2:D30", header_row: 3,
         total: 24, chart: null, filter_action: "filter", filter_description: "Amount > 10", can_reference: true,
-      },
+      })),
       [`GET ${base}/results/intermediate`]: () => intermediate,
       [`POST ${base}/inspect`]: ({ body }: { body: { sheet?: string } }) => body.sheet ? {
         id: "pinned-header", book_id: "first", sheet: "Summary", columns: ["열 이름", "주소"],
@@ -454,10 +456,16 @@ describe("Excel Studio", () => {
         content: JSON.stringify({ result_id: "intermediate" }), is_error: false });
       send({ type: "tool_call_completed", run_id: "r1", call_id: "c1", tool_name: "excel_plan",
         content: JSON.stringify({ result_id: "result1" }), is_error: false });
+      send({ type: "tool_call_completed", run_id: "r1", call_id: "c2", tool_name: "excel_plan",
+        content: JSON.stringify({ result_id: "result1" }), is_error: false });
       send({ type: "run_completed", run_id: "r1" });
     });
     await user.click(screen.getByRole("tab", { name: "Excel Studio" }));
+    await waitFor(() => expect(book).toBeEnabled());
+    await act(async () => finishPreview());
     expect(await screen.findByRole("cell", { name: "20" })).toBeVisible();
+    expect(calls.find(({ path }) => path === `${base}/results/intermediate`)?.signal?.aborted).toBe(true);
+    expect(calls.filter(({ path }) => path === `${base}/results/result1`)).toHaveLength(1);
     await act(() => resolveIntermediate({
       id: "intermediate", book_id: "first", sheet: null, columns: ["Sheet"], rows: [["Stale"]],
       total: 1, chart: null,

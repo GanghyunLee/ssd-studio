@@ -137,7 +137,7 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
   const directory = entry.kind === "directory";
   const unsupported = entry.kind === "unsupported";
   const { workspace } = props;
-  const pathSections = usePathMenuSections({
+  const getPathSections = usePathMenuSections({
     projectId: workspace.project_id, workspaceId: workspace.id, root: workspace.path,
     path: entry.path, available: !unsupported,
   });
@@ -177,7 +177,7 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
         <span className="ss-truncate">{entry.name}</span>
         {decoration}
       </button>
-      <ContextMenu label={`${entry.path} 작업`} anchor={rowRef} sections={pathSections} />
+      <ContextMenu label={`${entry.path} 작업`} anchor={rowRef} getSections={getPathSections} />
       {visited && (
         <div id={childrenId} hidden={!expanded}>
           <DirectoryContents {...props} path={entry.path} depth={props.depth + 1} />

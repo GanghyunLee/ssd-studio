@@ -822,10 +822,10 @@ def _cell(value: Any) -> str | None:
     return str(value)
 
 
-def _read_grid(cursor: Any, cancel: QueryCancellation | None = None) -> DbGrid:
+def _read_grid[T: DbGrid](grid_type: type[T], cursor: Any, cancel: QueryCancellation | None) -> T:
     if not cursor.description or len(cursor.description) > 256:
         raise InvalidRequestError("표시할 열을 1~256개로 지정하세요.")
-    result = DbGrid(columns=[col[0] for col in cursor.description], rows=[])
+    result = grid_type(columns=[col[0] for col in cursor.description], rows=[])
     remaining = _MAX_CHARS
     for record in cursor:
         if cancel:
@@ -833,12 +833,15 @@ def _read_grid(cursor: Any, cancel: QueryCancellation | None = None) -> DbGrid:
         if len(result.rows) >= MAX_ROWS:
             result.truncated = True
             break
-        row = [_cell(value) for value in record]
-        for index, cell in enumerate(row):
-            if cell is not None and len(cell) > _MAX_CELL:
-                row[index] = cell[:_MAX_CELL]
-                result.truncated = True
-        remaining -= sum(len(value) for value in row if value)
+        row: list[str | None] = []
+        for value in record:
+            cell = _cell(value)
+            if cell is not None:
+                if len(cell) > _MAX_CELL:
+                    cell = cell[:_MAX_CELL]
+                    result.truncated = True
+                remaining -= len(cell)
+            row.append(cell)
         if remaining < 0:
             result.truncated = True
             break
@@ -861,7 +864,7 @@ def _read_plan(
         if cancel:
             cancel.check()
         cursor.execute("EXPLAIN " + sql)
-        plan = _read_grid(cursor, cancel)
+        plan = _read_grid(DbGrid, cursor, cancel)
     else:
         # The session is fresh. NULL selects its immediately preceding statement.
         # DISPLAY_CURSOR can return diagnostics as data when privileges are missing.
@@ -871,7 +874,7 @@ def _read_plan(
             "SELECT PLAN_TABLE_OUTPUT FROM TABLE("
             "SYS.DBMS_XPLAN.DISPLAY_CURSOR(NULL, NULL, 'BASIC +ROWS +COST'))"
         )
-        plan = _read_grid(cursor, cancel)
+        plan = _read_grid(DbGrid, cursor, cancel)
         # Keep only the plan table. Oracle also returns SQL and diagnostics
         # as free text, and adaptive plans mark inactive steps with '-'.
         lines = [(row[0] or "").strip() for row in plan.rows]
@@ -936,17 +939,22 @@ def _oracle_columns(cursor: Any, names: list[str], scope: OracleScope) -> dict[s
     return tables
 
 
+def _check_references(cursor: Any, source: DbSourceInput, sql: str) -> None:
+    if source.engine == "oracle":
+        check_oracle_references(
+            sql,
+            lambda names: _oracle_columns(cursor, names, source.oracle_scope),
+            source.oracle_scope,
+        )
+
+
 @contextmanager
 def export_cursor(source: DbSourceInput, network: DbNetwork, sql: str) -> Iterator[Any]:
     if validate_sql(source.engine, sql, export=True, oracle_scope=source.oracle_scope) != sql:
         raise InvalidRequestError("내보내기 SQL을 다시 확인하세요.")
     with _cursor(source, network, export=True) as cursor:
+        _check_references(cursor, source, sql)
         if source.engine == "oracle":
-            check_oracle_references(
-                sql,
-                lambda names: _oracle_columns(cursor, names, source.oracle_scope),
-                source.oracle_scope,
-            )
             cursor.arraysize = 32
             cursor.execute(sql, fetch_decimals=True, fetch_lobs=True)
         else:
@@ -967,19 +975,13 @@ def execute_query(
     if cancel:
         cancel.check()
     with _cursor(source, network, cancel=cancel) as cursor:
-        if source.engine == "oracle":
-            check_oracle_references(
-                sql,
-                lambda names: _oracle_columns(cursor, names, source.oracle_scope),
-                source.oracle_scope,
-            )
+        _check_references(cursor, source, sql)
         if cancel:
             cancel.check()
         cursor.execute(sql)
-        grid = _read_grid(cursor, cancel)
+        result = _read_grid(DbResult, cursor, cancel)
         if cancel:
             cancel.check()
-        result = DbResult(columns=grid.columns, rows=grid.rows, truncated=grid.truncated)
         if include_plan:
             try:
                 result.plan = _read_plan(cursor, source, sql, cancel)

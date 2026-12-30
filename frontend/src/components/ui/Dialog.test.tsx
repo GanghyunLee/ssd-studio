@@ -87,12 +87,15 @@ it("keeps focus in a pending confirmation and restores navigation on failure", a
 it("closes an empty menu before its dialog and tabs from the trigger", async () => {
   const user = userEvent.setup();
   const close = vi.fn();
+  const getSections = vi.fn(() => []);
   render(<Dialog title="선택" onClose={close}>
-    <MenuButton label="메뉴" sections={[]}>메뉴</MenuButton>
+    <MenuButton label="메뉴" getSections={getSections}>메뉴</MenuButton>
     <button>다음</button>
   </Dialog>);
   const button = screen.getByRole("button", { name: "메뉴" });
+  expect(getSections).not.toHaveBeenCalled();
   await user.click(button);
+  expect(getSections).toHaveBeenCalled();
   expect(screen.getByRole("menu")).toHaveFocus();
   await user.keyboard("{Escape}");
   expect(close).not.toHaveBeenCalled();

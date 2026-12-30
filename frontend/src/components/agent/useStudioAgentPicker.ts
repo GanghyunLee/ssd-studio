@@ -1,12 +1,9 @@
 import type { RuntimePickerFocus, RuntimeProviderSwitch } from "@agent-loom/chat-ui";
-import { useState, type RefObject } from "react";
+import { useMemo, useState, type RefObject } from "react";
 import type { AgentProvider } from "../../api";
-import type { AgentActivitySnapshot } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
 import { useShell } from "../layout/shellContext";
-import { pickProvider, providerGroups } from "./AgentSidebar";
-
-const noActivity: AgentActivitySnapshot = new Map();
+import { pickProvider, providerGroups } from "./AgentProviders";
 
 export function useStudioAgentPicker({ scope, visible, locked, operationLocked, pinnedProvider }: {
   scope: string | null;
@@ -28,17 +25,17 @@ export function useStudioAgentPicker({ scope, visible, locked, operationLocked, 
   const open = !!picker && visible && picker.scope === scope && picker.providerId === provider?.id;
   if (picker && !open) setPicker(null);
 
-  const listed = provider && !providers.some(({ id }) => id === provider.id) ? [...providers, provider] : providers;
-  const providerSwitch: RuntimeProviderSwitch = {
-    groups: providerGroups(listed.map((entry) => locked && entry.id !== provider?.id
+  const groups = useMemo(() => {
+    const listed = provider && !providers.some(({ id }) => id === provider.id) ? [...providers, provider] : providers;
+    return providerGroups(listed.map((entry) => locked && entry.id !== provider?.id
       ? { ...entry, available: false, reason: "진행 중인 작업이 끝난 뒤에 변경할 수 있습니다." }
       : entry), {
-      projectId: "",
-      workspaceId: "",
-      activity: noActivity,
       preferredByKind,
       onManageLocal: () => openSettings("providers"),
-    }),
+    });
+  }, [providers, provider, locked, preferredByKind, openSettings]);
+  const providerSwitch: RuntimeProviderSwitch = {
+    groups,
     selected: provider?.id ?? "",
     onSelect: (id, source) => {
       const next = providers.find((entry) => entry.id === id && entry.available);

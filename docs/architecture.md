@@ -116,7 +116,11 @@ interface ChatPanelProps {
 - Tool 이름과 인자는 이벤트에 실린 값 그대로다. chat-ui는 인자를 다시 가리거나 복원하지 않는다. Claude Runtime(`agent_claude/_convert.py`)은 호스트 Tool을 등록 이름(`exec_command`)과 원본 인자로 기록하고, Claude 자체 Tool은 SDK 이름(`Bash`, `PowerShell`)으로 기록한다. 승인 채널이 있는 Run에서는 자체 Tool 인자를 표시 허용 목록(`_permissions.preview`)으로 줄인 값을 싣는다(9.4). 호스트는 `mcp__host__exec_command` 꼴도 `exec_command`로 받아야 한다.
 - agent-loom 테스트(vitest): prop이 없으면 버튼이 없다, 돌려준 버튼만 해당 호출 줄에 보인다, 누르면 `onSelect`가 불리고 줄이 펼쳐지지 않는다, 인자가 JSON 객체가 아니면 `parsedArguments`가 null이다, 상태가 바뀌면 다시 불린다, 대화 기록에서 불러온 호출에도 보인다.
 
-에이전트 패널에는 Provider 선택 컨트롤이 따로 없다. 모델 설정 팝업(chat-ui `RuntimePicker`)의 Provider 탭에서 고른다(`AgentSidebar`). 이를 위해 chat-ui에 다음을 더했고, 계약은 agent-loom `docs/chat-ui-design.md` 8.8에 있다.
+에이전트 패널에는 Provider 선택 컨트롤이 따로 없다. 모델 설정 팝업(chat-ui `RuntimePicker`)의 Provider 탭에서 고른다.
+`components/agent/AgentProviders.tsx`에서 기본 선택, 그룹 구성, 사용 불가 표시를 공유한다.
+Dev·SSD의 `AgentSidebar`만 그룹 구성에 프로젝트·Workspace별 활동을 전달하고,
+DB·Excel의 `useStudioAgentPicker`는 작업 중 전환 제한을 적용한다.
+이를 위해 chat-ui에 다음을 더했고, 계약은 agent-loom `docs/chat-ui-design.md` 8.8에 있다.
 
 - `providers`: 탭과 그룹별 Provider 목록, 활성 Provider(`groups`, `selected`), `onSelect(providerId, source)`. `source`는 전환에 쓴 컨트롤이다(`"tab"` | `"list"`).
 - `open`·`onOpenChange`: 호스트가 팝업 열림을 제어한다. Provider마다 패널이 따로 있어서, 전환한 뒤 새로 보이는 패널의 팝업을 열린 채로 둔다.
@@ -319,6 +323,10 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 오류는 `{ "error": { "code", "message" } }`와 적절한 HTTP 상태로 반환한다.
 
 ### 4.3 WebSocket
+
+`api/studio.py`의 이벤트 전송과 VM 화면 중계는 한 방향이 끝나거나 상위 요청이 취소되면
+양쪽 작업을 정리하고 종료를 기다린다. 워크트리 확인과 ISO 업로드의 연결 종료 감시도 이 규칙을 따른다.
+ISO 업로드는 본문을 모두 읽은 뒤에만 별도로 연결 종료를 감시한다.
 
 `/api/studio/terminals/{id}/ws` (JSON 텍스트 프레임)
 
@@ -1219,6 +1227,9 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 
 ### 9.2 화면
 
+공통 `MenuButton`과 `ContextMenu`는 `getSections(): MenuSection[]`을 받는다.
+메뉴가 열린 동안 렌더링할 때만 호출해 현재 항목과 활성화 상태를 표시한다.
+
 - 프로젝트 사이드바의 **프로젝트 상태 새로고침** 버튼은 등록된 프로젝트 목록과 각 Workspace 목록을 다시 조회한다. 외부에서 `git checkout`을 하면 이 버튼으로 트리와 상단 경로의 브랜치 이름을 갱신할 수 있다. 같은 경로의 Workspace는 선택과 연결된 터미널·대화를 유지한다. 조회에 실패하면 마지막으로 읽은 목록을 유지하고 오류를 표시한다.
 - 중앙 영역의 탭 줄에는 터미널 세션과 개별 VM 탭, + 메뉴(**가상 머신 열기…**, **새 가상 머신…** 포함), 오른쪽에 별도 **가상 머신** 버튼을 둔다. 계획을 크게 보면 같은 영역에 읽기 전용 계획 화면이 열린다(6.2). 실행 파일은 + 메뉴와 설정에서 다룬다.
 - 실행 중인 셸 탭 하단에 **허용 디스크** 스위치를 한 줄로 표시한다. 켜면 하단 약 30%에 관리 도크를 펼친다. 로컬·WSL에서는 꺼져 있어도 시스템 디스크 판별을 위해 읽기 전용 목록 조회를 유지한다. SSH는 사용자가 해당 셸에서 켰을 때만 도크가 목록을 요청한다. 꺼진 상태에서는 로그인·재연결 이벤트로도 조회하지 않고, 기존 캐시로 확인된 시스템 디스크 보호는 유지한다. 조회 후 마지막 성공 목록에서도 시스템 디스크를 확인할 수 없으면 접힌 도크에 “시스템 디스크 미확인”을 표시한다. 대상 셸 이름과 해당 세션의 허용 목록·디스크 목록 확인 설정을 표시한다(7.4). 빈 화면·종료된 탭·실행 파일·VM 시리얼 콘솔은 도크 없이 전체 높이를 쓴다.
@@ -1590,6 +1601,11 @@ JSON·필드 오류와 반복 호출 제어는 agent-loom에 맡기고 서비스
   일반 Studio의 위임 지침은 위임 기능이 실제 제공되는 범위에서 독립 조사와 검증을 우선 위임한다.
 
 ### 11.1 Excel Studio 계약
+
+`services/excel_query.py`는 ExcelPlan 검증과 메모리의 행에 대한 조건 검사·열 선택·집계·정렬을 담당한다.
+`services/excel.py`는 기존 ExcelPlan·Condition·HeaderRow 가져오기 경로를 유지하고,
+STA 작업자에서 통합 문서와 적용 범위 확인, 결과 캐시, 변경 및 되돌리기를 관리한다.
+조회 계산 모듈은 COM이나 ExcelService에 의존하지 않는다.
 
 Windows 데스크톱 Excel 2016/2019/2021/2024(LTSC 포함) 및 Microsoft 365는 한 COM
 어댑터를 쓴다. Windows에서 pywin32로 이미 실행 중인 Excel만 연결한다. 전용 STA 작업자

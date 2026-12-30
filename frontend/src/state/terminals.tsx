@@ -67,59 +67,49 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
   // right even if only one of the two arrives.
   useStudioEvents(["terminals_changed", "test_devices_cleared"], reload);
 
+  const applyState = useCallback((terminal: Terminal) => {
+    dispatch({ type: "upserted", terminal });
+    return terminal;
+  }, []);
+
   const value = useMemo<TerminalsContextValue>(
     () => ({
       ...state,
       reload,
-      applyState: (terminal) => dispatch({ type: "upserted", terminal }),
-      create: async (input) => {
-        const terminal = await api.createTerminal(input);
-        dispatch({ type: "upserted", terminal });
-        return terminal;
-      },
-      openVmConsole: async (environmentId, vmId, workspaceId, version) => {
-        const terminal = await api.openVmConsole(environmentId, vmId, workspaceId, version);
-        dispatch({ type: "upserted", terminal });
-        return terminal;
-      },
-      runArtifact: async (projectId, artifactId, input) => {
-        const terminal = await api.runArtifact(projectId, artifactId, input);
-        dispatch({ type: "upserted", terminal });
-        return terminal;
-      },
+      applyState,
+      create: async (input) => applyState(await api.createTerminal(input)),
+      openVmConsole: async (environmentId, vmId, workspaceId, version) =>
+        applyState(await api.openVmConsole(environmentId, vmId, workspaceId, version)),
+      runArtifact: async (projectId, artifactId, input) => applyState(await api.runArtifact(projectId, artifactId, input)),
       rerunTerminalArtifact: async (terminalId) => {
-        const terminal = await api.rerunTerminalArtifact(terminalId);
-        dispatch({ type: "upserted", terminal });
+        applyState(await api.rerunTerminalArtifact(terminalId));
         reload();
       },
       deployArtifact: async (projectId, artifactId, input) => {
         const result = await api.deployArtifact(projectId, artifactId, input);
-        if (result.terminal) dispatch({ type: "upserted", terminal: result.terminal });
+        if (result.terminal) applyState(result.terminal);
         return result;
       },
       rename: async (terminalId, title) => {
-        const terminal = await api.renameTerminal(terminalId, title);
-        dispatch({ type: "upserted", terminal });
+        applyState(await api.renameTerminal(terminalId, title));
       },
       close: async (terminalId) => {
         await api.closeTerminal(terminalId);
         dispatch({ type: "removed", terminalId });
       },
       takeover: async (terminalId, interrupt) => {
-        const terminal = await api.takeoverTerminal(terminalId, { interrupt });
-        dispatch({ type: "upserted", terminal });
+        applyState(await api.takeoverTerminal(terminalId, { interrupt }));
       },
       setTestDevices: async (terminalId, input) => {
         try {
-          const terminal = await api.setTerminalTestDevices(terminalId, input);
-          dispatch({ type: "upserted", terminal });
+          applyState(await api.setTerminalTestDevices(terminalId, input));
         } catch (error) {
           if (isTestDevicesChanged(error)) reload();
           throw error;
         }
       },
     }),
-    [api, state, reload],
+    [api, state, reload, applyState],
   );
 
   return <TerminalsContext.Provider value={value}>{children}</TerminalsContext.Provider>;

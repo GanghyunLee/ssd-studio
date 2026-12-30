@@ -12,7 +12,8 @@ import { FakeWebSocket, jsonResponse, projectFixture, renderStudio, runtimeFixtu
 import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { GeneralSettings } from "../settings/GeneralSettings";
 import { SettingsDialog } from "../settings/SettingsDialog";
-import { AgentSidebar, isProviderGone, keptProvider, providerGroups, prunePanels } from "./AgentSidebar";
+import { AgentSidebar, isProviderGone, keptProvider, prunePanels } from "./AgentSidebar";
+import { providerGroups } from "./AgentProviders";
 import claudeIcon from "./brands/claude.svg";
 import codexIcon from "./brands/codex.png";
 import { ReviewTargetProvider } from "./reviewTarget";
@@ -2226,15 +2227,15 @@ describe("providerGroups", () => {
         provider("local-a", "local"),
       ],
       {
-        projectId: "p1",
-        workspaceId: "w1",
-        activity: new Map([
+        workspace: { projectId: "p1", id: "w1", activity: new Map([
           ["p2:w1/local-b", { status: "running", projectId: "p2", workspaceId: "w1", provider: provider("local-b", "local") }],
           busy("claude", false),
+          ["w1/local-a/first", busy("local-a", false)[1]],
           busy("local-a", true),
+          ["w1/local-a/last", busy("local-a", false)[1]],
           ["w2/local-b", { status: "running", projectId: "p1", workspaceId: "w2", provider: provider("local-b", "local") }],
           ["w1/local-b", { status: "completed", projectId: "p1", workspaceId: "w1", provider: provider("local-b", "local") }],
-        ]),
+        ]) },
         preferredByKind: { local: "local-a" },
         onManageLocal,
       },
@@ -2258,9 +2259,6 @@ describe("providerGroups", () => {
 
   it("always has a Local LLM tab, empty with a hint, and never a made-up one", () => {
     const groups = providerGroups([provider("claude", "claude")], {
-      projectId: "p1",
-      workspaceId: "w1",
-      activity: new Map(),
       preferredByKind: {},
       onManageLocal: () => {},
     });

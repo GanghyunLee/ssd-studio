@@ -1,4 +1,4 @@
-import { useId, useState } from "react";
+import { useId, useMemo, useState } from "react";
 import type { KeyboardEvent } from "react";
 import type { ExcelResult } from "../../api/studio";
 import type { LoadPage } from "./excelCopy";
@@ -120,7 +120,7 @@ function Chart({ kind, columns, points }: {
 
 function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, disabled }: Omit<Props, "result"> & { result: ExcelResult }) {
   const id = useId();
-  const points = getChartPoints(result);
+  const points = useMemo(() => getChartPoints(result), [result]);
   const chartLabels = points ? result.columns.map((name, index) => {
     const address = result.column_addresses?.[index];
     if (!name) return address ? `${address}열` : "이름 없음";

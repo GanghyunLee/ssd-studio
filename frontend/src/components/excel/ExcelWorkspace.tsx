@@ -7,20 +7,17 @@ import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat } from "../agent/AgentChat";
 import { AgentPanelHeader } from "../agent/AgentPanelHeader";
-import { AgentProviderStatus } from "../agent/AgentSidebar";
+import { AgentProviderStatus } from "../agent/AgentProviders";
 import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
-import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission, type ExcelToolResult } from "./excelApproval";
+import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission } from "./excelApproval";
+import { errorText, useExcelHistory, type ResultTab } from "./useExcelHistory";
 import { ExcelResults } from "./ExcelResults";
 import { ExcelExplorer, type AppliedScope } from "./ExcelExplorer";
 import { StudioDock } from "../ui/StudioDock";
 import "./ExcelWorkspace.css";
-
-function errorText(error: unknown) {
-  return error instanceof Error ? error.message : "요청에 실패했습니다.";
-}
 
 const excelActionLabels = {
   filter: "필터 적용",
@@ -235,21 +232,6 @@ export function ExcelWorkspace({
   );
 }
 
-interface ResultTab {
-  runId: string;
-  number: number;
-  latest: number;
-  latestResultId: string;
-  pending: boolean;
-  result?: ExcelResultRecord;
-  error?: string;
-  changeError?: string;
-  applied?: boolean;
-  undone?: boolean;
-}
-
-const resultTabLimit = 16;
-
 function resultLabel(tab: ResultTab) {
   return tab.result?.sheet ? `결과 ${tab.number} · ${tab.result.sheet}` : `결과 ${tab.number}`;
 }
@@ -280,9 +262,8 @@ function ExcelConversation({
   const [shareValues, setShareValues] = useState(false);
   const supportsAuto = supportsExcelAutoApproval(provider.kind);
   const id = useId();
-  const [history, setHistory] = useState<{ tabs: ResultTab[]; latestNumber: number; selected: string; sourceId?: string }>({
-    tabs: [], latestNumber: 0, selected: "",
-  });
+  const { history, setHistory, selected, selectResult, closeTab, getResult, inspecting,
+    setInspecting, approvalCheck } = useExcelHistory(book.id, lastUndoneId);
   useLayoutEffect(() => {
     setHistory(current => current.sourceId ? { ...current, sourceId: undefined } : current);
   }, [applied.id, applied.resetReference]);
@@ -291,14 +272,9 @@ function ExcelConversation({
     return () => onReferenceChange(false);
   }, [history.sourceId, onReferenceChange]);
   const [runningRun, setRunningRun] = useState(false);
-  const [inspecting, setInspecting] = useState(false);
   const [verifyingChange, setVerifyingChange] = useState(false);
   const [inserting, setInserting] = useState<string | null>(null);
   const [confirming, setConfirming] = useState<{ runId: string; result: ExcelResultRecord } | null>(null);
-  const requests = useRef(new Set<AbortController>());
-  const eventNumber = useRef(0);
-  const lastPreview = useRef<{ resultId: string; runId: string; validated: Promise<boolean> } | null>(null);
-  const closedRun = useRef<string | null>(null);
   const mounted = useRef(false);
   const initialWorkspace = useRef(workspace);
   const reportBusy = useCallback((busy: boolean) => {
@@ -326,8 +302,6 @@ function ExcelConversation({
     mounted.current = true;
     return () => {
       mounted.current = false;
-      for (const request of requests.current) request.abort();
-      requests.current.clear();
       onBusyChange(null);
     };
   }, [onBusyChange]);
@@ -339,85 +313,14 @@ function ExcelConversation({
     reportBusy(running.current || mutating.current || !!confirming);
   }, [reportBusy, confirming]);
 
-  const getResult = useCallback(({ resultId, internal }: ExcelToolResult, runId: string) => {
-    setInspecting(internal);
-    if (internal || closedRun.current === runId) return;
-    const revision = ++eventNumber.current;
-    const controller = new AbortController();
-    requests.current.add(controller);
-    setHistory((current) => {
-      if (current.tabs.some((tab) => tab.runId === runId)) {
-        return { ...current, tabs: current.tabs.map((tab) => tab.runId === runId
-          ? { ...tab, latest: revision, latestResultId: resultId, pending: true, error: undefined,
-            ...(tab.latestResultId !== resultId && { applied: false, undone: false, changeError: undefined }) }
-          : tab) };
-      }
-      const number = current.latestNumber + 1;
-      const tab = { runId, number, latest: revision, latestResultId: resultId, pending: true };
-      return { tabs: [...current.tabs, tab].slice(-resultTabLimit), latestNumber: number, selected: runId };
-    });
-
-    const validated = (async () => {
-      let result: ExcelResultRecord | undefined;
-      let error: string | undefined;
-      try {
-        const response = await api.getExcelResult(resultId, controller.signal);
-        if (response.id !== resultId || response.book_id !== book.id) {
-          throw new Error("선택한 통합 문서의 결과를 찾을 수 없습니다.");
-        }
-        result = response;
-      } catch (failure) {
-        error = errorText(failure);
-      } finally {
-        requests.current.delete(controller);
-      }
-      if (controller.signal.aborted) return false;
-      setHistory((current) => {
-        const previous = current.tabs.find((tab) => tab.runId === runId);
-        if (!previous || revision !== previous.latest) return current;
-        const replaced = result?.id !== previous.result?.id;
-        const next = { ...previous, result, error, pending: false };
-        return {
-          ...current,
-          sourceId: replaced && current.selected === runId ? undefined : current.sourceId,
-          tabs: current.tabs.map((tab) => tab === previous ? next : tab),
-        };
-      });
-      return Boolean(result);
-    })();
-    lastPreview.current = { resultId, runId, validated };
-  }, [api, book.id]);
-
-  const selected = history.tabs.find((tab) => tab.runId === history.selected);
   const tabId = (tab: ResultTab) => `${id}-tab-${tab.number}`;
   const panelId = (tab: ResultTab) => `${id}-panel-${tab.number}`;
   const selectedId = selected ? tabId(selected) : null;
   useEffect(() => {
     if (selectedId) document.getElementById(selectedId)?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [selectedId, active]);
-  useEffect(() => {
-    if (!lastUndoneId) return;
-    setHistory((current) => ({
-      ...current,
-      tabs: current.tabs.map((tab) => tab.result?.id === lastUndoneId ? { ...tab, applied: true, undone: true } : tab),
-    }));
-  }, [lastUndoneId]);
-
-  function selectResult(tab: ResultTab) {
-    setHistory((current) => current.selected !== tab.runId && current.tabs.some((item) => item.runId === tab.runId)
-      ? { ...current, selected: tab.runId, sourceId: undefined } : current);
-  }
-
   function closeResult(tab: ResultTab) {
-    if (lastPreview.current?.runId === tab.runId) closedRun.current = tab.runId;
-    const index = history.tabs.indexOf(tab);
-    const next = selected !== tab ? selected : history.tabs[index + 1] ?? history.tabs[index - 1];
-    setHistory((current) => ({
-      ...current,
-      tabs: current.tabs.filter((item) => item.runId !== tab.runId),
-      selected: current.selected === tab.runId ? next?.runId ?? "" : current.selected,
-      sourceId: current.selected === tab.runId ? undefined : current.sourceId,
-    }));
+    const next = closeTab(tab);
     if (next) document.getElementById(tabId(next))?.focus();
     else agentHost.querySelector("textarea")?.focus();
   }
@@ -500,13 +403,13 @@ function ExcelConversation({
       : api.insertExcelChart(book.id, result.id));
   }
 
-  function autoApprove({ bookId, resultId, sessionId: owner, runId }: ExcelAutoApproval) {
-    const preview = lastPreview.current;
-    if (!supportsAuto || bookId !== book.id || owner !== currentSession.current || closedRun.current === runId ||
-      preview?.resultId !== resultId || preview.runId !== runId) return;
+  function autoApprove(approval: ExcelAutoApproval) {
+    const { bookId, resultId, sessionId: owner, runId } = approval;
+    if (!supportsAuto || bookId !== book.id || owner !== currentSession.current) return;
+    const check = approvalCheck(approval);
+    if (!check) return;
     void applyChange(runId, resultId, () => api.autoApplyExcelChange(bookId, resultId, owner, runId), async () =>
-      await preview.validated && mounted.current && owner === currentSession.current &&
-      closedRun.current !== runId && lastPreview.current === preview);
+      await check.validated && mounted.current && owner === currentSession.current && check.isCurrent());
   }
 
   const approvedResult = confirming?.result;

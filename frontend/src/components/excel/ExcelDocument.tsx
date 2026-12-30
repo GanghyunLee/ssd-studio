@@ -1,5 +1,5 @@
 import { Markdown } from "@agent-loom/chat-ui";
-import { useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { ExcelResult } from "../../api/studio";
 import { useResource } from "../../state/useResource";
 import { InlineError } from "../ui/Feedback";
@@ -14,10 +14,12 @@ function literal(value: Row[number]) {
 }
 
 function documentFormat(result: ExcelResult) {
+  const counts = new Map<string, number>();
+  for (const name of result.columns) counts.set(name, (counts.get(name) ?? 0) + 1);
   const labels = result.columns.map((name, i) => {
     const address = result.column_addresses?.[i];
     if (!name) return address ? address + "열" : (i + 1) + "번째 열";
-    return literal(name) + (address && result.columns.indexOf(name) !== result.columns.lastIndexOf(name)
+    return literal(name) + (address && counts.get(name)! > 1
       ? " (" + address + "열)" : "");
   });
   const intro = [
@@ -37,16 +39,18 @@ function documentFormat(result: ExcelResult) {
   return { intro, item };
 }
 
-export function ExcelDocument({ result, loadPage }: { result: ExcelResult; loadPage?: LoadPage }) {
+export const ExcelDocument = memo(function ExcelDocument({ result, loadPage }: { result: ExcelResult; loadPage?: LoadPage }) {
   const [offset, setOffset] = useState(0);
   const clipboard = useExcelCopy();
   const size = Math.min(result.page_size || 20, 20, Math.max(1, Math.floor(300 / result.columns.length)));
   const end = Math.min(offset + size, result.total);
   const local = end <= result.rows.length;
   const page = useResource(local ? null : String(offset), signal => readPage(result, loadPage, offset, size, signal));
-  const rows = local ? result.rows.slice(offset, end) : page.data;
-  const { intro, item } = documentFormat(result);
-  const source = [intro, ...(rows ?? []).map((row, i) => item(row, offset + i))].join("\n\n");
+  const { intro, item } = useMemo(() => documentFormat(result), [result]);
+  const rows = useMemo(() => local ? result.rows.slice(offset, end) : page.data,
+    [local, result.rows, offset, end, page.data]);
+  const source = useMemo(() => [intro, ...(rows ?? []).map((row, i) => item(row, offset + i))].join("\n\n"),
+    [intro, rows, item, offset]);
 
   async function fullText(signal: AbortSignal, progress: (done: number, total: number) => void) {
     const items = await collectRows(result, loadPage, signal, 0, result.total, item, "\n\n", progress);
@@ -70,4 +74,4 @@ export function ExcelDocument({ result, loadPage }: { result: ExcelResult; loadP
         : !rows && <span role="status">불러오는 중…</span>}
     </article>
   </>;
-}
+});

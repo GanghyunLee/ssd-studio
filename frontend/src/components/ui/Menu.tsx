@@ -34,7 +34,7 @@ export interface MenuButtonProps {
   label: string;
   /** Trigger content. */
   children: ReactNode;
-  sections: MenuSection[];
+  getSections: () => MenuSection[];
   className?: string;
   align?: "start" | "end";
   /** Shown when there is no item at all. */
@@ -78,7 +78,7 @@ function listenForContextMenu(trigger: HTMLElement | null | undefined, open: (po
 export function MenuButton({
   label,
   children,
-  sections,
+  getSections,
   className,
   align = "start",
   emptyText = "항목이 없습니다.",
@@ -116,7 +116,7 @@ export function MenuButton({
           label={label}
           anchor={triggerRef}
           point={opening === "button" ? null : opening}
-          sections={sections}
+          sections={getSections()}
           align={align}
           emptyText={emptyText}
           onClose={(refocus) => {
@@ -129,17 +129,17 @@ export function MenuButton({
   );
 }
 
-export function ContextMenu({ label, anchor, sections }: {
+export function ContextMenu({ label, anchor, getSections }: {
   label: string;
   anchor: RefObject<HTMLElement | null>;
-  sections: MenuSection[];
+  getSections: () => MenuSection[];
 }) {
   const [point, setPoint] = useState<MenuPoint | null>(null);
   const id = useId();
   useEffect(() => listenForContextMenu(anchor.current, setPoint), [anchor]);
 
   return point && (
-    <MenuPopover id={id} label={label} anchor={anchor} point={point} sections={sections} align="start"
+    <MenuPopover id={id} label={label} anchor={anchor} point={point} sections={getSections()} align="start"
       emptyText="항목이 없습니다." onClose={(refocus) => {
         setPoint(null);
         if (refocus) anchor.current?.focus();

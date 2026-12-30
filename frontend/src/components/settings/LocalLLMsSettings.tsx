@@ -16,9 +16,9 @@ import {
   toLocalLLMInput,
   validateLocalLLMForm,
   withServerType,
-  type LocalLLMFormErrors,
   type LocalLLMFormValues,
 } from "./localLlmForm";
+import { useSettingsForm } from "./useSettingsForm";
 
 /** Editing is tied to the file (`local_llm_id`): error entries' list ids (`managed-N`) can shift. */
 type Editing = { mode: "create" } | { mode: "edit"; fileId: string } | null;
@@ -267,60 +267,27 @@ interface LocalLLMFormProps {
 }
 
 function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
-  const [values, setValues] = useState(initialLocalLLMForm);
-  const [errors, setErrors] = useState<LocalLLMFormErrors>({});
-  const [attempted, setAttempted] = useState(false);
-  const [busy, setBusy] = useState(false);
-  const [submitError, setSubmitError] = useState<unknown>(null);
   const idRef = useRef<HTMLInputElement>(null);
   const submitRef = useRef<HTMLButtonElement>(null);
   const refocusSubmit = useRef(false);
 
-  // `busy` disabled the focused 추가 button; give focus back once it is enabled again.
+  const { values, errors, busy, submitError, change, update, submit, handleKeyDown } = useSettingsForm(
+    initialLocalLLMForm, validateLocalLLMForm, onSubmit, onCancel,
+    (error) => {
+      if (error instanceof ApiError && error.status === 409) {
+        idRef.current?.focus();
+        return { id: error.message };
+      }
+      refocusSubmit.current = true;
+      return undefined;
+    },
+  );
+
   useEffect(() => {
     if (busy || !refocusSubmit.current) return;
     refocusSubmit.current = false;
     submitRef.current?.focus();
   }, [busy]);
-
-  function update(next: LocalLLMFormValues) {
-    setValues(next);
-    if (attempted) setErrors(validateLocalLLMForm(next));
-  }
-
-  function change<K extends keyof LocalLLMFormValues>(key: K, value: LocalLLMFormValues[K]) {
-    update({ ...values, [key]: value });
-  }
-
-  async function submit(event: FormEvent) {
-    event.preventDefault();
-    setAttempted(true);
-    const found = validateLocalLLMForm(values);
-    setErrors(found);
-    if (Object.keys(found).length > 0) return;
-    setBusy(true);
-    setSubmitError(null);
-    try {
-      await onSubmit(values);
-    } catch (error) {
-      if (error instanceof ApiError && error.status === 409) {
-        setErrors({ id: error.message });
-        idRef.current?.focus();
-      } else {
-        setSubmitError(error);
-        refocusSubmit.current = true;
-      }
-      setBusy(false);
-    }
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLFormElement>) {
-    // Escape cancels the form instead of closing the whole settings dialog.
-    if (event.key === "Escape" && !busy) {
-      event.stopPropagation();
-      onCancel();
-    }
-  }
 
   return (
     <form

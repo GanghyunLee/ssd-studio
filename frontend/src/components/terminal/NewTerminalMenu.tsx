@@ -1,5 +1,5 @@
 import { Cpu, KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus, Upload } from "lucide-react";
-import { useEffect, useState } from "react";
+import { useEffect, useMemo, useState } from "react";
 import type { Artifact, ArtifactDeployInput, ArtifactDeployResult, Environment, Workspace } from "../../api";
 import { useEnvironments, useRefreshEnvironments } from "../../state/catalog";
 import { useProjects } from "../../state/projects";
@@ -45,10 +45,10 @@ function disabledRow(id: string, label: string): MenuItem {
  */
 function artifactItem(
   artifact: Artifact,
-  environments: readonly Environment[] | undefined,
+  environments: ReadonlyMap<string, Environment> | undefined,
   onRun: (artifact: Artifact) => void,
 ): MenuItem {
-  const environment = environments?.find((item) => item.id === artifact.environment_id);
+  const environment = environments?.get(artifact.environment_id);
   const summary = artifactCommandSummary(artifact);
   let reason: string | null = null;
   if (environments && !environment) reason = `실행 환경이 목록에 없음 · ${artifact.environment_id}`;
@@ -102,11 +102,12 @@ export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRu
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [deployingFrom, setDeployingFrom] = useState<Workspace | null>(null);
   const addingProject = addingTo === null ? null : (projects.data?.find((project) => project.id === addingTo) ?? null);
-  const deployable = (artifacts.data ?? []).filter((artifact) =>
-    artifact.kind === "program" && environments.data?.some(
-      (environment) => environment.id === artifact.environment_id && environment.location !== "remote",
-    ),
-  );
+  const byId = useMemo(() => environments.data && new Map(environments.data.map(env => [env.id, env])),
+    [environments.data]);
+  function canDeploy(artifact: Artifact) {
+    const env = byId?.get(artifact.environment_id);
+    return artifact.kind === "program" && env && env.location !== "remote";
+  }
 
   // The project was unregistered (here or elsewhere) while the dialog was open: close it.
   useEffect(() => {
@@ -122,80 +123,83 @@ export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRu
     );
   }
 
-  const groups = groupEnvironments(environments.data ?? []);
-  const sections: MenuSection[] = groups.filter((group) => group.location !== "remote").map((group) => ({
-    id: group.location,
-    label: group.label,
-    items: group.environments.map((environment) => environmentItem(environment, onOpen, openingWsl.has(environment.id))),
-  }));
-  if (!environments.data && environments.status === "error") {
+  function getSections() {
+    const groups = groupEnvironments(environments.data ?? []);
+    const sections: MenuSection[] = groups.filter((group) => group.location !== "remote").map((group) => ({
+      id: group.location,
+      label: group.label,
+      items: group.environments.map((environment) => environmentItem(environment, onOpen, openingWsl.has(environment.id))),
+    }));
+    if (!environments.data && environments.status === "error") {
+      sections.push({
+        id: "error",
+        items: [
+          {
+            id: "retry",
+            label: "실행 환경을 불러오지 못했습니다",
+            description: "다시 불러오기",
+            icon: <RotateCw size={14} aria-hidden />,
+            onSelect: environments.reload,
+          },
+        ],
+      });
+    } else if (!environments.data) {
+      sections.push({
+        id: "loading",
+        items: [{ id: "loading", label: "실행 환경을 확인하는 중…", disabled: true, onSelect: () => {} }],
+      });
+    }
+    const sshHosts = groups.find((group) => group.location === "remote")?.environments ?? [];
+    const sshItems = sshHosts.map((environment) => environmentItem(environment, onOpen, false, dev));
+    if (environments.data && sshItems.length === 0) {
+      sshItems.push(disabledRow("no-ssh", "등록된 SSH 호스트가 없습니다"));
+    }
+    sshItems.push({
+      id: "add-ssh-host",
+      label: "SSH 호스트 추가…",
+      icon: <SquarePlus size={14} aria-hidden />,
+      onSelect: () => openSettings("ssh-add"),
+    });
+    sections.push({ id: "remote", label: LOCATION_META.remote.label, items: sshItems });
+    if (onVm) sections.push({
+      id: "vm", label: "가상 머신",
+      items: [
+        { id: "vm-open", label: "가상 머신 열기…", icon: <Cpu size={14} aria-hidden />, onSelect: () => onVm(false) },
+        { id: "vm-create", label: "새 가상 머신…", icon: <SquarePlus size={14} aria-hidden />, onSelect: () => onVm(true) },
+      ],
+    });
     sections.push({
-      id: "error",
+      id: "artifacts",
+      label: activeProject ? `실행 파일 · ${activeProject.name}` : "실행 파일",
+      items: artifactItems(),
+    });
+    sections.push({
+      id: "manage",
       items: [
         {
-          id: "retry",
-          label: "실행 환경을 불러오지 못했습니다",
-          description: "다시 불러오기",
-          icon: <RotateCw size={14} aria-hidden />,
-          onSelect: environments.reload,
+          id: "refresh-environments",
+          label: "실행 환경 다시 탐지",
+          description: "새로 설치한 셸·WSL 배포판 찾기",
+          icon: <RefreshCw size={14} aria-hidden />,
+          onSelect: refresh,
+        },
+        {
+          id: "ssh-hosts",
+          label: "SSH 호스트 관리…",
+          icon: <KeyRound size={14} aria-hidden />,
+          onSelect: () => openSettings("ssh"),
         },
       ],
     });
-  } else if (!environments.data) {
-    sections.push({
-      id: "loading",
-      items: [{ id: "loading", label: "실행 환경을 확인하는 중…", disabled: true, onSelect: () => {} }],
-    });
+    return sections;
   }
-  const sshHosts = groups.find((group) => group.location === "remote")?.environments ?? [];
-  const sshItems = sshHosts.map((environment) => environmentItem(environment, onOpen, false, dev));
-  if (environments.data && sshItems.length === 0) {
-    sshItems.push(disabledRow("no-ssh", "등록된 SSH 호스트가 없습니다"));
-  }
-  sshItems.push({
-    id: "add-ssh-host",
-    label: "SSH 호스트 추가…",
-    icon: <SquarePlus size={14} aria-hidden />,
-    onSelect: () => openSettings("ssh-add"),
-  });
-  sections.push({ id: "remote", label: LOCATION_META.remote.label, items: sshItems });
-  if (onVm) sections.push({
-    id: "vm", label: "가상 머신",
-    items: [
-      { id: "vm-open", label: "가상 머신 열기…", icon: <Cpu size={14} aria-hidden />, onSelect: () => onVm(false) },
-      { id: "vm-create", label: "새 가상 머신…", icon: <SquarePlus size={14} aria-hidden />, onSelect: () => onVm(true) },
-    ],
-  });
-  sections.push({
-    id: "artifacts",
-    label: activeProject ? `실행 파일 · ${activeProject.name}` : "실행 파일",
-    items: artifactItems(),
-  });
-  sections.push({
-    id: "manage",
-    items: [
-      {
-        id: "refresh-environments",
-        label: "실행 환경 다시 탐지",
-        description: "새로 설치한 셸·WSL 배포판 찾기",
-        icon: <RefreshCw size={14} aria-hidden />,
-        onSelect: refresh,
-      },
-      {
-        id: "ssh-hosts",
-        label: "SSH 호스트 관리…",
-        icon: <KeyRound size={14} aria-hidden />,
-        onSelect: () => openSettings("ssh"),
-      },
-    ],
-  });
 
   function artifactItems(): MenuItem[] {
     if (!activeProject) return [disabledRow("no-project", "선택된 프로젝트가 없습니다")];
     const items: MenuItem[] = [];
     if (artifacts.data) {
       if (artifacts.data.length === 0) items.push(disabledRow("no-artifacts", "등록된 실행 파일이 없습니다"));
-      for (const artifact of artifacts.data) items.push(artifactItem(artifact, environments.data, onRunArtifact));
+      for (const artifact of artifacts.data) items.push(artifactItem(artifact, byId, onRunArtifact));
     } else if (artifacts.status === "error") {
       items.push({
         id: "artifacts-retry",
@@ -207,7 +211,7 @@ export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRu
     } else {
       items.push(disabledRow("artifacts-loading", "실행 파일 목록을 불러오는 중…"));
     }
-    if (deployable.length > 0 && activeWorkspace) {
+    if (activeWorkspace && artifacts.data?.some(canDeploy)) {
       items.push({
         id: "deploy-artifact",
         label: "복사 후 실행…",
@@ -234,7 +238,7 @@ export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRu
 
   return (
     <>
-      <MenuButton label="새 터미널" className="ss-tabs__new" sections={sections} align="start">
+      <MenuButton label="새 터미널" className="ss-tabs__new" getSections={getSections} align="start">
         <Plus size={16} aria-hidden />
       </MenuButton>
       {openingWsl.size > 0 && (
@@ -255,7 +259,7 @@ export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRu
       )}
       {deployingFrom && (
         <DeployArtifactDialog
-          artifacts={deployable.filter((artifact) => artifact.project_id === deployingFrom.project_id)}
+          artifacts={(artifacts.data ?? []).filter((artifact) => artifact.project_id === deployingFrom.project_id && canDeploy(artifact))}
           workspace={deployingFrom}
           environments={environments.data ?? []}
           onDeploy={onDeployArtifact}

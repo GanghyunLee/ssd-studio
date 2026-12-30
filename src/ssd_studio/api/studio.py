@@ -852,6 +852,25 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     return router
 
 
+async def _first_finished(first: asyncio.Task[object], second: asyncio.Task[object]) -> bool:
+    """Prefer the first task on ties. Join both even if the request itself is cancelled."""
+    try:
+        done, _ = await asyncio.wait((first, second), return_when=asyncio.FIRST_COMPLETED)
+        return first in done
+    finally:
+        first.cancel()
+        second.cancel()
+        await asyncio.gather(first, second, return_exceptions=True)
+
+
+async def _disconnected(request: Request, body_finished: asyncio.Event | None = None) -> None:
+    # Never compete with a streaming upload for request.receive().
+    if body_finished is not None:
+        await body_finished.wait()
+    while (await request.receive())["type"] != "http.disconnect":
+        pass
+
+
 async def _verify_workspaces(
     request: Request,
     projects: ProjectService,
@@ -859,25 +878,15 @@ async def _verify_workspaces(
     workspace_id: str | None,
     discover_checkout: str | None = None,
 ) -> list[Workspace]:
-    async def disconnected() -> None:
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-
     check = asyncio.create_task(
         projects.workspaces(
             project_id, verify_checkout=workspace_id, discover_checkout=discover_checkout
         )
     )
-    monitor = asyncio.create_task(disconnected())
-    try:
-        done, _ = await asyncio.wait({check, monitor}, return_when=asyncio.FIRST_COMPLETED)
-        if check in done:
-            return check.result()
+    monitor = asyncio.create_task(_disconnected(request))
+    if not await _first_finished(check, monitor):
         raise InvalidRequestError("워크트리 확인이 취소되었습니다.")
-    finally:
-        check.cancel()
-        monitor.cancel()
-        await asyncio.gather(check, monitor, return_exceptions=True)
+    return check.result()
 
 
 async def _upload_iso(service: VmService, request: Request, query: VmIsoUploadQuery) -> VmIsoUpload:
@@ -888,29 +897,18 @@ async def _upload_iso(service: VmService, request: Request, query: VmIsoUploadQu
             yield chunk
         body_finished.set()
 
-    async def disconnected() -> None:
-        # 본문을 다 읽은 이후에는 응답을 기다리던 브라우저의 취소도 감지한다.
-        await body_finished.wait()
-        while (await request.receive())["type"] != "http.disconnect":
-            pass
-
     transfer = asyncio.create_task(
         service.upload_iso(
             query.environment_id, query.name, int(query.size), chunks(), query.target_version
         )
     )
-    monitor = asyncio.create_task(disconnected())
+    monitor = asyncio.create_task(_disconnected(request, body_finished))
     try:
-        done, _ = await asyncio.wait({transfer, monitor}, return_when=asyncio.FIRST_COMPLETED)
-        if transfer in done:
-            return transfer.result()
-        raise ClientDisconnect
+        if not await _first_finished(transfer, monitor):
+            raise ClientDisconnect
+        return transfer.result()
     except ClientDisconnect as exc:
         raise InvalidRequestError("ISO 전송이 취소되었습니다.") from exc
-    finally:
-        transfer.cancel()
-        monitor.cancel()
-        await asyncio.gather(transfer, monitor, return_exceptions=True)
 
 
 async def _graphics_from_client(websocket: WebSocket, pipe: ExecPipe) -> int | None:
@@ -937,16 +935,11 @@ async def _relay_graphics(websocket: WebSocket, pipe: ExecPipe) -> int | None:
     incoming = asyncio.create_task(_graphics_from_client(websocket, pipe))
     outgoing = asyncio.create_task(_graphics_to_client(websocket, pipe))
     try:
-        done, _ = await asyncio.wait({incoming, outgoing}, return_when=asyncio.FIRST_COMPLETED)
-        return incoming.result() if incoming in done else outgoing.result()
+        return incoming.result() if await _first_finished(incoming, outgoing) else outgoing.result()
     except (RuntimeError, WebSocketDisconnect):
         return None
     except OSError:
         return 1011
-    finally:
-        incoming.cancel()
-        outgoing.cancel()
-        await asyncio.gather(incoming, outgoing, return_exceptions=True)
 
 
 async def _stream_events(websocket: WebSocket, events: EventBus) -> None:
@@ -960,11 +953,8 @@ async def _stream_events(websocket: WebSocket, events: EventBus) -> None:
         await websocket.accept()
         sender = asyncio.create_task(_forward(websocket, subscription))
         receiver = asyncio.create_task(_drain(websocket))
-        done, pending = await asyncio.wait({sender, receiver}, return_when=asyncio.FIRST_COMPLETED)
-        for task in pending:
-            task.cancel()
-        await asyncio.gather(*pending, return_exceptions=True)
-    if sender in done and not sender.cancelled() and sender.exception() is None:
+        sent = await _first_finished(sender, receiver)
+    if sent and not sender.cancelled() and sender.exception() is None:
         with suppress(RuntimeError, WebSocketDisconnect, OSError):
             await websocket.close(code=1013 if subscription.dropped else 1001)
 

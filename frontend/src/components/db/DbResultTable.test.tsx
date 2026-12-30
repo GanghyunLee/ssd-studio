@@ -1,6 +1,7 @@
 import { render, screen, waitFor } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { afterEach, expect, it, vi } from "vitest";
+import { resultView } from "./dbResultView";
 import { dbResultCsv, DbResultTable } from "./DbResultTable";
 
 const result = { columns: ["=헤더", "text"], rows: [["  +1", "a,\"b\"\n줄"], ["\t=1", null]], truncated: false };
@@ -91,4 +92,14 @@ it("supports a keyboard-only selection and inspection", async () => {
   expect(screen.getByText("2행 × 2열")).toBeVisible();
   await user.keyboard("{Enter}");
   expect(screen.getByRole("dialog")).toHaveTextContent("2행 · text");
+});
+
+it("reuses unchanged rows without mutating the query result used for analysis", () => {
+  const grid = { ...result, rows: [["1", "a"], [null, "b"], ["1.0", "c"], ["2", "d"]] };
+  const original = grid.rows.slice();
+  expect(resultView(grid, {}, null, null).rows).toBe(grid.rows);
+  const view = resultView(grid, {}, null, { column: 0, direction: -1 });
+  expect(view.rows).toEqual([original[3], original[0], original[2], original[1]]);
+  expect(view.rows[0]).toBe(original[3]);
+  expect(grid.rows).toEqual(original);
 });
