@@ -858,29 +858,32 @@ async def _run_bounded_git(
             stdout, stderr = await asyncio.shield(capture)
             returncode = await process.wait()
     finally:
-        if ref_receipt is not None and ref_receipt.submitted and not capture.done():
-            with suppress(TimeoutError):
-                await asyncio.wait_for(asyncio.shield(capture), 2)
-        if before_ref_commit is not None and not capture.done():
-            capture.cancel()
         try:
-            if process.returncode is None:
-                await asyncio.to_thread(tree.kill)
+            # A malformed late response can also raise during this grace period.
+            if ref_receipt is not None and ref_receipt.submitted and not capture.done():
+                with suppress(TimeoutError):
+                    await asyncio.wait_for(asyncio.shield(capture), 2)
         finally:
-            # Git may have exited while an SSH helper still owns the pipes.
-            tree.close()
-            if before_ref_commit is not None:
-                # The checkout callback can have its own Git process to stop before rollback.
-                await asyncio.gather(capture, return_exceptions=True)
+            if before_ref_commit is not None and not capture.done():
+                capture.cancel()
             try:
-                await asyncio.wait_for(
-                    asyncio.gather(capture, process.wait(), return_exceptions=True), 2
-                )
-            except TimeoutError:
-                # asyncio.Process has no public close method for its read pipes.
-                transport = getattr(process, "_transport", None)
-                if transport is not None:
-                    transport.close()
+                if process.returncode is None:
+                    await asyncio.to_thread(tree.kill)
+            finally:
+                # Git may have exited while an SSH helper still owns the pipes.
+                tree.close()
+                if before_ref_commit is not None:
+                    # The checkout callback can have its own Git process to stop before rollback.
+                    await asyncio.gather(capture, return_exceptions=True)
+                try:
+                    await asyncio.wait_for(
+                        asyncio.gather(capture, process.wait(), return_exceptions=True), 2
+                    )
+                except TimeoutError:
+                    # asyncio.Process has no public close method for its read pipes.
+                    transport = getattr(process, "_transport", None)
+                    if transport is not None:
+                        transport.close()
     if len(stdout) > limit:
         if not truncate_output:
             raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
