@@ -11,9 +11,8 @@ import { useShell } from "../layout/shellContext";
 import { EnvironmentBadge } from "../terminal/environment";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
-import { Badge, EmptyState, InlineError } from "../ui/Feedback";
-import { LoadingBlock } from "../ui/Spinner";
-import { SettingsHeader } from "./settingsCommon";
+import { Badge, EmptyState } from "../ui/Feedback";
+import { SettingsHeader, SettingsListStatus } from "./settingsCommon";
 
 type Editing = { artifact: Artifact | null } | null;
 
@@ -64,13 +63,7 @@ export function ArtifactsSettings() {
         }
       />
 
-      {artifacts.status === "loading" && <LoadingBlock>실행 파일 목록을 불러오는 중…</LoadingBlock>}
-      {artifacts.status === "error" && (
-        <InlineError title="실행 파일 목록을 불러오지 못했습니다" error={artifacts.error} onRetry={artifacts.reload} />
-      )}
-      {artifacts.status === "ready" && artifacts.error !== null && (
-        <InlineError title="목록을 새로 고치지 못했습니다" error={artifacts.error} onRetry={artifacts.reload} />
-      )}
+      <SettingsListStatus resource={artifacts} loading="실행 파일 목록을 불러오는 중…" failure="실행 파일 목록을 불러오지 못했습니다" />
       {artifacts.status === "ready" && list.length === 0 && (
         <EmptyState
           compact

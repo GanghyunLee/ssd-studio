@@ -226,6 +226,24 @@ it("requires fresh consent for incomplete recordings after each input or file re
   });
 });
 
+it("keeps the draft unchanged and skips conversion for observation-only traces", async () => {
+  const { user, calls } = setup({});
+  await user.click(await button("SSD 프로파일 관리"));
+  await user.click(await button("규칙 보기"));
+  await user.click(await button("프로파일 편집"));
+  const label = "응답 규칙 (JSON 배열)";
+  const draft = screen.getByLabelText<HTMLTextAreaElement>(label).value;
+  await user.click(await button("외부 명령 기록 추가"));
+  const observations = [{ ...command, count: 1, status: 0, result: 0 }];
+  fireEvent.change(screen.getByLabelText("외부 명령 기록 (JSON 배열)"), {
+    target: { value: JSON.stringify({ entries: [], observations }) },
+  });
+  await user.click(await button("규칙으로 변환해 추가"));
+  expect(await screen.findByText(/관찰 전용 명령 1종/)).toBeVisible();
+  expect(screen.getByLabelText(label)).toHaveValue(draft);
+  expect(calls.some((call) => call.method === "POST")).toBe(false);
+});
+
 it("rejects malformed loss counters before sending any trace entries", async () => {
   const { user, calls } = setup({});
   await user.click(await button("SSD 프로파일 관리"));

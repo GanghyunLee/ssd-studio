@@ -165,9 +165,10 @@ class ArtifactService:
         return self._state.artifacts(project_id)
 
     def get(self, project_id: str, artifact_id: str) -> Artifact:
-        for artifact in self.list(project_id):
-            if artifact.id == artifact_id:
-                return artifact
+        self._projects.get(project_id)
+        artifact = self._state.artifact(project_id, artifact_id)
+        if artifact is not None:
+            return artifact
         raise NotFoundError(f"산출물을 찾을 수 없다: {artifact_id}")
 
     def create(self, project_id: str, spec: ArtifactSpec) -> Artifact:
@@ -294,9 +295,9 @@ class ArtifactService:
     # --- 내부 ---
 
     async def _workspace_path(self, project_id: str, workspace_id: str) -> str:
-        for workspace in await self._projects.workspaces(project_id):
-            if workspace.id == workspace_id:
-                return workspace.path
+        workspace = await self._projects.find_workspace(project_id, workspace_id)
+        if workspace is not None:
+            return workspace.path
         raise InvalidRequestError(f"이 프로젝트의 Workspace가 아니다: {workspace_id}")
 
     def _program_path(

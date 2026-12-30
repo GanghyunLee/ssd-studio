@@ -184,7 +184,7 @@ export function AppShell() {
     setEdgeSuggestion({ scope, url });
   }
 
-  function openFile(path: string) {
+  const openFile = useCallback((path: string) => {
     if (!scope || !activeProject || !activeWorkspace) return;
     setFiles((previous) => {
       const current = previous.get(scope);
@@ -197,7 +197,7 @@ export function AppShell() {
       });
     });
     setOpened({ scope, view: "file" });
-  }
+  }, [scope, activeProject, activeWorkspace]);
 
   function closeFile(editorScope: string, group: WorkspaceFileTabs, path: string) {
     const index = group.paths.indexOf(path);

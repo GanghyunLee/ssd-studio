@@ -154,13 +154,16 @@ Agent Tool ───────────┘            (StudioServices)
 ```
 
 - **Service API(`services/`)가 유일한 기능 구현부다.** REST 라우터와 Agent Tool은 얇은 어댑터다.
-- `api/studio.py`는 SSD 프로파일(`api/profiles.py`)과 VM(`api/vms.py`) 라우터를 같은 인증 범위에 포함한다. 요청 검증 기본형과 연결 종료·작업 취소 처리는 `api/common.py`에서 공유한다.
+- `api/studio.py`는 Workspace 파일·Git·변경분 검토(`api/workspace.py`), SSD 프로파일(`api/profiles.py`)과 VM(`api/vms.py`) 라우터를 같은 인증 범위에 포함한다. 요청 검증 기본형과 연결 종료·작업 취소 처리는 `api/common.py`에서 공유한다.
 - 프런트엔드의 `api/studio.ts`는 공통 HTTP 클라이언트로 `api/db.ts`와 `api/excel.ts`의 요청을 구성한다. 화면은 기존 `StudioApi`와 같은 타입 경로를 사용한다.
 - 부트스트랩과 에이전트 프롬프트는 `models.Features`의 기능 플래그를 함께 사용한다.
 - `services/`, `terminal/`, `safety/`는 `agent_*` 패키지와 FastAPI를 import하지 않는다. 터미널·장치·VM 기능이 특정 LLM/Agent SDK에 묶이지 않게 하기 위함이다. 테스트로 강제한다.
 - `sds` CLI는 현재 서버의 터미널 세션과 프로젝트·환경·디스크 목록을 조회한다(4.1).
 
 프런트엔드의 공유 상태와 요청 처리
+
+- 파일 트리는 행마다 네이티브 이벤트 리스너를 등록하지 않고 React 이벤트로 포인터와 키보드 메뉴를 연다. 경로 작업은 열린 메뉴에서만 구성한다.
+- 설정의 실행 환경·SSH 호스트·Provider·실행 파일 목록은 최초 로딩과 새로고침 오류 표시를 공유한다.
 
 - `CatalogProvider`의 실행 환경과 에이전트 제공자 목록은 각각 구독한다. `EventsProvider`는 이벤트 구독과 소켓 연결 상태를 분리하며 첫 연결과 재연결에서 목록을 다시 동기화한다.
 - `TerminalDiskDock`이 활성 셸의 디스크 목록과 허용 설정을 관리한다. 목록 버전과 수동 새로고침 중의 선택 잠금은 서버의 `machine_of` 단위로 공유한다. 로컬 셸끼리는 공유하고 WSL과 SSH는 각각 환경 ID로 구분한다. 터미널과 PC 대시보드는 같은 연결에서 겹친 조회 중 더 높은 서버 버전을 우선한다. 재연결 후에는 버전을 새로 비교한다. 터미널에서 진행 중이던 수동 조회는 해당 PC를 표시할 때 `refresh=true`로 서버의 검사 결과를 다시 기다린 후 선택을 허용한다.
@@ -176,8 +179,8 @@ Agent Tool ───────────┘            (StudioServices)
 
 | 서비스 | 책임 |
 |---|---|
-| `StateStore` | `studio.json` 원자적 읽기/쓰기. `snapshot()`은 전체 상태를 복사한다. 서비스별 조회는 잠금 안에서 필요한 항목만 깊은 복사한다. DB 소스와 복원 탭은 `db_catalog()`로 같은 시점에 읽는다. 변경은 `update()`로만 저장한다. |
-| `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
+| `StateStore` | `studio.json` 원자적 읽기/쓰기. `snapshot()`은 전체 상태를 복사한다. 서비스별 조회는 잠금 안에서 필요한 항목만 깊은 복사한다. 프로젝트·SSH 호스트·산출물 단건 조회는 일치한 항목만 복사한다. DB 소스와 복원 탭은 `db_catalog()`로 같은 시점에 읽는다. 변경은 `update()`로만 저장한다. |
+| `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, 파일·산출물용 `find_workspace(project_id, workspace_id)` 단건 조회(하위 폴더 매핑을 다시 확인하고 현재 목록에 일치하는 ID가 없으면 None), Worktree 추가/제거 |
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
 | `TerminalService` | 터미널 세션 생성/조회/종료, 출력 버퍼, 입력 중재, 공유 명령 실행, 터미널별 허용 디스크 지정 |
@@ -590,6 +593,7 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - SMART 경고 바이트에는 수집한 경고와 가상 컨트롤러의 현재 경고를 OR로 합산한다. 프로파일에서 지원하지 않는 Doorbell Buffer Config는 Identify Controller와 Command Effects에서 지원 표시를 지운다.
 
 - 사용자 전용 SSH Linux 수집은 같은 /devices와 /capture에 `environment_id=ssh:…`, `connection_version`을 함께 지정한다(조회는 쿼리, 수집은 본문). 둘 다 생략하면 기존 로컬 수집이다. POSIX SSH 대상과 접속 지문을 확인하고, 원격 Python 3 고정 스크립트로 같은 읽기 전용 항목만 가져온다. 선택 ID는 대상과 장치에 귀속한다. Studio가 권한을 올리지 않는다.
+- `SsdTraceDialog`가 외부 기록 입력·누락 확인·변환 요청을 관리한다. 프로파일 편집기는 변환에 성공한 결과만 반영한다. 관찰 전용 기록은 편집 중인 규칙을 그대로 둔다.
 - `--allow-incomplete`로 변환한 파일에는 `dropped`와 `missed`를 보존한다. 누락이 있으면 사용자에게 두 수치를 표시하고 해당 가져오기에서 명시적으로 동의한 뒤에만 병합한다. /trace는 두 수치(생략 시 각각 0) 중 하나라도 양수이면 `accept_incomplete:true`를 요구한다. 이미 한도 초과가 확인된 SSH 수집은 스냅샷을 읽기 전에 중단하고 별도 파일 변환을 안내한다.
 - /trace는 기본적으로 중복을 거절한다. 선택 값 `latest:true`에서는 완료 순으로 받은 유효한 항목 중 같은 명령 키의 마지막 응답을 남긴 뒤 프로파일 한도를 검사한다. latest 모드 입력은 16384건, 기본 모드는 128건이며 원시 버퍼 합계 32 MiB까지다. 외부 수집기는 동일 장치별로 나눠 기존 entries JSON을 출력한다. I/O 데이터와 누락된 응답은 규칙에 포함하지 않는다.
 - 관리 큐 Vendor Specific opcode 0xc0~0xff 중 하위 두 비트가 0(전송 없음), 1(Send), 2(Receive)인 규칙을 추가한다. CDW10~15 원문과 전송 길이를 사용한다. 수집 기록은 buffer 길이를 사용하므로 실패한 Receive의 요청 길이는 별도 `length`(바이트)가 필요하다. 양방향 전송은 제외한다. 규칙·재생 결과에 선택적 `result`(CQE DW0, uint32, 기본 0)를 둔다. Vendor 또는 0이 아닌 result가 있거나 기존 한도(128개·1 MiB)를 넘으면 SSDFDR02를 쓰며 기존 56바이트 헤더 뒤에 규칙별 uint32 result를 추가한다. 그 밖에는 SSDFDR01을 유지한다.
@@ -1503,6 +1507,7 @@ Workspace·제공자별로 마지막에 반영한 요청이나 삭제보다 앞�
 오른쪽은 변경 파일·커밋과 브랜치 목록으로 나누며 높이를 조절할 수 있다. 브랜치 목록은
 이력에 표시되지 않은 브랜치도 검색하며, 이름을 선택하면 커밋을 열고 전환·추적은 별도로 확인한다.
 상단의 현재 브랜치를 누르면 브랜치 검색으로 이동한다. 에이전트는 연결하지 않는다.
+커밋 메시지 초안은 같은 Workspace 안에서 저장소 경로와 브랜치별로 유지한다. 입력 폼만 초안을 구독하며 커밋·수정 성공 시 해당 초안을 지운다. 변경 파일과 서브모듈 탭은 같은 상태에서 계산한 경로별 스테이징·모듈 정보를 공유한다.
 Dev·SSD의 9.7 검토는 유지한다. 하위 폴더를 등록했어도 Git 작업 범위는 해당 Worktree 전체다.
 
 브라우저 인증 전용 `/api/studio/projects/{project_id}/workspaces/{workspace_id}/git` 아래에 다음을 둔다.

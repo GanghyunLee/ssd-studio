@@ -11,8 +11,7 @@ import {
 } from "../terminal/environment";
 import { Button } from "../ui/Button";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
-import { LoadingBlock } from "../ui/Spinner";
-import { SettingsHeader, SettingsNotice, useDevStudio } from "./settingsCommon";
+import { SettingsHeader, SettingsListStatus, SettingsNotice, useDevStudio } from "./settingsCommon";
 
 export function EnvironmentsSettings() {
   const dev = useDevStudio();
@@ -59,13 +58,7 @@ export function EnvironmentsSettings() {
         <InlineError title="실행 환경을 다시 탐지하지 못했습니다" error={refreshError} onRetry={() => void refresh()} />
       )}
 
-      {environments.status === "loading" && <LoadingBlock>실행 환경을 불러오는 중…</LoadingBlock>}
-      {environments.status === "error" && (
-        <InlineError title="실행 환경을 불러오지 못했습니다" error={environments.error} onRetry={environments.reload} />
-      )}
-      {environments.status === "ready" && environments.error !== null && (
-        <InlineError title="목록을 새로 고치지 못했습니다" error={environments.error} onRetry={environments.reload} />
-      )}
+      <SettingsListStatus resource={environments} loading="실행 환경을 불러오는 중…" failure="실행 환경을 불러오지 못했습니다" />
       {environments.status === "ready" && groups.length === 0 && (
         <EmptyState
           compact

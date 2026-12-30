@@ -17,7 +17,8 @@ function graph(commits: GitCommit[]) {
   let tips: string[] = [];
   return commits.map((commit) => {
     const incoming = tips;
-    const lane = incoming.includes(commit.oid) ? incoming.indexOf(commit.oid) : incoming.length;
+    const current = incoming.indexOf(commit.oid);
+    const lane = current < 0 ? incoming.length : current;
     tips = incoming.filter((oid) => oid !== commit.oid);
     const added = commit.parents.filter((oid) => !tips.includes(oid));
     tips.splice(lane, 0, ...added);
@@ -53,8 +54,12 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
     }
     return map;
   }, [state.refs, state.branch]);
-  const filtered = state.commits.map((c, i) => ({ c, i, refs: labels.get(c.oid) ?? [] })).filter(({ c, refs }) =>
-    [c.subject, c.author, c.oid, ...refs.map((ref) => ref.name)].join(" ").toLowerCase().includes(query.toLowerCase()));
+  const filtered = useMemo(() => {
+    const term = query.toLowerCase();
+    const commits = state.commits.map((c, i) => ({ c, i, refs: labels.get(c.oid) ?? [] }));
+    return term ? commits.filter(({ c, refs }) =>
+      [c.subject, c.author, c.oid, ...refs.map((ref) => ref.name)].join(" ").toLowerCase().includes(term)) : commits;
+  }, [state.commits, labels, query]);
   return <div className="gs-list">
     <input className="gs-filter" type="search" placeholder="커밋 필터 · 메시지, 작성자, 참조, SHA" title="불러온 커밋에서 검색"
       aria-label="커밋 검색" value={query} onChange={(e) => setQuery(e.target.value)} />
@@ -122,7 +127,7 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
       (e) => setError(e),
     );
   }, [api, id, project_id, repo, kind, path, oid, cache, cacheKey, busy, data, retry]);
-  const lines = data?.patch.split("\n") ?? [];
+  const lines = useMemo(() => data?.patch.split("\n", 10001) ?? [], [data]);
   let hunkIndex = 0;
   let oldLine = 0;
   let newLine = 0;

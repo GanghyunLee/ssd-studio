@@ -110,6 +110,14 @@ class StateStore:
         with self._lock:
             return deepcopy(self._state.projects)
 
+    def project(self, project_id: str) -> StoredProject | None:
+        with self._lock:
+            return next((deepcopy(p) for p in self._state.projects if p.id == project_id), None)
+
+    def ssh_host(self, host_id: str) -> SshHost | None:
+        with self._lock:
+            return next((deepcopy(h) for h in self._state.ssh_hosts if h.id == host_id), None)
+
     def ssh_hosts(self) -> list[SshHost]:
         with self._lock:
             return deepcopy(self._state.ssh_hosts)
@@ -117,6 +125,13 @@ class StateStore:
     def artifacts(self, project_id: str) -> list[Artifact]:
         with self._lock:
             return [deepcopy(a) for a in self._state.artifacts if a.project_id == project_id]
+
+    def artifact(self, project_id: str, artifact_id: str) -> Artifact | None:
+        with self._lock:
+            for artifact in self._state.artifacts:
+                if artifact.project_id == project_id and artifact.id == artifact_id:
+                    return deepcopy(artifact)
+            return None
 
     def review_comments(self, project_id: str, workspace_id: str) -> list[StoredReviewComment]:
         with self._lock:

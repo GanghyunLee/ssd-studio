@@ -12,7 +12,7 @@ export function useUsageStatus<T>(
     const controller = new AbortController();
     let pending = false;
     const refresh = async () => {
-      if (pending) return;
+      if (pending || controller.signal.aborted) return;
       pending = true;
       try {
         const value = await read(controller.signal);
@@ -24,7 +24,8 @@ export function useUsageStatus<T>(
       }
     };
 
-    void refresh();
+    // Skip the initial read when StrictMode immediately cleans up this effect.
+    queueMicrotask(refresh);
     const timer = window.setInterval(refresh, interval);
     window.addEventListener("focus", refresh);
     return () => {

@@ -55,6 +55,13 @@ def test_scoped_reads_copy_only_requested_data(state: StateStore, monkeypatch) -
     state.update(populate)
     expected = state.snapshot()
 
+    project = state.project("a")
+    host = state.ssh_host("h")
+    artifact = state.artifact("a", "run")
+    assert project and host and artifact
+    project.name = host.name = "edited"
+    artifact.args.append("edited")
+
     def unexpected_copy(*args, **kwargs):
         pytest.fail("unrelated data was copied")
 
@@ -74,6 +81,9 @@ def test_scoped_reads_copy_only_requested_data(state: StateStore, monkeypatch) -
         assert state.vm_disk_endpoints() == set()
         patch.setattr(Artifact, "__deepcopy__", unexpected_copy)
         assert state.artifacts("b") == []
+        assert state.artifact("b", "run") is None
+        assert state.project("missing") is None
+        assert state.ssh_host("missing") is None
     assert state.snapshot() == expected
 
 

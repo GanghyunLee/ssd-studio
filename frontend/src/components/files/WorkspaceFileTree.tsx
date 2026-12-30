@@ -1,12 +1,12 @@
 import { ChevronRight, File, Folder, FolderOpen, Link2Off, RotateCw } from "lucide-react";
-import { useEffect, useId, useMemo, useRef, useState } from "react";
+import { memo, useEffect, useId, useMemo, useRef, useState } from "react";
 import type { Workspace, WorkspaceFileEntry, WorkspaceFileGitStatus } from "../../api";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { basename } from "../paths";
 import { IconButton } from "../ui/Button";
 import { EmptyState, InlineError } from "../ui/Feedback";
-import { ContextMenu } from "../ui/Menu";
+import { contextMenuHandlers, MenuPopover, type MenuPoint } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
 import { usePathMenuSections } from "../usePathMenuSections";
 
@@ -120,7 +120,11 @@ function DirectoryContents({ path, ...props }: DirectoryProps & { path: string }
         <>
           {data.entries.length === 0 && <p className="ss-file-tree__notice">빈 폴더</p>}
           <ul>
-            {data.entries.map((entry) => <TreeEntry key={entry.path} entry={entry} {...props} />)}
+            {data.entries.map((entry) => {
+              const selected = props.selectedPath;
+              const inRow = entry.kind === "directory" ? selected?.startsWith(entry.path + "/") : selected === entry.path;
+              return <TreeEntry key={entry.kind + ":" + entry.path} entry={entry} {...props} selectedPath={inRow ? selected : null} />;
+            })}
           </ul>
           {data.truncated && <p className="ss-file-tree__notice">처음 5,000개만 표시</p>}
         </>
@@ -129,18 +133,13 @@ function DirectoryContents({ path, ...props }: DirectoryProps & { path: string }
   );
 }
 
-function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileEntry }) {
-  const [expanded, setExpanded] = useState(false);
-  const [visited, setVisited] = useState(false);
+const TreeEntry = memo(function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileEntry }) {
+  const [expanded, setExpanded] = useState<boolean | null>(null);
+  const [point, setPoint] = useState<MenuPoint | null>(null);
   const childrenId = useId();
   const rowRef = useRef<HTMLButtonElement>(null);
   const directory = entry.kind === "directory";
   const unsupported = entry.kind === "unsupported";
-  const { workspace } = props;
-  const getPathSections = usePathMenuSections({
-    projectId: workspace.project_id, workspaceId: workspace.id, root: workspace.path,
-    path: entry.path, available: !unsupported,
-  });
   const rowStyle = { paddingInlineStart: `min(${8 + props.depth * 16}px, 35%)` };
   const gitStatus = props.changes.get(entry.path) ?? (props.changedFolders.has(entry.path) ? "descendants" : undefined);
   const badge = gitStatus ? gitBadges[gitStatus] : undefined;
@@ -149,7 +148,6 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
 
   function activate() {
     if (directory) {
-      setVisited(true);
       setExpanded(!expanded);
     } else if (!unsupported) {
       props.onOpen(entry.path);
@@ -160,11 +158,11 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
   const FileIcon = unsupported ? Link2Off : File;
   return (
     <li>
-      <button ref={rowRef} type="button"
+      <button ref={rowRef} type="button" {...contextMenuHandlers(setPoint)}
         className={directory ? "ss-file-tree__row" : "ss-file-tree__row ss-file-tree__row--file"}
         style={rowStyle}
         data-git-status={gitStatus} aria-description={badge?.label}
-        aria-expanded={directory ? expanded : undefined} aria-controls={visited ? childrenId : undefined}
+        aria-expanded={directory ? !!expanded : undefined} aria-controls={expanded !== null ? childrenId : undefined}
         aria-current={!directory && props.selectedPath === entry.path ? "true" : undefined}
         aria-disabled={unsupported || undefined}
         title={unsupported ? `${label} · 열 수 없는 항목` : label} onClick={activate}>
@@ -177,12 +175,33 @@ function TreeEntry({ entry, ...props }: DirectoryProps & { entry: WorkspaceFileE
         <span className="ss-truncate">{entry.name}</span>
         {decoration}
       </button>
-      <ContextMenu label={`${entry.path} 작업`} anchor={rowRef} getSections={getPathSections} />
-      {visited && (
+      {point && <FileMenu workspace={props.workspace} entry={entry} point={point} anchor={rowRef} onClose={() => setPoint(null)} />}
+      {expanded !== null && (
         <div id={childrenId} hidden={!expanded}>
           <DirectoryContents {...props} path={entry.path} depth={props.depth + 1} />
         </div>
       )}
     </li>
+  );
+});
+
+function FileMenu({ workspace, entry, point, anchor, onClose }: {
+  workspace: Workspace;
+  entry: WorkspaceFileEntry;
+  point: MenuPoint;
+  anchor: React.RefObject<HTMLButtonElement | null>;
+  onClose: () => void;
+}) {
+  const id = useId();
+  const getPathSections = usePathMenuSections({
+    projectId: workspace.project_id, workspaceId: workspace.id, root: workspace.path,
+    path: entry.path, available: entry.kind !== "unsupported",
+  });
+  return (
+    <MenuPopover id={id} label={`${entry.path} 작업`} anchor={anchor} point={point} sections={getPathSections()}
+      align="start" emptyText="항목이 없습니다." onClose={(refocus) => {
+        onClose();
+        if (refocus) anchor.current?.focus();
+      }} />
   );
 }

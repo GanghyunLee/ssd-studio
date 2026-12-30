@@ -2,6 +2,7 @@ import { useState, type Ref } from "react";
 import { Boxes, Check, Ellipsis, GitBranch, GitMerge, Plus, Settings, Tag } from "lucide-react";
 import type { DiffSelection, GitStatus } from "../../api/git";
 import { Button, IconButton } from "../ui/Button";
+import type { ChangeIndex } from "./GitChanges";
 import type { Run } from "./GitActions";
 
 interface Props {
@@ -117,10 +118,11 @@ export function Stashes({ state, ask, select, busy }: Props) {
   </div>;
 }
 
-export function Submodules({ state, ask, run, enter, busy, select }: Props & { run: Run; enter: (path: string) => void }) {
+export function Submodules({ state, changes, ask, run, enter, busy, select }: Props & {
+  run: Run; enter: (path: string) => void; changes: ChangeIndex;
+}) {
   const [changedOnly, setChangedOnly] = useState(false);
-  const stagedPaths = new Set(state.files.filter((f) => f.staged).map((f) => f.path));
-  const modules = state.modules.filter((m) => !changedOnly || m.dirty || m.head !== m.index || stagedPaths.has(m.path));
+  const modules = changedOnly ? changes.changed : state.modules;
   const pointers = modules.filter((m) => m.head && m.head !== m.index).length;
   return <div className="gs-list">
     <div className="gs-bar">
@@ -134,7 +136,7 @@ export function Submodules({ state, ask, run, enter, busy, select }: Props & { r
       {!modules.length && <div className="gs-empty">{changedOnly ? "변경된 서브모듈 없음" : "등록된 서브모듈 없음"}</div>}
       {modules.map((m) => {
         const changed = !!m.head && m.head !== m.index;
-        const staged = stagedPaths.has(m.path);
+        const staged = changes.stagedPaths.has(m.path);
         return <section key={m.path} className="gs-module">
           <div className="gs-row">
             <button className="gs-pick" title={m.path} disabled={!m.head || busy} onClick={() => enter(m.path)}>

@@ -1,6 +1,6 @@
-import { useMemo, useState } from "react";
+import { useCallback, useMemo, useState } from "react";
 import { ApiError } from "../../api";
-import type { SsdCollection, SsdObservation, SsdCommand, SsdProfile, SsdProfileSummary, SsdReplay, SsdRule, SsdTraceEntry } from "../../api";
+import type { SsdCollection, SsdCommand, SsdProfile, SsdProfileSummary, SsdReplay, SsdRule } from "../../api";
 import { useBootstrap, useEnvironments } from "../../state/catalog";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
@@ -12,22 +12,16 @@ import { LoadingBlock } from "../ui/Spinner";
 
 import { Observations, SsdCollector } from "./SsdCollector";
 import { SsdPager } from "./SsdPager";
+import { originalSerial, parseJson, ruleDraft, ruleText } from "./ssdProfileJson";
+import { SsdTraceDialog, type TraceImport } from "./SsdTraceDialog";
 import { SsdVendorEditor } from "./SsdVendorEditor";
 
-const MIB = 1024 ** 2;
 const RULE_PAGE = 32;
 const HEX_PAGE_BYTES = 4096;
 
 const EXAMPLE: SsdRule = {
   opcode: 2, nsid: 4294967295, cdw: [2, 0, 0, 0, 0, 0], offset: 0, length: 4,
   payload: "", status: 0, data: "002c0100",
-};
-
-const TRACE_EXAMPLE: SsdTraceEntry = {
-  // Security Send, CID 1, CDW11 = 2. The CQE reports success with phase bit 1.
-  sqe: "81000100" + "00".repeat(40) + "02000000" + "00".repeat(16),
-  cqe: "00".repeat(12) + "01000100",
-  buffer: "1122",
 };
 
 const OPERATIONS: Record<number, string> = {
@@ -37,58 +31,12 @@ const OPERATIONS: Record<number, string> = {
 const SOURCES = { captured: "장치 수집", defined: "직접 정의" };
 const ACTIONS = { respond: "규칙 응답", emulate: "QEMU 기본 처리", abort: "명령 중단 (Abort)" };
 
-function originalSerial(rules: SsdRule[] | null) {
-  const identify = rules?.find((r) => r?.opcode === 6 && r.nsid === 0 && r.status === 0 &&
-    Array.isArray(r.cdw) && r.cdw[0] === 1 && r.cdw.slice(1).every((v) => v === 0));
-  if (typeof identify?.data !== "string") return "SSD-STUDIO-FROZEN";
-  const hex = identify.data.slice(8, 48);
-  if (!/^[0-9a-f]{40}$/i.test(hex)) return "";
-  return hex.replace(/../g, (byte) => String.fromCharCode(parseInt(byte, 16))).replace(/[^ -~]/g, "").trimEnd();
-}
-
 type View =
   | { page: "list" | "capture" | "remote" }
   | { page: "open"; id: string }
   | { page: "delete"; profile: SsdProfileSummary }
   | { page: "edit"; profile?: SsdProfile }
   | { page: "detail"; profile: SsdProfile };
-
-function parseJson(text: string) {
-  try {
-    return JSON.parse(text);
-  } catch {
-    throw new Error("JSON 형식을 확인하세요. 키와 문자열은 큰따옴표로 감싸세요.");
-  }
-}
-
-function traceData(text: string): { entries: SsdTraceEntry[]; observations: SsdObservation[]; dropped: number; missed: number } {
-  const source = text.trim();
-  const parsed = source.startsWith("[") || /"entries"\s*:/.test(source)
-    ? parseJson(source) : source.split(/\r?\n/).filter((line) => line.trim()).map(parseJson);
-  const entries = Array.isArray(parsed) ? parsed : parsed?.entries;
-  const observations = parsed?.observations ?? [];
-  const { dropped = 0, missed = 0 } = parsed ?? {};
-  if (![dropped, missed].every((n) => Number.isSafeInteger(n) && n >= 0)) {
-    throw new Error("dropped와 missed는 0 이상의 정수여야 합니다.");
-  }
-  if (!Array.isArray(observations) || observations.length > 16384 || !observations.every((o) =>
-    o && [o.opcode, o.nsid, o.count, o.status, o.result].every(Number.isSafeInteger) &&
-    Array.isArray(o.cdw) && o.cdw.length === 6 && o.cdw.every(Number.isSafeInteger))) {
-    throw new Error("관찰 전용 명령의 형식과 개수를 확인하세요.");
-  }
-  if (!Array.isArray(entries) || (!entries.length && !observations.length) || entries.length + observations.length > 16384) {
-    throw new Error("한 장치에서 수집한 명령 기록 1~16,384개를 입력하세요.");
-  }
-  let total = 0;
-  for (const entry of entries) {
-    if (typeof entry?.buffer !== "string") throw new Error("각 명령의 buffer를 확인하세요.");
-    total += entry.buffer.length;
-    if (entry.buffer.length > 2 * MIB || total > 2 * 32 * MIB) {
-      throw new Error("명령당 버퍼는 1 MiB 이하, 기록 전체는 32 MiB 이하여야 합니다.");
-    }
-  }
-  return { entries, observations, dropped, missed };
-}
 
 function commandText({ opcode, nsid, cdw, offset, length, payload }: SsdRule, state = 0) {
   const input = payload.length > 2 * HEX_PAGE_BYTES ? undefined : payload;
@@ -225,55 +173,22 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
   const serialError = serial && (!/^[ -~]{1,20}$/.test(serial) || !serial.trim())
     ? "일련번호는 공백만으로 구성할 수 없습니다. 출력 가능한 ASCII 문자 1~20자를 입력하세요." : null;
   const [rules, setRules] = useState<SsdRule[] | string>(() => profile?.rules ?? "");
-  const [trace, setTraceText] = useState<string | null>(null);
-  const [accepted, setAccepted] = useState(false);
-  function setTrace(text: string | null) {
-    setAccepted(false);
-    setTraceText(text);
-  }
-  const parsedTrace = useMemo(() => {
-    if (!trace?.trim()) return null;
-    try {
-      return { data: traceData(trace) };
-    } catch (error) {
-      return { error };
-    }
-  }, [trace]);
-  const loss = parsedTrace?.data && (parsedTrace.data.dropped || parsedTrace.data.missed)
-    ? { dropped: parsedTrace.data.dropped, missed: parsedTrace.data.missed } : null;
-  const [added, setAdded] = useState(0);
-  const [preserved, setPreserved] = useState(0);
+  const [importing, setImporting] = useState<"ssh" | "trace" | null>(null);
+  const [summary, setSummary] = useState({
+    added: 0, preserved: 0, observations: [] as SsdCollection["observations"], counts: "",
+  });
+  const { added, preserved, observations, counts } = summary;
   const [showLarge, setShowLarge] = useState(false);
-  const [collecting, setCollecting] = useState(false);
-  const [observations, setObservations] = useState<SsdObservation[]>([]);
-  const [counts, setCounts] = useState("");
-  const draft = useMemo(() => {
-    if (typeof rules !== "string") return rules;
-    try {
-      const parsed = rules.trim() ? JSON.parse(rules) : [];
-      return Array.isArray(parsed) ? parsed as SsdRule[] : null;
-    } catch {
-      return null;
-    }
-  }, [rules]);
-  // Avoid serializing and reparsing a full 64 MiB profile just to change its name.
-  const editorText = useMemo(() => {
-    if (typeof rules === "string") return rules;
-    if (!showLarge) {
-      if (rules.length > 1024) return null;
-      let size = 0;
-      for (const rule of rules) {
-        if (typeof rule?.payload === "string") size += rule.payload.length;
-        if (typeof rule?.data === "string") size += rule.data.length;
-        if (size > MIB) return null;
-      }
-    }
-    return JSON.stringify(rules, null, 2);
-  }, [rules, showLarge]);
+  const { draft, hasRules, placeholder, hasVendor } = useMemo(() => ruleDraft(rules), [rules]);
+  const editorText = useMemo(() => ruleText(rules, showLarge), [rules, showLarge]);
+  const updateVendor = useCallback((updated: SsdRule[]) => {
+    setRules(updated);
+    setShowLarge(false);
+    setSummary((previous) => ({ ...previous, added: 0 }));
+  }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
   const selected = inventory.data?.devices.find((d) => d.id === deviceId);
-  const hasRules = typeof rules === "string" ? !!rules.trim() : !!rules.length;
   const ready = name.trim() && (capture ? selected && confirmed : hasRules && !serialError);
 
   function refresh() {
@@ -281,31 +196,6 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
     setDeviceId("");
     setConfirmed(false);
     setError(null);
-  }
-
-  async function appendTrace() {
-    if (busy || !parsedTrace || (loss && !accepted)) return;
-    setBusy(true);
-    setError(null);
-    try {
-      if (!draft) throw new Error("기존 응답 규칙을 JSON 배열로 입력하세요.");
-      if (!parsedTrace.data) throw parsedTrace.error;
-      const data = parsedTrace.data;
-      if (data.entries.length) {
-        const converted = await api.convertSsdTrace(data.entries, draft, loss ? { ...loss, accept_incomplete: true } : undefined);
-        setRules(converted.rules);
-        setAdded(converted.rules.length);
-        setPreserved(converted.preserved);
-        setShowLarge(false);
-      }
-      setCounts(loss ? `누락이 있는 기록을 가져왔습니다. dropped ${loss.dropped}건 · missed ${loss.missed}건` : "");
-      setObservations(data.observations);
-      setTrace(null);
-    } catch (caught) {
-      setError(caught);
-    } finally {
-      setBusy(false);
-    }
   }
 
   async function save() {
@@ -328,70 +218,28 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
     }
   }
 
-  if (collecting && draft) {
-    return <RemoteCapture onCancel={() => setCollecting(false)} onSaved={onSaved}
-      collector={{ base: draft, onImported: (result) => {
-        if (result.rules.length) setRules(result.rules);
-        setAdded(result.rules.length);
-        setPreserved(result.preserved);
-        setShowLarge(false);
-        setCounts(`읽기 ${result.reads}회 · 쓰기 ${result.writes}회 · 기타 I/O ${result.other_io}회 · 응답 수집 ${result.captured}건 · 제외 ${result.skipped}건`);
-        setObservations(result.observations);
-        setCollecting(false);
-      } }} />;
+  function imported({ rules, preserved, counts, observations }: TraceImport) {
+    if (rules) {
+      if (rules.length) setRules(rules);
+      setShowLarge(false);
+    }
+    setSummary((previous) => ({
+      added: rules?.length ?? previous.added,
+      preserved: rules ? preserved ?? 0 : previous.preserved,
+      observations, counts,
+    }));
+    setImporting(null);
   }
 
-  if (trace !== null) {
-    const back = () => { setTrace(null); setError(null); };
-    return (
-      <Dialog key="trace" title="외부 명령 기록 추가" size="lg" onClose={back} closeDisabled={busy}
-        description="기록에 보안 데이터가 포함될 수 있습니다. Studio 서버에서만 변환하며 실제 장치에는 명령을 보내지 않습니다."
-        footer={<>
-          <Button variant="ghost" disabled={busy} onClick={back}>취소</Button>
-          <Button variant="primary" disabled={!parsedTrace || (!!loss && !accepted)} busy={busy} onClick={() => void appendTrace()}>규칙으로 변환해 추가</Button>
-        </>}>
-        <p>변환한 규칙은 편집기에서 검토한 뒤 직접 저장하세요. 외부 기록은 직접 정의로 저장됩니다.</p>
-        <p>같은 장치의 기록을 완료 순서로 입력하세요. 기존 규칙과 중복되는 명령은 마지막 응답으로 교체합니다.</p>
-        <Field label="수집 파일 (JSON 또는 JSONL)" hint="파일 72 MiB 이하 · 세션당 16,384건 · 버퍼 합계 32 MiB 이하">
-          <input type="file" accept=".json,.jsonl" disabled={busy} onChange={async (event) => {
-            const file = event.target.files?.[0];
-            if (!file) return;
-            event.target.value = "";
-            setBusy(true);
-            setTrace("");
-            setError(null);
-            try {
-              if (file.size > 72 * MIB) throw new Error("파일은 72 MiB 이하만 불러올 수 있습니다.");
-              setTrace(await file.text());
-            } catch (caught) {
-              setError(caught);
-            } finally {
-              setBusy(false);
-            }
-          }} />
-        </Field>
-        {trace.length > 1024 * 1024 ? <p>기록 {(trace.length / 1024 ** 2).toFixed(1)} MiB를 불러왔습니다.</p> :
-        <Field label="외부 명령 기록 (JSON 배열)"
-          hint="sqe는 64바이트, cqe는 CID가 같은 관리 큐(SQID 0)의 16바이트입니다. buffer에는 Send 입력 또는 성공한 읽기 결과를 입력하세요. 모두 16진수이며 전송이 없으면 빈 문자열입니다.">
-          <textarea className="ss-textarea ss-input--mono" spellCheck={false} rows={10} disabled={busy}
-            value={trace} onChange={(e) => { setTrace(e.target.value); setError(null); }} />
-        </Field>}
-        {loss && <>
-          <p role="alert" className="ss-field__error">수집 기록이 불완전합니다. 수집기에서 제외한 명령(dropped) {loss.dropped}건 · Kprobe 누락(missed) {loss.missed}건</p>
-          <label className="ss-vm-disk-confirm">
-            <input type="checkbox" disabled={busy} checked={accepted} onChange={(e) => setAccepted(e.target.checked)} />
-            누락된 명령이 있음을 확인하고 이 기록을 가져옵니다
-          </label>
-        </>}
-        <div className="ss-vm-dock__row">
-          <Button size="sm" disabled={busy || !!trace.trim()} onClick={() => setTrace(JSON.stringify([TRACE_EXAMPLE], null, 2))}>
-            Security Send 예시 넣기
-          </Button>
-          <span className="ss-muted">opcode 0x81 · CDW11 2 · 입력 1122</span>
-        </div>
-        {error != null && <InlineError title="규칙으로 변환하지 못했습니다" error={error} />}
-      </Dialog>
-    );
+  if (importing === "ssh" && draft) {
+    return <RemoteCapture onCancel={() => setImporting(null)} onSaved={onSaved}
+      collector={{ base: draft, onImported: (result) => imported({
+        ...result,
+        counts: `읽기 ${result.reads}회 · 쓰기 ${result.writes}회 · 기타 I/O ${result.other_io}회 · 응답 수집 ${result.captured}건 · 제외 ${result.skipped}건`,
+      }) }} />;
+  }
+  if (importing === "trace") {
+    return <SsdTraceDialog draft={draft} onCancel={() => setImporting(null)} onImported={imported} />;
   }
 
   return (
@@ -430,31 +278,27 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
         <Field label="일련번호 (Serial Number)" error={serialError}
           hint="Identify Controller 응답에 사용할 ASCII 문자 1~20자입니다. 비워 두면 원래 값을 사용합니다. 수집 원본은 유지되며 실행 중인 VM에는 적용되지 않습니다.">
           <input className="ss-input ss-input--mono" disabled={busy} value={serial} spellCheck={false}
-            placeholder={originalSerial(draft)} onChange={(e) => setSerial(e.target.value)} />
+            placeholder={placeholder} onChange={(e) => setSerial(e.target.value)} />
         </Field>
         <div className="ss-vm-dock__row">
-          <Button size="sm" disabled={busy || !draft} onClick={() => { setError(null); setCollecting(true); }}>SSH 수집 기록 가져오기</Button>
-          <Button size="sm" disabled={busy} onClick={() => { setError(null); setTrace(""); }}>외부 명령 기록 추가</Button>
+          <Button size="sm" disabled={busy || !draft} onClick={() => { setError(null); setImporting("ssh"); }}>SSH 수집 기록 가져오기</Button>
+          <Button size="sm" disabled={busy} onClick={() => { setError(null); setImporting("trace"); }}>외부 명령 기록 추가</Button>
           {!hasRules && <Button size="sm" variant="ghost" disabled={busy}
             onClick={() => setRules(JSON.stringify([EXAMPLE], null, 2))}>SMART 예시 넣기</Button>}
           {added > 0 && <span role="status">병합 후 규칙 {added}개입니다. 한 번에 저장할 수 있습니다.</span>}
         </div>
         {preserved > 0 && <p role="status">직접 지정한 상태 동작이 있는 명령 {preserved}종은 기존 응답을 유지했습니다.</p>}
-        {draft?.some((r) => Number.isInteger(r?.opcode) && r.opcode >= 192) &&
+        {hasVendor &&
           <p>Vendor Send는 입력 데이터까지 일치할 때만 재생합니다. 상태 변화는 저장 후에도 프로파일 편집에서 지정할 수 있습니다.</p>}
         {counts && <p role="status">{counts}</p>}
         <Observations items={observations} />
-        {!busy && draft && <SsdVendorEditor rules={draft} onChange={(updated) => {
-          setRules(updated);
-          setShowLarge(false);
-          setAdded(0);
-        }} />}
+        {!busy && draft && <SsdVendorEditor rules={draft} onChange={updateVendor} />}
         {editorText === null ?
           <Button size="sm" disabled={busy} onClick={() => setShowLarge(true)}>전체 JSON 편집 · {draft?.length}개 규칙</Button> :
         <Field label="응답 규칙 (JSON 배열)" hint="1~16,384개 · 명령당 1 MiB, 총 64 MiB 이내. 새 규칙과 수정한 규칙은 직접 정의로 저장됩니다.">
           <textarea className="ss-textarea ss-input--mono" spellCheck={false} rows={11} disabled={busy}
             placeholder="규칙을 입력하거나 위에서 예시 또는 외부 기록을 추가하세요."
-            value={editorText} onChange={(e) => { setRules(e.target.value); setAdded(0); setPreserved(0); setShowLarge(true); }} />
+            value={editorText} onChange={(e) => { setRules(e.target.value); setSummary({ ...summary, added: 0, preserved: 0 }); setShowLarge(true); }} />
         </Field>}
         <details className="ss-ssd-help">
           <summary>NVMe 규칙 작성 방법</summary>
@@ -493,6 +337,7 @@ function ProfileDetail({ profile, onBack, onEdit, onReload }: {
   const [result, setResult] = useState<SsdReplay | null>(null);
   const [error, setError] = useState<unknown>(null);
   const [busy, setBusy] = useState(false);
+  const serial = useMemo(() => profile.serial ?? originalSerial(profile.rules), [profile]);
   const response = result ? result.data : rule.data;
 
   function selectRule(index: number) {
@@ -542,7 +387,7 @@ function ProfileDetail({ profile, onBack, onEdit, onReload }: {
       </>}>
       <div className="ss-vm-dock__row">
         <strong>{profile.name}</strong><code className="ss-muted" title={profile.revision}>버전 {profile.revision.slice(0, 12)}</code>
-        <span>Identify S/N <code>{profile.serial ?? originalSerial(profile.rules)}</code></span>
+        <span>Identify S/N <code>{serial}</code></span>
       </div>
       <SsdPager label="규칙" count={profile.rules.length} start={start} size={RULE_PAGE} disabled={busy} onChange={selectRule} />
       <Field label="저장된 규칙">

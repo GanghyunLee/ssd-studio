@@ -468,6 +468,11 @@ async def test_discovery_and_verification_skip_known_sibling_probes(
         )
         assert reviewed.id == target.id
         assert (await projects.resolve_workspace(target.id))[1].id == target.id
+        selected = await projects.find_workspace(project.id, target.id)
+        assert selected and selected.id == target.id
+        assert selected.path_revision > target.path_revision
+        assert await projects.find_workspace(project.id, "unknown") is None
+        assert await projects.find_workspace(project.id, workspace_id_for(second)) is None
         found = await projects.worktree_by_root(project.id, second)
         assert found and found.id == target.id and found.path_revision > target.path_revision
     listed = next(ws for ws in await projects.workspaces(project.id) if ws.branch == "third")

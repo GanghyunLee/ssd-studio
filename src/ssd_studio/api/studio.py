@@ -13,7 +13,7 @@ from contextlib import suppress
 from pathlib import Path
 from typing import Annotated
 
-from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
+from fastapi import APIRouter, Request, Response, WebSocket, WebSocketDisconnect
 from pydantic import BaseModel, Field
 
 from ssd_studio import __version__
@@ -21,6 +21,7 @@ from ssd_studio.api.auth import DEV_SERVER_PORT, StudioAuth
 from ssd_studio.api.common import StudioRequest, disconnected, first_finished
 from ssd_studio.api.profiles import profile_router
 from ssd_studio.api.vms import vm_router
+from ssd_studio.api.workspace import ProjectPathOpen, workspace_router
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import (
     Artifact,
@@ -29,16 +30,9 @@ from ssd_studio.models import (
     ExecResult,
     Features,
     Project,
-    ReviewComment,
-    ReviewCommentCreate,
-    ReviewCommentEdit,
     SshHost,
     Terminal,
     Workspace,
-    WorkspaceChanges,
-    WorkspaceDirectory,
-    WorkspaceFileChange,
-    WorkspaceTextFile,
 )
 from ssd_studio.services import StudioServices, dialogs, preview
 from ssd_studio.services.artifacts import ArtifactSpec
@@ -50,25 +44,11 @@ from ssd_studio.services.environments import (
 )
 from ssd_studio.services.events import EventBus, Subscription
 from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
-from ssd_studio.services.git_studio import (
-    GitAction,
-    GitDiff,
-    GitDiffQuery,
-    GitQuery,
-    GitRepository,
-    GitStatus,
-    GitStudioService,
-)
-from ssd_studio.services.path_open import PathApp
 from ssd_studio.services.projects import ProjectService, WorktreeRemoval
-from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
-from ssd_studio.services.workspace_files import MAX_FILE_BYTES, MAX_PATH_LENGTH
 
 _LOG = logging.getLogger(__name__)
 Timeout = Annotated[float, Field(gt=0, le=MAX_TIMEOUT)]
-DirectoryPath = Annotated[str, Query(max_length=MAX_PATH_LENGTH)]
-FilePath = Annotated[str, Query(min_length=1, max_length=MAX_PATH_LENGTH)]
 FOLDER_DIALOG_TITLE = "폴더 선택 - SSD Studio"
 FOLDER_DIALOG_POLL_SECONDS = 0.5  # 브라우저가 요청을 버렸는지 보는 간격
 FOLDER_DIALOG_CLOSE_SECONDS = 5.0  # 요청이 끝날 때 열린 창이 닫히기를 기다리는 한도
@@ -96,19 +76,6 @@ class WorktreeCreate(StudioRequest):
     new_branch: bool
     base: str | None = None
     path: str | None = None
-
-
-class WorkspaceFileUpdate(StudioRequest):
-    text: str = Field(max_length=MAX_FILE_BYTES)
-    version: str = Field(min_length=1, max_length=128)
-
-
-class ProjectPathOpen(StudioRequest):
-    app: PathApp
-
-
-class WorkspacePathOpen(ProjectPathOpen):
-    path: str = Field(default="", max_length=MAX_PATH_LENGTH)
 
 
 class ExecRequest(StudioRequest):
@@ -255,92 +222,7 @@ def create_studio_router(services: StudioServices) -> APIRouter:
             )
         return await projects.workspaces(project_id, discovery=discovery)
 
-    @router.post("/projects/{project_id}/workspaces/{workspace_id}/open", status_code=204)
-    async def open_workspace_path(
-        project_id: str, workspace_id: str, body: WorkspacePathOpen
-    ) -> Response:
-        await services.workspace_files.open_workspace_path(
-            project_id, workspace_id, body.path, body.app
-        )
-        return Response(status_code=204)
-
-    @router.get("/projects/{project_id}/workspaces/{workspace_id}/files")
-    async def list_workspace_directory(
-        project_id: str, workspace_id: str, path: DirectoryPath = ""
-    ) -> WorkspaceDirectory:
-        return await services.workspace_files.list_directory(project_id, workspace_id, path)
-
-    @router.get("/projects/{project_id}/workspaces/{workspace_id}/files/status")
-    async def workspace_file_status(
-        project_id: str, workspace_id: str
-    ) -> list[WorkspaceFileChange]:
-        return await services.workspace_files.git_status(project_id, workspace_id)
-
-    @router.get("/projects/{project_id}/workspaces/{workspace_id}/file")
-    async def read_workspace_file(
-        project_id: str, workspace_id: str, path: FilePath
-    ) -> WorkspaceTextFile:
-        return await services.workspace_files.read_file(project_id, workspace_id, path)
-
-    @router.get("/projects/{project_id}/workspaces/{workspace_id}/image")
-    async def read_workspace_image(project_id: str, workspace_id: str, path: FilePath) -> Response:
-        data, media_type = await services.workspace_files.read_image(project_id, workspace_id, path)
-        return Response(content=data, media_type=media_type)
-
-    @router.put("/projects/{project_id}/workspaces/{workspace_id}/file")
-    async def save_workspace_file(
-        project_id: str, workspace_id: str, path: FilePath, body: WorkspaceFileUpdate
-    ) -> WorkspaceTextFile:
-        return await services.workspace_files.save_file(
-            project_id, workspace_id, path, body.text, body.version
-        )
-
-    def review_service() -> WorktreeReviewService:
-        return WorktreeReviewService(projects, services.state)
-
-    git_studio = GitStudioService(projects)
-
-    @router.get("/projects/{project_id}/workspaces/{workspace_id}/git/repositories")
-    async def git_repositories(project_id: str, workspace_id: str) -> list[GitRepository]:
-        return await git_studio.repositories(project_id, workspace_id)
-
-    @router.post("/projects/{project_id}/workspaces/{workspace_id}/git/status")
-    async def git_status(project_id: str, workspace_id: str, body: GitQuery) -> GitStatus:
-        return await git_studio.status(project_id, workspace_id, body)
-
-    @router.post("/projects/{project_id}/workspaces/{workspace_id}/git/diff")
-    async def git_diff(project_id: str, workspace_id: str, body: GitDiffQuery) -> GitDiff:
-        return await git_studio.diff(project_id, workspace_id, body)
-
-    @router.post("/projects/{project_id}/workspaces/{workspace_id}/git/action")
-    async def git_action(project_id: str, workspace_id: str, body: GitAction) -> dict[str, str]:
-        return await git_studio.action(project_id, workspace_id, body)
-
-    @router.get("/projects/{project_id}/workspaces/{workspace_id}/changes")
-    async def workspace_changes(project_id: str, workspace_id: str) -> WorkspaceChanges:
-        return await review_service().changes(project_id, workspace_id)
-
-    @router.post("/projects/{project_id}/workspaces/{workspace_id}/changes/comments")
-    async def create_review_comment(
-        project_id: str, workspace_id: str, body: ReviewCommentCreate
-    ) -> ReviewComment:
-        return await review_service().create(project_id, workspace_id, body)
-
-    @router.patch("/projects/{project_id}/workspaces/{workspace_id}/changes/comments/{comment_id}")
-    async def update_review_comment(
-        project_id: str, workspace_id: str, comment_id: str, body: ReviewCommentEdit
-    ) -> ReviewComment:
-        return await review_service().update(project_id, workspace_id, comment_id, body)
-
-    @router.delete(
-        "/projects/{project_id}/workspaces/{workspace_id}/changes/comments/{comment_id}",
-        status_code=204,
-    )
-    async def delete_review_comment(
-        project_id: str, workspace_id: str, comment_id: str
-    ) -> Response:
-        await review_service().delete(project_id, workspace_id, comment_id)
-        return Response(status_code=204)
+    router.include_router(workspace_router(services))
 
     @router.post("/projects/{project_id}/worktrees")
     async def add_worktree(project_id: str, body: WorktreeCreate) -> Workspace:

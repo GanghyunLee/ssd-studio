@@ -1,8 +1,23 @@
 import { useContext, useEffect, useState, type ReactNode } from "react";
+import type { Resource } from "../../state/useResource";
+import { InlineError } from "../ui/Feedback";
+import { LoadingBlock } from "../ui/Spinner";
 import { ShellContext } from "../layout/shellContext";
 
 export function useDevStudio() {
   return useContext(ShellContext)?.dev ?? false;
+}
+
+export function SettingsListStatus({ resource, loading, failure, onRetry = resource.reload }: {
+  resource: Resource<unknown>;
+  loading: string;
+  failure: string;
+  onRetry?: () => void;
+}) {
+  if (resource.status === "loading") return <LoadingBlock>{loading}</LoadingBlock>;
+  if (resource.status === "ready" && resource.error === null) return null;
+  const title = resource.status === "error" ? failure : "목록을 새로 고치지 못했습니다";
+  return <InlineError title={title} error={resource.error} onRetry={onRetry} />;
 }
 
 export function SettingsHeader({

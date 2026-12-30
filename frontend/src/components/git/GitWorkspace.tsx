@@ -1,5 +1,5 @@
 import { ArrowDown, ArrowUp, Boxes, ChevronRight, Download, GitBranch, GitGraph, Layers, RefreshCw, Tag, X } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useMemo, useRef, useState } from "react";
 import { createPortal } from "react-dom";
 import { Group, Panel, Separator } from "react-resizable-panels";
 import { errorMessage, type Workspace } from "../../api";
@@ -7,7 +7,7 @@ import type { DiffSelection, GitDiff, GitStatus } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
 import { Button, IconButton } from "../ui/Button";
 import { GitDialog, labels, type Request, type Run } from "./GitActions";
-import { GitChanges } from "./GitChanges";
+import { commitDrafts, GitChanges, indexChanges } from "./GitChanges";
 import { GitHistory, GitPatch } from "./GitHistory";
 import { GitMergeDialog } from "./GitMergeDialog";
 import { GitReadCache } from "./gitReads";
@@ -75,10 +75,8 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const [running, setRunning] = useState("");
   const [notice, setNotice] = useState<{ error: boolean; text: string }>();
   const [request, setRequest] = useState<Request | null>(null);
-  const [drafts, setDrafts] = useState<Record<string, string>>({});
+  const [drafts] = useState(commitDrafts);
   const draftKey = JSON.stringify([repo, state?.branch]);
-  const draft = drafts[draftKey] ?? "";
-  const onDraft = (text: string) => setDrafts((old) => ({ ...old, [draftKey]: text }));
   useEffect(() => () => {
     snapshots.clear();
     diffs.clear();
@@ -175,7 +173,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
         setView("history");
         setQuery("");
       }
-      if (action === "commit" || action === "amend") onDraft("");
+      if (action === "commit" || action === "amend") drafts.set(draftKey, "");
       const indexOnly = ["stage", "unstage", "stage-hunk", "unstage-hunk", "stage-all", "unstage-all"].includes(action);
       if (output || !indexOnly) setNotice({ error: false, text: output || labels[action] + " 완료" });
       if (!["stage", "unstage", "stage-hunk", "unstage-hunk", "ours", "theirs"].includes(action)) setSelection(null);
@@ -192,8 +190,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const root = state?.root ?? workspace.path;
   const closeDialog = () => setRequest(null);
   const props = { ask, select: (s: DiffSelection) => { setOverview(false); setSelection(s); }, busy };
-  const changes = state?.modules.filter((m) => m.dirty || m.index !== m.head ||
-    state.files.some((f) => f.path === m.path && f.staged)).length ?? 0;
+  const changes = useMemo(() => state && indexChanges(state), [state]);
 
   return <div className="gs">
     {isGit && <RepositoryTabs workspace={workspace} repo={repo} active={active}
@@ -235,12 +232,12 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
     {!isGit && <div className="gs-empty">Git 저장소 없음 · 복제에는 빈 폴더가 필요합니다.
       <div className="gs-row"><Button disabled={busy} onClick={() => ask("init")}>저장소 초기화</Button>
         <Button disabled={busy} onClick={() => ask("clone")}>복제</Button></div></div>}
-    {state && <>
+    {state && changes && <>
       <div className="gs-views">
         {views.map(([id, label, Icon]) => <button key={id} aria-pressed={id === view}
           onClick={() => { if (view !== id) { setView(id); setSelection(null); } }}>
           <Icon size={14} />{label}
-          {id === "modules" && <b className={changes ? "gs-warn" : ""}>{changes || state.modules.length}</b>}
+          {id === "modules" && <b className={changes.changed.length ? "gs-warn" : ""}>{changes.changed.length || state.modules.length}</b>}
           {id === "stash" && !!state.stashes.length && <b>{state.stashes.length}</b>}
         </button>)}
       </div>
@@ -250,7 +247,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
             query={query} setQuery={setQuery} select={(oid) => setSelection({ kind: "commit", oid })}
             more={() => setLimit(Math.min(2000, limit + 150))} />}
           {view === "tags" && <Tags key={repoKey} state={state} {...props} />}
-          {view === "modules" && <Submodules key={repoKey} state={state} {...props} run={run} enter={enter} />}
+          {view === "modules" && <Submodules key={repoKey} state={state} changes={changes} {...props} run={run} enter={enter} />}
           {view === "stash" && <Stashes state={state} {...props} />}
         </Panel>
         {current && <>
@@ -258,18 +255,18 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
           <Panel minSize={85}>
             <GitPatch {...props} run={run} cache={diffs} cacheKey={patchKey} key={patchKey}
               showMerge={view === "history"} head={state.head}
-              canChangeHead={!!state.head && !state.operation && !state.files.some((file) => file.conflict)}
+              canChangeHead={!!state.head && !state.operation && !changes.conflict}
               selection={current} workspace={workspace} repo={repo} />
           </Panel>
         </>}
       </Group>
     </>}
     </div>
-    {host && createPortal(state ? <Group orientation="vertical" className="gs-split gs-side">
+    {host && createPortal(state && changes ? <Group orientation="vertical" className="gs-split gs-side">
       <Panel defaultSize="62%" minSize={275}>
         <GitChanges key={draftKey + state.head} {...props} state={state} run={run}
           name={repo.join("/") || workspace.path.split(/[\\/]/).pop() || root}
-          enter={enter} draft={draft} onDraft={onDraft} selection={current} writing={!!running} />
+          enter={enter} changes={changes} drafts={drafts} draftKey={draftKey} selection={current} writing={!!running} />
       </Panel>
       <Separator className="gs-divider" />
       <Panel minSize={120}>

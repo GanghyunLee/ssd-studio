@@ -1,5 +1,5 @@
 import { AlertCircle, Boxes, GitBranch, ListTree, PackageOpen, RefreshCw } from "lucide-react";
-import { useEffect, useEffectEvent, useRef, useState, type KeyboardEvent } from "react";
+import { useEffect, useEffectEvent, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { errorMessage, type Workspace } from "../../api";
 import type { GitRepository } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
@@ -112,10 +112,10 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
     if (active) strip.current?.querySelector('[aria-selected="true"]')?.scrollIntoView?.({ block: "nearest", inline: "nearest" });
   }, [active, selected, key]);
 
+  const names = useMemo(() => tabNames(rows.map((row) => row.repo.join("/") || root)), [rows, root]);
   if (rows.length < 2 && !error) return null;
   const preparing = !error && preparedRefresh !== refresh && !locked;
   const path = (row: GitRepository) => row.repo.join("/") || root;
-  const names = tabNames(rows.map(path));
   function choose(row: GitRepository) {
     if (locked) return;
     setExpanded(false);
@@ -137,10 +137,12 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
     tabs[next]?.focus();
     tabs[next]?.click();
   }
-  const changed = rows.filter((r) => r.changed || r.error || !r.initialized || r.ahead || r.behind ||
-    (r.index && r.index !== r.head));
-  const filtered = (changedOnly ? changed : rows).filter((r) =>
-    (path(r) + " " + branch(r)).toLowerCase().includes(search.toLowerCase().trim()));
+  const changed = expanded ? rows.filter((r) => r.changed || r.error || !r.initialized || r.ahead || r.behind ||
+    (r.index && r.index !== r.head)) : [];
+  const query = search.toLowerCase().trim();
+  const candidates = changedOnly ? changed : rows;
+  const filtered = expanded && query ? candidates.filter((r) =>
+    (path(r) + " " + branch(r)).toLowerCase().includes(query)) : candidates;
   return <>
     {error && <div className="gs-notice" role="alert"><span>저장소 목록 갱신 실패 · {error}</span></div>}
     {!!rows.length && <div className="gs-repos">

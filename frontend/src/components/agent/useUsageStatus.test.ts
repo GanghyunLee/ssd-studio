@@ -2,6 +2,15 @@ import { act, renderHook } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { useUsageStatus } from "./useUsageStatus";
 
+it("starts only one initial request under StrictMode", async () => {
+  const read = vi.fn(async () => 42);
+  const { result, unmount } = renderHook(() => useUsageStatus(read, 1000), { reactStrictMode: true });
+  await act(async () => {});
+  expect(read).toHaveBeenCalledTimes(1);
+  expect(result.current).toBe(42);
+  unmount();
+});
+
 it("coalesces focus and timer refreshes and ignores an older run's late response", async () => {
   vi.useFakeTimers();
   try {

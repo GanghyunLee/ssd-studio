@@ -372,6 +372,51 @@ describe("Git Studio", () => {
     });
   });
 
+  it("keeps a failed commit draft through refresh and clears it only on success", async () => {
+    let failed = true;
+    const { panel, user, calls } = setup([root], status, undefined, () => failed
+      ? jsonResponse({ error: { code: "git_error", message: "hook rejected" } }, 409)
+      : { output: "committed" });
+    const input = await panel.findByLabelText("커밋 메시지");
+    fireEvent.change(input, { target: { value: "keep draft" } });
+    const submit = panel.getByRole("button", { name: "커밋 · 1" });
+    await user.click(submit);
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/status"))).toHaveLength(2));
+    await waitFor(() => expect(submit).toBeEnabled());
+    expect(input).toHaveValue("keep draft");
+    failed = false;
+    await user.click(submit);
+    await waitFor(() => expect(input).toHaveValue(""));
+    expect(calls.filter((c) => c.path.endsWith("/action")).map((c) => c.body))
+      .toEqual(Array(2).fill(expect.objectContaining({ action: "commit", value: "keep draft" })));
+  });
+
+  it("clears only the amended branch draft when HEAD changes", async () => {
+    let branch = "main";
+    let head = status.head;
+    const { panel, calls, user } = setup([root], () => ({ ...status, branch, head }), undefined, () => {
+      head = "amended";
+      return { output: "done" };
+    });
+    const input = () => panel.getByLabelText("커밋 메시지");
+    const refresh = () => user.click(screen.getByRole("button", { name: "Git 새로 고침" }));
+    fireEvent.change(await panel.findByLabelText("커밋 메시지"), { target: { value: "main draft" } });
+    branch = "topic";
+    await refresh();
+    await waitFor(() => expect(input()).toHaveValue(""));
+    fireEvent.change(input(), { target: { value: "topic draft" } });
+    await user.click(panel.getByRole("checkbox", { name: "마지막 커밋 수정" }));
+    await user.click(panel.getByRole("button", { name: "커밋 수정 · 1" }));
+    await user.click(within(screen.getByRole("dialog")).getByRole("button", { name: "마지막 커밋 수정" }));
+    await waitFor(() => expect(input()).toHaveValue(""));
+    expect(calls.find((c) => c.path.endsWith("/action"))?.body).toMatchObject({ action: "amend", value: "topic draft" });
+    await waitFor(() => expect(screen.getByRole("button", { name: "Git 새로 고침" })).toBeEnabled());
+    branch = "main";
+    head = status.head;
+    await refresh();
+    await waitFor(() => expect(input()).toHaveValue("main draft"));
+  });
+
   it("keeps drafts separate and stages a changed module from its parent", async () => {
     const { panel, calls, user } = setup();
     await screen.findByText("First commit");

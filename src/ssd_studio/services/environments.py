@@ -641,9 +641,9 @@ class EnvironmentService:
         self._ssh_credentials.discard(host_id)
 
     def get_ssh_host(self, host_id: str) -> SshHost:
-        for host in self.list_ssh_hosts():
-            if host.id == host_id:
-                return host
+        host = self._state.ssh_host(host_id)
+        if host is not None:
+            return host
         raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
 
     def create_ssh_host(self, spec: SshHostSpec) -> SshHost:

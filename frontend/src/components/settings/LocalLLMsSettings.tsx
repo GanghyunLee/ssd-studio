@@ -1,5 +1,5 @@
 import { Cpu, Pencil, Plus, Trash } from "lucide-react";
-import { useEffect, useId, useRef, useState, type FormEvent, type KeyboardEvent, type ReactNode } from "react";
+import { useEffect, useId, useRef, useState } from "react";
 import { ApiError, errorMessage, type AgentProvider, type LocalLLMServerType } from "../../api";
 import { useApi } from "../../state/StudioContext";
 import { notifyModelChange } from "../../state/providerModels";
@@ -9,6 +9,7 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
+import { ProviderRow } from "./ProviderRow";
 import {
   initialLocalLLMForm,
   localProviders,
@@ -146,44 +147,35 @@ export function LocalLLMsSettings({ providers, onChanged }: { providers: readonl
               );
             }
             return (
-              <li key={key} className="ss-settings-row" data-unavailable={!provider.available || undefined}>
-                <ProviderSummary provider={provider} />
-                <div className="ss-settings-row__actions">
-                  <AvailabilityBadge provider={provider} />
-                  {fileId && (
-                    <>
-                      <IconButton
-                        ref={(button) => {
-                          if (button) editButtons.current.set(fileId, button);
-                          else editButtons.current.delete(fileId);
-                        }}
-                        size="sm"
-                        label={`${provider.label} 편집`}
-                        icon={<Pencil size={13} aria-hidden />}
-                        disabled={open}
-                        onClick={() => setEditing({ mode: "edit", fileId })}
-                      />
-                      <IconButton
-                        size="sm"
-                        tone="danger"
-                        label={`${provider.label} 삭제`}
-                        icon={<Trash size={13} aria-hidden />}
-                        disabled={open}
-                        onClick={() => setDeleting({ provider, fileId })}
-                      />
-                    </>
-                  )}
-                </div>
-              </li>
+              <ProviderRow key={key} provider={provider}>
+                {fileId && (
+                  <>
+                    <IconButton
+                      ref={(button) => {
+                        if (button) editButtons.current.set(fileId, button);
+                        else editButtons.current.delete(fileId);
+                      }}
+                      size="sm"
+                      label={`${provider.label} 편집`}
+                      icon={<Pencil size={13} aria-hidden />}
+                      disabled={open}
+                      onClick={() => setEditing({ mode: "edit", fileId })}
+                    />
+                    <IconButton
+                      size="sm"
+                      tone="danger"
+                      label={`${provider.label} 삭제`}
+                      icon={<Trash size={13} aria-hidden />}
+                      disabled={open}
+                      onClick={() => setDeleting({ provider, fileId })}
+                    />
+                  </>
+                )}
+              </ProviderRow>
             );
           })}
           {fromFile.map((provider) => (
-            <li key={provider.id} className="ss-settings-row" data-unavailable={!provider.available || undefined}>
-              <ProviderSummary provider={provider} badge={<Badge tone="subtle">providers.yaml에서 관리</Badge>} />
-              <div className="ss-settings-row__actions">
-                <AvailabilityBadge provider={provider} />
-              </div>
-            </li>
+            <ProviderRow key={provider.id} provider={provider} badge={<Badge tone="subtle">providers.yaml에서 관리</Badge>} />
           ))}
         </ul>
       )}
@@ -239,25 +231,6 @@ function DeleteLocalLLM({
       onClose={() => onClose(deleted.current)}
     />
   );
-}
-
-function ProviderSummary({ provider, badge }: { provider: AgentProvider; badge?: ReactNode }) {
-  return (
-    <div className="ss-settings-row__main">
-      <div className="ss-settings-row__title">
-        <span className="ss-truncate">{provider.label}</span>
-        {badge}
-      </div>
-      <div className="ss-settings-row__meta">
-        <span className="ss-mono">{provider.id}</span>
-      </div>
-      {!provider.available && provider.reason && <div className="ss-settings-row__reason">{provider.reason}</div>}
-    </div>
-  );
-}
-
-export function AvailabilityBadge({ provider }: { provider: AgentProvider }) {
-  return provider.available ? <Badge tone="success">사용 가능</Badge> : <Badge tone="danger">사용 불가</Badge>;
 }
 
 interface LocalLLMFormProps {
@@ -430,40 +403,26 @@ interface LocalLLMEditorProps {
 export function LocalLLMEditor({ localLlmId, label, onCancel, onSaved }: LocalLLMEditorProps) {
   const api = useApi();
   const file = useResource(`local-llm:${localLlmId}`, (signal) => api.getLocalLLM(localLlmId, signal));
-  const [text, setText] = useState<string | null>(null);
-  const [busy, setBusy] = useState(false);
-  const [saveError, setSaveError] = useState<unknown>(null);
   const textareaRef = useRef<HTMLTextAreaElement>(null);
-  const shown = text ?? file.data?.text ?? "";
-
-  async function save(event: FormEvent) {
-    event.preventDefault();
-    setBusy(true);
-    setSaveError(null);
-    try {
+  const { values, busy, submitError, change, submit, handleKeyDown } = useSettingsForm(
+    () => ({ text: null as string | null }),
+    () => ({}), // YAML validation belongs to the server.
+    async ({ text }) => {
       if (!file.data) return;
-      await api.updateLocalLLM(localLlmId, shown, file.data.text);
+      await api.updateLocalLLM(localLlmId, text ?? file.data.text, file.data.text);
       notifyModelChange();
       onSaved();
-    } catch (error) {
-      setSaveError(error);
-      setBusy(false);
-      // The error is shown on the YAML field; `busy` had disabled the focused 저장 button.
-      textareaRef.current?.focus();
-    }
-  }
-
-  function handleKeyDown(event: KeyboardEvent<HTMLFormElement>) {
-    if (event.key === "Escape" && !busy) {
-      event.stopPropagation();
-      onCancel();
-    }
-  }
+    },
+    onCancel,
+  );
+  useEffect(() => {
+    if (submitError !== null) textareaRef.current?.focus();
+  }, [submitError]);
 
   return (
     <form
       className="ss-settings-llm-form"
-      onSubmit={(event) => void save(event)}
+      onSubmit={(event) => file.data ? void submit(event) : event.preventDefault()}
       onKeyDown={handleKeyDown}
       noValidate
       aria-label={`${label} 편집`}
@@ -483,13 +442,13 @@ export function LocalLLMEditor({ localLlmId, label, onCancel, onSaved }: LocalLL
         <Field
           label="YAML"
           hint={`형식은 ${EXAMPLE_HINT}과 같습니다. API 키 값은 적지 말고 api_key_env에 환경 변수 이름만 적습니다.`}
-          error={saveError !== null ? errorMessage(saveError) : undefined}
+          error={submitError !== null ? errorMessage(submitError) : undefined}
         >
           <textarea
             ref={textareaRef}
             className="ss-textarea ss-input--mono ss-settings-yaml"
-            value={shown}
-            onChange={(event) => setText(event.currentTarget.value)}
+            value={values.text ?? file.data.text}
+            onChange={(event) => change("text", event.currentTarget.value)}
             rows={16}
             spellCheck={false}
             autoFocus

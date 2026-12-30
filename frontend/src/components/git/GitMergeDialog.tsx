@@ -1,7 +1,7 @@
-import { useEffect, useState } from "react";
+import { useState } from "react";
 import { errorMessage, type Workspace } from "../../api";
-import type { GitDiff, GitStatus } from "../../api/git";
-import { startRead } from "../../state/startRead";
+import type { GitStatus } from "../../api/git";
+import { useResource } from "../../state/useResource";
 import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -10,16 +10,9 @@ import type { Run } from "./GitActions";
 export function GitMergeDialog({ workspace, repo, state, oid, onClose, run }: {
   workspace: Workspace; repo: string[]; state: GitStatus; oid: string; onClose: () => void; run: Run;
 }) {
-  const api = useApi();
-  const [preview, setPreview] = useState<GitDiff>();
-  const [error, setError] = useState("");
   const [path, setPath] = useState("");
   const base = state.head;
-  useEffect(() => startRead(
-    (signal) => api.gitDiff(workspace, repo, { kind: "merge", base, oid }, signal),
-    setPreview,
-    (failure) => setError(errorMessage(failure)),
-  ), [api, workspace, repo, base, oid]);
+  const { data: preview, error } = useMergeDiff(workspace, repo, base, oid);
 
   const subject = state.commits.find((commit) => commit.oid === oid)?.subject || "제목 없는 커밋";
   const refs = state.refs.filter((ref) => ref.oid === oid)
@@ -34,7 +27,7 @@ export function GitMergeDialog({ workspace, repo, state, oid, onClose, run }: {
         {refs.length > 0 && <div>{refs.join(" · ")}</div>}</div>
       <div>받는 쪽 · <strong>{state.branch || "분리된 HEAD"}</strong> <code title={base}>{base.slice(0, 10)}</code>
         <div><code>{state.root}</code></div></div>
-      {error ? <div role="alert">{error}</div> : !preview ? <div role="status">병합 변경 범위 읽는 중…</div>
+      {error != null ? <div role="alert">{errorMessage(error)}</div> : !preview ? <div role="status">병합 변경 범위 읽는 중…</div>
         : !commits.length ? <div>이미 포함된 커밋입니다.</div> : <>
           <section aria-label="들어오는 커밋">
             <strong>들어오는 커밋</strong>
@@ -59,16 +52,16 @@ export function GitMergeDialog({ workspace, repo, state, oid, onClose, run }: {
 function MergeFilePatch({ workspace, repo, base, oid, path }: {
   workspace: Workspace; repo: string[]; base: string; oid: string; path: string;
 }) {
-  const api = useApi();
-  const [patch, setPatch] = useState<string>();
-  const [error, setError] = useState("");
-  useEffect(() => startRead(
-    (signal) => api.gitDiff(workspace, repo, { kind: "merge", base, oid, path }, signal),
-    (data) => setPatch(data.patch),
-    (failure) => setError(errorMessage(failure)),
-  ), [api, workspace, repo, base, oid, path]);
-  if (error) return <div role="alert">{error}</div>;
+  const { data, error } = useMergeDiff(workspace, repo, base, oid, path);
+  if (error != null) return <div role="alert">{errorMessage(error)}</div>;
+  const patch = data?.patch;
   if (patch === undefined) return <div role="status">파일 차이 읽는 중…</div>;
   return patch ? <pre className="gs-merge-patch" tabIndex={0} aria-label="파일 차이">{patch}</pre>
     : <div>표시할 텍스트 차이가 없습니다.</div>;
+}
+
+function useMergeDiff(workspace: Workspace, repo: string[], base: string, oid: string, path?: string) {
+  const api = useApi();
+  return useResource(JSON.stringify([workspace.project_id, workspace.id, repo, base, oid, path]),
+    (signal) => api.gitDiff(workspace, repo, { kind: "merge", base, oid, path }, signal));
 }

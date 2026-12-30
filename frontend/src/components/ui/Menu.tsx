@@ -45,28 +45,23 @@ export interface MenuButtonProps {
   contextTrigger?: RefObject<HTMLElement | null>;
 }
 
-interface MenuPoint {
+export interface MenuPoint {
   x: number;
   y: number;
 }
 
-function listenForContextMenu(trigger: HTMLElement | null | undefined, open: (point: MenuPoint) => void) {
-  if (!trigger) return;
-  function handleContextMenu(event: MouseEvent) {
-    event.preventDefault();
-    open({ x: event.clientX, y: event.clientY });
-  }
-  function handleContextKey(event: globalThis.KeyboardEvent) {
-    if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
-    event.preventDefault();
-    const rect = (event.target as HTMLElement).getBoundingClientRect();
-    open({ x: rect.left, y: rect.bottom });
-  }
-  trigger.addEventListener("contextmenu", handleContextMenu);
-  trigger.addEventListener("keydown", handleContextKey);
-  return () => {
-    trigger.removeEventListener("contextmenu", handleContextMenu);
-    trigger.removeEventListener("keydown", handleContextKey);
+export function contextMenuHandlers(open: (point: MenuPoint) => void) {
+  return {
+    onContextMenu(event: Pick<MouseEvent, "preventDefault" | "clientX" | "clientY">) {
+      event.preventDefault();
+      open({ x: event.clientX, y: event.clientY });
+    },
+    onKeyDown(event: Pick<globalThis.KeyboardEvent, "key" | "shiftKey" | "target" | "preventDefault">) {
+      if (event.key !== "ContextMenu" && !(event.shiftKey && event.key === "F10")) return;
+      event.preventDefault();
+      const rect = (event.target as HTMLElement).getBoundingClientRect();
+      open({ x: rect.left, y: rect.bottom });
+    },
   };
 }
 
@@ -91,8 +86,17 @@ export function MenuButton({
   const menuId = useId();
   const open = opening !== null;
 
-  useEffect(() => listenForContextMenu(disabled ? null : contextTrigger?.current, setOpening),
-    [contextTrigger, disabled]);
+  useEffect(() => {
+    const trigger = contextTrigger?.current;
+    if (!trigger || disabled) return;
+    const { onContextMenu, onKeyDown } = contextMenuHandlers(setOpening);
+    trigger.addEventListener("contextmenu", onContextMenu);
+    trigger.addEventListener("keydown", onKeyDown);
+    return () => {
+      trigger.removeEventListener("contextmenu", onContextMenu);
+      trigger.removeEventListener("keydown", onKeyDown);
+    };
+  }, [contextTrigger, disabled]);
 
   return (
     <>
@@ -129,24 +133,6 @@ export function MenuButton({
   );
 }
 
-export function ContextMenu({ label, anchor, getSections }: {
-  label: string;
-  anchor: RefObject<HTMLElement | null>;
-  getSections: () => MenuSection[];
-}) {
-  const [point, setPoint] = useState<MenuPoint | null>(null);
-  const id = useId();
-  useEffect(() => listenForContextMenu(anchor.current, setPoint), [anchor]);
-
-  return point && (
-    <MenuPopover id={id} label={label} anchor={anchor} point={point} sections={getSections()} align="start"
-      emptyText="항목이 없습니다." onClose={(refocus) => {
-        setPoint(null);
-        if (refocus) anchor.current?.focus();
-      }} />
-  );
-}
-
 interface MenuPopoverProps {
   id: string;
   label: string;
@@ -158,7 +144,7 @@ interface MenuPopoverProps {
   onClose: (refocus: boolean) => void;
 }
 
-function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onClose }: MenuPopoverProps) {
+export function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onClose }: MenuPopoverProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
   const onCloseRef = useRef(onClose);

@@ -448,8 +448,9 @@ describe("AppShell", () => {
     selectMain();
     FakeWebSocket.reset();
     const path = "docs/설계 + #.md";
+    let docsKind = "directory";
     const listFiles = vi.fn(({ url }: { url: URL }) => ({ entries: url.searchParams.get("path") === "" ? [
-      { name: "docs", path: "docs", kind: "directory" },
+      { name: "docs", path: "docs", kind: docsKind },
       { name: "readme.txt", path: "readme.txt", kind: "file" },
     ] : [{ name: "설계 + #.md", path, kind: "file" }], truncated: false }));
     const { calls } = renderStudio(<AppShell />, { routes: {
@@ -493,6 +494,12 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
     await user.click(screen.getByRole("button", { name: "파일 편집기" }));
     expect(screen.getByRole("tab", { name: "readme.txt" })).toHaveAttribute("aria-selected", "true");
+
+    docsKind = "file";
+    await user.click(screen.getByRole("button", { name: "파일 트리 새로 고침" }));
+    await waitFor(() => expect(docs).not.toBeInTheDocument());
+    expect(screen.getByRole("button", { name: "docs" })).not.toHaveAttribute("aria-expanded");
+    expect(screen.queryByRole("button", { name: "설계 + #.md" })).toBeNull();
   });
 
   it("copies and opens a nested file from its context menu without opening an editor tab", async () => {
@@ -524,6 +531,10 @@ describe("AppShell", () => {
     await user.click(menu().getByRole("menuitem", { name: "전체 경로 복사" }));
     expect(await navigator.clipboard.readText()).toBe(`${workspaceFixture().path}\\docs\\${name}`);
 
+    await user.keyboard("{ContextMenu}");
+    expect(menu().getByRole("menuitem", { name: "경로 복사" })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(file).toHaveFocus();
     await openMenu();
     await user.click(menu().getByRole("menuitem", { name: "파일 탐색기" }));
     expect(calls.find((call) => call.path === `${mainWorkspace}/open`)?.body).toEqual({ app: "explorer", path });

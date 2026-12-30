@@ -1,4 +1,4 @@
-import { useMemo, useState } from "react";
+import { memo, useMemo, useState } from "react";
 import type { SsdRule } from "../../api";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
@@ -74,14 +74,14 @@ function conflict(group: Candidate[], targets: Set<number>, state: number | null
   return null;
 }
 
-export function SsdVendorEditor(props: Props) {
+export const SsdVendorEditor = memo(function SsdVendorEditor(props: Props) {
   const [open, setOpen] = useState(false);
   if (!Array.isArray(props.rules) || !props.rules.some(vendor)) return null;
   return <details className="ss-ssd-help" onToggle={(event) => setOpen(event.currentTarget.open)}>
     <summary>Vendor 명령 동작 설명</summary>
     {open && <VendorRules {...props} />}
   </details>;
-}
+});
 
 function VendorRules({ rules, onChange }: Props) {
   const [query, setQuery] = useState("");

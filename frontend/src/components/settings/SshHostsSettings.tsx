@@ -14,7 +14,7 @@ import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { SettingsHeader, useDevStudio } from "./settingsCommon";
+import { SettingsHeader, SettingsListStatus, useDevStudio } from "./settingsCommon";
 import {
   discoveredToInput,
   formValuesFromHost,
@@ -116,13 +116,7 @@ export function SshHostsSettings({
         </div>
       )}
 
-      {hosts.status === "loading" && <LoadingBlock>SSH 호스트를 불러오는 중…</LoadingBlock>}
-      {hosts.status === "error" && (
-        <InlineError title="SSH 호스트를 불러오지 못했습니다" error={hosts.error} onRetry={hosts.reload} />
-      )}
-      {hosts.status === "ready" && hosts.error !== null && (
-        <InlineError title="목록을 새로 고치지 못했습니다" error={hosts.error} onRetry={hosts.reload} />
-      )}
+      <SettingsListStatus resource={hosts} loading="SSH 호스트를 불러오는 중…" failure="SSH 호스트를 불러오지 못했습니다" />
       {hosts.status === "ready" && list.length === 0 && editing?.mode !== "create" && (
         <EmptyState
           compact

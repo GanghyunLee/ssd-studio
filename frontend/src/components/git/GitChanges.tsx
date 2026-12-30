@@ -1,8 +1,37 @@
 import { Check, FileDiff, Minus, Plus, Undo2 } from "lucide-react";
-import { useState } from "react";
+import { useState, useSyncExternalStore } from "react";
 import type { DiffSelection, GitStatus } from "../../api/git";
 import { Button, IconButton } from "../ui/Button";
 import type { Run } from "./GitActions";
+
+// The session owns the drafts across repository switches. Only the form subscribes.
+export function commitDrafts() {
+  const drafts = new Map<string, string>();
+  const listeners = new Set<() => void>();
+  return {
+    subscribe(listener: () => void) {
+      listeners.add(listener);
+      return () => { listeners.delete(listener); };
+    },
+    get: (key: string) => drafts.get(key) ?? "",
+    set(key: string, value: string) {
+      if (value) drafts.set(key, value);
+      else drafts.delete(key);
+      for (const notify of listeners) notify();
+    },
+  };
+}
+
+export function indexChanges(state: GitStatus) {
+  const working = state.files.filter((file) => file.working);
+  const staged = state.files.filter((file) => file.staged);
+  const stagedPaths = new Set(staged.map((file) => file.path));
+  const modules = new Map(state.modules.map((m) => [m.path, m]));
+  const changed = state.modules.filter((m) => m.dirty || m.index !== m.head || stagedPaths.has(m.path));
+  return { working, staged, stagedPaths, modules, changed, conflict: state.files.some((file) => file.conflict) };
+}
+
+export type ChangeIndex = ReturnType<typeof indexChanges>;
 
 interface Props {
   name: string;
@@ -12,21 +41,18 @@ interface Props {
   run: Run;
   ask: Run;
   enter: (path: string) => void;
-  draft: string;
-  onDraft: (value: string) => void;
+  changes: ChangeIndex;
+  drafts: ReturnType<typeof commitDrafts>;
+  draftKey: string;
   busy: boolean;
   writing: boolean;
 }
 
-export function GitChanges({ name, state, selection, select, run, ask, enter, draft, onDraft, busy, writing }: Props) {
-  const [amend, setAmend] = useState(false);
+export function GitChanges(props: Props) {
+  const { name, state, selection, select, run, ask, enter, changes, busy } = props;
   const [filter, setFilter] = useState("");
-  const conflict = state.files.some((file) => file.conflict);
-  const staged = state.files.filter((file) => file.staged).length;
-  const allowed = !!draft.trim() && !conflict && !busy && (amend || staged > 0) && !state.operation;
-  function commit() {
-    if (allowed) (amend ? ask : run)(amend ? "amend" : "commit", "", draft);
-  }
+  const query = filter.toLowerCase();
+  const { conflict } = changes;
   return <div className="gs-changes">
     <div className="gs-bar"><FileDiff size={16} /><strong>변경 사항</strong>
       <span className="gs-grow" title={state.root}>{name} · {state.branch || "분리된 HEAD"}</span>
@@ -43,8 +69,8 @@ export function GitChanges({ name, state, selection, select, run, ask, enter, dr
     <div className="gs-scroll">
       {(["working", "staged"] as const).map((kind) => {
         const work = kind === "working";
-        const files = state.files.filter((file) => file[kind]);
-        const visible = files.filter((file) => file.path.toLowerCase().includes(filter.toLowerCase()));
+        const files = changes[kind];
+        const visible = query ? files.filter((file) => file.path.toLowerCase().includes(query)) : files;
         return <section key={kind}>
           <div className="gs-section">
             <strong className="gs-grow">{work ? "작업 폴더" : "스테이징됨"} · {filter && visible.length + "/"}{files.length}</strong>
@@ -54,7 +80,7 @@ export function GitChanges({ name, state, selection, select, run, ask, enter, dr
           </div>
           {visible.length === 0 && <div className="gs-empty">{filter ? "일치하는 파일 없음" : work ? "미반영 변경 없음" : "스테이징한 파일 없음"}</div>}
           {visible.map((file) => {
-            const module = state.modules.find((item) => item.path === file.path);
+            const module = changes.modules.get(file.path);
             const internalOnly = work && module?.dirty && module.index === module.head;
             const active = selection?.path === file.path && selection.kind === kind;
             return <div key={file.path} className="gs-file" data-active={active}>
@@ -78,22 +104,33 @@ export function GitChanges({ name, state, selection, select, run, ask, enter, dr
         </section>;
       })}
     </div>
-    <div className="gs-compose">
-      {conflict && <span className="gs-warn">충돌 파일을 해결한 뒤 + 버튼으로 스테이징하세요.</span>}
-      {!state.branch && <span className="gs-warn">HEAD가 분리돼 있습니다. 커밋을 유지하려면 브랜치를 만드세요.</span>}
-      <textarea rows={3} aria-label="커밋 메시지" aria-keyshortcuts="Control+Enter Meta+Enter" value={draft} disabled={writing}
-        placeholder="커밋 메시지  ·  Ctrl + Enter" onChange={(e) => onDraft(e.target.value)}
-        onKeyDown={(e) => {
-            if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
-            e.preventDefault();
-            if (!e.repeat) commit();
-          }} />
-      <div className="gs-row">
-        <label className="gs-grow"><input type="checkbox" checked={amend} disabled={!!state.operation || !state.head || busy}
-          onChange={(e) => setAmend(e.target.checked)} /> 마지막 커밋 수정</label>
-        <Button variant="primary" disabled={!allowed} icon={<Check size={15} />} onClick={commit}>
-          {amend ? "커밋 수정" : "커밋"} · {staged}</Button>
-      </div>
+    <CommitForm {...props} />
+  </div>;
+}
+
+function CommitForm({ drafts, draftKey, state, changes, busy, writing, ask, run }: Props) {
+  const draft = useSyncExternalStore(drafts.subscribe, () => drafts.get(draftKey));
+  const [amend, setAmend] = useState(false);
+  const { conflict, staged } = changes;
+  const allowed = !!draft.trim() && !conflict && !busy && (amend || staged.length > 0) && !state.operation;
+  function commit() {
+    if (allowed) (amend ? ask : run)(amend ? "amend" : "commit", "", draft);
+  }
+  return <div className="gs-compose">
+    {conflict && <span className="gs-warn">충돌 파일을 해결한 뒤 + 버튼으로 스테이징하세요.</span>}
+    {!state.branch && <span className="gs-warn">HEAD가 분리돼 있습니다. 커밋을 유지하려면 브랜치를 만드세요.</span>}
+    <textarea rows={3} aria-label="커밋 메시지" aria-keyshortcuts="Control+Enter Meta+Enter" value={draft} disabled={writing}
+      placeholder="커밋 메시지  ·  Ctrl + Enter" onChange={(e) => drafts.set(draftKey, e.target.value)}
+      onKeyDown={(e) => {
+        if (!(e.ctrlKey || e.metaKey) || e.key !== "Enter" || e.nativeEvent.isComposing || e.keyCode === 229) return;
+        e.preventDefault();
+        if (!e.repeat) commit();
+      }} />
+    <div className="gs-row">
+      <label className="gs-grow"><input type="checkbox" checked={amend} disabled={!!state.operation || !state.head || busy}
+        onChange={(e) => setAmend(e.target.checked)} /> 마지막 커밋 수정</label>
+      <Button variant="primary" disabled={!allowed} icon={<Check size={15} />} onClick={commit}>
+        {amend ? "커밋 수정" : "커밋"} · {staged.length}</Button>
     </div>
   </div>;
 }

@@ -117,9 +117,9 @@ class WorkspaceFilesService:
         return await asyncio.to_thread(self._save_file, root, parts, text, version)
 
     async def _workspace_path(self, project_id: str, workspace_id: str) -> Path:
-        for workspace in await self._projects.workspaces(project_id):
-            if workspace.id == workspace_id and not workspace.prunable:
-                return Path(workspace.path)
+        workspace = await self._projects.find_workspace(project_id, workspace_id)
+        if workspace is not None and not workspace.prunable:
+            return Path(workspace.path)
         raise NotFoundError(f"Workspace를 찾을 수 없다: {workspace_id}")
 
     def _save_file(

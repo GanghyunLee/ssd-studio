@@ -197,6 +197,10 @@ class ProjectService:
 
     # --- Workspace ---
 
+    async def find_workspace(self, project_id: str, workspace_id: str) -> Workspace | None:
+        entries = await self._workspaces(self._stored(project_id), only_id=workspace_id)
+        return entries[0] if entries else None
+
     async def workspaces(
         self,
         project_id: str,
@@ -318,8 +322,6 @@ class ProjectService:
             only_id=workspace_id,
             require_project_directory=require_project_directory,
         ):
-            if workspace.id != workspace_id:
-                continue
             if worktree is None:
                 raise ConflictError("Git 저장소가 아니다.", code="not_git")
             if worktree.prunable or not await asyncio.to_thread(os.path.isdir, workspace.path):
@@ -417,9 +419,8 @@ class ProjectService:
                 continue
             if isinstance(workspaces, BaseException):
                 raise workspaces
-            for workspace in workspaces:
-                if workspace.id == workspace_id:
-                    return await asyncio.to_thread(self._project, stored), workspace
+            if workspaces:
+                return await asyncio.to_thread(self._project, stored), workspaces[0]
         if failure is not None:
             # 목록을 못 읽은 프로젝트에 있을 수 있으므로 "없음"으로 단정하지 않는다.
             raise failure
@@ -521,9 +522,9 @@ class ProjectService:
     # --- 내부 ---
 
     def _stored(self, project_id: str) -> StoredProject:
-        for project in self._state.projects():
-            if project.id == project_id:
-                return project
+        project = self._state.project(project_id)
+        if project is not None:
+            return project
         raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")
 
     def _project(self, stored: StoredProject, kind: str | None = None) -> Project:
@@ -576,7 +577,7 @@ class ProjectService:
             id=workspace_id_for(stored.path), project_id=stored.id, path=stored.path, kind="root"
         )
         if not project.is_git:
-            return [(root, None)]
+            return [(root, None)] if only_id is None or root.id == only_id else []
         # Git 저장소인데 목록을 못 얻으면 루트만 돌려주지 않고 오류를 낸다(_git_layout).
         worktrees, prefix = await self._git_layout(stored.path, review=review, seconds=seconds)
         pairs: list[tuple[Workspace, _Worktree | None]] = []
@@ -612,11 +613,14 @@ class ProjectService:
                             known.popitem(last=False)
             if require_project_directory and Path(path) != Path(worktree.path) / prefix:
                 continue
+            workspace_id = workspace_id_for(path)
+            if only_id is not None and workspace_id != only_id:
+                continue
             is_main = index == 0
             pairs.append(
                 (
                     Workspace(
-                        id=workspace_id_for(path),
+                        id=workspace_id,
                         checkout_root_id=workspace_id_for(worktree.path) if prefix else None,
                         path_revision=revision,
                         project_id=stored.id,

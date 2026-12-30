@@ -2,10 +2,10 @@ import { Bot, FileCode, RotateCw } from "lucide-react";
 import { useId } from "react";
 import { useAgentProviders, useBootstrap } from "../../state/catalog";
 import { Button } from "../ui/Button";
-import { Badge, EmptyState, InlineError } from "../ui/Feedback";
-import { LoadingBlock } from "../ui/Spinner";
-import { AvailabilityBadge, LocalLLMsSettings } from "./LocalLLMsSettings";
-import { SettingsHeader, SettingsNotice, useReloading } from "./settingsCommon";
+import { Badge, EmptyState } from "../ui/Feedback";
+import { ProviderRow } from "./ProviderRow";
+import { LocalLLMsSettings } from "./LocalLLMsSettings";
+import { SettingsHeader, SettingsListStatus, SettingsNotice, useReloading } from "./settingsCommon";
 
 export function ProvidersSettings() {
   const providers = useAgentProviders();
@@ -35,13 +35,7 @@ export function ProvidersSettings() {
         }
       />
 
-      {providers.status === "loading" && <LoadingBlock>Provider를 불러오는 중…</LoadingBlock>}
-      {providers.status === "error" && (
-        <InlineError title="Provider 목록을 불러오지 못했습니다" error={providers.error} onRetry={reload} />
-      )}
-      {providers.status === "ready" && providers.error !== null && (
-        <InlineError title="목록을 새로 고치지 못했습니다" error={providers.error} onRetry={reload} />
-      )}
+      <SettingsListStatus resource={providers} loading="Provider를 불러오는 중…" failure="Provider 목록을 불러오지 못했습니다" onRetry={reload} />
 
       {catalog && <LocalLLMsSettings providers={list} onChanged={providers.reload} />}
 
@@ -89,23 +83,7 @@ export function ProvidersSettings() {
           ) : (
             <ul className="ss-settings-card ss-settings-list" aria-label="Provider 목록">
               {fileProviders.map((provider) => (
-                <li key={provider.id} className="ss-settings-row" data-unavailable={!provider.available || undefined}>
-                  <div className="ss-settings-row__main">
-                    <div className="ss-settings-row__title">
-                      <span className="ss-truncate">{provider.label}</span>
-                      <Badge tone="neutral">{provider.kind}</Badge>
-                    </div>
-                    <div className="ss-settings-row__meta">
-                      <span className="ss-mono">{provider.id}</span>
-                    </div>
-                    {!provider.available && provider.reason && (
-                      <div className="ss-settings-row__reason">{provider.reason}</div>
-                    )}
-                  </div>
-                  <div className="ss-settings-row__actions">
-                    <AvailabilityBadge provider={provider} />
-                  </div>
-                </li>
+                <ProviderRow key={provider.id} provider={provider} badge={<Badge tone="neutral">{provider.kind}</Badge>} />
               ))}
             </ul>
           )}
