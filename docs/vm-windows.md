@@ -1,6 +1,6 @@
 # Windows 호스트와 Windows 10·11·Server 2025 게스트
 
-[VM 계약 §5.5](architecture.md#55-격리된-qemu-가상-머신) · [사용법](../README.md#격리된-qemu-가상-머신) · [검증 기록](roadmap.md#5-virtual-machine-integration)
+[VM 계약 §5.5](architecture-vm.md#55-격리된-qemu-가상-머신) · [사용법](../README.md#격리된-qemu-가상-머신) · [검증 기록](roadmap.md#5-virtual-machine-integration)
 
 ## 실행 호스트 준비
 

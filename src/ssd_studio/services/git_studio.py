@@ -21,7 +21,7 @@ from typing import Literal
 from uuid import uuid4
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError, UnavailableError
-from ssd_studio.services import git_parsing
+from ssd_studio.services import git_commands, git_parsing
 from ssd_studio.services.git_models import (
     GitAction,
     GitDiff,
@@ -44,7 +44,6 @@ from ssd_studio.services.projects import (
 from ssd_studio.services.reviews import checked_git_path, untracked_patch
 
 _PATCH = ("--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short")
-_OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 _OPERATIONS = {
     "rebase-merge": "rebase",
     "rebase-apply": "rebase",
@@ -240,16 +239,6 @@ def _hunks(patch: bytes) -> dict[str, bytes]:
     return {f"{digest}-{i}": header + chunk for i, chunk in enumerate(chunks[1:])}
 
 
-def _url(url: str) -> str:
-    if not re.fullmatch(
-        r"(?:https://|ssh://(?:[\w.-]+@)?)[\w.-]+(?::\d+)?/\S+|[\w.-]+@[\w.-]+:\S+", url
-    ):
-        raise InvalidRequestError(
-            "HTTPS 또는 SSH 저장소 주소를 입력하세요. 비밀번호를 포함할 수 없습니다."
-        )
-    return url
-
-
 def _check_new_root(root: Path, clone: bool) -> None:
     marker = root / ".git"
     try:
@@ -376,12 +365,6 @@ def _worktree_version(root: Path, files: list[GitFile], deadline: float) -> byte
                 raise ConflictError("작업 파일이 바뀌었습니다. 다시 확인하세요.")
     _check_deadline(deadline)
     return digest.digest()
-
-
-def _name(name: str) -> str:
-    if not name or name.startswith("-") or re.search(r"[\s\x00-\x1f:~^?*\\\[]|@\{|\.\.", name):
-        raise InvalidRequestError("이름이 올바르지 않습니다.")
-    return name
 
 
 class GitStudioService:
@@ -664,7 +647,9 @@ class GitStudioService:
         if "\0" in path:
             raise InvalidRequestError("경로가 올바르지 않습니다.")
         if query.kind == "merge":
-            if not _OID.fullmatch(query.base) or not _OID.fullmatch(query.oid):
+            if not git_commands.OID.fullmatch(query.base) or not git_commands.OID.fullmatch(
+                query.oid
+            ):
                 raise InvalidRequestError("병합할 커밋을 다시 선택하세요.")
             args = ["diff", *_PATCH, "--ignore-submodules=none", f"{query.base}...{query.oid}"]
             if path:
@@ -689,7 +674,7 @@ class GitStudioService:
             )
         if query.kind in ("commit", "stash"):
             oid = query.oid
-            if not _OID.fullmatch(oid):
+            if not git_commands.OID.fullmatch(oid):
                 raise InvalidRequestError("커밋 ID가 올바르지 않습니다.")
             message = await git(root, "show", "-s", "--no-show-signature", "--format=%B", oid, "--")
             args = [
@@ -764,7 +749,7 @@ class GitStudioService:
             current = await self._snapshot(root)
             branch = (await git(root, "symbolic-ref", "HEAD")).decode().strip()
             if (
-                not _OID.fullmatch(fetched)
+                not git_commands.OID.fullmatch(fetched)
                 or branch != "refs/heads/" + state.branch
                 or current.head != state.head
                 or current.operation
@@ -921,7 +906,7 @@ class GitStudioService:
                 args = (
                     ["init"]
                     if request.action == "init"
-                    else ["clone", "--", _url(request.target), "."]
+                    else ["clone", "--", git_commands.checked_url(request.target), "."]
                 )
             else:
                 root = await self._root(project, workspace, request)
@@ -994,7 +979,7 @@ class GitStudioService:
                         "-",
                     ]
                 else:
-                    args = _command(root, state, request)
+                    args = git_commands.command(root, state, request)
                     if request.action == "pull":
                         return {"output": await self._pull(project, root, state, args)}
                     if args[0] in ("rebase", "cherry-pick", "switch") and (
@@ -1066,9 +1051,9 @@ class GitStudioService:
         index = await self._git_path(root, "index")
         with _locked_index(index) as alternate:
             state = await self._confirmed_state(root, request.version)
-            args = _command(root, state, request)
+            args = git_commands.command(root, state, request)
             await self._check_sequencer(root)
-            if _OID.fullmatch(request.target):
+            if git_commands.OID.fullmatch(request.target):
                 await self._require_commit(root, request.target)
             if request.action == "reset":
                 if request.value == "hard":
@@ -1453,123 +1438,3 @@ class GitStudioService:
         )
         if kind.split()[:2] != [oid, b"commit"]:
             raise InvalidRequestError("작업 대상 커밋을 다시 선택하세요.")
-
-
-def _command(root: Path, state: GitStatus, request: GitAction) -> list[str]:
-    op, target, value = request.action, request.target, request.value
-    file = next((f for f in state.files if f.path == target), None)
-    refs = {r.name for r in state.refs}
-    conflict = any(f.conflict for f in state.files)
-    invalid = InvalidRequestError("현재 상태 또는 선택한 대상에는 이 작업을 수행할 수 없습니다.")
-    if op in ("stage", "unstage", "ours", "theirs", "discard"):
-        if file is None or target.endswith("/"):
-            raise invalid
-        if op == "stage" and file.working:
-            return ["add", "--", target]
-        if op == "unstage" and file.staged:
-            return ["reset", "-q", "--", target]
-        if op in ("ours", "theirs") and file.conflict and not file.sub:
-            if file.deleted_side in (op, "both"):
-                return ["rm", "--", target]
-            return ["restore", "--worktree", f"--{op}", "--", target]
-        if op == "discard" and file.working in ("M", "D") and not file.sub:
-            return ["restore", "--worktree", "--", target]
-        raise invalid
-    if op == "unstage-all" and not conflict:
-        return ["reset", "-q", "--", "."]
-    if op in ("commit", "amend") and value.strip() and not conflict:
-        if op == "amend" and (not state.head or state.operation):
-            raise invalid
-        return ["commit", *(["--amend"] if op == "amend" else []), "-F", "-"]
-    if op in ("switch", "delete-branch"):
-        if "refs/heads/" + _name(target) not in refs or target == state.branch:
-            raise invalid
-        return (
-            ["switch", "--no-overwrite-ignore", "--no-guess", "--", target]
-            if op == "switch"
-            else ["branch", "-d", "--", target]
-        )
-    if op == "merge" and (
-        target in refs
-        or (_OID.fullmatch(target) and state.head and not state.operation and not conflict)
-    ):
-        return ["merge", "--no-overwrite-ignore", "--no-edit", "--no-autostash", "--", target]
-    if (
-        op == "rebase"
-        and target in refs
-        and state.branch
-        and not state.files
-        and not state.operation
-    ):
-        return ["rebase", "--no-autostash", "--no-update-refs", target]
-    if op == "track" and target.startswith("refs/remotes/") and target in refs:
-        return ["switch", "--no-overwrite-ignore", "--track", "-c", _name(value), target]
-    if op in ("branch", "tag"):
-        if value and not _OID.fullmatch(value):
-            raise invalid
-        args = ["switch", "--no-overwrite-ignore", "-c"] if op == "branch" else ["tag"]
-        return [*args, _name(target), *([value] if value else [])]
-    if op == "delete-tag" and "refs/tags/" + _name(target) in refs:
-        return ["tag", "-d", "--", target]
-    if op in ("revert", "cherry-pick") and _OID.fullmatch(target) and not state.files:
-        return [op, "--no-edit", target]
-    if op == "reset":
-        if not state.head or not _OID.fullmatch(target) or value not in ("soft", "mixed", "hard"):
-            raise invalid
-        if state.operation or conflict:
-            raise ConflictError("진행 중인 Git 작업이나 충돌을 먼저 처리하세요.")
-        return ["reset", f"--{value}", "--no-recurse-submodules", target, "--"]
-    if op in ("continue", "abort") and state.operation in (
-        "merge",
-        "revert",
-        "cherry-pick",
-        "rebase",
-    ):
-        return [state.operation, "--" + op]
-    if op == "stash" and not conflict:
-        return ["stash", "push", "--include-untracked", *(["-m", value] if value else [])]
-    if op in ("apply", "pop", "drop"):
-        positions = [
-            i
-            for i, stash in enumerate(state.stashes)
-            if stash.oid == target and (not value or value == str(i))
-        ]
-        if len(positions) == 1:
-            return ["stash", op, f"stash@{{{positions[0]}}}"]
-    if op == "add-remote":
-        return ["remote", "add", _name(target), _url(value)]
-    if op == "set-remote" and target in state.remotes:
-        return ["remote", "set-url", _name(target), _url(value)]
-    if op == "remove-remote" and target in state.remotes:
-        return ["remote", "remove", _name(target)]
-    if op in ("fetch", "pull", "push") and target in state.remotes:
-        _name(target)
-        if op == "fetch":
-            return ["fetch", "--no-recurse-submodules", "--", target]
-        if not state.branch:
-            raise invalid
-        branch = "refs/heads/" + _name(value)
-        if op == "pull":
-            return [
-                "fetch",
-                "--no-write-fetch-head",
-                "--no-recurse-submodules",
-                "--",
-                target,
-                branch,
-            ]
-        return [
-            "push",
-            "--recurse-submodules=no",
-            "--no-force",
-            "--no-follow-tags",
-            "--set-upstream",
-            "--",
-            target,
-            "HEAD:" + branch,
-        ]
-    if op == "add-module":
-        if not target or target.startswith("-") or checked_git_path(root, target).exists():
-            raise invalid
-        return ["submodule", "add", "--", _url(value), target]
-    raise invalid

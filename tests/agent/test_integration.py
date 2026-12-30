@@ -19,13 +19,14 @@ from agent_core import (
 )
 from agent_core.context import ContextRequest
 
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.hub import provider_settings
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL, install_agent
 from ssd_studio.agent.providers import OpenAIProvider
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
-from ssd_studio.agent.tools import policy_for, studio_tools
+from ssd_studio.agent.tools import studio_tools
 from ssd_studio.api.auth import StudioAuth
 from ssd_studio.app import create_app
 from ssd_studio.services import create_services

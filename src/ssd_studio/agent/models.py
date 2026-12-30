@@ -15,10 +15,10 @@ from agent_server.composition import ConfigurationError, WebToolProfile, build_a
 from fastapi import APIRouter
 from pydantic import BaseModel, ConfigDict, Field
 
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.hub import CLAUDE_PERMISSION_MODE_LABELS, AgentHub, provider_settings
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.providers import LocalProvider, ProviderCatalog, ProviderConfig
-from ssd_studio.agent.tools import policy_for
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.services.state import ModelEdit, StateStore, StoredModels, StudioState
 

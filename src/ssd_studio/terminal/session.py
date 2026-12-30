@@ -902,17 +902,7 @@ class TerminalSession:
                 )
             self._exit_code = self._deployment.exit_code
         cleared = bool(self._test_devices)
-        with self._state_lock:
-            self._test_devices = ()
-            self._test_devices_version += 1
-        self._exited.set()
-        self._integration_started.set()
-        self._output_activity.set()
-        self._lingering = None
-        if self._command is not None:
-            self._command.finish()
-            self._command.prompt_seen.set()
-        self._user_activity.set()  # 사용자 입력을 기다리던 에이전트를 깨운다
+        self._finish_waiters()
         if self._agent_busy:
             # run_command가 곧 제어권을 놓으며 상태를 알린다. 종료 사실은 지금 알린다.
             self._emit_state()
@@ -926,12 +916,7 @@ class TerminalSession:
             except Exception:
                 logger.exception("허용 디스크 지정 해제 알림 실패")
 
-    async def dispose(self) -> None:
-        """세션을 닫는다. 프로세스 트리를 종료하고 구독을 모두 끝낸다."""
-        if self._disposed:
-            return
-        self._disposed = True
-        self._status = "exited"
+    def _finish_waiters(self) -> None:
         with self._state_lock:
             self._test_devices = ()
             self._test_devices_version += 1
@@ -942,7 +927,15 @@ class TerminalSession:
         if self._command is not None:
             self._command.finish()
             self._command.prompt_seen.set()
-        self._user_activity.set()
+        self._user_activity.set()  # 사용자 입력을 기다리던 에이전트를 깨운다
+
+    async def dispose(self) -> None:
+        """세션을 닫는다. 프로세스 트리를 종료하고 구독을 모두 끝낸다."""
+        if self._disposed:
+            return
+        self._disposed = True
+        self._status = "exited"
+        self._finish_waiters()
         for subscription in list(self._subscribers):
             subscription.close()
         for task in list(self._background):

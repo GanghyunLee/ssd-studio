@@ -10,7 +10,7 @@ import { ExcelColumnPicker, excelColumns } from "./ExcelColumnPicker";
 type Picks = Map<string, { columns: string[] | null; catalog_id: string }>;
 type Catalog = { id: string; names: string[] };
 type HeaderEdit = { mode: string; input: string };
-type Header = ExcelResultRecord & { mode: string; input: string; automatic: boolean };
+type Header = ExcelResultRecord & HeaderEdit & { automatic: boolean; choices: ReturnType<typeof excelColumns> };
 type Headers = Map<string, Header>;
 export interface AppliedScope {
   book: ExcelBook;
@@ -148,19 +148,19 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
     void run("문서", async signal => {
       const next = await api.listExcelBooks(signal);
       if (signal.aborted) return;
-      const present = (id: string) => next.some(b => b.id === id);
+      const byId = new Map(next.map(book => [book.id, book]));
       setBooks(next);
       setLists(new Map());
       setExpanded(new Set());
       setFocus(undefined);
-      setHeaders(old => new Map(Array.from(old).filter(([id]) => present(id))));
+      setHeaders(old => new Map(Array.from(old).filter(([id]) => byId.has(id))));
       if (draftBook) {
-        const book = next.find(b => b.id === draftBook.id);
+        const book = byId.get(draftBook.id);
         setDraftBook(book);
         if (!book) setPicks(new Map());
       }
       if (applied) {
-        const book = next.find(b => b.id === applied.book.id);
+        const book = byId.get(applied.book.id);
         if (!book) onApply(null);
         else if (book.name !== applied.book.name) onApply({ ...applied, book });
       }
@@ -230,14 +230,15 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
         });
       if (signal.aborted) return;
       const name = result.sheet;
+      const choices = excelColumns(result);
       if (result.book_id !== book.id || !result.id || !name || !names.includes(name) ||
         (sheet && name !== sheet) || result.header_row == null ||
-        !result.total || excelColumns(result).length !== result.total ||
+        !result.total || choices.length !== result.total ||
         (kind === "capture" && !result.selection) || (selectionId && result.selection !== activeHeader?.selection)) {
         throw new Error("문서와 시트, 선택 범위를 다시 확인하세요.");
       }
       const nextInput = nextMode === "relative" || nextMode === "absolute" ? input : "";
-      const header = { ...result, mode: nextMode, input: nextInput, automatic: kind === "open" };
+      const header = { ...result, choices, mode: nextMode, input: nextInput, automatic: kind === "open" };
       setHeaders(old => new Map(old).set(book.id, new Map(old.get(book.id)).set(name, header)));
       const key = keyOf(book, name);
       setExpanded(old => new Set(old).add(keyOf(book)).add(key));
@@ -313,7 +314,7 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
       (matchesBook || name.toLowerCase().includes(query) || matchesColumn(name)));
     function matchesColumn(name: string) {
       const header = headers.get(book.id)?.get(name);
-      return header && excelColumns(header, query).length > 0;
+      return header?.choices.some(({ label }) => label.toLowerCase().includes(query));
     }
     if ((onlyPicked && !chosen?.size) || (!matchesBook && !visibleNames?.length)) return null;
     return <li key={book.id}>

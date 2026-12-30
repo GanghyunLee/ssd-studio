@@ -1,6 +1,6 @@
 # 반드시 잡을 사례 목록 (사용자 승인, 2026-12-18)
 
-명령 분류기([architecture.md](architecture.md) 7.2)의 승인 기준이다. 실행 시 승인 여부는 [판정 규칙](architecture.md#75-판정-규칙-decide)을 따른다. 분류기 구현을 보지 않고 썼다. 다른 에이전트가 ID별로 검증용 명령을 쓴다.
+명령 분류기([§7.2](architecture-safety.md#72-명령-분류기-ssd_studiosafety))의 승인 기준이다. 실행 시 승인 여부는 [판정 규칙](architecture-safety.md#75-판정-규칙-decide)을 따른다. 분류기 구현을 보지 않고 썼다. 다른 에이전트가 ID별로 검증용 명령을 쓴다.
 초안(`must-catch-draft.md`)과 분류기 재구현 계약(`classifier-contract.md`)은 저장소 밖 작업 문서다. 사용자가 D08은 "모르는 실행의 장치 경로 인수를 대상으로 잡기"(A66)로, 나머지 D 항목과 애매한 점(일련번호·FriendlyName·PCI 주소 대상은 "모름", `-EncodedCommand` 해독은 A58 유지, `cipher /w`는 A·fstrim은 B, C08·C11은 범위 밖)은 추천대로 확정했다. D의 결정은 아래 A-11과 B-2로 옮겼고, D 절은 기록으로 남긴다.
 
 > **시험과의 연결:** `tests/test_safety.py`의 `MUST_CATCH`가 A·B 행의 대표 꼴을 행 ID와 기대 대상으로 고정하고, `tests/test_safety_must_catch_blind.py`가 분류기를 보지 않은 모델이 이 목록만 읽고 쓴 명령 396건(`tests/data/command_corpus/must_catch_blind.jsonl`)으로 같은 기대를 검사한다. 저장소로 옮기면서 A64 대표 꼴 하나(`C:\Windows\System32\diskpart.exe /s x.txt`)를 대상이 식별되는 꼴로 바꿨다. 원래 꼴은 입력 밖 스크립트라 A41에 따라 "모름"이다.

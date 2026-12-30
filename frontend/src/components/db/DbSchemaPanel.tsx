@@ -1,11 +1,12 @@
-import { ChevronDown, ChevronRight, ListTree, RefreshCw, Table2 } from "lucide-react";
-import { useEffect, useState } from "react";
+import { ListTree, RefreshCw } from "lucide-react";
+import { useCallback, useEffect, useState } from "react";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 import type { DbSourceSettings } from "../../api/studio";
 import type { ColumnCandidates } from "../agent/AgentChat";
+import { DbTableButton } from "./DbTableButton";
 import { DbScopeTree } from "./DbScopeTree";
 import { DbTableDetails } from "./DbTableDetails";
 import type { ExportTable } from "./DbExport";
@@ -34,7 +35,8 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
   const [search, setSearch] = useState<string | null>(null);
   const [query, setQuery] = useState<string | null>(null);
   const [selection, setSelection] = useState<{ table: string; column?: string } | null>(null);
-  const fields = useResource(selection?.table ?? null,
+  const selectedTable = selection?.table;
+  const fields = useResource(selectedTable ?? null,
     (signal) => api.inspectDbSchema(sourceId, selection!.table, signal));
   const columns = selection && fields.data && <div className="ss-db-scope__children" role="group"
     aria-label={selection.table + " 열 이름"}>
@@ -59,15 +61,15 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
   useEffect(() => {
     if (tables.data) onNames?.(tables.data.tables, []);
     if (matches.data) onNames?.(matches.data.columns.map((item) => item.table), matches.data.columns.map((item) => item.column));
-    if (selection && fields.data) onNames?.([selection.table], fields.data.columns.map((item) => item.name));
-  }, [tables.data, matches.data, selection, fields.data, onNames]);
+    if (selectedTable && fields.data) onNames?.([selectedTable], fields.data.columns.map((item) => item.name));
+  }, [tables.data, matches.data, selectedTable, fields.data, onNames]);
 
   const results = byTable ? tables : matches;
   const loading = canSearch && (query === null || results.status === "loading");
 
-  function toggleTable(table: string) {
-    setSelection(selection?.table === table ? null : { table });
-  }
+  const toggleTable = useCallback((table: string) => {
+    setSelection((current) => current?.table === table ? null : { table });
+  }, []);
 
   function refreshSearch() {
     setSelection(null);
@@ -145,11 +147,7 @@ function SchemaBrowser({ sourceId, visible = true, locked, onPreview, onExport, 
               {tables.data.tables.map((name) => {
                 const open = selection?.table === name;
                 return <div key={name}>
-                  <button className="ss-db__tree-entry" disabled={locked} aria-expanded={open}
-                    onClick={() => toggleTable(name)}>
-                    {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-                    <Table2 size={14} />{name}
-                  </button>
+                  <DbTableButton name={name} table={name} open={open} disabled={locked} onOpen={toggleTable} />
                   {open && columns}
                 </div>;
               })}

@@ -30,6 +30,7 @@ from agent_core import (
 from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import command_tool, terminal_input
 from ssd_studio.agent import tools as tools_module
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.terminal_input import CLEAN_LINE, TerminalInputs, TerminalLine
 from ssd_studio.agent.tools import (
@@ -41,7 +42,6 @@ from ssd_studio.agent.tools import (
     TerminalRunTool,
     TerminalSendInputInput,
     TerminalSendInputTool,
-    policy_for,
     studio_tools,
 )
 from ssd_studio.errors import ConflictError, UnavailableError

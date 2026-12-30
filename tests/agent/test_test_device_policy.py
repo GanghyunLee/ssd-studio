@@ -23,6 +23,7 @@ from agent_core import (
 )
 
 from ssd_studio.agent import tools as tools_module
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.command_policy import decide
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.terminal_input import TerminalLine
@@ -31,7 +32,6 @@ from ssd_studio.agent.tools import (
     TerminalRunTool,
     TerminalSendInputInput,
     TerminalSendInputTool,
-    policy_for,
     studio_tools,
 )
 from ssd_studio.models import CommandResult

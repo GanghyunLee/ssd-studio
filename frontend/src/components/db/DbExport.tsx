@@ -4,6 +4,7 @@ import { ApiError } from "../../api";
 import type { DbExportStatus, DbSchema, DbSource } from "../../api/studio";
 import { useBootstrap } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
+import { pollRead } from "../../state/startRead";
 import { useResource } from "../../state/useResource";
 import { useFolderPicker } from "../useFolderPicker";
 import { cleanPath } from "../paths";
@@ -130,6 +131,10 @@ const states = {
   completed: "내보내기 완료", failed: "내보내기 실패",
 };
 
+function exporting(job: DbExportStatus | null | undefined) {
+  return job?.state === "running" || job?.state === "cancelling";
+}
+
 export function useDbExport(sourceId: string) {
   const { api } = useStudioDeps();
   // undefined until the first status check, null when the source has no export.
@@ -139,35 +144,27 @@ export function useDbExport(sourceId: string) {
   const [retry, setRetry] = useState(0);
   const reload = () => setRetry((n) => n + 1);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    let timer: number;
-    async function poll() {
-      try {
-        const next = await api.getDbExport(sourceId, controller.signal);
-        if (controller.signal.aborted) return;
-        if (next && next.source_id !== sourceId) throw new Error("내보내기 소스를 다시 확인하세요.");
-        setJob(next);
-        setError(null);
-        if (next?.state === "running" || next?.state === "cancelling") timer = window.setTimeout(poll, 1000);
-      } catch (failure) {
-        if (!controller.signal.aborted) {
-          if (failure instanceof ApiError && failure.status === 404) {
-            setJob(null);
-            setError(new Error("소스 목록을 새로 고친 뒤 다시 선택하세요."));
-            return;
-          }
-          setError(failure);
-          timer = window.setTimeout(poll, 5000);
-        }
+  useEffect(() => pollRead(
+    async (signal) => {
+      const next = await api.getDbExport(sourceId, signal);
+      if (next && next.source_id !== sourceId) throw new Error("내보내기 소스를 다시 확인하세요.");
+      return next;
+    },
+    (next) => {
+      setJob(next);
+      setError(null);
+      return exporting(next) ? 1000 : undefined;
+    },
+    (failure) => {
+      if (failure instanceof ApiError && failure.status === 404) {
+        setJob(null);
+        setError(new Error("소스 목록을 새로 고친 뒤 다시 선택하세요."));
+        return;
       }
-    }
-    void poll();
-    return () => {
-      controller.abort();
-      window.clearTimeout(timer);
-    };
-  }, [api, sourceId, retry]);
+      setError(failure);
+      return 5000;
+    },
+  ), [api, sourceId, retry]);
 
   async function cancel() {
     if (!job || cancelling) return;
@@ -187,7 +184,7 @@ export function useDbExport(sourceId: string) {
     reload();
   }
 
-  const busy = job?.state === "running" || job?.state === "cancelling";
+  const busy = exporting(job);
   return { job, busy, error, cancelling, cancel, reload, started };
 }
 

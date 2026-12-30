@@ -70,6 +70,14 @@ _CMD_OUTER = f"chcp 65001 >nul 2>&1 & %{_CMD_EXEC_VAR}%"
 # 산출물 터미널(docs 9.3): 같은 전달 방식이지만 대화형 CMD 터미널과 같은 코드페이지를 쓴다.
 _CMD_OUTER_TERMINAL = f"%{_CMD_EXEC_VAR}%"
 _CMD_SPECIAL = frozenset('^&|<>()"')
+_SSH_FIXED_COMMAND_OPTIONS = (
+    "StrictHostKeyChecking=yes",
+    "ControlPath=none",
+    "ClearAllForwardings=yes",
+    "ForwardAgent=no",
+    "ForwardX11=no",
+    "PermitLocalCommand=no",
+)
 _WSL_DISTRO = re.compile(r"[A-Za-z0-9._-]+")
 _HOST = re.compile(r"[A-Za-z0-9_.:%\[\]-]+")
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]")
@@ -439,27 +447,16 @@ class EnvironmentService:
     def _ssh_transfer_launch(
         self, host: SshHost, command: str, *, terminal: bool = False
     ) -> tuple[Environment, LaunchSpec]:
-        ssh = self._require_ssh()
-        argv = [ssh, "-tt" if terminal else "-T", "-e", "none"]
-        for option in (
+        options = (
             "BatchMode=yes",
             "PreferredAuthentications=publickey",
             "ConnectTimeout=15",
             "ServerAliveInterval=10",
             "ServerAliveCountMax=3",
-            "StrictHostKeyChecking=yes",
-            "ControlPath=none",
-            "ClearAllForwardings=yes",
-            "ForwardAgent=no",
-            "ForwardX11=no",
-            "PermitLocalCommand=no",
+            *_SSH_FIXED_COMMAND_OPTIONS,
             "RemoteCommand=none",
-        ):
-            argv.extend(("-o", option))
-        argv.extend((*_ssh_options(host), "--", host.host, command))
-        return _ssh_environment(host, ssh), LaunchSpec(
-            argv, host.remote_shell, unset_env=self._protected.names
         )
+        return self._fixed_ssh_command(host, command, options, terminal=terminal)
 
     def ssh_disk_query_launch(
         self, environment_id: str, command: str
@@ -467,21 +464,19 @@ class EnvironmentService:
         """Run a fixed query with a local authentication prompt and no remote PTY."""
         _check_command(command, None)
         host = self._ssh_host_for(environment_id)
-        argv = [self._require_ssh(), "-T", "-e", "none"]
-        for option in (
-            "BatchMode=no",
-            "ConnectTimeout=15",
-            "StrictHostKeyChecking=yes",
-            "ControlPath=none",
-            "ClearAllForwardings=yes",
-            "ForwardAgent=no",
-            "ForwardX11=no",
-            "PermitLocalCommand=no",
-        ):
+        options = ("BatchMode=no", "ConnectTimeout=15", *_SSH_FIXED_COMMAND_OPTIONS)
+        return self._fixed_ssh_command(host, command, options, terminal=False)
+
+    def _fixed_ssh_command(
+        self, host: SshHost, command: str, options: tuple[str, ...], *, terminal: bool
+    ) -> tuple[Environment, LaunchSpec]:
+        ssh = self._require_ssh()
+        argv = [ssh, "-tt" if terminal else "-T", "-e", "none"]
+        for option in options:
             argv.extend(("-o", option))
         argv.extend((*_ssh_options(host), "--", host.host, command))
-        return _ssh_environment(host, argv[0]), LaunchSpec(
-            argv, shell_family=host.remote_shell, unset_env=self._protected.names
+        return _ssh_environment(host, ssh), LaunchSpec(
+            argv, host.remote_shell, unset_env=self._protected.names
         )
 
     def command_terminal_launch(

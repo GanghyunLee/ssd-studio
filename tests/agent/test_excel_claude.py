@@ -21,10 +21,10 @@ from agent_core import (
 )
 from agent_server.composition import WebToolProfile, build_agent_service
 
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.excel import PROMPT, ExcelTool
 from ssd_studio.agent.hub import provider_settings
 from ssd_studio.agent.providers import ClaudeProvider
-from ssd_studio.agent.tools import policy_for
 
 from .conftest import World, running_studio
 

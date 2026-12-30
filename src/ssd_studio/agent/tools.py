@@ -7,12 +7,10 @@ from __future__ import annotations
 
 import asyncio
 import json
-from collections.abc import Iterable
 from pathlib import Path
 from typing import Annotated, Any, ClassVar, Literal, Self
 
 from agent_core import (
-    CapabilityToolPolicy,
     Tool,
     ToolApprovalRequest,
     ToolContext,
@@ -20,6 +18,7 @@ from agent_core import (
 )
 from pydantic import BaseModel, ConfigDict, Field, ValidationError, model_validator
 
+from ssd_studio.agent import tool_output as display
 from ssd_studio.agent.command_tool import AllowedDevices, CommandCall, CommandTool, StudioTool
 from ssd_studio.agent.groups import TargetGroup, selected_group
 from ssd_studio.agent.scope import WorkspaceScope, artifact_target, dev_path, one_line, target_label
@@ -34,10 +33,8 @@ from ssd_studio.errors import StudioError
 from ssd_studio.models import (
     Artifact,
     Environment,
-    ExecResult,
     Terminal,
 )
-from ssd_studio.safety.devices import DiskIndex, system_disk
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.terminal.session import WriteGuard
@@ -52,49 +49,8 @@ CAP_ARTIFACT_RUN = "studio.artifact.run"
 _WSL_COMMAND_TIMEOUT = 900.0
 # Tool 실행 제한. 명령 시한에 터미널 생성과 "사용자 입력 대기"를 더한 여유를 둔다.
 _COMMAND_TOOL_TIMEOUT = MAX_TIMEOUT + 60.0
-# agent-loom 기본 Tool 결과 한도(16,000자)보다 작게 잘라 끝부분이 실행기에서 잘리지 않게 한다.
-_MAX_OUTPUT_CHARS = 12_000
 _INPUT_ECHO_DELAY = 0.4
 _INPUT_ECHO_LINES = 30
-
-_LOCATION_KO = {"local": "로컬 PC", "wsl": "WSL", "remote": "원격(SSH)"}
-_CONTROL_NAMES = {"\r": "<Enter>", "\n": "<Enter>", "\t": "<Tab>", "\x1b": "<Esc>", "\x7f": "<Del>"}
-
-_SUDO_HANDOFF = (
-    "The command is still running under user control. A possible sudo password prompt was "
-    "detected. Tell the user now to verify the host and command. If still prompted, respond in the "
-    "named terminal or cancel there with Ctrl-C. Never ask for a password in chat or offer to "
-    "enter it. Do not send input or repeat the command. Check completion before continuing."
-)
-
-_CONFLICT_HINTS = {
-    "sudo_user_control": "Nothing was sent. " + _SUDO_HANDOFF,
-    "user_typing": (
-        "The user is typing in this terminal, so nothing was sent. Do not retry immediately: "
-        "tell the user and continue when they are done."
-    ),
-    "user_takeover": (
-        "The user took control of this terminal, so nothing was typed. Do not retry on your "
-        "own: tell the user what you were about to run and wait for them to hand it back."
-    ),
-    "agent_in_control": (
-        "This terminal is under agent control right now, so nothing was sent. Wait for the "
-        "running command to finish (terminal_read) before trying again."
-    ),
-    "terminal_busy": (
-        "This terminal is still running an earlier agent command (for example one whose "
-        "terminal_run timed out), so nothing was sent. Do not re-run the command: check its "
-        "progress with terminal_read and call terminal_run again only after it has finished. "
-        "terminal_send_input still works for non-secret prompts. You can stop it with "
-        'Ctrl-C (text "\\u0003", press_enter false). Another terminal is also free to use.'
-    ),
-    "terminal_exited": "This terminal session has exited. Open a new one with terminal_open.",
-    "approval_stale": (
-        "Nothing was typed: the terminal's settings or input state changed before typing. "
-        "Check the terminal "
-        "(terminal_read, terminal_list) and call the tool again to get a fresh approval."
-    ),
-}
 
 TimeoutSeconds = Annotated[
     int | None,
@@ -114,136 +70,6 @@ def _command_wait(seconds: int | None, environment: Environment) -> float:
     if seconds is not None:
         return float(seconds)
     return _WSL_COMMAND_TIMEOUT if environment.location == "wsl" else DEFAULT_TIMEOUT
-
-
-def _tool_error(exc: StudioError) -> ToolError:
-    """서비스 오류를 모델이 다음 행동을 정할 수 있는 문장으로 바꾼다."""
-    hint = _CONFLICT_HINTS.get(exc.code)
-    return ToolError(f"{hint} (detail: {exc.message})" if hint else exc.message)
-
-
-def _clip(text: str, limit: int = _MAX_OUTPUT_CHARS) -> tuple[str, bool]:
-    """앞 1/4과 뒤 3/4을 남긴다. 명령 출력은 끝부분(오류, 요약)이 더 중요하다."""
-    if len(text) <= limit:
-        return text, False
-    head = limit // 4
-    omitted = len(text) - limit
-    return f"{text[:head]}\n… [{omitted} characters omitted] …\n{text[-(limit - head) :]}", True
-
-
-def _target_ko(environment: Environment | None, fallback_id: str) -> str:
-    if environment is None:
-        return f"확인할 수 없는 실행 환경: {fallback_id}"
-    place = _LOCATION_KO.get(environment.location, environment.location)
-    detail = f" — {environment.detail}" if environment.location == "remote" else ""
-    return f"{environment.label} · {place}{detail}"
-
-
-def _terminal_ko(terminal: Terminal | None, terminal_id: str) -> str:
-    if terminal is None:
-        return f"확인할 수 없는 터미널: {terminal_id}"
-    return f"{terminal.title} ({terminal.id})"
-
-
-# 승인 카드에 보여 줄 보낸 글의 끝부분 길이.
-_LINE_SHOWN_CHARS = 400
-_LINE_LEFT_OVER = (
-    "에이전트가 앞서 이 터미널에 보낸 입력이 셸 줄에 남아 있으면 명령 앞에 이어 붙음(실행 중인 "
-    "프로그램이 이미 읽었으면 무관)"
-)
-
-
-def _show_line(line: TerminalLine) -> str:
-    """승인 카드에 보일 터미널에 보낸 글(끝부분)."""
-    text = line.text
-    if len(text) > _LINE_SHOWN_CHARS:
-        text = "…" + text[-_LINE_SHOWN_CHARS:]
-    shown = _show_controls(text)
-    if line.unknown is None:
-        return shown
-    return f"(알 수 없음. 아는 부분: {shown})" if shown else "(알 수 없음)"
-
-
-def _left_over(line: TerminalLine) -> tuple[str, str] | None:
-    """공유 명령 실행 앞에 에이전트가 보낸 글이 남아 있을 수 있으면 (판정 불가 사유, 카드 표시).
-
-    서비스는 사용자가 치다 만 줄만 지우고 에이전트의 입력은 지우지 않는다. 지워도 그 줄만 지우므로
-    이어 쓰기·열린 따옴표 상태는 남는다. 그래서 제어권만 가져간 경우를 포함해 사용자가 마지막으로
-    조작했어도 사유를 남긴다.
-    """
-    if line.clean:
-        return None
-    return _LINE_LEFT_OVER, _show_line(line)
-
-
-def _show_controls(text: str) -> str:
-    """승인 카드에서 제어 문자가 보이게 한다(Ctrl-C, Enter 등)."""
-
-    def show(char: str) -> str:
-        if char in _CONTROL_NAMES:
-            return _CONTROL_NAMES[char]
-        if char < " ":
-            return f"<Ctrl-{chr(ord(char) + 64)}>"
-        return char
-
-    return "".join(show(char) for char in text)
-
-
-def _not_shell(terminal: Terminal) -> str:
-    """산출물 터미널(docs 9.3)에 명령을 실행하려 할 때 모델에 돌려줄 안내."""
-    return (
-        f"Nothing was run: terminal '{terminal.id}' is not a shell. It runs a registered "
-        "artifact as one process that ends when the command ends, so commands cannot be typed "
-        "into it. Use terminal_read to see its output and terminal_send_input to answer a prompt "
-        "of the running program; run commands in a shell terminal (terminal_list, terminal_open)."
-    )
-
-
-def _no_extra_args(artifact: Artifact) -> str:
-    """추가 인수를 준 `command` 산출물 실행(docs 9.1)에 모델에 돌려줄 안내."""
-    return (
-        f"Nothing was run: artifact '{artifact.name}' is a saved command line, which runs exactly "
-        "as registered and takes no extra arguments. Call artifact_run again without args, or ask "
-        "the user to register another artifact with the arguments you need."
-    )
-
-
-def _terminal_header(terminal: Terminal) -> str:
-    return (
-        f'Target: terminal "{one_line(terminal.title, 60)}" [id {terminal.id}] — '
-        f"{target_label(terminal.environment)}"
-    )
-
-
-# 시한이 지났을 때 실제로 아는 것만 말한다. 끝내는 것은 이 PC의 프로세스뿐이다(docs 5.3).
-_EXEC_TIMEOUT_NOTES = {
-    "local": "The process and its children on this PC were killed.",
-    "wsl": (
-        "The wsl.exe launcher on this PC was killed; whether the command inside the WSL "
-        "distribution also stopped is not known. Check from a shared terminal of that "
-        "distribution (for example with ps) before running it again."
-    ),
-    "remote": (
-        "The SSH channel or client was closed, but the command may still be running on the remote "
-        "host. Check from a shared terminal logged in to that host (for example with ps) before "
-        "running it again."
-    ),
-}
-
-
-def _format_exec(target: str, result: ExecResult, timeout: float, location: str) -> str:
-    lines = [target]
-    if result.timed_out:
-        note = _EXEC_TIMEOUT_NOTES.get(location, "Whether the command stopped is not known.")
-        lines.append(f"Timed out after {timeout:g}s; no exit code. {note}")
-    else:
-        lines.append(f"Exit code: {result.exit_code} ({result.duration_ms} ms)")
-    stdout, cut_out = _clip(result.stdout, _MAX_OUTPUT_CHARS // 2)
-    stderr, cut_err = _clip(result.stderr, _MAX_OUTPUT_CHARS // 2)
-    if result.truncated or cut_out or cut_err:
-        lines.append("Output truncated.")
-    lines += ["stdout:", stdout.rstrip() or "(empty)", "stderr:", stderr.rstrip() or "(empty)"]
-    return "\n".join(lines)
 
 
 async def _run_in_terminal(
@@ -268,41 +94,14 @@ async def _run_in_terminal(
     except StudioError as exc:
         # 서비스는 입력하기 전에만 오류를 낸다(입력한 뒤에는 시한 초과·중단 결과를 돌려준다).
         typed = False
-        raise _tool_error(exc) from exc
+        raise display.tool_error(exc) from exc
     finally:
         if finished:
             inputs.set_line(terminal.id, CLEAN_LINE)
         elif typed is None:
             line = inputs.line(terminal.id)
             inputs.set_line(terminal.id, TerminalLine(line.text, LINE_CANCELLED))
-    lines = [_terminal_header(terminal)]
-    if result.needs_user_input:
-        return "\n".join([*lines, _SUDO_HANDOFF])
-    if result.interrupted:
-        lines.append(
-            "Interrupted: the user took control of this terminal while the command was "
-            "running. Do not retry or send more input to it; tell the user what you were doing."
-        )
-    elif result.timed_out:
-        lines.append(
-            f"Timed out after {wait:g}s: the command was not stopped and is still running. "
-            "Until it finishes, terminal_run on this terminal is refused (terminal_busy). Do "
-            "not run the command again: check its progress with terminal_read. "
-            "terminal_send_input still works for non-secret prompts only. "
-            "Never ask for or type credentials. You can "
-            'stop it with Ctrl-C (text "\\u0003", press_enter false).'
-        )
-    elif result.shell_exited:
-        lines.append("Exit code: unknown (the shell ended before the command reported one).")
-    elif result.exit_code is None:
-        lines.append("Exit code: unknown (the command did not report one).")
-    else:
-        lines.append(f"Exit code: {result.exit_code}")
-    output, clipped = _clip(result.output)
-    if result.truncated or clipped:
-        lines.append("Output truncated (middle omitted).")
-    lines += ["Output:", output.rstrip() or "(no output)"]
-    return "\n".join(lines)
+    return display.terminal_result(terminal, result, wait)
 
 
 # --- 터미널 ---
@@ -411,26 +210,14 @@ class TerminalListTool(StudioTool[NoInput]):
                 # 허용 목록은 사용자만 바꾼다.
                 index = self._disks(terminal.environment.id)  # 캐시만 읽는다
                 devices = (
-                    ", ".join(_device_label(d, index) for d in terminal.test_devices) or "none"
+                    ", ".join(display.device_label(d, index) for d in terminal.test_devices)
+                    or "none"
                 )
                 check = "required" if terminal.require_disk_inventory else "optional"
                 line += f" | allowed disks set by the user: {one_line(devices, 600)}"
                 line += f" (inventory check: {check})"
             lines.append(line)
         return "\n".join(lines)
-
-
-def _device_label(device: str, index: DiskIndex | None) -> str:
-    """`terminal_list`의 지정 장치: 캐시된 목록에서 찾으면 모델·일련번호와 시스템 디스크 표시."""
-    if index is None:
-        return device
-    label, found = device, index.identity(device)
-    if found is not None and len(found) == 1:
-        model, serial = found[0]
-        label += f" ({model + ', ' if model else ''}S/N {serial})"
-    if system_disk(device, index) is not None:
-        label += " [system disk: destructive ops always ask]"
-    return label
 
 
 class TerminalReadInput(BaseModel):
@@ -477,21 +264,8 @@ class TerminalReadTool(StudioTool[TerminalReadInput]):
                 terminal = self._terminal(terminal.id)
             text = self._scope.services.terminals.read_output(terminal.id, lines=args.lines)
         except StudioError as exc:
-            raise _tool_error(exc) from exc
-        output, clipped = _clip(text)
-        lines = [f"{_terminal_header(terminal)} ({terminal.status})"]
-        command = terminal.shell_command
-        if terminal.sudo_prompt:
-            lines.append(_SUDO_HANDOFF)
-        elif terminal.controller == "user" and command and command.source == "agent":
-            status = f"Last tracked agent command: {command.status}"
-            if command.exit_code is not None:
-                status += f" (exit code {command.exit_code})"
-            lines.append(status)
-        if clipped:
-            lines.append("Output truncated (middle omitted). Ask for fewer lines to see all of it.")
-        lines += [f"Last {args.lines} lines of output:", output.rstrip() or "(no output)"]
-        return "\n".join(lines)
+            raise display.tool_error(exc) from exc
+        return display.terminal_read(terminal, text, args.lines)
 
 
 class TerminalOpenInput(BaseModel):
@@ -525,7 +299,7 @@ class TerminalOpenTool(StudioTool[TerminalOpenInput]):
         environment = self._scope.find_environment(args.environment_id)
         details: dict[str, object] = {
             "작업": "터미널 열기",
-            "대상": _target_ko(environment, args.environment_id),
+            "대상": display.target_ko(environment, args.environment_id),
             "작업 디렉터리": self._default_cwd(environment) or "(환경 기본 위치)",
         }
         if group:
@@ -552,15 +326,15 @@ class TerminalOpenTool(StudioTool[TerminalOpenInput]):
                 user_launch=environment.kind == "ssh",
             )
         except StudioError as exc:
-            raise _tool_error(exc) from exc
-        text = f"Opened terminal. {_terminal_header(terminal)}"
+            raise display.tool_error(exc) from exc
+        text = f"Opened terminal. {display.terminal_header(terminal)}"
         if terminal.cwd:
             text += f", started in {terminal.cwd}"
         if terminal.environment.shared_login:
             try:
                 login = await scope.services.terminals.wait_for_ssh_login(terminal.id)
             except StudioError as exc:
-                raise _tool_error(exc) from exc
+                raise display.tool_error(exc) from exc
             text += f"\nSSH shared login: {login}. Check terminal_read for a prompt before input."
             if not scope.dev:
                 text += " Disk inventory and VM status checks are independent. See terminal_list."
@@ -612,7 +386,7 @@ class TerminalRunTool(CommandTool[TerminalRunInput]):
             group.check_terminal(self._scope.find_terminal(args.terminal_id))
             return self._command_call(args)
         if guest.sudo_prompt:
-            raise ToolError(_CONFLICT_HINTS["sudo_user_control"])
+            raise ToolError(display.SUDO_REFUSAL)
         version = self._scope.services.terminals.console_input_version(guest.id)
         return CommandCall(
             {
@@ -636,16 +410,16 @@ class TerminalRunTool(CommandTool[TerminalRunInput]):
         environment = terminal.environment if terminal else None
         details: dict[str, object] = {
             "작업": "터미널에서 명령 실행",
-            "대상": _target_ko(environment, args.terminal_id),
-            "터미널": _terminal_ko(terminal, args.terminal_id),
+            "대상": display.target_ko(environment, args.terminal_id),
+            "터미널": display.terminal_ko(terminal, args.terminal_id),
             "명령": args.command,
         }
         if terminal is not None and terminal.sudo_prompt:
-            return CommandCall({}, "", None, refusal=_CONFLICT_HINTS["sudo_user_control"])
+            return CommandCall({}, "", None, refusal=display.SUDO_REFUSAL)
         if terminal is not None and terminal.artifact_id is not None:
-            return CommandCall(details, args.command, None, refusal=_not_shell(terminal))
+            return CommandCall(details, args.command, None, refusal=display.not_shell(terminal))
         line = self._terminal_line(terminal)
-        left_over = _left_over(line)
+        left_over = display.left_over(line)
         if left_over is not None:
             details["줄에 남은 입력"] = left_over[1]
         devices = self._test_devices(terminal, line)
@@ -675,15 +449,8 @@ class TerminalRunTool(CommandTool[TerminalRunInput]):
                     input_version=version,
                 )
             except StudioError as exc:
-                raise _tool_error(exc) from exc
-            header = f"VM guest {guest.vm_id} (serial terminal {guest.id})"
-            if result.needs_user_input:
-                return f"{header}\n{_SUDO_HANDOFF}"
-            if result.timed_out or result.interrupted or result.exit_code is None:
-                return f"{header}: Result unknown. Do not retry. Ask the user to check the VM."
-            output, clipped = _clip(result.output)
-            note = " (truncated)" if result.truncated or clipped else ""
-            return f"{header}\nExit code: {result.exit_code}\nOutput{note}:\n{output}"
+                raise display.tool_error(exc) from exc
+            return display.console_result(guest, result)
         terminal = self._terminal(args.terminal_id)
         wait = _command_wait(args.timeout_seconds, terminal.environment)
         self._leave_designation(call, decision)
@@ -730,15 +497,15 @@ class TerminalSendInputTool(CommandTool[TerminalSendInputInput]):
         terminal = self._scope.find_terminal(args.terminal_id)
         environment = terminal.environment if terminal else None
         if terminal is not None and terminal.sudo_prompt:
-            return CommandCall({}, "", None, refusal=_CONFLICT_HINTS["sudo_user_control"])
+            return CommandCall({}, "", None, refusal=display.SUDO_REFUSAL)
         details: dict[str, object] = {
             "작업": "터미널에 입력 전송",
-            "대상": _target_ko(environment, args.terminal_id),
-            "터미널": _terminal_ko(terminal, args.terminal_id),
-            "입력": _show_controls(args.text) + ("<Enter>" if args.press_enter else ""),
+            "대상": display.target_ko(environment, args.terminal_id),
+            "터미널": display.terminal_ko(terminal, args.terminal_id),
+            "입력": display.show_controls(args.text) + ("<Enter>" if args.press_enter else ""),
         }
         if terminal is not None and terminal.artifact_rerun == "same_tab":
-            return CommandCall(details, args.text, None, refusal=_not_shell(terminal))
+            return CommandCall(details, args.text, None, refusal=display.not_shell(terminal))
         # 입력이 셸 프롬프트에 들어가면 명령으로 실행되므로 같은 분류를 거친다. 셸은 입력 조각이
         # 아니라 누적된 줄을 실행하므로 이 터미널에 보낸 글 전체에 이번 입력을 붙여 분류한다.
         # 사용자가 마지막으로 조작했으면 줄에 사용자의 글자가 남았을 수 있다.
@@ -746,7 +513,7 @@ class TerminalSendInputTool(CommandTool[TerminalSendInputInput]):
         if terminal is not None and terminal.controller == "user":
             line = TerminalLine(line.text, LINE_USER)
         if not line.clean:
-            details["줄에 남은 입력"] = _show_line(line)
+            details["줄에 남은 입력"] = display.show_line(line)
         composed = compose_input(line, args.text + ("\r" if args.press_enter else ""))
         devices = self._test_devices(terminal, line)
         return CommandCall(
@@ -784,16 +551,16 @@ class TerminalSendInputTool(CommandTool[TerminalSendInputInput]):
         except StudioError as exc:
             # 서비스는 보내기 전에만 오류를 낸다. 그때 줄은 그대로다.
             delivered = delivered or False
-            raise _tool_error(exc) from exc
+            raise display.tool_error(exc) from exc
         finally:
             if delivered is None:
                 inputs.set_line(terminal.id, TerminalLine(after.text, LINE_CANCELLED))
         sent = f"{len(args.text)} characters" + (" and Enter" if args.press_enter else "")
         return "\n".join(
             [
-                _terminal_header(terminal),
+                display.terminal_header(terminal),
                 f"Sent {sent}. Latest output ({_INPUT_ECHO_LINES} lines):",
-                _clip(text)[0].rstrip() or "(no output)",
+                display.clip(text)[0].rstrip() or "(no output)",
             ]
         )
 
@@ -857,7 +624,7 @@ class ExecCommandTool(CommandTool[ExecCommandInput]):
         cwd = self._cwd(environment, args.cwd)
         details: dict[str, object] = {
             "작업": "명령 실행(비대화형)",
-            "대상": _target_ko(environment, args.environment_id),
+            "대상": display.target_ko(environment, args.environment_id),
             "작업 디렉터리": cwd or "(환경 기본 위치)",
             "명령": args.command,
         }
@@ -895,9 +662,8 @@ class ExecCommandTool(CommandTool[ExecCommandInput]):
                 else None,
             )
         except StudioError as exc:
-            raise _tool_error(exc) from exc
-        target = f"Target: {target_label(environment)}, cwd={cwd or '(login directory)'}"
-        return _format_exec(target, result, timeout, environment.location)
+            raise display.tool_error(exc) from exc
+        return display.format_exec(environment, cwd, result, timeout)
 
 
 # --- 산출물 ---
@@ -920,7 +686,7 @@ class ArtifactListTool(StudioTool[NoInput]):
         try:
             artifacts = scope.services.artifacts.list(scope.project_id)
         except StudioError as exc:
-            raise _tool_error(exc) from exc
+            raise display.tool_error(exc) from exc
         if not artifacts:
             return "No artifacts are registered for this project."
         lines = [f"Artifacts of this project ({len(artifacts)}):"]
@@ -1064,12 +830,14 @@ class ArtifactRunTool(CommandTool[ArtifactRunInput]):
             # 산출물 터미널은 셸이 아니다(docs 9.3). 묻지 않고 실행하지 않는다.
             target = self._scope.find_terminal(args.terminal_id)
             if target is not None and target.artifact_id is not None:
-                return CommandCall(details, args.name, None, refusal=_not_shell(target))
+                return CommandCall(details, args.name, None, refusal=display.not_shell(target))
         try:
             artifact = self._artifact(args.name)
             if artifact.kind == "command" and args.args:
                 # 저장한 명령 줄은 그대로 실행한다(docs 9.1). 묻지 않고 실행하지 않는다.
-                return CommandCall(details, args.name, None, refusal=_no_extra_args(artifact))
+                return CommandCall(
+                    details, args.name, None, refusal=display.no_extra_args(artifact)
+                )
             command = self._command(artifact, args.args)
         except (StudioError, ToolError) as exc:
             # 실행 단계에서 같은 오류로 끝난다. 알 수 있는 내용만 보여 주고 승인은 그대로 요구한다.
@@ -1078,7 +846,7 @@ class ArtifactRunTool(CommandTool[ArtifactRunInput]):
         environment = self._scope.find_environment(artifact.environment_id)
         family = self._environment_family(artifact.environment_id)
         cwd = self._cwd(artifact, environment)
-        details["대상"] = _target_ko(environment, artifact.environment_id)
+        details["대상"] = display.target_ko(environment, artifact.environment_id)
         left_over: tuple[str, str] | None = None
         line: TerminalLine | None = None
         terminal_id: str | None = None
@@ -1091,11 +859,11 @@ class ArtifactRunTool(CommandTool[ArtifactRunInput]):
         else:
             terminal = self._scope.find_terminal(args.terminal_id)
             details["방식"] = "공유 터미널"
-            details["터미널"] = _terminal_ko(terminal, args.terminal_id)
+            details["터미널"] = display.terminal_ko(terminal, args.terminal_id)
             # 다른 실행 환경의 터미널이면 실행 단계에서 거부되므로 남은 입력을 보지 않는다.
             if terminal is not None and terminal.environment.id == artifact.environment_id:
                 line = self._terminal_line(terminal)
-                left_over = _left_over(line)
+                left_over = display.left_over(line)
                 terminal_id = terminal.id
                 test_devices = self._test_devices(terminal, line)
                 if left_over is not None:
@@ -1136,12 +904,11 @@ class ArtifactRunTool(CommandTool[ArtifactRunInput]):
                 result = await services.exec.run(
                     artifact.environment_id, command, cwd=cwd, timeout=timeout
                 )
-                target = f"Target: {target_label(environment)}, cwd={cwd or '(login directory)'}"
-                output = _format_exec(target, result, timeout, environment.location)
+                output = display.format_exec(environment, cwd, result, timeout)
                 return f"Command: {command}\n{output}"
             terminal = await self._terminal_for(args.terminal_id, artifact, environment, cwd)
         except StudioError as exc:
-            raise _tool_error(exc) from exc
+            raise display.tool_error(exc) from exc
         self._leave_designation(call, decision)
         output = await _run_in_terminal(
             self._scope, terminal, command, timeout, self._write_guard(call, decision)
@@ -1153,7 +920,7 @@ class ArtifactRunTool(CommandTool[ArtifactRunInput]):
         try:
             artifacts = scope.services.artifacts.list(scope.project_id)
         except StudioError as exc:
-            raise _tool_error(exc) from exc
+            raise display.tool_error(exc) from exc
         matches = [a for a in artifacts if a.name == name] or [a for a in artifacts if a.id == name]
         if len(matches) == 1:
             return matches[0]
@@ -1285,9 +1052,3 @@ def studio_tools(scope: WorkspaceScope, *, defer_loading: bool = False) -> list[
                 # Local LLM의 기본 도구는 컨텍스트에서 빠지면 ToolSearch로 복구할 수 없다.
                 tool.prioritize_context = True  # pyright: ignore[reportAttributeAccessIssue]
     return tools
-
-
-def policy_for(tools: Iterable[Tool[Any]]) -> CapabilityToolPolicy:
-    """등록한 Tool이 요구하는 capability만 허용한다. 그 밖의 Tool(예: 웹)은 거부된다."""
-    allowed: frozenset[str] = frozenset().union(*(tool.capabilities for tool in tools))
-    return CapabilityToolPolicy(allowed_capabilities=allowed)

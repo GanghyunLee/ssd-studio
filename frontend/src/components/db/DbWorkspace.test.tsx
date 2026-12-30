@@ -58,6 +58,15 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it("requests sources once in StrictMode and disambiguates duplicate names", async () => {
+    const { calls } = renderStudio(<DbHarness />, { reactStrictMode: true, routes: {
+      [`GET ${base}/sources`]: [first, { ...first, id: "backup" }, second],
+    } });
+    expect(await screen.findByRole("option", { name: "Sales · MySQL · sales" })).toBeVisible();
+    expect(screen.getByRole("option", { name: "Sales · MySQL · backup" })).toBeVisible();
+    expect(calls.filter(({ path }) => path === `${base}/sources`)).toHaveLength(1);
+  });
+
   it("distinguishes list errors from empty sources and retries", async () => {
     const user = userEvent.setup();
     let fail = true;

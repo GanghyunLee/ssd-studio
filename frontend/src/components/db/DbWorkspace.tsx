@@ -4,6 +4,7 @@ import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
 import type { DbDraft, DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
+import { scheduleRead } from "../../state/startRead";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat, type AgentChatProps, type ColumnCandidates } from "../agent/AgentChat";
 import { StudioAgentPanel, StudioDraftProvider } from "../agent/StudioAgentPanel";
@@ -45,9 +46,18 @@ function workspaceKey(workspace: Workspace) {
   return JSON.stringify([workspace.project_id, workspace.id]);
 }
 
-function sourceLabel(source: DbSource, sources: DbSource[]) {
-  const duplicate = sources.some((other) => other.id !== source.id && other.name === source.name && other.engine === source.engine);
-  return `${source.name} · ${dbEngineName[source.engine]}${duplicate ? ` · ${source.id.slice(0, 8)}` : ""}`;
+function sourceLabels(sources: DbSource[]) {
+  const labels = new Map<string, string>();
+  const counts = new Map<string, number>();
+  for (const { id, name, engine } of sources) {
+    const label = `${name} · ${dbEngineName[engine]}`;
+    labels.set(id, label);
+    counts.set(label, (counts.get(label) ?? 0) + 1);
+  }
+  for (const [id, label] of labels) {
+    if (counts.get(label)! > 1) labels.set(id, `${label} · ${id.slice(0, 8)}`);
+  }
+  return labels;
 }
 
 export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWorkspaceProps) {
@@ -80,14 +90,14 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
     operationLocked: lockedRef,
     pinnedProvider: pinned?.provider,
   });
-  const label = source && sourceLabel(source, sources);
+  const labels = useMemo(() => sourceLabels(sources), [sources]);
+  const label = labels.get(sourceId);
   const ready = source && source.credential_status !== "missing";
 
   useEffect(() => {
-    setHistories((current) => Object.fromEntries(
-      Object.entries(current).filter(([id]) => sources.some((item) => item.id === id)),
-    ));
-  }, [sources]);
+    setHistories((current) => Object.keys(current).every((id) => labels.has(id)) ? current :
+      Object.fromEntries(Object.entries(current).filter(([id]) => labels.has(id))));
+  }, [labels]);
 
   function selectCreated(created: DbSource) {
     setSources((current) => [...current, created]);
@@ -121,8 +131,10 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
 
   useEffect(() => {
     if (!active || listed.current) return;
-    listed.current = true;
-    void refresh();
+    return scheduleRead(() => {
+      listed.current = true;
+      void refresh();
+    });
   }, [active, refresh]);
   useEffect(() => () => {
     request.current?.abort();
@@ -138,7 +150,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
           <select className="ss-select" value={sourceId} title={label} disabled={locked || changingSource || sources.length === 0}
             onChange={(event) => { if (!lockedRef.current) setSourceId(event.target.value); }}>
             <option value="">{loading ? "목록 불러오는 중…" : "소스 선택"}</option>
-            {sources.map((item) => <option key={item.id} value={item.id}>{sourceLabel(item, sources)}</option>)}
+            {sources.map((item) => <option key={item.id} value={item.id}>{labels.get(item.id)}</option>)}
           </select>
         </label>
         <div className="ss-db__toolbar-actions">
@@ -163,7 +175,7 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         }} />
       )}
       {active && removing && <ConfirmDialog tone="danger" title="데이터 소스 제거" confirmLabel="소스 제거"
-        message={<p>{sourceLabel(removing, sources)} 소스와 저장된 비밀번호, SQL 즐겨찾기를 삭제할까요?</p>}
+        message={<p>{labels.get(removing.id)} 소스와 저장된 비밀번호, SQL 즐겨찾기를 삭제할까요?</p>}
         onClose={() => setRemoving(null)} onConfirm={async () => {
           if (lockedRef.current) throw new Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
           await api.deleteDbSource(removing.id);

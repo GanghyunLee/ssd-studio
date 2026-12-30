@@ -18,7 +18,7 @@ qemu-system-x86_64-ssd -device nvme,help | grep 'ssd-profile-v3=<bool>'
 
 ## 동작과 한계
 
-- [아키텍처 5.5.6](../../docs/architecture.md#556-ssd-동결건조)의 `SSDFDR01`, `SSDFDR02`, `SSDFDR03` 규칙 파일을 `nvme,ssd-profile=/proc/self/fd/N`으로 읽는다. 컨트롤러 초기화 시 형식과 크기, 중복을 검사하고 메모리에 보관한다. 일련번호를 지정하면 SSDFDR02 형식의 규칙 수 뒤에 ASCII 20바이트를 추가한 SSDFDR03을 사용한다. Identify Controller 성공 응답에만 적용하며 원본을 익명화하지 않는다.
+- [아키텍처 5.5.6](../../docs/architecture-vm.md#556-ssd-동결건조)의 `SSDFDR01`, `SSDFDR02`, `SSDFDR03` 규칙 파일을 `nvme,ssd-profile=/proc/self/fd/N`으로 읽는다. 컨트롤러 초기화 시 형식과 크기, 중복을 검사하고 메모리에 보관한다. 일련번호를 지정하면 SSDFDR02 형식의 규칙 수 뒤에 ASCII 20바이트를 추가한 SSDFDR03을 사용한다. Identify Controller 성공 응답에만 적용하며 원본을 익명화하지 않는다.
 - `SSDFDR01`은 최대 128개 규칙, 입력·응답 합계 1 MiB, 명령당 64 KiB를 지원한다. `SSDFDR02`는 최대 16,384개 규칙, 합계 64 MiB, 명령당 1 MiB를 지원한다. Studio는 기존 한도를 넘거나 Vendor 명령 또는 0이 아닌 DW0을 포함하면 새 형식을 선택한다. 시작할 때 정렬한 색인에서 이진 검색으로 명령 후보를 찾고 입력 데이터와 상태를 비교한다.
 - 프로파일에 512 KiB 초과 명령이 있으면 가상 컨트롤러와 QEMU가 생성하는 Identify Controller의 MDTS를 최소 8(4 KiB 페이지 기준 1 MiB)로 맞춘다. 직접 수집한 Identify Controller의 MDTS는 유지한다. 게스트가 그 값에 맞춰 명령을 분할하면 각 위치·길이와 일치하는 규칙이 필요하다.
 - 프로파일은 관리 명령의 응답, 완료 상태와 결과 DW0을 재현한다. 일치하지 않은 Identify와 필수 관리 명령은 QEMU가 처리하며, 나머지 미정의 관리 명령에는 상태 7을 반환한다. 게스트 PRP와 실제 전송은 기존 NVMe DMA 경로로 처리한다. Vendor 명령은 전송 길이 필드가 표준화되지 않아 같은 opcode·NSID·CDW10~15에 한 길이만 허용한다. 양방향 전송은 지원하지 않는다.

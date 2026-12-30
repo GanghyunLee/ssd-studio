@@ -29,6 +29,7 @@ from pydantic import ValidationError
 
 from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import tools as tools_module
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
@@ -58,7 +59,6 @@ from ssd_studio.agent.tools import (
     TerminalRunTool,
     TerminalSendInputInput,
     TerminalSendInputTool,
-    policy_for,
     studio_tools,
 )
 from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError

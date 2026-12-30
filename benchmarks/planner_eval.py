@@ -21,9 +21,9 @@ from agent_server.composition import WebToolProfile, build_agent_service
 from pydantic import ValidationError
 
 from ssd_studio.agent import db, excel, planner
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.hub import provider_settings
 from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, LocalProvider, OpenAIProvider
-from ssd_studio.agent.tools import policy_for
 from ssd_studio.errors import InvalidRequestError
 from ssd_studio.services.db import DbService
 from ssd_studio.services.db_models import (

@@ -1,7 +1,7 @@
 import { useEffect, useRef, useState } from "react";
 import { ApiError, type VmStatus, type VmTarget } from "../../api";
 import { useApi } from "../../state/StudioContext";
-import { scheduleRead } from "../../state/startRead";
+import { pollRead } from "../../state/startRead";
 
 const VM_POLL_INTERVAL_MS = 5_000;
 
@@ -35,30 +35,20 @@ export function useVmStatus(
 
   useEffect(() => {
     if (busy || operation !== null) return;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    async function checkStatus(signal: AbortSignal) {
-      try {
-        const status = verifyTarget(await api.getVmStatus(target, signal), targetId);
-        if (!signal.aborted) setResult({ status, error: null });
-      } catch (error) {
-        if (!signal.aborted) {
-          setResult({ status: null, error });
-          if (error instanceof ApiError && error.code === "environment_changed") reloadTargets();
-        }
-      } finally {
-        if (!signal.aborted) {
-          setChecking(false);
-          timer = setTimeout(() => void checkStatus(signal), VM_POLL_INTERVAL_MS);
-        }
-      }
-    }
-
-    const cancel = scheduleRead(checkStatus);
-    stopPoll.current = () => {
-      cancel();
-      clearTimeout(timer);
-    };
+    stopPoll.current = pollRead(
+      async (signal) => verifyTarget(await api.getVmStatus(target, signal), targetId),
+      (status) => {
+        setResult({ status, error: null });
+        setChecking(false);
+        return VM_POLL_INTERVAL_MS;
+      },
+      (error) => {
+        setResult({ status: null, error });
+        if (error instanceof ApiError && error.code === "environment_changed") reloadTargets();
+        setChecking(false);
+        return VM_POLL_INTERVAL_MS;
+      },
+    );
     return () => {
       stopPoll.current?.();
       stopPoll.current = null;

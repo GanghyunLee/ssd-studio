@@ -210,7 +210,7 @@ Local LLM은 기본적으로 50단계를 넘어도 작업을 계속한다. 실�
 
 단계를 제한하려면 Local LLM YAML의 `default_model`과 같은 깊이에 `steps: 50`처럼 양의 정수를 적는다. 이 경우 최대 49단계까지 도구를 쓸 수 있고 50번째는 답변 전용이다. 응답 하나에 도구 호출이 여러 개 있어도 한 단계로 센다. 실행 중 추가 지시를 반영하면 1단계부터 다시 센다.
 
-추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다(`docs/architecture.md` 6.3).
+추론 모델은 Local LLM YAML의 모델 항목에 `reasoning: {selectable: true}`를 넣으면 모델 선택에서 "추론"을 켜고 끌 수 있다. 컨텍스트가 작은 모델(예: 4096)은 예제의 `qwen3:8b`처럼 `enabled: false`로 기본을 꺼 두고, 자주 켜려면 `context_window`와 `max_output_tokens`를 함께 늘린다. gpt-oss는 `replay: current_turn`을 검토한다([추론 설정 §6.3](docs/architecture-agent.md#63-추론생각-표시)).
 
 Ollama에서 Qwen 3.5를 쓰면 도구 결과를 보낼 때 같은 턴의 추론도 입력 한도 안에서 함께 보낸다. 서버에서 한도를 조회할 수 없으면 모델 항목에 실제 `context_window`를 지정한다. 추론을 다시 보내지 않으려면 `reasoning: {replay: none}`을 지정한다.
 
@@ -234,9 +234,9 @@ Ollama에서 Qwen 3.5를 쓰면 도구 결과를 보낼 때 같은 턴의 추론
 
 Local LLM 채팅은 선택한 Workspace의 `AGENTS.md`, `CLAUDE.md`, `.claude/CLAUDE.md`와 Studio 서버를 실행한 사용자의 `~/.claude/CLAUDE.md`를 자동으로 읽습니다. `CLAUDE_CONFIG_DIR`을 설정했다면 그 디렉터리를 사용합니다. 파일을 바꾸면 다음 메시지부터 반영됩니다.
 
-Workspace의 `.agents/skills/<이름>/SKILL.md`, `.claude/skills/<이름>/SKILL.md`와 사용자 스킬 폴더에서 스킬을 찾습니다. `.agents/skills/team/review/SKILL.md`처럼 분류 폴더 아래에도 둘 수 있습니다. 관련 작업을 요청하면 도구 호출을 지원하는 모델이 필요한 스킬을 불러옵니다. `/스킬명 인수` 또는 `$스킬명`을 입력해 직접 선택할 수도 있습니다. 지침 파일과 불러온 스킬 내용은 선택한 Local LLM 엔드포인트에 전달됩니다. [파일 검색 순서와 지원 범위](docs/architecture.md#65-지침과-스킬)
+Workspace의 `.agents/skills/<이름>/SKILL.md`, `.claude/skills/<이름>/SKILL.md`와 사용자 스킬 폴더에서 스킬을 찾습니다. `.agents/skills/team/review/SKILL.md`처럼 분류 폴더 아래에도 둘 수 있습니다. 관련 작업을 요청하면 도구 호출을 지원하는 모델이 필요한 스킬을 불러옵니다. `/스킬명 인수` 또는 `$스킬명`을 입력해 직접 선택할 수도 있습니다. 지침 파일과 불러온 스킬 내용은 선택한 Local LLM 엔드포인트에 전달됩니다. [파일 검색 순서와 지원 범위](docs/architecture-agent.md#65-지침과-스킬)
 
-Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉터리>/memory/<workspace_id>/LOCAL_MEMORY.md`에 기록하고, 같은 Workspace의 이후 채팅에서 참고합니다. 채팅에서 지속적으로 기억할 내용이나 정정·삭제할 항목을 요청할 수 있습니다. [작업 메모리 범위와 저장 정책](docs/architecture.md#66-local-llm-작업-메모리)
+Local LLM은 확인된 작업 규칙이나 장기 선호를 `<데이터 디렉터리>/memory/<workspace_id>/LOCAL_MEMORY.md`에 기록하고, 같은 Workspace의 이후 채팅에서 참고합니다. 채팅에서 지속적으로 기억할 내용이나 정정·삭제할 항목을 요청할 수 있습니다. [작업 메모리 범위와 저장 정책](docs/architecture-agent.md#66-local-llm-작업-메모리)
 
 ## 기능 확인 방법
 
@@ -326,7 +326,7 @@ Windows 설치 화면에서 새 SATA 디스크를 선택한다. 설치 후 로�
 
 **영구 VM**은 Windows의 `%LOCALAPPDATA%\ssd-studio\vm`, Linux의 `~/.local/share/ssd-studio/vm/` 아래 `machines/<UUID>/`에 설정과 qcow2 디스크를 보관한다. `iso/`에는 설치 매체를 보관한다. 가상 디스크 크기 이상의 여유 공간이 있어야 만들 수 있고 실제 사용량은 게스트가 쓸수록 늘어난다. Linux 호스트의 **임시 이미지**는 `images/`의 `.raw`·`.img`를 읽기 전용으로 열어 임시 스냅샷에서 실행하며 전원을 끄면 쓰기 내용이 사라진다.
 
-같은 계정에서 서로 다른 VM을 동시에 실행할 수 있다. **+ → 가상 머신 열기…**에서 호스트와 VM을 고르면 전원을 바꾸지 않고 개별 탭을 연다. **×** 또는 **Delete**로 보기를 닫고 오른쪽 **가상 머신**에서 다시 열 수 있다. 실제 디스크 연결은 계정당 한 실행으로 제한한다. 콘솔 탭이나 Studio를 닫아도 VM은 남는다. SSH가 끊겼다면 같은 대상에서 상태를 다시 조회하고 콘솔을 연다. 호스트 폴더 공유·게스트 네트워크는 꺼져 있고, 에이전트의 게스트 접근은 [환경 그룹](#에이전트에-환경-그룹으로-요청하기)에 선택한 시리얼의 개별 승인 명령으로 제한된다. [격리 범위와 한계](docs/architecture.md#55-격리된-qemu-가상-머신) · [검증한 환경](docs/roadmap.md#5-virtual-machine-integration)
+같은 계정에서 서로 다른 VM을 동시에 실행할 수 있다. **+ → 가상 머신 열기…**에서 호스트와 VM을 고르면 전원을 바꾸지 않고 개별 탭을 연다. **×** 또는 **Delete**로 보기를 닫고 오른쪽 **가상 머신**에서 다시 열 수 있다. 실제 디스크 연결은 계정당 한 실행으로 제한한다. 콘솔 탭이나 Studio를 닫아도 VM은 남는다. SSH가 끊겼다면 같은 대상에서 상태를 다시 조회하고 콘솔을 연다. 호스트 폴더 공유·게스트 네트워크는 꺼져 있고, 에이전트의 게스트 접근은 [환경 그룹](#에이전트에-환경-그룹으로-요청하기)에 선택한 시리얼의 개별 승인 명령으로 제한된다. [격리 범위와 한계](docs/architecture-vm.md#55-격리된-qemu-가상-머신) · [검증한 환경](docs/roadmap.md#5-virtual-machine-integration)
 
 #### SSD 동결건조
 
@@ -346,7 +346,7 @@ Windows 설치 화면에서 새 SATA 디스크를 선택한다. 설치 후 로�
 
 1. **로컬 NVMe 수집** 또는 **SSH Linux 수집**에서 장치를 선택하고 모델과 일련번호를 확인한다. Identify Controller와 SMART/Health 로그, 지원하는 경우 Firmware Slot 로그를 읽는다. Linux는 PCIe 컨트롤러의 관리 명령 조회 권한, Windows는 NVMe 프로토콜 속성 조회를 지원하는 드라이버가 필요하다. Studio가 권한을 올리거나 디스크를 오프라인으로 바꾸지 않는다. 로그는 비동기 알림을 유지하도록 RAE=1로 읽고 0과 1 두 요청에 같은 응답을 저장한다.
 2. 장치가 없으면 **규칙으로 만들기**에서 예시를 바꿔 저장한다. **외부 명령 기록 추가**에서는 기록한 NVMe 관리 큐의 명령 64바이트(`sqe`), 완료 항목 16바이트(`cqe`), 전송 데이터(`buffer`)를 16진수로 넣어 규칙으로 변환한다. Security Send의 입력과 Security Receive의 응답도 이 방식으로 가져온다. Studio는 실제 SSD에 보안 명령을 보내지 않는다. 가져온 규칙과 수정한 규칙은 직접 정의로 표시한다.
-3. **규칙 보기 → 재생 검사**에서 요청을 바꿔 응답 바이트와 완료 상태를 확인한다. 저장한 opcode, NSID, CDW10~15, 위치, 길이, 입력이 모두 맞아야 한다. [필드와 정규화 규칙](docs/architecture.md#556-ssd-동결건조)을 참고한다. 일치하지 않는 Identify와 큐 관리 등 필수 명령은 QEMU 기본 처리로 표시하고, 그 밖의 미정의 관리 명령은 Abort(7)를 반환한다.
+3. **규칙 보기 → 재생 검사**에서 요청을 바꿔 응답 바이트와 완료 상태를 확인한다. 저장한 opcode, NSID, CDW10~15, 위치, 길이, 입력이 모두 맞아야 한다. [필드와 정규화 규칙](docs/architecture-vm.md#556-ssd-동결건조)을 참고한다. 일치하지 않는 Identify와 큐 관리 등 필수 명령은 QEMU 기본 처리로 표시하고, 그 밖의 미정의 관리 명령은 Abort(7)를 반환한다.
 4. 게스트에서 재현하려면 Linux 실행 대상(WSL2·Linux SSH 포함)에 [전용 QEMU를 빌드](packaging/qemu/README.md)한다. 정지된 영구 VM의 **SSD 프로파일 연결 후 시작**에서 프로파일과 전송 대상을 확인한다. 여러 VM에 같은 버전을 동시에 연결할 수 있다. 실행 중 원본을 편집하거나 삭제해도 해당 실행은 시작할 때 선택한 버전을 유지한다. Windows 호스트, Windows 11 게스트, 실제 디스크나 PCIe 직접 연결과의 조합은 지원하지 않는다.
 
 **규칙 보기 → 프로파일 편집 → 일련번호 (Serial Number)** 에 출력 가능한 ASCII 문자 1~20자를 입력하고 저장한다. 다음 VM 시작부터 Identify Controller에 반영된다. 비우면 원래 값으로 돌아간다. 수집 원본의 일련번호는 프로파일과 호스트 전송 데이터에 남는다.
@@ -369,7 +369,7 @@ Linux 호스트에 공개된 네임스페이스가 없는 NVMe 컨트롤러도 �
 
 Linux에서 여러 컨트롤러가 같은 네임스페이스를 공유하면 게스트에는 디스크 하나로 연결한다. 여러 블록 경로가 보이면 첫 경로로 읽고 쓰며 **함께 잠글 경로**도 VM 종료까지 배타적으로 연다. 경로가 하나라도 사용 중이거나 동일 장치인지 확인할 수 없으면 연결하지 않는다. 경로 장애 시 자동 전환은 지원하지 않는다.
 
-Linux에는 `diskseq`와 `BLKGETDISKSEQ`를 지원하는 커널과 파티션 정보를 제공하는 `lsblk`가 필요하다. Linux에서는 다른 계정의 직접 쓰기나 부팅 표식이 없는 별도 레거시 부트로더를 감지하지 못할 수 있다. [호스트별 검증 범위](docs/architecture.md#553-실행별-실제-데이터-디스크)를 확인한다.
+Linux에는 `diskseq`와 `BLKGETDISKSEQ`를 지원하는 커널과 파티션 정보를 제공하는 `lsblk`가 필요하다. Linux에서는 다른 계정의 직접 쓰기나 부팅 표식이 없는 별도 레거시 부트로더를 감지하지 못할 수 있다. [호스트별 검증 범위](docs/architecture-vm.md#553-실행별-실제-데이터-디스크)를 확인한다.
 
 #### Windows 10·11과 NVMe PCIe 직접 연결
 
@@ -457,7 +457,7 @@ frontend/     Vite + React + xterm.js
 
 ## 안전 정책과 한계
 
-방어 대상은 실수하는 에이전트(엉뚱한 디스크, 잘못된 옵션)다. 악의적 우회는 대상이 아니다. **이 정책은 안전을 보장하지 않는다.** 명령 분류기와 승인은 실수를 잡는 그물이고 보안 경계가 아니다. 계약과 규칙은 [docs/architecture.md](docs/architecture.md) 7절, 분류기의 승인 기준은 [docs/safety-must-catch.md](docs/safety-must-catch.md)에 있다.
+방어 대상은 실수하는 에이전트(엉뚱한 디스크, 잘못된 옵션)다. 악의적 우회는 대상이 아니다. **이 정책은 안전을 보장하지 않는다.** 명령 분류기와 승인은 실수를 잡는 그물이고 보안 경계가 아니다. 계약과 규칙은 [안전 정책 §7](docs/architecture-safety.md), 분류기의 승인 기준은 [docs/safety-must-catch.md](docs/safety-must-catch.md)에 있다.
 
 - 서버는 `127.0.0.1`에만 바인딩하고 모든 HTTP·WebSocket 요청에서 세션 쿠키, Host, Origin을 검사한다.
 - Provider API 키 환경 변수는 터미널과 실행 프로세스에 상속되지 않는다.

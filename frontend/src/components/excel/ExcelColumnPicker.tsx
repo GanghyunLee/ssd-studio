@@ -6,16 +6,16 @@ import { ExcelResults } from "./ExcelResults";
 
 const pageSize = 100;
 
-export function excelColumns(result: ExcelResult, query = "") {
+export function excelColumns(result: ExcelResult) {
   return result.rows.flatMap(([name, address]) => {
     if (typeof address !== "string") return [];
     const label = name ? address + "열 · " + name : address + "열";
-    return !query || label.toLowerCase().includes(query) ? [{ address, label }] : [];
+    return [{ address, label }];
   });
 }
 
 export function ExcelColumnPicker({ result, selected, disabled, query, onlyPicked, onChange }: {
-  result: ExcelResult;
+  result: ExcelResult & { choices: ReturnType<typeof excelColumns> };
   selected: string[] | null | undefined;
   disabled: boolean;
   query: string;
@@ -24,10 +24,11 @@ export function ExcelColumnPicker({ result, selected, disabled, query, onlyPicke
 }) {
   const [page, setPage] = useState(0);
   const [showTable, setShowTable] = useState(false);
-  const columns = useMemo(() => excelColumns(result), [result]);
-  const checked = new Set(selected === null ? columns.map(c => c.address) : selected);
-  const matches = columns.filter(c => (!onlyPicked || checked.has(c.address)) &&
-    (!query || c.label.toLowerCase().includes(query)));
+  const columns = result.choices;
+  const checked = useMemo(() => new Set(selected === null ? columns.map(c => c.address) : selected), [columns, selected]);
+  const matches = useMemo(() => !onlyPicked && !query ? columns :
+    columns.filter(c => (!onlyPicked || checked.has(c.address)) && (!query || c.label.toLowerCase().includes(query))),
+  [columns, onlyPicked, checked, query]);
   const offset = Math.min(page, Math.max(0, Math.ceil(matches.length / pageSize) - 1)) * pageSize;
   const end = Math.min(offset + pageSize, matches.length);
   function update(next: Set<string>) {

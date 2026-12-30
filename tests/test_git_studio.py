@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from ssd_studio.errors import UnavailableError
-from ssd_studio.services import git_studio, projects
+from ssd_studio.services import git_commands, git_studio, projects
 from ssd_studio.services.projects import GitError, _run_bounded_git, mask_git_urls, workspace_id_for
 from tests.conftest import GitRunner, StudioFactory
 
@@ -246,10 +246,10 @@ def test_duplicate_stash_position(make_studio: StudioFactory, repo: Path) -> Non
     request = git_studio.GitAction(
         action="drop", target=status.head, value="1", version=status.version
     )
-    assert git_studio._command(repo, status, request) == ["stash", "drop", "stash@{1}"]
+    assert git_commands.command(repo, status, request) == ["stash", "drop", "stash@{1}"]
     request.value = ""
     with pytest.raises(git_studio.InvalidRequestError):
-        git_studio._command(repo, status, request)
+        git_commands.command(repo, status, request)
 
 
 def test_protect_ignored(make_studio: StudioFactory, repo: Path, run_git: GitRunner) -> None:

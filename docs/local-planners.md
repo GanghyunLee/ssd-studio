@@ -4,7 +4,7 @@
 
 모델이 없어도 탐색기에서 범위를 고르고 구조를 확인할 수 있다. DB의 직접 SQL 편집과 실행 검토도 유지된다. 7~8B는 단순 조회 호환성 확인, 14~24B는 개발 기준, 27~32B는 복합·다단계 작업 권장 대상으로 잡았다. 상용 모델은 어려운 분석이나 보고서 작성에도 사용할 수 있으나 동일한 데이터 공유와 승인 제약을 받는다. 이 구분은 설계 목표다. 한국어 이해, 도구 지원, 구조화 출력, 양자화와 문맥 길이가 실제 성능을 바꾼다.
 
-이 변경에는 형제 저장소 `../agent-loom`의 격리 Local 위임 및 도구 시간 제한 변경도 필요하다. 서비스에는 런타임 의존성을 넣지 않았다. 이후 직접 조작 UI도 ExcelPlan → ExcelService.plan, DbQuery → DbService.query를 사용할 수 있다. [전체 계약](architecture.md#110-exceldb-공통-데이터-계획), [Excel 사용법](excel-studio.md), [DB 사용법](db-studio.md)을 함께 본다.
+이 변경에는 형제 저장소 `../agent-loom`의 격리 Local 위임 및 도구 시간 제한 변경도 필요하다. 서비스에는 런타임 의존성을 넣지 않았다. 이후 직접 조작 UI도 ExcelPlan → ExcelService.plan, DbQuery → DbService.query를 사용할 수 있다. [전체 계약](architecture-data.md), [Excel 사용법](excel-studio.md), [DB 사용법](db-studio.md)을 함께 본다.
 
 ### 바뀐 판단 순서
 

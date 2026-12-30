@@ -50,6 +50,7 @@ from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
 from starlette.types import ASGIApp
 
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.delegation import (
@@ -75,7 +76,7 @@ from ssd_studio.agent.providers import (
 from ssd_studio.agent.qa import QA_PROMPT, RunFixtureTool
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.terminal_input import TerminalInputs
-from ssd_studio.agent.tools import policy_for, studio_tools
+from ssd_studio.agent.tools import studio_tools
 from ssd_studio.agent.worktree_runs import WorktreeRun, WorktreeRuns
 from ssd_studio.api.errors import install_studio_error_handler
 from ssd_studio.errors import ConflictError, NotFoundError, StudioError, UnavailableError

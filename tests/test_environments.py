@@ -185,6 +185,32 @@ def test_ssh_launch_specs(environments: EnvironmentService) -> None:
     assert exec_spec.argv[-3:] == ["--", "lab", "cd -- '/srv/my dir' || exit 1\nls -la"]
     assert "StrictHostKeyChecking=no" not in exec_spec.argv
 
+    _, query = environments.ssh_disk_query_launch(env.id, "lsblk")
+    _, transfer = environments.deployment_launch(env.id, "sh", terminal=True)
+    common = {
+        "StrictHostKeyChecking=yes",
+        "ClearAllForwardings=yes",
+        "ForwardAgent=no",
+        "ControlPath=none",
+        "ForwardX11=no",
+        "PermitLocalCommand=no",
+        "ConnectTimeout=15",
+    }
+
+    def options(argv: list[str]) -> set[str]:
+        return {argv[i + 1] for i, arg in enumerate(argv) if arg == "-o"}
+
+    assert query.argv[1] == "-T"
+    assert options(query.argv) == common | {"BatchMode=no"}
+    assert transfer.argv[1] == "-tt"
+    assert options(transfer.argv) == common | {
+        "BatchMode=yes",
+        "PreferredAuthentications=publickey",
+        "RemoteCommand=none",
+        "ServerAliveInterval=10",
+        "ServerAliveCountMax=3",
+    }
+
 
 _PS_CD = (
     "try{{Set-Location -LiteralPath {path} -ErrorAction Stop}}"

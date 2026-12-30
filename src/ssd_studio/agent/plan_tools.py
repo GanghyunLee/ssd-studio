@@ -10,7 +10,7 @@ from agent_core.delegation import DelegationRequest
 from agent_server.composition import ChildWorkspace, WebToolProfile
 from pydantic import BaseModel, ConfigDict, Field, RootModel
 
-from ssd_studio.agent.tools import policy_for
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.errors import StudioError
 from ssd_studio.services.data_plan import ColumnError
 

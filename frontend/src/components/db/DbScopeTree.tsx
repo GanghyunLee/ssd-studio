@@ -1,8 +1,9 @@
-import { ChevronDown, ChevronRight, Table2 } from "lucide-react";
-import { useEffect, useState, type ReactNode } from "react";
+import { ChevronDown, ChevronRight } from "lucide-react";
+import { useMemo, useEffect, useState, type ReactNode } from "react";
 import type { DbSourceSettings, OracleSelection } from "../../api/studio";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
+import { DbTableButton } from "./DbTableButton";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 
@@ -16,7 +17,7 @@ interface Props {
   columns: ReactNode;
 }
 
-type Picks = Map<string, string[] | null>;
+type Picks = Map<string, Set<string> | null>;
 
 function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, applied, onOpen, selected, columns }: {
   applied: Picks | undefined;
@@ -28,7 +29,7 @@ function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, appl
   schemaSearch: string;
   tableSearch: string;
   picks: Picks;
-  setPick: (owner: string, tables: string[] | null | undefined) => void;
+  setPick: (owner: string, tables: Set<string> | null | undefined) => void;
 }) {
   const { api } = useStudioDeps();
   const [offset, setOffset] = useState(0);
@@ -42,24 +43,22 @@ function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, appl
     {data.names.map((name) => {
       if (owner !== undefined) {
         const picked = picks.get(owner);
-        const checked = picked === null || !!picked?.includes(name);
+        const checked = picked === null || !!picked?.has(name);
         const allowed = applied?.get(owner);
         const fullName = owner + "." + name;
         const table = applied ? fullName : name;
-        const canOpen = applied ? allowed === null || allowed?.includes(name) : data.own_schema;
+        const canOpen = applied ? allowed === null || allowed?.has(name) : data.own_schema;
         const open = canOpen && selected === table;
         return <div key={name}>
           <div className="ss-db-scope__row">
             <input type="checkbox" checked={checked} disabled={picked === null} aria-label={fullName}
               onChange={() => {
-                const next = checked ? picked?.filter((item) => item !== name) : [...(picked ?? []), name];
+                const next = new Set(picked);
+                if (checked) next.delete(name); else next.add(name);
                 setPick(owner, next);
               }} />
-            {canOpen ? <button type="button" className="ss-db__tree-entry" aria-expanded={open}
-              onClick={() => onOpen(table)}>
-              {open ? <ChevronDown size={14} /> : <ChevronRight size={14} />}
-              <Table2 size={14} aria-hidden />{name}
-            </button> : <span className="ss-db__hint" title="범위 적용 후 상세를 볼 수 있습니다.">{name}</span>}
+            {canOpen ? <DbTableButton name={name} table={table} open={!!open} onOpen={onOpen} />
+              : <span className="ss-db__hint" title="범위 적용 후 상세를 볼 수 있습니다.">{name}</span>}
           </div>
           {canOpen && open && columns}
         </div>;
@@ -77,11 +76,11 @@ function Page({ sourceId, owner, schemaSearch, tableSearch, picks, setPick, appl
             }} />
           <label className="ss-db-scope__row">
             <input type="checkbox" checked={tables === null} aria-label={name + " 전체"}
-              ref={(node) => { if (node) node.indeterminate = !!tables?.length; }}
+              ref={(node) => { if (node) node.indeterminate = !!tables?.size; }}
               onChange={(event) => setPick(name, event.target.checked ? null : undefined)} />
             <strong>{name}</strong>
           </label>
-          <span className="ss-db__hint">{tables === null ? "전체 선택" : tables ? tables.length + "개 선택" : ""}</span>
+          <span className="ss-db__hint">{tables === null ? "전체 선택" : tables ? tables.size + "개 선택" : ""}</span>
         </div>
         {open && <div className="ss-db-scope__children">
           {tables === null && <span className="ss-db__hint">개별 선택하려면 스키마 체크를 해제하세요.</span>}
@@ -107,7 +106,7 @@ export function DbScopeTree(props: Props) {
 }
 
 function ScopeEditor({ sourceId, locked, visible, onSave, settings, onOpen, selected, columns }: Props & { settings: DbSourceSettings }) {
-  const [applied] = useState<Picks>(() => new Map(settings.oracle_scope?.map(({ owner, tables }) => [owner, tables])));
+  const [applied] = useState<Picks>(() => new Map(settings.oracle_scope?.map(({ owner, tables }) => [owner, tables && new Set(tables)])));
   const [picks, setPicks] = useState(applied);
   const [schemaSearch, setSchemaSearch] = useState("");
   const [tableSearch, setTableSearch] = useState("");
@@ -123,13 +122,14 @@ function ScopeEditor({ sourceId, locked, visible, onSave, settings, onOpen, sele
     return () => clearTimeout(timer);
   }, [searchKey, ready, visible, locked]);
 
-  const selection: OracleSelection[] = Array.from(picks, ([owner, tables]) => ({ owner, tables }));
+  const selection = useMemo(() => Array.from(picks, ([owner, tables]): OracleSelection =>
+    ({ owner, tables: tables && [...tables] })), [picks]);
   const whole = selection.filter(({ tables }) => tables === null).length;
   const count = selection.reduce((sum, { tables }) => sum + (tables?.length ?? 0), 0);
   const tooMany = picks.size > 128 || count > 1000;
-  function setPick(owner: string, tables: string[] | null | undefined) {
+  function setPick(owner: string, tables: Set<string> | null | undefined) {
     const next = new Map(picks);
-    if (tables === undefined || tables?.length === 0) next.delete(owner); else next.set(owner, tables);
+    if (tables === undefined || tables?.size === 0) next.delete(owner); else next.set(owner, tables);
     setPicks(next);
     setError(null);
   }
@@ -151,7 +151,7 @@ function ScopeEditor({ sourceId, locked, visible, onSave, settings, onOpen, sele
   const dirty = useDefault ? settings.oracle_scope !== undefined : picks.size !== applied.size ||
     (settings.oracle_scope === undefined && picks !== applied) || selection.some(({ owner, tables }) => {
       const old = applied.get(owner);
-      return tables === null ? old !== null : !old || tables.length !== old.length || tables.some((name) => !old.includes(name));
+      return tables === null ? old !== null : !old || tables.length !== old.size || tables.some((name) => !old.has(name));
     });
 
   return <div className="ss-db-scope">
@@ -168,7 +168,7 @@ function ScopeEditor({ sourceId, locked, visible, onSave, settings, onOpen, sele
             {tables === null ? <label className="ss-db-scope__row">
               <input type="checkbox" checked onChange={() => setPick(owner, undefined)} />{owner} 전체
             </label> : tables.map((name) => <label key={name} className="ss-db-scope__row">
-              <input type="checkbox" checked onChange={() => setPick(owner, tables.filter((table) => table !== name))} />
+              <input type="checkbox" checked onChange={() => setPick(owner, new Set(tables.filter((table) => table !== name)))} />
               {owner}.{name}
             </label>)}
           </div>)}

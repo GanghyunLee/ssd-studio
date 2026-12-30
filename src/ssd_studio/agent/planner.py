@@ -8,11 +8,11 @@ from agent_core import InMemorySessionStore, Tool, ToolRegistry
 from agent_server.composition import WebToolProfile
 from fastapi import FastAPI
 
+from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.hub import AgentHub, provider_settings
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.plan_tools import LocalPlanTool
 from ssd_studio.agent.providers import CodexProvider, LocalProvider, ProviderConfig, ProviderEntry
-from ssd_studio.agent.tools import policy_for
 from ssd_studio.errors import UnavailableError
 
 
