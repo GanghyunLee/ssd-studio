@@ -10,8 +10,17 @@ from typing import Any
 import pytest
 
 from ssd_studio.errors import UnavailableError
-from ssd_studio.services import git_commands, git_studio, git_worktree, projects
+from ssd_studio.services import (
+    git_commands,
+    git_index,
+    git_reset,
+    git_studio,
+    git_worktree,
+    projects,
+)
+from ssd_studio.services.events import EventBus
 from ssd_studio.services.projects import GitError, _run_bounded_git, mask_git_urls, workspace_id_for
+from ssd_studio.services.state import StateStore
 from tests.conftest import GitRunner, StudioFactory
 
 
@@ -427,13 +436,13 @@ def test_hard_reset_checks_edits_saved_during_snapshot(
     readme = repo / "README.md"
     readme.write_bytes(b"committed\n")
     run_git(repo, "commit", "-qam", "next")
-    original_snapshot = git_studio.GitStudioService._reset_snapshot
+    original_snapshot = git_reset.GitReset._reset_snapshot
 
-    async def save_during_snapshot(self, root, head, index):
+    async def save_during_snapshot(self):
         readme.write_bytes(b"edit saved after confirmation")
-        return await original_snapshot(self, root, head, index)
+        return await original_snapshot(self)
 
-    monkeypatch.setattr(git_studio.GitStudioService, "_reset_snapshot", save_during_snapshot)
+    monkeypatch.setattr(git_reset.GitReset, "_reset_snapshot", save_during_snapshot)
     client = GitClient(make_studio, repo)
     status = client.post("status")
     response = client.client.post(
@@ -722,7 +731,7 @@ def test_git_action_locks_out_switch_to_branch_at_same_head(
         hook = repo / ".git/hooks/post-merge"
         hook.write_bytes(b"#!/bin/sh\nprintf forwarded > .git/test-merge-hook\n")
         hook.chmod(0o755)
-        install = git_studio._install_index
+        install = git_index.install_index
 
         def try_symbolic_switch_at_publication(alternate: Path, index: Path) -> None:
             result = subprocess.run(
@@ -733,7 +742,7 @@ def test_git_action_locks_out_switch_to_branch_at_same_head(
             assert result.returncode and b"HEAD.lock" in result.stderr
             install(alternate, index)
 
-        monkeypatch.setattr(git_studio, "_install_index", try_symbolic_switch_at_publication)
+        monkeypatch.setattr(git_index, "install_index", try_symbolic_switch_at_publication)
 
     async def switch_before_merge(self, project_id, root, *args, **kwargs):
         if args[0] == "merge" or kwargs.get("before_ref_commit") is not None:
@@ -795,7 +804,7 @@ def test_merge_restores_only_its_own_ref_change_when_index_publication_fails(
         monkeypatch.setattr(
             git_studio.GitStudioService, "_recover_merge", change_ref_before_recovery
         )
-    monkeypatch.setattr(git_studio, "_install_index", fail_publication)
+    monkeypatch.setattr(git_index, "install_index", fail_publication)
     client = GitClient(make_studio, repo)
     status = client.post("status")
     response = client.client.post(
@@ -868,7 +877,7 @@ def test_detached_merge_recovery_does_not_rewind_a_newly_attached_branch(
         run_git(repo, "symbolic-ref", "HEAD", "refs/heads/topic")
         await recover(self, project, root, state, alternate, reflog)
 
-    monkeypatch.setattr(git_studio, "_install_index", fail_publication)
+    monkeypatch.setattr(git_index, "install_index", fail_publication)
     monkeypatch.setattr(git_studio.GitStudioService, "_recover_merge", attach_before_recovery)
     client = GitClient(make_studio, repo)
     state = client.post("status")
@@ -987,7 +996,7 @@ def test_unborn_merge_prepares_receiver_before_checkout(
         return await run_action(self, project_id, root, *args, **kwargs)
 
     if failure == "publication":
-        monkeypatch.setattr(git_studio, "_install_index", fail_publication)
+        monkeypatch.setattr(git_index, "install_index", fail_publication)
     if failure in ("concurrent", "retarget"):
         monkeypatch.setattr(git_studio.ProjectService, "run_git_action", create_before_prepare)
     client = GitClient(make_studio, repo)
@@ -1486,3 +1495,60 @@ def test_mixed_reset_interrupted_after_index_install(
     assert readme.read_bytes() == b"working\n"
     assert not (metadata / "index.lock").exists()
     assert not list(metadata.glob("ssd-git-*"))
+
+
+@pytest.mark.parametrize("fail_install", [False, True])
+async def test_cancel_during_merge_publication_keeps_head_and_index_together(
+    fail_install: bool,
+    state: StateStore,
+    events: EventBus,
+    git: str,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    configure(repo, run_git)
+    run_git(repo, "switch", "-c", "topic")
+    (repo / "feature").write_bytes(b"feature")
+    run_git(repo, "add", "feature")
+    run_git(repo, "commit", "-qm", "feature")
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "main")
+    service = git_studio.GitStudioService(projects.ProjectService(state, events, git=git))
+    project = service.projects.register(str(repo)).id
+    workspace = workspace_id_for(repo)
+    status = await service.status(project, workspace, git_studio.GitQuery())
+    request = git_studio.GitAction(action="merge", target=target, version=status.version)
+    lock = repo / ".git/index.lock"
+    method = "_recover_merge" if fail_install else "_publish_merge_index"
+    finish = getattr(service, method)
+    if fail_install:
+
+        def fail_publication(alternate: Path, index: Path) -> None:
+            raise PermissionError("Index open in another application")
+
+        monkeypatch.setattr(git_index, "install_index", fail_publication)
+
+    async def cancel_during_finish(*args):
+        for _ in range(2):
+            task.cancel()
+            await asyncio.sleep(0)
+            assert lock.exists()
+        await finish(*args)
+
+    monkeypatch.setattr(service, method, cancel_during_finish)
+    task = asyncio.create_task(service.action(project, workspace, request))
+    if fail_install:
+        with pytest.raises(git_studio.ConflictError, match="병합 결과 인덱스"):
+            await task
+        assert run_git(repo, "rev-parse", "HEAD").strip() == status.head
+        assert list((repo / ".git").glob("ssd-merge-index-*"))
+        assert (repo / "feature").read_bytes() == b"feature"
+        assert not run_git(repo, "diff", "--cached", "--name-only")
+    else:
+        with pytest.raises(asyncio.CancelledError):
+            await task
+        assert run_git(repo, "rev-parse", "HEAD").strip() == target
+        assert run_git(repo, "show", ":feature") == "feature"
+        assert not run_git(repo, "status", "--porcelain")
+    assert not lock.exists()

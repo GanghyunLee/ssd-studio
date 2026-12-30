@@ -298,3 +298,16 @@ class GitInspection:
             raise ConflictError("미추적 파일 목록이 변경됐습니다. 다시 확인하세요.")
         if any(path.endswith("/") for path in paths):
             raise ConflictError("미등록 중첩 저장소를 먼저 별도로 처리하세요.")
+
+    async def confirm_head(self, root: Path, state: GitStatus) -> None:
+        git = self.projects.run_review_git
+        expected = "refs/heads/" + state.branch if state.branch else "HEAD"
+        if state.head:
+            raw = await git(root, "rev-parse", "--symbolic-full-name", "HEAD")
+            head = await git(root, "rev-parse", "--verify", "HEAD")
+        else:
+            raw = await git(root, "symbolic-ref", "HEAD")
+            refs = await git(root, "for-each-ref", "--format=%(refname)", "--", expected)
+            head = b"created" if expected.encode() in refs.splitlines() else b""
+        if raw.decode().strip() != expected or head.decode().strip() != state.head:
+            raise ConflictError("현재 브랜치 또는 HEAD가 변경됐습니다. 최신 내용을 확인하세요.")

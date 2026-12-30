@@ -3,20 +3,13 @@
 from __future__ import annotations
 
 import asyncio
-import filecmp
 import logging
 import os
-import shutil
-import stat
-from collections.abc import Awaitable, Callable, Iterator
-from contextlib import contextmanager
 from pathlib import Path
-from tempfile import TemporaryDirectory
-from typing import Literal
 from uuid import uuid4
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError
-from ssd_studio.services import git_commands, git_diff, git_parsing
+from ssd_studio.services import git_commands, git_diff, git_index, git_parsing
 from ssd_studio.services.git_inspection import GitInspection
 from ssd_studio.services.git_models import (
     GitAction,
@@ -31,11 +24,11 @@ from ssd_studio.services.git_models import GitCommit as GitCommit
 from ssd_studio.services.git_models import GitFile as GitFile
 from ssd_studio.services.git_models import GitRef as GitRef
 from ssd_studio.services.git_models import GitScope as GitScope
-from ssd_studio.services.git_worktree import check_same_file
+from ssd_studio.services.git_reset import GitReset
 from ssd_studio.services.projects import (
     GitMergeGuard,
-    GitRefReceipt,
     ProjectService,
+    defer_git_cancellation,
     workspace_id_for,
 )
 from ssd_studio.services.reviews import checked_git_path
@@ -70,93 +63,12 @@ fi
 """
 
 
+def _receiver(state: GitStatus) -> str:
+    return "refs/heads/" + state.branch if state.branch else "HEAD"
+
+
 class _MergeIndexError(ConflictError):
     pass
-
-
-@contextmanager
-def _locked_index(index: Path) -> Iterator[Path]:
-    lock = index.with_name(index.name + ".lock")
-    try:
-        lock.touch(exist_ok=False)
-    except FileExistsError as exc:
-        raise ConflictError(
-            "다른 Git 작업이 인덱스를 사용 중입니다. 완료 후 다시 시도하세요."
-        ) from exc
-    try:
-        with TemporaryDirectory(prefix="ssd-git-", dir=index.parent) as folder:
-            alternate = Path(folder) / "index"
-            if index.exists():
-                shutil.copyfile(index, alternate)
-            yield alternate
-    finally:
-        lock.unlink(missing_ok=True)
-
-
-def _install_index(alternate: Path, index: Path) -> None:
-    if alternate.exists():
-        os.replace(alternate, index)
-
-
-def _index_changed(alternate: Path, index: Path) -> bool:
-    return alternate.is_file() and (
-        not index.is_file() or not filecmp.cmp(alternate, index, shallow=False)
-    )
-
-
-def _install_reset_index(alternate: Path, index: Path) -> None:
-    try:
-        _install_index(alternate, index)
-    except OSError as exc:
-        raise ConflictError("리셋 인덱스를 교체할 수 없습니다.") from exc
-
-
-def _save_index(alternate: Path) -> Path:
-    original = alternate.with_name("original-index")
-    if alternate.exists():
-        shutil.copyfile(alternate, original)
-    return original
-
-
-def _persist_index_backup(original: Path, index: Path) -> Path:
-    saved = index.with_name(f"ssd-reset-index-{uuid4().hex}")
-    if original.exists():
-        os.replace(original, saved)
-    return saved
-
-
-def _restore_index(original: Path, index: Path) -> None:
-    if original.exists():
-        try:
-            os.replace(original, index)
-        except OSError as exc:
-            raise ConflictError(
-                f"인덱스를 원복할 수 없습니다. 이전 인덱스는 {original}에 있습니다."
-            ) from exc
-    else:
-        try:
-            index.unlink(missing_ok=True)
-        except OSError as exc:
-            raise ConflictError("리셋 중 생성된 인덱스를 제거할 수 없습니다.") from exc
-
-
-def _reset_outcome(receipt: GitRefReceipt) -> Literal["committed", "aborted", "unknown"]:
-    if receipt.committed:
-        return "committed"
-    # Neither the current ref nor its reflog proves the outcome after lost acknowledgement.
-    return "unknown" if receipt.submitted else "aborted"
-
-
-def _prepare_reset_checkout(shadow: Path, common: Path, git_dir: Path, snapshot: str) -> None:
-    shadow.mkdir()
-    (shadow / "commondir").write_bytes(os.fsencode(common) + b"\n")
-    (shadow / "HEAD").write_text(snapshot + "\n", encoding="ascii")
-    for name in ("config.worktree", "info/sparse-checkout"):
-        source = git_dir / name
-        if source.is_file():
-            destination = shadow / name
-            destination.parent.mkdir(exist_ok=True)
-            shutil.copyfile(source, destination)
 
 
 def _prepare_merge_hooks(hooks: Path, original: Path) -> None:
@@ -183,38 +95,6 @@ def _prepare_merge_hooks(hooks: Path, original: Path) -> None:
     guard = hooks / "reference-transaction"
     guard.write_bytes(_MERGE_REF_HOOK)
     guard.chmod(0o755)
-
-
-def _back_up_raw_files(root: Path, names: bytes, backup: Path) -> list[str]:
-    saved: list[str] = []
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_BINARY", 0)
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-    )
-    for raw in names.split(b"\0"):
-        if not raw:
-            continue
-        name = raw.decode()
-        path = root / name
-        try:
-            info = path.lstat()
-        except (FileNotFoundError, NotADirectoryError):
-            continue
-        if not stat.S_ISREG(info.st_mode):
-            continue
-        path = checked_git_path(root, name)
-        destination = backup / name
-        destination.parent.mkdir(parents=True, exist_ok=True)
-        with os.fdopen(os.open(path, flags), "rb") as source, destination.open("xb") as out:
-            check_same_file(info, os.fstat(source.fileno()))
-            shutil.copyfileobj(source, out)
-            check_same_file(info, os.fstat(source.fileno()))
-        os.chmod(destination, stat.S_IMODE(info.st_mode))
-        os.utime(destination, ns=(info.st_atime_ns, info.st_mtime_ns))
-        saved.append(name)
-    return saved
 
 
 def _check_new_root(root: Path, clone: bool) -> None:
@@ -331,7 +211,7 @@ class GitStudioService:
         )
         if not untracked and not reset_modules:
             return
-        protected = {Path(os.fsdecode(p)) for p in untracked.split(b"\0") if p}
+        protected = git_parsing.path_set(untracked)
         bases = []
         if merge:
             bases = (await git(root, "merge-base", "--all", "HEAD", target)).splitlines()
@@ -353,20 +233,17 @@ class GitStudioService:
                 "--",
                 limit=32_000_000,
             )
+            incoming = git_parsing.path_set(tree)
         elif reset_modules is None:
             tree = await git(
                 root, "ls-tree", "-r", "-z", "--name-only", target, "--", limit=32_000_000
             )
+            incoming = git_parsing.path_set(tree)
         else:
             tree = await git(root, "ls-tree", "-r", "-z", target, "--", limit=32_000_000)
-            entries = [entry.split(b"\t", 1) for entry in tree.split(b"\0") if entry]
-            gitlinks = {
-                Path(os.fsdecode(path)) for meta, path in entries if meta.startswith(b"160000 ")
-            }
+            incoming, gitlinks = git_parsing.checkout_tree(tree)
             # Git can replace a populated submodule with a file even without recursion.
-            protected.update(Path(m.path) for m in reset_modules if Path(m.path) not in gitlinks)
-            tree = b"\0".join(path for _, path in entries)
-        incoming = {Path(os.fsdecode(p)) for p in tree.split(b"\0") if p}
+            protected.update({Path(m.path) for m in reset_modules} - gitlinks)
         folders = {parent for path in incoming for parent in path.parents}
         for path in protected:
             if path in incoming or path in folders or any(p in incoming for p in path.parents):
@@ -510,24 +387,11 @@ class GitStudioService:
         if await asyncio.to_thread(sequencer.exists):
             raise ConflictError("진행 중인 체리픽 또는 되돌리기 작업을 먼저 처리하세요.")
 
-    async def _confirm_head(self, root: Path, state: GitStatus) -> None:
-        git = self.projects.run_review_git
-        expected = "refs/heads/" + state.branch if state.branch else "HEAD"
-        if state.head:
-            raw = await git(root, "rev-parse", "--symbolic-full-name", "HEAD")
-            head = await git(root, "rev-parse", "--verify", "HEAD")
-        else:
-            raw = await git(root, "symbolic-ref", "HEAD")
-            refs = await git(root, "for-each-ref", "--format=%(refname)", "--", expected)
-            head = b"created" if expected.encode() in refs.splitlines() else b""
-        if raw.decode().strip() != expected or head.decode().strip() != state.head:
-            raise ConflictError("현재 브랜치 또는 HEAD가 변경됐습니다. 최신 내용을 확인하세요.")
-
     async def _locked_checkout(
         self, project: str, root: Path, request: GitAction
     ) -> dict[str, str]:
         index = await self._git_path(root, "index")
-        with _locked_index(index) as alternate:
+        with git_index.locked_index(index) as alternate:
             state = await self._repos.confirmed_state(root, request.version)
             args = git_commands.command(root, state, request)
             await self._check_sequencer(root)
@@ -536,94 +400,114 @@ class GitStudioService:
             if request.action == "reset":
                 if request.value == "hard":
                     await self._protect_checkout(root, request.target, reset_modules=state.modules)
-                    await self._hard_reset(project, root, state, request.target, index, alternate)
-                else:
-                    await self._reset_head(project, root, state, request, index, alternate)
+                reset = GitReset(self._repos, project, root, state, index, alternate)
+                await reset.run(request.target, request.value)
                 return {"output": ""}
             if state.operation or any(file.conflict for file in state.files):
                 raise ConflictError("진행 중인 Git 작업이나 충돌을 먼저 처리하세요.")
             source = next((ref for ref in state.refs if ref.name == request.target), None)
             pinned = source.object_oid if source else request.target
             await self._protect_checkout(root, pinned, merge=bool(state.head))
-            await self._confirm_head(root, state)
+            await self._repos.confirm_head(root, state)
             if not state.head:
                 if source is None or any(file.staged for file in state.files):
                     raise ConflictError("첫 병합 전에 스테이징한 파일을 정리하세요.")
                 await self._require_commit(root, source.oid)
-                await self._hard_reset(project, root, state, source.oid, index, alternate)
+                reset = GitReset(self._repos, project, root, state, index, alternate)
+                await reset.run(source.oid, "hard")
                 return {"output": ""}
-
-            original_hooks = await self._git_path(root, "hooks")
-            hooks = alternate.with_name("merge-hooks")
-            await asyncio.to_thread(_prepare_merge_hooks, hooks, original_hooks)
-            receiver = "refs/heads/" + state.branch if state.branch else "HEAD"
-            reflog = f"SSD Studio merge {uuid4().hex}"
-            completed = False
-            try:
-                output = await self.projects.run_git_action(
-                    project,
-                    root,
-                    *args[:-1],
-                    pinned,
-                    index_file=alternate,
-                    reflog_action=reflog,
-                    merge_guard=GitMergeGuard(hooks, original_hooks, state.head, receiver),
-                )
-
-                completed = True
-            finally:
-                try:
-                    if state.head:
-                        conflicts = not completed and await self.projects.run_review_git(
-                            root,
-                            "ls-files",
-                            "--unmerged",
-                            "-z",
-                            index_file=alternate,
-                            limit=1,
-                            truncate_output=True,
-                        )
-                        published_ref = (
-                            not completed
-                            and not conflicts
-                            and await self._merge_result_oid(root, receiver, reflog)
-                        )
-                        if completed or conflicts or published_ref:
-                            await self._publish_merge_index(
-                                project, root, state, reflog, index, alternate
-                            )
-                        elif await asyncio.to_thread(_index_changed, alternate, index):
-                            saved = await self._keep_rejected_merge(project, root, index, alternate)
-                            raise ConflictError(
-                                f"병합이 거부됐습니다. 결과 인덱스는 {saved}에 보존했습니다."
-                            )
-                except _MergeIndexError as exc:
-                    saved_index = index.with_name(f"ssd-merge-index-{uuid4().hex}")
-                    os.replace(alternate, saved_index)
-                    try:
-                        await self._recover_merge(project, root, state, saved_index, reflog)
-                    except StudioError as recovery_error:
-                        raise ConflictError(
-                            f"{recovery_error} 병합 결과 인덱스는 {saved_index}에 보존했습니다."
-                        ) from exc
-                    raise ConflictError(
-                        "병합 인덱스를 교체할 수 없어 이전 HEAD와 인덱스를 복원했습니다. "
-                        f"작업 파일과 병합 결과 인덱스({saved_index})는 보존했습니다."
-                    ) from exc
-                except StudioError as exc:
-                    if await asyncio.to_thread(alternate.exists):
-                        saved = await self._keep_rejected_merge(project, root, index, alternate)
-                        raise ConflictError(
-                            f"병합 인덱스를 반영할 수 없습니다. 병합 결과는 {saved}에 보존했습니다."
-                        ) from exc
-                    raise
+            args[-1] = pinned
+            output = await self._merge(project, root, state, args, index, alternate)
             return {"output": output}
+
+    async def _merge(
+        self,
+        project: str,
+        root: Path,
+        state: GitStatus,
+        args: list[str],
+        index: Path,
+        alternate: Path,
+    ) -> str:
+        original_hooks = await self._git_path(root, "hooks")
+        hooks = alternate.with_name("merge-hooks")
+        await defer_git_cancellation(asyncio.to_thread(_prepare_merge_hooks, hooks, original_hooks))
+        receiver = _receiver(state)
+        reflog = f"SSD Studio merge {uuid4().hex}"
+        completed = False
+        try:
+            output = await self.projects.run_git_action(
+                project,
+                root,
+                *args,
+                index_file=alternate,
+                reflog_action=reflog,
+                merge_guard=GitMergeGuard(hooks, original_hooks, state.head, receiver),
+            )
+
+            completed = True
+        finally:
+            # Git may already have advanced HEAD. Keep index.lock and the alternate
+            # alive until publication or recovery finishes, even on repeated cancellation.
+            await defer_git_cancellation(
+                self._finish_merge(project, root, state, reflog, index, alternate, completed)
+            )
+        return output
+
+    async def _finish_merge(
+        self,
+        project: str,
+        root: Path,
+        state: GitStatus,
+        reflog: str,
+        index: Path,
+        alternate: Path,
+        completed: bool,
+    ) -> None:
+        try:
+            if completed or await self._merge_wrote_result(root, state, alternate, reflog):
+                await self._publish_merge_index(project, root, state, reflog, index, alternate)
+            elif await asyncio.to_thread(git_index.index_changed, alternate, index):
+                saved = await self._keep_rejected_merge(project, root, index, alternate)
+                raise ConflictError(f"병합이 거부됐습니다. 결과 인덱스는 {saved}에 보존했습니다.")
+        except _MergeIndexError as exc:
+            saved_index = git_index.save_merge_result(alternate, index)
+            try:
+                await self._recover_merge(project, root, state, saved_index, reflog)
+            except StudioError as recovery_error:
+                raise ConflictError(
+                    f"{recovery_error} 병합 결과 인덱스는 {saved_index}에 보존했습니다."
+                ) from exc
+            raise ConflictError(
+                "병합 인덱스를 교체할 수 없어 이전 HEAD와 인덱스를 복원했습니다. "
+                f"작업 파일과 병합 결과 인덱스({saved_index})는 보존했습니다."
+            ) from exc
+        except StudioError as exc:
+            if await asyncio.to_thread(alternate.exists):
+                saved = await self._keep_rejected_merge(project, root, index, alternate)
+                raise ConflictError(
+                    f"병합 인덱스를 반영할 수 없습니다. 병합 결과는 {saved}에 보존했습니다."
+                ) from exc
+            raise
+
+    async def _merge_wrote_result(
+        self, root: Path, state: GitStatus, alternate: Path, reflog: str
+    ) -> bool:
+        conflicts = await self.projects.run_review_git(
+            root,
+            "ls-files",
+            "--unmerged",
+            "-z",
+            index_file=alternate,
+            limit=1,
+            truncate_output=True,
+        )
+        return bool(conflicts or await self._merge_result_oid(root, _receiver(state), reflog))
 
     async def _keep_rejected_merge(
         self, project: str, root: Path, index: Path, alternate: Path
     ) -> Path:
-        saved = index.with_name(f"ssd-merge-index-{uuid4().hex}")
-        os.replace(alternate, saved)
+        saved = git_index.save_merge_result(alternate, index)
         await self.projects.run_git_action(project, root, "merge", "--quit", index_file=saved)
         return saved
 
@@ -639,13 +523,13 @@ class GitStudioService:
     async def _publish_merge_index(
         self, project: str, root: Path, state: GitStatus, reflog: str, index: Path, alternate: Path
     ) -> None:
-        name = "refs/heads/" + state.branch if state.branch else "HEAD"
+        name = _receiver(state)
         expected = await self._merge_result_oid(root, name, reflog) or state.head
 
         async def publish() -> None:
-            await self._confirm_head(root, state.model_copy(update={"head": expected}))
+            await self._repos.confirm_head(root, state.model_copy(update={"head": expected}))
             try:
-                _install_index(alternate, index)
+                git_index.install_index(alternate, index)
             except OSError as exc:
                 raise _MergeIndexError("병합 인덱스를 교체할 수 없습니다.") from exc
 
@@ -663,7 +547,7 @@ class GitStudioService:
         self, project: str, root: Path, state: GitStatus, alternate: Path, reflog: str
     ) -> None:
         git = self.projects.run_review_git
-        name = "refs/heads/" + state.branch if state.branch else "HEAD"
+        name = _receiver(state)
         current = (await git(root, "rev-parse", "--verify", name)).decode().strip()
         if current != state.head:
             merged = await self._merge_result_oid(root, name, reflog)
@@ -685,7 +569,7 @@ class GitStudioService:
             else:
 
                 async def verify_detached() -> None:
-                    await self._confirm_head(root, state.model_copy(update={"head": merged}))
+                    await self._repos.confirm_head(root, state.model_copy(update={"head": merged}))
 
                 transaction = f"start\noption no-deref\nupdate HEAD {state.head} {merged}\n"
                 await self.projects.run_git_action(
@@ -699,215 +583,6 @@ class GitStudioService:
                     data=(transaction + "prepare\n").encode(),
                 )
         await self.projects.run_git_action(project, root, "merge", "--quit", index_file=alternate)
-
-    async def _reset_ref(
-        self,
-        project: str,
-        root: Path,
-        state: GitStatus,
-        target: str,
-        before_commit: Callable[[], Awaitable[None]],
-        receipt: GitRefReceipt,
-    ) -> None:
-        async def verified() -> None:
-            await self._confirm_head(root, state)
-            await before_commit()
-
-        update = (
-            f"update HEAD {target} {state.head}\nupdate ORIG_HEAD {state.head}\n"
-            if state.head
-            else f"update HEAD {target} {'0' * len(target)}\n"
-        )
-        transaction = f"start\n{update}prepare\n"
-        await self.projects.run_git_action(
-            project,
-            root,
-            "update-ref",
-            "-m",
-            receipt.message,
-            "--stdin",
-            data=transaction.encode(),
-            reflog_action=receipt.message,
-            before_ref_commit=verified,
-            ref_receipt=receipt,
-        )
-
-    async def _reset_head(
-        self,
-        project: str,
-        root: Path,
-        state: GitStatus,
-        request: GitAction,
-        index: Path,
-        alternate: Path,
-    ) -> None:
-        original = await asyncio.to_thread(_save_index, alternate)
-        mixed = request.value == "mixed"
-        if mixed:
-            await self.projects.run_review_git(
-                root, "read-tree", "--reset", request.target, index_file=alternate
-            )
-        published = False
-        receipt = GitRefReceipt(f"SSD Studio reset {uuid4().hex}")
-
-        async def apply_index() -> None:
-            nonlocal original, published
-            if mixed:
-                original = _persist_index_backup(original, index)
-                _install_reset_index(alternate, index)
-                published = True
-
-        try:
-            await self._reset_ref(project, root, state, request.target, apply_index, receipt)
-        except BaseException as error:
-            if published:
-                outcome = _reset_outcome(receipt)
-                if outcome == "aborted":
-                    _restore_index(original, index)
-                elif outcome == "unknown" and await asyncio.to_thread(original.exists):
-                    raise ConflictError(
-                        f"리셋 참조 결과를 확인할 수 없습니다. 이전 인덱스는 {original}에 있습니다."
-                    ) from error
-            await asyncio.to_thread(original.unlink, missing_ok=True)
-            raise
-        await asyncio.to_thread(original.unlink, missing_ok=True)
-
-    async def _reset_snapshot(self, root: Path, head: str, index: Path) -> str:
-        git = self.projects.run_review_git
-        flags = await git(root, "ls-files", "-v", "-z", index_file=index, limit=32_000_000)
-        assumed = b"".join(row[2:] + b"\0" for row in flags.split(b"\0") if row[:1].islower())
-        if assumed:
-            await git(
-                root,
-                "update-index",
-                "--no-assume-unchanged",
-                "-z",
-                "--stdin",
-                index_file=index,
-                data=assumed,
-            )
-        await git(root, "update-index", "--no-split-index", index_file=index)
-        await git(root, "add", "-u", index_file=index)
-        tree = (await git(root, "write-tree", index_file=index)).decode().strip()
-        return (
-            (
-                await git(
-                    root,
-                    "-c",
-                    "user.name=SSD Studio",
-                    "-c",
-                    "user.email=studio@localhost",
-                    "commit-tree",
-                    tree,
-                    "--no-gpg-sign",
-                    *(["-p", head] if head else []),
-                    "-m",
-                    "SSD Studio reset snapshot",
-                    index_file=index,
-                )
-            )
-            .decode()
-            .strip()
-        )
-
-    async def _hard_reset(
-        self, project: str, root: Path, state: GitStatus, target: str, index: Path, alternate: Path
-    ) -> None:
-        git = self.projects.run_review_git
-        original = await asyncio.to_thread(_save_index, alternate)
-        if not await asyncio.to_thread(original.exists):
-            await git(root, "read-tree", "--empty", index_file=alternate)
-        snapshot = await self._reset_snapshot(root, state.head, alternate)
-        raw_backup = alternate.with_name("raw-preimage")
-        affected = await git(
-            root,
-            "diff",
-            *git_diff.PATCH,
-            "--diff-filter=a",
-            "--name-only",
-            "-z",
-            snapshot,
-            target,
-            "--",
-            limit=32_000_000,
-        )
-        saved = await asyncio.to_thread(_back_up_raw_files, root, affected, raw_backup)
-        common = Path(
-            os.fsdecode(
-                (
-                    await git(root, "rev-parse", "--path-format=absolute", "--git-common-dir")
-                ).removesuffix(b"\n")
-            )
-        )
-        shadow = alternate.parent / "checkout"
-        await asyncio.to_thread(_prepare_reset_checkout, shadow, common, index.parent, snapshot)
-        checkout = [
-            f"--git-dir={shadow}",
-            f"--work-tree={root}",
-            "-c",
-            f"core.hooksPath={shadow / 'hooks'}",
-            "checkout",
-            "--quiet",
-            "--detach",
-            "--no-overwrite-ignore",
-            "--no-recurse-submodules",
-        ]
-        recovery_id = uuid4().hex
-        recovery = f"refs/ssd-studio/reset-recovery/{recovery_id}"
-        saved_files = index.parent / f"ssd-reset-recovery-{recovery_id}"
-        started = False
-        published = False
-        receipt = GitRefReceipt(f"SSD Studio reset {uuid4().hex}")
-        await self.projects.run_git_action(project, root, "update-ref", recovery, snapshot)
-
-        async def apply_checkout() -> None:
-            nonlocal original, started, published
-            await self._repos.confirmed_state(root, state.version)
-            if saved:
-                os.replace(raw_backup, saved_files)
-            original = _persist_index_backup(original, index)
-            started = True
-            await self.projects.run_git_action(
-                project, root, *checkout, target, "--", index_file=alternate
-            )
-            _install_reset_index(alternate, index)
-            published = True
-
-        async def discard_backup() -> None:
-            await asyncio.to_thread(original.unlink, missing_ok=True)
-            if saved:
-                await asyncio.to_thread(shutil.rmtree, saved_files, True)
-            try:
-                await self.projects.run_git_action(
-                    project, root, "update-ref", "-d", recovery, snapshot
-                )
-            except StudioError:
-                logging.getLogger(__name__).warning(
-                    "Hard reset recovery ref cleanup failed: %s", recovery, exc_info=True
-                )
-
-        try:
-            await self._reset_ref(project, root, state, target, apply_checkout, receipt)
-        except BaseException as exc:
-            if not started:
-                await discard_backup()
-                raise
-            outcome = _reset_outcome(receipt)
-            if outcome == "committed":
-                await discard_backup()
-                raise
-            detail = f" 현재 작업 파일을 보존했습니다. 리셋 전 스냅샷은 {recovery}에 있습니다."
-            if saved:
-                detail += f" 원본 파일은 {saved_files}에 있습니다."
-            if published and outcome == "aborted":
-                try:
-                    _restore_index(original, index)
-                except (StudioError, OSError) as failure:
-                    raise ConflictError(f"{failure}{detail}") from exc
-            if await asyncio.to_thread(original.exists):
-                detail += f" 원래 인덱스는 {original}에 있습니다."
-            raise ConflictError(f"리셋을 완료하지 못했습니다.{detail}") from exc
-        await discard_backup()
 
     async def _require_commit(self, root: Path, target: str) -> None:
         oid = target.encode()

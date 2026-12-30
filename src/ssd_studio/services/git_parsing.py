@@ -2,7 +2,9 @@
 
 from __future__ import annotations
 
+import os
 from dataclasses import dataclass, field
+from pathlib import Path
 from typing import NamedTuple
 
 from ssd_studio.services.git_models import GitCommit, GitFile, GitRef, GitRepository
@@ -167,3 +169,21 @@ def parse_history(raw: bytes, limit: int) -> tuple[list[GitCommit], bool]:
             GitCommit(oid=oid, parents=parents.split(), author=author, date=date, subject=subject)
         )
     return commits, False
+
+
+def checkout_tree(raw: bytes) -> tuple[set[Path], set[Path]]:
+    """Return all incoming paths and the gitlinks in ls-tree -r -z output."""
+    paths: set[Path] = set()
+    links: set[Path] = set()
+    for entry in raw.split(b"\0"):
+        if entry:
+            meta, name = entry.split(b"\t", 1)
+            path = Path(os.fsdecode(name))
+            paths.add(path)
+            if meta.startswith(b"160000 "):
+                links.add(path)
+    return paths, links
+
+
+def path_set(raw: bytes) -> set[Path]:
+    return {Path(os.fsdecode(p)) for p in raw.split(b"\0") if p}

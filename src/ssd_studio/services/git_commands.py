@@ -7,6 +7,7 @@ from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.services.git_models import GitAction, GitStatus
 from ssd_studio.services.reviews import checked_git_path
 
+PATCH = ("--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short")
 OID = re.compile(r"(?:[a-f0-9]{40}|[a-f0-9]{64})")
 
 

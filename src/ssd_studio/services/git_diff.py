@@ -19,8 +19,6 @@ from ssd_studio.services.git_models import (
 from ssd_studio.services.projects import ProjectService
 from ssd_studio.services.reviews import untracked_patch
 
-PATCH = ("--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short")
-
 
 def _hunks(patch: bytes) -> Iterator[tuple[str, bytes, bytes]]:
     # Only plain text modifications. Creation, deletion, symlink and mode
@@ -40,7 +38,7 @@ async def merge_preview(projects: ProjectService, root: Path, query: GitDiffQuer
     path = query.path
     if not git_commands.OID.fullmatch(query.base) or not git_commands.OID.fullmatch(query.oid):
         raise InvalidRequestError("병합할 커밋을 다시 선택하세요.")
-    args = ["diff", *PATCH, "--ignore-submodules=none", f"{query.base}...{query.oid}"]
+    args = ["diff", *git_commands.PATCH, "--ignore-submodules=none", f"{query.base}...{query.oid}"]
     if path:
         patch = await git(root, *args, "--", path)
         return GitDiff(patch=patch.decode(errors="replace"))
@@ -76,11 +74,11 @@ async def revision(projects: ProjectService, root: Path, query: GitDiffQuery) ->
         "--root",
         "--diff-merges=first-parent",
         "--no-commit-id",
-        *PATCH,
+        *git_commands.PATCH,
         oid,
     ]
     if query.kind == "stash":
-        args = ["stash", "show", "--include-untracked", *PATCH, oid]
+        args = ["stash", "show", "--include-untracked", *git_commands.PATCH, oid]
     names = await git(root, *args, "--name-only", "-z")
     files = [p.decode(errors="replace") for p in names.split(b"\0") if p]
     if not path or path not in files:
@@ -124,7 +122,7 @@ async def _file_patch(projects: ProjectService, root: Path, path: str, staged: b
     return await projects.run_review_git(
         root,
         "diff",
-        *PATCH,
+        *git_commands.PATCH,
         "--src-prefix=a/",
         "--dst-prefix=b/",
         "--output-indicator-new=+",
