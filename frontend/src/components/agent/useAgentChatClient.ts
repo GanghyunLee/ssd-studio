@@ -2,6 +2,7 @@ import { createHttpAgentClient, type AgentClient, type AgentEvent, type RunStatu
 import { useCallback, useLayoutEffect, useMemo, useRef, useState } from "react";
 import type { AgentActivity } from "../../state/agentActivity";
 import { useProviderModels } from "../../state/catalog";
+import { runtimeKey, usesPreviousMount } from "../../state/providerModels";
 import { useStudioDeps } from "../../state/StudioContext";
 import { followExcelApproval, type ExcelAutoApproval } from "../excel/excelApproval";
 
@@ -77,16 +78,18 @@ export function useAgentChatClient({
   baseUrl, isolated, isDb, isCodex, projectId, providerId, runtimeBusy, onActivity, onSessionListStart,
 }: ChatClientOptions) {
   const models = useProviderModels(providerId);
+  const mountProject = isolated ? undefined : projectId;
+  const key = runtimeKey(baseUrl, mountProject);
   const busyRef = useRef(runtimeBusy);
   useLayoutEffect(() => { busyRef.current = runtimeBusy; }, [runtimeBusy]);
-  useLayoutEffect(() => runtimeBusy ? models.hold(baseUrl) : undefined, [runtimeBusy, models, baseUrl]);
+  useLayoutEffect(() => runtimeBusy ? models.hold(key) : undefined, [runtimeBusy, models, key]);
   const { fetch: fetchOverride, session } = useStudioDeps();
   const onActivityRef = useRef(onActivity);
   const onSessionListStartRef = useRef(onSessionListStart);
   const runTitle = useRef<string | undefined>(undefined);
   const onRecovered = useRef<((session: string, run: string) => void) | null>(null);
   const onSend = useRef<(() => void) | null>(null);
-  const [pendingLookups, setPendingLookups] = useState(0);
+  const [pendingLookups, setPendingLookups] = useState<number>();
   const settleDrop = useRef<((status: "failed" | "completed" | "cancelled") => void) | null>(null);
   useLayoutEffect(() => {
     onActivityRef.current = onActivity;
@@ -211,13 +214,13 @@ export function useAgentChatClient({
       delete client.respondToUserInput;
     }
     client.getRuntime = async (signal) => {
-      const shared = await Promise.resolve(models.forRuntime(baseUrl)).catch((error: unknown) => {
+      const shared = await Promise.resolve(models.forRuntime(key)).catch((error: unknown) => {
         // The shared lookup may have raced a YAML save while this workspace kept
         // the previous runtime. Its mounted catalog still owns the active run.
         if (!isCodex && busyRef.current && base.getRuntime) return base.getRuntime(signal);
         throw error;
       });
-      const info = "previous_mounts" in shared && shared.previous_mounts?.includes(baseUrl) && base.getRuntime
+      const info = "previous_mounts" in shared && usesPreviousMount(shared, baseUrl, mountProject) && base.getRuntime
         ? await base.getRuntime(signal)
         : shared;
       if (isolated && isCodex && "isolated_available" in info && info.isolated_available === false) {
@@ -250,11 +253,11 @@ export function useAgentChatClient({
     let restored: { session: string; run: string; title?: string } | undefined;
     if (reconnect && getActiveRun) {
       const lookup = async <T>(request: () => Promise<T>) => {
-        setPendingLookups((count) => count + 1);
+        setPendingLookups((count) => (count ?? 0) + 1);
         try {
           return await request();
         } finally {
-          setPendingLookups((count) => count - 1);
+          setPendingLookups((count) => (count ?? 1) - 1);
         }
       };
       client.getSession = (id, signal) => lookup(() => {
@@ -318,7 +321,7 @@ export function useAgentChatClient({
       };
     }
     return client;
-  }, [fetchAgent, baseUrl, isolated, isDb, isCodex, models]);
+  }, [fetchAgent, baseUrl, isolated, isDb, isCodex, models, key, mountProject]);
 
-  return { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun: pendingLookups > 0 };
+  return { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun: pendingLookups === undefined ? undefined : pendingLookups > 0 };
 }

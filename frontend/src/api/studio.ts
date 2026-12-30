@@ -377,9 +377,9 @@ export function createStudioApi(http: HttpClient) {
     deleteProject: (projectId: string) => http.delete(projectPath(projectId)),
     openProjectPath: (projectId: string, app: PathApp) =>
       http.post<void>(`${projectPath(projectId)}/open`, { app }),
-    listWorkspaces: async (projectId: string, signal?: AbortSignal, verifyCheckout?: string, discovery = false) => {
+    listWorkspaces: async (projectId: string, signal?: AbortSignal, verifyCheckout?: string, discovery: boolean | string = false) => {
       const entries = await http.get<Workspace[]>(`${projectPath(projectId)}/workspaces`, {
-        signal, query: verifyCheckout ? { verify_checkout: verifyCheckout } : discovery ? { discovery: true } : undefined,
+        signal, query: verifyCheckout ? { verify_checkout: verifyCheckout } : discovery ? { discovery: true, discover_checkout: typeof discovery === "string" ? discovery : undefined } : undefined,
       });
       if (!Array.isArray(entries) || entries.some((entry: Workspace) =>
         !entry || typeof entry.id !== "string" || !entry.id || entry.project_id !== projectId ||
@@ -387,7 +387,7 @@ export function createStudioApi(http: HttpClient) {
         (entry.branch !== null && typeof entry.branch !== "string") || (entry.head !== null && typeof entry.head !== "string") ||
         typeof entry.is_main !== "boolean" || typeof entry.locked !== "boolean" ||
         (entry.checkout_root_id != null && (typeof entry.checkout_root_id !== "string" || !entry.checkout_root_id ||
-          !Number.isSafeInteger(entry.path_revision) || (entry.path_revision ?? 0) < (verifyCheckout ? 0 : 1))) ||
+          !Number.isSafeInteger(entry.path_revision) || (entry.path_revision ?? 0) < (verifyCheckout || typeof discovery === "string" ? 0 : 1))) ||
         typeof entry.prunable !== "boolean" || (entry.checkout_available != null && typeof entry.checkout_available !== "boolean")
       )) {
         throw new ApiError(API_ERROR_CODES.invalidResponse, "워크트리 목록 응답을 해석할 수 없습니다.", 200);
@@ -396,7 +396,8 @@ export function createStudioApi(http: HttpClient) {
     },
     worktreeTarget: (body: {
       dev: boolean; project_id: string; workspace_id: string; provider_id: string; session_id: string; run_id: string;
-    }) => http.post<{ target_id: string; branch: string | null; fresh: boolean }>("/agent/worktree-target", body),
+    }) => http.post<{ target_id: string; branch: string | null; fresh: boolean }>("/agent/worktree-target", body,
+      { signal: AbortSignal.timeout(180_000) }),
     continueInWorktree: async (body: {
       dev: boolean; project_id: string; workspace_id: string; target_id: string;
       provider_id: string; session_id: string; run_id: string; branch: string | null;
@@ -582,7 +583,7 @@ export function createStudioApi(http: HttpClient) {
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),
     getModels: (id: string) => http.get<ProviderModels>(`/agent/models/${seg(id)}`),
     getModelMounts: (id: string) =>
-      http.get<{ revision: string; previous_mounts: string[] }>(`/agent/models/${seg(id)}/mounts`),
+      http.get<{ revision: string; previous_mounts: string[]; previous_mount_projects?: Record<string, string> }>(`/agent/models/${seg(id)}/mounts`),
     refreshModels: (id: string) => http.post<ProviderModels>(`/agent/models/${seg(id)}`, {}),
     saveModels: (id: string, kind: string, revision: string, expected: ModelEdit[], models: ModelEdit[]) =>
       http.put<ProviderModels>(`/agent/models/${seg(id)}`, { kind, revision, expected, models }),

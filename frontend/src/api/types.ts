@@ -594,6 +594,7 @@ export type ProviderModels = import("@agent-loom/chat-ui").RuntimeInfo & {
   revision: string;
   isolated_available: boolean;
   previous_mounts?: string[];
+  previous_mount_projects?: Record<string, string>;
 };
 
 export interface GatewayBudget {

@@ -87,12 +87,18 @@ def model_router(
 ) -> APIRouter:
     router = APIRouter(prefix="/api/studio/agent/models")
 
-    def previous_mounts(provider_id: str, revision: str) -> list[str]:
-        return sorted(
-            f"{path}/{quote(workspace, safe='')}/{quote(provider_id, safe='')}"
+    def previous_mounts(provider_id: str, revision: str) -> dict[str, Any]:
+        paths = {
+            f"{path}/{quote(workspace, safe='')}/{quote(provider_id, safe='')}": project
             for path, hub in hubs.items()
-            for workspace in hub.previous_mounts(provider_id, revision)
-        )
+            for workspace, project in hub.previous_mounts(provider_id, revision)
+        }
+        owners = {
+            url: paths[url]
+            for url in sorted(paths)
+            if url.startswith(("/agent/", "/dev-agent/")) and paths[url] is not None
+        }
+        return {"previous_mounts": sorted(paths), "previous_mount_projects": owners}
 
     @router.get("/{provider_id}/mounts")
     async def mounts(provider_id: str) -> dict[str, Any]:
@@ -100,7 +106,7 @@ def model_router(
         if not entry or not entry.config or not entry.config.enabled:
             raise NotFoundError("사용할 수 있는 Provider가 없습니다.")
         revision = providers.models(entry.config, entry.label).revision
-        return {"revision": revision, "previous_mounts": previous_mounts(provider_id, revision)}
+        return {"revision": revision, **previous_mounts(provider_id, revision)}
 
     async def read(
         provider_id: str, *, refresh: bool = False, changes: ModelChanges | None = None
@@ -197,7 +203,7 @@ def model_router(
                 "models": edits,
                 "revision": session.revision,
                 "isolated_available": isolated_available,
-                "previous_mounts": previous_mounts(provider_id, session.revision),
+                **previous_mounts(provider_id, session.revision),
             }
 
     @router.get("/{provider_id}")

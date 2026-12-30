@@ -65,6 +65,120 @@ describe("ProjectSidebar", () => {
     expect(calls.find((call) => call.search.includes("verify_checkout"))?.signal?.aborted).toBe(true);
   });
 
+  it("does not follow a target absent from discovery even if a newer listing includes it", async () => {
+    let reload!: ReturnType<typeof useProjects>["reloadWorkspaces"];
+    function Probe() {
+      const { reloadWorkspaces, workspaces } = useProjects();
+      reload = reloadWorkspaces;
+      return <span>{workspaces.p1?.status}</span>;
+    }
+    let finish!: () => void;
+    renderStudio(<Probe />, { routes: {
+      "GET /api/studio/projects": [gitProject],
+      "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) =>
+        url.searchParams.has("discover_checkout")
+          ? new Promise((resolve) => { finish = () => resolve([main]); })
+          : [main, worktree],
+    } });
+    await screen.findByText("ready");
+    await act(async () => {
+      const pending = reload("p1", { discover: worktree.id });
+      expect(await reload("p1")).toHaveLength(2);
+      finish();
+      expect(await pending).toEqual([]);
+    });
+  });
+
+  it("restarts target discovery after adding a sibling even when the full listing stalls", async () => {
+    let context!: ReturnType<typeof useProjects>;
+    function Probe() {
+      context = useProjects();
+      return <span>{context.workspaces.p1?.status}</span>;
+    }
+    const other = { ...worktree, id: "w3", branch: "other" };
+    let initial = true;
+    let discoveries = 0;
+    const { calls } = renderStudio(<Probe />, { routes: {
+      "GET /api/studio/projects": [gitProject],
+      "POST /api/studio/projects/p1/worktrees": other,
+      "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+        if (initial) { initial = false; return [main]; }
+        if (url.searchParams.get("discover_checkout") === "w2" && ++discoveries === 2) {
+          return [main, worktree, other];
+        }
+        return new Promise(() => {});
+      },
+    } });
+    await screen.findByText("ready");
+    await act(async () => {
+      const pending = context.reloadWorkspaces("p1", { discover: "w2" });
+      await context.createWorktree("p1", { branch: "other", new_branch: true });
+      expect((await pending).map((item) => item.id)).toEqual(["w1", "w2", "w3"]);
+    });
+    expect(discoveries).toBe(2);
+    expect(calls.find((call) => call.search.includes("discover_checkout=w2"))?.signal?.aborted).toBe(true);
+  });
+
+  it("merges concurrent discoveries when the second response has a provisional first target", async () => {
+    let reload!: ReturnType<typeof useProjects>["reloadWorkspaces"];
+    function Probe() {
+      const { reloadWorkspaces, workspaces } = useProjects();
+      reload = reloadWorkspaces;
+      return <span>{workspaces.p1?.data?.map((entry) => entry.id).join(",")}</span>;
+    }
+    const first = { ...worktree, checkout_root_id: "r2", path_revision: 3 };
+    const second = { ...worktree, id: "w3", branch: "other", checkout_root_id: "r3", path_revision: 2 };
+    let finish!: () => void;
+    let initial = true;
+    renderStudio(<Probe />, { routes: {
+      "GET /api/studio/projects": [gitProject],
+      "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+        if (initial) { initial = false; return [main]; }
+        switch (url.searchParams.get("discover_checkout")) {
+          case "w2": return new Promise((resolve) => { finish = () => resolve([main, first]); });
+          case "w3": return [main, { ...first, id: "r2", path_revision: 0 }, second];
+          default: return new Promise(() => {});
+        }
+      },
+    } });
+    await screen.findByText("w1");
+    await act(async () => {
+      const pending = reload("p1", { discover: "w2" });
+      const newer = await reload("p1", { discover: "w3" });
+      expect(newer.map((item) => item.id)).toEqual(["w1", "w3"]);
+      finish();
+      expect((await pending).map((item) => item.id)).toEqual(["w1", "w2", "w3"]);
+    });
+    expect(screen.getByText("w1,w2,w3")).toBeVisible();
+  });
+
+  it("keeps provider icons and duplicate conversation numbers stable when collapsed", async () => {
+    const user = userEvent.setup();
+    function RunningTasks() {
+      const report = useReportAgentActivity();
+      useEffect(() => {
+        for (const [index, kind] of ["codex", "claude", "local", "local"].entries()) {
+          const workspaceId = index < 2 ? "w1" : "w2";
+          report(`${workspaceId}/${kind}/${index}`, {
+            projectId: "p1", workspaceId, title: "빌드", status: "running",
+            provider: { id: kind, kind, label: kind === "local" ? "Qwen" : kind },
+          });
+        }
+      }, [report]);
+      return null;
+    }
+    renderStudio(<><RunningTasks /><ProjectSidebar hidden={false} /></>, { routes: baseRoutes() });
+    const markers = () => screen.getAllByRole("button", { name: /^대화 열기 ·/ });
+    await screen.findByRole("button", { name: /대화 열기 · .*codex/ });
+    const labels = markers().map((button) => button.title);
+    expect(labels).toHaveLength(4);
+    expect(labels[2]).toContain("Local LLM (Qwen) · 빌드 (대화 1)");
+    expect(labels[3]).toContain("Local LLM (Qwen) · 빌드 (대화 2)");
+    expect(markers()[2]?.querySelector("svg.lucide-cpu")).toBeTruthy();
+    await user.click(screen.getByRole("button", { name: "firmware", expanded: true }));
+    expect(markers().map((button) => button.title)).toEqual(labels);
+  });
+
   it("keeps known paths, discovers provisional siblings separately and preserves the list on an empty response", async () => {
     let reload!: ReturnType<typeof useProjects>["reloadWorkspaces"];
     function Probe() {

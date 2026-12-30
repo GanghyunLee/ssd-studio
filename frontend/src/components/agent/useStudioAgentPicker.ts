@@ -33,6 +33,7 @@ export function useStudioAgentPicker({ scope, visible, locked, operationLocked, 
     groups: providerGroups(listed.map((entry) => locked && entry.id !== provider?.id
       ? { ...entry, available: false, reason: "진행 중인 작업이 끝난 뒤에 변경할 수 있습니다." }
       : entry), {
+      projectId: "",
       workspaceId: "",
       activity: noActivity,
       preferredByKind,

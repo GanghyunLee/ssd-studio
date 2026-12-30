@@ -589,9 +589,12 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         project_id: str,
         verify_checkout: str | None = None,
         discovery: bool = False,
+        discover_checkout: str | None = None,
     ) -> list[Workspace]:
-        if verify_checkout:
-            return await _verify_workspaces(request, projects, project_id, verify_checkout)
+        if verify_checkout or discover_checkout:
+            return await _verify_workspaces(
+                request, projects, project_id, verify_checkout, discover_checkout
+            )
         return await projects.workspaces(project_id, discovery=discovery)
 
     @router.post("/projects/{project_id}/workspaces/{workspace_id}/open", status_code=204)
@@ -850,13 +853,21 @@ def create_studio_router(services: StudioServices) -> APIRouter:
 
 
 async def _verify_workspaces(
-    request: Request, projects: ProjectService, project_id: str, workspace_id: str
+    request: Request,
+    projects: ProjectService,
+    project_id: str,
+    workspace_id: str | None,
+    discover_checkout: str | None = None,
 ) -> list[Workspace]:
     async def disconnected() -> None:
         while (await request.receive())["type"] != "http.disconnect":
             pass
 
-    check = asyncio.create_task(projects.workspaces(project_id, verify_checkout=workspace_id))
+    check = asyncio.create_task(
+        projects.workspaces(
+            project_id, verify_checkout=workspace_id, discover_checkout=discover_checkout
+        )
+    )
     monitor = asyncio.create_task(disconnected())
     try:
         done, _ = await asyncio.wait({check, monitor}, return_when=asyncio.FIRST_COMPLETED)

@@ -29,6 +29,46 @@ from ssd_studio.services.projects import (
 from ssd_studio.services.state import StateStore
 
 
+async def test_stalled_probe_exit_does_not_hold_slots(
+    projects: ProjectService, monkeypatch
+) -> None:
+    release = asyncio.Event()
+    started = asyncio.Event()
+
+    class Worker:
+        returncode = None
+        killed = False
+
+        async def communicate(self, data):
+            started.set()
+            await release.wait()
+
+        def kill(self):
+            self.killed = True
+
+        async def wait(self):
+            await release.wait()
+            return 1
+
+    worker = Worker()
+
+    async def spawn(*args, **kwargs):
+        return worker
+
+    monkeypatch.setattr(asyncio, "create_subprocess_exec", spawn)
+    task = asyncio.create_task(projects._checkout_io("project", "."))
+    try:
+        await asyncio.wait_for(started.wait(), 2)
+        task.cancel()
+        done, _ = await asyncio.wait({task}, timeout=3)
+        assert task in done and task.cancelled() and worker.killed
+        assert len(projects._reaping) == 1
+    finally:
+        release.set()
+        await asyncio.gather(task, *projects._reaping, return_exceptions=True)
+    assert not projects._reaping
+
+
 @pytest.fixture
 def projects(state: StateStore, events: EventBus, git: str) -> ProjectService:
     return ProjectService(state, events, git=git)
@@ -137,40 +177,31 @@ async def test_add_and_remove_worktree(
     assert len(await projects.workspaces(project.id)) == 1
 
 
-async def test_cancelled_checkout_reads_keep_slots_until_the_worker_stops(
+async def test_cancelled_checkout_reads_release_slots(
     projects: ProjectService, repo: Path, monkeypatch
 ) -> None:
-    project = projects.register(str(repo))
-    created = await projects.add_worktree(project.id, "blocked", True)
-    _, (_, tree) = await projects._workspace_pairs(projects._stored(project.id))
-    assert tree
-    loop = asyncio.get_running_loop()
-    started: asyncio.Queue[threading.Event] = asyncio.Queue()
-    release = threading.Event()
+    spawn = asyncio.create_subprocess_exec
+    workers: asyncio.Queue[asyncio.subprocess.Process] = asyncio.Queue()
 
-    async def common_dir(*args, **kwargs):
-        return b".git"
+    async def blocked(*args, **kwargs):
+        child = await spawn(sys.executable, "-I", "-c", "import time; time.sleep(30)", **kwargs)
+        workers.put_nowait(child)
+        return child
 
-    def slow_read(path, checkout, common, stopped):
-        loop.call_soon_threadsafe(started.put_nowait, stopped)
-        return release.wait(5)
-
-    monkeypatch.setattr(projects, "run_review_git", common_dir)
-    monkeypatch.setattr(projects_module, "_checkout_available", slow_read)
-    try:
-        for _ in range(2):
-            task = asyncio.create_task(projects._verify_checkout(repo, created.path, tree))
-            stop = await asyncio.wait_for(started.get(), 2)
-            task.cancel()
-            with pytest.raises(asyncio.CancelledError):
-                await task
-            assert stop.is_set()
-        pending = asyncio.create_task(projects._verify_checkout(repo, created.path, tree))
-        await asyncio.sleep(0)
-        assert projects._checkout_slots.locked() and started.empty()
-    finally:
-        release.set()
-    assert await asyncio.wait_for(pending, 2)
+    with monkeypatch.context() as patch:
+        patch.setattr(asyncio, "create_subprocess_exec", blocked)
+        probes = [
+            asyncio.create_task(projects._checkout_io("project", str(repo))) for _ in range(2)
+        ]
+        try:
+            processes = [await asyncio.wait_for(workers.get(), 5) for _ in probes]
+            assert projects._checkout_slots.locked()
+        finally:
+            for task in probes:
+                task.cancel()
+            await asyncio.gather(*probes, return_exceptions=True)
+        assert all(child.returncode is not None for child in processes)
+    assert await asyncio.wait_for(projects._checkout_io("project", str(repo)), 5) == "git"
 
 
 async def test_checkout_verification_with_reftable(
@@ -203,17 +234,19 @@ async def test_checkout_verification_rejects_stale_branch_or_head(
     path = Path(created.path)
     if detached:
         run_git(path, "checkout", "--detach")
-    check = projects_module._checkout_available
+    check = projects._checkout_io
 
-    def change_checkout(*args):
+    async def change_checkout(*args):
+        if args[0] != "links":
+            return await check(*args)
         if detached:
             run_git(path, "-c", "commit.gpgsign=false", "commit", "--allow-empty", "-m", "move")
         else:
             run_git(path, "checkout", "-b", "after")
-        return check(*args)
+        return await check(*args)
 
     with monkeypatch.context() as patch:
-        patch.setattr(projects_module, "_checkout_available", change_checkout)
+        patch.setattr(projects, "_checkout_io", change_checkout)
         with pytest.raises(ConflictError, match="HEAD"):
             await projects.workspaces(project.id, verify_checkout=created.id)
     _, current = await projects.workspaces(project.id, verify_checkout=created.id)
@@ -404,16 +437,16 @@ async def test_discovery_and_verification_skip_known_sibling_probes(
     first = await projects.add_worktree(project.id, "first", True)
     second = repo.parent / "second"
     run_git(repo, "worktree", "add", "-b", "second", str(second))
-    probe = projects_module._workspace_path
+    probe = projects_module.probe_workspace_path
     event_loop = threading.get_ident()
 
-    def check_probe(root: str, prefix: str) -> str:
+    def check_probe(root: str, prefix: str) -> tuple[str, int]:
         assert threading.get_ident() != event_loop
         assert Path(root) == second
         return probe(root, prefix)
 
     with monkeypatch.context() as patch:
-        patch.setattr(projects_module, "_workspace_path", check_probe)
+        patch.setattr(projects_module, "probe_workspace_path", check_probe)
         entries = await projects.workspaces(project.id, discovery=True)
         sibling = next(ws for ws in entries if ws.id == first.id)
         assert sibling.path_revision == first.path_revision > 0
@@ -421,6 +454,11 @@ async def test_discovery_and_verification_skip_known_sibling_probes(
         target = next(ws for ws in entries if ws.branch == "second")
         third = repo.parent / "third"
         run_git(repo, "worktree", "add", "-b", "third", str(third))
+        discovered = await projects.workspaces(project.id, discover_checkout=target.id)
+        assert next(ws for ws in discovered if ws.branch == "third").path_revision == 0
+        assert (
+            next(ws for ws in discovered if ws.id == target.id).path_revision > target.path_revision
+        )
         verified = await projects.workspaces(project.id, verify_checkout=target.id)
         assert next(ws for ws in verified if ws.id == target.id).checkout_available is True
         provisional = next(ws for ws in verified if ws.branch == "third")

@@ -29,6 +29,12 @@ _bundle_dll_directory: object | None = None
 
 
 def run() -> int:
+    from ssd_studio import _checkout
+
+    if sys.argv[1:] == [_checkout.PROBE_ARG]:
+        _checkout.main()
+        return 0
+
     from agent_workspace import SEARCH_PROCESS_ARG, enable_frozen_search, run_search_process
 
     if sys.argv[1:] == [SEARCH_PROCESS_ARG]:

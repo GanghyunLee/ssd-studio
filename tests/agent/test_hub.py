@@ -64,6 +64,38 @@ providers:
 """
 
 
+async def test_worktree_proof_timeout_releases_tool_event(
+    world: World, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    [source] = await world.services.projects.workspaces(world.project.id)
+    cancelled = asyncio.Event()
+    release = asyncio.Event()
+
+    async def stalled(*args):
+        try:
+            await asyncio.Event().wait()
+        finally:
+            cancelled.set()
+            await release.wait()
+
+    monkeypatch.setattr(world.services.projects, "worktree_by_root", stalled)
+    monkeypatch.setattr("ssd_studio.agent.worktree_runs._PROOF_TIMEOUT", 0.01)
+    runs = WorktreeRuns(source, world.services)
+    runs.start("session", "run", frozenset({source.id}))
+    event = {"run_id": "run", "call_id": "c", "tool_name": "Bash"}
+    start = dict(event, type="tool_call_started", arguments='{"command":"git worktree add ../one"}')
+    done = dict(event, type="tool_call_completed", content="", is_error=False)
+    await runs._frame(json.dumps(start).encode(), starting=True)
+    try:
+        await asyncio.wait_for(runs._frame(json.dumps(done).encode(), starting=True), 2)
+        await asyncio.wait_for(cancelled.wait(), 2)
+        assert runs._proofs and runs.get("session", "run") is None
+    finally:
+        release.set()
+        await asyncio.gather(*runs._proofs, return_exceptions=True)
+    assert not runs._proofs and runs.get("session", "run") is None
+
+
 def make_hub(world: World, yaml: str, *, max_apps: int = 8) -> AgentHub:
     world.data_dir.mkdir(parents=True, exist_ok=True)
     path = world.data_dir / "providers.yaml"

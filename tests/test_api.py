@@ -120,7 +120,10 @@ async def test_disconnect_stops_checkout_verification(make_studio, monkeypatch) 
     started = asyncio.Event()
     stopped = asyncio.Event()
 
-    async def stalled(project_id: str, *, verify_checkout: str) -> None:
+    async def stalled(
+        project_id: str, *, verify_checkout: str, discover_checkout: str | None
+    ) -> None:
+        assert discover_checkout is None
         assert verify_checkout == "w1"
         started.set()
         try:

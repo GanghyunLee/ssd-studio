@@ -27,6 +27,8 @@ class Checkout:
     cwd: Path | None = field(default=None, compare=False)
 
 
+_PROOF_TIMEOUT = 20
+
 SHELL_TOOLS = {
     "codex_shell",
     "bash",
@@ -171,6 +173,7 @@ class WorktreeRuns:
         self.services = services
         self.dev = dev
         self._runs: OrderedDict[str, WorktreeRun] = OrderedDict()
+        self._proofs: set[asyncio.Task[Workspace | None]] = set()
         self._requests: OrderedDict[tuple[str, str], frozenset[str]] = OrderedDict()
 
     def remember(self, session: str, request_id: str, before: frozenset[str]) -> None:
@@ -239,40 +242,60 @@ class WorktreeRuns:
                 await self._frame(event.model_dump_json().encode(), False)
 
     async def _lookup(self, checkout: Checkout, *, replay: bool = False) -> Workspace | None:
-        with suppress(StudioError, OSError):
-            target = await self.services.projects.worktree_by_root(
-                self.workspace.project_id, checkout.root
-            )
-            # Even an object ID can be a positional branch name. Without live evidence
-            # only follow an unambiguous branch creation on replay.
-            if replay and (checkout.ref is not None or checkout.branch is None):
-                return None
-            if not target or target.branch is not None or not checkout.ref:
-                return target if target and target.branch == checkout.branch else None
-            if target.head and checkout.cwd is not None:
-                git = self.services.projects.run_review_git
-                cwd = checkout.cwd
-                if checkout.branch is not None:
-                    ref = await git(
-                        cwd,
-                        "rev-parse",
-                        "--symbolic-full-name",
-                        "--verify",
-                        "--end-of-options",
-                        checkout.ref,
-                    )
-                    if not ref.startswith(b"refs/tags/"):
-                        return None
-                commit = await git(
+        # Proof runs before SSE forwarding. Fail closed if Git or a filesystem probe stalls.
+        proof = asyncio.create_task(self._lookup_target(checkout, replay))
+        self._proofs.add(proof)
+
+        def release(done: asyncio.Task[Workspace | None]) -> None:
+            self._proofs.discard(done)
+            if not done.cancelled():
+                done.exception()  # Also consume failures after the forwarding deadline.
+
+        proof.add_done_callback(release)
+        try:
+            done, _ = await asyncio.wait({proof}, timeout=_PROOF_TIMEOUT)
+            if done:
+                with suppress(StudioError, OSError):
+                    return proof.result()
+            return None
+        finally:
+            if not proof.done():
+                proof.cancel()
+
+    async def _lookup_target(self, checkout: Checkout, replay: bool) -> Workspace | None:
+        target = await self.services.projects.worktree_by_root(
+            self.workspace.project_id, checkout.root
+        )
+        # Even an object ID can be a positional branch name. Without live evidence
+        # only follow an unambiguous branch creation on replay.
+        if replay and (checkout.ref is not None or checkout.branch is None):
+            return None
+        if not target or target.branch is not None or not checkout.ref:
+            return target if target and target.branch == checkout.branch else None
+        if target.head and checkout.cwd is not None:
+            git = self.services.projects.run_review_git
+            cwd = checkout.cwd
+            if checkout.branch is not None:
+                ref = await git(
                     cwd,
                     "rev-parse",
+                    "--symbolic-full-name",
                     "--verify",
                     "--end-of-options",
-                    f"{checkout.ref}^{{commit}}",
+                    checkout.ref,
                 )
-                if commit.strip() != target.head.encode():
+                if not ref.startswith(b"refs/tags/"):
                     return None
-                return target
+            commit = await git(
+                cwd,
+                "rev-parse",
+                "--verify",
+                "--end-of-options",
+                f"{checkout.ref}^{{commit}}",
+            )
+            if commit.strip() != target.head.encode():
+                return None
+            return target
         return None
 
     def observe(

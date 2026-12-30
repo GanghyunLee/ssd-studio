@@ -11,6 +11,15 @@ export function notifyModelChange() {
   }
 }
 
+export function runtimeKey(baseUrl: string, projectId?: string) {
+  return projectId ? JSON.stringify([projectId, baseUrl]) : baseUrl;
+}
+
+export function usesPreviousMount(models: ProviderModels, baseUrl: string, projectId?: string) {
+  if (!models.previous_mounts?.includes(baseUrl)) return false;
+  return !projectId || !models.previous_mount_projects || models.previous_mount_projects[baseUrl] === projectId;
+}
+
 interface Snapshot {
   data?: ProviderModels;
   pending: boolean;
@@ -33,17 +42,17 @@ export class ModelList {
   };
   snapshot = () => this.state;
 
-  // New panels share the Local runtime already serving the other panels at this URL.
-  hold(baseUrl: string) {
-    const held = this.busy.get(baseUrl) ?? { data: this.state.data ?? this.read(), panels: 0 };
+  // New panels share the Local runtime already serving the other panels for this project and mount.
+  hold(key: string) {
+    const held = this.busy.get(key) ?? { data: this.state.data ?? this.read(), panels: 0 };
     held.panels++;
-    this.busy.set(baseUrl, held);
+    this.busy.set(key, held);
     return () => {
-      if (--held.panels === 0) this.busy.delete(baseUrl);
+      if (--held.panels === 0) this.busy.delete(key);
     };
   }
 
-  forRuntime = (baseUrl: string) => this.busy.get(baseUrl)?.data ?? this.state.data ?? this.read();
+  forRuntime = (key: string) => this.busy.get(key)?.data ?? this.state.data ?? this.read();
 
   async checkMounts() {
     const { data, pending } = this.state;
@@ -52,7 +61,8 @@ export class ModelList {
     if (this.state.data !== data || this.state.pending) return;
     if (mounts.revision !== data.revision) {
       await this.reload();
-    } else if (JSON.stringify(mounts.previous_mounts) !== JSON.stringify(data.previous_mounts)) {
+    } else if (JSON.stringify(mounts.previous_mounts) !== JSON.stringify(data.previous_mounts) ||
+               JSON.stringify(mounts.previous_mount_projects) !== JSON.stringify(data.previous_mount_projects)) {
       this.publish({ ...this.state, data: { ...data, ...mounts }, version: this.state.version + 1 });
     }
   }

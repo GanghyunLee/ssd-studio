@@ -690,10 +690,10 @@ class AgentHub:
             )
         return entry
 
-    def previous_mounts(self, provider_id: str, revision: str) -> list[str]:
+    def previous_mounts(self, provider_id: str, revision: str) -> list[tuple[str, str | None]]:
         """Busy apps still serving an earlier provider configuration in any browser tab."""
         return [
-            workspace_id
+            (workspace_id, slot.project_id)
             for (workspace_id, key), slot in self._apps.items()
             if key == provider_id and slot.busy and slot.fingerprint[-1] != revision
         ]

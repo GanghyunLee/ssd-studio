@@ -123,13 +123,18 @@ async def test_new_tab_finds_the_previous_local_mount_until_idle(
             data = (await client.get(f"{PATH}/lab")).raise_for_status().json()
             base = f"/agent/{world.workspace_id}/lab"
             assert data["previous_mounts"] == [base]
+            assert data["previous_mount_projects"] == {base: world.project.id}
             assert len(data["catalog"]["models"]) == 2
             mounted = (await client.get(f"{base}/api/runtime")).raise_for_status().json()
             assert len(mounted["catalog"]["models"]) == 1
         finally:
             studio.hub.release(slot)
         status = (await client.get(f"{PATH}/lab/mounts")).raise_for_status().json()
-        assert status == {"previous_mounts": [], "revision": data["revision"]}
+        assert status == {
+            "previous_mounts": [],
+            "previous_mount_projects": {},
+            "revision": data["revision"],
+        }
 
 
 async def test_cached_codex_models_recheck_login_and_isolation(

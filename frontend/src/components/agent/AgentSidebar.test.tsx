@@ -106,6 +106,77 @@ describe("AgentSidebar", () => {
     expect(second).toBeVisible();
   });
 
+  it("keeps the source of a completed run until background discovery settles above the panel limit", async () => {
+    const stream = eventStream();
+    const user = userEvent.setup();
+    let finish!: (entries: Workspace[]) => void;
+    const pending = new Promise<Workspace[]>((resolve) => { finish = resolve; });
+    const others = ["a", "b", "c", "d", "e"].map((id) => ({ ...feature, id, branch: id }));
+    const list = [main, ...others];
+    const target = { ...feature, checkout_available: true };
+    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) =>
+          url.searchParams.has("discover_checkout") ? pending :
+          url.searchParams.has("verify_checkout") ? [...list, target] : list,
+        "GET /api/studio/agent/providers": providers,
+        "POST /api/studio/agent/worktree-target": { target_id: target.id, branch: target.branch },
+        "POST /api/studio/agent/worktree-session": { session_id: "continued" },
+        ...agentRoutes("w1", { "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response() }),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업{Enter}");
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/messages"))).toBe(true));
+    const tool = { run_id: "r1", tool_name: "Bash", call_id: "c" };
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s-w1" });
+      stream.send({ ...tool, type: "tool_call_started", arguments: JSON.stringify({ command: "git worktree add ../new" }) });
+      stream.send({ ...tool, type: "tool_call_completed", is_error: false, content: "" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    await waitFor(() => expect(calls.some((call) => call.search.includes("discover_checkout=w2"))).toBe(true));
+    for (const item of others) await user.click(screen.getByRole("button", { name: `${item.branch} worktree` }));
+    await act(async () => finish([...list, target]));
+    await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/worktree-session"))).toHaveLength(1));
+    expect(screen.getByRole("button", { name: "e worktree" })).toHaveAttribute("aria-current", "true");
+  });
+
+  it("keeps a verified target when discovery takes more than fifteen seconds", async () => {
+    const stream = eventStream();
+    const user = userEvent.setup();
+    let finish!: (entries: Workspace[]) => void;
+    const pending = new Promise<Workspace[]>((resolve) => { finish = resolve; });
+    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) =>
+          url.searchParams.get("discover_checkout") === "w2" ? pending : [main],
+        "GET /api/studio/agent/providers": providers,
+        "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: feature.branch },
+        ...agentRoutes("w1", { "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response() }),
+      },
+    });
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "작업{Enter}");
+    await waitFor(() => expect(calls.some((c) => c.path.endsWith("/messages"))).toBe(true));
+    vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+    try {
+      const tool = { run_id: "r1", tool_name: "Bash", call_id: "c" };
+      await act(async () => {
+        stream.send({ type: "run_started", run_id: "r1", session_id: "s-w1" });
+        stream.send({ ...tool, type: "tool_call_started", arguments: JSON.stringify({ command: "git worktree add ../new" }) });
+        stream.send({ ...tool, type: "tool_call_completed", is_error: false, content: "" });
+        await vi.advanceTimersByTimeAsync(0);
+      });
+      expect(calls.some((call) => call.search.includes("discover_checkout=w2"))).toBe(true);
+      await act(async () => vi.advanceTimersByTimeAsync(16_000));
+      await act(async () => finish([main, feature]));
+      expect(screen.getByRole("button", { name: /대화 열기 · .*feature\/x.*작업/ })).toBeVisible();
+    } finally {
+      vi.useRealTimers();
+    }
+  });
+
   it("requests verification only for relevant shell events", () => {
     const command = (value: string) => worktreeCommand("codex_shell", JSON.stringify({ command: value }));
     expect(command('powershell.exe -Command "git worktree add -b feature/x ../firmware-x main"')).toBe(true);
@@ -335,6 +406,9 @@ describe("AgentSidebar", () => {
         routes: {
           "GET /api/studio/projects": [projectFixture()],
           "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+            if (scenario === "rejected" && calls.some((call) => call.path.endsWith("/worktree-session"))) {
+              return [main, other, { ...target, branch: "renamed" }];
+            }
             if (!late) return created ? [main, other, target] : [main, other];
             if (!sourceGone) return created ? [root, source, other, target] : [root, source, other];
             const verifying = responseSent && url.searchParams.has("verify_checkout");
@@ -557,7 +631,8 @@ describe("AgentSidebar", () => {
         return;
       }
       if (scenario === "rejected") {
-        await waitFor(() => expect(switched()).toBe(true));
+        await screen.findByRole("button", { name: "renamed worktree" });
+        expect(calls.filter((call) => call.path.endsWith("/worktree-session"))).toHaveLength(1);
         await waitFor(() => expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true"));
         expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("작업")).toBeVisible();
         return;
@@ -1361,6 +1436,54 @@ describe("AgentSidebar", () => {
     expect(screen.queryByRole("button", { name: /에이전트 작업 1개|에이전트 대화/ })).not.toBeInTheDocument();
   });
 
+  it("restores concurrent Codex conversations in the same tab without selecting background panels", async () => {
+    const user = userEvent.setup();
+    // Exceed the idle panel cache limit while restoring all six at once.
+    const streams = Array.from({ length: 6 }, () => eventStream());
+    const base = "/agent/w1/codex/api/sessions";
+    const ids = streams.map((_, index) => `s${index + 1}`);
+    const routes = {
+      "GET /api/studio/projects": [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": [main],
+      "GET /api/studio/agent/providers": {
+        ...providers, providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }],
+      },
+      ...agentRoutes("w1", {
+        "GET /api/studio/agent/models/codex": runtimeFixture("codex", "test-model"),
+        [`POST ${base}`]: () => ({ id: ids.shift() }),
+        ...Object.fromEntries(streams.map((stream, index) => [
+          `POST ${base}/s${index + 1}/messages`, () => stream.response(),
+        ])),
+      }, "codex"),
+    };
+    const view = <><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>;
+    const first = renderStudio(view, { routes });
+    for (const [i, stream] of streams.entries()) {
+      if (i) await user.click(screen.getByRole("button", { name: "새 대화" }));
+      await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), `job${i}{Enter}`);
+      await screen.findByRole("button", { name: new RegExp(`대화 열기 · .*job${i}`) });
+      act(() => stream.send({ type: "run_started", run_id: "r", session_id: `s${i + 1}`, seq: 1 }));
+    }
+    first.unmount();
+    const resumed = (id: string) => ({
+      [`GET ${base}/${id}`]: { id, messages: [] },
+      [`GET ${base}/${id}/run`]: { run: {
+        session_id: id, run_id: "r", status: "running", reconnectable: true, kind: "message",
+        turn_id: "turn", user_message: `작업 ${id}`, first_seq: 1, last_seq: 1, pending_approvals: [], pending_inputs: [],
+      } },
+      [`GET ${base}/${id}/runs/r/events`]: () => eventStream().response(),
+    });
+    const running = streams.flatMap((_, index) => Object.entries(resumed(`s${index + 1}`)));
+    const { calls } = renderStudio(view, { routes: { ...routes, ...Object.fromEntries(running) } });
+    const one = await screen.findByRole("button", { name: /대화 열기 · .*작업 s1/ });
+    await waitFor(() => expect(screen.getAllByRole("button", { name: /대화 열기 · .*작업 s/ })).toHaveLength(6));
+    expect(within(screen.getByRole("log")).getByText("작업 s6")).toBeVisible();
+    await user.click(one);
+    expect(within(screen.getByRole("log")).getByText("작업 s1")).toBeVisible();
+    expect(calls.filter((call) => call.path.endsWith("/run"))).toHaveLength(6);
+    expect(calls.some((call) => call.method === "POST")).toBe(false);
+  });
+
   describe("restored Codex activity", () => {
     const path = "/agent/w1/codex/api/sessions/s1";
     const approval = {
@@ -2103,8 +2226,10 @@ describe("providerGroups", () => {
         provider("local-a", "local"),
       ],
       {
+        projectId: "p1",
         workspaceId: "w1",
         activity: new Map([
+          ["p2:w1/local-b", { status: "running", projectId: "p2", workspaceId: "w1", provider: provider("local-b", "local") }],
           busy("claude", false),
           busy("local-a", true),
           ["w2/local-b", { status: "running", projectId: "p1", workspaceId: "w2", provider: provider("local-b", "local") }],
@@ -2133,6 +2258,7 @@ describe("providerGroups", () => {
 
   it("always has a Local LLM tab, empty with a hint, and never a made-up one", () => {
     const groups = providerGroups([provider("claude", "claude")], {
+      projectId: "p1",
       workspaceId: "w1",
       activity: new Map(),
       preferredByKind: {},

@@ -7,10 +7,11 @@ import type {
 } from "@agent-loom/chat-ui";
 import { Bot, ChevronDown, GitBranchPlus, ListChecks, Settings } from "lucide-react";
 import { useCallback, useEffect, useLayoutEffect, useRef, useState } from "react";
-import { ApiError, type AgentProvider, type AgentProviderCatalog, type Project, type Workspace } from "../../api";
-import { API_ERROR_CODES } from "../../api/http";
+import type { AgentProvider, AgentProviderCatalog, Project, Workspace } from "../../api";
 import {
   combineAgentActivity,
+  TASK_STATES,
+  taskTitle,
   isBusy,
   useAgentActivity,
   useRegisterAgentOpener,
@@ -20,10 +21,10 @@ import {
   type AgentPanelActivity,
 } from "../../state/agentActivity";
 import { useAgentProviders } from "../../state/catalog";
-import { isWorkspaceGone, useProjects, type CheckoutWatch } from "../../state/projects";
+import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
-import { useApi } from "../../state/StudioContext";
-import { parseStringRecord, usePersistentState } from "../../state/storage";
+import { matchesCheckout, missingDirectory, useWorktreeContinuation } from "./useWorktreeContinuation";
+import { isRecord, parseStringRecord, STORAGE_PREFIX, usePersistentState } from "../../state/storage";
 import { useShell } from "../layout/shellContext";
 import { basename } from "../paths";
 import { workspaceLabel } from "../projects/workspaceLabel";
@@ -130,18 +131,20 @@ export function providerGroups(
   providers: readonly AgentProvider[],
   {
     workspaceId,
+    projectId,
     activity,
     preferredByKind,
     onManageLocal,
   }: {
     workspaceId: string;
+    projectId: string;
     activity: AgentActivitySnapshot;
     /** The last provider the user chose per kind; a tab switches to it when it is available. */
     preferredByKind: Record<string, string>;
     onManageLocal: () => void;
   },
 ): RuntimeProviderGroup[] {
-  const workspaceActivity = [...activity.values()].filter((item) => item.workspaceId === workspaceId);
+  const workspaceActivity = [...activity.values()].filter((item) => item.projectId === projectId && item.workspaceId === workspaceId);
   return PROVIDER_TABS.flatMap(({ kind, label, always }) => {
     const members = providers.filter((provider) => provider.kind === kind);
     if (members.length === 0 && !always) return [];
@@ -200,6 +203,24 @@ interface Panel {
   provider: AgentProvider;
 }
 
+interface ResumeHint {
+  key: string;
+  session: string;
+  projectId: string;
+  workspaceId: string;
+}
+
+// Tab-local hints avoid opening every historical session or resuming another window's runs.
+function readResumeHints(name: string): ResumeHint[] {
+  try {
+    const data: unknown = JSON.parse(sessionStorage.getItem(name) ?? "[]");
+    return Array.isArray(data) ? data.filter((item) => isRecord(item) &&
+      ["key", "session", "projectId", "workspaceId"].every((field) => typeof item[field] === "string")) : [];
+  } catch {
+    return [];
+  }
+}
+
 interface Follow {
   panel: Panel;
   placeholder: string;
@@ -207,70 +228,6 @@ interface Follow {
   targetKey: string;
   session: string;
   run: string;
-}
-
-function missingDirectory(workspace: Workspace) {
-  return workspace.prunable || workspace.checkout_available === false;
-}
-
-function matchesCheckout(target: Workspace, list: Workspace[] | undefined, verified = false) {
-  const destination = list?.find((entry) => entry.id === target.id);
-  if (destination?.kind !== "worktree" || missingDirectory(destination) || destination.branch !== target.branch) return false;
-  if (target.checkout_root_id !== destination.checkout_root_id) return false;
-  if (verified && destination.checkout_available !== true) return false;
-  return target.branch !== null || (!!target.head && destination.head === target.head);
-}
-
-// Stalled reads restart at minute 1 and minute 3. Never submit the copy twice.
-const CHECKOUT_TIMEOUTS = [60_000, 120_000, 180_000];
-
-function verifyContinuation(target: Workspace, reload: ReturnType<typeof useProjects>["reloadWorkspaces"]) {
-  const controller = new AbortController();
-  return verifyWithRetries(target, reload, controller).finally(() => controller.abort());
-}
-
-async function verifyWithRetries(
-  target: Workspace, reload: ReturnType<typeof useProjects>["reloadWorkspaces"], lifetime: AbortController,
-) {
-  const watch: CheckoutWatch = { target, controller: lifetime };
-  for (const [index, timeout] of CHECKOUT_TIMEOUTS.entries()) {
-    lifetime.signal.throwIfAborted();
-    const controller = new AbortController();
-    let timer: number | undefined;
-    // A manual refresh may supersede this read, but the caller's deadline still applies.
-    const deadline = new Promise<never>((_, reject) => {
-      timer = window.setTimeout(() => {
-        const error = new ApiError("timeout", "워크트리 확인 시간이 초과되었습니다.", 408);
-        reject(error);
-        controller.abort(error);
-      }, timeout);
-    });
-    try {
-      const entries = await Promise.race([
-        reload(target.project_id, { id: target.id, watch, signal: controller.signal }), deadline,
-      ]);
-      if (!matchesCheckout(target, entries, true)) throw new Error("대상 워크트리가 바뀌었습니다.");
-      return;
-    } catch (error) {
-      // A dropped response body can reject with a native TypeError after headers arrive.
-      const retryable = error instanceof TypeError || (error instanceof ApiError &&
-        (error.code === API_ERROR_CODES.invalidResponse || error.status === 0 || error.status === 408 || error.status >= 500));
-      if (!retryable || index === CHECKOUT_TIMEOUTS.length - 1) throw error;
-    } finally {
-      window.clearTimeout(timer);
-    }
-    if (!controller.signal.aborted && !lifetime.signal.aborted) await new Promise<void>((resolve) => {
-      const done = () => {
-        delete watch.retryNow;
-        window.clearTimeout(timer);
-        lifetime.signal.removeEventListener("abort", done);
-        resolve();
-      };
-      const timer = window.setTimeout(done, 250);
-      watch.retryNow = done;
-      lifetime.signal.addEventListener("abort", done, { once: true });
-    });
-  }
 }
 
 /**
@@ -315,7 +272,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 }) {
   const storage = dev ? "dev-agent" : "agent";
   const { activeWorkspace, activeProject, activeTerminal, dispatch, state: selection } = useSelection(dev);
-  const { projects, workspaces, reloadWorkspaces, latestWorkspaces } = useProjects();
+  const { projects, workspaces, latestWorkspaces } = useProjects();
   const providers = useAgentProviders();
   const activity = useAgentActivity(dev);
   const reportActivity = useReportAgentActivity(dev);
@@ -353,6 +310,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const [draftKeys, reportDraft, hasDraft] = usePanelFlags();
   const [imageKeys, reportImages] = usePanelFlags();
   const [steeringKeys, reportSteering] = usePanelFlags();
+  const [discoveryKeys, reportDiscovery] = usePanelFlags();
   const [recoveringKeys, reportRecovery] = usePanelFlags();
   const transferDraft = useProviderDraftTransfer(dev, sessions);
 
@@ -360,7 +318,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   // unmounting a chat cancels its run and drops its pending approval requests. First-visit order
   // (not recency), so a shown panel is never moved in the DOM.
   const [panels, setPanels] = useState<Panel[]>([]);
-  const api = useApi();
+  const continueInWorktree = useWorktreeContinuation(dev);
   const notify = useNotify();
   const [following, setFollowing] = useState<Record<string, Follow>>({});
   const [pendingSources, setPendingSources] = usePersistentState(`${storage}.pendingSources`, {}, parseStringRecord);
@@ -441,9 +399,51 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     });
   }, [panels, activity, draftKeys, imageKeys]);
 
+  const resumeStorage = STORAGE_PREFIX + storage + ".runningCodex";
+  const [resumeHints, setResumeHints] = useState(() => readResumeHints(resumeStorage));
+  useLayoutEffect(() => {
+    if (!catalog || !projects.data || !resumeHints.length) return;
+    const additions: Panel[] = [];
+    const pending = resumeHints.filter(({ key, projectId, workspaceId, session }) => {
+      if (!session || sessions[key] !== session || panels.some((panel) => panel.key === key) ||
+          !projects.data?.some((project) => project.id === projectId)) return false;
+      const list = workspaces[projectId];
+      if (!list?.data) return true;
+      const workspace = list.data.find((entry) => entry.id === workspaceId);
+      if (!workspace || missingDirectory(workspace)) return false;
+      const provider = catalog.providers.find((entry) => entry.kind === "codex" &&
+        inConversationScope(key, sessionKey(panelScope(workspace), entry.id)));
+      if (!provider) return !!catalog.error;
+      if (additions.some((panel) => panel.key === key)) return false;
+      additions.push({ key, projectId, workspace, provider });
+      reportRecovery(key, true);
+      return false;
+    });
+    if (pending.length !== resumeHints.length) setResumeHints(pending);
+    if (additions.length) {
+      setPanels((previous) => [...previous, ...additions.filter((item) => !previous.some((p) => p.key === item.key))]);
+      setFirstOpened((previous) => [...new Set([...previous, ...additions.map((item) => item.key)])]);
+    }
+  }, [catalog, projects.data, workspaces, sessions, resumeHints, panels, panelScope, reportRecovery]);
+
+  useLayoutEffect(() => {
+    const hints = [...resumeHints];
+    for (const { key, projectId, workspace, provider } of panels) {
+      const session = sessions[key];
+      if (provider.kind === "codex" && session && (isBusy(activity.get(key)?.status) || recoveringKeys.has(key))) {
+        // A pending worktree transfer still reconnects on the original mount.
+        hints.push({ key, projectId, workspaceId: workspace.id, session });
+      }
+    }
+    try {
+      if (hints.length) sessionStorage.setItem(resumeStorage, JSON.stringify(hints));
+      else sessionStorage.removeItem(resumeStorage);
+    } catch { /* Storage may be unavailable. */ }
+  }, [resumeStorage, resumeHints, panels, sessions, activity, recoveringKeys]);
+
   const keepPanel = useCallback((key: string) =>
-    !!following[key] || isBusy(activity.get(key)?.status) || recoveringKeys.has(key) || steeringKeys.has(key) || imageKeys.has(key),
-  [activity, following, recoveringKeys, steeringKeys, imageKeys]);
+    !!following[key] || discoveryKeys.has(key) || isBusy(activity.get(key)?.status) || recoveringKeys.has(key) || steeringKeys.has(key) || imageKeys.has(key),
+  [activity, following, discoveryKeys, recoveringKeys, steeringKeys, imageKeys]);
 
   // Git may still list a deleted checkout until its worktree metadata is pruned.
   const sourceMissing = useCallback(({ panel }: Follow) => {
@@ -464,7 +464,9 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       if (gone(key, item.projectId, item.workspaceId, item.provider.id)) reportActivity(key, null);
     }
     const activeTransfer = activeKey && following[activeKey];
-    setPanels((previous) =>
+    // A layout effect may have just mounted background panels. Prune only the
+    // snapshot whose recovery flags we observed, then re-evaluate the new one.
+    setPanels((previous) => previous !== panels ? previous :
       prunePanels(previous, {
         activeKey: activeTransfer && sourceMissing(activeTransfer) ? null : activeKey,
         isGone: (panel) => gone(panel.key, panel.projectId, panel.workspace.id, panel.provider.id),
@@ -472,7 +474,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         lastShown: (key) => shownAt.current.get(key) ?? 0,
       }),
     );
-  }, [activeKey, activity, projects, workspaces, catalog, reportActivity, keepPanel, following, sourceMissing]);
+  }, [panels, activeKey, activity, projects, workspaces, catalog, reportActivity, keepPanel, following, sourceMissing]);
 
   const changeSession = (key: string, sessionId: string | null) => {
     if (sessionId) {
@@ -625,14 +627,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         continue;
       }
       if (!transfer) {
-        const request = api.continueInWorktree({
-          dev, project_id: panel.projectId, workspace_id: workspace.id, target_id: target.id,
-          session_id: session, provider_id: provider.id, run_id: run, branch: target.branch,
-        }).then(async (result) => {
-          // A refresh started before the copy may still expose an old branch or detached HEAD.
-          await verifyContinuation(target, reloadWorkspaces);
-          return result;
-        });
+        const request = continueInWorktree(target, workspace, provider.id, session, run);
         transfer = { request, activity: current };
         transfers.current.set(item, transfer);
       }
@@ -643,7 +638,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       });
     }
     return () => { stale = true; };
-  }, [activity, api, claudePlans, dev, draftKeys, following, imageKeys, notify, projects, reloadWorkspaces, latestWorkspaces, sourceMissing, recoveringKeys, reportActivity,
+  }, [activity, continueInWorktree, claudePlans, draftKeys, following, imageKeys, notify, projects, latestWorkspaces, sourceMissing, recoveringKeys, reportActivity,
     activeWorkspace, panelScope, selected, selection, selectedConversations, selectedKey, sessions, setSessions, setSelectedConversations,
     setPendingSources, showPanel, steeringKeys, workspaces]);
 
@@ -782,6 +777,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
           // A kept panel (see keptProvider) still lists its own provider, so the chip names it.
           groups: providerGroups(withProvider(catalog.providers, panel.provider), {
             workspaceId: workspace.id,
+            projectId: workspace.project_id,
             activity,
             preferredByKind: providerByKind,
             onManageLocal: () => openSettings("providers"),
@@ -819,7 +815,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       key,
       status,
       place: project ? `${project.name} · ${branch}` : branch,
-      title: title ?? savedTitle(key) ?? "새 대화",
+      title: taskTitle(title, savedTitle(key)),
       workspace,
       provider: chosen,
       unavailable: !catalog?.providers.some((entry) => entry.id === chosen.id && entry.available) && !isBusy(status),
@@ -898,7 +894,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onWorktree={(target, session, run) => follow(panel, target, session, run)}
                 provider={currentProvider(panel)}
                 runtimeBusy={panel.provider.kind === "local" && [...activity.values()].some((run) =>
-                  run.workspaceId === workspace.id && run.provider.id === panel.provider.id && isBusy(run.status))}
+                  run.projectId === panel.projectId && run.workspaceId === workspace.id &&
+                  run.provider.id === panel.provider.id && isBusy(run.status))}
                 active={shown}
                 dev={dev}
                 onPreview={onPreview}
@@ -910,6 +907,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onDraftChange={reportDraft}
                 onImageDraftChange={reportImages}
                 onSteeringOutstandingChange={reportSteering}
+                onDiscoveryChange={reportDiscovery}
                 onRunRecoveryChange={reportRecovery}
                 sessionId={sessions[panel.key] || undefined}
                 onSessionChange={(id) => changeSession(panel.key, id)}
@@ -946,14 +944,6 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
 function withProvider(providers: AgentProvider[], provider: AgentProvider): AgentProvider[] {
   return providers.some((item) => item.id === provider.id) ? providers : [provider, ...providers];
 }
-
-const TASK_STATES = {
-  running: "실행 중",
-  awaiting_user: "응답 대기",
-  completed: "완료",
-  failed: "실패",
-  cancelled: "취소",
-};
 
 interface TaskItem {
   key: string;

@@ -42,6 +42,7 @@ import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useReviewDraft } from "./reviewTarget";
 import { useAgentChatClient } from "./useAgentChatClient";
+import { matchesCheckout } from "./useWorktreeContinuation";
 import { worktreeCommand } from "./worktreeCommand";
 import { runOptionsStorageKey, useAgentRuntime, useRuntimeActions } from "./useAgentRuntime";
 
@@ -117,6 +118,7 @@ export interface AgentChatProps {
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onImageDraftChange?: (key: string, attached: boolean) => void;
   onSteeringOutstandingChange?: (key: string, outstanding: boolean) => void;
+  onDiscoveryChange?: (key: string, pending: boolean) => void;
   onRunRecoveryChange?: (key: string, recovering: boolean) => void;
   sessionId: string | undefined;
   onSessionChange: (sessionId: string | null) => void;
@@ -189,6 +191,7 @@ export function AgentChat({
   onImageDraftChange,
   onSteeringOutstandingChange,
   onRunRecoveryChange,
+  onDiscoveryChange,
   sessionId,
   onSessionChange,
   onNewConversation,
@@ -278,8 +281,8 @@ export function AgentChat({
     baseUrl, isolated, isDb, isCodex, projectId: workspace.project_id, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
   });
   useLayoutEffect(() => {
-    if (!panelKey || !checkingRun) return;
-    onRunRecoveryChange?.(panelKey, true);
+    if (!panelKey) return;
+    if (checkingRun !== undefined) onRunRecoveryChange?.(panelKey, checkingRun);
     return () => onRunRecoveryChange?.(panelKey, false);
   }, [panelKey, checkingRun, onRunRecoveryChange]);
   const notify = useNotify();
@@ -342,19 +345,35 @@ export function AgentChat({
   const additions = useRef(new Set<string>());
   const knownAtSend = useRef<Set<string> | null>(null);
   const latestRun = useRef("");
-  const [created, setCreated] = useState<{
-    id: string; branch: string | null; session: string; run: string;
-  } | null>(null);
+  const [created, setCreated] = useState<{ target: Workspace; session: string; run: string } | null>(null);
+  const [discovering, setDiscovering] = useState(0);
+  const waitingForTarget = discovering > 0 || !!created;
+  useLayoutEffect(() => {
+    if (!panelKey || !waitingForTarget) return;
+    onDiscoveryChange?.(panelKey, true);
+    return () => onDiscoveryChange?.(panelKey, false);
+  }, [panelKey, waitingForTarget, onDiscoveryChange]);
   const verifyCheckout = useCallback((session: string, run: string, known: Set<string>) => {
+    setDiscovering((count) => count + 1);
     void api.worktreeTarget({
       dev, project_id: projectId, workspace_id: workspace.id, provider_id: provider.id,
       session_id: session, run_id: run,
     }).then(({ target_id, branch, fresh }) => {
-      if (target_id && (fresh || !known.has(target_id)) && latestRun.current === run) {
-        setCreated({ id: target_id, branch, session, run });
+      if (!target_id || (!fresh && known.has(target_id)) || latestRun.current !== run) {
+        void reloadWorkspaces(projectId, "discovery");
+        return;
       }
-    }).catch(() => { /* Unverified checkout: keep the original conversation. */ });
-    reloadWorkspaces(projectId, "discovery");
+      return reloadWorkspaces(projectId, { discover: target_id }).then((entries) => {
+        const target = entries.find((entry) => entry.id === target_id && entry.branch === branch);
+        if (latestRun.current === run && target) {
+          setCreated({ target, session, run });
+        } else if (!target && entries.length) {
+          void reloadWorkspaces(projectId, "background");
+        }
+      });
+    }, () => { void reloadWorkspaces(projectId, "discovery"); })
+      .catch(() => { /* Keep the source panel. */ })
+      .finally(() => setDiscovering((count) => count - 1));
   }, [api, dev, projectId, provider.id, reloadWorkspaces, workspace.id]);
   useLayoutEffect(() => {
     onSend.current = () => {
@@ -372,17 +391,12 @@ export function AgentChat({
     return () => { onRecovered.current = null; onSend.current = null; };
   }, [onSend, onRecovered, onWorktree, pcTargets, targetGroup, listing, verifyCheckout]);
   useEffect(() => {
-    if (!created || listing?.status !== "ready") return;
-    const target = listing.data?.find((entry) => entry.id === created.id && entry.kind === "worktree" && !entry.prunable);
-    if (!target || target.branch !== created.branch) return;
-    setCreated(null);
-    onWorktree?.(target, created.session, created.run);
-  }, [created, listing, onWorktree]);
-  useEffect(() => {
     if (!created) return;
-    const timeout = setTimeout(() => setCreated(null), 15000);
-    return () => clearTimeout(timeout);
-  }, [created]);
+    setCreated(null);
+    if (matchesCheckout(created.target, listing?.data) && latestRun.current === created.run) {
+      onWorktree?.(created.target, created.session, created.run);
+    }
+  }, [created, listing, onWorktree]);
   const draft = useReviewDraft(workspace, provider, sessionId, !isolated && active && !child && !preview, panelKey, onDraftChange, dev);
   const { setReady: setDraftReady } = draft;
   const handleComposerReady = useCallback((ready: boolean) => {

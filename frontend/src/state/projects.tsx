@@ -31,12 +31,14 @@ interface CheckoutVerification {
   signal: AbortSignal;
 }
 
+type WorkspaceReadMode = CheckoutVerification | "background" | "discovery" | { discover: string };
+
 interface ProjectsContextValue {
   projects: Resource<Project[]>;
   /** Workspaces per project id, fetched for every registered project. */
   workspaces: Record<string, WorkspaceList>;
   latestWorkspaces: (projectId: string) => Workspace[] | undefined;
-  reloadWorkspaces: (projectId: string, verification?: CheckoutVerification | "background" | "discovery") => Promise<Workspace[]>;
+  reloadWorkspaces: (projectId: string, verification?: WorkspaceReadMode) => Promise<Workspace[]>;
   createProject: (input: CreateProjectInput) => Promise<Project>;
   renameProject: (projectId: string, name: string) => Promise<void>;
   deleteProject: (projectId: string) => Promise<void>;
@@ -54,6 +56,8 @@ interface WorkspaceRequest {
   controller: AbortController;
   result: Promise<Workspace[]>;
   verification?: CheckoutVerification;
+  discover?: string;
+  restart?: () => void;
   supersede: (next: Promise<Workspace[]>) => void;
 }
 
@@ -64,10 +68,12 @@ interface WorkspaceReads {
   published: number;
   refreshAfter?: boolean;
   membership?: number;
+  // Keep provisional roots for out-of-order probes, but never publish them to the UI.
+  snapshot?: Workspace[];
   data?: Workspace[];
 }
 
-function sameCheckout(a: Workspace, b: Workspace) {
+export function sameCheckout(a: Workspace, b: Workspace) {
   return a.id === b.id && a.checkout_root_id === b.checkout_root_id && a.kind === b.kind && a.branch === b.branch &&
     (a.branch !== null || a.head === b.head);
 }
@@ -101,7 +107,7 @@ function cancelChangedChecks(reads: WorkspaceReads, sequence: number, entries: W
 // but an older check can still supply availability for a checkout that hasn't changed.
 function mergeCheck(reads: WorkspaceReads, sequence: number, data: Workspace[], id?: string) {
   const stale = sequence < reads.published;
-  const base = stale ? reads.data ?? [] : data;
+  const base = stale ? reads.snapshot ?? reads.data ?? [] : data;
   const other = stale ? data : reads.data;
   if (!other) return base;
   return base.map((entry) => {
@@ -133,7 +139,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
   const latestWorkspaces = useCallback((projectId: string) => requests.current.get(projectId)?.data, []);
 
   const fetchWorkspaces = useCallback(
-    (projectId: string, verification?: CheckoutVerification | "background" | "discovery",
+    (projectId: string, verification?: WorkspaceReadMode,
       manual = verification === undefined): Promise<Workspace[]> => {
       const reads: WorkspaceReads = requests.current.get(projectId) ?? { pending: new Map(), sequence: 0, published: 0 };
       if (verification === "background") {
@@ -154,8 +160,11 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       }));
       requests.current.set(projectId, reads);
 
-      function start(check?: CheckoutVerification, mode?: "discovery" | "refresh"): Promise<Workspace[]> {
-        const key = check?.id ?? (mode === "discovery" ? "discovery" : "");
+      const discoveryDeadline = verification && typeof verification === "object" && "discover" in verification
+        ? AbortSignal.timeout(180_000) : undefined;
+
+      function start(check?: CheckoutVerification, mode?: "discovery" | "refresh", discover?: string): Promise<Workspace[]> {
+        const key = check?.id ?? (mode === "discovery" ? `discovery:${discover ?? ""}` : "");
         const sequence = ++reads.sequence;
         const watch = check?.watch;
         if (watch && !reads.watches?.has(watch)) {
@@ -166,27 +175,39 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
         }
         const previous = reads.pending.get(key);
         const controller = new AbortController();
-        const signal = check ? AbortSignal.any([controller.signal, check.signal]) : controller.signal;
+        const deadline = check?.signal ?? (discover ? discoveryDeadline : undefined);
+        const signal = deadline ? AbortSignal.any([controller.signal, deadline]) : controller.signal;
         let supersede!: WorkspaceRequest["supersede"];
         const result = new Promise<Workspace[]>((resolve, reject) => {
           supersede = resolve;
-          api.listWorkspaces(projectId, signal, check?.id, key === "discovery").then((data) => {
+          api.listWorkspaces(projectId, signal, check?.id, discover ?? (mode === "discovery")).then((data) => {
             if (requests.current.get(projectId) !== reads || reads.pending.get(key) !== request) return [];
             signal.throwIfAborted();
             if (sequence < (reads.membership ?? 0)) {
               reads.pending.delete(key);
               return check ? [] : reads.data ?? [];
             }
-            const snapshot = mergeCheck(reads, sequence, data, mode === "refresh" ? "" : check?.id);
+            const snapshot = mergeCheck(reads, sequence, data, mode === "refresh" || discover ? "" : check?.id);
             // A provisional root has no confirmed workspace path. Discover it separately.
             const merged = snapshot.filter((entry) => !entry.checkout_root_id || entry.path_revision !== 0);
-            if (check && merged.length < snapshot.length) reads.refreshAfter = true;
+            if ((check || discover) && merged.length < snapshot.length) reads.refreshAfter = true;
             reads.published = Math.max(reads.published, sequence);
             cancelChangedChecks(reads, sequence, merged);
+            reads.snapshot = snapshot;
             reads.data = merged;
             setWorkspaces((previous) => ({ ...previous, [projectId]: { status: "ready", data: merged, error: null } }));
             reads.pending.delete(key);
             // Binding requires both this request's own observation and the latest snapshot.
+            if (discover) {
+              const observed = data.find((entry) => entry.id === discover);
+              const current = merged.find((entry) => entry.id === discover);
+              if (!observed || !current || observed.prunable || current.prunable ||
+                  observed.checkout_available === false || current.checkout_available === false ||
+                  !sameCheckout(observed, current)) {
+                reads.refreshAfter = true;
+                return [];
+              }
+            }
             if (check) {
               const verified = data.find((entry) => entry.id === key);
               const latest = merged.find((entry) => entry.id === key);
@@ -198,7 +219,8 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
             return merged;
           }).then(resolve, reject);
         });
-        const request = { controller, supersede, verification: check, result };
+        const request: WorkspaceRequest = { controller, supersede, verification: check, result, discover };
+        if (discover) request.restart = () => { start(undefined, "discovery", discover); };
         reads.pending.set(key, request);
         previous?.supersede(result);
         previous?.controller.abort();
@@ -209,6 +231,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
             if (error instanceof ApiError && error.status === 409) reads.refreshAfter = true;
             return;
           }
+          if (discover) reads.refreshAfter = true;
           if (sequence !== reads.sequence) return;
           setWorkspaces((previous) => ({
             ...previous,
@@ -227,6 +250,7 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
       // Different targets keep independent deadlines. A manual refresh replaces each active
       // read with a new one for the same destination, retaining the original deadline.
       if (verification === "discovery") return start(undefined, "discovery");
+      if (verification && "discover" in verification) return start(undefined, "discovery", verification.discover);
       if (verification) return start(verification);
       if (manual) {
         for (const watch of reads.watches?.keys() ?? []) watch.retryNow?.();
@@ -274,7 +298,20 @@ export function ProjectsProvider({ children }: { children: ReactNode }) {
     const data = (reads.data ?? []).filter((item) => item.id !== id);
     if (added) data.push(added);
     cancelChangedChecks(reads, reads.membership, data);
+    reads.snapshot = data;
     reads.data = data;
+    // Reissue targeted reads after a local membership change. Never resurrect a
+    // removed target, even if a new checkout later reuses the same path.
+    for (const [key, request] of [...reads.pending]) {
+      if (!request.discover) continue;
+      if (request.discover === id) {
+        reads.pending.delete(key);
+        request.supersede(Promise.resolve([]));
+        request.controller.abort();
+      } else {
+        request.restart?.();
+      }
+    }
     setWorkspaces((previous) => ({ ...previous, [projectId]: { status: "ready", data, error: null } }));
   }, []);
 

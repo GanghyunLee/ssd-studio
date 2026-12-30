@@ -4,6 +4,18 @@ import type { AgentProvider } from "../api";
 export type BusyActivity = "running" | "awaiting_user";
 export type AgentActivity = BusyActivity | "completed" | "failed" | "cancelled";
 
+export const TASK_STATES = {
+  running: "실행 중",
+  awaiting_user: "응답 대기",
+  completed: "완료",
+  failed: "실패",
+  cancelled: "취소",
+};
+
+export function taskTitle(title?: string, fallback?: string) {
+  return title ?? fallback ?? "새 대화";
+}
+
 export interface AgentPanelActivity {
   status: AgentActivity;
   projectId: string;
@@ -44,6 +56,7 @@ export function createAgentActivityStore(): AgentActivityStore {
       if (previous?.status === activity?.status && previous?.title === activity?.title &&
           previous?.fallbackTitle === activity?.fallbackTitle &&
           previous?.provider.label === activity?.provider.label && previous?.provider.kind === activity?.provider.kind &&
+          previous?.projectId === activity?.projectId && previous?.provider.id === activity?.provider.id &&
           previous?.workspaceId === activity?.workspaceId) return;
       const next = new Map(snapshot);
       if (activity) next.set(key, activity);
@@ -122,6 +135,6 @@ export function useBusyAgentTasks(): BusyAgentTask[] {
     if (!isBusy(item.status)) return [];
     const dev = key.startsWith(DEV_PREFIX);
     const open = () => openers.get(dev)?.(dev ? key.slice(DEV_PREFIX.length) : key);
-    return [{ ...item, title: item.title ?? item.fallbackTitle, status: item.status, key, dev, open }];
+    return [{ ...item, title: taskTitle(item.title, item.fallbackTitle), status: item.status, key, dev, open }];
   }), [activity, openers]);
 }

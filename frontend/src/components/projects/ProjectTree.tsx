@@ -13,7 +13,7 @@ import {
 } from "lucide-react";
 import { useEffect, useMemo, useRef, useState, type KeyboardEvent } from "react";
 import { errorMessage, type Project, type Terminal, type Workspace } from "../../api";
-import { useBusyAgentTasks, type BusyAgentTask } from "../../state/agentActivity";
+import { TASK_STATES, useBusyAgentTasks, type BusyAgentTask } from "../../state/agentActivity";
 import { useProjects, type WorkspaceList } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { useTerminals } from "../../state/terminals";
@@ -58,11 +58,24 @@ export interface ProjectTreeProps {
   onPendingHandled: () => void;
 }
 
+function groupBy<T>(items: T[], key: (item: T) => string) {
+  const groups = new Map<string, T[]>();
+  for (const item of items) {
+    const id = key(item);
+    const group = groups.get(id);
+    if (group) group.push(item);
+    else groups.set(id, [item]);
+  }
+  return groups;
+}
+
 export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }: ProjectTreeProps) {
   const { projects, workspaces } = useProjects();
   const { state, dispatch } = useSelection();
   const { terminals } = useTerminals();
   const agents = useBusyAgentTasks();
+  const byProject = useMemo(() => groupBy(agents, (task) => task.projectId), [agents]);
+  const names = useMemo(() => groupBy(projects.data ?? [], (project) => project.name), [projects.data]);
   const [dialog, setDialog] = useState<DialogState>(null);
   const activity = useMemo(() => activityByWorkspace(terminals), [terminals]);
 
@@ -107,7 +120,8 @@ export function ProjectTree({ onAddProject, pendingProjectId, onPendingHandled }
             expanded={!state.collapsedProjects.includes(project.id)}
             activeWorkspaceId={state.projectId === project.id ? state.workspaceId : null}
             activity={activity}
-            agents={agents.filter((task) => task.projectId === project.id)}
+            agents={byProject.get(project.id) ?? []}
+            sharedName={(names.get(project.name)?.length ?? 0) > 1}
             onDialog={setDialog}
           />
         ))}
@@ -168,10 +182,11 @@ interface ProjectNodeProps {
   activeWorkspaceId: string | null;
   activity: Map<string, TerminalActivity>;
   agents: BusyAgentTask[];
+  sharedName: boolean;
   onDialog: (dialog: DialogState) => void;
 }
 
-function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activity, agents, onDialog }: ProjectNodeProps) {
+function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activity, agents, sharedName, onDialog }: ProjectNodeProps) {
   const { dispatch } = useSelection();
   const { reloadWorkspaces } = useProjects();
   const [renaming, setRenaming] = useState(false);
@@ -180,6 +195,11 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
   const groupId = `ss-project-${project.id}`;
   const ProjectIcon = project.is_git ? FolderGit2 : Folder;
   const list = workspaces?.data ?? [];
+  const markers = useMemo(() => {
+    const projectLabel = sharedName ? `${project.name} (${project.path})` : project.name;
+    return agentMarkers(projectLabel, agents, list);
+  }, [project, sharedName, agents, list]);
+  const byWorkspace = useMemo(() => groupBy(markers, (marker) => marker.workspaceId), [markers]);
 
   return (
     <li className="ss-tree__project" data-missing={!project.exists || undefined}>
@@ -211,7 +231,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
             )}
           </button>
         )}
-        {!renaming && !expanded && <AgentMarkers project={project} agents={agents} workspaces={list} />}
+        {!renaming && !expanded && <AgentMarkers markers={markers} />}
         {!renaming && (
           <div className="ss-tree__actions">
             {project.is_git && project.exists && (
@@ -295,10 +315,9 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
               key={workspace.id}
               project={project}
               workspace={workspace}
-              workspaces={list}
               active={workspace.id === activeWorkspaceId}
               activity={activity.get(workspace.id)}
-              agents={agents.filter((task) => task.workspaceId === workspace.id)}
+              markers={byWorkspace.get(workspace.id)}
               onDialog={onDialog}
             />
           ))}
@@ -311,46 +330,63 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
 interface WorkspaceRowProps {
   project: Project;
   workspace: Workspace;
-  workspaces: Workspace[];
   active: boolean;
   activity: TerminalActivity | undefined;
-  agents: BusyAgentTask[];
+  markers?: AgentMarker[];
   onDialog: (dialog: DialogState) => void;
 }
 
-function AgentMarkers({ project, agents, workspaces }: { project: Project; agents: BusyAgentTask[]; workspaces: Workspace[] }) {
-  const { projects } = useProjects();
-  if (!agents.length) return null;
-  const sharedName = projects.data?.some((item) => item.id !== project.id && item.name === project.name);
-  const projectLabel = sharedName ? `${project.name} (${project.path})` : project.name;
+interface AgentMarker {
+  key: string;
+  workspaceId: string;
+  kind: string;
+  status: BusyAgentTask["status"];
+  label: string;
+  open: () => void;
+}
+
+function agentMarkers(project: string, agents: BusyAgentTask[], workspaces: Workspace[]): AgentMarker[] {
+  if (!agents.length) return [];
+  const places = new Map(workspaces.map((item) => [item.id, item]));
+  const branches = groupBy(workspaces, workspaceLabel);
+  const duplicateKey = (task: BusyAgentTask) =>
+    JSON.stringify([task.dev, task.workspaceId, task.provider.label, task.title]);
+  const groups = groupBy(agents, duplicateKey);
+  const seen = new Map<string, number>();
+  return agents.map((task) => {
+    const { key, dev, workspaceId, provider, title, status, open } = task;
+    const workspace = places.get(workspaceId);
+    const place = workspace ? workspaceLabel(workspace) : workspaceId;
+    const shared = (branches.get(place)?.length ?? 0) > 1;
+    const id = duplicateKey(task);
+    const number = (seen.get(id) ?? 0) + 1;
+    seen.set(id, number);
+    const label = [
+      dev ? "Dev Studio" : "SSD Studio", project,
+      workspace && (shared || (!workspace.branch && workspace.head)) ? `${place} (${workspace.path})` : place,
+      provider.kind === "local" ? `Local LLM (${provider.label})` : provider.label,
+      (groups.get(id)?.length ?? 0) > 1 ? `${title} (대화 ${number})` : title,
+      TASK_STATES[status],
+    ].join(" · ");
+    return { key, workspaceId, kind: provider.kind, status, label, open };
+  });
+}
+
+function AgentMarkers({ markers }: { markers?: AgentMarker[] }) {
+  if (!markers?.length) return null;
   return (
     <div className="ss-tree__agents">
-      {agents.map(({ key, dev, workspaceId, provider, title, status, open }, index) => {
-        const workspace = workspaces.find((item) => item.id === workspaceId);
-        const place = workspace ? workspaceLabel(workspace) : workspaceId;
-        const sharedLabel = workspaces.some((item) => item.id !== workspaceId && workspaceLabel(item) === place);
-        const duplicate = agents.some((other) => other.key !== key && other.dev === dev &&
-          other.workspaceId === workspaceId && other.provider.label === provider.label && other.title === title);
-        const label = [
-          dev ? "Dev Studio" : "SSD Studio",
-          projectLabel,
-          workspace && (sharedLabel || (!workspace.branch && workspace.head)) ? `${place} (${workspace.path})` : place,
-          provider.kind === "local" ? `Local LLM (${provider.label})` : provider.label,
-          duplicate ? `${title ?? "새 대화"} (대화 ${index + 1})` : title ?? "새 대화",
-          status === "awaiting_user" ? "응답 대기" : "실행 중",
-        ].join(" · ");
-        return (
-          <button key={key} type="button" className="ss-tree__agent" data-status={status}
-            title={label} aria-label={`대화 열기 · ${label}`} onClick={open}>
-            <ProviderIcon kind={provider.kind} size={15} />
-          </button>
-        );
-      })}
+      {markers.map(({ key, kind, status, label, open }) => (
+        <button key={key} type="button" className="ss-tree__agent" data-status={status}
+          title={label} aria-label={`대화 열기 · ${label}`} onClick={open}>
+          <ProviderIcon kind={kind} size={15} />
+        </button>
+      ))}
     </div>
   );
 }
 
-function WorkspaceRow({ project, workspace, workspaces, active, activity, agents, onDialog }: WorkspaceRowProps) {
+function WorkspaceRow({ project, workspace, active, activity, markers, onDialog }: WorkspaceRowProps) {
   const { dispatch } = useSelection();
   const rowRef = useRef<HTMLLIElement>(null);
   const pathSections = usePathMenuSections({
@@ -394,7 +430,7 @@ function WorkspaceRow({ project, workspace, workspaces, active, activity, agents
           </span>
         )}
       </button>
-      <AgentMarkers project={project} agents={agents} workspaces={workspaces} />
+      <AgentMarkers markers={markers} />
       <div className="ss-tree__actions">
         <MenuButton
           label={`${label} 작업`}
