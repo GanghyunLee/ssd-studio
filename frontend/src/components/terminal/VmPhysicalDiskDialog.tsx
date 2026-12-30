@@ -7,6 +7,7 @@ import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
 import { describeDisk, formatSize } from "./disks";
+import { AttachmentConsent, useVmAttachment } from "./VmAttachment";
 
 interface VmPhysicalDiskDialogProps {
   nvme?: boolean;
@@ -45,9 +46,8 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const [ids, setIds] = useState<string[]>([]);
   const win11 = nvme && machine.guest === "windows-11";
   const [accepted, setAccepted] = useState(false);
-  const [confirmed, setConfirmed] = useState(false);
-  const [starting, setStarting] = useState(false);
-  const [error, setError] = useState<unknown>(null);
+  const attachment = useVmAttachment(onClose, () => setAccepted(false));
+  const { confirmed, starting, error } = attachment;
   const disks = inventory.data?.disks ?? [];
   const unmapped = inventory.data?.unmapped_controllers ?? [];
   const choices = diskChoices(disks);
@@ -65,33 +65,18 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
 
   function toggle(id: string) {
     setIds((prev) => prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]);
-    setAccepted(false);
-    setConfirmed(false);
-    setError(null);
+    attachment.reset();
   }
 
   function refresh() {
     setIds([]);
-    setAccepted(false);
-    setConfirmed(false);
-    setError(null);
+    attachment.reset();
     setAttempt((current) => current + 1);
   }
 
-  async function submit(event: FormEvent<HTMLFormElement>) {
+  function submit(event: FormEvent<HTMLFormElement>) {
     event.preventDefault();
-    if (starting || !canSubmit) return;
-    setError(null);
-    setStarting(true);
-    try {
-      await onStart(ids);
-      onClose();
-    } catch (caught) {
-      setError(caught);
-      setAccepted(false);
-      setConfirmed(false);
-      setStarting(false);
-    }
+    if (canSubmit) void attachment.start(() => onStart(ids));
   }
 
   return (
@@ -107,7 +92,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
         </>
       )}
     >
-      <form id={formId} className="ss-vm-form" onSubmit={(event) => void submit(event)}>
+      <form id={formId} className="ss-vm-form" onSubmit={submit}>
         {nvme ? <p>선택한 PCIe 컨트롤러 전체와 하위 네임스페이스를 이번 실행에 할당합니다. 같은 NVMe 서브시스템의 컨트롤러는 모두 선택하세요. VM 종료와 복구 확인 전까지 호스트에서 사용하거나 분리하지 마세요.</p> : <>
         <p>이번 실행에만 블록 디스크로 연결합니다. 실제 NVMe 관리 명령은 전달되지 않습니다.</p>
         {machine.guest === "windows-10" && target.platform === "linux" && (
@@ -157,10 +142,9 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
                   Windows 11 설치, ISO 없는 가상 디스크 부팅·정상 종료, UEFI·Secure Boot·TPM 2.0, VM 전체 백업과 복구 키 별도 보관을 확인했습니다
                 </label>
               </>}
-              <label className="ss-vm-disk-confirm">
-                <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!valid || starting} />
+              <AttachmentConsent attachment={attachment} valid={valid} riskId={`${formId}-risk`}>
                 이번 실행에 선택한 컨트롤러 전체의 직접 연결과 쓰기를 허용합니다
-              </label>
+              </AttachmentConsent>
             </> : disks.length === 0 ? (!unmapped.length && <p>연결할 수 있는 실제 디스크가 없습니다.</p>) : (
               <>
                 {choices.map(({ id, path, members }) => {
@@ -188,10 +172,9 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
                   <strong>게스트가 부팅 중에도 디스크에 쓸 수 있습니다.</strong>{" "}
                   게스트의 쓰기가 호스트의 원본 디스크에 즉시 반영됩니다. VM이 종료될 때까지 호스트에서 이 디스크를 사용하지 마세요.
                 </p>
-                <label className="ss-vm-disk-confirm">
-                  <input type="checkbox" aria-describedby={`${formId}-risk`} checked={confirmed} onChange={(event) => setConfirmed(event.target.checked)} disabled={!valid || starting} />
+                <AttachmentConsent attachment={attachment} valid={valid} riskId={`${formId}-risk`}>
                   선택한 실제 디스크에 쓰기를 허용합니다
-                </label>
+                </AttachmentConsent>
               </>
             )}
             <div><Button size="sm" variant="ghost" onClick={refresh} disabled={starting}>{nvme ? "컨트롤러" : "디스크"} 목록 새로고침</Button></div>

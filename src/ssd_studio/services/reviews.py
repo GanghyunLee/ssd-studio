@@ -65,8 +65,7 @@ class WorktreeReviewService:
         by_path = {file.path: file for file in files}
         comments = [
             _review_comment(comment, stale=not _matches(by_path.get(comment.path), comment))
-            for comment in self._state.snapshot().review_comments
-            if (comment.project_id, comment.workspace_id) == (project_id, workspace_id)
+            for comment in self._state.review_comments(project_id, workspace_id)
         ]
         return WorkspaceChanges(head=head, files=files, comments=comments)
 

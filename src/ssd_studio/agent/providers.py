@@ -543,15 +543,7 @@ class ProviderCatalog:
         current = self._models.get(config.id)
         if current and current.key == key:
             return current
-        saved = self._state.snapshot().agent_models if self._state else ()
-        edits = next(
-            (
-                item.models
-                for item in saved
-                if item.provider_id == config.id and item.kind == config.kind
-            ),
-            (),
-        )
+        edits = self._state.model_edits(config.id, config.kind) if self._state else ()
         cache = ModelDiscoveryCache(tuple(item.id for item in edits if item.added))
         current = ProviderModels(key, edits, cache)
         self._models[config.id] = current

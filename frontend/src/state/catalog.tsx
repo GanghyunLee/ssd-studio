@@ -1,4 +1,4 @@
-import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type ReactNode } from "react";
+import { createContext, useCallback, useContext, useEffect, useMemo, useRef, type Context, type ReactNode } from "react";
 import { MODEL_CHANGE_KEY, modelLists, type ModelList } from "./providerModels";
 import type { AgentProviderCatalog, Bootstrap, Environment } from "../api";
 import { useStudioEvents } from "./events";
@@ -11,14 +11,14 @@ import { useResource, type Resource } from "./useResource";
  */
 interface CatalogContextValue {
   bootstrap: Bootstrap;
-  environments: Resource<Environment[]>;
   /** Re-detects local shells and WSL distributions (`?refresh=true`), then reloads the list. */
   refreshEnvironments: () => Promise<void>;
-  providers: Resource<AgentProviderCatalog>;
   models: (id: string) => ModelList;
 }
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
+const EnvironmentsContext = createContext<Resource<Environment[]> | null>(null);
+const ProvidersContext = createContext<Resource<AgentProviderCatalog> | null>(null);
 
 export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap; children: ReactNode }) {
   const api = useApi();
@@ -54,34 +54,40 @@ export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap;
   }, [api, reloadEnvironments]);
 
   const value = useMemo(
-    () => ({ bootstrap, environments, refreshEnvironments, providers, models }),
-    [bootstrap, environments, refreshEnvironments, providers, models],
+    () => ({ bootstrap, refreshEnvironments, models }),
+    [bootstrap, refreshEnvironments, models],
   );
-  return <CatalogContext.Provider value={value}>{children}</CatalogContext.Provider>;
+  return (
+    <CatalogContext.Provider value={value}>
+      <EnvironmentsContext.Provider value={environments}>
+        <ProvidersContext.Provider value={providers}>{children}</ProvidersContext.Provider>
+      </EnvironmentsContext.Provider>
+    </CatalogContext.Provider>
+  );
 }
 
-function useCatalog(): CatalogContextValue {
-  const context = useContext(CatalogContext);
+function useCatalog<T>(source: Context<T | null>): T {
+  const context = useContext(source);
   if (!context) throw new Error("Catalog hooks must be used inside CatalogProvider");
   return context;
 }
 
 export function useBootstrap(): Bootstrap {
-  return useCatalog().bootstrap;
+  return useCatalog(CatalogContext).bootstrap;
 }
 
 export function useEnvironments(): Resource<Environment[]> {
-  return useCatalog().environments;
+  return useCatalog(EnvironmentsContext);
 }
 
 export function useRefreshEnvironments(): () => Promise<void> {
-  return useCatalog().refreshEnvironments;
+  return useCatalog(CatalogContext).refreshEnvironments;
 }
 
 export function useAgentProviders(): Resource<AgentProviderCatalog> {
-  return useCatalog().providers;
+  return useCatalog(ProvidersContext);
 }
 
 export function useProviderModels(id: string): ModelList {
-  return useCatalog().models(id);
+  return useCatalog(CatalogContext).models(id);
 }

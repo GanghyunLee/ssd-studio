@@ -1,8 +1,8 @@
 import { CornerDownRight, HardDrive, Monitor, RotateCw } from "lucide-react";
-import { useState } from "react";
+import { memo, useState } from "react";
 import { errorMessage, type Disk, type DiskInventory, type Environment } from "../../api";
 import { useBootstrap, useEnvironments } from "../../state/catalog";
-import { useDiskLists } from "../../state/disks";
+import { useDiskLists, type DiskList } from "../../state/disks";
 import { Button, IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Badge, InlineError } from "../ui/Feedback";
@@ -91,17 +91,83 @@ function DiskRows({ inventory, changes, filter }: {
   );
 }
 
+function diskBusy(list?: DiskList) {
+  return list?.loading || list?.refreshing;
+}
+
+// A response from another PC should not repeat disk matching and grouping for this one.
+const PcInventory = memo(function PcInventory({ host, list, onlyChanges, refresh, setLogin }: {
+  host: Environment;
+  list: DiskList | undefined;
+  onlyChanges: boolean;
+  refresh: (id: string) => void;
+  setLogin: (host: Environment) => void;
+}) {
+  const { host: local } = useBootstrap();
+  const ssh = host.kind === "ssh";
+  const name = ssh ? host.label : "이 PC";
+  const detail = ssh ? host.detail : local.hostname;
+  const inventory = list?.inventory;
+  const failure = inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
+  const date = inventory?.fetched_at;
+  const pending = diskBusy(list);
+  const changes = inventory && !pending && !failure ? diskChanges(inventory) : null;
+  const previous = inventory?.previous_success;
+  const removed = previous?.disks.filter((disk) => changes?.get(disk)?.kind === "removed");
+  return (
+    <section aria-label={`${name} · ${detail}`}>
+      <header className="ss-pc-disks__line">
+        <Monitor size={15} aria-hidden />
+        <h3>{name}</h3>
+        {changes && <strong className="ss-pc-disks__summary">
+          {summary(changes) || (previous ? "변경 없음" : "최초 조회")}
+        </strong>}
+        <span>{detail}</span>
+        {date && <time dateTime={date} title={new Date(date).toLocaleString()}>
+          조회 {new Date(date).toLocaleDateString()} {formatTime(date)}
+        </time>}
+        <IconButton size="sm" label={`${name} (${detail}) 새로고침`} icon={<RotateCw size={13} aria-hidden />}
+          disabled={!host.available} aria-disabled={pending}
+          onClick={() => { if (!pending) refresh(host.id); }} />
+      </header>
+      {!host.available ? <p className="ss-pc-disks__warning">사용할 수 없는 실행 환경입니다.</p>
+        : !list || pending ? <LoadingBlock>디스크 조회 중…</LoadingBlock>
+        : failure ? (
+          <div className="ss-pc-disks__line">
+            <span className="ss-pc-disks__warning">디스크 조회 실패 · {failure}</span>
+            {ssh && (host.shared_login ? <span>공유 터미널에서 SSH 로그인 후 다시 조회하세요.</span>
+              : <Button size="sm" onClick={() => setLogin(host)}>SSH로 로그인해 조회</Button>)}
+          </div>
+        ) : inventory && changes && (
+          <>
+            {inventory.warnings.map((warning, i) =>
+              <p key={i} className="ss-pc-disks__warning">{warning}</p>)}
+            {!inventory.disks.length ? <p>디스크가 없습니다.</p>
+              : !inventory.disks.some((disk) => disk.system) ?
+                <p className="ss-pc-disks__warning">시스템 디스크를 확인하지 못했습니다.</p>
+              : onlyChanges && inventory.disks.some((disk) => disk.system && !changes.has(disk)) &&
+                <p className="ss-pc-disks__warning">변경 없는 시스템 디스크는 숨겨져 있습니다.</p>}
+            <DiskRows inventory={inventory} changes={changes} filter={onlyChanges} />
+            {previous && removed && removed.length > 0 && (
+              <div className="ss-pc-disks__removed">
+                <DiskRows inventory={{ ...previous, disks: removed }} changes={changes} filter={false} />
+              </div>
+            )}
+          </>
+        )}
+    </section>
+  );
+});
+
 function PcInventories({ hosts, onlyChanges, setOnlyChanges }: {
   hosts: Environment[];
   onlyChanges: boolean;
   setOnlyChanges: (checked: boolean) => void;
 }) {
   const ids = hosts.filter((host) => host.available).map((host) => host.id);
-  const { lists, refresh, reload } = useDiskLists(ids, { compare: true });
+  const { listFor, refresh, reload } = useDiskLists(ids, { compare: true });
   const [login, setLogin] = useState<Environment | null>(null);
-  const { host: local } = useBootstrap();
-  const busy = (id: string) => lists[id]?.loading || lists[id]?.refreshing;
-  const loading = ids.some(busy);
+  const loading = ids.some((id) => diskBusy(listFor(id)));
   return (
     <>
       <div className="ss-pc-disks__toolbar">
@@ -113,63 +179,11 @@ function PcInventories({ hosts, onlyChanges, setOnlyChanges }: {
           disabled={!ids.length} aria-disabled={loading}
           onClick={() => { if (!loading) ids.forEach(refresh); }}>전체 새로고침</Button>
       </div>
-      {hosts.map((host) => {
-        const ssh = host.kind === "ssh";
-        const name = ssh ? host.label : "이 PC";
-        const detail = ssh ? host.detail : local.hostname;
-        const list = lists[host.id];
-        const inventory = list?.inventory;
-        const failure = inventory?.error || (list?.failure ? errorMessage(list.failure) : null);
-        const date = inventory?.fetched_at;
-        const pending = busy(host.id);
-        const changes = inventory && !pending && !failure ? diskChanges(inventory) : null;
-        const previous = inventory?.previous_success;
-        const removed = previous?.disks.filter((disk) => changes?.get(disk)?.kind === "removed");
-        return (
-          <section key={host.id} aria-label={`${name} · ${detail}`}>
-            <header className="ss-pc-disks__line">
-              <Monitor size={15} aria-hidden />
-              <h3>{name}</h3>
-              {changes && <strong className="ss-pc-disks__summary">
-                {summary(changes) || (previous ? "변경 없음" : "최초 조회")}
-              </strong>}
-              <span>{detail}</span>
-              {date && <time dateTime={date} title={new Date(date).toLocaleString()}>
-                조회 {new Date(date).toLocaleDateString()} {formatTime(date)}
-              </time>}
-              <IconButton size="sm" label={`${name} (${detail}) 새로고침`} icon={<RotateCw size={13} aria-hidden />}
-                disabled={!host.available} aria-disabled={pending}
-                onClick={() => { if (!pending) refresh(host.id); }} />
-            </header>
-            {!host.available ? <p className="ss-pc-disks__warning">사용할 수 없는 실행 환경입니다.</p>
-              : !list || pending ? <LoadingBlock>디스크 조회 중…</LoadingBlock>
-              : failure ? (
-                <div className="ss-pc-disks__line">
-                  <span className="ss-pc-disks__warning">디스크 조회 실패 · {failure}</span>
-                  {ssh && (host.shared_login ? <span>공유 터미널에서 SSH 로그인 후 다시 조회하세요.</span>
-                    : <Button size="sm" onClick={() => setLogin(host)}>SSH로 로그인해 조회</Button>)}
-                </div>
-              ) : inventory && changes && (
-                <>
-                  {inventory.warnings.map((warning, i) =>
-                    <p key={i} className="ss-pc-disks__warning">{warning}</p>)}
-                  {!inventory.disks.length ? <p>디스크가 없습니다.</p>
-                    : !inventory.disks.some((disk) => disk.system) ?
-                      <p className="ss-pc-disks__warning">시스템 디스크를 확인하지 못했습니다.</p>
-                    : onlyChanges && inventory.disks.some((disk) => disk.system && !changes.has(disk)) &&
-                      <p className="ss-pc-disks__warning">변경 없는 시스템 디스크는 숨겨져 있습니다.</p>}
-                  <DiskRows inventory={inventory} changes={changes} filter={onlyChanges} />
-                  {previous && removed && removed.length > 0 && (
-                    <div className="ss-pc-disks__removed">
-                      <DiskRows inventory={{ ...previous, disks: removed }} changes={changes} filter={false} />
-                    </div>
-                  )}
-                </>
-              )}
-          </section>
-        );
-      })}
-      {login && <SshDiskQueryDialog target={login} onFinished={() => reload(login.id)} onClose={() => setLogin(null)} />}
+      {hosts.map((host) => (
+        <PcInventory key={host.id} host={host} list={listFor(host.id)} onlyChanges={onlyChanges}
+          refresh={refresh} setLogin={setLogin} />
+      ))}
+      {login && <SshDiskQueryDialog target={login} onFinished={() => reload(login.id, true)} onClose={() => setLogin(null)} />}
     </>
   );
 }

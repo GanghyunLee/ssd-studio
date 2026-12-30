@@ -359,7 +359,7 @@ class VmService:
         self._disks = disks
         self._state = state
         self._environments = environments
-        self._marked = {c.endpoint for c in state.snapshot().vm_disk_checks} if state else set()
+        self._marked = state.vm_disk_endpoints() if state else set()
         if disks:
             for endpoint in self._marked:
                 for peer in self._peers(endpoint):

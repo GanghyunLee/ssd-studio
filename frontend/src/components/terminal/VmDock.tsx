@@ -1,6 +1,6 @@
 import { Snowflake } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
-import { ApiError, type VmGuest, type VmMachine, type VmRun, type VmStatus, type VmTarget } from "../../api";
+import { useEffect, useState } from "react";
+import type { VmGuest, VmMachine, VmRun, VmStatus, VmTarget } from "../../api";
 import type { VmTab } from "../../state/selection";
 import { useBootstrap } from "../../state/catalog";
 import { useStudioEvents } from "../../state/events";
@@ -14,13 +14,13 @@ import { LoadingBlock } from "../ui/Spinner";
 import { describeDisk, formatSize } from "./disks";
 import { SsdProfilesDialog } from "./SsdProfilesDialog";
 import { terminalPanelId, terminalTabId } from "./TerminalTabs";
+import { useVmStatus } from "./useVmStatus";
 import { VmGraphicsDialog } from "./VmGraphicsDialog";
 import { VmIsoDialog } from "./VmIsoDialog";
 import { VM_GUEST_LABELS, VmMachineDialog } from "./VmMachineDialog";
 import { VmPhysicalDiskDialog } from "./VmPhysicalDiskDialog";
 import { VmSsdProfileDialog } from "./VmSsdProfileDialog";
 
-const VM_POLL_INTERVAL_MS = 5_000;
 const GIB = 2 ** 30;
 const MIB = 2 ** 20;
 
@@ -53,11 +53,6 @@ type VmDialog =
   | { type: "graphics"; vmId: string; name: string; guest: VmGuest }
   | { type: "power"; vmId: string; name: string; action: PowerConfirmation };
 
-interface StatusResult {
-  status: VmStatus | null;
-  error: unknown;
-}
-
 interface VmViewProps {
   tab?: VmTab;
   createRequested?: boolean;
@@ -82,9 +77,13 @@ function vmRuns(status?: VmStatus | null): VmRun[] {
   return [{ ...status, state: "running", serial: true }];
 }
 
-function verifyTarget(status: VmStatus, targetId: string): VmStatus {
-  if (status.environment_id !== targetId) throw new Error("선택한 실행 대상의 상태를 받지 못했습니다.");
-  return status;
+// Keep the first match, as with Array.find. Temporary runs have no machine ID.
+function byMachine<T extends { machine_id: string | null }>(items: T[]) {
+  const index = new Map<string, T>();
+  for (const item of items) {
+    if (item.machine_id !== null && !index.has(item.machine_id)) index.set(item.machine_id, item);
+  }
+  return index;
 }
 
 function freeSpace(bytes: number): string {
@@ -221,98 +220,19 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const targetId = target.id;
   const freezeDry = useBootstrap().features.freeze_dry;
   const windowsHost = target.platform === "windows";
-  const [result, setResult] = useState<StatusResult | null>(null);
-  const [checking, setChecking] = useState(true);
-  const [refresh, setRefresh] = useState(0);
-  const [operation, setOperation] = useState<string | null>(null);
-  const [operationError, setOperationError] = useState<{ title: string; error: unknown } | null>(null);
+  const { result, checking, operation, operationError, refreshStatus, perform } =
+    useVmStatus(target, busy, onBusyChange, reloadTargets);
   const [shutdownRequested, setShutdownRequested] = useState<ReadonlySet<string>>(() => new Set());
   const [dialog, setDialog] = useState<VmDialog | null>(null);
-  const inFlight = useRef(false);
-  const poll = useRef<AbortController | null>(null);
-
-  useEffect(() => {
-    if (busy || operation !== null) return;
-    const controller = new AbortController();
-    poll.current = controller;
-    const { signal } = controller;
-    let timer: ReturnType<typeof setTimeout> | undefined;
-
-    async function checkStatus() {
-      try {
-        const status = verifyTarget(await api.getVmStatus(target, signal), targetId);
-        if (!signal.aborted) setResult({ status, error: null });
-      } catch (error) {
-        if (!signal.aborted) {
-          setResult({ status: null, error });
-          if (error instanceof ApiError && error.code === "environment_changed") reloadTargets();
-        }
-      } finally {
-        if (!signal.aborted) {
-          setChecking(false);
-          timer = setTimeout(() => void checkStatus(), VM_POLL_INTERVAL_MS);
-        }
-      }
-    }
-
-    void checkStatus();
-    return () => {
-      controller.abort();
-      clearTimeout(timer);
-      poll.current = null;
-    };
-  }, [api, target, targetId, refresh, busy, operation]);
-
-  function refreshStatus() {
-    poll.current?.abort();
-    setChecking(true);
-    setRefresh((count) => count + 1);
-  }
-
-  async function perform(
-    key: string,
-    title: string | null,
-    request: () => Promise<VmStatus | void>,
-    scope: "host" | "instance" = "host",
-  ): Promise<void> {
-    if (inFlight.current) return;
-    inFlight.current = true;
-    onBusyChange(true);
-    poll.current?.abort();
-    setOperation(key);
-    setOperationError(null);
-    try {
-      const updated = await request();
-      if (updated) {
-        const verified = verifyTarget(updated, targetId);
-        // The host skips shared changes if any instance cannot be verified.
-        if (verified.state === "unknown" && (scope === "host" || !verified.instances?.length)) {
-          throw new Error(verified.message);
-        }
-        setResult({ status: verified, error: null });
-      }
-    } catch (error) {
-      // A lost response may follow a successful action. Check the target again before retrying.
-      setResult(null);
-      if (error instanceof ApiError && error.code === "environment_changed") reloadTargets();
-      if (title === null) throw error;
-      setOperationError({ title, error });
-    } finally {
-      inFlight.current = false;
-      onBusyChange(false);
-      setChecking(true);
-      setOperation(null);
-      setRefresh((count) => count + 1);
-    }
-  }
-
   const status = result?.status;
   const runs = vmRuns(status);
   const running = runs.filter((run) => run.state === "running" && run.vm_id);
   const state = status?.state === "running" && !running.length ? "unknown" : status?.state ?? "unknown";
   const allMachines = status?.machines ?? [];
+  const machineById = byMachine(allMachines);
+  const runByMachine = byMachine(running);
   const machines = tab ? allMachines.filter((machine) => machine.machine_id === tab.machineId) : allMachines;
-  const extra = running.filter((run) => !allMachines.some((m) => m.machine_id === run.machine_id)
+  const extra = running.filter((run) => (run.machine_id === null || !machineById.has(run.machine_id))
     && (!tab || (tab.machineId ? tab.machineId === run.machine_id : tab.vmId === run.vm_id)));
   const hostGraphics = status?.host_graphics ?? status?.graphics;
   const hostAccel = status?.host_accelerator === undefined ? status?.accelerator : status.host_accelerator;
@@ -323,7 +243,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const images = status?.images ?? [];
   const image = images.includes(selectedImage) ? selectedImage : "";
   const startMachine = (dialog?.type === "physical-disk" || dialog?.type === "nvme" || dialog?.type === "ssd-profile")
-    ? machines.find(({ machine_id }) => machine_id === dialog.machine.machine_id)
+    ? machineById.get(dialog.machine.machine_id)
     : undefined;
   const available = !checking && !busy && operation === null;
   const known = available && state !== "unknown";
@@ -337,7 +257,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
 
   function canEdit(machineId: string) {
-    return known && !running.some((r) => r.machine_id === machineId) && machines.some((machine) => machine.machine_id === machineId);
+    return known && (!tab || tab.machineId === machineId) && machineById.has(machineId) && !runByMachine.has(machineId);
   }
 
   function canStartMachine(machine: VmMachine | undefined) {
@@ -494,7 +414,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
       )}
       {runs.filter((run) => run.state === "unknown").map((run, i) => <p key={i} role="status">
         {run.nvme_recovery && <><Badge tone="warning">{run.nvme_recovery === "failed" ? "NVMe 복구 실패" : "NVMe 복구 중"}</Badge>{" "}
-          {allMachines.find((m) => m.machine_id === run.machine_id)?.name} · {attachedControllers(run).map((item) => item.bdf).join(", ")} · </>}
+          {run.machine_id !== null && machineById.get(run.machine_id)?.name} · {attachedControllers(run).map((item) => item.bdf).join(", ")} · </>}
         {run.message}{run.nvme_recovery === "failed" && " · 호스트 관리자에게 실행 기록 확인과 복구를 요청하세요."}
       </p>)}
       {extra.map((run) => {
@@ -526,12 +446,12 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           )}
         </div>
       )}
-      {!tab && mode === "machines" && (
+      {!tab && mode === "machines" && status && state !== "unknown" && (
         <>
-          {status && state !== "unknown" && isos.length === 0 && <p>ISO 관리에서 게스트에 맞는 x86-64 설치 ISO를 추가하세요.</p>}
-          {status && state !== "unknown" && !status.qemu_img && <p>VM을 만들려면 실행 대상에 qemu-img가 필요합니다.</p>}
-          {status && state !== "unknown" && diskLimit < 1 && <p>VM을 만들려면 실행 대상에 1 GiB 이상의 여유 공간이 필요합니다.</p>}
-          {status && state !== "unknown" && machines.length === 0 && <p>저장된 영구 VM이 없습니다.</p>}
+          {isos.length === 0 && <p>ISO 관리에서 게스트에 맞는 x86-64 설치 ISO를 추가하세요.</p>}
+          {!status.qemu_img && <p>VM을 만들려면 실행 대상에 qemu-img가 필요합니다.</p>}
+          {diskLimit < 1 && <p>VM을 만들려면 실행 대상에 1 GiB 이상의 여유 공간이 필요합니다.</p>}
+          {machines.length === 0 && <p>저장된 영구 VM이 없습니다.</p>}
         </>
       )}
       {!tab && mode === "raw" && (
@@ -562,7 +482,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         <ul className="ss-vm-list" aria-label="영구 VM 목록">
           {machines.map((machine) => {
             const id = machine.machine_id;
-            const run = running.find((r) => r.machine_id === id);
+            const run = runByMachine.get(id);
             const edit = canEdit(id);
             const start = canStartMachine(machine);
             const label = nameCounts.get(machine.name) === 1 ? machine.name : `${machine.name} ${id.slice(0, 8)}`;
@@ -682,7 +602,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           onClose={closeDialog}
           onConfirm={() => {
             if (!canEdit(dialog.machine.machine_id)) throw new Error("이 VM을 삭제하기 전에 실행 상태를 확인하세요.");
-            const current = machines.find((item) => item.machine_id === dialog.machine.machine_id);
+            const current = machineById.get(dialog.machine.machine_id);
             if (current?.name !== dialog.machine.name || current.disk_gb !== dialog.machine.disk_gb) {
               throw new Error("VM 정보가 변경되었습니다. 목록에서 다시 선택하세요.");
             }

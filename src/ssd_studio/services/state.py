@@ -22,7 +22,7 @@ from typing import Any, TypeVar
 from pydantic import BaseModel, ConfigDict, Field, ValidationError
 
 from ssd_studio.models import Artifact, ReviewCommentCreate, SshHost
-from ssd_studio.services.db_models import StoredDbFavorite, StoredDbSource, StoredDbTabs
+from ssd_studio.services.db_models import DbFavorite, StoredDbFavorite, StoredDbSource, StoredDbTabs
 
 _LOG = logging.getLogger(__name__)
 SCHEMA_VERSION = 1
@@ -113,6 +113,55 @@ class StateStore:
     def ssh_hosts(self) -> list[SshHost]:
         with self._lock:
             return deepcopy(self._state.ssh_hosts)
+
+    def artifacts(self, project_id: str) -> list[Artifact]:
+        with self._lock:
+            return [deepcopy(a) for a in self._state.artifacts if a.project_id == project_id]
+
+    def review_comments(self, project_id: str, workspace_id: str) -> list[StoredReviewComment]:
+        with self._lock:
+            return [
+                deepcopy(item)
+                for item in self._state.review_comments
+                if item.project_id == project_id and item.workspace_id == workspace_id
+            ]
+
+    def db_catalog(self) -> tuple[list[StoredDbSource], dict[str, StoredDbTabs]]:
+        with self._lock:
+            keys = {source.key for source in self._state.db_sources}
+            tabs = {
+                item.source_id: deepcopy(item)
+                for item in self._state.db_tabs
+                if item.source_id in keys
+            }
+            return deepcopy(self._state.db_sources), tabs
+
+    def db_source(self, key: str) -> StoredDbSource | None:
+        with self._lock:
+            return next((deepcopy(s) for s in self._state.db_sources if s.key == key), None)
+
+    def db_tabs(self, key: str) -> StoredDbTabs | None:
+        with self._lock:
+            return next((deepcopy(t) for t in self._state.db_tabs if t.source_id == key), None)
+
+    def db_favorites(self, source_id: str) -> list[DbFavorite]:
+        with self._lock:
+            return [
+                deepcopy(item.favorite)
+                for item in self._state.db_favorites
+                if item.source_id == source_id
+            ]
+
+    def model_edits(self, provider_id: str, kind: str) -> tuple[ModelEdit, ...]:
+        with self._lock:
+            for item in self._state.agent_models:
+                if item.provider_id == provider_id and item.kind == kind:
+                    return deepcopy(item.models)
+            return ()
+
+    def vm_disk_endpoints(self) -> set[str]:
+        with self._lock:
+            return {check.endpoint for check in self._state.vm_disk_checks}
 
     def update(self, mutate: Callable[[StudioState], T]) -> T:
         """복사본에 `mutate`를 적용해 원자적으로 저장한 뒤 결과를 돌려준다."""

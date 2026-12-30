@@ -585,13 +585,23 @@ class DiskService:
     # --- 조회 ---
 
     async def inventory(
-        self, environment_id: str, *, refresh: bool = False, compare: bool = False
+        self,
+        environment_id: str,
+        *,
+        refresh: bool = False,
+        compare: bool = False,
+        cache_only: bool = False,
     ) -> DiskInventory:
         """그 실행 환경 machine의 목록. 캐시가 없거나 `refresh`면 조회한다(같은 machine은 한
         조회를 함께 기다린다). 없는 실행 환경은 `NotFoundError`."""
         self._environments.get(environment_id)
         machine = machine_of(environment_id)
         inventory = self._cache.get(machine)
+        if cache_only:
+            if refresh:
+                raise InvalidRequestError("캐시 전용 조회와 새로고침을 함께 요청할 수 없습니다.")
+            if inventory is None:
+                raise ConflictError("디스크 목록을 다시 조회하세요.", code="disks_changed")
         if (inventory is None or refresh) and machine in self._interactive:
             if inventory is None:
                 raise ConflictError("SSH 디스크 조회가 진행 중입니다", code="disks_busy")

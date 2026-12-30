@@ -701,21 +701,33 @@ describe("test SSD disk list", () => {
     expect(within(panel).getByText("/dev/sda")).toBeInTheDocument();
   });
 
-  it("opens a private SSH login and reloads the disk list after it finishes", async () => {
+  it.each(["normal", "lost", "reconnect"])("reads the private SSH result from cache (%s)", async (scenario) => {
     const environment = environmentFixture({ id: "ssh:rig", kind: "ssh", location: "remote", connection_version: "v2" });
     const shell = { ...testShell, environment };
     const sshDisksPath = "/api/studio/environments/ssh%3Arig/disks";
+    let interrupt = scenario === "reconnect";
     let list = inventoryFixture({
       machine: environment.id, environment_id: environment.id, disks: [], note: null, error: "SSH 키 인증 실패",
     });
-    const { user, panel, openSettings } = await openList({
+    const { user, panel, openSettings, calls } = await openList({
       "GET /api/studio/terminals": [devShell, shell],
       "GET /api/studio/environments": [environmentFixture(), environment],
-      [`GET ${sshDisksPath}`]: () => list,
+      [`GET ${sshDisksPath}`]: ({ url }: { url: URL }) => {
+        if (url.searchParams.has("refresh")) throw new Error("lost connection");
+        if (interrupt && url.searchParams.has("cache_only")) {
+          interrupt = false;
+          return new Promise(() => {});
+        }
+        return list;
+      },
     }, true);
     await within(panel).findByText(/SSH 키 인증 실패/);
     await user.click(within(panel).getByRole("button", { name: "SSH 호스트 설정" }));
     expect(openSettings).toHaveBeenCalledWith({ sshHostId: "rig" });
+    if (scenario !== "normal") {
+      await user.click(within(panel).getByRole("button", { name: "새로고침" }));
+      await within(panel).findByText(/서버에 연결할 수 없습니다/);
+    }
     await user.click(within(panel).getByRole("button", { name: "SSH로 로그인해 조회" }));
     const dialog = within(screen.getByRole("dialog", { name: "SSH로 디스크 조회" }));
     const queryId = `ssh-disk-query:${environment.id}`;
@@ -726,10 +738,17 @@ describe("test SSD disk list", () => {
     expect(screen.getByRole("tab", { name: /rig/ })).toHaveAttribute("aria-selected", "true");
 
     list = inventoryFixture({ machine: environment.id, environment_id: environment.id, version: 4 });
+    const beforeExit = calls.length;
     act(() => onStateByTerminal.get(queryId)?.({ ...shell, status: "exited", exit_code: 0 }));
     expect(dialog.getByRole("status")).toHaveTextContent("디스크 목록을 갱신했습니다");
+    if (scenario === "reconnect") await act(async () => eventsSocket().open());
     await user.click(dialog.getByRole("button", { name: "목록으로 돌아가기" }));
     expect(await within(panel).findByText("/dev/sda")).toBeInTheDocument();
+    const reads = calls.slice(beforeExit).filter((call) => call.path === sshDisksPath);
+    expect(reads.map((call) => call.search)).toEqual(
+      scenario === "reconnect" ? ["?cache_only=true", "?cache_only=true"] : ["?cache_only=true"],
+    );
+    if (scenario === "reconnect") expect(reads[0]?.signal?.aborted).toBe(true);
   });
 
   it("lists the environment's disks and picks one with the list's version", async () => {
@@ -840,6 +859,88 @@ describe("test SSD disk list", () => {
     await user.type(within(bar).getByRole("textbox", { name: "허용 디스크 경로" }), "/dev/sdb");
     await user.click(within(bar).getByRole("button", { name: "추가" }));
     await waitFor(() => expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1 }]));
+  });
+
+  it("keeps a manual scan locked across tab switches even after a cached read", async () => {
+    let finish!: (result: DiskInventory) => void;
+    const scan = new Promise<DiskInventory>((resolve) => { finish = resolve; });
+    const { user, panel, calls, puts } = await openList({
+      [`GET ${DISKS_PATH}`]: ({ url }: { url: URL }) =>
+        url.searchParams.has("refresh") ? scan : inventoryFixture(),
+    });
+    await within(panel).findByText("/dev/sdb");
+    await user.click(within(panel).getByRole("button", { name: "새로고침" }));
+    await user.click(screen.getByRole("tab", { name: /PowerShell/ }));
+    await user.click(screen.getByRole("tab", { name: /rig/ }));
+    expect(diskGets(calls).map((call) => call.search)).toEqual(["", "?refresh=true", ""]);
+    const pick = await screen.findByRole("button", { name: "/dev/sdb 지정" });
+    expect(pick).toBeDisabled();
+    await act(async () => finish(inventoryFixture({ version: 4 })));
+    expect(pick).toBeEnabled();
+    await user.click(pick);
+    expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1, disks_version: 4 }]);
+  });
+
+  it("shares the scan lock and inventory version between local shells", async () => {
+    const user = userEvent.setup();
+    const cmd = environmentFixture({ id: "cmd", kind: "cmd", label: "CMD" });
+    const local = inventoryFixture({ machine: "local", environment_id: "powershell" });
+    let finish!: (result: DiskInventory) => void;
+    const scan = new Promise<DiskInventory>((resolve) => { finish = resolve; });
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/environments": [environmentFixture(), cmd],
+      "GET /api/studio/terminals": [devShell, { ...testShell, environment: cmd, title: "CMD" }],
+      "GET /api/studio/environments/powershell/disks": ({ url }: { url: URL }) =>
+        url.searchParams.has("refresh") ? scan : local,
+      "GET /api/studio/environments/cmd/disks": { ...local, environment_id: "cmd" },
+      "PUT /api/studio/terminals/t2/test-devices": testShell,
+    }) });
+    await screen.findByText("/dev/sdb");
+    await user.click(screen.getByRole("button", { name: "새로고침" }));
+    await user.click(screen.getByRole("tab", { name: /CMD/ }));
+    const pick = await screen.findByRole("button", { name: "/dev/sdb 지정" });
+    expect(pick).toBeDisabled();
+    await act(async () => finish({ ...local, version: 4 }));
+    await user.click(pick);
+    expect(calls.find((call) => call.method === "PUT")?.body).toMatchObject({ disks_version: 4 });
+  });
+
+  it.each(["pending", "failed"])("rejoins a %s terminal scan and handles events during reconnect", async (state) => {
+    let finish!: (result: DiskInventory) => void;
+    const stale = new Promise<DiskInventory>((resolve) => { finish = resolve; });
+    let answer: DiskInventory | Promise<DiskInventory> = inventoryFixture();
+    const { user, panel, calls, puts } = await openList({ [`GET ${DISKS_PATH}`]: () => answer });
+    const first = eventsSocket();
+    await act(async () => first.open());
+    await within(panel).findByText("/dev/sdb");
+    let finishEvent!: (result: DiskInventory) => void;
+    if (state === "failed") {
+      answer = new Promise((resolve) => { finishEvent = resolve; });
+      await act(async () => first.receive({ type: "disks_changed", machine: rig.id }));
+    }
+    let fail!: () => void;
+    answer = new Promise((_, reject) => { fail = () => reject(new Error("offline")); });
+    await user.click(within(panel).getByRole("button", { name: "새로고침" }));
+    const request = diskGets(calls).at(-1)!;
+    act(() => first.drop());
+    if (state === "failed") {
+      await act(async () => fail());
+      await act(async () => finishEvent(inventoryFixture({ version: 4 })));
+      expect(screen.queryByRole("button", { name: "/dev/sdb 지정" })).toBeNull();
+    }
+    answer = stale;
+    await waitFor(() => expect(FakeWebSocket.last()).not.toBe(first));
+    const replacement = FakeWebSocket.last();
+    await act(async () => replacement.open());
+    expect(request.signal?.aborted).toBe(true);
+    expect(diskGets(calls).at(-1)).not.toBe(request);
+    expect(diskGets(calls).at(-1)?.search).toBe("?refresh=true");
+    answer = inventoryFixture({ version: 2 });
+    await act(async () => replacement.receive({ type: "disks_changed", machine: rig.id }));
+    expect(screen.getByRole("button", { name: "/dev/sdb 지정" })).toBeDisabled();
+    await act(async () => finish(inventoryFixture({ version: 1 })));
+    await user.click(await screen.findByRole("button", { name: "/dev/sdb 지정" }));
+    expect(puts).toEqual([{ devices: ["/dev/nvme1n1", "/dev/sdb"], version: 1, disks_version: 2 }]);
   });
 
   it("queries again on refresh and designates with the new version", async () => {

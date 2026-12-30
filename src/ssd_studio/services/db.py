@@ -93,12 +93,8 @@ class DbService:
     def has_active_work(self) -> bool:
         return bool(self._pending or self._export_tasks)
 
-    @staticmethod
-    def _source_id(source: StoredDbSource) -> str:
-        return f"{source.id}-{source.revision}"
-
     def _view(self, source: StoredDbSource, saved_tabs: StoredDbTabs | None = None) -> DbSource:
-        key = self._source_id(source)
+        key = source.key
         status: Literal["saved", "session", "missing"] = "missing"
         if key in self._session_passwords:
             status = "session"
@@ -122,11 +118,8 @@ class DbService:
         )
 
     def list_sources(self) -> list[DbSource]:
-        state = self._state.snapshot()
-        tabs = {entry.source_id: entry for entry in state.db_tabs}
-        return [
-            self._view(source, tabs.get(self._source_id(source))) for source in state.db_sources
-        ]
+        sources, tabs = self._state.db_catalog()
+        return [self._view(source, tabs.get(source.key)) for source in sources]
 
     def save_tabs(self, key: str, tabs: DbTabSnapshot | None, generation: int | None) -> int:
         self._stored(key)
@@ -145,10 +138,10 @@ class DbService:
         return self._state.update(mutate)
 
     def _stored(self, key: str) -> StoredDbSource:
-        for source in self._state.snapshot().db_sources:
-            if self._source_id(source) == key:
-                return source
-        raise NotFoundError("DB 소스를 다시 선택하세요.")
+        source = self._state.db_source(key)
+        if source is None:
+            raise NotFoundError("DB 소스를 다시 선택하세요.")
+        return source
 
     @staticmethod
     def _settings(source: DbSourceSettings) -> DbSourceSettings:
@@ -173,7 +166,7 @@ class DbService:
                 edit
             ).model_dump(exclude=local):
                 raise InvalidRequestError("접속 정보를 변경하면 비밀번호를 다시 입력하세요.")
-            password = self._source(self._source_id(previous)).password
+            password = self._source(previous.key).password
         return DbSourceInput(**self._settings(edit).model_dump(), password=password)
 
     async def test_edit(self, key: str, edit: DbSourceEdit) -> None:
@@ -195,8 +188,7 @@ class DbService:
             except (InvalidRequestError, UnavailableError):
                 unchanged = False
             if unchanged and (edit.password is None or key not in self._session_passwords):
-                saved = self._state.snapshot().db_tabs
-                return self._view(previous, next((t for t in saved if t.source_id == key), None))
+                return self._view(previous, self._state.db_tabs(key))
         stored = StoredDbSource(
             id=previous.id,
             revision=previous.revision + 1,
@@ -210,11 +202,7 @@ class DbService:
 
     def favorites(self, key: str) -> list[DbFavorite]:
         source = self._stored(key)
-        return [
-            item.favorite
-            for item in self._state.snapshot().db_favorites
-            if item.source_id == source.id
-        ]
+        return self._state.db_favorites(source.id)
 
     def save_favorite(
         self, key: str, body: DbFavoriteInput, favorite_id: str | None = None
@@ -268,7 +256,7 @@ class DbService:
         stored: StoredDbSource | None,
         source: DbSourceInput | None,
     ) -> None:
-        previous_key = self._source_id(previous) if previous else None
+        previous_key = previous.key if previous else None
         job = self._exports.get(previous_key) if previous_key else None
         if job and job.active:
             raise ConflictError("내보내기가 끝난 뒤 다시 시도하세요.")
@@ -333,7 +321,7 @@ class DbService:
             }
             self._exports.pop(previous_key, None)
         if stored and source:
-            key = self._source_id(stored)
+            key = stored.key
             self._sources[key] = source
             if not saved:
                 self._session_passwords.add(key)

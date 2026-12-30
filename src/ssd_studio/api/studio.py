@@ -366,10 +366,11 @@ def create_studio_router(services: StudioServices) -> APIRouter:
 
     @router.get("/environments/{environment_id}/disks")
     async def environment_disks(
-        environment_id: str, refresh: bool = False, compare: bool = False
+        environment_id: str, refresh: bool = False, compare: bool = False, cache_only: bool = False
     ) -> DiskInventory:
-        # 조회 실패는 200에 `error`다(docs 5.4). 없는 실행 환경만 404.
-        return await services.disks.inventory(environment_id, refresh=refresh, compare=compare)
+        return await services.disks.inventory(
+            environment_id, refresh=refresh, compare=compare, cache_only=cache_only
+        )
 
     @router.get("/ssh-hosts")
     async def list_ssh_hosts() -> list[_SshHostView]:

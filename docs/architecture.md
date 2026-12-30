@@ -155,12 +155,17 @@ Agent Tool ───────────┘            (StudioServices)
 
 - **Service API(`services/`)가 유일한 기능 구현부다.** REST 라우터와 Agent Tool은 얇은 어댑터다.
 - `api/studio.py`는 SSD 프로파일(`api/profiles.py`)과 VM(`api/vms.py`) 라우터를 같은 인증 범위에 포함한다. 요청 검증 기본형과 연결 종료·작업 취소 처리는 `api/common.py`에서 공유한다.
+- 프런트엔드의 `api/studio.ts`는 공통 HTTP 클라이언트로 `api/db.ts`와 `api/excel.ts`의 요청을 구성한다. 화면은 기존 `StudioApi`와 같은 타입 경로를 사용한다.
 - 부트스트랩과 에이전트 프롬프트는 `models.Features`의 기능 플래그를 함께 사용한다.
 - `services/`, `terminal/`, `safety/`는 `agent_*` 패키지와 FastAPI를 import하지 않는다. 터미널·장치·VM 기능이 특정 LLM/Agent SDK에 묶이지 않게 하기 위함이다. 테스트로 강제한다.
 - `sds` CLI는 현재 서버의 터미널 세션과 프로젝트·환경·디스크 목록을 조회한다(4.1).
 
 프런트엔드의 공유 상태와 요청 처리
 
+- `CatalogProvider`의 실행 환경과 에이전트 제공자 목록은 각각 구독한다. `EventsProvider`는 이벤트 구독과 소켓 연결 상태를 분리하며 첫 연결과 재연결에서 목록을 다시 동기화한다.
+- `TerminalDiskDock`이 활성 셸의 디스크 목록과 허용 설정을 관리한다. 목록 버전과 수동 새로고침 중의 선택 잠금은 서버의 `machine_of` 단위로 공유한다. 로컬 셸끼리는 공유하고 WSL과 SSH는 각각 환경 ID로 구분한다. 터미널과 PC 대시보드는 같은 연결에서 겹친 조회 중 더 높은 서버 버전을 우선한다. 재연결 후에는 버전을 새로 비교한다. 터미널에서 진행 중이던 수동 조회는 해당 PC를 표시할 때 `refresh=true`로 서버의 검사 결과를 다시 기다린 후 선택을 허용한다.
+- 수동 조회의 응답을 받지 못하면 일반 캐시 응답으로 목록 선택을 다시 열지 않는다. 사용자 SSH 조회가 끝나면 서버에 저장된 결과만 읽고 비대화형 검사를 추가로 시작하지 않는다.
+- VM 대상별 상태 조회와 변경 작업의 순서는 `useVmStatus`가 관리한다. 장치와 SSD 프로파일 연결 창은 선택을 변경하거나 시작에 실패하면 이전 확인을 취소한다.
 - DB·Excel의 `StudioAgentPanel`은 헤더와 미연결 상태를 표시한다. 입력 초안은 `StudioDraftProvider`가 Workspace와 소스 또는 통합 문서 단위로 관리하고 `AgentChat`만 구독한다.
 - 프로젝트 등록과 DB 내보내기는 `useFolderPicker`로 Windows 폴더 선택 요청을 관리한다. 화면이 닫히면 요청을 취소하고 뒤늦은 응답은 무시한다.
 - `state/startRead.ts`는 `useResource`, 터미널 목록, Git과 변경분 조회에서 effect가 즉시 정리되면 호출을 생략하고, 진행 중인 조회는 취소하고 늦은 응답을 무시한다. Git 캐시가 소유하는 조회는 구독만 해제한다.
@@ -171,7 +176,7 @@ Agent Tool ───────────┘            (StudioServices)
 
 | 서비스 | 책임 |
 |---|---|
-| `StateStore` | `studio.json` 원자적 읽기/쓰기. `snapshot()`은 전체 상태, `projects()`와 `ssh_hosts()`는 해당 목록만 잠금 안에서 깊은 복사해 반환한다. 변경은 `update()`로만 저장한다. |
+| `StateStore` | `studio.json` 원자적 읽기/쓰기. `snapshot()`은 전체 상태를 복사한다. 서비스별 조회는 잠금 안에서 필요한 항목만 깊은 복사한다. DB 소스와 복원 탭은 `db_catalog()`로 같은 시점에 읽는다. 변경은 `update()`로만 저장한다. |
 | `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |
@@ -301,7 +306,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | POST | `/agent/worktree-session` | 위 요청에 `{target_id, branch}` 추가 → `{session_id}`. 같은 프로젝트의 등록된 새 워크트리와 브랜치를 다시 검증하고 같은 Provider에서 완료된 대화를 이어 간다. 이때 앱을 처음 열어도 검증한 프로젝트 안에서만 Workspace를 조회한다. |
 | DELETE | `/projects/{id}/worktrees/{workspace_id}` | `?force=&close_terminals=` → `{removed, already_removed, leftover_path}`. main worktree는 거부(409 `main_worktree`). 실행 중인 터미널이 있으면 409 `worktree_in_use`(`close_terminals=true`면 그 Workspace의 터미널을 닫고 진행). Git 등록이 지워졌으면 폴더 삭제에 실패해도 성공으로 보고 남은 폴더를 `leftover_path`로 알린다(빈 폴더만 지우고 재귀 삭제하지 않음). 이미 제거한 Workspace 재요청은 `already_removed: true` |
 | GET | `/environments?refresh=` | `Environment[]`. `refresh=true`면 로컬 셸을 다시 탐지한다 |
-| GET | `/environments/{id}/disks?refresh=&compare=` | `DiskInventory`(5.4). 캐시가 없거나 `refresh=true`면 조회한다. `compare=true`면 성공 응답에 직전 성공 목록(`previous_success`)도 포함한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
+| GET | `/environments/{id}/disks?refresh=&compare=&cache_only=` | `DiskInventory`(5.4). 기본적으로 캐시가 없거나 `refresh=true`면 조회한다. SSH 대화형 조회 종료 후 `cache_only=true`로 읽으면 새 검사를 시작하지 않고 캐시가 없으면 409 `disks_changed`를 반환한다. `refresh=true`와 함께 지정할 수 없다. `compare=true`면 성공 응답에 직전 성공 목록(`previous_success`)도 포함한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
 | GET/POST | `/ssh-hosts` | `SshHost[]` / 생성 |
 | PUT/DELETE | `/ssh-hosts/{id}` | 수정 / 삭제 |
 | GET | `/ssh-hosts/discovered` | `~/.ssh/config`의 Host 항목 |

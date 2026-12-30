@@ -107,9 +107,14 @@ async def test_sds_queries_running_loopback_server(
     tmp_path: Path, monkeypatch: pytest.MonkeyPatch, capsys: pytest.CaptureFixture[str]
 ) -> None:
     async def disk_inventory(
-        self: DiskService, environment_id: str, *, refresh: bool = False, compare: bool = False
+        self: DiskService,
+        environment_id: str,
+        *,
+        refresh: bool = False,
+        compare: bool = False,
+        cache_only: bool = False,
     ) -> DiskInventory:
-        assert not compare
+        assert not compare and not cache_only
         return DiskInventory(environment_id=environment_id, machine="mock", version=int(refresh))
 
     monkeypatch.setattr(DiskService, "inventory", disk_inventory)

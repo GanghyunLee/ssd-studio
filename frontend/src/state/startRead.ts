@@ -1,13 +1,19 @@
 // Avoid starting a request for a render React immediately discards (StrictMode).
+export function scheduleRead(start: (signal: AbortSignal) => void) {
+  const controller = new AbortController();
+  const { signal } = controller;
+  queueMicrotask(() => {
+    if (!signal.aborted) start(signal);
+  });
+  return () => controller.abort();
+}
+
 export function startRead<T>(
   load: (signal: AbortSignal) => Promise<T>,
   accept: (data: T) => void,
   fail: (reason: unknown) => void,
 ) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  queueMicrotask(async () => {
-    if (signal.aborted) return;
+  return scheduleRead(async (signal) => {
     let data: T;
     try {
       data = await load(signal);
@@ -17,5 +23,4 @@ export function startRead<T>(
     }
     if (!signal.aborted) accept(data);
   });
-  return () => controller.abort();
 }

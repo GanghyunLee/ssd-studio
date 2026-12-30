@@ -1,3 +1,5 @@
+import { createDbApi } from "./db";
+import { createExcelApi } from "./excel";
 import { API_ERROR_CODES, ApiError, queryString, type HttpClient, type UploadOptions } from "./http";
 import { websocketUrl } from "./socket";
 import type { GitAction, GitDiff, GitDiffQuery, GitRepository, GitStatus } from "./git";
@@ -67,169 +69,13 @@ export const STUDIO_API_BASE = "/api/studio";
 
 const seg = encodeURIComponent;
 
-export interface ExcelBook {
-  id: string;
-  name: string;
-}
+export type * from "./db";
+export type * from "./excel";
 
-export interface ExcelSheetPick {
-  catalog_id: string;
-  sheet: string;
-  header_id: string | null;
-  columns: string[] | null;
-}
-
-export interface ExcelResult {
-  source_sheets?: string[] | null;
-  target_sheet?: string | null;
-  id: string;
-  book_id: string;
-  sheet: string | null;
-  columns: string[];
-  rows: (string | number | boolean | null)[][];
-  total: number;
-  offset?: number;
-  page_size?: number | null;
-  chart: "bar" | "line" | null;
-  column_addresses?: (string | null)[];
-  header_row?: number | null;
-  selection?: string | null;
-  document_title?: string | null;
-  query_description?: string;
-}
-
-export type ExcelResultRecord = ExcelResult & {
-  can_reference?: boolean;
-  filter_action?: "filter" | "clear_filter" | null;
-  filter_description?: string;
-};
-
-export interface ExcelUndoInfo {
-  undo_id: string;
-  book_id: string;
-  sheet: string;
-  action: "filter" | "clear_filter" | "chart";
-  result_id: string;
-}
-
-interface ExcelUndoStatus {
-  undo: ExcelUndoInfo | null;
-}
-
-export type DbEngine = "mysql" | "oracle";
-
-export interface DbFavorite {
-  id: string;
-  name: string;
-  folder: string;
-  sql: string;
-}
-
-export interface DbTabSnapshot {
-  sql: string[];
-  selected: number;
-}
-
-export interface DbSource {
-  tabs?: DbTabSnapshot;
-  tab_generation?: number;
-  id: string;
-  credential_status: "saved" | "session" | "missing";
-  oracle_scoped?: boolean;
-  name: string;
-  engine: DbEngine;
-  tls: boolean;
-}
-
-export interface OracleSelection { owner: string; tables: string[] | null }
-
-export interface DbSourceSettings extends Omit<DbSource, "id" | "credential_status" | "oracle_scoped" | "tabs" | "tab_generation"> {
-  oracle_sid?: boolean;
-  oracle_scope?: OracleSelection[];
-  host: string;
-  port: number;
-  database: string;
-  username: string;
-}
-
-export interface DbSourceInput extends DbSourceSettings {
-  password: string;
-}
-
-export interface DbSourceEdit extends DbSourceSettings {
-  password?: string;
-}
-
-export interface DbSchema {
-  engine: DbEngine;
-  tables: string[];
-  table_comment: string | null;
-  columns: { name: string; type: string; nullable: boolean | null; comment: string | null }[];
-  truncated: boolean;
-}
-
-export interface DbColumns {
-  engine: DbEngine;
-  columns: { table: string; column: string; type: string; comment: string | null }[];
-  truncated: boolean;
-}
-
-export interface DbKey {
-  name: string;
-  columns: string[];
-  index_name: string | null;
-}
-
-export interface DbIndexes {
-  engine: DbEngine;
-  table: string;
-  primary_key: DbKey | null;
-  unique_keys: DbKey[];
-  indexes: {
-    name: string;
-    unique: boolean | null;
-    columns: { column: string; direction: "ASC" | "DESC" | null }[];
-  }[];
-  truncated: boolean;
-}
-
-export interface DbRelations {
-  relations: { table: string; column: string; referenced_table: string; referenced_column: string }[];
-  truncated: boolean;
-}
-
-export type DbParametersMap = Record<string, { type: "text" | "number" | "date"; value: string }>;
-
-export interface DbDraft {
-  id: string;
-  source_id: string;
-  sql: string;
-  input_sql?: string;
-  parameters?: DbParametersMap;
-  export_format?: DbExportStatus["format"];
-}
-
-export interface DbExportStatus {
-  id: string;
-  source_id: string;
-  format: "csv" | "jsonl";
-  state: "running" | "cancelling" | "cancelled" | "completed" | "failed";
-  rows: number;
-  bytes: number;
-  path: string | null;
-  error: string | null;
-}
-
-export interface DbGrid {
-  columns: string[];
-  rows: (string | null)[][];
-  truncated: boolean;
-}
-
-export interface DbResult extends DbGrid {
-  plan?: DbGrid | null;
-  plan_error?: string | null;
-}
+const projectPath = (projectId: string) => `/projects/${seg(projectId)}`;
+const workspacePath = (projectId: string, workspaceId: string) =>
+  `${projectPath(projectId)}/workspaces/${seg(workspaceId)}`;
+const gitPath = (ws: Workspace) => `${workspacePath(ws.project_id, ws.id)}/git`;
 
 function vmTargetInput(target: VmTarget) {
   return { environment_id: target.id, target_version: target.target_version };
@@ -254,31 +100,31 @@ export function workspaceImageUrl(workspace: Workspace, source: string): string 
       path.split("/").some((part) => !part || part === "." || part === ".." || part.toLowerCase() === ".git")) {
     return null;
   }
-  const base = STUDIO_API_BASE + "/projects/" + seg(workspace.project_id) + "/workspaces/" + seg(workspace.id);
+  const base = STUDIO_API_BASE + workspacePath(workspace.project_id, workspace.id);
   return base + "/image" + queryString({ path });
 }
 
 /** Typed client for every `/api/studio` route. */
 export function createStudioApi(http: HttpClient) {
-  const projectPath = (projectId: string) => `/projects/${seg(projectId)}`;
-  const workspacePath = (projectId: string, workspaceId: string) =>
-    `${projectPath(projectId)}/workspaces/${seg(workspaceId)}`;
   const changesPath = (projectId: string, workspaceId: string) => `${workspacePath(projectId, workspaceId)}/changes`;
   const artifactPath = (projectId: string, artifactId: string) =>
     `${projectPath(projectId)}/artifacts/${seg(artifactId)}`;
   const terminalPath = (terminalId: string) => `/terminals/${seg(terminalId)}`;
+  const sshHostPath = (id: string) => `/ssh-hosts/${seg(id)}`;
+  const modelsPath = (id: string) => `/agent/models/${seg(id)}`;
+  const localLlmPath = (id: string) => `/agent/local-llms/${seg(id)}`;
   const profilePath = (id: string) => `/ssd-profiles/${seg(id)}`;
 
   return {
     openEdgeWindow: (url: string) => http.post<void>("/preview/edge", { url }),
     gitRepositories: (ws: Workspace, signal: AbortSignal) =>
-      http.get<GitRepository[]>(`${workspacePath(ws.project_id, ws.id)}/git/repositories`, { signal }),
+      http.get<GitRepository[]>(`${gitPath(ws)}/repositories`, { signal }),
     gitStatus: (ws: Workspace, repo: string[], limit: number, signal: AbortSignal) =>
-      http.post<GitStatus>(`${workspacePath(ws.project_id, ws.id)}/git/status`, { repo, limit }, { signal }),
+      http.post<GitStatus>(`${gitPath(ws)}/status`, { repo, limit }, { signal }),
     gitDiff: (ws: Workspace, repo: string[], selection: GitDiffQuery, signal: AbortSignal) =>
-      http.post<GitDiff>(`${workspacePath(ws.project_id, ws.id)}/git/diff`, { repo, ...selection }, { signal }),
+      http.post<GitDiff>(`${gitPath(ws)}/diff`, { repo, ...selection }, { signal }),
     gitAction: (ws: Workspace, repo: string[], version: string, action: GitAction, target: string, value: string) =>
-      http.post<{ output: string }>(`${workspacePath(ws.project_id, ws.id)}/git/action`, { repo, version, action, target, value }),
+      http.post<{ output: string }>(`${gitPath(ws)}/action`, { repo, version, action, target, value }),
     bootstrap: (signal?: AbortSignal) => http.get<Bootstrap>("/bootstrap", { signal }),
     cliTokenStatus: (signal?: AbortSignal) => http.get<{ active: boolean; port: number }>("/cli-token", { signal }),
     issueCliToken: () => http.post<{ token: string; port: number }>("/cli-token", {}),
@@ -289,84 +135,8 @@ export function createStudioApi(http: HttpClient) {
     applyUpdate: (version: string, confirmStop: boolean) =>
       http.post<null>("/updates/apply", { version, confirm_stop: confirmStop }),
 
-    listExcelBooks: (signal?: AbortSignal) => http.get<ExcelBook[]>("/excel/books", { signal }),
-    applyExcelScope: (book_id: string, sheets: ExcelSheetPick[], signal: AbortSignal) =>
-      http.post<{ book_id: string; scope_id: string }>("/excel/scopes", { book_id, sheets }, { signal }),
-    getExcelResult: (id: string, signal?: AbortSignal) =>
-      http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { signal }),
-    getExcelPage: (id: string, offset: number, limit: number, signal: AbortSignal) =>
-      http.get<ExcelResultRecord>(`/excel/results/${seg(id)}`, { query: { offset, limit }, signal }),
-    inspectExcelBook: (bookId: string, options: { sheet?: string; headerRow?: number; headerIndex?: number; selectionId?: string; signal?: AbortSignal } = {}) =>
-      http.post<ExcelResultRecord>("/excel/inspect", {
-        book_id: bookId,
-        ...(options.sheet !== undefined && { sheet: options.sheet, header_row: options.headerRow,
-          header_index: options.headerIndex, selection_id: options.selectionId }),
-      }, { signal: options.signal }),
-    inspectExcelSelection: (bookId: string, headerIndex: number, signal: AbortSignal) =>
-      http.post<ExcelResultRecord>("/excel/selection", { book_id: bookId, header_index: headerIndex }, { signal }),
-    insertExcelChart: (bookId: string, resultId: string) =>
-      http.post<{ inserted: true } & ExcelUndoStatus>("/excel/insert", { book_id: bookId, result_id: resultId }),
-    applyExcelFilter: (bookId: string, resultId: string) =>
-      http.post<{ applied: true } & ExcelUndoStatus>("/excel/filter", { book_id: bookId, result_id: resultId }),
-    autoApplyExcelChange: (bookId: string, resultId: string, sessionId: string, runId: string) =>
-      http.post<{ undo: ExcelUndoInfo }>("/excel/auto-apply", {
-        book_id: bookId, result_id: resultId, session_id: sessionId, run_id: runId,
-      }),
-    getExcelUndo: (bookId: string, signal?: AbortSignal) =>
-      http.get<ExcelUndoStatus>("/excel/undo", { query: { book_id: bookId }, signal }),
-    undoExcelChange: (bookId: string, undoId: string) =>
-      http.post<ExcelUndoStatus>("/excel/undo", { book_id: bookId, undo_id: undoId }),
-
-    listDbSources: (signal?: AbortSignal) => http.get<DbSource[]>("/db/sources", { signal }),
-    dbCatalog: (source_id: string, owner: string | undefined, search: string, table_search: string, offset: number, signal: AbortSignal) =>
-      http.post<{ names: string[]; truncated: boolean; own_schema?: boolean }>("/db/catalog", { source_id, owner, search, table_search, offset }, { signal }),
-    testDbSource: (input: DbSourceInput) => http.post<{ ok: true }>("/db/test", input),
-    createDbSource: (input: DbSourceInput) => http.post<DbSource>("/db/sources", input),
-    getDbSourceSettings: (id: string, signal?: AbortSignal) =>
-      http.get<DbSourceSettings>(`/db/sources/${seg(id)}`, { signal }),
-    testDbSourceEdit: (id: string, input: DbSourceEdit) =>
-      http.post<{ ok: true }>(`/db/sources/${seg(id)}/test`, input),
-    updateDbSource: (id: string, input: DbSourceEdit) =>
-      http.put<DbSource>(`/db/sources/${seg(id)}`, input),
-    deleteDbSource: (id: string) => http.delete(`/db/sources/${seg(id)}`),
-    listDbFavorites: (id: string, signal?: AbortSignal) =>
-      http.get<DbFavorite[]>(`/db/sources/${seg(id)}/favorites`, { signal }),
-    addDbFavorite: (id: string, input: Omit<DbFavorite, "id">) =>
-      http.post<DbFavorite>(`/db/sources/${seg(id)}/favorites`, input),
-    editDbFavorite: (id: string, favoriteId: string, input: Omit<DbFavorite, "id">) =>
-      http.put<DbFavorite>(`/db/sources/${seg(id)}/favorites/${seg(favoriteId)}`, input),
-    deleteDbFavorite: (id: string, favoriteId: string) =>
-      http.delete(`/db/sources/${seg(id)}/favorites/${seg(favoriteId)}`),
-    inspectDbSchema: (sourceId: string, table?: string, signal?: AbortSignal, search?: string) =>
-      http.post<DbSchema>("/db/schema", { source_id: sourceId, table, search }, { signal }),
-    searchDbColumns: (sourceId: string, search: string, signal?: AbortSignal) =>
-      http.post<DbColumns>("/db/columns", { source_id: sourceId, search }, { signal }),
-    inspectDbIndexes: (sourceId: string, table: string, signal?: AbortSignal) =>
-      http.post<DbIndexes>("/db/indexes", { source_id: sourceId, table }, { signal }),
-    createDbPreview: (sourceId: string, table: string, signal?: AbortSignal) =>
-      http.post<DbDraft>("/db/preview", { source_id: sourceId, table }, { signal }),
-    inspectDbRelations: (sourceId: string, signal?: AbortSignal) =>
-      http.post<DbRelations>("/db/relations", { source_id: sourceId }, { signal }),
-    createDbDraft: (sourceId: string, sql: string, signal?: AbortSignal, parameters?: DbParametersMap) =>
-      http.post<DbDraft>("/db/drafts", { source_id: sourceId, sql, parameters }, { signal }),
-    getDbDraft: (id: string, signal?: AbortSignal) => http.get<DbDraft>(`/db/drafts/${seg(id)}`, { signal }),
-    createDbExportDraft: (sourceId: string, sql: string, signal?: AbortSignal, parameters?: DbParametersMap) =>
-      http.post<DbDraft>("/db/export-drafts", { source_id: sourceId, sql, parameters }, { signal }),
-    startDbExport: (sourceId: string, draftId: string, format: DbExportStatus["format"], folder: string) =>
-      http.post<DbExportStatus>("/db/exports", { source_id: sourceId, draft_id: draftId, confirmed: true, format, folder }),
-    getDbExport: (sourceId: string, signal?: AbortSignal) =>
-      http.get<DbExportStatus | null>(`/db/sources/${seg(sourceId)}/export`, { signal }),
-    cancelDbExport: (id: string) => http.post<DbExportStatus>(`/db/exports/${seg(id)}/cancel`, {}),
-    openDbExport: (id: string, app: "default" | "explorer") =>
-      http.post<void>(`/db/exports/${seg(id)}/open`, { app }),
-    saveDbTabs: (id: string, tabs: DbTabSnapshot | null, generation: number | null) =>
-      http.put<{ generation: number }>(`/db/sources/${seg(id)}/tabs`, { tabs, generation }),
-    cancelDbQuery: (sourceId: string, draftId: string) =>
-      http.post<void>(`/db/execute/${seg(draftId)}/cancel`, { source_id: sourceId }),
-    executeDbDraft: (sourceId: string, draftId: string, includePlan = false) =>
-      http.post<DbResult>("/db/execute", {
-        source_id: sourceId, draft_id: draftId, confirmed: true, ...(includePlan && { include_plan: true }),
-      }),
+    ...createExcelApi(http),
+    ...createDbApi(http),
 
     // Projects and workspaces
     listProjects: (signal?: AbortSignal) => http.get<Project[]>("/projects", { signal }),
@@ -455,18 +225,20 @@ export function createStudioApi(http: HttpClient) {
         query: options.refresh ? { refresh: true } : undefined,
         signal: options.signal,
       }),
-    /** Answers from the server's cache unless `refresh`. A failed query is a 200 with `error`. */
-    getEnvironmentDisks: (environmentId: string, options: { refresh?: boolean; compare?: boolean; signal?: AbortSignal } = {}) =>
+    /** Only cacheOnly forbids a scan on a cache miss. */
+    getEnvironmentDisks: (environmentId: string, options: {
+      refresh?: boolean; compare?: boolean; cacheOnly?: boolean; signal?: AbortSignal;
+    } = {}) =>
       http.get<DiskInventory>(`/environments/${seg(environmentId)}/disks`, {
-        query: { refresh: options.refresh || undefined, compare: options.compare || undefined },
+        query: { refresh: options.refresh || undefined, compare: options.compare || undefined, cache_only: options.cacheOnly || undefined },
         signal: options.signal,
       }),
     listSshHosts: (signal?: AbortSignal) => http.get<SshHost[]>("/ssh-hosts", { signal }),
     createSshHost: (input: SshHostInput) => http.post<SshHost>("/ssh-hosts", input),
     updateSshHost: (hostId: string, input: SshHostInput) =>
-      http.put<SshHost>(`/ssh-hosts/${seg(hostId)}`, input),
-    deleteSshHost: (hostId: string) => http.delete(`/ssh-hosts/${seg(hostId)}`),
-    forgetSshPassword: (hostId: string) => http.delete(`/ssh-hosts/${seg(hostId)}/credential`),
+      http.put<SshHost>(sshHostPath(hostId), input),
+    deleteSshHost: (hostId: string) => http.delete(sshHostPath(hostId)),
+    forgetSshPassword: (hostId: string) => http.delete(`${sshHostPath(hostId)}/credential`),
     listDiscoveredSshHosts: (signal?: AbortSignal) =>
       http.get<DiscoveredSshHost[]>("/ssh-hosts/discovered", { signal }),
 
@@ -503,9 +275,7 @@ export function createStudioApi(http: HttpClient) {
     listVmPhysicalDisks: (target: VmTarget, signal?: AbortSignal) =>
       http.get<VmPhysicalDisks>("/vms/physical-disks", { query: vmTargetInput(target), signal }),
     startVm: (target: VmTarget, image: string) =>
-      http.post<VmStatus>("/vms/start", {
-        environment_id: target.id, image, target_version: target.target_version,
-      }),
+      http.post<VmStatus>("/vms/start", { ...vmTargetInput(target), image }),
     stopVm: (target: VmTarget, vmId: string) =>
       http.post<VmStatus>("/vms/stop", { ...vmTargetInput(target), vm_id: vmId }),
     openVmConsole: (environmentId: string, vmId: string, workspaceId?: string, version?: string | null) =>
@@ -581,23 +351,23 @@ export function createStudioApi(http: HttpClient) {
 
     listAgentProviders: (signal?: AbortSignal) =>
       http.get<AgentProviderCatalog>("/agent/providers", { signal }),
-    getModels: (id: string) => http.get<ProviderModels>(`/agent/models/${seg(id)}`),
+    getModels: (id: string) => http.get<ProviderModels>(modelsPath(id)),
     getModelMounts: (id: string) =>
-      http.get<{ revision: string; previous_mounts: string[]; previous_mount_projects?: Record<string, string> }>(`/agent/models/${seg(id)}/mounts`),
-    refreshModels: (id: string) => http.post<ProviderModels>(`/agent/models/${seg(id)}`, {}),
+      http.get<{ revision: string; previous_mounts: string[]; previous_mount_projects?: Record<string, string> }>(`${modelsPath(id)}/mounts`),
+    refreshModels: (id: string) => http.post<ProviderModels>(modelsPath(id), {}),
     saveModels: (id: string, kind: string, revision: string, expected: ModelEdit[], models: ModelEdit[]) =>
-      http.put<ProviderModels>(`/agent/models/${seg(id)}`, { kind, revision, expected, models }),
+      http.put<ProviderModels>(modelsPath(id), { kind, revision, expected, models }),
     getGatewayBudget: (signal?: AbortSignal) =>
       http.get<GatewayBudget | null>("/agent/gateway-budget", { signal }),
     /** 409 `provider_exists` when the id is taken (case-insensitive); 422 when invalid. */
     createLocalLLM: (input: LocalLLMInput) => http.post<LocalLLMFile>("/agent/local-llms", input),
     getLocalLLM: (localLlmId: string, signal?: AbortSignal) =>
-      http.get<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { signal }),
+      http.get<LocalLLMFile>(localLlmPath(localLlmId), { signal }),
     /** Replaces the whole file; 422 with the reason (file unchanged) when it does not validate. */
     updateLocalLLM: (localLlmId: string, text: string, expected_text: string) =>
-      http.put<LocalLLMFile>(`/agent/local-llms/${seg(localLlmId)}`, { text, expected_text }),
+      http.put<LocalLLMFile>(localLlmPath(localLlmId), { text, expected_text }),
     /** Removes the file; the provider's chat history stays. */
-    deleteLocalLLM: (localLlmId: string) => http.delete(`/agent/local-llms/${seg(localLlmId)}`),
+    deleteLocalLLM: (localLlmId: string) => http.delete(localLlmPath(localLlmId)),
   };
 }
 

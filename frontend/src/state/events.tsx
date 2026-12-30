@@ -18,11 +18,11 @@ interface EventsContextValue {
   connected: boolean;
   /** `true` once the socket has dropped and not yet come back. */
   disconnected: boolean;
-  subscribe: (listener: Listener) => () => void;
   retryNow: () => void;
 }
 
 const EventsContext = createContext<EventsContextValue | null>(null);
+const SubscribeContext = createContext<((listener: Listener) => () => void) | null>(null);
 
 /**
  * Owns the single `/api/studio/events` socket. A 4401/4403 close ends the browser session (full
@@ -76,14 +76,18 @@ export function EventsProvider({ children }: { children: ReactNode }) {
   const retryNow = useCallback(() => socketRef.current?.retryNow(), []);
 
   const value = useMemo<EventsContextValue>(
-    () => ({ ...status, subscribe, retryNow }),
-    [status, subscribe, retryNow],
+    () => ({ ...status, retryNow }),
+    [status, retryNow],
   );
 
-  return <EventsContext.Provider value={value}>{children}</EventsContext.Provider>;
+  return (
+    <EventsContext.Provider value={value}>
+      <SubscribeContext.Provider value={subscribe}>{children}</SubscribeContext.Provider>
+    </EventsContext.Provider>
+  );
 }
 
-export function useEventsConnection(): Pick<EventsContextValue, "connected" | "disconnected" | "retryNow"> {
+export function useEventsConnection(): EventsContextValue {
   const context = useContext(EventsContext);
   if (!context) throw new Error("useEventsConnection must be used inside EventsProvider");
   return context;
@@ -94,14 +98,13 @@ export function useEventsConnection(): Pick<EventsContextValue, "connected" | "d
  * may have been missed before). The callback may change between renders without resubscribing.
  */
 export function useStudioEvents(types: readonly StudioEventType[], onChange: (event: StudioEvent | null) => void): void {
-  const context = useContext(EventsContext);
-  if (!context) throw new Error("useStudioEvents must be used inside EventsProvider");
+  const subscribe = useContext(SubscribeContext);
+  if (!subscribe) throw new Error("useStudioEvents must be used inside EventsProvider");
   const callback = useRef(onChange);
   useEffect(() => {
     callback.current = onChange;
   });
   const key = types.join(",");
-  const { subscribe } = context;
   useEffect(() => {
     const wanted = new Set(key.split(","));
     return subscribe((event) => {

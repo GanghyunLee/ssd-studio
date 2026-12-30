@@ -879,6 +879,19 @@ def test_get_disks(studio: Studio, query: FakeExec) -> None:
     assert [d["path"] for d in good["disks"]] == ["/dev/sda", "/dev/sdb"]
 
 
+def test_cache_only_never_starts_a_disk_scan(studio: Studio, query: FakeExec) -> None:
+    url = f"{API}/environments/{_local(studio)}/disks"
+    miss = studio.client.get(url, params={"cache_only": True})
+    assert miss.status_code == 409
+    assert miss.json()["error"]["code"] == "disks_changed"
+    invalid = studio.client.get(url, params={"cache_only": True, "refresh": True})
+    assert invalid.status_code == 422
+    assert not query.calls
+    inventory = studio.client.get(url).json()
+    assert studio.client.get(url, params={"cache_only": True}).json() == inventory
+    assert len(query.calls) == 1
+
+
 def test_get_disks_dashboard_comparison(studio: Studio, query: FakeExec) -> None:
     url = f"{API}/environments/{_local(studio)}/disks"
     first = studio.client.get(url).json()

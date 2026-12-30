@@ -9,8 +9,8 @@ from pathlib import Path
 import pytest
 from pydantic import ValidationError
 
-from ssd_studio.models import SshHost
-from ssd_studio.services.db_models import DbSourceSettings, StoredDbSource
+from ssd_studio.models import Artifact, SshHost
+from ssd_studio.services.db_models import DbSourceSettings, StoredDbSource, StoredDbTabs
 from ssd_studio.services.paths import HOME_ENV, make_private_dir, resolve_data_dir
 from ssd_studio.services.state import StateStore, StoredProject, StudioState
 
@@ -44,12 +44,13 @@ def test_snapshot_is_a_copy(tmp_path: Path) -> None:
     assert len(store.snapshot().projects) == 1
 
 
-def test_project_and_host_reads_copy_only_the_requested_list(
-    state: StateStore, monkeypatch
-) -> None:
+def test_scoped_reads_copy_only_requested_data(state: StateStore, monkeypatch) -> None:
     def populate(draft: StudioState) -> None:
         _add_project(draft, "a")
         draft.ssh_hosts.append(SshHost(id="h", name="n", host="example.com"))
+        draft.artifacts.append(
+            Artifact(id="run", project_id="a", name="test", path="app", environment_id="local")
+        )
 
     state.update(populate)
     expected = state.snapshot()
@@ -63,6 +64,16 @@ def test_project_and_host_reads_copy_only_the_requested_list(
     with monkeypatch.context() as patch:
         patch.setattr(StoredProject, "__deepcopy__", unexpected_copy)
         state.ssh_hosts()[0].name = "edited"
+        state.artifacts("a")[0].args.append("edited")
+        assert state.review_comments("a", "w") == []
+        assert state.db_catalog() == ([], {})
+        assert state.db_source("missing") is None
+        assert state.db_tabs("missing") is None
+        assert state.db_favorites("missing") == []
+        assert state.model_edits("local", "local") == ()
+        assert state.vm_disk_endpoints() == set()
+        patch.setattr(Artifact, "__deepcopy__", unexpected_copy)
+        assert state.artifacts("b") == []
     assert state.snapshot() == expected
 
 
@@ -94,6 +105,39 @@ def test_db_sources_round_trip_from_legacy_state(tmp_path: Path) -> None:
     assert "password" not in saved["db_sources"][0]
     assert profile.name == "Sales" and profile.tls is True
     assert StateStore(path).snapshot().db_sources == [profile]
+
+
+def test_catalog_copies_only_tabs_for_live_revisions(state: StateStore, monkeypatch) -> None:
+    source = StoredDbSource(
+        id="a",
+        revision=2,
+        name="db",
+        engine="oracle",
+        host="db",
+        port=1521,
+        database="sales",
+        username="reader",
+    )
+
+    def populate(draft: StudioState) -> None:
+        draft.db_sources.append(source)
+        draft.db_tabs.extend(
+            StoredDbTabs(source_id=key, generation=1, tabs=None) for key in ("a-1", "a-2")
+        )
+
+    state.update(populate)
+    copy_tabs = StoredDbTabs.__deepcopy__
+
+    def copy_live_tabs(item: StoredDbTabs, memo=None):
+        assert item.source_id == "a-2"
+        return copy_tabs(item, memo)
+
+    monkeypatch.setattr(StoredDbTabs, "__deepcopy__", copy_live_tabs)
+    sources, tabs = state.db_catalog()
+    assert sources == [source] and list(tabs) == ["a-2"]
+    assert state.db_source("a-1") is None
+    tabs["a-2"].generation = 2
+    assert state.db_tabs("a-2") == StoredDbTabs(source_id="a-2", generation=1, tabs=None)
 
 
 def test_db_source_settings_reject_password_without_echoing_it() -> None:

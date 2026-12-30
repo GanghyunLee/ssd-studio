@@ -106,6 +106,10 @@ class StoredDbSource(DbSourceSettings):
     id: str = Field(min_length=1)
     revision: int = Field(ge=1, strict=True)
 
+    @property
+    def key(self) -> str:
+        return f"{self.id}-{self.revision}"
+
 
 class DbTabSnapshot(BaseModel):
     model_config = ConfigDict(extra="forbid", frozen=True, hide_input_in_errors=True)

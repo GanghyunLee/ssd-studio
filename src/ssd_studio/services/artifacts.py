@@ -162,7 +162,7 @@ class ArtifactService:
 
     def list(self, project_id: str) -> list[Artifact]:
         self._projects.get(project_id)
-        return [a for a in self._state.snapshot().artifacts if a.project_id == project_id]
+        return self._state.artifacts(project_id)
 
     def get(self, project_id: str, artifact_id: str) -> Artifact:
         for artifact in self.list(project_id):

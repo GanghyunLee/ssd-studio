@@ -51,6 +51,16 @@ const reviewPath = "/api/studio/projects/p%201/workspaces/w%2F2/changes";
 
 const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "search"> & { search?: string }][] = [
   ["bootstrap", (api) => api.bootstrap(), { method: "GET", path: "/api/studio/bootstrap", body: undefined }],
+  [
+    "serializes the Excel page URL and query parameters",
+    (api) => api.getExcelPage("r/1", 20, 10, new AbortController().signal),
+    { method: "GET", path: "/api/studio/excel/results/r%2F1", search: "?offset=20&limit=10", body: undefined },
+  ],
+  [
+    "encodes both IDs in the DB favorite URL",
+    (api) => api.deleteDbFavorite("a/b", "x #1"),
+    { method: "DELETE", path: "/api/studio/db/sources/a%2Fb/favorites/x%20%231", body: undefined },
+  ],
   ["listProjects", (api) => api.listProjects(), { method: "GET", path: "/api/studio/projects", body: undefined }],
   [
     "createProject",
