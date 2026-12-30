@@ -15,9 +15,6 @@ export function useStudioAgentPicker({ scope, visible, locked, operationLocked, 
   const catalog = useAgentProviders();
   const { openSettings } = useShell();
   const [providerId, setProviderId] = useState<string>();
-  // The conversation remounts on a provider switch. Only the text follows it within this book/source.
-  const [draft, setDraft] = useState({ scope, value: "" });
-  if (draft.scope !== scope) setDraft({ scope, value: "" });
   const [preferredByKind, setPreferredByKind] = useState<Record<string, string>>({});
   const [picker, setPicker] = useState<{ scope: string; providerId: string; focus: RuntimePickerFocus } | null>(null);
   const providers = catalog.data?.providers ?? [];
@@ -48,12 +45,7 @@ export function useStudioAgentPicker({ scope, visible, locked, operationLocked, 
 
   return {
     provider,
-    providers: catalog,
     pickerProps: {
-      isolatedDraft: {
-        value: draft.scope === scope ? draft.value : "",
-        onChange: (value: string) => setDraft({ scope, value }),
-      },
       providerSwitch,
       pickerOpen: open,
       pickerFocus: picker?.focus,

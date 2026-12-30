@@ -40,6 +40,7 @@ import { requireSavedGroup, TargetGroups, type TargetGroup } from "./TargetGroup
 import { SubagentStatus } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
+import { useStudioDraft } from "./StudioAgentPanel";
 import { useReviewDraft } from "./reviewTarget";
 import { useAgentChatClient } from "./useAgentChatClient";
 import { matchesCheckout } from "./useWorktreeContinuation";
@@ -113,7 +114,6 @@ export interface AgentChatProps {
   /** A run in any conversation on this workspace/provider keeps the old runtime alive. */
   runtimeBusy?: boolean;
   panelKey?: string;
-  isolatedDraft?: { value: string; onChange: (value: string) => void };
   claudePlanChoice?: { enabled: boolean; onChange: (enabled: boolean) => void };
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onImageDraftChange?: (key: string, attached: boolean) => void;
@@ -185,7 +185,6 @@ export function AgentChat({
   runtimeBusy = false,
   active,
   panelKey,
-  isolatedDraft,
   claudePlanChoice,
   onDraftChange,
   onImageDraftChange,
@@ -211,6 +210,7 @@ export function AgentChat({
   const isDb = Boolean(db);
   const isExcel = Boolean(excel);
   const isolated = isDb || isExcel;
+  const isolatedDraft = useStudioDraft();
   const activeTerminal = !isolated && selectedTerminal?.vm_id == null &&
     (!dev || selectedTerminal?.artifact_id == null) ? selectedTerminal : null;
   const baseUrl = isolated

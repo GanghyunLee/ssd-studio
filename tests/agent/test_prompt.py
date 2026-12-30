@@ -31,7 +31,7 @@ from ssd_studio.agent.providers import (
     OpenAIProvider,
     ProviderConfig,
 )
-from ssd_studio.api.studio import Features
+from ssd_studio.models import Features
 
 CLAUDE = ClaudeProvider(id="claude", kind="claude")
 CODEX = CodexProvider(id="codex", kind="codex")

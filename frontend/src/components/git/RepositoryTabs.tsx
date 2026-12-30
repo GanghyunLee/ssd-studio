@@ -4,7 +4,7 @@ import { errorMessage, type Workspace } from "../../api";
 import type { GitRepository } from "../../api/git";
 import { useApi } from "../../state/StudioContext";
 import { IconButton } from "../ui/Button";
-import { startGitRead } from "./gitReads";
+import { startRead } from "../../state/startRead";
 
 interface Props {
   workspace: Workspace;
@@ -71,7 +71,7 @@ export function RepositoryTabs({ workspace, active, locked, refresh, repo, navig
   const selected = rows.findIndex((row) => JSON.stringify(row.repo) === key);
 
   useEffect(() => {
-    return startGitRead((signal) => api.gitRepositories(workspace, signal), (result) => {
+    return startRead((signal) => api.gitRepositories(workspace, signal), (result) => {
       setRows(result);
       setLoadedRefresh(refresh);
       if (result.length < 2) setExpanded(false);

@@ -9,23 +9,25 @@ from __future__ import annotations
 import asyncio
 import logging
 import threading
-from collections.abc import AsyncIterator
 from contextlib import suppress
 from pathlib import Path
-from typing import Annotated, Literal, Self
+from typing import Annotated
 
 from fastapi import APIRouter, Query, Request, Response, WebSocket, WebSocketDisconnect
-from pydantic import BaseModel, BeforeValidator, ConfigDict, Field, model_validator
-from starlette.requests import ClientDisconnect
+from pydantic import BaseModel, Field
 
 from ssd_studio import __version__
 from ssd_studio.api.auth import DEV_SERVER_PORT, StudioAuth
+from ssd_studio.api.common import StudioRequest, disconnected, first_finished
+from ssd_studio.api.profiles import profile_router
+from ssd_studio.api.vms import vm_router
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import (
     Artifact,
     DiskInventory,
     Environment,
     ExecResult,
+    Features,
     Project,
     ReviewComment,
     ReviewCommentCreate,
@@ -38,7 +40,7 @@ from ssd_studio.models import (
     WorkspaceFileChange,
     WorkspaceTextFile,
 )
-from ssd_studio.services import StudioServices, dialogs, nvme_capture, preview
+from ssd_studio.services import StudioServices, dialogs, preview
 from ssd_studio.services.artifacts import ArtifactSpec
 from ssd_studio.services.deployments import DeploymentResult
 from ssd_studio.services.environments import (
@@ -47,18 +49,7 @@ from ssd_studio.services.environments import (
     claude_shell_environment_id,
 )
 from ssd_studio.services.events import EventBus, Subscription
-from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT, ExecPipe
-from ssd_studio.services.freeze_dry import (
-    Command,
-    Profile,
-    ProfileDraft,
-    ProfileId,
-    ProfileList,
-    ProfileName,
-    ProfileUpdate,
-    Replay,
-    Revision,
-)
+from ssd_studio.services.exec import DEFAULT_TIMEOUT, MAX_TIMEOUT
 from ssd_studio.services.git_studio import (
     GitAction,
     GitDiff,
@@ -68,33 +59,10 @@ from ssd_studio.services.git_studio import (
     GitStatus,
     GitStudioService,
 )
-from ssd_studio.services.nvme_ssh import (
-    CollectorPreview,
-    CollectorRequest,
-    CollectorStatus,
-    SshCapture,
-)
-from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
 from ssd_studio.services.path_open import PathApp
 from ssd_studio.services.projects import ProjectService, WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
-from ssd_studio.services.vms import (
-    DiskGb,
-    IsoName,
-    MachineId,
-    PhysicalDiskId,
-    VmGuest,
-    VmIsoUpload,
-    VmMachineParameters,
-    VmMachineSettings,
-    VmNvmeControllers,
-    VmPayload,
-    VmPhysicalDisks,
-    VmService,
-    VmStatus,
-    VmTarget,
-)
 from ssd_studio.services.workspace_files import MAX_FILE_BYTES, MAX_PATH_LENGTH
 
 _LOG = logging.getLogger(__name__)
@@ -104,185 +72,38 @@ FilePath = Annotated[str, Query(min_length=1, max_length=MAX_PATH_LENGTH)]
 FOLDER_DIALOG_TITLE = "폴더 선택 - SSD Studio"
 FOLDER_DIALOG_POLL_SECONDS = 0.5  # 브라우저가 요청을 버렸는지 보는 간격
 FOLDER_DIALOG_CLOSE_SECONDS = 5.0  # 요청이 끝날 때 열린 창이 닫히기를 기다리는 한도
-GRAPHICS_IO_TIMEOUT = 30.0
 
 
 class _SshHostView(SshHost):
     password_saved: bool
 
 
-class _Request(BaseModel):
-    model_config = ConfigDict(extra="forbid")
-
-
-class ProjectCreate(_Request):
+class ProjectCreate(StudioRequest):
     path: str
     name: str | None = None
 
 
-class EdgePreview(_Request):
+class EdgePreview(StudioRequest):
     url: str = Field(min_length=1, max_length=8192)
 
 
-class VmStart(_Request):
-    environment_id: str
-    image: str = Field(min_length=1, max_length=255)
-    target_version: str | None = Field(default=None, max_length=64)
-
-
-class VmInstance(_Request):
-    target_version: str | None = Field(default=None, max_length=64)
-    environment_id: str
-    vm_id: str = Field(min_length=1, max_length=64)
-
-
-class VmConsole(VmInstance):
-    workspace_id: str | None = None
-
-
-class VmDestination(_Request):
-    environment_id: str = Field(min_length=1, max_length=300)
-    target_version: str | None = Field(default=None, min_length=1, max_length=64)
-
-
-class VmMutation(VmDestination):
-    def payload(self) -> VmPayload:
-        return self.model_dump(exclude={"environment_id", "target_version"}, exclude_unset=True)
-
-
-class VmMachineCreate(VmMachineParameters, VmMutation):
-    iso: IsoName
-    disk_gb: DiskGb
-    guest: VmGuest = "linux"
-
-    @model_validator(mode="after")
-    def _validate_guest(self) -> Self:
-        if self.guest == "windows-11" and (
-            self.cpus < 2 or self.disk_gb < 64 or self.force_tcg or self.memory_mb < 4096
-        ):
-            raise ValueError(
-                "Windows 11에는 KVM, 2 vCPU, 4096 MiB RAM과 64 GiB 디스크가 필요합니다."
-            )
-        if self.guest != "linux" and (self.memory_mb < 4096 or self.disk_gb < 32):
-            raise ValueError("Windows에는 4096 MiB RAM과 32 GiB 디스크가 필요합니다.")
-        return self
-
-
-class VmMachineUpdate(VmMachineSettings, VmMutation):
-    machine_id: MachineId
-
-
-class VmMachineStart(VmMutation):
-    machine_id: MachineId
-    ssd_profile_id: ProfileId | None = None
-    ssd_profile_revision: Revision | None = None
-    nvme_controller_id: PhysicalDiskId | None = None
-    nvme_controller_ids: list[PhysicalDiskId] | None = Field(
-        default=None, min_length=1, max_length=16
-    )
-    physical_disk_ids: list[PhysicalDiskId] | None = Field(
-        default=None, min_length=1, max_length=64
-    )
-    win11_acceptance: PhysicalDiskId | None = None
-    physical_disk_id: PhysicalDiskId | None = None
-    confirmed: bool = Field(default=False, strict=True)
-
-    @model_validator(mode="after")
-    def _validate_disk_confirmation(self) -> Self:
-        for ids in (self.physical_disk_ids, self.nvme_controller_ids):
-            if ids and len(ids) != len(set(ids)):
-                raise ValueError("같은 장치를 두 번 선택할 수 없습니다.")
-        if (self.physical_disk_id and self.physical_disk_ids) or (
-            self.nvme_controller_id and self.nvme_controller_ids
-        ):
-            raise ValueError("단일 장치와 장치 목록을 함께 지정할 수 없습니다.")
-        physical = self.physical_disk_ids or self.physical_disk_id
-        direct = self.nvme_controller_ids or self.nvme_controller_id
-        if self.ssd_profile_id or self.ssd_profile_revision:
-            if (
-                not self.ssd_profile_id
-                or not self.ssd_profile_revision
-                or not self.confirmed
-                or physical
-                or direct
-                or self.win11_acceptance
-            ):
-                raise ValueError("SSD 프로파일 한 개만 선택하고 응답 전송을 확인하세요.")
-            return self
-        if self.win11_acceptance is not None and not direct:
-            raise ValueError("Windows 11 인수 확인은 NVMe 직접 연결에만 사용합니다.")
-        if direct and physical:
-            raise ValueError("실제 디스크와 NVMe 직접 연결을 함께 사용할 수 없습니다.")
-        if bool(direct or physical) != self.confirmed:
-            raise ValueError("실제 디스크를 선택하고 원본에 쓰는 작업을 확인하세요.")
-        return self
-
-
-def _confirmed(value: object) -> Literal[True]:
-    if value is not True:
-        raise ValueError("삭제를 확인해야 합니다.")
-    return value
-
-
-VmConfirmed = Annotated[Literal[True], BeforeValidator(_confirmed)]
-
-
-class ProfileCapture(_Request):
-    device_id: PhysicalDiskId
-    name: ProfileName
-    confirmed: bool = Field(strict=True)
-    environment_id: str | None = None
-    connection_version: str | None = None
-
-    @model_validator(mode="after")
-    def _check_confirmation(self) -> Self:
-        if not self.confirmed:
-            raise ValueError("SSD 응답 수집을 확인하세요.")
-        return self
-
-
-class VmMachineDelete(VmMutation):
-    machine_id: MachineId
-    confirmed: VmConfirmed
-
-
-class VmPower(VmMutation):
-    vm_id: str = Field(min_length=1, max_length=64)
-    action: Literal["shutdown", "reset", "force", "eject"]
-    confirmed: bool = Field(default=False, strict=True)
-
-
-class VmIsoDelete(VmMutation):
-    name: IsoName
-    confirmed: VmConfirmed
-
-
-class VmIsoUploadQuery(VmDestination):
-    name: IsoName
-    size: str = Field(pattern=r"^[0-9]{1,11}$")
-
-
-class VmGraphicsQuery(VmDestination):
-    vm_id: str = Field(min_length=1, max_length=64)
-
-
-class ProjectRename(_Request):
+class ProjectRename(StudioRequest):
     name: str
 
 
-class WorktreeCreate(_Request):
+class WorktreeCreate(StudioRequest):
     branch: str
     new_branch: bool
     base: str | None = None
     path: str | None = None
 
 
-class WorkspaceFileUpdate(_Request):
+class WorkspaceFileUpdate(StudioRequest):
     text: str = Field(max_length=MAX_FILE_BYTES)
     version: str = Field(min_length=1, max_length=128)
 
 
-class ProjectPathOpen(_Request):
+class ProjectPathOpen(StudioRequest):
     app: PathApp
 
 
@@ -290,14 +111,14 @@ class WorkspacePathOpen(ProjectPathOpen):
     path: str = Field(default="", max_length=MAX_PATH_LENGTH)
 
 
-class ExecRequest(_Request):
+class ExecRequest(StudioRequest):
     environment_id: str
     command: str
     cwd: str | None = None
     timeout: Timeout = DEFAULT_TIMEOUT
 
 
-class ArtifactRunRequest(_Request):
+class ArtifactRunRequest(StudioRequest):
     """사용자 실행: 새 산출물 터미널(docs 9.3). 옛 필드(`mode`, `args`, `terminal_id`, `timeout`)는
     422다. 출력 캡처와 기존 터미널 실행은 에이전트 `artifact_run`에만 있다."""
 
@@ -306,7 +127,7 @@ class ArtifactRunRequest(_Request):
     rows: int = 30
 
 
-class ArtifactDeployRequest(_Request):
+class ArtifactDeployRequest(StudioRequest):
     workspace_id: str = Field(min_length=1, max_length=300)
     environment_id: str = Field(min_length=1, max_length=300)
     connection_version: str | None = None
@@ -315,7 +136,7 @@ class ArtifactDeployRequest(_Request):
     rows: int = Field(default=30, ge=1, le=500)
 
 
-class FolderDialogRequest(_Request):
+class FolderDialogRequest(StudioRequest):
     """`initial`: 처음 열 폴더. 있는 디렉터리의 절대 경로가 아니면 무시한다."""
 
     initial: str | None = Field(default=None, max_length=32_767)
@@ -334,15 +155,6 @@ class UserInfo(BaseModel):
 class HostInfo(BaseModel):
     os: str
     hostname: str
-
-
-class Features(BaseModel):
-    """미구현 기능은 false. UI와 프롬프트는 false인 기능을 동작하는 것처럼 보여 주지 않는다."""
-
-    freeze_dry: bool = True
-    vm: bool = True
-    sds_cli: bool = True
-    codex: bool = True
 
 
 class ClaudeShellEnvironments(BaseModel):
@@ -402,162 +214,8 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         )
         return Response(status_code=204)
 
-    @router.get("/ssd-profiles")
-    def ssd_profiles() -> ProfileList:
-        return services.profiles.summaries()
-
-    @router.get("/ssd-profiles/devices")
-    async def capture_devices(
-        environment_id: str | None = None, connection_version: str | None = None
-    ) -> nvme_capture.CaptureDevices:
-        if environment_id is None and connection_version is None:
-            return await asyncio.to_thread(nvme_capture.list_devices)
-        remote = SshCapture(environments, services.exec, environment_id, connection_version)
-        return await remote.list_devices()
-
-    @router.post("/ssd-profiles/capture")
-    async def capture_profile(body: ProfileCapture) -> Profile:
-        if body.environment_id is None and body.connection_version is None:
-            rules = await asyncio.to_thread(nvme_capture.capture, body.device_id)
-        else:
-            remote = SshCapture(
-                environments, services.exec, body.environment_id, body.connection_version
-            )
-            rules = await remote.capture(body.device_id)
-        draft = ProfileDraft(name=body.name, rules=rules)
-        return await asyncio.to_thread(services.profiles.create, draft, captured=True)
-
-    @router.get("/ssd-profiles/collector")
-    async def collector_session(environment_id: str, connection_version: str) -> CollectorStatus:
-        remote = SshCapture(environments, services.exec, environment_id, connection_version)
-        return await remote.session()
-
-    @router.post("/ssd-profiles/collector")
-    async def import_collector(body: CollectorRequest) -> CollectorPreview:
-        remote = SshCapture(
-            environments, services.exec, body.environment_id, body.connection_version
-        )
-        return await remote.collector(body)
-
-    @router.post("/ssd-profiles/trace")
-    def convert_trace(body: TraceRequest) -> TraceRules:
-        return body.convert()
-
-    @router.post("/ssd-profiles")
-    def create_profile(body: ProfileDraft) -> Profile:
-        return services.profiles.create(body)
-
-    @router.get("/ssd-profiles/{profile_id}")
-    def ssd_profile(profile_id: ProfileId) -> Profile:
-        return services.profiles.get(profile_id)
-
-    @router.put("/ssd-profiles/{profile_id}")
-    def update_profile(profile_id: ProfileId, body: ProfileUpdate) -> Profile:
-        return services.profiles.update(profile_id, body)
-
-    @router.delete("/ssd-profiles/{profile_id}", status_code=204)
-    def delete_profile(profile_id: ProfileId, revision: Revision) -> None:
-        services.profiles.delete(profile_id, revision)
-
-    @router.post("/ssd-profiles/{profile_id}/replay")
-    def replay_profile(
-        profile_id: ProfileId, body: Command, revision: Revision | None = None
-    ) -> Replay:
-        return services.profiles.get(profile_id, revision).replay(body)
-
-    @router.get("/vms/targets")
-    async def vm_targets() -> list[VmTarget]:
-        return services.vms.targets()
-
-    @router.get("/vms/status")
-    async def vm_status(environment_id: str, target_version: str | None = None) -> VmStatus:
-        return await services.vms.status(environment_id, target_version)
-
-    @router.get("/vms/nvme-controllers")
-    async def vm_nvme_controllers(target: Annotated[VmDestination, Query()]) -> VmNvmeControllers:
-        return await services.vms.nvme_controllers(target.environment_id, target.target_version)
-
-    @router.get("/vms/physical-disks")
-    async def vm_physical_disks(
-        target: Annotated[VmDestination, Query()],
-    ) -> VmPhysicalDisks:
-        return await services.vms.physical_disks(target.environment_id, target.target_version)
-
-    @router.post("/vms/start")
-    async def start_vm(body: VmStart) -> VmStatus:
-        return await services.vms.start(body.environment_id, body.image, body.target_version)
-
-    @router.post("/vms/stop")
-    async def stop_vm(body: VmInstance) -> VmStatus:
-        return await services.vms.stop(body.environment_id, body.vm_id, body.target_version)
-
-    @router.post("/vms/console")
-    async def vm_console(body: VmConsole) -> Terminal:
-        if body.workspace_id is not None:
-            await projects.resolve_workspace(body.workspace_id)
-        return await services.vms.console(
-            body.environment_id, body.vm_id, body.workspace_id, body.target_version
-        )
-
-    @router.post("/vms/machines/create")
-    async def vm_machine_create(body: VmMachineCreate) -> VmStatus:
-        return await services.vms.create_machine(
-            body.environment_id, body.payload(), body.target_version
-        )
-
-    @router.post("/vms/machines/update")
-    async def vm_machine_update(body: VmMachineUpdate) -> VmStatus:
-        return await services.vms.update_machine(
-            body.environment_id, body.payload(), body.target_version
-        )
-
-    @router.post("/vms/machines/delete")
-    async def vm_machine_delete(body: VmMachineDelete) -> VmStatus:
-        return await services.vms.delete_machine(
-            body.environment_id, body.payload(), body.target_version
-        )
-
-    @router.post("/vms/machines/start")
-    async def vm_machine_start(body: VmMachineStart) -> VmStatus:
-        return await services.vms.start_machine(
-            body.environment_id, body.payload(), body.target_version
-        )
-
-    @router.post("/vms/power")
-    async def vm_power(body: VmPower) -> VmStatus:
-        if body.action in {"reset", "force"} and not body.confirmed:
-            raise InvalidRequestError("강제 종료 또는 재시작에는 확인이 필요합니다.")
-        return await services.vms.power(body.environment_id, body.payload(), body.target_version)
-
-    @router.post("/vms/isos/delete")
-    async def vm_iso_delete(body: VmIsoDelete) -> VmStatus:
-        return await services.vms.delete_iso(
-            body.environment_id, body.payload(), body.target_version
-        )
-
-    @router.post("/vms/isos/upload")
-    async def vm_iso_upload(
-        request: Request, query: Annotated[VmIsoUploadQuery, Query()]
-    ) -> VmIsoUpload:
-        media_type = request.headers.get("content-type", "").partition(";")[0].strip().lower()
-        if media_type != "application/octet-stream":
-            raise InvalidRequestError("ISO 요청은 application/octet-stream 본문을 사용합니다.")
-        return await _upload_iso(services.vms, request, query)
-
-    @router.websocket("/vms/graphics")
-    async def vm_graphics(websocket: WebSocket, query: Annotated[VmGraphicsQuery, Query()]) -> None:
-        if "binary" not in websocket.scope.get("subprotocols", ()):
-            await websocket.close(code=1002)
-            return
-        async with services.vms.open_graphics(
-            query.environment_id, query.vm_id, query.target_version
-        ) as pipe:
-            await websocket.accept(subprotocol="binary")
-            code = await _relay_graphics(websocket, pipe)
-        # Finish closing the relay before the client can reconnect or cancel the request.
-        if code is not None:
-            with suppress(RuntimeError, WebSocketDisconnect, OSError):
-                await websocket.close(code=code)
+    router.include_router(profile_router(services))
+    router.include_router(vm_router(services))
 
     # --- 프로젝트 / Workspace ---
 
@@ -852,25 +510,6 @@ def create_studio_router(services: StudioServices) -> APIRouter:
     return router
 
 
-async def _first_finished(first: asyncio.Task[object], second: asyncio.Task[object]) -> bool:
-    """Prefer the first task on ties. Join both even if the request itself is cancelled."""
-    try:
-        done, _ = await asyncio.wait((first, second), return_when=asyncio.FIRST_COMPLETED)
-        return first in done
-    finally:
-        first.cancel()
-        second.cancel()
-        await asyncio.gather(first, second, return_exceptions=True)
-
-
-async def _disconnected(request: Request, body_finished: asyncio.Event | None = None) -> None:
-    # Never compete with a streaming upload for request.receive().
-    if body_finished is not None:
-        await body_finished.wait()
-    while (await request.receive())["type"] != "http.disconnect":
-        pass
-
-
 async def _verify_workspaces(
     request: Request,
     projects: ProjectService,
@@ -883,63 +522,10 @@ async def _verify_workspaces(
             project_id, verify_checkout=workspace_id, discover_checkout=discover_checkout
         )
     )
-    monitor = asyncio.create_task(_disconnected(request))
-    if not await _first_finished(check, monitor):
+    monitor = asyncio.create_task(disconnected(request))
+    if not await first_finished(check, monitor):
         raise InvalidRequestError("워크트리 확인이 취소되었습니다.")
     return check.result()
-
-
-async def _upload_iso(service: VmService, request: Request, query: VmIsoUploadQuery) -> VmIsoUpload:
-    body_finished = asyncio.Event()
-
-    async def chunks() -> AsyncIterator[bytes]:
-        async for chunk in request.stream():
-            yield chunk
-        body_finished.set()
-
-    transfer = asyncio.create_task(
-        service.upload_iso(
-            query.environment_id, query.name, int(query.size), chunks(), query.target_version
-        )
-    )
-    monitor = asyncio.create_task(_disconnected(request, body_finished))
-    try:
-        if not await _first_finished(transfer, monitor):
-            raise ClientDisconnect
-        return transfer.result()
-    except ClientDisconnect as exc:
-        raise InvalidRequestError("ISO 전송이 취소되었습니다.") from exc
-
-
-async def _graphics_from_client(websocket: WebSocket, pipe: ExecPipe) -> int | None:
-    while True:
-        message = await websocket.receive()
-        if message["type"] == "websocket.disconnect":
-            return None
-        data = message.get("bytes")
-        if data is None:
-            return 1003
-        async with asyncio.timeout(GRAPHICS_IO_TIMEOUT):
-            await pipe.write(data)
-
-
-async def _graphics_to_client(websocket: WebSocket, pipe: ExecPipe) -> int:
-    while data := await pipe.read():
-        async with asyncio.timeout(GRAPHICS_IO_TIMEOUT):
-            await websocket.send_bytes(data)
-    async with asyncio.timeout(GRAPHICS_IO_TIMEOUT):
-        return 1000 if await pipe.wait() == 0 else 1011
-
-
-async def _relay_graphics(websocket: WebSocket, pipe: ExecPipe) -> int | None:
-    incoming = asyncio.create_task(_graphics_from_client(websocket, pipe))
-    outgoing = asyncio.create_task(_graphics_to_client(websocket, pipe))
-    try:
-        return incoming.result() if await _first_finished(incoming, outgoing) else outgoing.result()
-    except (RuntimeError, WebSocketDisconnect):
-        return None
-    except OSError:
-        return 1011
 
 
 async def _stream_events(websocket: WebSocket, events: EventBus) -> None:
@@ -953,7 +539,7 @@ async def _stream_events(websocket: WebSocket, events: EventBus) -> None:
         await websocket.accept()
         sender = asyncio.create_task(_forward(websocket, subscription))
         receiver = asyncio.create_task(_drain(websocket))
-        sent = await _first_finished(sender, receiver)
+        sent = await first_finished(sender, receiver)
     if sent and not sender.cancelled() and sender.exception() is None:
         with suppress(RuntimeError, WebSocketDisconnect, OSError):
             await websocket.close(code=1013 if subscription.dropped else 1001)

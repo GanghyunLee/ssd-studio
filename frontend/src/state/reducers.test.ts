@@ -15,6 +15,23 @@ describe("terminalsReducer", () => {
   const a = terminalFixture({ id: "a" });
   const b = terminalFixture({ id: "b", title: "WSL" });
 
+  it("shares unchanged snapshots across REST and socket updates without losing changes", () => {
+    const current = { ...a, state_version: 3 };
+    const loaded = terminalsReducer(initialTerminalsState, { type: "loaded", terminals: [current, b] });
+    const reload = (terminals: typeof loaded.terminals) =>
+      terminalsReducer(loaded, { type: "loaded", terminals: structuredClone(terminals) });
+    expect(reload([current, b])).toBe(loaded);
+    expect(reload([{ ...current, state_version: 2 }, b])).toBe(loaded);
+    expect(reload([b, current]).terminals).toEqual([b, current]);
+    const changed = { ...current, environment: { ...a.environment, label: "updated" } };
+    const next = reload([changed, b]);
+    expect(next.terminals[0]).toEqual(changed);
+    expect(next.terminals[1]).toBe(b);
+    expect(terminalsReducer(next, { type: "upserted", terminal: current }).terminals[0]).toBe(current);
+    const failed = terminalsReducer(loaded, { type: "failed", error: "offline" });
+    expect(terminalsReducer(failed, { type: "loaded", terminals: [current, b] }).error).toBeNull();
+  });
+
   it("replaces the list on load and keeps it on a later failure", () => {
     const loaded = terminalsReducer(initialTerminalsState, { type: "loaded", terminals: [a, b] });
     expect(loaded).toMatchObject({ status: "ready", terminals: [a, b] });

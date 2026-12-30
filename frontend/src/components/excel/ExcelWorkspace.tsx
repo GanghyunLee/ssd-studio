@@ -6,8 +6,7 @@ import type { ExcelBook, ExcelResultRecord, ExcelUndoInfo } from "../../api/stud
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat } from "../agent/AgentChat";
-import { AgentPanelHeader } from "../agent/AgentPanelHeader";
-import { AgentProviderStatus } from "../agent/AgentProviders";
+import { StudioAgentPanel, StudioDraftProvider } from "../agent/StudioAgentPanel";
 import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
@@ -80,7 +79,7 @@ export function ExcelWorkspace({
   const chatWorkspace = pinned?.workspace ?? workspace;
   const scope = chatWorkspace && book ? JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id]) : null;
   const agentActive = active && agentVisible;
-  const { provider, providers, pickerProps } = useStudioAgentPicker({
+  const { provider, pickerProps } = useStudioAgentPicker({
     scope,
     visible: agentActive,
     locked: busy || undoing || applying,
@@ -201,31 +200,26 @@ export function ExcelWorkspace({
               {" "}탐색기에서 시트 선택 → ‘헤더 없음’ → ‘헤더 확인’ → 필요한 열 다시 선택 → ‘범위 적용’ 순으로 진행하세요.
             </p>
           </div>
-          {agentHost && createPortal(
-            <>
-              <AgentPanelHeader kind={provider?.kind} scope={book?.name} scopeTitle={book?.name} />
-              <div className="ss-agent__body" ref={setAgentBody}>
-                {scope === null ? <EmptyState compact title={chatWorkspace ? "조회 범위 미지정" : "Workspace를 선택하세요"} />
-                  : !provider && <AgentProviderStatus providers={providers} />}
-              </div>
-            </>, agentHost,
-          )}
+          <StudioAgentPanel host={agentHost} bodyRef={setAgentBody} provider={provider} label={book?.name}
+            empty={scope !== null ? null : chatWorkspace ? "조회 범위 미지정" : "Workspace를 선택하세요"} />
           {!book && <EmptyState icon={<FileSpreadsheet size={22} aria-hidden />}
             title="조회 범위 선택"
             description="Excel에서 문서를 연 뒤 탐색기에서 시트나 열을 선택하고 ‘범위 적용’을 누르세요." />}
           {pinned && (pinned.workspace.id !== workspace?.id || pinned.workspace.project_id !== workspace?.project_id) && (
             <p role="status">이전 Workspace의 Excel 작업이 진행 중입니다.</p>
           )}
-          {chatWorkspace && book && provider && agentHost && agentBody && (
-            <ExcelConversation key={JSON.stringify([scope, provider.id, applied.id])}
-              workspace={chatWorkspace} book={book} provider={provider} active={agentActive}
-              studioVisible={active}
-              agentHost={agentBody} onBusyChange={reportBusy} updatingBook={undoing || applying}
-              pickerProps={pickerProps}
-              applied={applied} onReferenceChange={setReferencing}
-              lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
-              refreshUndo={refreshUndo} updateUndo={updateUndo} />
-          )}
+          <StudioDraftProvider scope={scope}>
+            {chatWorkspace && book && provider && agentHost && agentBody && (
+              <ExcelConversation key={JSON.stringify([scope, provider.id, applied.id])}
+                workspace={chatWorkspace} book={book} provider={provider} active={agentActive}
+                studioVisible={active}
+                agentHost={agentBody} onBusyChange={reportBusy} updatingBook={undoing || applying}
+                pickerProps={pickerProps}
+                applied={applied} onReferenceChange={setReferencing}
+                lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
+                refreshUndo={refreshUndo} updateUndo={updateUndo} />
+            )}
+          </StudioDraftProvider>
         </div>
       </StudioDock>
     </div>

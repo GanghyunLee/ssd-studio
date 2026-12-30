@@ -14,6 +14,7 @@ import tempfile
 import threading
 import time
 from collections.abc import Callable
+from copy import deepcopy
 from datetime import datetime
 from pathlib import Path
 from typing import Any, TypeVar
@@ -104,6 +105,14 @@ class StateStore:
         """호출자가 고쳐도 저장 상태에 영향이 없는 깊은 복사본."""
         with self._lock:
             return self._state.model_copy(deep=True)
+
+    def projects(self) -> list[StoredProject]:
+        with self._lock:
+            return deepcopy(self._state.projects)
+
+    def ssh_hosts(self) -> list[SshHost]:
+        with self._lock:
+            return deepcopy(self._state.ssh_hosts)
 
     def update(self, mutate: Callable[[StudioState], T]) -> T:
         """복사본에 `mutate`를 적용해 원자적으로 저장한 뒤 결과를 돌려준다."""

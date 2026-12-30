@@ -1,6 +1,7 @@
 import { useEffect, useState } from "react";
 import { errorMessage, type Workspace } from "../../api";
 import type { GitDiff, GitStatus } from "../../api/git";
+import { startRead } from "../../state/startRead";
 import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -14,15 +15,11 @@ export function GitMergeDialog({ workspace, repo, state, oid, onClose, run }: {
   const [error, setError] = useState("");
   const [path, setPath] = useState("");
   const base = state.head;
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void api.gitDiff(workspace, repo, { kind: "merge", base, oid }, signal).then(
-      (data) => { if (!signal.aborted) setPreview(data); },
-      (failure) => { if (!signal.aborted) setError(errorMessage(failure)); },
-    );
-    return () => controller.abort();
-  }, [api, workspace, repo, base, oid]);
+  useEffect(() => startRead(
+    (signal) => api.gitDiff(workspace, repo, { kind: "merge", base, oid }, signal),
+    setPreview,
+    (failure) => setError(errorMessage(failure)),
+  ), [api, workspace, repo, base, oid]);
 
   const subject = state.commits.find((commit) => commit.oid === oid)?.subject || "제목 없는 커밋";
   const refs = state.refs.filter((ref) => ref.oid === oid)
@@ -65,15 +62,11 @@ function MergeFilePatch({ workspace, repo, base, oid, path }: {
   const api = useApi();
   const [patch, setPatch] = useState<string>();
   const [error, setError] = useState("");
-  useEffect(() => {
-    const controller = new AbortController();
-    const { signal } = controller;
-    void api.gitDiff(workspace, repo, { kind: "merge", base, oid, path }, signal).then(
-      (data) => { if (!signal.aborted) setPatch(data.patch); },
-      (failure) => { if (!signal.aborted) setError(errorMessage(failure)); },
-    );
-    return () => controller.abort();
-  }, [api, workspace, repo, base, oid, path]);
+  useEffect(() => startRead(
+    (signal) => api.gitDiff(workspace, repo, { kind: "merge", base, oid, path }, signal),
+    (data) => setPatch(data.patch),
+    (failure) => setError(errorMessage(failure)),
+  ), [api, workspace, repo, base, oid, path]);
   if (error) return <div role="alert">{error}</div>;
   if (patch === undefined) return <div role="status">파일 차이 읽는 중…</div>;
   return patch ? <pre className="gs-merge-patch" tabIndex={0} aria-label="파일 차이">{patch}</pre>

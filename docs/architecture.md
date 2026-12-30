@@ -154,8 +154,16 @@ Agent Tool ───────────┘            (StudioServices)
 ```
 
 - **Service API(`services/`)가 유일한 기능 구현부다.** REST 라우터와 Agent Tool은 얇은 어댑터다.
+- `api/studio.py`는 SSD 프로파일(`api/profiles.py`)과 VM(`api/vms.py`) 라우터를 같은 인증 범위에 포함한다. 요청 검증 기본형과 연결 종료·작업 취소 처리는 `api/common.py`에서 공유한다.
+- 부트스트랩과 에이전트 프롬프트는 `models.Features`의 기능 플래그를 함께 사용한다.
 - `services/`, `terminal/`, `safety/`는 `agent_*` 패키지와 FastAPI를 import하지 않는다. 터미널·장치·VM 기능이 특정 LLM/Agent SDK에 묶이지 않게 하기 위함이다. 테스트로 강제한다.
 - `sds` CLI는 현재 서버의 터미널 세션과 프로젝트·환경·디스크 목록을 조회한다(4.1).
+
+프런트엔드의 공유 상태와 요청 처리
+
+- DB·Excel의 `StudioAgentPanel`은 헤더와 미연결 상태를 표시한다. 입력 초안은 `StudioDraftProvider`가 Workspace와 소스 또는 통합 문서 단위로 관리하고 `AgentChat`만 구독한다.
+- 프로젝트 등록과 DB 내보내기는 `useFolderPicker`로 Windows 폴더 선택 요청을 관리한다. 화면이 닫히면 요청을 취소하고 뒤늦은 응답은 무시한다.
+- `state/startRead.ts`는 `useResource`, 터미널 목록, Git과 변경분 조회에서 effect가 즉시 정리되면 호출을 생략하고, 진행 중인 조회는 취소하고 늦은 응답을 무시한다. Git 캐시가 소유하는 조회는 구독만 해제한다.
 
 ### 3.2 Service API
 
@@ -163,7 +171,7 @@ Agent Tool ───────────┘            (StudioServices)
 
 | 서비스 | 책임 |
 |---|---|
-| `StateStore` | `studio.json` 원자적 읽기/쓰기 (프로젝트, SSH 호스트, 산출물, 검토 코멘트, DB 데이터 소스) |
+| `StateStore` | `studio.json` 원자적 읽기/쓰기. `snapshot()`은 전체 상태, `projects()`와 `ssh_hosts()`는 해당 목록만 잠금 안에서 깊은 복사해 반환한다. 변경은 `update()`로만 저장한다. |
 | `ProjectService` | 프로젝트 등록/해제/이름 변경, Workspace(루트+Git Worktree) 조회, Worktree 추가/제거 |
 | `WorkspaceFilesService` | 등록된 Workspace의 디렉터리 목록과 UTF-8 텍스트 파일 읽기·저장 (9.9) |
 | `EnvironmentService` | 실행 환경 탐지(PowerShell, CMD, Git Bash, WSL 배포판, SSH 호스트), SSH 호스트 CRUD |

@@ -26,6 +26,15 @@ class _Model(BaseModel):
     model_config = ConfigDict(extra="forbid")
 
 
+class Features(BaseModel):
+    """미구현 기능은 false. UI와 프롬프트는 false인 기능을 동작하는 것처럼 보여 주지 않는다."""
+
+    freeze_dry: bool = True
+    vm: bool = True
+    sds_cli: bool = True
+    codex: bool = True
+
+
 class Project(_Model):
     id: str
     name: str

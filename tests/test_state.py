@@ -44,6 +44,28 @@ def test_snapshot_is_a_copy(tmp_path: Path) -> None:
     assert len(store.snapshot().projects) == 1
 
 
+def test_project_and_host_reads_copy_only_the_requested_list(
+    state: StateStore, monkeypatch
+) -> None:
+    def populate(draft: StudioState) -> None:
+        _add_project(draft, "a")
+        draft.ssh_hosts.append(SshHost(id="h", name="n", host="example.com"))
+
+    state.update(populate)
+    expected = state.snapshot()
+
+    def unexpected_copy(*args, **kwargs):
+        pytest.fail("unrelated data was copied")
+
+    with monkeypatch.context() as patch:
+        patch.setattr(SshHost, "__deepcopy__", unexpected_copy)
+        state.projects()[0].name = "edited"
+    with monkeypatch.context() as patch:
+        patch.setattr(StoredProject, "__deepcopy__", unexpected_copy)
+        state.ssh_hosts()[0].name = "edited"
+    assert state.snapshot() == expected
+
+
 def test_db_sources_round_trip_from_legacy_state(tmp_path: Path) -> None:
     path = tmp_path / "studio.json"
     project = {"id": "a", "name": "a", "path": "/p/a"}

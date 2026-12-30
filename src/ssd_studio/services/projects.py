@@ -136,7 +136,7 @@ class ProjectService:
     # --- 프로젝트 ---
 
     def list(self) -> list[Project]:
-        return [self._project(p) for p in self._state.snapshot().projects]
+        return [self._project(p) for p in self._state.projects()]
 
     def get(self, project_id: str) -> Project:
         return self._project(self._stored(project_id))
@@ -405,7 +405,7 @@ class ProjectService:
     async def resolve_workspace(
         self, workspace_id: str, *, project_id: str | None = None
     ) -> tuple[Project, Workspace]:
-        projects = [self._stored(project_id)] if project_id else self._state.snapshot().projects
+        projects = [self._stored(project_id)] if project_id else self._state.projects()
         results = await asyncio.gather(
             *(self._workspaces(p, only_id=workspace_id) for p in projects), return_exceptions=True
         )
@@ -521,7 +521,7 @@ class ProjectService:
     # --- 내부 ---
 
     def _stored(self, project_id: str) -> StoredProject:
-        for project in self._state.snapshot().projects:
+        for project in self._state.projects():
             if project.id == project_id:
                 return project
         raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")

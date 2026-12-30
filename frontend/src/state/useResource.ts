@@ -1,5 +1,6 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import { isAbortError } from "../api";
+import { startRead } from "./startRead";
 
 export type ResourceStatus = "loading" | "ready" | "error";
 
@@ -29,7 +30,7 @@ export function useResource<T>(
   const loadRef = useRef(load);
   useEffect(() => {
     loadRef.current = load;
-  });
+  }, [load]);
 
   // A new key starts from scratch (no stale data from another key).
   if (state.key !== key) {
@@ -38,21 +39,19 @@ export function useResource<T>(
 
   useEffect(() => {
     if (key === null) return undefined;
-    const controller = new AbortController();
-    loadRef
-      .current(controller.signal)
-      .then((data) => {
-        if (!controller.signal.aborted) setState({ key, status: "ready", data, error: null });
-      })
-      .catch((error: unknown) => {
-        if (controller.signal.aborted || isAbortError(error)) return;
+    return startRead(
+      // Capture this key's loader before the microtask, even if a new render commits first.
+      loadRef.current,
+      (data) => setState({ key, status: "ready", data, error: null }),
+      (error) => {
+        if (isAbortError(error)) return;
         setState((previous) =>
           previous.key === key
             ? { key, status: previous.data === undefined ? "error" : "ready", data: previous.data, error }
             : previous,
         );
-      });
-    return () => controller.abort();
+      },
+    );
   }, [key, generation]);
 
   const reload = useCallback(() => setGeneration((value) => value + 1), []);

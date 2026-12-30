@@ -5,7 +5,6 @@ import {
   useEffect,
   useMemo,
   useReducer,
-  useRef,
   useState,
   type ReactNode,
 } from "react";
@@ -13,6 +12,7 @@ import {
   ApiError, type ArtifactDeployInput, type ArtifactDeployResult, type ArtifactRunInput,
   type CreateTerminalInput, type Terminal, type TestDevicesInput,
 } from "../api";
+import { startRead } from "./startRead";
 import { useStudioEvents } from "./events";
 import { useApi } from "./StudioContext";
 import { initialTerminalsState, terminalsReducer, type TerminalsState } from "./terminalsReducer";
@@ -44,23 +44,12 @@ export function TerminalsProvider({ children }: { children: ReactNode }) {
   const api = useApi();
   const [state, dispatch] = useReducer(terminalsReducer, initialTerminalsState);
   const [generation, setGeneration] = useState(0);
-  const latestRequest = useRef(0);
 
-  useEffect(() => {
-    const requestId = ++latestRequest.current;
-    const controller = new AbortController();
-    api.listTerminals({ signal: controller.signal }).then(
-      (terminals) => {
-        if (requestId === latestRequest.current) dispatch({ type: "loaded", terminals });
-      },
-      (error: unknown) => {
-        if (!controller.signal.aborted && requestId === latestRequest.current) {
-          dispatch({ type: "failed", error });
-        }
-      },
-    );
-    return () => controller.abort();
-  }, [api, generation]);
+  useEffect(() => startRead(
+    (signal) => api.listTerminals({ signal }),
+    (terminals) => dispatch({ type: "loaded", terminals }),
+    (error) => dispatch({ type: "failed", error }),
+  ), [api, generation]);
 
   const reload = useCallback(() => setGeneration((value) => value + 1), []);
   // `test_devices_cleared` comes with `terminals_changed`; refetching on it too keeps the list

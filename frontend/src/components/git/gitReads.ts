@@ -1,21 +1,3 @@
-// Avoid starting a Git process for a render React immediately discards (StrictMode).
-export function startGitRead<T>(
-  load: (signal: AbortSignal) => Promise<T>,
-  accept: (data: T) => void,
-  fail: (reason: unknown) => void,
-) {
-  const controller = new AbortController();
-  const { signal } = controller;
-  queueMicrotask(() => {
-    if (signal.aborted) return;
-    void load(signal).then(
-      (data) => { if (!signal.aborted) accept(data); },
-      (reason) => { if (!signal.aborted) fail(reason); },
-    );
-  });
-  return () => controller.abort();
-}
-
 // Small repositories should not evict each other just because there are many tabs.
 // Bound snapshots and patches separately by their approximate serialized size.
 export class GitReadCache<T extends object> {

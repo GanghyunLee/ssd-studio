@@ -1,8 +1,7 @@
-import { useEffect, useRef, useState, type FormEvent, type KeyboardEvent } from "react";
-import { errorMessage, isAbortError, type Project } from "../../api";
-import { useBootstrap } from "../../state/catalog";
+import { useRef, useState, type FormEvent, type KeyboardEvent } from "react";
+import { errorMessage, type Project } from "../../api";
 import { useProjects } from "../../state/projects";
-import { useApi } from "../../state/StudioContext";
+import { useFolderPicker } from "../useFolderPicker";
 import { basename, cleanPath } from "../paths";
 import { Button } from "../ui/Button";
 import { Field } from "../ui/Field";
@@ -21,44 +20,15 @@ export interface AddProjectFormProps {
  * request is aborted and the server closes the window it opened. Unmounting (sidebar "+") aborts too.
  */
 export function AddProjectForm({ onDone }: AddProjectFormProps) {
-  const api = useApi();
-  const { host } = useBootstrap();
   const { createProject } = useProjects();
   const [path, setPath] = useState("");
   const [name, setName] = useState("");
   const [error, setError] = useState<string | null>(null);
   const [busy, setBusy] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
   const pathRef = useRef<HTMLInputElement>(null);
-  const browseRef = useRef<AbortController | null>(null);
-
-  useEffect(() => () => browseRef.current?.abort(), []);
-
   const cleaned = cleanPath(path);
-  const canBrowse = host.os.toLowerCase() === "windows";
-
-  /** The request stays open while the user browses; cancelling leaves the field as it was. */
-  async function browse() {
-    const controller = new AbortController();
-    browseRef.current = controller;
-    setBrowsing(true);
-    setError(null);
-    try {
-      const result = await api.pickFolder(cleaned ? { initial: cleaned } : {}, controller.signal);
-      if (result.path !== null) setPath(result.path);
-    } catch (caught) {
-      if (!controller.signal.aborted && !isAbortError(caught)) setError(errorMessage(caught));
-    } finally {
-      if (browseRef.current === controller) browseRef.current = null;
-      setBrowsing(false);
-      pathRef.current?.focus();
-    }
-  }
-
-  /** 취소/Escape while the picker is open: drop the request; the server closes the window. */
-  function cancelBrowse() {
-    browseRef.current?.abort();
-  }
+  const { canBrowse, browsing, browse, cancelBrowse } = useFolderPicker(cleaned, setPath,
+    (failure) => setError(failure === null ? null : errorMessage(failure)));
 
   async function submit(event: FormEvent) {
     event.preventDefault();
@@ -95,7 +65,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
         hint={browsing ? "폴더 선택 중 · Esc로 취소" : undefined}
         action={
           canBrowse ? (
-            <Button busy={browsing} disabled={busy} onClick={() => void browse()} title="Windows 폴더 선택 창을 엽니다">
+            <Button busy={browsing} disabled={busy} onClick={() => void browse().then(() => pathRef.current?.focus())} title="Windows 폴더 선택 창을 엽니다">
               찾아보기…
             </Button>
           ) : undefined

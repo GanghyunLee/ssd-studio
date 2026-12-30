@@ -1,10 +1,11 @@
 import { Download, ExternalLink, FolderOpen } from "lucide-react";
-import { useEffect, useRef, useState } from "react";
+import { useEffect, useState } from "react";
 import { ApiError } from "../../api";
 import type { DbExportStatus, DbSchema, DbSource } from "../../api/studio";
 import { useBootstrap } from "../../state/catalog";
 import { useStudioDeps } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
+import { useFolderPicker } from "../useFolderPicker";
 import { cleanPath } from "../paths";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
@@ -40,16 +41,12 @@ export function DbExportDialog({ source, label, table, sql, parameters, workspac
   onStartError: () => void;
 }) {
   const { api } = useStudioDeps();
-  const { host } = useBootstrap();
   const [column, setColumn] = useState("");
   const [year, setYear] = useState(String(new Date().getFullYear()));
   const [format, setFormat] = useState<DbExportStatus["format"]>(initialFormat ?? "csv");
   const [folder, setFolder] = useState(workspacePath);
   const [error, setError] = useState<unknown>(null);
   const [starting, setStarting] = useState(false);
-  const [browsing, setBrowsing] = useState(false);
-  const picker = useRef<AbortController | null>(null);
-  useEffect(() => () => picker.current?.abort(), []);
   const dates = table?.columns.filter(({ type }) => /^(date|datetime|timestamp)\b/i.test(type)) ?? [];
   const input = table ? tableSql(source, table, column, year) : sql;
   const draft = useResource(input, async (signal) => {
@@ -59,20 +56,7 @@ export function DbExportDialog({ source, label, table, sql, parameters, workspac
   });
   const path = cleanPath(folder);
 
-  async function browse() {
-    const controller = new AbortController();
-    picker.current = controller;
-    setBrowsing(true);
-    setError(null);
-    try {
-      const result = await api.pickFolder(path ? { initial: path } : {}, controller.signal);
-      if (result.path && !controller.signal.aborted) setFolder(result.path);
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(failure);
-    } finally {
-      setBrowsing(false);
-    }
-  }
+  const { canBrowse, browsing, browse } = useFolderPicker(path, setFolder, setError);
 
   async function start() {
     if (!draft.data || !path || starting || browsing) return;
@@ -125,7 +109,7 @@ export function DbExportDialog({ source, label, table, sql, parameters, workspac
           <input className="ss-input" value={folder} placeholder="기존 폴더의 절대 경로" autoComplete="off"
             readOnly={browsing || starting} onChange={(e) => setFolder(e.target.value)} />
         </label>
-        {host.os.toLowerCase() === "windows" && <Button busy={browsing} disabled={starting}
+        {canBrowse && <Button busy={browsing} disabled={starting}
           icon={<FolderOpen size={15} aria-hidden />} onClick={() => void browse()}>찾아보기…</Button>}
       </div>
       {workspacePath && path === workspacePath && <p className="ss-db__hint">

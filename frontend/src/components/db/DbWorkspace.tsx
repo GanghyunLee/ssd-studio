@@ -6,8 +6,7 @@ import type { DbDraft, DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat, type AgentChatProps, type ColumnCandidates } from "../agent/AgentChat";
-import { AgentPanelHeader } from "../agent/AgentPanelHeader";
-import { AgentProviderStatus } from "../agent/AgentProviders";
+import { StudioAgentPanel, StudioDraftProvider } from "../agent/StudioAgentPanel";
 import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
@@ -73,8 +72,9 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const locked = pinned !== null;
   const changingSource = loading || dialog !== null || removing !== null;
   const agentActive = active && agentVisible;
-  const { provider, providers, pickerProps } = useStudioAgentPicker({
-    scope: source ? JSON.stringify([key, source.id]) : null,
+  const scope = source ? JSON.stringify([key, source.id]) : null;
+  const { provider, pickerProps } = useStudioAgentPicker({
+    scope,
     visible: agentActive,
     locked: locked || changingSource,
     operationLocked: lockedRef,
@@ -177,30 +177,25 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
         onRetry={locked || changingSource ? undefined : refresh} />}
       {pinned && workspaceKey(workspace ?? standalone) !== key &&
         <p role="status" className="ss-db__warning">작업이 끝날 때까지 이전 Workspace의 연결을 유지합니다.</p>}
-      {agentHost && createPortal(
-        <>
-          <AgentPanelHeader kind={provider?.kind} scope={label} scopeTitle={label} />
-          <div className="ss-agent__body" ref={setAgentBody}>
-            {!ready ? <EmptyState compact title={source ? "비밀번호 필요" : "데이터 소스 미연결"} />
-              : !provider && <AgentProviderStatus providers={providers} />}
-          </div>
-        </>, agentHost,
-      )}
-      {ready && source && label ? <DbSourcePane key={source.id} recovery={recovery} workspace={chatWorkspace} source={source}
-        onScope={(updated) => {
-          setSources((current) => current.map((item) => item.id === source.id ? updated : item));
-          setSourceId(updated.id);
-        }}
-        history={histories[source.id] ?? []} onHistory={(entry) => setHistories((current) => ({
-          ...current, [source.id]: entry ? [entry, ...(current[source.id] ?? [])].slice(0, 100) : [],
-        }))}
-        label={label} provider={provider} active={active} agentActive={agentActive} pickerProps={pickerProps}
-        agentHost={agentHost && agentBody} sourceChanging={changingSource} reportLock={reportLock} markdown={attachments[key] ?? []}
-        onMarkdownChange={(paths) => setAttachments((current) => ({ ...current, [key]: paths }))} /> :
-        !loading && (source || sources.length > 0 || error === null) && <EmptyState icon={<Database size={23} aria-hidden />}
-          title={source ? "비밀번호 필요" : sources.length ? "데이터 소스를 선택하세요" : "등록된 데이터 소스 없음"}
-          description={source ? "소스 편집에서 비밀번호를 입력하고 저장하세요." : sources.length ? undefined
-            : "소스 등록에서 MySQL 또는 Oracle을 선택하세요."} />}
+      <StudioAgentPanel host={agentHost} bodyRef={setAgentBody} provider={provider} label={label}
+        empty={ready ? null : source ? "비밀번호 필요" : "데이터 소스 미연결"} />
+      <StudioDraftProvider scope={scope}>
+        {ready && source && label ? <DbSourcePane key={source.id} recovery={recovery} workspace={chatWorkspace} source={source}
+          onScope={(updated) => {
+            setSources((current) => current.map((item) => item.id === source.id ? updated : item));
+            setSourceId(updated.id);
+          }}
+          history={histories[source.id] ?? []} onHistory={(entry) => setHistories((current) => ({
+            ...current, [source.id]: entry ? [entry, ...(current[source.id] ?? [])].slice(0, 100) : [],
+          }))}
+          label={label} provider={provider} active={active} agentActive={agentActive} pickerProps={pickerProps}
+          agentHost={agentHost && agentBody} sourceChanging={changingSource} reportLock={reportLock} markdown={attachments[key] ?? []}
+          onMarkdownChange={(paths) => setAttachments((current) => ({ ...current, [key]: paths }))} /> :
+          !loading && (source || sources.length > 0 || error === null) && <EmptyState icon={<Database size={23} aria-hidden />}
+            title={source ? "비밀번호 필요" : sources.length ? "데이터 소스를 선택하세요" : "등록된 데이터 소스 없음"}
+            description={source ? "소스 편집에서 비밀번호를 입력하고 저장하세요." : sources.length ? undefined
+              : "소스 등록에서 MySQL 또는 Oracle을 선택하세요."} />}
+      </StudioDraftProvider>
     </div>
   );
 }

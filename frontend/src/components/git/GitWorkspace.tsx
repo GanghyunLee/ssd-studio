@@ -10,7 +10,8 @@ import { GitDialog, labels, type Request, type Run } from "./GitActions";
 import { GitChanges } from "./GitChanges";
 import { GitHistory, GitPatch } from "./GitHistory";
 import { GitMergeDialog } from "./GitMergeDialog";
-import { GitReadCache, startGitRead } from "./gitReads";
+import { GitReadCache } from "./gitReads";
+import { startRead } from "../../state/startRead";
 import { Branches, Stashes, Submodules, Tags } from "./GitRepositories";
 import { RepositoryTabs } from "./RepositoryTabs";
 import "../../styles/git.css";
@@ -117,7 +118,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
     if (!isGit) return;
     const key = JSON.stringify([repo, limit]);
     if (!snapshots.get(key)) setLoading(true);
-    return startGitRead(() => snapshots.read(key, (signal) => readStatus(repo, limit, signal)), (next) => {
+    return startRead(() => snapshots.read(key, (signal) => readStatus(repo, limit, signal)), (next) => {
       const { data } = next;
       setSnapshot(next);
       setSelection((s) => {

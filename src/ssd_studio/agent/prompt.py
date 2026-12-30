@@ -19,7 +19,7 @@ from typing import Literal
 from agent_core import compose_system_prompt
 from agent_workspace.memory import MEMORY_INSTRUCTIONS
 
-from ssd_studio.api.studio import Features
+from ssd_studio.models import Features
 
 ProviderKind = Literal["codex", "claude", "local", "openai"]
 

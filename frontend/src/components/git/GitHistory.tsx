@@ -5,7 +5,8 @@ import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
 import { InlineError } from "../ui/Feedback";
 import type { Run } from "./GitActions";
-import { type GitReadCache, startGitRead } from "./gitReads";
+import { type GitReadCache } from "./gitReads";
+import { startRead } from "../../state/startRead";
 
 const colors = ["var(--ss-accent)", "var(--ss-warning)", "#9385ed", "#509ce9", "#e37e93"];
 const x = (lane: number) => 9 + lane * 12;
@@ -115,7 +116,7 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
     }
     if (busy) return;
     setError(null);
-    return startGitRead(
+    return startRead(
       (signal) => cache.read(cacheKey, (s) => api.gitDiff(workspace, repo, { kind, path, oid }, s), signal),
       setData,
       (e) => setError(e),

@@ -1,3 +1,4 @@
+import { startRead } from "../../state/startRead";
 import { FileDiff, MessageSquare, Paperclip, RotateCw, X } from "lucide-react";
 import { useEffect, useLayoutEffect, useRef, useState } from "react";
 import type { Project, ReviewComment, Workspace, WorkspaceChanges } from "../../api";
@@ -56,22 +57,17 @@ export function WorktreeReview({ project, workspace, onClose }: {
     heading.current?.focus({ preventScroll: true });
   }, []);
 
-  useEffect(() => {
-    const controller = new AbortController();
-    void api.getWorkspaceChanges(projectId, workspaceId, controller.signal).then(
-      (result) => {
-        if (controller.signal.aborted) return;
-        setChanges(result);
-        setLoading(false);
-      },
-      (error: unknown) => {
-        if (controller.signal.aborted) return;
-        setLoadError(error);
-        setLoading(false);
-      },
-    );
-    return () => controller.abort();
-  }, [api, projectId, workspaceId, revision]);
+  useEffect(() => startRead(
+    (signal) => api.getWorkspaceChanges(projectId, workspaceId, signal),
+    (result) => {
+      setChanges(result);
+      setLoading(false);
+    },
+    (error) => {
+      setLoadError(error);
+      setLoading(false);
+    },
+  ), [api, projectId, workspaceId, revision]);
 
   function reload() {
     setLoadError(null);

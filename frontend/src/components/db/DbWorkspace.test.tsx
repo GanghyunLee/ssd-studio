@@ -405,15 +405,20 @@ describe("DB Studio", () => {
 
   it("defaults table and SQL exports to the current Workspace and allows a different folder", async () => {
     const user = userEvent.setup();
-    renderStudio(<DbHarness project />, { routes: {
+    const { calls } = renderStudio(<DbHarness project />, { routes: {
       ...previewRoutes,
+      "POST /api/studio/dialogs/folder": () => new Promise(() => {}),
       [`POST ${base}/export-drafts`]: { id: "full", source_id: first.id, sql: "SELECT * FROM ORDERS" },
     } });
     await selectSource(user);
     await selectPreviewTable(user);
     await user.click(screen.getByRole("button", { name: "테이블 내보내기" }));
     expect(await screen.findByLabelText("저장 폴더")).toHaveValue(workspaces[0]!.path);
+    await user.click(screen.getByRole("button", { name: "찾아보기…" }));
+    const picker = calls.find((call) => call.path === "/api/studio/dialogs/folder");
+    expect(picker?.signal?.aborted).toBe(false);
     await user.click(screen.getByRole("button", { name: "취소" }));
+    expect(picker?.signal?.aborted).toBe(true);
     await user.click(screen.getByRole("button", { name: "Workspace 전환" }));
     await user.type(screen.getByRole("textbox", { name: "SQL" }), "SELECT * FROM ORDERS");
     await user.click(screen.getByRole("button", { name: "SQL 결과 내보내기" }));

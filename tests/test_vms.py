@@ -23,7 +23,7 @@ from starlette.requests import Request
 from starlette.types import Message
 from starlette.websockets import WebSocketDisconnect
 
-from ssd_studio.api.studio import VmIsoUploadQuery, _upload_iso
+from ssd_studio.api.vms import VmIsoUploadQuery, _upload_iso
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import Environment, ExecResult, LaunchSpec, Terminal
 from ssd_studio.services import vm_host

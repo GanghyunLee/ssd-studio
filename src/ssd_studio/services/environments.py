@@ -274,9 +274,8 @@ class EnvironmentService:
 
     def list(self) -> list[Environment]:
         detected = self._local()
-        state = self._state.snapshot()
         local = [shell.environment for shell in detected.shells.values()]
-        return local + [_ssh_environment(host, detected.ssh) for host in state.ssh_hosts]
+        return local + [_ssh_environment(host, detected.ssh) for host in self.list_ssh_hosts()]
 
     def get(self, environment_id: str) -> Environment:
         if environment_id.startswith("ssh:"):
@@ -632,7 +631,7 @@ class EnvironmentService:
     # --- SSH 호스트 ---
 
     def list_ssh_hosts(self) -> list[SshHost]:
-        return self._state.snapshot().ssh_hosts
+        return self._state.ssh_hosts()
 
     def has_ssh_password(self, host_id: str) -> bool:
         return self._ssh_credentials.has_password(host_id)
@@ -642,7 +641,7 @@ class EnvironmentService:
         self._ssh_credentials.discard(host_id)
 
     def get_ssh_host(self, host_id: str) -> SshHost:
-        for host in self._state.snapshot().ssh_hosts:
+        for host in self.list_ssh_hosts():
             if host.id == host_id:
                 return host
         raise NotFoundError(f"SSH 호스트를 찾을 수 없다: {host_id}")
