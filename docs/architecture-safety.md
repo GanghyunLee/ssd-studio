@@ -23,7 +23,7 @@
 
 ### 7.2 명령 분류기 (`ssd_studio.safety`)
 
-알려진 장치 제어 도구의 호출과 장치 경로로의 쓰기를 찾아 무엇을(사유) 어디에(대상) 하는지 낸다. 임의 실행 파일·스크립트의 내부는 분석하지 않는다. 승인 기준은 [safety-must-catch.md](safety-must-catch.md)다.
+알려진 장치 제어 도구의 호출과 장치 경로로의 쓰기를 찾아 무엇을(사유) 어디에(대상) 하는지 낸다. 임의 실행 파일·스크립트의 내부는 분석하지 않는다. 판정 사례는 [검증 기준](safety-must-catch.md)에 둔다. 실제 승인은 [§7.5](#75-판정-규칙-decide)와 [Dev Studio](architecture.md#dev-studio)에서 구분한다.
 
 ```python
 RiskLevel = Literal["normal", "destructive"]
@@ -35,6 +35,7 @@ class DeviceOp:
     reason: str                     # 한국어 한 줄 사유
     targets: tuple[str, ...] = ()   # 식별한 대상(아래 꼴, 정규화하지 않음)
     target_unknown: bool = False    # 대상 자리 중 값을 모르는 것이 있음
+    argument_only: bool = False     # 미등록 명령의 장치 경로 인수만으로 분류함
 
 @dataclass(frozen=True)
 class Hop:
@@ -57,7 +58,7 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
 ```
 
 - 동기 함수이고 예외를 던지지 않는다. 이벤트 루프에서 돈다.
-- 조회·도움말·모의 실행(`--help`, `-WhatIf`, `--no-act`, `/?`, `fio --readonly` 등)은 op를 만들지 않는다.
+- 도구별 규칙에서 구분하는 조회·도움말·모의 실행(`--help`, `-WhatIf`, `--no-act`, `/?`, `fio --readonly` 등)은 op를 만들지 않는다.
 - 한도: 32,000자를 넘는 입력, 래퍼·치환 중첩 6단계 초과, 재귀 한도, 내부 예외는 `DeviceOp("?", "판정 불가: …", (), True)` 하나다. 그때까지 찾은 hop은 남긴다.
 - hop은 위험 op가 아니다. `level`·`destructive`에 영향이 없다.
 - `safety` 패키지는 FastAPI와 `agent_*`를 import하지 않는다(3.1).
@@ -329,7 +330,7 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - 대상 모름 11개는 must-catch 기준으로 "모름"이 맞는 꼴이다(SPDK 주소, PCI BDF, glob, FriendlyName·SerialNumber, `Where-Object`, 입력 밖 diskpart 스크립트, ssh 원격, `"$@"`).
 - 말뭉치는 직접 모은 표본이고, 규칙을 고치는 동안 이 말뭉치를 보았다. 실제 사용에서의 비율을 보장하지 않는다.
 
-블라인드 세트: 분류기 구현을 보지 않은 모델이 [safety-must-catch.md](safety-must-catch.md)의 A·B 행마다 4건씩 쓴 명령 396건(`tests/data/command_corpus/must_catch_blind.jsonl`)이 위험 판정과 대상까지 모두 일치한다(`tests/test_safety_must_catch_blind.py`). 처음 검증에서 틀린 1건(`New-Partition -DriveLetter H`가 새 글자를 대상으로 냄)은 고친 뒤의 결과다. 블라인드 세트는 목록의 행을 보고 쓴 것이라 실사용 정확도를 보장하지 않는다.
+[블라인드 검증 데이터](safety-must-catch.md#검증-데이터) 396건은 위험 판정과 대상까지 일치한다. 첫 검증에서 발견한 `New-Partition -DriveLetter H`의 새 글자 오인식을 수정한 뒤의 결과다. 목록에서 만든 표본이므로 실사용 정확도를 보장하지 않는다.
 
 ### 7.10 그 밖의 보호와 한계
 
