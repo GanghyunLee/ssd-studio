@@ -22,6 +22,25 @@ export function SettingsListStatus({ resource, loading, failure, onRetry = resou
   return <InlineError title={title} error={resource.error} onRetry={onRetry} />;
 }
 
+export function SettingsRow({ title, badge, unavailable, actions, children }: {
+  title: ReactNode;
+  badge?: ReactNode;
+  unavailable?: boolean;
+  actions: ReactNode;
+  children: ReactNode;
+}) {
+  return <li className="ss-settings-row" data-unavailable={unavailable || undefined}>
+    <div className="ss-settings-row__main">
+      <div className="ss-settings-row__title">
+        {typeof title === "string" ? <span className="ss-truncate">{title}</span> : title}
+        {badge}
+      </div>
+      {children}
+    </div>
+    <div className="ss-settings-row__actions">{actions}</div>
+  </li>;
+}
+
 export function SettingsFormActions({ busy, onCancel, label, error = null, submitRef, disabled }: {
   busy: boolean;
   onCancel: () => void;

@@ -1,6 +1,6 @@
 import { Pencil, Plus, RotateCw } from "lucide-react";
-import { useState } from "react";
-import type { AgentProvider, ModelEdit } from "../../api";
+import { memo, useMemo, useState } from "react";
+import type { AgentProvider, ModelEdit, ProviderModels as ModelData } from "../../api";
 import { useAgentProviders, useProviderModels } from "../../state/catalog";
 import { useModelSnapshot } from "../../state/providerModels";
 import { Button } from "../ui/Button";
@@ -29,18 +29,19 @@ export function ModelsSettings({ openProviders }: { openProviders: () => void })
   </>;
 }
 
+type ModelDraft = ModelEdit & { original?: string; revision: string; expected: ModelEdit[] };
+
 function ProviderModels({ provider }: { provider: AgentProvider }) {
   const list = useProviderModels(provider.id);
   const providers = useAgentProviders();
   const [editingLocal, editLocal] = useState(false);
   const { data, pending, error } = useModelSnapshot(list);
-  const [draft, edit] = useState<(ModelEdit & { original?: string; revision: string; expected: ModelEdit[] }) | null>(null);
+  const [draft, edit] = useState<ModelDraft | null>(null);
   const edits = data?.models ?? [];
   const catalog = data?.catalog;
-  const rows = new Map(catalog?.models.map((item) => [item.id, item]));
-  const ids = [...new Set([...rows.keys(), ...edits.map((item) => item.id)])];
+  const models = useMemo(() => indexModels(data), [data]);
   const id = draft?.id.trim() ?? "";
-  const duplicate = id !== draft?.original && ids.includes(id);
+  const duplicate = id !== draft?.original && models.ids.has(id);
   const invalid = !!draft?.added && !!id && (/\s/.test(id) || id.startsWith("-"));
   const save = async (item?: ModelEdit) => {
     if (!draft) return;
@@ -97,35 +98,52 @@ function ProviderModels({ provider }: { provider: AgentProvider }) {
         provider.kind === "codex" ? "계정에서 확인된 모델만 선택할 수 있습니다." :
         "서버가 지원하는 정확한 ID를 입력하세요. 저장할 때 모델을 실행하지 않습니다."}</p>
       <div className="ss-settings-llm-form__actions">
-        {edits.some((item) => item.id === draft.original) &&
+        {draft.original !== undefined && models.custom.has(draft.original) &&
           <Button variant="ghost" disabled={pending} onClick={() => void save()}>{draft.added ? "목록에서 제거" : "이름 초기화"}</Button>}
         <Button disabled={pending} onClick={() => edit(null)}>취소</Button>
         <Button variant="primary" type="submit" busy={pending} disabled={!id || duplicate || invalid}>저장</Button>
       </div>
     </form>}
     {pending && !data && <LoadingBlock>모델을 불러오는 중…</LoadingBlock>}
+    <ModelRows data={data} models={models} disabled={pending || !!draft} edit={edit} />
+  </section>;
+}
+
+function indexModels(data?: ModelData) {
+  const rows = new Map(data?.catalog?.models.map(item => [item.id, item]));
+  const custom = new Map(data?.models?.map(item => [item.id, item]));
+  return { rows, custom, ids: new Set([...rows.keys(), ...custom.keys()]) };
+}
+
+const ModelRows = memo(function ModelRows({ data, models, disabled, edit }: {
+  data?: ModelData;
+  models: ReturnType<typeof indexModels>;
+  disabled: boolean;
+  edit: (draft: ModelDraft) => void;
+}) {
+  return (
     <ul className="ss-settings-card ss-settings-list" aria-label="모델 목록">
-      {ids.map((key) => {
-        const row = rows.get(key);
-        const custom = edits.find((item) => item.id === key);
+      {[...models.ids].map((key) => {
+        const row = models.rows.get(key);
+        const custom = models.custom.get(key);
         const label = custom?.label ?? row?.label ?? key;
         return <li key={key} className="ss-settings-row">
           <div className="ss-settings-row__main">
             <div className="ss-settings-row__title">
               <span className="ss-truncate">{label}</span>
-              {catalog?.defaults.model === key && <Badge tone="neutral">기본</Badge>}
+              {data?.catalog?.defaults.model === key && <Badge tone="neutral">기본</Badge>}
               {custom?.added && <Badge tone="neutral">직접 추가</Badge>}
             </div>
             {label !== key && <div className="ss-settings-row__meta ss-mono">{key}</div>}
             {(!row || row.available === false) &&
               <div className="ss-settings-row__reason">{row?.detail || "제공자 목록에서 확인되지 않았습니다."}</div>}
           </div>
-          <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={pending || !!draft}
+          <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={disabled}
             aria-label={label + " 수정"} onClick={() => data && edit({
-              original: key, id: key, label, added: !!custom?.added, revision: data.revision, expected: edits,
+              original: key, id: key, label, added: !!custom?.added, revision: data.revision, expected: data.models ?? [],
             })}>수정</Button>
         </li>;
       })}
     </ul>
-  </section>;
-}
+  );
+});

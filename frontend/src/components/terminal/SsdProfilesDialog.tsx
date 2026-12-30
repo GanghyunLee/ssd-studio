@@ -1,7 +1,7 @@
 import { useCallback, useMemo, useState } from "react";
 import { ApiError } from "../../api";
 import type { SsdCollection, SsdCommand, SsdProfile, SsdProfileSummary, SsdReplay, SsdRule } from "../../api";
-import { useBootstrap, useEnvironments } from "../../state/catalog";
+import { useBootstrap, useEnvironments, usePosixSshHosts } from "../../state/catalog";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
 import { Button } from "../ui/Button";
@@ -129,13 +129,11 @@ interface EditorProps {
 function RemoteCapture({ onCancel, onSaved, collector }: EditorProps & {
   collector?: { base: SsdRule[]; onImported: (result: SsdCollection) => void };
 }) {
-  const api = useApi();
   const environments = useEnvironments();
-  const hosts = useResource("ssh", (signal) => api.listSshHosts(signal));
+  const hosts = usePosixSshHosts();
   const [choice, setChoice] = useState("");
   const options = (environments.data ?? []).filter((env) =>
-    env.kind === "ssh" && env.available && env.connection_version &&
-    hosts.data?.some((host) => env.id === `ssh:${host.id}` && host.remote_shell === "posix"));
+    env.kind === "ssh" && env.available && env.connection_version && hosts.data?.has(env.id));
   const key = (env: typeof options[number]) => `${env.id}/${env.connection_version}`;
   const selected = options.find((env) => key(env) === choice);
   if (selected && collector) return <SsdCollector key={choice} base={collector.base}
@@ -162,10 +160,9 @@ function RemoteCapture({ onCancel, onSaved, collector }: EditorProps & {
 function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorProps) {
   const api = useApi();
   const { host } = useBootstrap();
-  const [attempt, setAttempt] = useState(0);
   const target = remote ? { environment_id: remote.id, connection_version: remote.version } : undefined;
   const location = remote ? "SSH" : "로컬";
-  const inventory = useResource(capture ? String(attempt) : null, (signal) => api.listSsdDevices(signal, target));
+  const inventory = useResource(capture ? "devices" : null, signal => api.listSsdDevices(signal, target), { reloadMode: "clear" });
   const [deviceId, setDeviceId] = useState("");
   const [confirmed, setConfirmed] = useState(false);
   const [name, setName] = useState(profile?.name ?? "");
@@ -192,7 +189,7 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
   const ready = name.trim() && (capture ? selected && confirmed : hasRules && !serialError);
 
   function refresh() {
-    setAttempt((n) => n + 1);
+    inventory.reload();
     setDeviceId("");
     setConfirmed(false);
     setError(null);

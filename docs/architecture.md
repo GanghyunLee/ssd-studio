@@ -16,8 +16,8 @@
 - [§10 Windows 실행 파일, 업데이트와 폴더 선택](architecture-distribution.md)
 - [§11 Git Studio](architecture-git.md)
 - [§11.0 Excel·DB 공통 데이터 계획](architecture-data.md)
-- [§11.1–11.10 Excel 범위, 결과와 문서 변경](architecture-excel.md)
-- [§12 DB 소스, 조회, 실행 계획과 내보내기](architecture-db.md)
+- [§11.1–11.7 Excel 연결, 결과와 문서 변경](architecture-excel.md) · [§11.8–11.10 탐색기와 원본 범위](architecture-excel-scope.md)
+- [§12 DB 소스, 조회, 실행 계획과 내보내기](architecture-db.md) · [Oracle 범위와 메타데이터 검색](architecture-db-schema.md)
 
 사용 방법은 [README](../README.md), [Excel 안내](excel-studio.md), [DB 안내](db-studio.md)를 참고한다.
 [로드맵](roadmap.md)에 향후 계획을, [안전 정책 검증 기준](safety-must-catch.md)에 판정 사례를 둔다.
@@ -74,12 +74,15 @@ Agent Tool ───────────┘            (StudioServices)
 
 - `SelectionProvider`는 Dev용 터미널 목록과 선택을 한 번 계산해 헤더·탭·대화에 제공한다. VM 시리얼은 Dev에서 제외한다.
 - 파일 트리는 행마다 네이티브 이벤트 리스너를 등록하지 않고 React 이벤트로 포인터와 키보드 메뉴를 연다. 경로 작업은 열린 메뉴에서만 구성한다.
-- 설정의 실행 환경·SSH 호스트·Provider·실행 파일 목록은 최초 로딩과 새로고침 오류 표시를 공유한다.
+- 설정의 실행 환경·SSH 호스트·Provider·실행 파일 목록은 `SettingsRow`로 제목과 상세 정보, 작업 버튼을 배치하고 최초 로딩과 새로고침 오류 표시를 공유한다. SSH 가져오기는 등록 이름과 접속 대상(호스트·포트·사용자)을 각각 비교한다.
+- 터미널 메뉴와 설정이 동시에 실행 환경을 다시 탐지하면 진행 중인 요청을 공유한다. 성공 후 목록 조회와 소켓 이벤트에 따른 동기화는 유지한다.
 - SSH 호스트·Local LLM·실행 파일 편집기의 한 줄 입력은 `TextField`에서 공통 `Field`의 레이블·도움말·오류 연결을 사용한다. 값 검증과 저장은 각 폼에서 처리한다.
 - `CatalogProvider`의 실행 환경과 에이전트 제공자 목록은 각각 구독한다. 실행 환경 ID 색인은 목록이 바뀔 때만 만든다. `EventsProvider`는 이벤트 구독과 소켓 연결 상태를 분리하며 첫 연결과 재연결에서 목록을 다시 동기화한다.
-- DB·Excel의 `StudioAgentPanel`은 헤더와 미연결 상태를 표시한다. 입력 초안은 `StudioDraftProvider`가 Workspace와 소스 또는 통합 문서 단위로 관리하고 `AgentChat`만 구독한다.
+- [DB·Excel의 대화 대상과 초안](architecture-data.md#화면의-대화-대상과-초안)은 두 Studio가 공유하는 선택기와 대화 패널에서 관리한다.
 - 프로젝트 등록과 DB 내보내기는 `useFolderPicker`로 Windows 폴더 선택 요청을 관리한다. 화면이 닫히면 요청을 취소하고 뒤늦은 응답은 무시한다.
 - `state/startRead.ts`는 `useResource`, 터미널 목록, Git과 변경분 조회에서 effect가 즉시 정리되면 호출을 생략하고, 진행 중인 조회는 취소하고 늦은 응답을 무시한다. Git 캐시가 소유하는 조회는 구독만 해제한다.
+- `useResource`의 새로고침은 기본적으로 기존 데이터를 유지한다. 산출물은 다시 읽는 중임을 표시하고, 파일 재조회와 VM·SSD 장치 선택은 이전 조회 결과를 즉시 비운다. 편집기 초안과 장치 연결 동의는 화면에서 별도로 관리한다.
+- 산출물 배포와 SSD 원격 수집은 등록된 POSIX SSH 환경 ID를 집합으로 조회한다. 배포는 WSL도 허용하며 원격 수집에는 SSH 연결 버전이 필요하다.
 - DB 범위 선택과 검색 목록은 같은 테이블 펼침 버튼을 쓴다. Oracle 범위의 편집 상태는 소유자별 집합으로 두고 저장 시 기존 배열 형식으로 변환한다.
 - Excel 탐색기는 검증한 헤더의 열 이름과 주소를 검색과 선택 목록에서 함께 사용한다.
 - DB·Excel 결과 표는 `useGridSelection`으로 범위 선택을 관리한다. 드래그 종료 감시는 드래그 중에만 유지하며 DB의 마우스 입력과 Excel의 포인터 입력, 각 화면의 복사 형식은 구분한다.

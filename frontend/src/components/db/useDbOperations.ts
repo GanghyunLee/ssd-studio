@@ -1,5 +1,5 @@
 import { useCallback, useEffect, useRef, useState } from "react";
-import type { AgentProvider, Workspace } from "../../api";
+import type { StudioAgentTarget } from "../agent/useStudioAgentPicker";
 import type { DbDraft, DbSource, DbSourceSettings } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
@@ -8,22 +8,17 @@ import type { DbHistoryItem } from "./DbLibrary";
 import { queryParameters, type DbParametersMap } from "./DbParameters";
 import { fitsResultBudget, type useDbTabs } from "./DbTabs";
 
-export interface DbSelection {
-  workspace: Workspace;
-  provider: AgentProvider | undefined;
-}
-
 type DraftOperation = "draft" | "review" | "preview";
 type QueryOperation =
   | { kind: DraftOperation | "scope" }
   | { kind: "execute"; id: string; start: number }
   | { kind: "export" | "suggestedExport"; table: ExportTable | null; parameters?: DbParametersMap };
 
-interface Options extends DbSelection {
+interface Options extends StudioAgentTarget {
   model: ReturnType<typeof useDbTabs>;
   source: DbSource;
   sourceChanging: boolean;
-  reportLock: (target: DbSelection | null) => void;
+  reportLock: (target: StudioAgentTarget | null) => void;
   onScope: (updated: DbSource) => void;
   onHistory: (entry: DbHistoryItem | null) => void;
 }

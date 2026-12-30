@@ -1,7 +1,7 @@
 import { act, waitFor } from "@testing-library/react";
 import { expect, it, vi } from "vitest";
 import { FakeWebSocket, renderStudio } from "../test/harness";
-import { useAgentProviders, useBootstrap, useEnvironments } from "./catalog";
+import { useAgentProviders, useBootstrap, useEnvironments, useRefreshEnvironments } from "./catalog";
 import { useDiskLists } from "./disks";
 import { useStudioEvents } from "./events";
 
@@ -53,4 +53,19 @@ it("starts one lookup per PC in StrictMode and cancels all dashboard reads when 
   expect(reads().every((call) => call.signal?.aborted === false)).toBe(true);
   unmount();
   expect(reads().every((call) => call.signal?.aborted)).toBe(true);
+});
+
+it("shares concurrent detection and allows another refresh once it settles", async () => {
+  let refresh!: () => Promise<void>;
+  function Menu() {
+    refresh = useRefreshEnvironments();
+    return null;
+  }
+  const { calls } = renderStudio(<Menu />, { routes: {} });
+  await act(async () => {});
+  calls.length = 0;
+  await act(async () => { await Promise.all([refresh(), refresh()]); });
+  await act(async () => { await refresh(); });
+  expect(calls.filter(c => c.path.endsWith("/environments")).map(c => c.search))
+    .toEqual(["?refresh=true", "", "?refresh=true", ""]);
 });

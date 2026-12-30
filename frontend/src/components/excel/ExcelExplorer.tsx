@@ -1,5 +1,5 @@
 import { ChevronDown, ChevronRight, FileSpreadsheet, RefreshCw, Sheet, Table2 } from "lucide-react";
-import { useEffect, useRef, useState, type ReactNode } from "react";
+import { useEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import type { ExcelBook, ExcelResultRecord } from "../../api/studio";
 import { useStudioDeps } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
@@ -96,15 +96,23 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
   const valid = !["relative", "absolute"].includes(mode) ||
     (/^\d+$/.test(input) && Number(input) >= 1 && Number(input) <= 1_048_576);
   const index = mode === "none" ? 0 : mode === "relative" ? Number(input) : 1;
-  const needsHeader = draftBook && Array.from(picks.keys()).find(name => edits.has(keyOf(draftBook, name)));
+  const needsHeader = useMemo(() => draftBook &&
+    Array.from(picks.keys()).find(name => edits.has(keyOf(draftBook, name))), [picks, edits, draftBook]);
   const selectedHeaders = headers.get(draftBook?.id ?? "");
-  const dirty = picks.size !== (applied?.picks.size ?? 0) || (!!picks.size &&
-    (draftBook?.id !== applied?.book.id || Array.from(picks).some(([sheet, cols]) => {
+  const { dirty, whole, count } = useMemo(() => {
+    let whole = 0, count = 0;
+    let dirty = picks.size !== (applied?.picks.size ?? 0) || (picks.size > 0 && draftBook?.id !== applied?.book.id);
+    for (const [sheet, pick] of picks) {
+      if (pick.columns === null) whole++;
+      else count += pick.columns.length;
+      if (dirty) continue;
       const saved = applied?.headers.get(sheet);
       const current = selectedHeaders?.get(sheet);
       const edited = saved ? current?.id !== saved.id : current && !current.automatic;
-      return edited || JSON.stringify(cols) !== JSON.stringify(applied?.picks.get(sheet));
-    })));
+      dirty = !!edited || JSON.stringify(pick) !== JSON.stringify(applied?.picks.get(sheet));
+    }
+    return { dirty, whole, count };
+  }, [picks, applied, draftBook, selectedHeaders]);
 
   useEffect(() => {
     if (!visible) return;
@@ -370,8 +378,6 @@ export function ExcelExplorer({ visible, locked, applied, referencing, onApply, 
     </li>;
   }
 
-  const count = Array.from(picks.values()).reduce((sum, { columns }) => sum + (columns?.length ?? 0), 0);
-  const whole = Array.from(picks.values()).filter(pick => pick.columns === null).length;
   const nodes = books?.map(renderBook).filter(Boolean);
   return <div className="ss-excel__explorer">
     <p className="ss-excel__policy">자동화와 반출이 허용된 문서만 열어 두세요.</p>

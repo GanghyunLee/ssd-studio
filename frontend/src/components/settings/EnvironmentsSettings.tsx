@@ -11,7 +11,7 @@ import {
 } from "../terminal/environment";
 import { Button } from "../ui/Button";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
-import { SettingsHeader, SettingsListStatus, SettingsNotice, useDevStudio } from "./settingsCommon";
+import { SettingsHeader, SettingsListStatus, SettingsNotice, SettingsRow, useDevStudio } from "./settingsCommon";
 
 export function EnvironmentsSettings() {
   const dev = useDevStudio();
@@ -96,26 +96,13 @@ function EnvironmentGroupView({ group }: { group: EnvironmentGroup }) {
 }
 
 function EnvironmentRow({ environment }: { environment: Environment }) {
-  return (
-    <li className="ss-settings-row" data-unavailable={!environment.available || undefined}>
-      <div className="ss-settings-row__main">
-        <div className="ss-settings-row__title">
-          <EnvironmentBadge environment={environment} />
-        </div>
-        <div className="ss-settings-row__meta ss-truncate">
-          <span className="ss-mono">{environment.id}</span>
-          {environment.detail && environment.location !== "remote" && <> · {environment.detail}</>}
-        </div>
-      </div>
-      <div className="ss-settings-row__actions">
-        {environment.available ? (
-          <Badge tone="success">사용 가능</Badge>
-        ) : (
-          <Badge tone="danger" title={unavailableReason(environment)}>
-            사용 불가
-          </Badge>
-        )}
-      </div>
-    </li>
-  );
+  return <SettingsRow title={<EnvironmentBadge environment={environment} />}
+    unavailable={!environment.available}
+    actions={environment.available ? <Badge tone="success">사용 가능</Badge>
+      : <Badge tone="danger" title={unavailableReason(environment)}>사용 불가</Badge>}>
+    <div className="ss-settings-row__meta ss-truncate">
+      <span className="ss-mono">{environment.id}</span>
+      {environment.detail && environment.location !== "remote" && <> · {environment.detail}</>}
+    </div>
+  </SettingsRow>;
 }

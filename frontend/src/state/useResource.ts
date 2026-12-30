@@ -6,7 +6,7 @@ export type ResourceStatus = "loading" | "ready" | "error";
 
 export interface Resource<T> {
   status: ResourceStatus;
-  /** Last successfully loaded value; kept while reloading and after a failed reload. */
+  /** Last successfully loaded value unless the key changes or a clear reload starts. */
   data: T | undefined;
   error: unknown;
   reload: () => void;
@@ -19,7 +19,7 @@ export interface Resource<T> {
 export function useResource<T>(
   key: string | null,
   load: (signal: AbortSignal) => Promise<T>,
-  { showReload = false } = {},
+  { reloadMode = "background" }: { reloadMode?: "background" | "loading" | "clear" } = {},
 ): Resource<T> {
   const [state, setState] = useState<{
     generation: number;
@@ -34,8 +34,9 @@ export function useResource<T>(
     loadRef.current = load;
   }, [load]);
 
-  // A new key starts from scratch (no stale data from another key).
-  if (state.key !== key) {
+  // A new key or explicit clear must not expose stale data, even if the next read fails.
+  const reloading = state.generation !== generation;
+  if (state.key !== key || (reloadMode === "clear" && reloading)) {
     setState({ generation, key, status: "loading", data: undefined, error: null });
   }
 
@@ -60,6 +61,6 @@ export function useResource<T>(
 
   const { data, error } = state;
   // Editors can wait for a fresh snapshot while read-only views keep displaying the last one.
-  const status = showReload && state.generation !== generation ? "loading" : state.status;
+  const status = reloadMode === "loading" && reloading ? "loading" : state.status;
   return useMemo(() => ({ status, data, error, reload }), [status, data, error, reload]);
 }

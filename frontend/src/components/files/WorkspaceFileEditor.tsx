@@ -162,8 +162,7 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
 }) {
   const api = useApi();
   const { resolvedTheme } = usePreferences();
-  const [revision, setRevision] = useState(0);
-  const load = useResource(String(revision), (signal) => api.readWorkspaceFile(projectId, workspaceId, path, signal));
+  const load = useResource(path, signal => api.readWorkspaceFile(projectId, workspaceId, path, signal), { reloadMode: "clear" });
   const [loaded, setLoaded] = useState<WorkspaceTextFile | null>(null);
   const [saved, setSaved] = useState<WorkspaceTextFile | null>(null);
   const [draft, setDraft] = useState("");
@@ -191,13 +190,9 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
   const conflict = saveError instanceof ApiError && saveError.code === "file_changed";
   useLayoutEffect(() => onStatus(path, dirty, saving), [dirty, onStatus, path, saving]);
 
-  function reload() {
-    setRevision((value) => value + 1);
-  }
-
   function requestReload() {
     if (dirty) setConfirmReload(true);
-    else reload();
+    else load.reload();
   }
 
   async function save() {
@@ -272,7 +267,7 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
       ) : loading && <LoadingBlock>파일을 읽는 중…</LoadingBlock>}
       {visible && confirmReload && (
         <ConfirmDialog title="디스크에서 다시 읽기" message={<p><strong>{path}</strong>의 편집 내용을 버릴까요?</p>}
-          confirmLabel="변경 버리고 다시 읽기" tone="danger" onConfirm={reload} onClose={() => setConfirmReload(false)} />
+          confirmLabel="변경 버리고 다시 읽기" tone="danger" onConfirm={load.reload} onClose={() => setConfirmReload(false)} />
       )}
     </div>
   );

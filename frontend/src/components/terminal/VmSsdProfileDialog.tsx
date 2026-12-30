@@ -19,15 +19,14 @@ interface VmSsdProfileDialogProps {
 
 export function VmSsdProfileDialog({ machine, target, available, onClose, onStart }: VmSsdProfileDialogProps) {
   const api = useApi();
-  const [attempt, setAttempt] = useState(0);
-  const list = useResource(String(attempt), (signal) => api.listSsdProfiles(signal));
+  const list = useResource("profiles", api.listSsdProfiles, { reloadMode: "clear" });
   const [profileId, setProfileId] = useState("");
   const attachment = useVmAttachment(onClose);
   const { confirmed, starting: busy, error } = attachment;
   const selected = list.data?.profiles.find((item) => item.id === profileId);
 
   function refresh() {
-    setAttempt((n) => n + 1);
+    list.reload();
     setProfileId("");
     attachment.reset();
   }

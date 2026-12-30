@@ -4,6 +4,15 @@
 
 [Excel 전용 계약](architecture-excel.md) · [DB 전용 계약](architecture-db.md) · [모델별 평가 방법](local-planners.md)
 
+## 화면의 대화 대상과 초안
+
+DB와 Excel은 왼쪽 `StudioDock`을 공유한다. 접기와 드래그·방향키 너비 조절을 지원하며 좁은 화면에서는 위아래로 배치한다.
+오른쪽 `StudioAgentPanel`은 헤더와 미연결 상태를 표시한다. `useStudioAgentPicker`는 프로젝트·Workspace와
+소스 또는 통합 문서 ID로 대화 범위를 정한다. 작업 시작 시 Workspace와 당시 선택된 Provider를 고정하고
+다음 렌더링 전에도 사용자 전환을 막는다. Provider 없이 직접 SQL을 시작한 경우에는 Workspace만
+고정하며 사용 가능한 Provider가 생기면 기존 선택 규칙으로 대화 패널을 표시한다.
+`StudioDraftProvider`는 같은 범위에서 Provider를 바꿔도 입력 초안을 유지하며 `AgentChat`만 초안을 구독한다.
+
 ## 대화 격리
 
 `/excel-agent`와 `/db-agent`는 각각 `auth.protect(AgentDispatcher(hub))`로 마운트한다.

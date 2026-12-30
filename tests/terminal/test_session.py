@@ -22,7 +22,7 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.models import Environment, LaunchSpec, ShellFamily, Terminal
-from ssd_studio.terminal import OutputEvent, StateEvent, Subscription, TerminalService
+from ssd_studio.terminal import OutputEvent, StateEvent, Subscription, TerminalService, _output
 from ssd_studio.terminal import session as session_module
 from ssd_studio.terminal.pty import WriteGate
 
@@ -333,6 +333,25 @@ async def test_read_output_strips_ansi_and_limits_lines(fx: Fixture) -> None:
         fx.service.read_output(terminal.id, lines=0)
 
 
+async def test_detached_rename_only_builds_the_returned_snapshot(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    terminal, _ = await fx.open()
+    snapshot = session_module.TerminalSession.snapshot
+    calls = 0
+
+    def counted(session: session_module.TerminalSession) -> Terminal:
+        nonlocal calls
+        calls += 1
+        return snapshot(session)
+
+    monkeypatch.setattr(session_module.TerminalSession, "snapshot", counted)
+    renamed = fx.service.rename(terminal.id, "Logs")
+    assert calls == 1
+    assert renamed.state_version > terminal.state_version
+    assert await fx.service.subscribe(terminal.id).get() == StateEvent(renamed)
+
+
 async def test_cursor_query_is_answered_when_no_terminal_is_attached(fx: Fixture) -> None:
     terminal, process = await fx.open()
     # ConPTY가 크기 변경 뒤에 보내는 커서 위치 조회. 화면을 가진 클라이언트가 없으면 직접 답한다.
@@ -389,14 +408,14 @@ async def test_single_large_read_yields_to_input_before_exit() -> None:
             loop.call_soon(callbacks.append, b"input")
         callbacks.append(data)
 
-    pump = session_module._OutputPump(proc, loop, receive, lambda _: exited.set(), "test-burst")
+    pump = _output.OutputPump(proc, loop, receive, lambda _: exited.set(), "test-burst")
     data = b"test\r\n" * 20_000
     proc.emit(data)
     proc.finish(0)
     pump.start()
     await asyncio.wait_for(exited.wait(), 5)
     assert callbacks.pop(1) == b"input"
-    assert max(map(len, callbacks)) <= session_module._PUMP_SLICE
+    assert max(map(len, callbacks)) <= _output._PUMP_SLICE
     assert b"".join(callbacks) == data
 
 

@@ -58,11 +58,6 @@ export function Dialog({
   const titleId = useId();
   const descriptionId = useId();
   const panelRef = useRef<HTMLDivElement>(null);
-  const onCloseRef = useRef(onClose);
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  });
-
   useEffect(() => {
     const previous = document.activeElement instanceof HTMLElement ? document.activeElement : null;
     const parentDialog = previous?.closest<HTMLElement>('[role="dialog"]');
@@ -97,7 +92,7 @@ export function Dialog({
     if (event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Escape") {
       event.stopPropagation();
-      if (!closeDisabled) onCloseRef.current();
+      if (!closeDisabled) onClose();
       return;
     }
     if (event.key !== "Tab" || !panelRef.current) return;
@@ -124,7 +119,7 @@ export function Dialog({
       onMouseDown={(event) => {
         if (event.target !== event.currentTarget) return;
         event.preventDefault();
-        if (!closeDisabled) onCloseRef.current();
+        if (!closeDisabled) onClose();
       }}
     >
       <div
@@ -142,7 +137,7 @@ export function Dialog({
             {title}
           </h2>
           <IconButton label="닫기" icon={<X size={16} aria-hidden />} disabled={closeDisabled}
-            onClick={() => onCloseRef.current()} />
+            onClick={() => onClose()} />
         </header>
         {description && (
           <p id={descriptionId} className="ss-dialog__description">

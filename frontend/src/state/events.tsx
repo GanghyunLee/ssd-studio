@@ -3,6 +3,7 @@ import {
   useCallback,
   useContext,
   useEffect,
+  useEffectEvent,
   useMemo,
   useRef,
   useState,
@@ -100,16 +101,13 @@ export function useEventsConnection(): EventsContextValue {
 export function useStudioEvents(types: readonly StudioEventType[], onChange: (event: StudioEvent | null) => void): void {
   const subscribe = useContext(SubscribeContext);
   if (!subscribe) throw new Error("useStudioEvents must be used inside EventsProvider");
-  const callback = useRef(onChange);
-  useEffect(() => {
-    callback.current = onChange;
-  });
+  const notify = useEffectEvent(onChange);
   const key = types.join(",");
   useEffect(() => {
     const wanted = new Set(key.split(","));
     return subscribe((event) => {
-      if (event.type === "resync") callback.current(null);
-      else if (wanted.has(event.type)) callback.current(event);
+      if (event.type === "resync") notify(null);
+      else if (wanted.has(event.type)) notify(event);
     });
   }, [subscribe, key]);
 }

@@ -50,6 +50,23 @@ describe("SshHostsSettings", () => {
     );
   });
 
+  it("matches imported aliases by name or full destination, including the default port", async () => {
+    const user = userEvent.setup();
+    renderStudio(<SshHostsSettings />, { routes: {
+      "GET /api/studio/ssh-hosts": [lab],
+      "GET /api/studio/ssh-hosts/discovered": [
+        { name: "lab", host: "other" },
+        { name: "same", host: lab.host, user: lab.user },
+        { name: "other-user", host: lab.host, user: "admin" },
+        { name: "other-port", host: lab.host, user: lab.user, port: 2222 },
+      ],
+    } });
+    await user.click(screen.getByRole("button", { name: /config에서 가져오기/ }));
+    expect(await screen.findAllByText("등록됨")).toHaveLength(2);
+    expect(screen.getByRole("button", { name: "other-user 추가" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "other-port 추가" })).toBeEnabled();
+  });
+
   it("updates the remote shell and shared login when editing a host", async () => {
     const user = userEvent.setup();
     const updates: unknown[] = [];

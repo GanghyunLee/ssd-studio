@@ -13,7 +13,7 @@ import { EnvironmentBadge } from "../terminal/environment";
 import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, EmptyState } from "../ui/Feedback";
-import { SettingsHeader, SettingsListStatus } from "./settingsCommon";
+import { SettingsHeader, SettingsListStatus, SettingsRow } from "./settingsCommon";
 
 type Editing = { artifact: Artifact | null } | null;
 
@@ -95,43 +95,21 @@ export function ArtifactsSettings() {
         <ul ref={restoreFocus} className="ss-settings-card ss-settings-list" aria-label="실행 파일 목록">
           {list.map((artifact) => {
             const environment = environments.byId?.get(artifact.environment_id);
+            const badge = environment ? <EnvironmentBadge environment={environment} />
+              : <Badge tone="subtle" title="실행 환경 목록에 없습니다">{artifact.environment_id}</Badge>;
             return (
-              <li key={artifact.id} className="ss-settings-row">
-                <div className="ss-settings-row__main">
-                  <div className="ss-settings-row__title">
-                    <span className="ss-truncate">{artifact.name}</span>
-                    {environment ? (
-                      <EnvironmentBadge environment={environment} />
-                    ) : (
-                      <Badge tone="subtle" title="실행 환경 목록에 없습니다">
-                        {artifact.environment_id}
-                      </Badge>
-                    )}
-                  </div>
-                  <div
-                    className="ss-settings-row__meta ss-mono ss-truncate ss-artifact-row__command"
-                    title={artifactCommandText(artifact)}
-                  >
-                    {artifactCommandSummary(artifact)}
-                  </div>
-                  {artifact.description && <p className="ss-artifact-row__description">{artifact.description}</p>}
+              <SettingsRow key={artifact.id} title={artifact.name} badge={badge} actions={<>
+                <IconButton size="sm" label={`${artifact.name} 편집`} icon={<Pencil size={13} aria-hidden />}
+                  onClick={() => setEditing({ artifact })} />
+                <IconButton size="sm" tone="danger" label={`${artifact.name} 삭제`} icon={<Trash size={13} aria-hidden />}
+                  onClick={() => setDeleting(artifact)} />
+              </>}>
+                <div className="ss-settings-row__meta ss-mono ss-truncate ss-artifact-row__command"
+                  title={artifactCommandText(artifact)}>
+                  {artifactCommandSummary(artifact)}
                 </div>
-                <div className="ss-settings-row__actions">
-                  <IconButton
-                    size="sm"
-                    label={`${artifact.name} 편집`}
-                    icon={<Pencil size={13} aria-hidden />}
-                    onClick={() => setEditing({ artifact })}
-                  />
-                  <IconButton
-                    size="sm"
-                    tone="danger"
-                    label={`${artifact.name} 삭제`}
-                    icon={<Trash size={13} aria-hidden />}
-                    onClick={() => setDeleting(artifact)}
-                  />
-                </div>
-              </li>
+                {artifact.description && <p className="ss-artifact-row__description">{artifact.description}</p>}
+              </SettingsRow>
             );
           })}
         </ul>

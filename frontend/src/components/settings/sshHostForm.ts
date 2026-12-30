@@ -67,14 +67,13 @@ export function sshDestination(host: { host: string; user?: string | null; port?
   return `${host.user ? `${host.user}@` : ""}${host.host}${port !== DEFAULT_SSH_PORT ? `:${port}` : ""}`;
 }
 
-/** A discovered `~/.ssh/config` entry is already registered (same destination or same name). */
-export function isDiscoveredRegistered(entry: DiscoveredSshHost, hosts: readonly SshHost[]): boolean {
-  const port = entry.port ?? DEFAULT_SSH_PORT;
-  const user = entry.user ?? null;
-  return hosts.some(
-    (host) =>
-      host.name === entry.name || (host.host === entry.host && host.port === port && (host.user ?? null) === user),
-  );
+/** Match either the name or the complete destination, including the default SSH port. */
+export function registeredSshHosts(hosts: readonly SshHost[]) {
+  const destination = ({ host, port, user }: SshHost | DiscoveredSshHost) =>
+    JSON.stringify([host, port ?? DEFAULT_SSH_PORT, user ?? null]);
+  const names = new Set(hosts.map(host => host.name));
+  const destinations = new Set(hosts.map(destination));
+  return (entry: DiscoveredSshHost) => names.has(entry.name) || destinations.has(destination(entry));
 }
 
 export function discoveredToInput(entry: DiscoveredSshHost): SshHostInput {

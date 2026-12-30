@@ -38,8 +38,7 @@ function diskChoices(disks: VmPhysicalDisk[]) {
 export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTargetChanged, onClose, onStart }: VmPhysicalDiskDialogProps) {
   const api = useApi();
   const formId = useId();
-  const [attempt, setAttempt] = useState(0);
-  const inventory = useResource(String(attempt), async (signal) => {
+  const inventory = useResource(nvme ? "nvme" : "disks", async (signal) => {
     try {
       if (nvme) return { ...await api.listVmNvmeControllers(target, signal), disks: [], unmapped_controllers: [] };
       return { multi: true, controllers: [], ...await api.listVmPhysicalDisks(target, signal) };
@@ -47,7 +46,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
       if (!signal.aborted && caught instanceof ApiError && caught.code === "environment_changed") onTargetChanged();
       throw caught;
     }
-  });
+  }, { reloadMode: "clear" });
   const [ids, setIds] = useState<string[]>([]);
   const win11 = nvme && machine.guest === "windows-11";
   const [accepted, setAccepted] = useState(false);
@@ -86,7 +85,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   function refresh() {
     setIds([]);
     attachment.reset();
-    setAttempt((current) => current + 1);
+    inventory.reload();
   }
 
   function submit(event: FormEvent<HTMLFormElement>) {

@@ -10,7 +10,7 @@ export function ArtifactsProvider({ projectId, children }: { projectId: string |
   const api = useApi();
   const artifacts = useResource(projectId === null ? null : `artifacts:${projectId}`, (signal) =>
     projectId === null ? Promise.resolve([]) : api.listArtifacts(projectId, signal),
-    { showReload: true },
+    { reloadMode: "loading" },
   );
   const { reload } = artifacts;
   useStudioEvents(["artifacts_changed"], (event) => {

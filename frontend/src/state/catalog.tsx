@@ -51,10 +51,13 @@ export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap;
   useStudioEvents(["environments_changed"], environments.reload);
 
   const { reload: reloadEnvironments } = environments;
-  const refreshEnvironments = useCallback(async () => {
-    await api.listEnvironments({ refresh: true });
-    // The server also announces `environments_changed`; reloading here covers a dropped events socket.
-    reloadEnvironments();
+  const detecting = useRef<Promise<void> | null>(null);
+  const refreshEnvironments = useCallback(() => {
+    // Reload after detection even if the socket missed environments_changed.
+    detecting.current ??= api.listEnvironments({ refresh: true })
+      .then(reloadEnvironments)
+      .finally(() => { detecting.current = null; });
+    return detecting.current;
   }, [api, reloadEnvironments]);
 
   const value = useMemo(
@@ -82,6 +85,14 @@ export function useBootstrap(): Bootstrap {
 
 export function useEnvironments(): EnvironmentCatalog {
   return useCatalog(EnvironmentsContext);
+}
+
+export function usePosixSshHosts() {
+  const api = useApi();
+  return useResource("posix-ssh", async signal => {
+    const hosts = await api.listSshHosts(signal);
+    return new Set(hosts.filter(host => host.remote_shell === "posix").map(host => `ssh:${host.id}`));
+  });
 }
 
 export function useRefreshEnvironments(): () => Promise<void> {

@@ -4,11 +4,11 @@ import { createPortal } from "react-dom";
 import type { AgentProvider, Workspace } from "../../api";
 import type { DbSource } from "../../api/studio";
 import { isBusy, type AgentActivity } from "../../state/agentActivity";
-import { scheduleRead } from "../../state/startRead";
+import { startRead } from "../../state/startRead";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat, type AgentChatProps, type ColumnCandidates } from "../agent/AgentChat";
 import { StudioAgentPanel, StudioDraftProvider } from "../agent/StudioAgentPanel";
-import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
+import { useStudioAgentPicker, type StudioAgentPickerProps, type StudioAgentTarget } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
@@ -21,7 +21,7 @@ import { StudioDock } from "../ui/StudioDock";
 import { DbSchemaPanel } from "./DbSchemaPanel";
 import { dbEngineName, DbSourceDialog, DbSourceEditor } from "./DbSourceDialog";
 import { DbSqlEditor, useDbNames } from "./DbSqlEditor";
-import { useDbOperations, type DbSelection } from "./useDbOperations";
+import { useDbOperations } from "./useDbOperations";
 import { useDbRecovery } from "./useDbRecovery";
 import { DbTabs, useDbTabs } from "./DbTabs";
 import "./DbWorkspace.css";
@@ -67,25 +67,18 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
   const [error, setError] = useState<unknown>(null);
   const [dialog, setDialog] = useState<"register" | "edit" | null>(null);
   const [removing, setRemoving] = useState<DbSource | null>(null);
-  const [pinned, setPinned] = useState<DbSelection | null>(null);
-  const lockedRef = useRef(false);
-  const request = useRef<AbortController | null>(null);
+  const cancelRead = useRef<(() => void) | null>(null);
   const listed = useRef(false);
   const [attachments, setAttachments] = useState<Record<string, string[]>>({});
-  const chatWorkspace = pinned?.workspace ?? workspace ?? standalone;
-  const key = workspaceKey(chatWorkspace);
   const source = sources.find(({ id }) => id === sourceId);
-  const locked = pinned !== null;
   const changingSource = loading || dialog !== null || removing !== null;
   const agentActive = active && agentVisible;
-  const scope = source ? JSON.stringify([key, source.id]) : null;
-  const { provider, pickerProps } = useStudioAgentPicker({
-    scope,
-    visible: agentActive,
-    locked: locked || changingSource,
-    operationLocked: lockedRef,
-    pinnedProvider: pinned?.provider,
+  const { provider, pickerProps, scope, pinned, lockedRef, reportLock } = useStudioAgentPicker({
+    workspace: workspace ?? standalone, targetId: source?.id, visible: agentActive, disabled: changingSource,
   });
+  const chatWorkspace = pinned?.workspace ?? workspace ?? standalone;
+  const key = workspaceKey(chatWorkspace);
+  const locked = pinned !== null;
   const labels = useMemo(() => sourceLabels(sources), [sources]);
   const label = labels.get(sourceId);
   const ready = source && source.credential_status !== "missing";
@@ -107,40 +100,35 @@ export function DbWorkspace({ workspace, active, agentHost, agentVisible }: DbWo
     setDialog(null);
   }
 
-  const reportLock = useCallback((target: DbSelection | null) => {
-    lockedRef.current = target !== null;
-    setPinned(target);
-  }, []);
-
-  const refresh = useCallback(async () => {
-    if (lockedRef.current || request.current) return;
-    const controller = new AbortController();
-    request.current = controller;
+  const refresh = useCallback(() => {
+    if (lockedRef.current || cancelRead.current) return;
     setLoading(true);
     setError(null);
-    try {
-      const next = await api.listDbSources(controller.signal);
-      if (controller.signal.aborted || lockedRef.current) return;
-      setSources(next);
-      setSourceId((previous) => next.some(({ id }) => id === previous) ? previous : "");
-    } catch (failure) {
-      if (!controller.signal.aborted) setError(failure);
-    } finally {
-      if (request.current === controller) request.current = null;
-      if (!controller.signal.aborted) setLoading(false);
+    function finish() {
+      cancelRead.current = null;
+      setLoading(false);
     }
-  }, [api]);
+    cancelRead.current = startRead(
+      signal => api.listDbSources(signal),
+      next => {
+        finish();
+        if (lockedRef.current) return;
+        setSources(next);
+        setSourceId(previous => next.some(({ id }) => id === previous) ? previous : "");
+      },
+      failure => { finish(); setError(failure); },
+    );
+  }, [api, lockedRef]);
 
+  // Keep the source list and its pending request across Studio switches.
   useEffect(() => {
     if (!active || listed.current) return;
-    return scheduleRead(() => {
-      listed.current = true;
-      void refresh();
-    });
+    listed.current = true;
+    refresh();
   }, [active, refresh]);
   useEffect(() => () => {
-    request.current?.abort();
-    request.current = null;
+    cancelRead.current?.();
+    cancelRead.current = null;
     listed.current = false;
   }, []);
 
@@ -221,7 +209,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
   pickerProps: StudioAgentPickerProps;
   sourceChanging: boolean;
   onScope: (updated: DbSource) => void;
-  reportLock: (target: DbSelection | null) => void;
+  reportLock: (target: StudioAgentTarget | null) => void;
   markdown: string[];
   onMarkdownChange: (paths: string[]) => void;
   history: DbHistoryItem[];

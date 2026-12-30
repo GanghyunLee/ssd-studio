@@ -1,5 +1,5 @@
 import { Download, KeyRound, KeySquare, Pencil, Plus, RotateCw, Server, Trash, X } from "lucide-react";
-import { useLayoutEffect, useRef, useState, type RefObject } from "react";
+import { useLayoutEffect, useMemo, useRef, useState, type ReactNode, type RefObject } from "react";
 import {
   errorMessage,
   type DiscoveredSshHost,
@@ -14,11 +14,11 @@ import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { Field, TextField } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { SettingsFormActions, SettingsHeader, SettingsListStatus, useDevStudio } from "./settingsCommon";
+import { SettingsFormActions, SettingsHeader, SettingsListStatus, SettingsRow, useDevStudio } from "./settingsCommon";
 import {
   discoveredToInput,
   formValuesFromHost,
-  isDiscoveredRegistered,
+  registeredSshHosts,
   REMOTE_SHELL_LABELS,
   sshDestination,
   toSshHostInput,
@@ -140,43 +140,27 @@ export function SshHostsSettings({
                 />
               </li>
             ) : (
-              <li key={host.id} className="ss-settings-row">
-                <div className="ss-settings-row__main">
-                  <div className="ss-settings-row__title">
-                    <span className="ss-truncate">{host.name}</span>
-                    <Badge tone="neutral">{REMOTE_SHELL_LABELS[host.remote_shell]}</Badge>
-                  </div>
-                  <div className="ss-settings-row__meta ss-mono ss-truncate" title={sshDestination(host)}>
-                    {sshDestination(host)}
-                  </div>
-                  {host.identity_file && (
-                    <div className="ss-settings-row__meta ss-truncate" title={host.identity_file}>
-                      <KeyRound size={11} aria-hidden /> <span className="ss-mono">{host.identity_file}</span>
-                    </div>
-                  )}
-                </div>
-                <div className="ss-settings-row__actions">
-                  {host.password_saved && <IconButton
-                    size="sm"
-                    label={`${host.name} 저장된 비밀번호 지우기`}
-                    icon={<KeySquare size={13} aria-hidden />}
-                    onClick={() => setForgetting(host)}
-                  />}
-                  <IconButton
-                    size="sm"
-                    label={`${host.name} 편집`}
-                    icon={<Pencil size={13} aria-hidden />}
-                    onClick={() => setEditing({ mode: "edit", hostId: host.id })}
-                  />
-                  <IconButton
-                    size="sm"
-                    tone="danger"
-                    label={`${host.name} 삭제`}
-                    icon={<Trash size={13} aria-hidden />}
-                    onClick={() => setDeleting(host)}
-                  />
-                </div>
-              </li>
+              <HostRow key={host.id} host={host}>
+                {host.password_saved && <IconButton
+                  size="sm"
+                  label={`${host.name} 저장된 비밀번호 지우기`}
+                  icon={<KeySquare size={13} aria-hidden />}
+                  onClick={() => setForgetting(host)}
+                />}
+                <IconButton
+                  size="sm"
+                  label={`${host.name} 편집`}
+                  icon={<Pencil size={13} aria-hidden />}
+                  onClick={() => setEditing({ mode: "edit", hostId: host.id })}
+                />
+                <IconButton
+                  size="sm"
+                  tone="danger"
+                  label={`${host.name} 삭제`}
+                  icon={<Trash size={13} aria-hidden />}
+                  onClick={() => setDeleting(host)}
+                />
+              </HostRow>
             ),
           )}
         </ul>
@@ -282,6 +266,27 @@ function SshHostForm({ initial, nameRef, onCancel, onSubmit }: SshHostFormProps)
   );
 }
 
+function HostRow({ host, children, error }: {
+  host: SshHost | DiscoveredSshHost;
+  children: ReactNode;
+  error?: unknown;
+}) {
+  const destination = sshDestination(host);
+  const registered = "remote_shell" in host;
+  return <SettingsRow title={host.name} actions={children}
+    badge={registered && <Badge tone="neutral">{REMOTE_SHELL_LABELS[host.remote_shell]}</Badge>}>
+    <div className="ss-settings-row__meta ss-mono ss-truncate"
+      title={registered ? destination : "별칭으로 등록해 ssh가 ~/.ssh/config의 설정(ProxyJump 등)을 그대로 씁니다"}>
+      {destination}
+      {!registered && host.hostname && host.hostname !== host.host && ` → ${host.hostname}`}
+    </div>
+    {host.identity_file && <div className="ss-settings-row__meta ss-truncate" title={host.identity_file}>
+      <KeyRound size={11} aria-hidden /> <span className="ss-mono">{host.identity_file}</span>
+    </div>}
+    {error != null && <p className="ss-field__error" role="alert">{errorMessage(error)}</p>}
+  </SettingsRow>;
+}
+
 interface DiscoveredHostsProps {
   registered: readonly SshHost[];
   onAdded: () => void;
@@ -312,6 +317,7 @@ function DiscoveredHosts({ registered, onAdded, onClose }: DiscoveredHostsProps)
     }
   }
 
+  const isRegistered = useMemo(() => registeredSshHosts(registered), [registered]);
   const entries = discovered.data ?? [];
 
   return (
@@ -337,50 +343,24 @@ function DiscoveredHosts({ registered, onAdded, onClose }: DiscoveredHostsProps)
         <ul className="ss-settings-list">
           {entries.map((entry, index) => {
             const key = discoveredKey(entry, index);
-            const isRegistered = isDiscoveredRegistered(entry, registered);
-            const error = errors[key];
             return (
-              <li key={key} className="ss-settings-row">
-                <div className="ss-settings-row__main">
-                  <div className="ss-settings-row__title">
-                    <span className="ss-truncate">{entry.name}</span>
-                  </div>
-                  <div
-                    className="ss-settings-row__meta ss-mono ss-truncate"
-                    title="별칭으로 등록해 ssh가 ~/.ssh/config의 설정(ProxyJump 등)을 그대로 씁니다"
+              <HostRow key={key} host={entry} error={errors[key]}>
+                {isRegistered(entry) ? (
+                  <Badge tone="subtle">등록됨</Badge>
+                ) : (
+                  <Button
+                    size="sm"
+                    variant="secondary"
+                    icon={<Plus size={12} aria-hidden />}
+                    busy={adding === key}
+                    disabled={adding !== null && adding !== key}
+                    aria-label={`${entry.name} 추가`}
+                    onClick={() => void add(entry, key)}
                   >
-                    {sshDestination(entry)}
-                    {entry.hostname && entry.hostname !== entry.host && ` → ${entry.hostname}`}
-                  </div>
-                  {entry.identity_file && (
-                    <div className="ss-settings-row__meta ss-truncate" title={entry.identity_file}>
-                      <KeyRound size={11} aria-hidden /> <span className="ss-mono">{entry.identity_file}</span>
-                    </div>
-                  )}
-                  {error !== null && error !== undefined && (
-                    <p className="ss-field__error" role="alert">
-                      {errorMessage(error)}
-                    </p>
-                  )}
-                </div>
-                <div className="ss-settings-row__actions">
-                  {isRegistered ? (
-                    <Badge tone="subtle">등록됨</Badge>
-                  ) : (
-                    <Button
-                      size="sm"
-                      variant="secondary"
-                      icon={<Plus size={12} aria-hidden />}
-                      busy={adding === key}
-                      disabled={adding !== null && adding !== key}
-                      aria-label={`${entry.name} 추가`}
-                      onClick={() => void add(entry, key)}
-                    >
-                      추가
-                    </Button>
-                  )}
-                </div>
-              </li>
+                    추가
+                  </Button>
+                )}
+              </HostRow>
             );
           })}
         </ul>

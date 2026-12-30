@@ -1,7 +1,6 @@
 import { useId, useState } from "react";
 import type { Artifact, ArtifactDeployInput, ArtifactDeployResult, ArtifactDeployment, Environment, Workspace } from "../../api";
-import { useApi } from "../../state/StudioContext";
-import { useResource } from "../../state/useResource";
+import { usePosixSshHosts } from "../../state/catalog";
 import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { Field } from "../ui/Field";
@@ -55,8 +54,7 @@ export function DeployArtifactDialog({
   onDeploy: (artifact: Artifact, input: ArtifactDeployInput) => Promise<ArtifactDeployResult>;
   onClose: () => void;
 }) {
-  const api = useApi();
-  const sshHosts = useResource("deployment-ssh-hosts", api.listSshHosts);
+  const sshHosts = usePosixSshHosts();
   const [artifactId, setArtifactId] = useState(artifacts[0]?.id ?? "");
   const [selected, setSelected] = useState<Environment>();
   const [path, setPath] = useState("");
@@ -66,9 +64,7 @@ export function DeployArtifactDialog({
   const formId = useId();
   const artifact = artifacts.find(({ id }) => id === artifactId);
   const targets = environments.filter((environment) =>
-    environment.available && (environment.kind === "wsl" || sshHosts.data?.some(
-      (host) => environment.id === `ssh:${host.id}` && host.remote_shell === "posix",
-    )),
+    environment.available && (environment.kind === "wsl" || sshHosts.data?.has(environment.id)),
   );
   const target = targets.find((item) => item.id === selected?.id && item.connection_version === selected.connection_version);
 

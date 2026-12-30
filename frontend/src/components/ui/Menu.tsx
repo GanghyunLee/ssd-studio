@@ -1,5 +1,6 @@
 import {
   useEffect,
+  useEffectEvent,
   useId,
   useLayoutEffect,
   useRef,
@@ -147,10 +148,7 @@ interface MenuPopoverProps {
 export function MenuPopover({ id, label, anchor, point, sections, align, emptyText, onClose }: MenuPopoverProps) {
   const menuRef = useRef<HTMLDivElement>(null);
   const [position, setPosition] = useState<{ top: number; left: number } | null>(null);
-  const onCloseRef = useRef(onClose);
-  useEffect(() => {
-    onCloseRef.current = onClose;
-  });
+  const dismiss = useEffectEvent(() => onClose(false));
 
   useLayoutEffect(() => {
     const trigger = anchor.current;
@@ -179,16 +177,13 @@ export function MenuPopover({ id, label, anchor, point, sections, align, emptyTe
     function handlePointer(event: MouseEvent) {
       const target = event.target as Node;
       if (menuRef.current?.contains(target) || anchor.current?.contains(target)) return;
-      onCloseRef.current(false);
-    }
-    function handleResize() {
-      onCloseRef.current(false);
+      dismiss();
     }
     document.addEventListener("mousedown", handlePointer);
-    window.addEventListener("resize", handleResize);
+    window.addEventListener("resize", dismiss);
     return () => {
       document.removeEventListener("mousedown", handlePointer);
-      window.removeEventListener("resize", handleResize);
+      window.removeEventListener("resize", dismiss);
     };
   }, [anchor]);
 

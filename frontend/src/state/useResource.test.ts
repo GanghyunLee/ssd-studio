@@ -24,3 +24,20 @@ it("skips discarded StrictMode reads and ignores responses from an old key", asy
   await act(async () => finish("stale"));
   expect(result.current.data).toBe("new");
 });
+
+it.each(["background", "loading", "clear"] as const)("handles %s reloads through failure", async reloadMode => {
+  let reject!: (error: Error) => void;
+  const load = vi.fn().mockResolvedValueOnce("old").mockImplementationOnce(() =>
+    new Promise((_, fail) => { reject = fail; }));
+  const { result } = renderHook(() => useResource("inventory", load, { reloadMode }));
+  await act(async () => {});
+  expect(result.current.data).toBe("old");
+  await act(async () => result.current.reload());
+  expect(result.current.status).toBe(reloadMode === "background" ? "ready" : "loading");
+  expect(result.current.data).toBe(reloadMode === "clear" ? undefined : "old");
+  const error = new Error("offline");
+  await act(async () => reject(error));
+  expect(result.current.error).toBe(error);
+  expect(result.current.status).toBe(reloadMode === "clear" ? "error" : "ready");
+  expect(result.current.data).toBe(reloadMode === "clear" ? undefined : "old");
+});

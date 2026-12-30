@@ -7,12 +7,13 @@ import { isBusy, type AgentActivity } from "../../state/agentActivity";
 import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat } from "../agent/AgentChat";
 import { StudioAgentPanel, StudioDraftProvider } from "../agent/StudioAgentPanel";
-import { useStudioAgentPicker, type StudioAgentPickerProps } from "../agent/useStudioAgentPicker";
+import { useStudioAgentPicker, type StudioAgentPickerProps, type StudioAgentTarget } from "../agent/useStudioAgentPicker";
 import { Button } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission } from "./excelApproval";
 import { errorText, useExcelHistory, type ResultTab } from "./useExcelHistory";
+import { useExcelUndo } from "./useExcelUndo";
 import { ExcelResults } from "./ExcelResults";
 import { ExcelExplorer, type AppliedScope } from "./ExcelExplorer";
 import { StudioDock } from "../ui/StudioDock";
@@ -50,99 +51,24 @@ interface ExcelWorkspaceProps {
   agentVisible: boolean;
 }
 
-interface ExcelAgentTarget {
-  workspace: Workspace;
-  provider: AgentProvider;
-}
-
 export function ExcelWorkspace({
   workspace, active, agentHost, agentVisible,
 }: ExcelWorkspaceProps) {
-  const { api } = useStudioDeps();
   const [applied, setApplied] = useState<AppliedScope | null>(null);
   const [applying, setApplying] = useState(false);
   const book = applied?.book;
   const bookId = book?.id ?? "";
   const [referencing, setReferencing] = useState(false);
   const [agentBody, setAgentBody] = useState<HTMLDivElement | null>(null);
-  const [undoing, setUndoing] = useState(false);
   const [undoDialog, setUndoDialog] = useState<ExcelUndoInfo | null>(null);
-  const [lastUndone, setLastUndone] = useState<ExcelUndoInfo | null>(null);
-  const [undoError, setUndoError] = useState<{ bookId: string; message: string } | null>(null);
-  const [undoStatus, setUndoStatus] = useState<{ bookId: string; value: ExcelUndoInfo | null; error?: string } | null>(null);
-  const undoRequest = useRef<AbortController | null>(null);
-  const currentBookId = useRef(bookId);
-  const [pinned, setPinned] = useState<ExcelAgentTarget | null>(null);
-  const busy = pinned !== null;
-  const busyRef = useRef(false);
-  const undo = undoStatus?.bookId === bookId ? undoStatus.value : null;
-  const chatWorkspace = pinned?.workspace ?? workspace;
-  const scope = chatWorkspace && book ? JSON.stringify([chatWorkspace.project_id, chatWorkspace.id, book.id]) : null;
+  const { undo, undoing, undoChange, refreshUndo, updateUndo, lastUndoneId, undoError, statusError, clearUndoError } =
+    useExcelUndo(bookId, active);
   const agentActive = active && agentVisible;
-  const { provider, pickerProps } = useStudioAgentPicker({
-    scope,
-    visible: agentActive,
-    locked: busy || undoing || applying,
-    operationLocked: busyRef,
-    pinnedProvider: pinned?.provider,
+  const { provider, pickerProps, pinned, scope, lockedRef, reportLock } = useStudioAgentPicker({
+    workspace, targetId: book?.id, visible: agentActive, disabled: undoing || applying,
   });
-  const reportBusy = useCallback((target: ExcelAgentTarget | null) => {
-    busyRef.current = target !== null;
-    setPinned(target);
-  }, []);
-
-  useLayoutEffect(() => {
-    currentBookId.current = bookId;
-  }, [bookId]);
-
-  const refreshUndo = useCallback(async (targetBookId: string) => {
-    if (currentBookId.current !== targetBookId) return null;
-    undoRequest.current?.abort();
-    const controller = new AbortController();
-    undoRequest.current = controller;
-    setUndoStatus(null);
-    try {
-      const { undo: latest } = await api.getExcelUndo(targetBookId, controller.signal);
-      if (controller.signal.aborted || currentBookId.current !== targetBookId) return null;
-      const value = latest?.book_id === targetBookId ? latest : null;
-      setUndoStatus({ bookId: targetBookId, value });
-      return value;
-    } catch (failure) {
-      if (!controller.signal.aborted && currentBookId.current === targetBookId) {
-        setUndoStatus({ bookId: targetBookId, value: null, error: errorText(failure) });
-      }
-      return null;
-    }
-  }, [api]);
-
-  const updateUndo = useCallback((targetBookId: string, latest: ExcelUndoInfo | null) => {
-    if (currentBookId.current !== targetBookId) return;
-    undoRequest.current?.abort();
-    setUndoStatus({ bookId: targetBookId, value: latest?.book_id === targetBookId ? latest : null });
-    setUndoError((current) => current?.bookId === targetBookId ? null : current);
-  }, []);
-
-  useEffect(() => {
-    if (!bookId || !active) return;
-    void refreshUndo(bookId);
-    return () => undoRequest.current?.abort();
-  }, [active, bookId, refreshUndo]);
-
-  async function undoChange(target: ExcelUndoInfo) {
-    if (undoing || busyRef.current || target.book_id !== bookId || target.undo_id !== undo?.undo_id) return;
-    setUndoing(true);
-    setUndoError(null);
-    try {
-      const { undo: next } = await api.undoExcelChange(bookId, target.undo_id);
-      updateUndo(bookId, next);
-      setLastUndone(target);
-    } catch (failure) {
-      setUndoError({ bookId, message: errorText(failure) });
-      await refreshUndo(bookId);
-    } finally {
-      setUndoing(false);
-    }
-  }
+  const busy = pinned !== null;
+  const chatWorkspace = pinned?.workspace ?? workspace;
 
   return (
     <div className="ss-excel">
@@ -150,9 +76,9 @@ export function ExcelWorkspace({
         <ExcelExplorer visible={active && expanded} locked={busy || undoing || !!undoDialog}
           applied={applied} referencing={referencing} onApplying={setApplying}
           onApply={(next) => {
-            if (busyRef.current || undoing) throw new Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
+            if (lockedRef.current || undoing) throw new Error("진행 중인 작업이 끝난 뒤 다시 시도하세요.");
             setApplied(next);
-            setUndoError(null);
+            clearUndoError();
           }} />}>
         <div className="ss-excel__main">
           {applied && <div className="ss-excel__header-selection">
@@ -175,10 +101,10 @@ export function ExcelWorkspace({
               <Button size="sm" disabled={busy || undoing || applying} onClick={() => setUndoDialog(undo)}>최근 변경 되돌리기</Button>
             </div>
           )}
-          {undoError?.bookId === bookId && <InlineError error={new Error(undoError.message)} />}
-          {book && undoStatus?.bookId === bookId && undoStatus.error && (
+          {undoError !== undefined && <InlineError error={new Error(undoError)} />}
+          {book && statusError && (
             <div className="ss-excel__undo">
-              <InlineError error={new Error(undoStatus.error)} />
+              <InlineError error={new Error(statusError)} />
               <Button size="sm" disabled={busy || undoing || applying} onClick={() => void refreshUndo(book.id)}>되돌리기 기록 다시 확인</Button>
             </div>
           )}
@@ -186,7 +112,7 @@ export function ExcelWorkspace({
             <ConfirmDialog tone="danger" title="Excel 변경 되돌리기 확인" confirmLabel="되돌리기"
               message={<ExcelChangeDetails book={book.name} sheet={undoDialog.sheet}
                 action={`${excelActionLabels[undoDialog.action]} 되돌리기`} />}
-              onConfirm={() => undoChange(undoDialog)} onClose={() => setUndoDialog(null)}>
+              onConfirm={() => lockedRef.current ? undefined : undoChange(undoDialog)} onClose={() => setUndoDialog(null)}>
               {undoDialog.action === "chart" && <p>차트에 직접 적용한 서식도 차트와 함께 제거될 수 있습니다.</p>}
             </ConfirmDialog>
           )}
@@ -213,10 +139,10 @@ export function ExcelWorkspace({
               <ExcelConversation key={JSON.stringify([scope, provider.id, applied.id])}
                 workspace={chatWorkspace} book={book} provider={provider} active={agentActive}
                 studioVisible={active}
-                agentHost={agentBody} onBusyChange={reportBusy} updatingBook={undoing || applying}
+                agentHost={agentBody} onBusyChange={reportLock} updatingBook={undoing || applying}
                 pickerProps={pickerProps}
                 applied={applied} onReferenceChange={setReferencing}
-                lastUndoneId={lastUndone?.book_id === book.id ? lastUndone.result_id : undefined}
+                lastUndoneId={lastUndoneId}
                 refreshUndo={refreshUndo} updateUndo={updateUndo} />
             )}
           </StudioDraftProvider>
@@ -240,7 +166,7 @@ function ExcelConversation({
   active: boolean;
   studioVisible: boolean;
   agentHost: HTMLElement;
-  onBusyChange: (target: ExcelAgentTarget | null) => void;
+  onBusyChange: (target: StudioAgentTarget | null) => void;
   updatingBook: boolean;
   applied: AppliedScope;
   onReferenceChange: (active: boolean) => void;
@@ -266,8 +192,8 @@ function ExcelConversation({
     return () => onReferenceChange(false);
   }, [history.sourceId, onReferenceChange]);
   const [runningRun, setRunningRun] = useState(false);
-  const [verifyingChange, setVerifyingChange] = useState(false);
-  const [inserting, setInserting] = useState<string | null>(null);
+  const [change, setChange] = useState<"verifying" | { resultId: string } | null>(null);
+  const inserting = change === "verifying" ? undefined : change?.resultId;
   const [confirming, setConfirming] = useState<{ runId: string; result: ExcelResultRecord } | null>(null);
   const mounted = useRef(false);
   const initialWorkspace = useRef(workspace);
@@ -360,12 +286,11 @@ function ExcelConversation({
     let posted = false;
     try {
       if (validate) {
-        setVerifyingChange(true);
+        setChange("verifying");
         if (!await validate()) return;
-        setVerifyingChange(false);
       }
       posted = true;
-      setInserting(resultId);
+      setChange({ resultId });
       const response = await execute();
       updateUndo(book.id, response.undo);
       applied = true;
@@ -375,8 +300,7 @@ function ExcelConversation({
       if (!applied) error = `${errorText(failure)} Excel 상태를 확인한 후 새 미리보기를 요청하세요.`;
     } finally {
       mutating.current = false;
-      setVerifyingChange(false);
-      setInserting(null);
+      setChange(null);
       if (mounted.current) {
         if (posted) setHistory((current) => ({
           ...current,
@@ -427,7 +351,7 @@ function ExcelConversation({
           <label>
             Excel 변경 권한
             <select className="ss-select" aria-label="Excel 변경 권한" value={permission}
-              disabled={runningRun || verifyingChange || inserting !== null || updatingBook}
+              disabled={runningRun || change !== null || updatingBook}
               onChange={(event) => setPermission(event.target.value === "auto" ? "auto" : "manual")}>
               <option value="manual">기본 승인</option>
               <option value="auto">모두 허용</option>
@@ -472,7 +396,7 @@ function ExcelConversation({
       {history.tabs.map((tab) => {
         const { result, applied = false, undone = false } = tab;
         const inactive = tab !== selected;
-        const blocked = inserting !== null || runningRun || tab.pending || verifyingChange || updatingBook;
+        const blocked = change !== null || runningRun || tab.pending || updatingBook;
         return (
           <section key={tab.runId} id={panelId(tab)} role="tabpanel" aria-labelledby={tabId(tab)}
             className="ss-excel__result-panel" hidden={inactive} inert={inactive}>
@@ -512,7 +436,7 @@ function ExcelConversation({
             )}
             <ExcelResults result={result ?? null} loadPage={api.getExcelPage} onInsert={() => confirmResult(tab)}
               disabled={blocked || !!tab.error || !!tab.changeError || !result?.sheet}
-              inserting={inserting !== null && inserting === result?.id}
+              inserting={inserting !== undefined && inserting === result?.id}
               inserted={applied} undone={undone} />
           </section>
         );
@@ -524,7 +448,7 @@ function ExcelConversation({
           activeTerminal={null} onActivity={onActivity}
           {...pickerProps}
           excel={{ bookId: book.id, sourceId: history.sourceId, scopeId: applied.id, shareValues,
-            updating: !!confirming || verifyingChange || inserting !== null || updatingBook,
+            updating: !!confirming || change !== null || updatingBook,
             permission, onResult: getResult, onAutoApprove: autoApprove }} />,
         agentHost,
       )}

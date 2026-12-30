@@ -17,6 +17,9 @@ it("lists local, WSL and SSH environments without role settings", async () => {
     routes: { "GET /api/studio/environments": [environmentFixture(), wsl, ssh] },
   });
   expect(await screen.findByText("wsl:Ubuntu")).toBeInTheDocument();
+  expect(screen.getByText("Ubuntu")).toBeInTheDocument();
+  expect(screen.getByText("lab · qa@10.0.0.5")).toBeInTheDocument();
+  expect(screen.queryByText("lab")).not.toBeInTheDocument();
   expect(screen.getByText("ssh:lab")).toBeInTheDocument();
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
 });
