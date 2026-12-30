@@ -27,7 +27,7 @@ class DeviceOp:
     reason: str
     """한국어 한 줄 사유."""
     targets: tuple[str, ...] = ()
-    """식별한 대상(정규화하지 않은 리터럴. 형태는 `ssd_studio.safety.rules` 참고)."""
+    """식별한 대상(정규화하지 않은 리터럴. 형태는 `ssd_studio.safety.rule_inputs` 참고)."""
     target_unknown: bool = False
     """대상 자리 중 값을 모르는 것이 있다(변수, 외부 스크립트, 파이프 입력 등)."""
     argument_only: bool = False

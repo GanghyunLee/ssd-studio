@@ -39,18 +39,18 @@ from ssd_studio.safety.hops import (
 )
 from ssd_studio.safety.lexer import UNKNOWN, Command, Context, Lexer, Word, literal, prepare
 from ssd_studio.safety.risk import CommandRisk, DeviceOp, Hop, undecidable
-from ssd_studio.safety.rules import (
+from ssd_studio.safety.rule_inputs import (
     Call,
-    check,
     device_name,
     device_prefix,
     is_device,
     is_sysfs,
-    ps_targets,
     resolve_cwd,
     stdin_text,
     sysfs_write,
 )
+from ssd_studio.safety.rule_windows import ps_targets
+from ssd_studio.safety.rules import check
 
 logger = logging.getLogger(__name__)
 

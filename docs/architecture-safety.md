@@ -90,7 +90,8 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
 - 셸 3종의 따옴표·heredoc·here-string·주석·명령 자리·리디렉션을 가린다. 따옴표 안의 글은 데이터다.
 - 같은 입력 안의 대입·`for`·배열·중괄호 펼침, PS `foreach`·`ForEach-Object`, cmd `set`·`for`로 값을 추적한다. 같은 입력에서 만든 작업 파일·diskpart 스크립트를 따라간다.
 - 앞머리(`sudo`, `doas`, `timeout`, `env`, `nice`, `ionice`, `time`, `nohup`, `taskset`, `numactl`, `stdbuf`, `chrt`, `sshpass`)를 건너 명령 자리를 찾는다. 짧은 옵션 묶음은 왼쪽부터 읽어, 값을 받는 글자가 나오면 남은 글자를 그 값으로 본다(`sudo -Euroot`, `sshpass -vfpasswd`, `xargs -0I%`). 명령 문자열을 실행하는 래퍼(`sh -c`, `su -c`, `wsl -e`·`--`, `cmd /c`, `start`, `powershell -Command`·`-EncodedCommand`·표준 입력, `Start-Process`, `find -exec`, `xargs`·`parallel`, 리터럴이 붙은 `eval`·`iex`, ssh·컨테이너)는 안쪽을 다시 읽는다.
-- 알려진 도구 규칙은 `safety/rules.py`에 있다(nvme-cli 하위 명령·플러그인 표, dd, fio, 파티션·파일시스템·RAID·LVM·암호화 도구, hdparm, sg3_utils, sysfs, diskpart, Storage cmdlet, format·chkdsk·cipher, diskspd 등). 사례는 [safety-must-catch.md](safety-must-catch.md) A절이다.
+- `commands.py`가 명령 자리를 찾고 `rule_inputs.py`의 `Call`에 인수와 셸 문맥을 담는다. 장치 경로와 표준 입력 해석은 이 모듈에서 공유한다. 허용 디스크와의 포함 관계는 [§7.3](#73-같은-장치-판정-covers)에서 따로 판정한다.
+- `rules.py`는 정확한 이름, 파일시스템 도구 패턴, 미등록 명령 순으로 규칙을 찾고 도구별 도움말 예외를 적용한다. 등록된 규칙이 조회로 판단하면 미등록 명령 규칙을 다시 적용하지 않는다. NVMe는 `rule_nvme.py`, 파일 쓰기와 파일시스템은 `rule_files.py`, 블록·파티션·스토리지 관리는 `rule_block.py`, Windows는 `rule_windows.py`에 둔다.
 - 규칙이 없는 명령(스크립트, 경로로 실행한 프로그램, `python`·`bash`·`pytest` 같은 실행기)이 장치 경로 인수(`--dev=` 값 포함)를 받으면 그 경로를 대상으로 잡는다(must-catch A66). 흔한 조회 명령(`rules._READ_ONLY`), PS 조회 동사(`Get-`, `Test-`, `Select-` 등), 같은 입력에서 정의한 함수는 예외다.
 
 **hop.**
