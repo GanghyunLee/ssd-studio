@@ -384,6 +384,7 @@ class AgentApp:
     workspace_paths: dict[Path, Path] = field(default_factory=dict)
     registration: Workspace | None = None
     worktree_runs: WorktreeRuns | None = None
+    project_id: str | None = None
 
     def workspace_changed(self) -> bool:
         try:
@@ -430,10 +431,19 @@ class AgentHub:
         self.terminal_inputs = terminal_inputs if terminal_inputs is not None else TerminalInputs()
         # 주소로 찾는 캐시. `_live`에는 캐시에서 빠져 닫히는 중인 앱도 남는다(`aclose`가 기다린다).
         self._apps: OrderedDict[tuple[str, str], AgentApp] = OrderedDict()
+        self._completed: OrderedDict[
+            tuple[str, str, str], tuple[tuple[object, ...], str, tuple[WorktreeRun, ...]]
+        ] = OrderedDict()
         self._live: set[AgentApp] = set()
         self._closed = False
 
-    async def acquire(self, workspace_id: str, provider_id: str) -> AgentApp:
+    async def acquire(
+        self,
+        workspace_id: str,
+        provider_id: str,
+        *,
+        project_id: str | None = None,
+    ) -> AgentApp:
         """요청을 넘길 앱을 돌려준다. 다 쓰면 `release`를 부른다.
 
         없는 Provider·Workspace는 `NotFoundError`, 쓸 수 없는 Provider는 `UnavailableError`다.
@@ -442,6 +452,12 @@ class AgentHub:
             raise UnavailableError("에이전트 서비스가 종료됐다.", code="service_closed")
         key = (workspace_id, provider_id)
         slot = self._apps.get(key)
+        if slot is not None and project_id is not None and slot.project_id != project_id:
+            # Workspace IDs identify paths. Another registration may own this app.
+            if slot.busy or not slot.ready.done():
+                raise ConflictError("같은 경로의 에이전트 앱이 다른 프로젝트에서 사용 중입니다.")
+            self._close(slot)
+            slot = None
         # 요청을 처리 중인 앱은 설정을 보지 않고 그대로 쓴다. 그 사이 Provider가 바뀌거나 지워지거나
         # 쓸 수 없게 돼도, 진행 중인 Run의 승인·취소 요청은 그 Run을 가진 앱으로 가야 한다.
         if slot is None or not slot.busy:
@@ -463,7 +479,12 @@ class AgentHub:
                 slot = None
             if slot is None:
                 # 조회와 등록 사이에 await가 없으므로 키 하나에 빌드는 하나만 돈다.
-                slot = AgentApp(key, fingerprint, asyncio.get_running_loop().create_future())
+                slot = AgentApp(
+                    key,
+                    fingerprint,
+                    asyncio.get_running_loop().create_future(),
+                    project_id=project_id,
+                )
                 slot.worker = asyncio.create_task(self._serve(slot, entry, workspace_id, targets))
                 self._live.add(slot)
                 self._apps[key] = slot
@@ -493,6 +514,7 @@ class AgentHub:
         """모든 앱을 닫는다(Runtime 정리 포함). 이후의 `acquire`는 실패한다."""
         self._closed = True
         self._apps.clear()
+        self._completed.clear()
         live = list(self._live)
         workers = [slot.worker for slot in live if slot.worker is not None]
         for slot in live:
@@ -518,6 +540,10 @@ class AgentHub:
             run = runs.get(session_id, run_id)
             if run:
                 return run
+        elif saved := self._completed.get((project_id, workspace_id, provider_id)):
+            for item in saved[2]:
+                if item.session == session_id and item.id == run_id:
+                    return item
         raise ConflictError("워크트리를 만든 실행을 확인할 수 없습니다.")
 
     async def worktree_target(
@@ -580,9 +606,9 @@ class AgentHub:
         )
         if target.kind != "worktree" or target.branch != branch:
             raise ConflictError("워크트리 또는 브랜치가 바뀌었습니다.")
-        source = await self.acquire(workspace_id, provider_id)
+        source = await self.acquire(workspace_id, provider_id, project_id=project_id)
         try:
-            destination = await self.acquire(target_id, provider_id)
+            destination = await self.acquire(target_id, provider_id, project_id=project_id)
             try:
                 if (
                     source.fingerprint != destination.fingerprint
@@ -709,6 +735,15 @@ class AgentHub:
         """유휴 앱을 캐시에서 빼고 닫는다. 실제 정리는 `_serve` Task가 한다."""
         if self._apps.get(slot.key) is slot:
             del self._apps[slot.key]
+            # The UI may still be requesting a continuation after the stream has ended.
+            # Preserve the proof and its idempotency lock without keeping the app alive.
+            runs = slot.worktree_runs
+            if runs and (completed := runs.completed_checkouts()):
+                key = (runs.workspace.project_id, *slot.key)
+                self._completed[key] = (slot.fingerprint, runs.workspace.path, completed)
+                self._completed.move_to_end(key)
+                if len(self._completed) > self._max_apps:
+                    self._completed.popitem(last=False)
         slot.stop.set()
 
     def _trim(self) -> None:
@@ -778,7 +813,13 @@ class AgentHub:
             "에이전트를 시작하지 못했다. 서버 로그를 확인한다.", code="provider_unavailable"
         )
         try:
-            project, workspace = await self._resolve_workspace(workspace_id)
+            if slot.project_id is not None:
+                project, workspace = await self._services.projects.resolve_workspace(
+                    workspace_id, project_id=slot.project_id
+                )
+            else:
+                project, workspace = await self._resolve_workspace(workspace_id)
+                slot.project_id = project.id
             reason = await self.providers.unavailable_reason(entry)
             if reason is not None or entry.config is None:
                 failure = UnavailableError(reason or "설정 오류.", code="provider_unavailable")
@@ -806,7 +847,6 @@ class AgentHub:
                 target = slot.workspace_paths[Path(workspace.path)]
                 workspace = workspace.model_copy(update={"path": str(target)})
             app = await self._build(entry.config, entry.label, project, workspace, local_targets)
-            slot.worktree_runs = WorktreeRuns(workspace, self._services, dev=self._dev)
             install_studio_error_handler(app)
             async with app.router.lifespan_context(app):
                 current = self._entry(entry.id)
@@ -814,6 +854,12 @@ class AgentHub:
                 if slot.fingerprint != self._app_fingerprint(current, current_targets):
                     raise ConflictError("시작 중 Provider 설정이 변경되었습니다. 다시 시도하세요.")
                 slot.has_active_runs = getattr(app.state, "has_active_runs", None)
+                # Keep the saved proof visible until the replacement tracker is ready.
+                runs = WorktreeRuns(workspace, self._services, dev=self._dev)
+                saved = self._completed.pop((project.id, *slot.key), None)
+                if saved and saved[0] == slot.fingerprint and saved[1] == workspace.path:
+                    runs.restore_checkouts(saved[2])
+                slot.worktree_runs = runs
                 slot.ready.set_result(app)
                 await slot.stop.wait()
         except StudioError as exc:

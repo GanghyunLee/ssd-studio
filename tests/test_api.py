@@ -1,13 +1,18 @@
 from __future__ import annotations
 
+import asyncio
 import sys
 import time
 from pathlib import Path
 
 import pytest
+from starlette.requests import Request
+from starlette.types import Message
 
 from ssd_studio.agent.claude_policy import local_environment_id
+from ssd_studio.api.studio import _verify_workspaces
 from ssd_studio.app import CSP
+from ssd_studio.errors import InvalidRequestError
 from ssd_studio.services import environments as environments_module
 
 API = "/api/studio"
@@ -110,6 +115,29 @@ def test_projects(make_studio, tmp_path: Path) -> None:
     _error(client.delete(f"{API}/projects/{created['id']}"), 404, "not_found")
 
 
+async def test_disconnect_stops_checkout_verification(make_studio, monkeypatch) -> None:
+    projects = make_studio().services.projects
+    started = asyncio.Event()
+    stopped = asyncio.Event()
+
+    async def stalled(project_id: str, *, verify_checkout: str) -> None:
+        assert verify_checkout == "w1"
+        started.set()
+        try:
+            await asyncio.Future()
+        finally:
+            stopped.set()
+
+    async def receive() -> Message:
+        await started.wait()
+        return {"type": "http.disconnect"}
+
+    monkeypatch.setattr(projects, "workspaces", stalled)
+    with pytest.raises(InvalidRequestError, match="워크트리 확인이 취소"):
+        await _verify_workspaces(Request({"type": "http"}, receive), projects, "p1", "w1")
+    assert stopped.is_set()
+
+
 def test_worktrees(make_studio, repo: Path) -> None:
     studio = make_studio()
     client = studio.client
@@ -123,6 +151,8 @@ def test_worktrees(make_studio, repo: Path) -> None:
     assert workspace["kind"] == "worktree" and workspace["branch"] == "feature/x"
     assert Path(workspace["path"]).is_dir()
     assert len(client.get(f"{base}/workspaces").json()) == 2
+    listed = client.get(f"{base}/workspaces?verify_checkout={workspace['id']}").json()
+    assert listed[1]["checkout_available"] is True
 
     _error(client.post(f"{base}/worktrees", json={"branch": "a..b", "new_branch": True}), 422,
            "invalid_request")  # fmt: skip

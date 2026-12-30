@@ -54,6 +54,9 @@ export interface Workspace {
   is_main: boolean;
   locked: boolean;
   prunable: boolean;
+  checkout_available?: boolean | null;
+  checkout_root_id?: string | null;
+  path_revision?: number;
 }
 
 export interface WorkspaceFileEntry {

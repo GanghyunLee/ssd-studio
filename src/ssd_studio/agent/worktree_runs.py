@@ -186,6 +186,12 @@ class WorktreeRuns:
         item = self._runs.get(run)
         return item if item and item.session == session and item.target else None
 
+    def completed_checkouts(self) -> tuple[WorktreeRun, ...]:
+        return tuple(item for item in self._runs.values() if item.completed and item.target)
+
+    def restore_checkouts(self, completed: tuple[WorktreeRun, ...]) -> None:
+        self._runs.update((item.id, item) for item in completed)
+
     async def snapshot(self) -> frozenset[str] | None:
         with suppress(StudioError, OSError):
             entries = await self.services.projects.workspaces(self.workspace.project_id)

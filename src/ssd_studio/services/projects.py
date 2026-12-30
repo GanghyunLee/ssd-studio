@@ -14,7 +14,9 @@ import os
 import re
 import secrets
 import shutil
+import stat
 import subprocess
+import threading
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable
@@ -53,6 +55,7 @@ _RMDIR_ATTEMPTS = 5
 _RMDIR_RETRY_DELAY = 0.2
 _REVIEW_GIT_OUTPUT = 1_000_000
 _REVIEW_GIT_TIMEOUT = 15
+_CHECKOUT_GIT_TIMEOUT = 180
 
 
 def find_git() -> str | None:
@@ -128,6 +131,10 @@ class ProjectService:
         self._events = events
         self._git = git
         self._protected = protected_env or ProtectedEnv()
+        self._checkout_slots = asyncio.Semaphore(2)
+        self._listed_paths: dict[str, OrderedDict[tuple[str, str], tuple[str, int]]] = {}
+        self._path_revision = 0
+        self._path_revision_lock = threading.Lock()
         # 제거한 worktree: workspace_id → (project_id, 폴더). 재요청에 답하기 위해 메모리에만 둔다.
         self._removed: OrderedDict[str, tuple[str, str]] = OrderedDict()
 
@@ -189,19 +196,69 @@ class ProjectService:
             state.review_comments = [c for c in state.review_comments if c.project_id != project_id]
 
         self._state.update(remove)
+        self._listed_paths.pop(project_id, None)
         self._publish(project_id)
         self._events.publish({"type": "artifacts_changed", "project_id": project_id})
 
     # --- Workspace ---
 
-    async def workspaces(self, project_id: str) -> list[Workspace]:
+    async def workspaces(
+        self, project_id: str, *, verify_checkout: str | None = None, discovery: bool = False
+    ) -> list[Workspace]:
         stored = self._stored(project_id)
-        return await self._workspaces(stored)
+        if not verify_checkout and not discovery:
+            return await self._workspaces(stored)
+        pairs = await self._workspace_pairs(
+            stored, review=bool(verify_checkout), verify_id=verify_checkout, discovery=discovery
+        )
+        for workspace, tree in pairs:
+            if workspace.id != verify_checkout or workspace.is_main or not tree:
+                continue
+            workspace.checkout_available = not tree.prunable and await self._verify_checkout(
+                Path(stored.path), workspace.path, tree
+            )
+        return [workspace for workspace, _ in pairs]
+
+    async def _verify_checkout(self, cwd: Path, path: str, tree: _Worktree) -> bool:
+        output = await self.run_review_git(
+            cwd, "rev-parse", "--git-common-dir", seconds=_CHECKOUT_GIT_TIMEOUT
+        )
+        common = cwd / os.fsdecode(output.removesuffix(b"\n"))
+
+        def links(stopped: threading.Event) -> bool:
+            return _checkout_available(path, tree, common, stopped)
+
+        if not await self._checkout_io(links):
+            return False
+        # Ask Git for the current ref, including on reftable repositories. Do not run Git
+        # inside the target directory, which may have been replaced during verification.
+        trees = await self._list_worktrees(str(cwd), _REVIEW_GIT_OUTPUT, _CHECKOUT_GIT_TIMEOUT)
+        current = next((item for item in trees if item.path == tree.path), None)
+        if current is None or current.prunable or current.bare:
+            return False
+        if current.branch != tree.branch or (tree.branch is None and current.head != tree.head):
+            raise ConflictError("확인 중 워크트리의 HEAD가 바뀌었습니다.")
+        # Even locked checkouts can disappear during the Git read without becoming prunable.
+        return await self._checkout_io(links)
+
+    async def _checkout_io[T](self, probe: Callable[[threading.Event], T]) -> T:
+        stopped = threading.Event()
+        await self._checkout_slots.acquire()
+        # A cancelled await cannot interrupt an OS read. Keep its slot until the worker exits.
+        worker = asyncio.create_task(asyncio.to_thread(probe, stopped))
+        worker.add_done_callback(lambda _: self._checkout_slots.release())
+        try:
+            return await asyncio.shield(worker)
+        finally:
+            stopped.set()
 
     async def worktree_by_root(self, project_id: str, checkout: Path) -> Workspace | None:
         """Match the checkout itself even for a project registered below its root."""
         pairs = await self._workspace_pairs(
-            self._stored(project_id), review=True, require_project_directory=True
+            self._stored(project_id),
+            review=True,
+            require_project_directory=True,
+            only_root=checkout,
         )
         return next(
             (
@@ -221,7 +278,10 @@ class ProjectService:
         stored = self._stored(project_id)
         self._require_git()
         for workspace, worktree in await self._workspace_pairs(
-            stored, review=True, require_project_directory=require_project_directory
+            stored,
+            review=True,
+            only_id=workspace_id,
+            require_project_directory=require_project_directory,
         ):
             if workspace.id != workspace_id:
                 continue
@@ -246,6 +306,7 @@ class ProjectService:
         root: Path,
         *args: str,
         limit: int = _REVIEW_GIT_OUTPUT,
+        seconds: int = _REVIEW_GIT_TIMEOUT,
         data: bytes | None = None,
         index_file: Path | None = None,
         truncate_output: bool = False,
@@ -254,6 +315,7 @@ class ProjectService:
             str(root),
             *args,
             review_limit=limit,
+            seconds=seconds,
             data=data,
             index_file=index_file,
             truncate_output=truncate_output,
@@ -300,15 +362,17 @@ class ProjectService:
             raise GitError("Git 참조 갱신 완료 응답을 확인할 수 없습니다.")
         return output
 
-    async def _review_common_dir(self, cwd: Path) -> str:
-        output = await self.run_review_git(cwd, "rev-parse", "--git-common-dir")
+    async def _review_common_dir(self, cwd: Path, *, seconds: int = _REVIEW_GIT_TIMEOUT) -> str:
+        output = await self.run_review_git(cwd, "rev-parse", "--git-common-dir", seconds=seconds)
         folder = cwd / os.fsdecode(output.removesuffix(b"\n"))
         return normalize_path(await asyncio.to_thread(os.path.realpath, folder))
 
-    async def resolve_workspace(self, workspace_id: str) -> tuple[Project, Workspace]:
-        projects = self._state.snapshot().projects
+    async def resolve_workspace(
+        self, workspace_id: str, *, project_id: str | None = None
+    ) -> tuple[Project, Workspace]:
+        projects = [self._stored(project_id)] if project_id else self._state.snapshot().projects
         results = await asyncio.gather(
-            *(self._workspaces(p) for p in projects), return_exceptions=True
+            *(self._workspaces(p, only_id=workspace_id) for p in projects), return_exceptions=True
         )
         failure: StudioError | None = None
         for stored, workspaces in zip(projects, results, strict=True):
@@ -320,7 +384,7 @@ class ProjectService:
                 raise workspaces
             for workspace in workspaces:
                 if workspace.id == workspace_id:
-                    return self._project(stored), workspace
+                    return await asyncio.to_thread(self._project, stored), workspace
         if failure is not None:
             # 목록을 못 읽은 프로젝트에 있을 수 있으므로 "없음"으로 단정하지 않는다.
             raise failure
@@ -427,10 +491,10 @@ class ProjectService:
                 return project
         raise NotFoundError(f"프로젝트를 찾을 수 없다: {project_id}")
 
-    def _project(self, stored: StoredProject) -> Project:
+    def _project(self, stored: StoredProject, stopped: threading.Event | None = None) -> Project:
         path = Path(stored.path)
-        exists = path.is_dir()
-        is_git = self._git is not None and exists and _has_git_marker(path)
+        exists = not (stopped and stopped.is_set()) and path.is_dir()
+        is_git = self._git is not None and exists and _has_git_marker(path, stopped)
         return Project(
             id=stored.id, name=stored.name, path=stored.path, is_git=is_git, exists=exists
         )
@@ -443,17 +507,40 @@ class ProjectService:
             raise UnavailableError("git을 찾을 수 없다.")
         return self._git
 
-    async def _workspaces(self, stored: StoredProject) -> list[Workspace]:
-        return [workspace for workspace, _ in await self._workspace_pairs(stored)]
+    async def _workspaces(
+        self, stored: StoredProject, *, only_id: str | None = None
+    ) -> list[Workspace]:
+        return [workspace for workspace, _ in await self._workspace_pairs(stored, only_id=only_id)]
+
+    def _probe_workspace_path(
+        self, root: str, prefix: str, stopped: threading.Event | None = None
+    ) -> tuple[str, int]:
+        # Stamp the probe in the worker, after waiting for a slot and an executor thread.
+        with self._path_revision_lock:
+            self._path_revision = max(self._path_revision + 1, time.time_ns() // 1000)
+            revision = self._path_revision
+        if stopped and stopped.is_set():
+            return root, revision
+        return _workspace_path(root, prefix), revision
 
     async def _workspace_pairs(
         self,
         stored: StoredProject,
         *,
         review: bool = False,
+        verify_id: str | None = None,
+        discovery: bool = False,
+        only_root: Path | None = None,
+        only_id: str | None = None,
         require_project_directory: bool = False,
     ) -> list[tuple[Workspace, _Worktree | None]]:
-        project = self._project(stored)
+        verifying = bool(verify_id)
+        seconds = _CHECKOUT_GIT_TIMEOUT if verifying else _REVIEW_GIT_TIMEOUT
+        project = (
+            await self._checkout_io(lambda stopped: self._project(stored, stopped))
+            if verifying
+            else await asyncio.to_thread(self._project, stored)
+        )
         if not project.exists:
             return []
         root = Workspace(
@@ -462,12 +549,44 @@ class ProjectService:
         if not project.is_git:
             return [(root, None)]
         # Git 저장소인데 목록을 못 얻으면 루트만 돌려주지 않고 오류를 낸다(_git_layout).
-        worktrees, prefix = await self._git_layout(stored.path, review=review)
+        worktrees, prefix = await self._git_layout(stored.path, review=review, seconds=seconds)
         pairs: list[tuple[Workspace, _Worktree | None]] = []
+        # Only list endpoints may reuse a previously observed subdirectory mapping.
+        # Action paths and the verification target always probe the actual directory.
+        known = self._listed_paths.setdefault(stored.id, OrderedDict())
         for index, worktree in enumerate(worktrees):
-            if worktree.bare:
+            if worktree.bare or (only_root is not None and Path(worktree.path) != only_root):
                 continue
-            path = _workspace_path(worktree.path, prefix)
+            path = worktree.path
+            revision = 0
+            if prefix:
+                key = (path, prefix)
+                cached = known.get(key) if verifying or discovery else None
+                candidate = Path(path) / prefix
+                candidates = (workspace_id_for(path), workspace_id_for(candidate))
+                if only_id is not None and only_id not in candidates:
+                    continue
+                target = verify_id in candidates
+                if not target and (verifying or cached):
+                    # Unknown sibling paths stay provisional until a regular listing.
+                    # A stalled sibling must never occupy a verification slot.
+                    path, revision = cached or (path, 0)
+                else:
+                    if verifying:
+                        path, revision = await self._checkout_io(
+                            lambda stopped, root=path: self._probe_workspace_path(
+                                root, prefix, stopped
+                            )
+                        )
+                    else:
+                        path, revision = await asyncio.to_thread(
+                            self._probe_workspace_path, path, prefix
+                        )
+                    if key not in known or known[key][1] < revision:
+                        known[key] = (path, revision)
+                        known.move_to_end(key)
+                        if len(known) > 4096:
+                            known.popitem(last=False)
             if require_project_directory and Path(path) != Path(worktree.path) / prefix:
                 continue
             is_main = index == 0
@@ -475,6 +594,8 @@ class ProjectService:
                 (
                     Workspace(
                         id=workspace_id_for(path),
+                        checkout_root_id=workspace_id_for(worktree.path) if prefix else None,
+                        path_revision=revision,
                         project_id=stored.id,
                         path=path,
                         kind="root" if is_main else "worktree",
@@ -489,26 +610,35 @@ class ProjectService:
             )
         return pairs
 
-    async def _git_layout(self, cwd: str, *, review: bool = False) -> tuple[list[_Worktree], str]:
+    async def _git_layout(
+        self, cwd: str, *, review: bool = False, seconds: int = _REVIEW_GIT_TIMEOUT
+    ) -> tuple[list[_Worktree], str]:
         """(worktree 목록, 등록 경로의 저장소 내 하위 경로). Git 저장소에서만 부른다.
 
         목록을 얻지 못하면 git stderr를 담아 `UnavailableError`를 낸다. 루트만 돌려주면 클라이언트가
         일시적 실패를 "worktree가 제거됨"으로 읽고 그 Workspace의 에이전트 Run을 정리하기 때문이다.
         """
         limit = _REVIEW_GIT_OUTPUT if review else None
-        prefix_result = await self._run_git(cwd, "rev-parse", "--show-prefix", review_limit=limit)
+        prefix_result = await self._run_git(
+            cwd, "rev-parse", "--show-prefix", review_limit=limit, seconds=seconds
+        )
         prefix = ""
         if prefix_result.returncode == 0:
             prefix = decode_output(prefix_result.stdout).rstrip("\n")
         elif review:
             raise UnavailableError(_git_message(prefix_result, "rev-parse"))
+        return await self._list_worktrees(cwd, limit, seconds), prefix
+
+    async def _list_worktrees(self, cwd: str, limit: int | None, seconds: int) -> list[_Worktree]:
         result = await self._run_git(
-            cwd, "worktree", "list", "--porcelain", "-z", review_limit=limit
+            cwd, "worktree", "list", "--porcelain", "-z", review_limit=limit, seconds=seconds
         )
         nul = True
         if result.returncode != 0 and b"-z" in result.stderr:
             # git 2.36 미만은 -z가 없다.
-            result = await self._run_git(cwd, "worktree", "list", "--porcelain", review_limit=limit)
+            result = await self._run_git(
+                cwd, "worktree", "list", "--porcelain", review_limit=limit, seconds=seconds
+            )
             nul = False
         if result.returncode != 0:
             message = decode_output(result.stderr).strip() or f"종료 코드 {result.returncode}"
@@ -517,13 +647,14 @@ class ProjectService:
         worktrees = parse_worktree_porcelain(result.stdout.decode("utf-8", "replace"), nul=nul)
         if not worktrees:
             raise UnavailableError("git worktree 목록이 비어 있다.")
-        return worktrees, prefix
+        return worktrees
 
     async def _run_git(
         self,
         cwd: str,
         *args: str,
         review_limit: int | None = None,
+        seconds: int = _REVIEW_GIT_TIMEOUT,
         data: bytes | None = None,
         action: bool = False,
         network: bool = False,
@@ -594,7 +725,7 @@ class ProjectService:
                     env,
                     review_limit,
                     data,
-                    seconds=120 if action else _REVIEW_GIT_TIMEOUT,
+                    seconds=120 if action else seconds,
                     before_ref_commit=before_ref_commit,
                     ref_receipt=ref_receipt,
                     truncate_output=truncate_output or (action and args[0] == "merge"),
@@ -824,6 +955,100 @@ def _worktree_target(main: str, branch: str, path: str | None) -> Path:
     return Path(os.path.normpath(target))
 
 
+def _checkout_available(path: str, tree: _Worktree, common: Path, stopped: threading.Event) -> bool:
+    """Check both Git links without invoking Git inside a potentially replaced checkout."""
+
+    observed: dict[Path, os.stat_result] = {}
+
+    def read_marker(file: Path) -> bytes:
+        if stopped.is_set():
+            return b""
+        before = file.lstat()
+        if stopped.is_set() or not stat.S_ISREG(before.st_mode):
+            return b""
+        flags = os.O_RDONLY | getattr(os, "O_BINARY", 0)
+        flags |= getattr(os, "O_NOFOLLOW", 0) | getattr(os, "O_NONBLOCK", 0)
+        fd = os.open(file, flags)
+        try:
+            if stopped.is_set():
+                return b""
+            opened = os.fstat(fd)
+            if not stat.S_ISREG(opened.st_mode) or not os.path.samestat(before, opened):
+                return b""
+            observed[file] = opened
+            return b"" if stopped.is_set() else os.read(fd, 65_537)
+        finally:
+            os.close(fd)
+
+    def linked_path(file: Path, expected: Path, *, admin_link: bool = False) -> Path | None:
+        prefix = b"gitdir: " if admin_link else b""
+        raw = read_marker(file)
+        if stopped.is_set() or len(raw) > 65_536 or not raw.startswith(prefix):
+            return None
+        link = os.fsdecode(raw[len(prefix) :].rstrip(b"\r\n"))
+        if not link:
+            return None
+        candidate = file.parent / link
+        normalized = Path(normalize_path(candidate))
+        if (normalized.parent if admin_link else normalized) != expected:
+            return None
+        # Resolve the original components to catch ".." crossing a symlink.
+        return normalized if candidate.resolve(strict=True) == normalized else None
+
+    try:
+        if stopped.is_set():
+            return False
+        common = common.resolve(strict=True)
+        marker = Path(tree.path) / ".git"
+        admin = linked_path(marker, common / "worktrees", admin_link=True)
+        if admin is None or linked_path(admin / "commondir", common) is None or stopped.is_set():
+            return False
+        # The backlink must name the registered root, even if that root was replaced
+        # with a symlink or junction to a different, valid worktree.
+        if linked_path(admin / "gitdir", Path(normalize_path(marker))) is None:
+            return False
+        checkout = Path(path)
+        if stopped.is_set() or not checkout.is_dir() or stopped.is_set():
+            return False
+        if not checkout.is_relative_to(tree.path) or checkout.resolve(strict=True) != checkout:
+            return False
+        # Git discovers the nearest repository, which may now be nested inside the checkout.
+        directory = checkout
+        while directory != Path(tree.path):
+            if stopped.is_set():
+                return False
+            try:
+                (directory / ".git").lstat()
+            except FileNotFoundError:
+                pass
+            else:
+                return False
+            if stopped.is_set():
+                return False
+            if (directory / "HEAD").is_file():
+                if stopped.is_set():
+                    return False
+                if (directory / "objects").is_dir() and (
+                    stopped.is_set() or (directory / "refs").is_dir()
+                ):
+                    return False
+            directory = directory.parent
+        # Check the marker last so a replacement during the backlink reads is detected.
+        for file, opened in reversed(observed.items()):
+            if stopped.is_set():
+                return False
+            current = file.lstat()
+            if (
+                not os.path.samestat(opened, current)
+                or current.st_size != opened.st_size
+                or current.st_mtime_ns != opened.st_mtime_ns
+            ):
+                return False
+        return True
+    except (OSError, ValueError, RuntimeError):
+        return False
+
+
 def _workspace_path(worktree_path: str, prefix: str) -> str:
     """하위 디렉터리를 프로젝트로 등록했으면 각 worktree에서도 같은 하위 디렉터리를 쓴다."""
     if prefix:
@@ -873,8 +1098,13 @@ def _is_empty_dir(path: str) -> bool:
         return False
 
 
-def _has_git_marker(path: Path) -> bool:
-    return any((directory / ".git").exists() for directory in (path, *path.parents))
+def _has_git_marker(path: Path, stopped: threading.Event | None = None) -> bool:
+    for directory in (path, *path.parents):
+        if stopped and stopped.is_set():
+            return False
+        if (directory / ".git").exists():
+            return True
+    return False
 
 
 def _validate_name(name: str) -> str:

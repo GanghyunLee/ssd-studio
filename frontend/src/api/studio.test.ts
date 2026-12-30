@@ -4,12 +4,12 @@ import { createHttpClient } from "./http";
 import { createSessionState } from "./session";
 import { createStudioApi, STUDIO_API_BASE, type StudioApi } from "./studio";
 
-/** Records the request a call makes (every route answers `{}`). */
+/** Records the request a call makes and returns an empty response of the expected shape. */
 async function requestOf(call: (api: StudioApi) => Promise<unknown>): Promise<FetchCall> {
   const recorder = createFetchMock({});
   const fetch: typeof globalThis.fetch = async (input, init) => {
     await recorder.fetch(input, init);
-    return new Response("{}", { status: 200 });
+    return new Response(recorder.calls[0]?.path.endsWith("/workspaces") ? "[]" : "{}", { status: 200 });
   };
   await call(createStudioApi(createHttpClient({ baseUrl: STUDIO_API_BASE, fetch })));
   const [request] = recorder.calls;
@@ -192,6 +192,12 @@ const cases: [string, (api: StudioApi) => Promise<unknown>, Omit<FetchCall, "sea
 ];
 
 describe("createStudioApi", () => {
+  it.each(["", "{}", "[null]", "[{}]"])("rejects a malformed workspace response %j", async (body) => {
+    const fetch = async () => new Response(body);
+    const api = createStudioApi(createHttpClient({ baseUrl: STUDIO_API_BASE, fetch }));
+    await expect(api.listWorkspaces("p1")).rejects.toMatchObject({ code: "invalid_response" });
+  });
+
   it.each(cases)("%s", async (_name, call, expected) => {
     const request = await requestOf(call);
     expect({ method: request.method, path: request.path, body: request.body }).toEqual({

@@ -11,6 +11,7 @@ import os
 import shutil
 import subprocess
 from collections.abc import AsyncIterator, Iterable
+from contextlib import asynccontextmanager
 from pathlib import Path
 from typing import Any, cast
 from unittest.mock import AsyncMock, Mock
@@ -51,7 +52,7 @@ from ssd_studio.agent.providers import (
 from ssd_studio.agent.scope import WorkspaceScope
 from ssd_studio.agent.worktree_runs import Checkout, WorktreeRuns, checkout_command
 from ssd_studio.api.auth import StudioAuth
-from ssd_studio.errors import InvalidRequestError, NotFoundError, UnavailableError
+from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import CommandResult, Workspace
 
 from .conftest import PORT, PROVIDERS_YAML, FakeBuilds, StreamingCall, Studio, World, running_studio
@@ -515,6 +516,7 @@ async def test_continue_session_in_registered_worktree(
             "branch": target.branch,
             "fresh": True,
         }, response.text
+        lookup = body.copy()
         body.update(target_id=target.id, branch=target.branch)
         for invalid in (
             {"branch": "wrong"},
@@ -523,12 +525,65 @@ async def test_continue_session_in_registered_worktree(
             {"run_id": "fake"},
         ):
             assert (await client.post(endpoint, json=body | invalid)).status_code in (404, 409)
-        response = await client.post(endpoint, json=body)
+        hub = studio.app.state.dev_hub if dev else studio.hub
+        if detached:
+            previous = hub._apps[source.id, "mock"]
+            hub._close(previous)
+            await finished(previous)
+            entered, resume = asyncio.Event(), asyncio.Event()
+            build = hub._build
+
+            async def delayed_start(*args, **kwargs):
+                app = await build(*args, **kwargs)
+                lifespan = app.router.lifespan_context
+
+                @asynccontextmanager
+                async def paused(app) -> AsyncIterator[None]:
+                    async with lifespan(app):
+                        entered.set()
+                        await resume.wait()
+                        yield
+
+                app.router.lifespan_context = paused
+                return app
+
+            with monkeypatch.context() as patch:
+                patch.setattr(hub, "_build", delayed_start)
+                starting = asyncio.create_task(
+                    hub.acquire(source.id, "mock", project_id=project.id)
+                )
+                try:
+                    await asyncio.wait_for(entered.wait(), 10)
+                    pending = await asyncio.wait_for(
+                        client.post("/api/studio/agent/worktree-target", json=lookup), 3
+                    )
+                    assert pending.json()["target_id"] == target.id
+                finally:
+                    resume.set()
+                    hub.release(await asyncio.wait_for(starting, 10))
+            restored = await client.post("/api/studio/agent/worktree-target", json=lookup)
+            assert restored.json() == pending.json()
+        resolve = AsyncMock(wraps=world.services.projects.resolve_workspace)
+        with monkeypatch.context() as patch:
+            patch.setattr(world.services.projects, "resolve_workspace", resolve)
+            response = await client.post(endpoint, json=body)
         assert response.status_code == 200, response.text
+        resolve.assert_awaited_with(target.id, project_id=project.id)
         next_id = response.json()["session_id"]
         assert next_id != session
         original = (await client.get(message)).json()
-        moved = (await client.get(f"{destination}/{next_id}")).json()
+        evicted = hub._apps[target.id, "mock"]
+        hub._close(evicted)
+        await finished(evicted)
+        resolve.reset_mock()
+        with monkeypatch.context() as patch:
+            patch.setattr(world.services.projects, "resolve_workspace", resolve)
+            moved = (
+                await client.get(
+                    f"{destination}/{next_id}", headers={"X-Studio-Project": project.id}
+                )
+            ).json()
+        resolve.assert_awaited_once_with(target.id, project_id=project.id)
         assert moved["messages"] == original["messages"] and len(moved["messages"]) == 4
         assert (await client.post(endpoint, json=body)).json() == response.json()
         builds.script = lambda: [text_response("continued")]
@@ -1190,6 +1245,56 @@ async def test_concurrent_first_requests_build_one_app(studio: Studio, builds: F
     assert [r.status_code for r in responses] == [200] * 8
     assert len(builds.llms) == 1
     assert studio.world.environments.detected >= 1
+
+
+async def test_another_project_cannot_attach_to_a_busy_app(
+    studio: Studio, builds: FakeBuilds
+) -> None:
+    slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
+    try:
+        async with studio.client() as client:
+            response = await client.get(
+                f"{studio.base}/api/sessions/shared/runs/active",
+                headers={"X-Studio-Project": "other"},
+            )
+            assert response.status_code == 409
+    finally:
+        studio.hub.release(slot)
+
+
+async def test_scoped_copy_cannot_join_unknown_or_other_project_app(
+    world: World, builds: FakeBuilds, monkeypatch
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    started, release = asyncio.Event(), asyncio.Event()
+    resolve = hub._resolve_workspace
+
+    async def blocked(workspace_id):
+        started.set()
+        await release.wait()
+        return await resolve(workspace_id)
+
+    monkeypatch.setattr(hub, "_resolve_workspace", blocked)
+    request = asyncio.create_task(hub.acquire(world.workspace_id, "mock"))
+    try:
+        await asyncio.wait_for(started.wait(), 3)
+        with pytest.raises(ConflictError):
+            await asyncio.wait_for(
+                hub.acquire(world.workspace_id, "mock", project_id=world.project.id), 1
+            )
+        release.set()
+        first = await request
+        active = await hub.acquire(world.workspace_id, "mock", project_id=world.project.id)
+        assert active is first
+        hub.release(active)
+        with pytest.raises(ConflictError):
+            await hub.acquire(world.workspace_id, "mock", project_id="other")
+        hub.release(first)
+        with pytest.raises(NotFoundError):
+            await hub.acquire(world.workspace_id, "mock", project_id="other")
+    finally:
+        release.set()
+        await hub.aclose()
 
 
 async def test_apps_over_the_limit_are_closed_only_when_idle(

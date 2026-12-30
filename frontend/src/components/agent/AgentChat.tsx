@@ -275,7 +275,7 @@ export function AgentChat({
   }, [preview, sessionId, restorePlanFocus]);
 
   const { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
+    baseUrl, isolated, isDb, isCodex, projectId: workspace.project_id, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
   });
   useLayoutEffect(() => {
     if (!panelKey || !checkingRun) return;
@@ -354,7 +354,7 @@ export function AgentChat({
         setCreated({ id: target_id, branch, session, run });
       }
     }).catch(() => { /* Unverified checkout: keep the original conversation. */ });
-    reloadWorkspaces(projectId);
+    reloadWorkspaces(projectId, "discovery");
   }, [api, dev, projectId, provider.id, reloadWorkspaces, workspace.id]);
   useLayoutEffect(() => {
     onSend.current = () => {
@@ -413,7 +413,7 @@ export function AgentChat({
       if (!reloadTimer.current) return;
       clearTimeout(reloadTimer.current);
       reloadTimer.current = null;
-      reloadWorkspaces(projectId);
+      reloadWorkspaces(projectId, "background");
     },
     [reloadWorkspaces, projectId],
   );
@@ -502,7 +502,7 @@ export function AgentChat({
           if (reloadTimer.current) clearTimeout(reloadTimer.current);
           reloadTimer.current = setTimeout(() => {
             reloadTimer.current = null;
-            reloadWorkspaces(projectId);
+            reloadWorkspaces(projectId, "background");
           }, WORKSPACE_RELOAD_DELAY_MS);
           return;
         default:

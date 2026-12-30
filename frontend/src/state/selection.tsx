@@ -133,10 +133,10 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
     if (!state.projectId) return;
     if (projects.status === "ready" && projects.data && !activeProject) {
       dispatch({ type: "forgetProject", projectId: state.projectId });
-    } else if (workspaceList?.status === "ready" && !activeWorkspace) {
-      dispatch({ type: "clearWorkspace" });
+    } else if (state.workspaceId && workspaceList?.status === "ready" && !activeWorkspace) {
+      dispatch({ type: "clearWorkspace", projectId: state.projectId, workspaceId: state.workspaceId });
     }
-  }, [state.projectId, projects.status, projects.data, activeProject, workspaceList?.status, activeWorkspace]);
+  }, [state.projectId, state.workspaceId, projects.status, projects.data, activeProject, workspaceList?.status, activeWorkspace]);
 
   // Every workspace id, or null while any project's list is still loading.
   const knownWorkspaceIds = useMemo(() => {

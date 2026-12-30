@@ -199,7 +199,7 @@ Agent Tool ───────────┘            (StudioServices)
 
 ```
 Project     { id, name, path, is_git, exists }
-Workspace   { id, project_id, path, kind: "root"|"worktree", branch, head, is_main, locked, prunable }
+Workspace   { id, project_id, path, kind: "root"|"worktree", branch, head, is_main, locked, prunable, checkout_available: boolean|null, checkout_root_id: string|null, path_revision: number }
             id = sha1(정규화한 절대 경로)[:12]. 저장하지 않고 `git worktree list --porcelain`에서 유도
 Environment { id, kind, label, location, detail, available, connection_version? }
             connection_version: SSH 접속 설정의 지문. 표시 이름은 제외한다. 다른 환경에서는 null이다.
@@ -246,7 +246,7 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 
 ### 3.4 프로젝트 트리
 
-- Dev·SSD Studio에서 실행 중이거나 응답을 기다리는 대화마다 Workspace 행에 Provider 아이콘 버튼을 하나씩 표시한다. 프로젝트를 접으면 그 프로젝트의 버튼을 프로젝트 행에 모은다. 버튼의 설명에는 Studio, Workspace, Provider, 요청 제목과 상태를 표시한다.
+- Dev·SSD Studio에서 실행 중이거나 응답을 기다리는 대화마다 Workspace 행에 Provider 아이콘 버튼을 하나씩 표시한다. 프로젝트를 접으면 그 프로젝트의 버튼을 프로젝트 행에 모은다. 버튼의 툴팁과 접근성 이름에는 Studio, 프로젝트, Workspace, Provider, 요청 제목과 상태를 표시한다. 같은 이름의 프로젝트는 경로로 구분한다.
 - 아이콘을 누르면 해당 Studio와 Workspace를 선택하고 오른쪽 에이전트 탭을 펼쳐 기존 대화를 연다. 같은 Provider의 여러 대화와 새 워크트리로 이동 중인 대화도 헤더 작업 메뉴와 같은 대화 키로 구분한다.
 - 프로젝트와 Workspace를 우클릭하면 행의 `…` 버튼과 같은 작업 메뉴가 포인터 위치에 열린다.
 - `경로 복사`는 해당 행의 `Project.path` 또는 `Workspace.path`를 브라우저 클립보드에 그대로 쓰고, 성공 또는 실패를 알림으로 표시한다.
@@ -282,10 +282,10 @@ StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mo
 | POST | `/projects` | `{path, name?}` → `Project` |
 | PATCH | `/projects/{id}` | `{name}` |
 | DELETE | `/projects/{id}` | 등록만 해제. 파일은 지우지 않는다 |
-| GET | `/projects/{id}/workspaces` | `Workspace[]` (Git이 없거나 Git 저장소가 아니면 root 하나). Git 저장소인데 `git worktree list`가 실패하면 root만 돌려주지 않고 503 `unavailable`(git stderr 포함) |
+| GET | `/projects/{id}/workspaces` | `Workspace[]` (Git이 없거나 Git 저장소가 아니면 root 하나). `discovery=true`인 새 워크트리 탐색과 이동 검증에서는 다른 워크트리의 하위 경로 매핑을 이전 목록에서 재사용할 수 있다. 하위 경로가 있으면 `checkout_root_id`는 워크트리 루트 경로의 ID이고 `path_revision`은 루트별 경로 확인 순서다. 재사용한 경로는 이전 순서를 유지한다. 일반 조회는 다시 확인하며, 겹친 조회에서는 루트별로 더 최근에 확인한 경로를 우선한다. `verify_checkout=<workspace_id>`이면 해당 워크트리의 `.git`과 등록된 저장소의 관리 디렉터리가 서로 가리키는지 확인해 `checkout_available`에 담는다. 따로 확인하지 않은 항목은 null이다. Git 저장소인데 `git worktree list`가 실패하면 root만 돌려주지 않고 503 `unavailable`(git stderr 포함) |
 | POST | `/projects/{id}/worktrees` | `{branch, new_branch, base?, path?}` → `Workspace` |
 | POST | `/agent/worktree-target` | 인증된 Dev·SSD 요청 `{dev, project_id, workspace_id, provider_id, session_id, run_id}` → `{target_id:string, branch:string|null, fresh:boolean}`. 서버는 요청 직전 Git 목록에서 대상이 없었는지 확인하고 로컬 도구가 성공한 시점에 체크아웃 루트와 브랜치를 확인한다. 재연결로 서버의 초기 목록이 누락되면 요청 직전 화면 목록을 사용한다. |
-| POST | `/agent/worktree-session` | 위 요청에 `{target_id, branch}` 추가 → `{session_id}`. 같은 프로젝트의 등록된 새 워크트리와 브랜치를 다시 검증하고 같은 Provider에서 완료된 대화를 이어 간다. |
+| POST | `/agent/worktree-session` | 위 요청에 `{target_id, branch}` 추가 → `{session_id}`. 같은 프로젝트의 등록된 새 워크트리와 브랜치를 다시 검증하고 같은 Provider에서 완료된 대화를 이어 간다. 이때 앱을 처음 열어도 검증한 프로젝트 안에서만 Workspace를 조회한다. |
 | DELETE | `/projects/{id}/worktrees/{workspace_id}` | `?force=&close_terminals=` → `{removed, already_removed, leftover_path}`. main worktree는 거부(409 `main_worktree`). 실행 중인 터미널이 있으면 409 `worktree_in_use`(`close_terminals=true`면 그 Workspace의 터미널을 닫고 진행). Git 등록이 지워졌으면 폴더 삭제에 실패해도 성공으로 보고 남은 폴더를 `leftover_path`로 알린다(빈 폴더만 지우고 재귀 삭제하지 않음). 이미 제거한 Workspace 재요청은 `already_removed: true` |
 | GET | `/environments?refresh=` | `Environment[]`. `refresh=true`면 로컬 셸을 다시 탐지한다 |
 | GET | `/environments/{id}/disks?refresh=&compare=` | `DiskInventory`(5.4). 캐시가 없거나 `refresh=true`면 조회한다. `compare=true`면 성공 응답에 직전 성공 목록(`previous_success`)도 포함한다. 조회 실패는 200에 `error`. 없는 실행 환경은 404 |
@@ -746,6 +746,15 @@ agent-loom의 추론 출력(agent-loom `docs/architecture.md` 13장)과 chat-ui�
 - 전환 도중 화면을 새로고침하면 임시 선택에 연결된 원래 대화로 돌아가 실행을 복원한다. 자동 전환은 현재 화면에서 보낸 요청에만 적용한다. 새로고침으로 복원한 실행은 이후 워크트리를 만들어도 자동 전환하지 않는다. 같은 화면의 재연결에서는 서버가 확인한 마지막 이벤트 번호보다 큰 SSE 이벤트를 새 작업으로 처리한다. 재생된 성공 이벤트도 여러 생성 경로가 있는지 판정할 때 포함한다.
 - 서버에서 관찰한 이벤트 번호에 공백이 생기거나 공유 터미널의 상대 경로처럼 위치를 확정할 수 없는 로컬 생성 명령이 성공하면 자동 전환을 중단한다. 이미 닫힌 터미널에서 성공한 로컬 생성 기록은 여러 경로가 있는지 확인할 때만 사용한다.
 - 실행 중인 대화의 스트림·승인·취소와 실행 루트는 시작한 앱에 남는다. 성공 후 대상 앱의 새 세션에 메시지·도구 결과·압축 이력을 이어 붙이고 다음 요청부터 대상 루트를 사용한다. 원본 기록은 보존한다. 제공자 스레드, 위임 관계, 비용·권한과 작업공간별 설정은 넘기지 않는다. 변경된 대상, 실행 실패 또는 중단 시 원래 대화를 유지한다. DB·Excel은 전환하지 않는다.
+- 이어가기 요청을 보내기 전에 원본 워크트리가 사라지면 이동을 중단한다. 요청을 보낸 뒤 원본이 사라지면 서버 응답을 기다린다. 복사 중 Workspace를 ID로 조회할 때는 해당 ID의 후보 경로만 검사한다. 응답에 유효한 세션 ID가 없으면 복사를 재요청하지 않고 오류를 표시한다. 성공 응답을 받은 뒤 워크트리 목록을 다시 조회해 대상 워크트리와 브랜치가 유지되었는지 확인하고 반환된 세션을 연결한다. 브랜치가 없는 워크트리는 HEAD 커밋이 같아야 한다. 대상 삭제로 임시 선택이 자동 해제되면 원래 대화로 돌아간다. 그 사이 사용자가 다른 대화를 선택했으면 그 화면을 유지한다.
+- 복사 후 목록 조회는 프로젝트 트리와 같은 순서로 처리한다. `reloadWorkspaces`는 서로 다른 대상을 독립적으로 확인하며, 새 워크트리를 찾는 목록 조회도 별도로 실행한다. 일반 도구 실행 후 자동 갱신은 진행 중인 조회를 공유하고, 조회가 끝나면 겹친 갱신을 모아 한 번 더 읽는다. 수동 새로고침이 겹치면 각 대상과 제한 시간을 유지한 채 다시 검증하고, 전체 경로도 일반 조회로 갱신한다. 최신 목록과 충돌하는 이전 응답은 무시한다. 각 대상의 확인 결과를 합치고 세션을 연결하기 직전에 최신 목록과 다시 대조한다. 검증 요청이 멈추면 최초 확인 시작 후 1분과 3분에 목록 조회만 재시도한다. 각 시도의 제한 시간은 순서대로 1분, 2분, 3분이다. 일시적 통신 오류는 짧은 대기 후 재시도한다. 총 세 번 실패하면 오류를 표시한다. 대상이 바뀌었으면 즉시 연결을 중단한다. 복사된 세션은 대상의 대화 기록에 남는다.
+- `verify_checkout`으로 지정한 대상은 연결 경로를 확인하고 Git에서 브랜치 또는 분리된 HEAD를 다시 조회해 처음 읽은 값과 대조한다. 값이 바뀌면 409로 중단한다. 읽기 전용 Git 명령은 최대 180초까지 기다리며 요청 연결이 끊기면 검증과 Git 명령을 취소한다. 파일 검사는 동시에 두 건까지 실행하고, 취소 시 이미 시작한 파일 작업이 끝나면 중단한다. 일반 목록 조회와 Git 검토·변경 명령은 기존 제한을 유지한다.
+- 이동 검증 중 다른 워크트리의 하위 경로는 파일 시스템에서 조회하지 않는다. 저장된 매핑이 없으면 해당 항목은 `checkout_root_id`가 있고 `path_revision`이 0인 임시 루트로 반환한다. 화면에서는 기존 매핑을 유지하고, 경로를 모르는 새 항목은 별도 일반 조회로 확인한 뒤 표시한다. 등록 폴더가 사라지면 서버는 빈 배열을 반환한다. 응답 본문이 없거나 형식이 잘못되면 기존 목록을 유지하고 조회 실패로 처리한다. 이동 검증에서는 일시적 통신 오류와 같은 방식으로 재시도한다.
+- 검증 시작 이후 요청한 목록에서 대상이 바뀌거나 더 최근에 확인한 경로가 대상을 대체하면 진행 중인 검증을 취소한다. 자동 복귀는 현재 Studio에서 해당 프로젝트와 대상이 선택된 상태이거나 공용 선택 상태에서 해당 조합이 자동 해제된 경우에만 허용한다.
+- Dev·SSD 대화 클라이언트는 `X-Studio-Project` 헤더로 프로젝트 ID를 전달한다. 헤더가 없으면 기존 경로 기반 조회를 사용한다. 프로젝트를 지정한 대화 요청과 복사는 같은 프로젝트의 앱만 재사용한다. 같은 경로의 다른 프로젝트 앱이 사용 중이거나 시작 중인 앱의 프로젝트를 아직 모르면 충돌로 중단한다. 다른 프로젝트의 유휴 앱은 현재 프로젝트에서 다시 연다. 진행 중인 실행의 재연결·승인·취소는 원래 프로젝트에서만 처리한다.
+- 유휴 앱 교체 시 워크트리를 만든 완료된 실행의 확인 기록은 프로젝트·Workspace·Provider별로 앱 캐시 한도만큼 별도 보관한다. 동일한 설정과 경로로 앱을 다시 만들면 이 기록을 복원해 진행 중인 대화 이동을 마친다.
+- 이동 검증은 첫 조회부터 마지막 시도가 끝날 때까지 대상 변경을 감지하며, 재시도 대기 중 대상이 바뀌어도 다음 자동 조회 없이 중단한다. 일시적 통신 오류 후 대기 중 수동 새로고침을 누르면 남은 대기를 끝내고 다음 대상 확인을 즉시 실행한다.
+- 같은 Workspace 경로가 여러 프로젝트에 등록되면 Studio별로 처음 연 프로젝트가 기존 대화 키를 유지한다. 나머지 프로젝트는 프로젝트 ID가 포함된 별도 키로 패널과 선택을 관리한다. 실행 중인 원래 패널은 해당 프로젝트에 남는다. 서버의 경로별 대화 기록 저장 방식은 유지한다.
 - 마운트(4.4)는 이벤트를 그대로 중계한다. Dev·SSD의 실행과 도구 이벤트에서 워크트리 생성에 필요한 실행 식별자·경로·브랜치·성공 여부만 앱 메모리에 한시적으로 보관한다. 공유 터미널에서 현재 경로를 확인할 수 없으면 절대 경로를 사용한다. 추론은 세션 DB의 어시스턴트 메시지(`thinking`)에 함께 저장되고, 그전에 저장된 메시지는 추론 없이 읽힌다.
 - 추론은 표시 전용이다.
   - 추론은 Local YAML의 `replay: current_turn`에서만 같은 모델의 현재 턴에 재전송한다. Ollama Qwen 3.5는 이 설정이 기본이다(아래).

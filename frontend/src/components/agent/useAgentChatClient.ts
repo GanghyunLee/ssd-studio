@@ -61,6 +61,7 @@ async function* trackStream(
 }
 
 interface ChatClientOptions {
+  projectId: string;
   providerId: string;
   runtimeBusy: boolean;
   baseUrl: string;
@@ -73,7 +74,7 @@ interface ChatClientOptions {
 
 /** Keep the HTTP client stable through panel updates, including callback changes during a run. */
 export function useAgentChatClient({
-  baseUrl, isolated, isDb, isCodex, providerId, runtimeBusy, onActivity, onSessionListStart,
+  baseUrl, isolated, isDb, isCodex, projectId, providerId, runtimeBusy, onActivity, onSessionListStart,
 }: ChatClientOptions) {
   const models = useProviderModels(providerId);
   const busyRef = useRef(runtimeBusy);
@@ -121,13 +122,18 @@ export function useAgentChatClient({
     // A 401/403 from the agent mount comes from the same session check as the REST API
     // (`auth.protect`), so it means the same thing: the browser session is over.
     const fetchWithSession: typeof fetch = async (input, init) => {
+      if (!isolated) {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        headers.set("X-Studio-Project", projectId);
+        init = { ...init, headers };
+      }
       const response = await baseFetch(input, init);
       if (response.status === 401) session.expire("expired");
       else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
       return response;
     };
     return fetchWithSession;
-  }, [fetchOverride, session]);
+  }, [fetchOverride, isolated, projectId, session]);
   const client = useMemo<AgentClient>(() => {
     const { compact, ...base } = createHttpAgentClient({
       baseUrl,

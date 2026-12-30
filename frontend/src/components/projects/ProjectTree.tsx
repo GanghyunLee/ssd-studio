@@ -211,7 +211,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
             )}
           </button>
         )}
-        {!renaming && !expanded && <AgentMarkers agents={agents} workspaces={list} />}
+        {!renaming && !expanded && <AgentMarkers project={project} agents={agents} workspaces={list} />}
         {!renaming && (
           <div className="ss-tree__actions">
             {project.is_git && project.exists && (
@@ -318,8 +318,11 @@ interface WorkspaceRowProps {
   onDialog: (dialog: DialogState) => void;
 }
 
-function AgentMarkers({ agents, workspaces }: { agents: BusyAgentTask[]; workspaces: Workspace[] }) {
+function AgentMarkers({ project, agents, workspaces }: { project: Project; agents: BusyAgentTask[]; workspaces: Workspace[] }) {
+  const { projects } = useProjects();
   if (!agents.length) return null;
+  const sharedName = projects.data?.some((item) => item.id !== project.id && item.name === project.name);
+  const projectLabel = sharedName ? `${project.name} (${project.path})` : project.name;
   return (
     <div className="ss-tree__agents">
       {agents.map(({ key, dev, workspaceId, provider, title, status, open }, index) => {
@@ -330,6 +333,7 @@ function AgentMarkers({ agents, workspaces }: { agents: BusyAgentTask[]; workspa
           other.workspaceId === workspaceId && other.provider.label === provider.label && other.title === title);
         const label = [
           dev ? "Dev Studio" : "SSD Studio",
+          projectLabel,
           workspace && (sharedLabel || (!workspace.branch && workspace.head)) ? `${place} (${workspace.path})` : place,
           provider.kind === "local" ? `Local LLM (${provider.label})` : provider.label,
           duplicate ? `${title ?? "새 대화"} (대화 ${index + 1})` : title ?? "새 대화",
@@ -390,7 +394,7 @@ function WorkspaceRow({ project, workspace, workspaces, active, activity, agents
           </span>
         )}
       </button>
-      <AgentMarkers agents={agents} workspaces={workspaces} />
+      <AgentMarkers project={project} agents={agents} workspaces={workspaces} />
       <div className="ss-tree__actions">
         <MenuButton
           label={`${label} 작업`}

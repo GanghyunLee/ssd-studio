@@ -5,6 +5,8 @@ import { isRecord, parseStringRecord } from "./storage";
 export interface SelectionState {
   projectId: string | null;
   workspaceId: string | null;
+  /** Set only by automatic cleanup. Never restored from storage. */
+  clearedWorkspace?: { projectId: string; workspaceId: string } | null;
   /** Last active terminal per workspace scope (see `terminalScope`). */
   terminalByScope: Record<string, string>;
   collapsedProjects: string[];
@@ -12,7 +14,7 @@ export interface SelectionState {
 
 export type SelectionAction =
   | { type: "selectWorkspace"; projectId: string; workspaceId: string }
-  | { type: "clearWorkspace" }
+  | { type: "clearWorkspace"; projectId: string; workspaceId: string }
   | { type: "selectTerminal"; scope: string; terminalId: string }
   | { type: "toggleProject"; projectId: string }
   | { type: "expandProject"; projectId: string }
@@ -35,10 +37,11 @@ export function selectionReducer(state: SelectionState, action: SelectionAction)
   switch (action.type) {
     case "selectWorkspace":
       if (state.projectId === action.projectId && state.workspaceId === action.workspaceId) return state;
-      return { ...state, projectId: action.projectId, workspaceId: action.workspaceId };
+      return { ...state, projectId: action.projectId, workspaceId: action.workspaceId, clearedWorkspace: null };
     case "clearWorkspace":
-      if (state.projectId === null && state.workspaceId === null) return state;
-      return { ...state, projectId: null, workspaceId: null };
+      if (state.projectId !== action.projectId || state.workspaceId !== action.workspaceId) return state;
+      return { ...state, projectId: null, workspaceId: null,
+        clearedWorkspace: { projectId: action.projectId, workspaceId: action.workspaceId } };
     case "selectTerminal":
       if (state.terminalByScope[action.scope] === action.terminalId) return state;
       return {

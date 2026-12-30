@@ -44,6 +44,9 @@ class Workspace(_Model):
     is_main: bool = True
     locked: bool = False
     prunable: bool = False
+    checkout_available: bool | None = None
+    checkout_root_id: str | None = None
+    path_revision: int = 0
 
 
 class WorkspaceFileEntry(_Model):

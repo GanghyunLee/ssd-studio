@@ -54,6 +54,11 @@ describe("terminalsReducer", () => {
 });
 
 describe("selectionReducer", () => {
+  it("ignores delayed cleanup from a different project with the same workspace ID", () => {
+    const current = selectionReducer(initialSelection, { type: "selectWorkspace", projectId: "p2", workspaceId: "w1" });
+    expect(selectionReducer(current, { type: "clearWorkspace", projectId: "p1", workspaceId: "w1" })).toBe(current);
+  });
+
   it("selects workspaces and remembers the terminal per workspace", () => {
     let state = selectionReducer(initialSelection, { type: "selectWorkspace", projectId: "p1", workspaceId: "w1" });
     state = selectionReducer(state, { type: "selectTerminal", scope: terminalScope("w1"), terminalId: "t1" });

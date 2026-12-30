@@ -79,6 +79,7 @@ export const createFakeSocket = (url: string) => new FakeWebSocket(url) as unkno
 export type RouteHandler = (request: { url: URL; method: string; body: unknown }) => unknown;
 
 export interface FetchCall {
+  projectId?: string;
   method: string;
   path: string;
   search: string;
@@ -106,7 +107,8 @@ export function createFetchMock(routes: Record<string, unknown | RouteHandler>) 
     const method = init?.method ?? "GET";
     const body = typeof init?.body === "string" ? (JSON.parse(init.body) as unknown) : undefined;
     const signal = init?.signal ?? undefined;
-    calls.push({ method, path: url.pathname, search: url.search, body, ...(signal ? { signal } : {}) });
+    const projectId = new Headers(init?.headers).get("X-Studio-Project");
+    calls.push({ method, path: url.pathname, search: url.search, body, ...(signal ? { signal } : {}), ...(projectId ? { projectId } : {}) });
     const answer = (async () => {
       const route = routes[`${method} ${url.pathname}`];
       if (route === undefined) {
@@ -164,6 +166,7 @@ export function workspaceFixture(overrides: Partial<Workspace> = {}): Workspace 
     is_main: true,
     locked: false,
     prunable: false,
+    checkout_available: true,
     ...overrides,
   };
 }

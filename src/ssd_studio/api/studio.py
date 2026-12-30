@@ -76,7 +76,7 @@ from ssd_studio.services.nvme_ssh import (
 )
 from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
 from ssd_studio.services.path_open import PathApp
-from ssd_studio.services.projects import WorktreeRemoval
+from ssd_studio.services.projects import ProjectService, WorktreeRemoval
 from ssd_studio.services.reviews import WorktreeReviewService
 from ssd_studio.services.system import host_name, host_os, user_name
 from ssd_studio.services.vms import (
@@ -584,8 +584,15 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         return Response(status_code=204)
 
     @router.get("/projects/{project_id}/workspaces")
-    async def list_workspaces(project_id: str) -> list[Workspace]:
-        return await projects.workspaces(project_id)
+    async def list_workspaces(
+        request: Request,
+        project_id: str,
+        verify_checkout: str | None = None,
+        discovery: bool = False,
+    ) -> list[Workspace]:
+        if verify_checkout:
+            return await _verify_workspaces(request, projects, project_id, verify_checkout)
+        return await projects.workspaces(project_id, discovery=discovery)
 
     @router.post("/projects/{project_id}/workspaces/{workspace_id}/open", status_code=204)
     async def open_workspace_path(
@@ -840,6 +847,26 @@ def create_studio_router(services: StudioServices) -> APIRouter:
         await _stream_events(websocket, services.events)
 
     return router
+
+
+async def _verify_workspaces(
+    request: Request, projects: ProjectService, project_id: str, workspace_id: str
+) -> list[Workspace]:
+    async def disconnected() -> None:
+        while (await request.receive())["type"] != "http.disconnect":
+            pass
+
+    check = asyncio.create_task(projects.workspaces(project_id, verify_checkout=workspace_id))
+    monitor = asyncio.create_task(disconnected())
+    try:
+        done, _ = await asyncio.wait({check, monitor}, return_when=asyncio.FIRST_COMPLETED)
+        if check in done:
+            return check.result()
+        raise InvalidRequestError("워크트리 확인이 취소되었습니다.")
+    finally:
+        check.cancel()
+        monitor.cancel()
+        await asyncio.gather(check, monitor, return_exceptions=True)
 
 
 async def _upload_iso(service: VmService, request: Request, query: VmIsoUploadQuery) -> VmIsoUpload:

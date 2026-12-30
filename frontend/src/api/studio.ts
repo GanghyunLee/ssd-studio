@@ -1,4 +1,4 @@
-import { queryString, type HttpClient, type UploadOptions } from "./http";
+import { API_ERROR_CODES, ApiError, queryString, type HttpClient, type UploadOptions } from "./http";
 import { websocketUrl } from "./socket";
 import type { GitAction, GitDiff, GitDiffQuery, GitRepository, GitStatus } from "./git";
 import type {
@@ -377,15 +377,36 @@ export function createStudioApi(http: HttpClient) {
     deleteProject: (projectId: string) => http.delete(projectPath(projectId)),
     openProjectPath: (projectId: string, app: PathApp) =>
       http.post<void>(`${projectPath(projectId)}/open`, { app }),
-    listWorkspaces: (projectId: string, signal?: AbortSignal) =>
-      http.get<Workspace[]>(`${projectPath(projectId)}/workspaces`, { signal }),
+    listWorkspaces: async (projectId: string, signal?: AbortSignal, verifyCheckout?: string, discovery = false) => {
+      const entries = await http.get<Workspace[]>(`${projectPath(projectId)}/workspaces`, {
+        signal, query: verifyCheckout ? { verify_checkout: verifyCheckout } : discovery ? { discovery: true } : undefined,
+      });
+      if (!Array.isArray(entries) || entries.some((entry: Workspace) =>
+        !entry || typeof entry.id !== "string" || !entry.id || entry.project_id !== projectId ||
+        typeof entry.path !== "string" || !entry.path || (entry.kind !== "root" && entry.kind !== "worktree") ||
+        (entry.branch !== null && typeof entry.branch !== "string") || (entry.head !== null && typeof entry.head !== "string") ||
+        typeof entry.is_main !== "boolean" || typeof entry.locked !== "boolean" ||
+        (entry.checkout_root_id != null && (typeof entry.checkout_root_id !== "string" || !entry.checkout_root_id ||
+          !Number.isSafeInteger(entry.path_revision) || (entry.path_revision ?? 0) < (verifyCheckout ? 0 : 1))) ||
+        typeof entry.prunable !== "boolean" || (entry.checkout_available != null && typeof entry.checkout_available !== "boolean")
+      )) {
+        throw new ApiError(API_ERROR_CODES.invalidResponse, "워크트리 목록 응답을 해석할 수 없습니다.", 200);
+      }
+      return entries;
+    },
     worktreeTarget: (body: {
       dev: boolean; project_id: string; workspace_id: string; provider_id: string; session_id: string; run_id: string;
     }) => http.post<{ target_id: string; branch: string | null; fresh: boolean }>("/agent/worktree-target", body),
-    continueInWorktree: (body: {
+    continueInWorktree: async (body: {
       dev: boolean; project_id: string; workspace_id: string; target_id: string;
       provider_id: string; session_id: string; run_id: string; branch: string | null;
-    }) => http.post<{ session_id: string }>("/agent/worktree-session", body),
+    }) => {
+      const result = await http.post<{ session_id: string }>("/agent/worktree-session", body);
+      if (typeof result?.session_id !== "string" || !result.session_id.trim()) {
+        throw new ApiError(API_ERROR_CODES.invalidResponse, "이어갈 대화 ID를 확인할 수 없습니다.", 200);
+      }
+      return result;
+    },
     createWorktree: (projectId: string, input: CreateWorktreeInput) =>
       http.post<Workspace>(`${projectPath(projectId)}/worktrees`, input),
     /**

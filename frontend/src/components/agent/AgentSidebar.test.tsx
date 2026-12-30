@@ -77,6 +77,35 @@ function swipeConversation(direction: "left" | "right") {
 }
 
 describe("AgentSidebar", () => {
+  it("keeps a live conversation in the selected project when two registrations share a checkout", async () => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+      routes: {
+        "GET /api/studio/projects": [projectFixture(), projectFixture({ id: "p2", name: "linked", path: feature.path })],
+        "GET /api/studio/projects/p1/workspaces": [main, feature],
+        "GET /api/studio/projects/p2/workspaces": [{ ...main, project_id: "p2" }, { ...feature, project_id: "p2" }],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", { "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response() }),
+      },
+    });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await user.type(composer, "first draft");
+    const rows = screen.getAllByRole("button", { name: "main" });
+    await user.click(rows[1]!);
+    const second = await screen.findByRole("textbox", { name: "메시지 입력" });
+    expect(second).not.toBe(composer);
+    await user.type(second, "second run{Enter}");
+    await waitFor(() => expect(calls.find((call) => call.path.endsWith("/messages"))?.projectId).toBe("p2"));
+    act(() => stream.send({ type: "run_started", run_id: "r", session_id: "s-w1" }));
+    await user.click(rows[0]!);
+    expect(composer).toBeVisible();
+    const marker = await screen.findByRole("button", { name: /대화 열기 · SSD Studio · linked · main/ });
+    await user.click(marker);
+    expect(rows[1]).toHaveAttribute("aria-current", "true");
+    expect(second).toBeVisible();
+  });
+
   it("requests verification only for relevant shell events", () => {
     const command = (value: string) => worktreeCommand("codex_shell", JSON.stringify({ command: value }));
     expect(command('powershell.exe -Command "git worktree add -b feature/x ../firmware-x main"')).toBe(true);
@@ -166,7 +195,7 @@ describe("AgentSidebar", () => {
       sourceGone = true;
       await user.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" }));
       await waitFor(() => expect(screen.queryByRole("button", { name: "main" })).toBeNull());
-      expect(screen.queryByRole("button", { name: /^대화 열기 ·/ })).toBeNull();
+      await waitFor(() => expect(screen.queryByRole("button", { name: /^대화 열기 ·/ })).toBeNull());
       await user.click(screen.getByRole("button", { name: "feature/x worktree" }));
       expect(calls.some((c) => c.path.includes("/w2/claude/api/sessions/s-w1"))).toBe(false);
       return;
@@ -269,20 +298,76 @@ describe("AgentSidebar", () => {
     expect(marker.querySelector("img")).toHaveAttribute("src", codexIcon);
   });
 
-  it.each(["background", "failed", "cancelled", "away", "existing", "unrelated", "changed branch", "reopened", "rejected", "recreated", "queued"])(
+  it.each(["background", "failed", "cancelled", "away", "existing", "unrelated", "changed branch", "reopened", "rejected", "recreated", "queued",
+    "late removal", "late prune", "late switch", "late branch change", "late detached", "late detached change",
+    "late detached stale", "late detached retry", "late rejection", "late detached restored",
+    "late locked missing", "late locked", "late interrupted body", "late empty body", "late detached overlapping refresh",
+    "late timeout", "late timeout refresh", "late retry changed", "late retry locked", "target removed", "target removed away", "target removed hidden",
+    "target removed hidden away", "empty copy"])(
     "keeps an independent workspace selection for a %s worktree command",
     async (scenario) => {
       const user = userEvent.setup();
       const stream = eventStream();
       let created = scenario === "existing" || scenario === "recreated";
+      let sourceGone = false;
+      let responseSent = false;
+      let validationReads = 0;
+      const late = scenario.startsWith("late ");
+      const root = workspaceFixture({ id: "root", branch: "trunk" });
+      const source = workspaceFixture({ kind: "worktree", is_main: false, path: "D:\\work\\source" });
+      const target = scenario.startsWith("late detached") ? { ...feature, branch: null } : feature;
+      const changed = scenario === "late branch change" || scenario === "late detached change";
       let resolveTransfer!: (id: { session_id: string }) => void;
       const pending = new Promise<{ session_id: string }>((resolve) => { resolveTransfer = resolve; });
+      let resolveValidation!: (items: Workspace[]) => void;
+      const validation = new Promise<Workspace[]>((resolve) => { resolveValidation = resolve; });
       const time = "2026-12-18T00:00:00Z";
       const other = { ...feature, id: "w3", branch: "other", path: "D:\\work\\other" };
-      const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+      function Panels() {
+        const [selected, setSelected] = useState(true);
+        return <>
+          <button onClick={() => setSelected(false)}>Studio 전환</button>
+          <ProjectSidebar hidden={false} />
+          <AgentSidebar hidden={!selected} selected={selected} />
+        </>;
+      }
+      const { calls } = renderStudio(<Panels />, {
         routes: {
           "GET /api/studio/projects": [projectFixture()],
-          "GET /api/studio/projects/p1/workspaces": () => created ? [main, other, feature] : [main, other],
+          "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+            if (!late) return created ? [main, other, target] : [main, other];
+            if (!sourceGone) return created ? [root, source, other, target] : [root, source, other];
+            const verifying = responseSent && url.searchParams.has("verify_checkout");
+            if (verifying) validationReads++;
+            if (scenario.startsWith("late retry ") && responseSent) {
+              if (verifying && validationReads === 1) return jsonResponse({ error: { code: "git_busy", message: "busy" } }, 503);
+              if (scenario === "late retry locked") {
+                return [root, other, { ...target, locked: true, checkout_available: verifying ? false : null }];
+              }
+              return [root, other, { ...target, branch: "changed" }];
+            }
+            if (verifying && scenario.startsWith("late timeout")) return validation;
+            if (scenario === "late detached overlapping refresh" && responseSent) {
+              return verifying ? validation : [root, other, { ...target, head: "0123456789" }];
+            }
+            if (validationReads === 1 && scenario === "late detached retry") {
+              return jsonResponse({ error: { code: "git_busy", message: "busy" } }, 503);
+            }
+            if (validationReads === 1 && scenario === "late interrupted body") {
+              return new Response(new ReadableStream({ start(controller) { controller.error(new TypeError("disconnected")); } }));
+            }
+            if (validationReads === 1 && scenario === "late empty body") return new Response("");
+            if (scenario.startsWith("late locked")) {
+              return [root, other, { ...target, locked: true, checkout_available: scenario === "late locked" }];
+            }
+            if (scenario === "late prune") return [root, { ...source, prunable: true }, other, target];
+            if (scenario === "late branch change") return [root, other, { ...target, branch: "changed" }];
+            if (scenario === "late detached change" || (scenario === "late detached stale" && responseSent) ||
+                (scenario === "late detached restored" && !responseSent)) {
+              return [root, other, { ...target, head: "0123456789" }];
+            }
+            return [root, other, target];
+          },
           "GET /api/studio/agent/providers": providers,
           ...agentRoutes("w1", {
             "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response(),
@@ -291,9 +376,17 @@ describe("AgentSidebar", () => {
             ] : [] }),
           }),
           ...agentRoutes("w3"),
-          "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: scenario === "changed branch" ? null : feature.branch,
+          ...agentRoutes("w2", {
+            "GET /agent/w2/claude/api/sessions/continued": {
+              id: "continued", messages: [{ id: "m1", role: "user", content: "이어진 대화" }],
+            },
+          }),
+          "POST /api/studio/agent/worktree-target": { target_id: "w2", branch: scenario === "changed branch" ? null : target.branch,
             fresh: scenario === "recreated" },
-          "POST /api/studio/agent/worktree-session": () => scenario === "reopened" ? pending
+          "POST /api/studio/agent/worktree-session": () => scenario === "late rejection"
+            ? pending.then(() => jsonResponse({ error: { code: "conflict", message: "source removed" } }, 409))
+            : scenario === "empty copy" ? new Response("")
+            : scenario === "reopened" || late || scenario.startsWith("target removed") ? pending
             : scenario === "rejected" ? jsonResponse({ error: { code: "conflict", message: "branch changed" } }, 409)
             : { session_id: "continued" },
         },
@@ -314,7 +407,7 @@ describe("AgentSidebar", () => {
         created = true;
         stream.send({ ...tool, type: "tool_call_completed", content: scenario === "failed" ? "Exit code: 1" : "Exit code: 0", is_error: false });
       });
-      const button = await screen.findByRole("button", { name: /^feature\/x worktree/ }, { timeout: 3000 });
+      const button = await screen.findByRole("button", { name: target.branch ? /^feature\/x worktree/ : /^HEAD abcdef1 worktree/ }, { timeout: 3000 });
       const cancelled = scenario === "cancelled" || scenario === "away";
       if (scenario === "queued") {
         await waitFor(() => expect(calls.some((call) => call.path.endsWith("/worktree-target"))).toBe(true));
@@ -333,6 +426,136 @@ describe("AgentSidebar", () => {
         expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("작업")).toBeVisible();
       }
       const switched = () => calls.some((c) => c.path.endsWith("/worktree-session"));
+      if (scenario.startsWith("target removed") || scenario === "empty copy") {
+        const away = scenario.endsWith(" away");
+        if (scenario === "empty copy") {
+          await screen.findByText(/이어갈 대화 ID를 확인할 수 없습니다/);
+        } else {
+          await waitFor(() => expect(switched()).toBe(true));
+          if (scenario.includes("hidden")) await user.click(screen.getByRole("button", { name: "Studio 전환" }));
+          created = false;
+          await user.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" }));
+          await waitFor(() => expect(button).not.toBeInTheDocument());
+          if (away) await user.click(screen.getByRole("button", { name: "other worktree" }));
+          await act(async () => resolveTransfer({ session_id: "continued" }));
+          await screen.findByText(/대상 워크트리가 바뀌었습니다/);
+        }
+        expect(calls.filter((c) => c.path.endsWith("/worktree-session"))).toHaveLength(1);
+        if (scenario === "target removed hidden") {
+          expect(screen.getByRole("button", { name: "main" })).not.toHaveAttribute("aria-current", "true");
+          return;
+        }
+        const selected = screen.getByRole("button", { name: away ? "other worktree" : "main" });
+        await waitFor(() => expect(selected).toHaveAttribute("aria-current", "true"));
+        if (!away) expect(await within(screen.getByRole("log", { name: "대화 내용" })).findByText("작업")).toBeVisible();
+        return;
+      }
+      if (late) {
+        await waitFor(() => expect(switched()).toBe(true));
+        sourceGone = true;
+        await user.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" }));
+        if (scenario === "late prune") await screen.findByText("정리 필요");
+        else await waitFor(() => expect(screen.queryByRole("button", { name: "main worktree" })).toBeNull());
+        expect(screen.getByRole("button", { name: "trunk" })).toBeVisible();
+        await screen.findByText(scenario === "late locked missing" ? "워크트리를 사용할 수 없습니다" : "대화를 옮기는 중…");
+        if (scenario === "late switch") await user.click(screen.getByRole("button", { name: "other worktree" }));
+        responseSent = true;
+        if (scenario.startsWith("late retry ")) {
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          try {
+            await act(async () => {
+              resolveTransfer({ session_id: "continued" });
+              await vi.advanceTimersByTimeAsync(100);
+            });
+            if (scenario === "late retry locked") {
+              const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"));
+              const listings = () => calls.filter((call) => call.path.endsWith("/workspaces") && !call.search).length;
+              const before = listings();
+              await act(async () => { events!.receive({ type: "projects_changed" }); });
+              expect(listings()).toBeGreaterThan(before);
+              expect(screen.getByText("잠김")).toBeInTheDocument();
+              expect(validationReads).toBe(1);
+            }
+            await act(async () => { fireEvent.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" })); });
+            expect(validationReads).toBe(2);
+            expect(screen.getByText(/대상 워크트리가 바뀌었습니다/)).toBeVisible();
+            await act(async () => { await vi.advanceTimersByTimeAsync(150); });
+          } finally {
+            vi.useRealTimers();
+          }
+          expect(validationReads).toBe(2);
+          expect(screen.getByText(/대상 워크트리가 바뀌었습니다/)).toBeVisible();
+          return;
+        }
+        if (scenario.startsWith("late timeout")) {
+          const refresh = scenario === "late timeout refresh";
+          vi.useFakeTimers({ toFake: ["setTimeout", "clearTimeout"] });
+          try {
+            await act(async () => {
+              resolveTransfer({ session_id: "continued" });
+              await vi.advanceTimersByTimeAsync(59_999);
+              expect(validationReads).toBe(1);
+              await vi.advanceTimersByTimeAsync(1);
+              expect(validationReads).toBe(2);
+              await vi.advanceTimersByTimeAsync(119_999);
+              expect(validationReads).toBe(2);
+              await vi.advanceTimersByTimeAsync(1);
+              expect(validationReads).toBe(3);
+              await vi.advanceTimersByTimeAsync(179_999);
+            });
+            expect(screen.getByText("대화를 옮기는 중…")).toBeVisible();
+            if (refresh) {
+              await act(async () => { fireEvent.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" })); });
+            }
+            await act(async () => { await vi.advanceTimersByTimeAsync(1); });
+          } finally {
+            vi.useRealTimers();
+          }
+          expect(validationReads).toBe(refresh ? 4 : 3);
+          const checks = calls.filter((c) => c.search.includes("verify_checkout=w2"));
+          expect(checks).toHaveLength(validationReads);
+          expect(checks.every((c) => c.signal?.aborted)).toBe(true);
+          expect(calls.filter((c) => c.path.endsWith("/worktree-session"))).toHaveLength(1);
+          expect(screen.getByText(/워크트리 확인 시간이 초과되었습니다/)).toBeVisible();
+          expect(screen.queryByText("대화를 옮기는 중…")).toBeNull();
+          await act(async () => resolveValidation([root, other, target]));
+          expect(calls.some((c) => c.path.endsWith("/sessions/continued"))).toBe(false);
+          return;
+        }
+        await act(async () => resolveTransfer({ session_id: "continued" }));
+        expect(calls.filter((c) => c.path.endsWith("/worktree-session"))).toHaveLength(1);
+        if (scenario === "late detached overlapping refresh") {
+          await waitFor(() => expect(validationReads).toBe(1));
+          await user.click(screen.getByRole("button", { name: "프로젝트 상태 새로고침" }));
+          await screen.findByRole("button", { name: /^HEAD 0123456 worktree/ });
+          await screen.findByText(/대상 워크트리가 바뀌었습니다/);
+          expect(screen.queryByText("대화를 옮기는 중…")).toBeNull();
+          await act(async () => resolveValidation([root, other, target]));
+          expect(screen.getByRole("button", { name: /^HEAD 0123456 worktree/ })).toBeVisible();
+          expect(calls.some((c) => c.path.endsWith("/sessions/continued"))).toBe(false);
+          return;
+        }
+        if (scenario === "late rejection") await screen.findByText(/워크트리로 대화를 옮기지 못했습니다/);
+        if (scenario === "late detached stale" || scenario === "late locked missing" || changed) {
+          await screen.findByText(/대상 워크트리가 바뀌었습니다/);
+        }
+        if (scenario === "late rejection" || scenario === "late detached stale" || scenario === "late locked missing" || changed) {
+          expect(screen.queryByText("대화를 옮기는 중…")).toBeNull();
+          expect(calls.some((c) => c.path.endsWith("/sessions/continued"))).toBe(false);
+          return;
+        }
+        if (scenario === "late switch") {
+          expect(screen.getByRole("button", { name: "other worktree" })).toHaveAttribute("aria-current", "true");
+          await user.click(button);
+        }
+        const log = await screen.findByRole("log", { name: "대화 내용" });
+        expect(await within(log).findByText("이어진 대화")).toBeVisible();
+        expect(calls.find((call) => call.path.endsWith("/sessions/continued"))?.projectId).toBe("p1");
+        if (["late detached retry", "late interrupted body", "late empty body"].includes(scenario)) expect(validationReads).toBe(2);
+        expect(calls.filter((c) => c.path.endsWith("/worktree-session"))).toHaveLength(1);
+        expect(button).toHaveAttribute("aria-current", "true");
+        return;
+      }
       if (scenario === "rejected") {
         await waitFor(() => expect(switched()).toBe(true));
         await waitFor(() => expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true"));

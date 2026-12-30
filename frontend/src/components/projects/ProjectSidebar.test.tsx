@@ -1,6 +1,9 @@
-import { fireEvent, screen, waitFor, within } from "@testing-library/react";
+import { act, fireEvent, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
+import { useEffect } from "react";
 import { describe, expect, it, vi } from "vitest";
+import { useProjects } from "../../state/projects";
+import { useReportAgentActivity } from "../../state/agentActivity";
 import { jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
 import { initials, ProjectSidebar } from "./ProjectSidebar";
 
@@ -29,6 +32,164 @@ function baseRoutes() {
 }
 
 describe("ProjectSidebar", () => {
+  it("stops a stalled check when an earlier refresh publishes a newer path for the same root", async () => {
+    let reload!: ReturnType<typeof useProjects>["reloadWorkspaces"];
+    function Probe() {
+      const { reloadWorkspaces, workspaces } = useProjects();
+      reload = reloadWorkspaces;
+      return <span>{workspaces.p1?.status}</span>;
+    }
+    const target = { ...worktree, checkout_root_id: "root", path_revision: 1 };
+    let finish!: () => void;
+    let listed = false;
+    const { calls } = renderStudio(<Probe />, { routes: {
+      "GET /api/studio/projects": [gitProject],
+      "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+        if (url.searchParams.has("verify_checkout")) return new Promise(() => {});
+        if (listed) return new Promise((resolve) => {
+          finish = () => resolve([main, { ...target, id: "root", path_revision: 2 }]);
+        });
+        listed = true;
+        return [main, target];
+      },
+    } });
+    await screen.findByText("ready");
+    await act(async () => {
+      const refresh = reload("p1");
+      const watch = { target, controller: new AbortController() };
+      const check = reload("p1", { id: target.id, watch, signal: new AbortController().signal });
+      finish();
+      await refresh;
+      await expect(check).rejects.toThrow("대상 워크트리가 바뀌었습니다.");
+    });
+    expect(calls.find((call) => call.search.includes("verify_checkout"))?.signal?.aborted).toBe(true);
+  });
+
+  it("keeps known paths, discovers provisional siblings separately and preserves the list on an empty response", async () => {
+    let reload!: ReturnType<typeof useProjects>["reloadWorkspaces"];
+    function Probe() {
+      const { reloadWorkspaces, workspaces } = useProjects();
+      reload = reloadWorkspaces;
+      const list = workspaces.p1;
+      return <span>{list?.status} {list?.data?.map((entry) => entry.id).join(",")}</span>;
+    }
+    const known = { ...main, checkout_root_id: "r1", path_revision: 1 };
+    const sibling = { ...worktree, id: "w3", checkout_root_id: "r3", path_revision: 2 };
+    let listings = 0;
+    renderStudio(<Probe />, { routes: {
+      "GET /api/studio/projects": [gitProject],
+      "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+        if (url.searchParams.has("verify_checkout")) return [
+          { ...known, id: "r1", path_revision: 0 }, worktree, { ...sibling, id: "r3", path_revision: 0 },
+        ];
+        listings++;
+        if (listings === 1) return [known, worktree];
+        if (listings === 2) return [known, worktree, sibling];
+        return new Response("");
+      },
+    } });
+    await screen.findByText("ready w1,w2");
+    await act(async () => {
+      const verified = await reload("p1", { id: "w2", signal: new AbortController().signal });
+      expect(verified.map((entry) => entry.id)).toEqual(["w1", "w2"]);
+    });
+    await screen.findByText("ready w1,w2,w3");
+    await act(async () => {
+      await expect(reload("p1")).rejects.toThrow("워크트리 목록 응답을 해석할 수 없습니다.");
+    });
+    expect(screen.getByText("error w1,w2,w3")).toBeVisible();
+  });
+
+  it.each(["unchanged", "changed", "missing", "stale", "replacement"])("checks destinations independently with the earlier target %s", async (scenario) => {
+    const changed = scenario === "changed";
+    let reload!: ReturnType<typeof useProjects>["reloadWorkspaces"];
+    let latest!: ReturnType<typeof useProjects>["latestWorkspaces"];
+    function Probe() {
+      const { reloadWorkspaces, latestWorkspaces, workspaces } = useProjects();
+      latest = latestWorkspaces;
+      reload = reloadWorkspaces;
+      return <span>{workspaces.p1?.status}</span>;
+    }
+    const first = { ...worktree, branch: null, head: "before", checkout_available: scenario !== "missing" };
+    const second = { ...worktree, id: "w3", branch: "other" };
+    const reads: string[] = [];
+    let listings = 0;
+    let finishFirst!: () => void;
+    renderStudio(<Probe />, { routes: {
+      "GET /api/studio/projects": [gitProject],
+      "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) => {
+        const id = url.searchParams.get("verify_checkout");
+        if (!id) {
+          listings++;
+          if (listings === 2) expect(url.searchParams.get("discovery")).toBe("true");
+          const sibling = listings === 2
+            ? { ...main, path_revision: 1, checkout_root_id: "root", id: "old" }
+            : { ...main, path_revision: 2, checkout_root_id: "root" };
+          return [sibling, { ...first, head: changed && listings > 1 ? "after" : "before", checkout_available: null,
+            ...(scenario === "replacement" && listings > 1 && { checkout_root_id: "new-root", path_revision: 3 }) }, second];
+        }
+        reads.push(id);
+        if (reads.length === 1) return new Promise((resolve) => {
+          finishFirst = () => resolve([main, scenario === "stale" ? { ...first, head: "other" } : first, second]);
+        });
+        return [main, { ...first, head: changed ? "after" : "before", checkout_available: null,
+          ...(scenario === "replacement" && { checkout_root_id: "new-root", path_revision: 3 }) },
+          { ...second, checkout_available: id === "w3" ? true : null }];
+      },
+    } });
+    await screen.findByText("ready");
+    await act(async () => {
+      const verify = (id: string) => reload("p1", { id, signal: new AbortController().signal });
+      const pending = verify("w2");
+      expect(reload("p1", "background")).toBe(pending);
+      expect(reload("p1", "background")).toBe(pending);
+      expect(listings).toBe(1);
+      const discovered = await reload("p1", "discovery");
+      expect(discovered[0]?.id).toBe("w1");
+      expect(discovered[2]?.id).toBe("w3");
+      expect(reads).toEqual(["w2"]);
+      const b = await verify("w3");
+      expect(b[2]).toMatchObject({ checkout_available: true });
+      finishFirst();
+      if (scenario === "unchanged") {
+        expect((await pending)[1]).toMatchObject({ head: "before", checkout_available: true });
+      } else {
+        await expect(pending).rejects.toThrow("대상 워크트리가 바뀌었습니다.");
+      }
+    });
+    expect(reads).toEqual(["w2", "w3"]);
+    expect(listings).toBe(3);
+    if (scenario === "missing") expect(latest("p1")?.[1]?.checkout_available).toBe(false);
+  });
+
+  it.each(["scripts", "firmware"])("distinguishes identical agent tasks in firmware and %s", async (name) => {
+    const user = userEvent.setup();
+    const second = projectFixture({ id: "p2", name, path: "D:\\second" });
+    function RunningTasks() {
+      const report = useReportAgentActivity();
+      useEffect(() => {
+        for (const [projectId, workspaceId] of [["p1", "w1"], ["p2", "w2"]] as const) {
+          report(`${workspaceId}/claude`, { projectId, workspaceId, title: "빌드", status: "running",
+            provider: { id: "claude", label: "Claude", kind: "claude" } });
+        }
+      }, [report]);
+      return null;
+    }
+    renderStudio(<><RunningTasks /><ProjectSidebar hidden={false} /></>, { routes: {
+      "GET /api/studio/projects": [gitProject, second],
+      "GET /api/studio/projects/p1/workspaces": [main],
+      "GET /api/studio/projects/p2/workspaces": [workspaceFixture({ project_id: "p2", id: "w2", path: second.path })],
+    } });
+    for (const project of [gitProject, second]) {
+      const place = name === gitProject.name ? `${project.name} (${project.path})` : project.name;
+      const label = `SSD Studio · ${place} · main · Claude · 빌드 · 실행 중`;
+      const marker = () => screen.findByRole("button", { name: `대화 열기 · ${label}` });
+      expect(await marker()).toHaveAttribute("title", label);
+      await user.click(screen.getAllByRole("button", { name: project.name, expanded: true })[0]!);
+      expect(await marker()).toHaveAttribute("title", label);
+    }
+  });
+
   it("does not repeat the empty action while adding and restores focus on Escape", async () => {
     const user = userEvent.setup();
     renderStudio(<ProjectSidebar hidden={false} />, { routes: { "GET /api/studio/projects": [] } });

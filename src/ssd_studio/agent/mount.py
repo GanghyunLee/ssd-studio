@@ -140,8 +140,12 @@ class AgentDispatcher:
             await response(scope, receive, send)
             return
         workspace_id, provider_id = parts[0], parts[1]
+        project_id = HTTPConnection(scope).headers.get("x-studio-project") if self._follow else None
+        starts_run = scope["method"] == "POST" and route.rstrip("/").endswith(
+            ("/messages", "/compact")
+        )
         try:
-            slot = await self._hub.acquire(workspace_id, provider_id)
+            slot = await self._hub.acquire(workspace_id, provider_id, project_id=project_id)
         except StudioError as exc:
             response = error_response(exc.status, exc.code, exc.message)
             await response(scope, receive, send)
@@ -158,7 +162,7 @@ class AgentDispatcher:
 
             child = dict(scope)
             # An in-use app still owns approvals and cancellation for the previous target.
-            if scope["method"] == "POST" and route.rstrip("/").endswith(("/messages", "/compact")):
+            if starts_run:
                 child["studio.check_workspace"] = check_workspace
             child["root_path"] = f"{root_path}/{workspace_id}/{provider_id}"
             if self._follow and slot.worktree_runs and len(parts) == 3:
