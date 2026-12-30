@@ -5,7 +5,8 @@
 
 ## 계약 찾기
 
-- [Dev Studio](#dev-studio) · [§3 구조와 서비스 계층](#3-ssd-studio-구조) · [§4 인증](#41-인증) · [REST](#42-rest-apistudio) · [WebSocket](#43-websocket) · [Agent](#44-agent) · [§11 화면 전환과 제스처](#11-studio-전환)
+- [Dev Studio](#dev-studio) · [§3 계층](#31-계층) · [화면 상태](#프런트엔드의-공유-상태와-요청-처리) · [서비스와 저장소](#32-service-api) · [도메인 모델](#33-도메인-모델) · [프로젝트 트리](#34-프로젝트-트리)
+- [§4 인증](#41-인증) · [REST](#42-rest-apistudio) · [WebSocket](#43-websocket) · [Agent](#44-agent) · [환경 그룹](#실행-환경-그룹) · [§11 화면 전환과 제스처](#11-studio-전환)
 - [§1–2 agent-loom 의존성과 chat-ui 확장](architecture-loom.md)
 - [§5–5.4 터미널, 명령 실행, 디스크 목록](architecture-terminal.md)
 - [§5.5 QEMU, 직접 할당, SSD 동결건조](architecture-vm.md)
@@ -67,15 +68,15 @@ Agent Tool ───────────┘            (StudioServices)
 - `services/`, `terminal/`, `safety/`는 `agent_*` 패키지와 FastAPI를 import하지 않는다. 터미널·장치·VM 기능이 특정 LLM/Agent SDK에 묶이지 않게 하기 위함이다. 테스트로 강제한다.
 - `sds` CLI는 현재 서버의 터미널 세션과 프로젝트·환경·디스크 목록을 조회한다(4.1).
 
-프런트엔드의 공유 상태와 요청 처리
+#### 프런트엔드의 공유 상태와 요청 처리
 
+[실행 파일 목록](architecture-workspace.md#92-화면) · [디스크 조회와 선택](architecture-terminal.md#디스크-화면) · [VM 상태와 작업](architecture-vm.md#vm-화면)
+
+- `SelectionProvider`는 Dev용 터미널 목록과 선택을 한 번 계산해 헤더·탭·대화에 제공한다. VM 시리얼은 Dev에서 제외한다.
 - 파일 트리는 행마다 네이티브 이벤트 리스너를 등록하지 않고 React 이벤트로 포인터와 키보드 메뉴를 연다. 경로 작업은 열린 메뉴에서만 구성한다.
 - 설정의 실행 환경·SSH 호스트·Provider·실행 파일 목록은 최초 로딩과 새로고침 오류 표시를 공유한다.
 - SSH 호스트·Local LLM·실행 파일 편집기의 한 줄 입력은 `TextField`에서 공통 `Field`의 레이블·도움말·오류 연결을 사용한다. 값 검증과 저장은 각 폼에서 처리한다.
-- `CatalogProvider`의 실행 환경과 에이전트 제공자 목록은 각각 구독한다. `EventsProvider`는 이벤트 구독과 소켓 연결 상태를 분리하며 첫 연결과 재연결에서 목록을 다시 동기화한다.
-- `TerminalDiskDock`이 활성 셸의 디스크 목록과 허용 설정을 관리한다. 목록 버전과 수동 새로고침 중의 선택 잠금은 서버의 `machine_of` 단위로 공유한다. 로컬 셸끼리는 공유하고 WSL과 SSH는 각각 환경 ID로 구분한다. 터미널과 PC 대시보드는 같은 연결에서 겹친 조회 중 더 높은 서버 버전을 우선한다. 재연결 후에는 버전을 새로 비교한다. 터미널에서 진행 중이던 수동 조회는 해당 PC를 표시할 때 `refresh=true`로 서버의 검사 결과를 다시 기다린 후 선택을 허용한다.
-- 수동 조회의 응답을 받지 못하면 일반 캐시 응답으로 목록 선택을 다시 열지 않는다. 사용자 SSH 조회가 끝나면 서버에 저장된 결과만 읽고 비대화형 검사를 추가로 시작하지 않는다.
-- VM 대상별 상태 조회와 변경 작업의 순서는 `useVmStatus`가 관리한다. `VmDock`은 같은 상태와 탭에서 VM 목록과 실행 색인을 재사용한다. 실행 정보와 연결 창은 NVMe 네임스페이스 표시를 공유한다. 장치와 SSD 프로파일 연결 창은 선택을 변경하거나 시작에 실패하면 이전 확인을 취소한다.
+- `CatalogProvider`의 실행 환경과 에이전트 제공자 목록은 각각 구독한다. 실행 환경 ID 색인은 목록이 바뀔 때만 만든다. `EventsProvider`는 이벤트 구독과 소켓 연결 상태를 분리하며 첫 연결과 재연결에서 목록을 다시 동기화한다.
 - DB·Excel의 `StudioAgentPanel`은 헤더와 미연결 상태를 표시한다. 입력 초안은 `StudioDraftProvider`가 Workspace와 소스 또는 통합 문서 단위로 관리하고 `AgentChat`만 구독한다.
 - 프로젝트 등록과 DB 내보내기는 `useFolderPicker`로 Windows 폴더 선택 요청을 관리한다. 화면이 닫히면 요청을 취소하고 뒤늦은 응답은 무시한다.
 - `state/startRead.ts`는 `useResource`, 터미널 목록, Git과 변경분 조회에서 effect가 즉시 정리되면 호출을 생략하고, 진행 중인 조회는 취소하고 늦은 응답을 무시한다. Git 캐시가 소유하는 조회는 구독만 해제한다.
@@ -121,12 +122,12 @@ Agent Tool ───────────┘            (StudioServices)
 Project     { id, name, path, is_git, exists }
 Workspace   { id, project_id, path, kind: "root"|"worktree", branch, head, is_main, locked, prunable, checkout_available: boolean|null, checkout_root_id: string|null, path_revision: number }
             id = sha1(정규화한 절대 경로)[:12]. 저장하지 않고 `git worktree list --porcelain`에서 유도
-Environment { id, kind, label, location, detail, available, connection_version? }
+Environment { id, kind, label, location, detail, available, connection_version?, shared_login, openssh_only }
             connection_version: SSH 접속 설정의 지문. 표시 이름은 제외한다. 다른 환경에서는 null이다.
-            kind: "powershell"|"cmd"|"gitbash"|"wsl"|"ssh"|"bash"   (향후 "qemu")
-            location: "local"|"wsl"|"remote"                         (향후 "vm")
+            kind: "powershell"|"cmd"|"gitbash"|"wsl"|"ssh"|"bash"
+            location: "local"|"wsl"|"remote"
             id 예: "powershell", "cmd", "gitbash", "wsl:Ubuntu", "ssh:<host_id>"
-SshHost     { id, name, host, port, user, identity_file?, shared_login?: boolean, remote_shell: "posix"|"powershell"|"cmd" }
+SshHost     { id, name, host, port, user, identity_file?, shared_login?: boolean, openssh_only?: boolean, remote_shell: "posix"|"powershell"|"cmd" }
 Terminal    { id, title, environment: Environment, workspace_id?, cwd?, status: "running"|"exited",
               exit_code?, created_at, controller: "none"|"user"|"agent", agent_command?,
               test_devices: string[], test_devices_version: int, require_disk_inventory: bool, disk_allowlist_enabled: bool (7.4),
@@ -138,31 +139,11 @@ Artifact    { id, project_id, name, kind: "program"|"command", path?, command?, 
             kind "program": path(+ args). kind "command": command(실행 환경 셸 문법의 명령 줄).
             기본 "program" (9.1)
 ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
-DiskInventory { environment_id, machine, platform: "linux"|"windows"|null, version: int,
-              fetched_at?, disks: Disk[], stacked: StackedDevice[], warnings: string[],
-              error?, note?, last_good?: DiskInventory, previous_success?: DiskInventory } (5.4)
-            machine: 목록을 공유하는 단위. "local"(Studio 서버 기계. Windows의 PowerShell·CMD·Git
-            Bash가 공유), "wsl:<배포판>", "ssh:<host_id>". version: machine별로 조회할 때마다 오른다
-            (서버 시작 시 0, 첫 조회가 1). error가 있으면 disks·stacked는 비어 있고, 그 machine에서
-            앞서 성공한 조회가 있으면 last_good이 그 목록이다(그 last_good은 비어 있다)
-Disk        { path, number?, model?, serial?, wwn?, size?, bus?, by_id: string[], aliases: string[],
-              gitbash_path?, partitions: DiskPartition[], nvme?: NvmeInfo,
-              system: bool, system_reasons: string[] }
-            path: Linux "/dev/<kname>", Windows "\\.\PhysicalDriveN"(number가 N). wwn: Linux WWN·
-            EUI·NGUID, Windows UniqueId. bus: lsblk TRAN, Windows BusType. aliases: by-id 밖의 다른
-            이름(by-path, /dev/<vg>/<lv> 등 이 디스크를 가리키는 링크, Windows "disk:N").
-            gitbash_path: Windows에서 Git Bash(Cygwin)가 쓰는 /dev/sdX
-DiskPartition { path, number?, size?, fstype?, mountpoints: string[], drive_letter?, aliases: string[],
-              gitbash_path? }
-            Windows path는 "disk:N:pM"(표시·내부 키), drive_letter는 "E:"
-NvmeInfo    { subsystem?, subsysnqn?, controllers: NvmeController[] }
-NvmeController { path, model?, serial?, firmware?, transport? }   path: "/dev/nvmeK"
-StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mountpoints: string[] }
-            Linux dm·md 장치(LVM, dm-crypt, md RAID, dm-multipath). path "/dev/mapper/vg-root",
-            kname_path "/dev/dm-0", parents는 바로 아래 장치의 "/dev/<kname>"
+
 ```
 
 `location`은 UI와 에이전트 Context 모두에서 실행 대상을 구분하는 기준이다.
+디스크 응답과 장치별 경로 형식은 [§5.4 디스크 모델](architecture-terminal.md#디스크-모델)을 따른다.
 
 ### 3.4 프로젝트 트리
 

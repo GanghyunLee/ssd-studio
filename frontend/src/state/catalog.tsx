@@ -17,12 +17,16 @@ interface CatalogContextValue {
 }
 
 const CatalogContext = createContext<CatalogContextValue | null>(null);
-const EnvironmentsContext = createContext<Resource<Environment[]> | null>(null);
+type EnvironmentCatalog = Resource<Environment[]> & { byId: ReadonlyMap<string, Environment> | undefined };
+const EnvironmentsContext = createContext<EnvironmentCatalog | null>(null);
 const ProvidersContext = createContext<Resource<AgentProviderCatalog> | null>(null);
 
 export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap; children: ReactNode }) {
   const api = useApi();
   const environments = useResource("environments", (signal) => api.listEnvironments({ signal }));
+  const byId = useMemo(() => environments.data && new Map(environments.data.map(env => [env.id, env])),
+    [environments.data]);
+  const environmentCatalog = useMemo(() => ({ ...environments, byId }), [environments, byId]);
   const providers = useResource("providers", (signal) => api.listAgentProviders(signal));
   const models = useMemo(() => modelLists(api), [api]);
   useEffect(() => {
@@ -59,7 +63,7 @@ export function CatalogProvider({ bootstrap, children }: { bootstrap: Bootstrap;
   );
   return (
     <CatalogContext.Provider value={value}>
-      <EnvironmentsContext.Provider value={environments}>
+      <EnvironmentsContext.Provider value={environmentCatalog}>
         <ProvidersContext.Provider value={providers}>{children}</ProvidersContext.Provider>
       </EnvironmentsContext.Provider>
     </CatalogContext.Provider>
@@ -76,7 +80,7 @@ export function useBootstrap(): Bootstrap {
   return useCatalog(CatalogContext).bootstrap;
 }
 
-export function useEnvironments(): Resource<Environment[]> {
+export function useEnvironments(): EnvironmentCatalog {
   return useCatalog(EnvironmentsContext);
 }
 

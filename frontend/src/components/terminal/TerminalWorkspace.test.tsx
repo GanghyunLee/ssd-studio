@@ -14,11 +14,12 @@ import {
   terminalFixture,
   workspaceFixture,
 } from "../../test/harness";
+import { TerminalView, type TerminalViewProps } from "./TerminalView";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 
 // xterm.js needs a real layout engine; the view is covered by the terminal socket tests.
 vi.mock("./TerminalView", () => ({
-  TerminalView: ({ terminal }: { terminal: Terminal }) => <div data-testid={`xterm-${terminal.id}`} />,
+  TerminalView: vi.fn(({ terminal }: TerminalViewProps) => <div data-testid={`xterm-${terminal.id}`} />),
 }));
 
 const wsl = environmentFixture({ id: "wsl:Ubuntu", kind: "wsl", location: "wsl", label: "Ubuntu" });
@@ -77,6 +78,26 @@ describe("TerminalWorkspace", () => {
     expect(screen.getByTestId("xterm-t3")).toBeInTheDocument();
     // The banner belongs to the shown terminal only.
     expect(screen.queryByText(/make test/)).not.toBeInTheDocument();
+  });
+
+  it("forgets activity and reconnect indicators when a session disappears", async () => {
+    let list = [shell, agentRun];
+    renderStudio(<TerminalWorkspace />, { routes: routes({ "GET /api/studio/terminals": () => list }) });
+    await screen.findByRole("tab", { name: /빌드/ });
+    const [view] = vi.mocked(TerminalView).mock.calls.findLast(([props]) => props.terminal.id === "t2")!;
+    act(() => {
+      view.onOutput("t2");
+      view.onConnectionChange("t2", "reconnecting");
+    });
+    expect(screen.getByRole("tab", { name: /빌드.*재연결 중, 새 출력/ })).toBeInTheDocument();
+
+    const events = FakeWebSocket.instances.find(socket => socket.url.endsWith("/api/studio/events"))!;
+    list = [shell];
+    await act(async () => events.open());
+    expect(screen.queryByRole("tab", { name: /빌드/ })).toBeNull();
+    list = [shell, agentRun];
+    act(() => events.receive({ type: "terminals_changed" }));
+    await screen.findByRole("tab", { name: "빌드, WSL, 에이전트 실행 중" });
   });
 
   it("keeps IME composition in a tab rename and restores tab focus on Escape", async () => {

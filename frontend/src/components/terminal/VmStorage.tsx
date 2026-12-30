@@ -1,15 +1,8 @@
 import { memo } from "react";
 import type { VmNvmeController, VmRun } from "../../api";
+import { attachedControllers, attachedDisks } from "./vmInventory";
 import { Badge } from "../ui/Feedback";
 import { describeDisk, formatSize } from "./disks";
-
-export function attachedControllers(run: VmRun) {
-  return run.nvme_controllers?.length ? run.nvme_controllers : run.nvme_controller ? [run.nvme_controller] : [];
-}
-
-export function attachedDisks(run: VmRun) {
-  return run.physical_disks?.length ? run.physical_disks : run.physical_disk ? [run.physical_disk] : [];
-}
 
 export function VmNamespaces({ controller }: { controller: VmNvmeController }) {
   return <span className="ss-vm-namespaces">{controller.namespaces.map((ns) => (

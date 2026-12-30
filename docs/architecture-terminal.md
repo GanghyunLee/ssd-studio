@@ -2,6 +2,9 @@
 
 [아키텍처와 전체 계약 목록](architecture.md)
 
+- [탭과 PC](#터미널-탐색) · [입력 중재](#51-입력-중재) · [공유 명령](#52-공유-명령-실행) · [비대화형 명령](#53-execservice)
+- [디스크 조회](#54-디스크-목록-diskservice) · [화면](#디스크-화면) · [모델](#디스크-모델) · [수집](#운영체제별-수집) · [승인 정책](architecture-safety.md)
+
 ## 5. Terminal
 
 - PTY: Windows는 ConPTY(pywinpty), POSIX는 pty. 백엔드는 `PtyBackend` 프로토콜 뒤에 둔다. QEMU 시리얼은 같은 터미널 세션에 파이프 기반 `PtyProcess`를 연결한다(5.5).
@@ -18,6 +21,8 @@
 - 대량 출력 중에도 Ctrl+C 등 입력이 처리되도록 이벤트 루프에 한 번에 넘기는 출력 크기를 제한한다. 화면 폭 이내의 일반 ASCII 줄은 일괄 처리할 수 있다. 원본 출력, 화면 줄 번호와 명령 표식 순서는 유지한다.
 
 #### 터미널 탐색
+
+- `TerminalWorkspace`는 새 출력과 재연결 표시가 필요한 세션 ID만 보관하고 세션이 목록에서 빠지면 지운다. 다른 Workspace로 이동해도 열려 있는 세션의 표시는 유지한다. `TerminalTabs`와 `TerminalResult`는 SSH 종료 코드 255를 원격 결과 미확인으로 표시한다.
 
 - WSL 셸 생성 요청 중에는 현재 Workspace와 배포판에 대해 열기 진행 상태를 표시한다. 빠른 시작, + 메뉴와 종료된 탭에서 같은 요청을 중복 전송하지 않는다. 다른 Workspace나 배포판은 독립적이고, 성공하거나 실패하면 다시 열 수 있다. 기다리던 중 다른 탭이나 보기로 이동했으면 완료 시 현재 선택을 유지한다.
 - Dev Studio는 탭 줄과 + 메뉴만, SSD Studio는 PC 목록과 해당 PC의 세션 탭만 제공한다. 보기 전환 버튼은 없다. SSD Studio의 **이 PC**에는 로컬과 WSL을 모은다. 등록된 SSH 호스트는 환경 ID별로 나누고, 등록이 사라진 세션도 닫을 수 있게 유지한다. VM 관리와 실행 파일 메뉴는 SSD Studio에서 유지한다.
@@ -71,6 +76,8 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 
 로컬 셸(PowerShell/cmd/Git Bash/bash)은 cwd가 없으면 실행 전에 422 `invalid_request`로 거부한다.
 
+`EnvironmentService`는 실행 환경 선택, SSH 연결 방식과 보호 변수를 관리한다. `services/shell_launch.py`의 `LocalShell`이 로컬 셸·WSL 실행 명세를 만들고, `remote_command`가 원격 셸에 전달할 명령을 구성한다. 산출물 터미널과 비대화형 실행은 명령·경로 검증을 공유한다. 대화형 프로필, 코드 페이지, 원격 PTY와 인증 옵션은 각 실행 방식에 맞춘다.
+
 `EnvironmentService.set_protected_env(names)`로 지정한 변수(Provider API 키 등)는 모든 `LaunchSpec.unset_env`에 들어간다. 터미널과 exec 자식은 이 변수를 상속하지 않는다. ProjectService도 같은 목록(`ProtectedEnv`, `create_services`가 두 서비스에 같은 객체를 넘긴다)으로 git 자식(저장소 hook 등)의 환경에서 뺀다. Windows에서는 대소문자를 구분하지 않는다. 상속한 `WSLENV`에서도 빠지고, SSH는 로컬 ssh 프로세스 환경에서 빼므로 `SendEnv`로도 넘어가지 않는다. `spec.env`에 명시한 값은 그대로 넘긴다.
 
 ### 5.4 디스크 목록 (`DiskService`)
@@ -96,12 +103,44 @@ POSIX 셸에 넘기는 경로(SSH posix의 cwd, WSL·SSH 산출물의 실행 경
 - 공유 셸의 쓰기 승인 생략을 확인하는 조회는 캐시 대신 비대화형 조회를 사용한다. 같은 machine의 진행 중인 비대화형 조회를 기다릴 수 있다. 대화형 SSH 조회와 겹치면 캐시로 대체하지 않고 승인 카드에 사유를 표시한다(7.5).
 - 사용자가 화면에서 조회·새로고침할 때와 공유 셸 쓰기의 승인 생략을 확인할 때 조회한다. 허용 디스크 화면이 처음 보일 때 캐시가 없으면 한 번 조회한다.
 
+#### 디스크 화면
+
+- `TerminalDiskDock`이 활성 셸의 디스크 목록과 허용 설정을 관리한다. 목록 버전과 수동 새로고침 중의 선택 잠금은 위 표의 `machine` 단위로 공유한다. 터미널과 PC 대시보드는 같은 연결에서 겹친 조회 중 더 높은 서버 버전을 우선한다. 재연결 후에는 버전을 새로 비교한다.
+- 터미널에서 수동 조회 중 해당 PC를 표시하면 `refresh=true`로 결과를 기다린 후 선택을 허용한다. 응답을 받지 못한 경우 일반 캐시 응답으로 선택을 다시 열지 않는다. 사용자 SSH 조회가 끝나면 [캐시만 읽는다](architecture-rest.md#실행-환경과-터미널).
+
 **PC 통합 대시보드.** SSD Studio의 PC 목록에서 열면 로컬 셸 하나와 등록된 SSH 환경별로 위 목록을 읽는다. WSL 가상 디스크와 등록이 해제된 세션은 제외한다. 터미널이나 에이전트 대상 선택과 독립적이며, 조회 시각을 표시하고 전체 또는 PC별로 새로고침한다. 실패한 PC에는 이전 목록을 현재 장치로 표시하지 않는다. SSH 로그인 조회는 기존 사용자 전용 소켓을 사용한다.
 
 - 같은 PC에서 NVMe 서브시스템·컨트롤러, Linux multipath 부모 경로, WWN 또는 모델과 일련번호가 같은 항목을 묶어 표시한다. 모델·일련번호 일치는 추정으로 구분한다. 각 디스크 경로를 유지하고 네임스페이스와 컨트롤러 경로는 최대 한 단계 들여쓴다. 이 묶음은 화면 표시 전용이며 장치 동일성이나 쓰기 승인에 사용하지 않는다.
 - 각 `system` 행에 시스템 디스크 배지를 붙이고 해당 그룹에도 포함 사실을 표시한다. 조회 경고를 유지하고 디스크가 있는데 시스템 디스크를 찾지 못했으면 판별 불가를 표시한다.
 - 서버 세션 메모리에 machine별로 서로 다른 version의 최근 성공 목록 두 건만 유지한다. 최초 성공은 기준만 만든다. 대시보드를 닫아도 다른 화면과 SSH 로그인 조회 등의 성공을 반영한다. 캐시 재조회, 실패, 공유 SSH 로그인에 따른 캐시 무효화는 기준을 바꾸지 않는다. SSH 접속 설정 변경·삭제 시 해당 기록도 폐기한다. `previous_success`는 요청한 성공 버전 바로 전의 성공 목록 한 단계만 담으며 실패 응답의 `last_good`과 독립적이다. 대시보드는 기존 이벤트로 캐시를 다시 읽고 낮은 버전으로 되돌아가지 않는다.
 - 변경 건수는 OS 디스크 경로 단위다. 양쪽 전체에서 유일한 WWN(Windows UniqueId 포함)을 먼저 대응시키고 WWN이 부족하면 유일한 모델·일련번호 쌍으로 추정한다. 경로 맞교환도 각각 경로 변경이다. 남은 같은 경로에서 비교 가능한 식별자가 달라지면 교체다. 중복·식별 불가 시 교체나 이동을 단정하지 않는다. 네임스페이스와 multipath 경로를 그룹·컨트롤러만으로 대응시키지 않는다. 남은 새 경로는 신규, 사라진 경로는 제거로 별도 표시한다. PC별 요약과 변경 내용만 보기는 표시 전용이며 허용 디스크·쓰기 승인·VM 충돌 판정에 쓰지 않는다.
+
+#### 디스크 모델
+
+```
+DiskInventory { environment_id, machine, platform: "linux"|"windows"|null, version: int,
+              fetched_at?, disks: Disk[], stacked: StackedDevice[], warnings: string[],
+              error?, note?, last_good?: DiskInventory, previous_success?: DiskInventory } (5.4)
+Disk        { path, number?, model?, serial?, wwn?, size?, bus?, by_id: string[], aliases: string[],
+              gitbash_path?, partitions: DiskPartition[], nvme?: NvmeInfo,
+              system: bool, system_reasons: string[] }
+            path: Linux "/dev/<kname>", Windows "\\.\PhysicalDriveN"(number가 N). wwn: Linux WWN·
+            EUI·NGUID, Windows UniqueId. bus: lsblk TRAN, Windows BusType. aliases: by-id 밖의 다른
+            이름(by-path, /dev/<vg>/<lv> 등 이 디스크를 가리키는 링크, Windows "disk:N").
+            gitbash_path: Windows에서 Git Bash(Cygwin)가 쓰는 /dev/sdX
+DiskPartition { path, number?, size?, fstype?, mountpoints: string[], drive_letter?, aliases: string[],
+              gitbash_path? }
+            Windows path는 "disk:N:pM"(표시·내부 키), drive_letter는 "E:"
+NvmeInfo    { subsystem?, subsysnqn?, controllers: NvmeController[] }
+NvmeController { path, model?, serial?, firmware?, transport? }   path: "/dev/nvmeK"
+StackedDevice { path, kname_path, type, parents: string[], aliases: string[], mountpoints: string[] }
+            Linux dm·md 장치(LVM, dm-crypt, md RAID, dm-multipath). path "/dev/mapper/vg-root",
+            kname_path "/dev/dm-0", parents는 바로 아래 장치의 "/dev/<kname>"
+```
+
+`version`은 서버 시작 시 0부터 센다. 조회 실패 시 `disks`와 `stacked`는 비어 있다. `last_good`은 중첩하지 않는다.
+
+#### 운영체제별 수집
 
 **Linux 스크립트**(POSIX sh, `LC_ALL=C`). 구획 표식(`@@lsblk` 등) 뒤에 출력을 이어 쓰고 서버가 나눠 읽는다. 일부 구획이 실패하면 나머지로 만든 목록과 `warnings`를 낸다. lsblk가 없거나 JSON을 지원하지 않으면(util-linux 2.27 미만) `error`다. nvme-cli에 의존하지 않는다.
 

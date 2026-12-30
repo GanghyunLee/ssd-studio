@@ -1,8 +1,9 @@
 import { FolderOpen, Package, Pencil, Plus, Trash } from "lucide-react";
-import { useState } from "react";
+import { useCallback, useLayoutEffect, useRef, useState } from "react";
 import type { Artifact } from "../../api";
 import { useArtifacts } from "../../state/artifacts";
 import { useEnvironments } from "../../state/catalog";
+import { useEventsConnection } from "../../state/events";
 import { useSelection } from "../../state/selection";
 import { useApi } from "../../state/StudioContext";
 import { ArtifactEditor } from "../artifacts/ArtifactEditor";
@@ -25,8 +26,20 @@ export function ArtifactsSettings() {
   const { dev } = useShell();
   const { activeProject, activeTerminal } = useSelection(dev);
   const environments = useEnvironments();
-  const projectId = activeProject?.id ?? null;
-  const artifacts = useArtifacts(projectId);
+  const artifacts = useArtifacts();
+  const { connected } = useEventsConnection();
+  const { reload } = artifacts;
+  // An existing menu snapshot may predate changes missed while disconnected.
+  useLayoutEffect(() => {
+    if (!connected) reload();
+  }, [connected, reload]);
+  const addButton = useRef<HTMLButtonElement>(null);
+  const restoreFocus = useCallback((section: HTMLElement | null) => {
+    if (!section) return;
+    return () => {
+      if (section.contains(document.activeElement)) addButton.current?.focus();
+    };
+  }, []);
   const [editing, setEditing] = useState<Editing>(null);
   const [deleting, setDeleting] = useState<Artifact | null>(null);
 
@@ -44,7 +57,8 @@ export function ArtifactsSettings() {
     );
   }
 
-  const list = artifacts.data ?? [];
+  const fresh = artifacts.status === "ready" && artifacts.error === null;
+  const list = fresh ? artifacts.data ?? [] : [];
 
   return (
     <>
@@ -53,6 +67,7 @@ export function ArtifactsSettings() {
         description={<strong>{activeProject.name}</strong>}
         actions={
           <Button
+            ref={addButton}
             size="sm"
             variant="primary"
             icon={<Plus size={13} aria-hidden />}
@@ -63,8 +78,12 @@ export function ArtifactsSettings() {
         }
       />
 
-      <SettingsListStatus resource={artifacts} loading="실행 파일 목록을 불러오는 중…" failure="실행 파일 목록을 불러오지 못했습니다" />
-      {artifacts.status === "ready" && list.length === 0 && (
+      {!fresh && (
+        <div key={artifacts.status} ref={restoreFocus}>
+          <SettingsListStatus resource={artifacts} loading="실행 파일 목록을 불러오는 중…" failure="실행 파일 목록을 불러오지 못했습니다" />
+        </div>
+      )}
+      {fresh && list.length === 0 && (
         <EmptyState
           compact
           icon={<Package size={18} aria-hidden />}
@@ -73,9 +92,9 @@ export function ArtifactsSettings() {
         />
       )}
       {list.length > 0 && (
-        <ul className="ss-settings-card ss-settings-list" aria-label="실행 파일 목록">
+        <ul ref={restoreFocus} className="ss-settings-card ss-settings-list" aria-label="실행 파일 목록">
           {list.map((artifact) => {
-            const environment = environments.data?.find((item) => item.id === artifact.environment_id);
+            const environment = environments.byId?.get(artifact.environment_id);
             return (
               <li key={artifact.id} className="ss-settings-row">
                 <div className="ss-settings-row__main">

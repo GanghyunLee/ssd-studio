@@ -1,6 +1,6 @@
 import { Snowflake } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
-import type { VmGuest, VmMachine, VmRun, VmStatus, VmTarget } from "../../api";
+import type { VmGuest, VmMachine, VmRun, VmTarget } from "../../api";
 import type { VmTab } from "../../state/selection";
 import { useBootstrap } from "../../state/catalog";
 import { useStudioEvents } from "../../state/events";
@@ -11,7 +11,8 @@ import { ConfirmDialog } from "../ui/Dialog";
 import { Badge, InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
-import { attachedControllers, attachedDisks, VmStorage } from "./VmStorage";
+import { attachedControllers, vmActions, vmInventory, vmRuns } from "./vmInventory";
+import { VmStorage } from "./VmStorage";
 import { SsdProfilesDialog } from "./SsdProfilesDialog";
 import { terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { useVmStatus } from "./useVmStatus";
@@ -61,37 +62,6 @@ interface VmViewProps {
   onOpenVm?: (tab: VmTab) => void;
   onOpenSsh?: (target: VmTarget) => void;
   onOpenConsole: (targetId: string, vmId: string, version?: string | null) => Promise<void>;
-}
-
-function vmRuns(status?: VmStatus | null): VmRun[] {
-  if (!status) return [];
-  if (status.instances) return status.instances;
-  if (status.state !== "running" || !status.vm_id) return [];
-  return [{ ...status, state: "running", serial: true }];
-}
-
-// Keep the first match, as with Array.find. Temporary runs have no machine ID.
-function byMachine<T extends { machine_id: string | null }>(items: T[]) {
-  const index = new Map<string, T>();
-  for (const item of items) {
-    if (item.machine_id !== null && !index.has(item.machine_id)) index.set(item.machine_id, item);
-  }
-  return index;
-}
-
-function vmInventory(status: VmStatus | null | undefined, tab?: VmTab) {
-  const runs = vmRuns(status);
-  const running = runs.filter((run) => run.state === "running" && run.vm_id);
-  const state = status?.state === "running" && !running.length ? "unknown" : status?.state ?? "unknown";
-  const allMachines = status?.machines ?? [];
-  const machineById = byMachine(allMachines);
-  const runByMachine = byMachine(running);
-  const machines = tab ? allMachines.filter((machine) => machine.machine_id === tab.machineId) : allMachines;
-  const extra = running.filter((run) => (run.machine_id === null || !machineById.has(run.machine_id))
-    && (!tab || (tab.machineId ? tab.machineId === run.machine_id : tab.vmId === run.vm_id)));
-  const nameCounts = new Map<string, number>();
-  for (const { name } of machines) nameCounts.set(name, (nameCounts.get(name) ?? 0) + 1);
-  return { runs, running, state, allMachines, machineById, runByMachine, machines, extra, nameCounts };
 }
 
 function freeSpace(bytes: number): string {
@@ -227,16 +197,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
   const api = useApi();
   const targetId = target.id;
   const freezeDry = useBootstrap().features.freeze_dry;
-  const windowsHost = target.platform === "windows";
   const { result, checking, operation, operationError, refreshStatus, perform } =
     useVmStatus(target, busy, onBusyChange, reloadTargets);
   const [shutdownRequested, setShutdownRequested] = useState<ReadonlySet<string>>(() => new Set());
   const [dialog, setDialog] = useState<VmDialog | null>(null);
   const status = result?.status;
-  const { runs, running, state, allMachines, machineById, runByMachine, machines, extra, nameCounts } =
-    useMemo(() => vmInventory(status, tab), [status, tab]);
-  const hostGraphics = status?.host_graphics ?? status?.graphics;
-  const hostAccel = status?.host_accelerator === undefined ? status?.accelerator : status.host_accelerator;
+  const inventory = useMemo(() => vmInventory(status, target, tab), [status, target, tab]);
+  const { runs, running, state, machineById, runByMachine, machines, extra, nameCounts,
+    windowsHost, hostGraphics, hostAccel, supportsPhysicalDisks, win11Block, diskLimit } = inventory;
   const badge = STATE_BADGES[state];
   const isos = status?.isos ?? [];
   const images = status?.images ?? [];
@@ -245,34 +213,14 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
     ? machineById.get(dialog.machine.machine_id)
     : undefined;
   const available = !checking && !busy && operation === null;
-  const known = available && state !== "unknown";
-  const canStart = known && !!status?.qemu && !!hostAccel && !running.some((run) => run.legacy);
+  const { known, canStart, canCreate, canEdit, canStartMachine, canAssign } = vmActions(inventory, available);
   const supportsProfiles = freezeDry && !windowsHost && !!status?.freeze_dry;
-  const win11Block = windowsHost || targetId.startsWith("wsl:") || !status?.kvm || hostAccel !== "kvm" || !hostGraphics
-    ? "Windows 11에는 그래픽을 지원하는 네이티브 Linux x86-64 KVM 호스트를 선택하세요."
-    : status.windows11 ? status.windows11.blocked_reason : "Windows 11 지원을 확인할 수 없습니다. 호스트 구성을 확인하세요.";
-  const supportsPhysicalDisks = !targetId.startsWith("wsl:") && !running.some((run) => attachedDisks(run).length || attachedControllers(run).length);
-  const diskLimit = Math.min(2048, Math.floor((status?.free_bytes ?? 0) / GIB));
-  const canCreate = known && !!status?.qemu_img && isos.length > 0 && diskLimit >= 1;
-
-  function canEdit(machineId: string) {
-    return known && (!tab || tab.machineId === machineId) && machineById.has(machineId) && !runByMachine.has(machineId);
-  }
-
-  function canStartMachine(machine: VmMachine | undefined) {
-    return canStart && !!machine && (machine.guest !== "windows-11" || !win11Block) && canEdit(machine.machine_id) && (!machine.force_tcg || !!status?.tcg)
-      && ((!machine.guest || machine.guest === "linux") || !!hostGraphics);
-  }
-
   const canUseProfile = dialog?.type === "ssd-profile" && supportsProfiles && startMachine?.name === dialog.machine.name
     && startMachine.guest !== "windows-11" && canStartMachine(startMachine);
 
-  function canAssign(machine: VmMachine | undefined) {
-    const approved = machine?.guest === "windows-11" && !!machine.nvme_evidence && !machine.nvme_blocked_reason;
-    return (machine?.guest === "windows-10" || approved) && !windowsHost && supportsPhysicalDisks
-      && canStartMachine(machine) && !machine.iso && machine.boot === "disk"
-      && !machine.force_tcg && status?.kvm && hostAccel === "kvm";
-  }
+  const canAttach = dialog?.type === "nvme"
+    ? !!canAssign(startMachine) && startMachine?.nvme_evidence === dialog.machine.nvme_evidence
+    : supportsPhysicalDisks && canStartMachine(startMachine);
 
   function closeDialog() { setDialog(null); }
 
@@ -553,12 +501,12 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           target={target}
           machine={dialog.machine}
           nvme={dialog.type === "nvme"}
-          available={dialog.type === "nvme" ? !!canAssign(startMachine) && startMachine?.nvme_evidence === dialog.machine.nvme_evidence : canStartMachine(startMachine)}
+          available={canAttach}
           onTargetChanged={reloadTargets}
           onClose={closeDialog}
           onStart={(diskIds) => {
             const id = dialog.machine.machine_id;
-            if (!supportsPhysicalDisks || !canStartMachine(startMachine) || (dialog.type === "nvme" && (!canAssign(startMachine) || startMachine?.nvme_evidence !== dialog.machine.nvme_evidence))) {
+            if (!canAttach) {
               throw new Error("가상 머신 상태를 다시 확인한 뒤 시도하세요.");
             }
             return perform(`start:${id}`, null, () => api.startVmMachine(target, id, dialog.type === "nvme"
@@ -592,12 +540,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           onRefresh={refreshStatus}
           onTargetChanged={reloadTargets}
           onClose={closeDialog}
-          onRemove={(name) => {
-            if (!known || runs.some((run) => run.iso === name) || allMachines.some((machine) => machine.iso === name)) {
-              throw new Error("ISO를 삭제하기 전에 모든 VM에서 분리하세요.");
-            }
-            return perform("deleteISO", null, () => api.deleteVmIso(target, name));
-          }}
+          onRemove={(name) => perform("deleteISO", null, () => api.deleteVmIso(target, name))}
         />
       )}
       {dialog?.type === "power" && (

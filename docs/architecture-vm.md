@@ -2,6 +2,9 @@
 
 [아키텍처와 전체 계약 목록](architecture.md)
 
+- [VM 화면](#vm-화면) · [호스트와 콘솔](#551-호스트-저장-및-콘솔-경계) · [Windows](#552-windows-호스트와-게스트) · [실제 디스크](#553-실행별-실제-데이터-디스크)
+- [NVMe 직접 할당](#554-실행별-nvme-pcie-직접-할당) · [Windows 11](#555-windows-11-x64-영구-게스트) · [동결건조](#556-ssd-동결건조) · [사용 방법](virtual-machines.md)
+
 ## 5.5 격리된 QEMU 가상 머신
 
 - 터미널 탭 줄 오른쪽의 **가상 머신**에서 사용자가 실행 대상과 해당 대상의 게스트 이미지를 선택한다. 로컬 Linux(`bash`)·Windows(`powershell`), 탐지한 WSL2 배포판(`wsl:<배포판>`), 등록한 SSH 호스트(`ssh:<id>`)를 지원한다. SSH의 POSIX 셸은 Linux, PowerShell·CMD는 Windows 어댑터를 선택한다. 대상에 Python 3와 `qemu-system-x86_64`가 필요하다. WSL은 배포판을 명시하고 SSH는 공유 로그인(5.1) 또는 기존 등록 설정과 OpenSSH의 비대화형 키 인증·호스트 키 검증을 사용한다. 터미널 로그인과 디스크·VM 조회 성공 여부는 별개다. terminal_list와 실패 시 다음 Run의 터미널 컨텍스트는 해당 SSH 환경의 마지막 디스크 조회 성공 여부와 VM 상태 조회 결과 분류만 표시한다. 추가 접속이나 VM 정보·원격 오류 원문 노출은 없다. 보호 환경 변수를 제거한다. Linux에서 KVM 초기화가 불가능하면 TCG 사용 가능 여부와 느려질 수 있음을 안내한다. Linux 저장소와 fd 규칙은 아래에, Windows 차이는 §5.5.2에 기술한다.
@@ -17,6 +20,10 @@
 
 - 호스트 기능은 상태 응답의 최상위 필드와 기본 가속기 `host_accelerator`, 그래픽 지원 `host_graphics`로, 저장 목록은 `machines`, 실행은 `instances[]`로 구분한다. 실행마다 vm_id, machine_id 또는 image, state(running/unknown), iso, physical_disk, accelerator, graphics, serial, legacy(이전 단일 실행 여부), message를 반환한다. 신원 미확인 실행은 식별자가 null일 수 있다. 시작 응답의 `started_vm_id`가 새 실행이다. 기존 단일 응답은 실행이 하나일 때만 투영하고, 여러 개면 최상위 실행 식별자와 매체는 null이다. 하나라도 확인할 수 없으면 전체 state는 unknown이며 검증된 다른 실행은 UUID로 계속 제어할 수 있다. 연결 실패 시 빈 목록을 정지로 해석하지 않는다. status의 선택적 target_version도 주어지면 검사한다.
 - 계정의 control.lock 안에서 시작 예약부터 QMP 확인까지 직렬화하고, 전체 실행과 설정을 검사한 뒤 공유 자원을 변경한다. 같은 machine_id와 동일 임시 이미지의 중복을 거부한다. 실제 디스크 할당은 장치 별칭에 의한 중복을 막기 위해 계정당 한 실행으로 제한한다. 식별 불명 시 시작·설정·삭제를 차단한다. 기존 run 바로 아래 실행도 조회·제어하되 정지 전까지 새 시작은 거부한다. 구버전 Studio와 동시 관리는 지원하지 않는다. 새 실행은 run/vm-<vm_id>/에 기록·생존 잠금·로그·소켓·시작 상태를 분리한다. 작업 디렉터리는 run 그대로이며 Windows 관리자는 SID와 실행 UUID별 전역 뮤텍스 및 고유 Job을 사용한다.
+
+#### VM 화면
+
+- VM 대상별 상태 조회와 변경 작업의 순서는 `useVmStatus`가 관리한다. `vmInventory`는 화면과 독립적으로 VM 실행 색인과 호스트 기능을 계산한다. `VmDock`은 같은 상태와 탭에서 이 결과를 재사용한다. ISO 관리 창은 VM 설정과 실행에 연결된 ISO를 상태별로 색인하고 삭제 확인 때 다시 검사한다. 실행 정보와 연결 창은 NVMe 네임스페이스 표시를 공유한다. 장치와 SSD 프로파일 연결 창은 선택을 변경하거나 시작에 실패하면 이전 확인을 취소한다.
 
 #### 5.5.1 호스트 저장 및 콘솔 경계
 

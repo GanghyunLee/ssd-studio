@@ -1,8 +1,8 @@
-import { screen, waitFor, within } from "@testing-library/react";
+import { act, screen, waitFor, within } from "@testing-library/react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it } from "vitest";
 import type { Artifact } from "../../api";
-import { environmentFixture, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
+import { FakeWebSocket, environmentFixture, projectFixture, renderStudio, workspaceFixture } from "../../test/harness";
 import { ArtifactsSettings } from "./ArtifactsSettings";
 import { SettingsDialog } from "./SettingsDialog";
 
@@ -68,6 +68,28 @@ describe("ArtifactsSettings", () => {
     expect(second).toHaveTextContent("gitbash");
     expect(second).toHaveTextContent("cd build …");
     expect(screen.queryByRole("button", { name: /실행$/ })).not.toBeInTheDocument();
+  });
+
+  it.each(["click", "resync"])("keeps focus inside settings while retrying a failed list request (%s)", async (mode) => {
+    const user = userEvent.setup();
+    let finish!: (items: Artifact[]) => void;
+    let failed = true;
+    renderStudio(<SettingsDialog initialTarget="artifacts" onClose={() => {}} />, {
+      routes: routes({ "GET /api/studio/projects/p1/artifacts": () => {
+        if (failed) throw new Error("offline");
+        return new Promise<Artifact[]>(resolve => { finish = resolve; });
+      } }),
+    });
+    const retry = await screen.findByRole("button", { name: "다시 시도" });
+    failed = false;
+    if (mode === "click") await user.click(retry);
+    else {
+      retry.focus();
+      await act(async () => FakeWebSocket.last().open());
+    }
+    expect(screen.getByRole("button", { name: "실행 파일 추가" })).toHaveFocus();
+    finish([smart]);
+    await screen.findByRole("button", { name: "smart-log 편집" });
   });
 
   it("adds, edits and deletes", async () => {

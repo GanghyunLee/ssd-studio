@@ -7,7 +7,6 @@ SSH 환경은 저장된 호스트에서 매번 만든다.
 from __future__ import annotations
 
 import asyncio
-import base64
 import glob
 import hashlib
 import json
@@ -21,7 +20,7 @@ import sys
 import threading
 from collections.abc import Callable, Iterable, Iterator
 from contextlib import ExitStack
-from dataclasses import dataclass, field, replace
+from dataclasses import dataclass, replace
 from pathlib import Path
 
 from pydantic import BaseModel, ConfigDict, Field, field_validator, model_validator
@@ -34,42 +33,17 @@ from ssd_studio.models import (
     ShellFamily,
     SshHost,
 )
+from ssd_studio.services import shell_launch
 from ssd_studio.services._proc import ProtectedEnv, run_quiet
 from ssd_studio.services.credentials import SshCredentials
 from ssd_studio.services.events import EventBus
 from ssd_studio.services.shared_ssh import MAX_PASSWORD_ATTEMPTS, SharedSshHost
-from ssd_studio.services.shell import (
-    is_windows_path,
-    quote_cmd,
-    quote_posix_path,
-    quote_powershell,
-    to_wsl_path,
-)
+from ssd_studio.services.shell_launch import LocalShell, check_command, remote_command
 from ssd_studio.services.state import StateStore, StudioState
-from ssd_studio.terminal.integration import BASH_LAUNCH, bash_init, powershell_init
 
 _LOG = logging.getLogger(__name__)
 _IS_WINDOWS = sys.platform == "win32"
 
-# 비대화형 PowerShell: 진행률 표시를 끄고 출력을 UTF-8로 강제한다.
-# (5.1은 OEM 코드 페이지가 기본이다.)
-# 사용자 명령은 별도 줄에 두어 오류 위치가 사용자 코드 기준으로 보이게 한다.
-_PS_PRELUDE = (
-    "$ProgressPreference='SilentlyContinue';"
-    "try{[Console]::OutputEncoding=[Text.UTF8Encoding]::new($false)}catch{};"
-    "$OutputEncoding=[Text.UTF8Encoding]::new($false)"
-)
-# PowerShell 5.1의 -Command는 네이티브 명령의 종료 코드를 0/1로 뭉갠다.
-# 마지막 문장의 성공 여부와 $LASTEXITCODE로 되살린다.
-_PS_EPILOGUE = "if(-not $?){if($LASTEXITCODE){exit $LASTEXITCODE};exit 1}"
-# cmd는 시작할 때 코드 페이지를 읽어 두므로 같은 프로세스에서 chcp를 해도 내장 명령 출력은 그대로다.
-# 바깥 cmd가 chcp 후 안쪽 cmd를 띄운다. 사용자 명령은 환경 변수로 전달해 바깥 cmd의 인용 규칙을
-# 피한다(%확장은 한 번만 일어나 값 안의 %VAR%는 안쪽 cmd가 평소대로 확장한다).
-_CMD_EXEC_VAR = "SSD_STUDIO_EXEC"
-_CMD_OUTER = f"chcp 65001 >nul 2>&1 & %{_CMD_EXEC_VAR}%"
-# 산출물 터미널(docs 9.3): 같은 전달 방식이지만 대화형 CMD 터미널과 같은 코드페이지를 쓴다.
-_CMD_OUTER_TERMINAL = f"%{_CMD_EXEC_VAR}%"
-_CMD_SPECIAL = frozenset('^&|<>()"')
 _SSH_FIXED_COMMAND_OPTIONS = (
     "StrictHostKeyChecking=yes",
     "ControlPath=none",
@@ -81,7 +55,6 @@ _SSH_FIXED_COMMAND_OPTIONS = (
 _WSL_DISTRO = re.compile(r"[A-Za-z0-9._-]+")
 _HOST = re.compile(r"[A-Za-z0-9_.:%\[\]-]+")
 _WHITESPACE_OR_CONTROL = re.compile(r"[\s\x00-\x1f\x7f]")
-_NUL_OR_NEWLINE = re.compile(r"[\x00\r\n]")
 _CONTROL = re.compile(r"[\x00-\x1f\x7f]")
 
 
@@ -155,16 +128,8 @@ class DiscoveredSshHost(BaseModel):
 
 
 @dataclass(frozen=True)
-class _LocalShell:
-    environment: Environment
-    executable: str
-    env: dict[str, str] = field(default_factory=dict)
-    distro: str | None = None
-
-
-@dataclass(frozen=True)
 class _Detected:
-    shells: dict[str, _LocalShell]
+    shells: dict[str, LocalShell]
     ssh: str | None
 
 
@@ -293,7 +258,7 @@ class EnvironmentService:
     def shell_family(self, environment_id: str) -> ShellFamily:
         if environment_id.startswith("ssh:"):
             return self._ssh_host_for(environment_id).remote_shell
-        return _FAMILY[self._local_shell(environment_id).environment.kind]
+        return self._local_shell(environment_id).family
 
     # --- 실행 명세 ---
 
@@ -356,53 +321,18 @@ class EnvironmentService:
         artifact: bool,
     ) -> LaunchSpec | None:
         """Start an owned interactive shell. The caller verifies its first prompt before use."""
-        kind = environment.kind
-        if kind == "powershell":
-            init = powershell_init(scope, artifact=artifact)
-            if artifact and cwd and spec.cwd:
-                init = _with_remote_cwd("powershell", init, str(Path(spec.cwd).absolute()))
-            encoded = base64.b64encode(init.encode("utf-16-le")).decode("ascii")
-            return replace(
-                spec, argv=[spec.argv[0], "-NoLogo", "-NoExit", "-EncodedCommand", encoded]
-            )
-        if kind in ("bash", "gitbash"):
-            return replace(
-                spec,
-                argv=[spec.argv[0], "-c", BASH_LAUNCH, "bash", bash_init(scope, artifact=artifact)],
-            )
-        if kind == "wsl":
-            target = _wsl_cwd(cwd) or "~"
-            # A non-Bash login shell uses the ordinary launch after this probe exits.
-            launch = (
-                'if [ "${SHELL##*/}" != bash ]; then exit 0; fi\n' if not artifact else ""
-            ) + 'exec bash -c "$1" bash "$2"'
-            return replace(
-                spec,
-                argv=[
-                    *spec.argv[:5],
-                    "--exec",
-                    "sh",
-                    "-c",
-                    f"{_WSL_CHANGE_DIR}shift\n{launch}",
-                    "sh",
-                    target,
-                    BASH_LAUNCH,
-                    bash_init(scope, artifact=artifact),
-                ],
-                env={**spec.env, "WSL_UTF8": "1"},
-            )
-        return None
+        return shell_launch.integrated_terminal_launch(environment, spec, cwd, scope, artifact)
 
     def exec_launch(self, environment_id: str, command: str, cwd: str | None) -> LaunchSpec:
         """비대화형 실행 명세(docs 5.3). 명령 문자열은 해당 셸이 해석한다."""
-        spec = self._exec_spec(environment_id, command, cwd)
+        spec = self._command_spec(environment_id, command, cwd, terminal=False)
         return replace(spec, unset_env=self._protected.names)
 
     def deployment_launch(
         self, environment_id: str, command: str, *, terminal: bool = False
     ) -> tuple[Environment, LaunchSpec]:
         """File deployment uses a fixed POSIX script and an explicit transport."""
-        _check_command(command, None)
+        check_command(command, None)
         if environment_id.startswith("ssh:"):
             host = self._ssh_host_for(environment_id)
             if host.remote_shell != "posix":
@@ -462,7 +392,7 @@ class EnvironmentService:
         self, environment_id: str, command: str
     ) -> tuple[Environment, LaunchSpec]:
         """Run a fixed query with a local authentication prompt and no remote PTY."""
-        _check_command(command, None)
+        check_command(command, None)
         host = self._ssh_host_for(environment_id)
         options = ("BatchMode=no", "ConnectTimeout=15", *_SSH_FIXED_COMMAND_OPTIONS)
         return self._fixed_ssh_command(host, command, options, terminal=False)
@@ -488,48 +418,28 @@ class EnvironmentService:
         프롬프트(`Read-Host`, SSH 비밀번호·호스트 키 확인)에 답할 수 있게 비대화형 옵션
         (`-NonInteractive`, `BatchMode`)을 쓰지 않는다.
         """
-        spec = self._command_terminal_spec(environment_id, command, cwd)
+        spec = self._command_spec(environment_id, command, cwd, terminal=True)
         return self.get(environment_id), replace(spec, unset_env=self._protected.names)
 
-    def _command_terminal_spec(
-        self, environment_id: str, command: str, cwd: str | None
+    def _command_spec(
+        self, environment_id: str, command: str, cwd: str | None, *, terminal: bool
     ) -> LaunchSpec:
-        _check_command(command, cwd)
-        if environment_id.startswith("ssh:"):
-            host = self._ssh_host_for(environment_id)
-            if host.remote_shell == "cmd":
-                command = _single_cmd_line(command)
-            if host.remote_shell == "powershell":
-                # 원격 PowerShell의 -Command도 네이티브 명령의 종료 코드를 0/1로 뭉갠다.
-                command = f"{command}\n{_PS_EPILOGUE}"
-            remote = _with_remote_cwd(host.remote_shell, command, cwd)
-            # -tt: 원격 프로그램이 터미널을 얻어 대화형으로 돈다. BatchMode를 쓰지 않아 비밀번호와
-            # 처음 보는 호스트 키 확인을 이 탭에서 사용자가 입력한다.
-            argv = [self._require_ssh(), "-tt", *_ssh_options(host), "--", host.host, remote]
-            return LaunchSpec(argv, shell_family=host.remote_shell)
-        shell = self._local_shell(environment_id)
-        kind = shell.environment.kind
-        if kind == "wsl":
-            return self._exec_spec(environment_id, command, cwd)
-        exe = shell.executable
-        local_cwd = _local_cwd(cwd)
-        if kind == "powershell":
-            # 대화형 터미널처럼 프로필을 읽는다(그래서 `exec_command`의 -NoProfile 실행과
-            # 별칭·함수가 다를 수 있다). 프로필이 위치를 바꿨을 수 있으므로 작업 폴더로 다시
-            # 이동한다(원격과 같은 try/catch: 실패하면 명령을 실행하지 않고 1로 끝난다. 프로필이
-            # 위치를 바꿔도 같은 폴더이도록 절대 경로로). 에필로그가 네이티브 명령의 종료 코드를
-            # 되살린다.
-            script = f"{command}\n{_PS_EPILOGUE}"
-            if cwd:
-                local_cwd = str(Path(local_cwd).absolute())
-                script = _with_remote_cwd("powershell", script, local_cwd)
-            argv = [exe, "-NoLogo", "-Command", script]
-            return LaunchSpec(argv, "powershell", cwd=local_cwd)
-        if kind == "cmd":
-            return _cmd_spec(exe, command, local_cwd, _CMD_OUTER_TERMINAL)
-        # gitbash, bash: 로그인 셸이어야 Git Bash의 PATH(/usr/bin 등)가 잡힌다.
-        argv = [exe, "--login", "-c", command]
-        return LaunchSpec(argv, "posix", cwd=local_cwd, env=dict(shell.env))
+        check_command(command, cwd)
+        if not environment_id.startswith("ssh:"):
+            return self._local_shell(environment_id).command(command, cwd, terminal=terminal)
+
+        host = self._ssh_host_for(environment_id)
+        remote = remote_command(host.remote_shell, command, cwd, terminal=terminal)
+        if terminal:
+            # 산출물 탭은 별도 PTY에서 비밀번호와 호스트 키 확인을 받는다.
+            options = ["-tt"]
+        else:
+            shared = self.ssh_shared_launch(environment_id, remote)
+            if shared is not None:
+                return shared
+            options = ["-o", "BatchMode=yes", "-o", "ConnectTimeout=15", "-T"]
+        argv = [self._require_ssh(), *options, *_ssh_options(host), "--", host.host, remote]
+        return LaunchSpec(argv, shell_family=host.remote_shell)
 
     def _terminal_spec(
         self, environment_id: str, cwd: str | None
@@ -540,26 +450,7 @@ class EnvironmentService:
                 return self.get(environment_id), self.shared_launch(environment_id)
             return self._openssh_terminal(host)
         shell = self._local_shell(environment_id)
-        environment = self._local_environment(environment_id)
-        exe = shell.executable
-        if environment.kind == "wsl":
-            assert shell.distro is not None
-            argv = [exe, "-d", shell.distro, "--cd", "~"]
-            target = _wsl_cwd(cwd)
-            if target is not None:
-                # cd에 실패하면 셸을 띄우지 않고 오류를 남긴 채 끝난다(엉뚱한 위치에서 시작 방지).
-                login = 'exec "${SHELL:-/bin/sh}" -l'
-                argv += ["--exec", "sh", "-c", f"{_WSL_CD}\n{login}", "sh", target]
-            return environment, LaunchSpec(argv, shell_family="posix")
-        local_cwd = _local_cwd(cwd)
-        if environment.kind == "powershell":
-            argv = [exe, "-NoLogo"]
-        elif environment.kind == "cmd":
-            argv = [exe]
-        else:  # gitbash, bash
-            argv = [exe, "--login", "-i"]
-        family = _FAMILY[environment.kind]
-        return environment, LaunchSpec(argv, family, cwd=local_cwd, env=dict(shell.env))
+        return shell.environment, shell.terminal(cwd)
 
     def _openssh_terminal(self, host: SshHost) -> tuple[Environment, LaunchSpec]:
         ssh = self._require_ssh()
@@ -574,54 +465,6 @@ class EnvironmentService:
         ]
         environment = _ssh_environment(host, ssh).model_copy(update={"shared_login": False})
         return environment, LaunchSpec(argv, shell_family=host.remote_shell)
-
-    def _exec_spec(self, environment_id: str, command: str, cwd: str | None) -> LaunchSpec:
-        _check_command(command, cwd)
-        if environment_id.startswith("ssh:"):
-            host = self._ssh_host_for(environment_id)
-            if host.remote_shell == "cmd":
-                command = _single_cmd_line(command)
-            remote = _with_remote_cwd(host.remote_shell, command, cwd)
-            shared = self.ssh_shared_launch(environment_id, remote)
-            if shared is not None:
-                return shared
-            argv = [
-                self._require_ssh(),
-                "-o",
-                "BatchMode=yes",
-                "-o",
-                "ConnectTimeout=15",
-                "-T",
-                *_ssh_options(host),
-                "--",
-                host.host,
-                remote,
-            ]
-            return LaunchSpec(argv, shell_family=host.remote_shell)
-        shell = self._local_shell(environment_id)
-        kind = shell.environment.kind
-        exe = shell.executable
-        if kind == "wsl":
-            assert shell.distro is not None
-            # `--`는 남은 인수를 이어 붙여 기본 셸에 다시 해석시킨다(`$`, 백틱 확장).
-            # `--exec`는 argv를 그대로 넘긴다.
-            argv = [exe, "-d", shell.distro, "--cd", "~", "--exec", "bash", "-lc"]
-            target = _wsl_cwd(cwd)
-            if target is None:
-                argv.append(command)
-            else:
-                argv += [f"{_WSL_CD}\n{command}", "bash", target]
-            # wsl.exe 자체 오류 메시지는 기본이 UTF-16이라 출력 디코딩이 깨진다.
-            return LaunchSpec(argv, shell_family="posix", env={"WSL_UTF8": "1"})
-        local_cwd = _local_cwd(cwd)
-        if kind == "powershell":
-            script = f"{_PS_PRELUDE}\n{command}\n{_PS_EPILOGUE}"
-            argv = [exe, "-NoLogo", "-NoProfile", "-NonInteractive", "-Command", script]
-            return LaunchSpec(argv, "powershell", cwd=local_cwd)
-        if kind == "cmd":
-            return _cmd_spec(exe, command, local_cwd, _CMD_OUTER)
-        # gitbash, bash: 로그인 셸이어야 Git Bash의 PATH(/usr/bin 등)가 잡힌다.
-        return LaunchSpec([exe, "-lc", command], "posix", cwd=local_cwd, env=dict(shell.env))
 
     # --- SSH 호스트 ---
 
@@ -696,7 +539,7 @@ class EnvironmentService:
         assert detected is not None
         return detected
 
-    def _local_shell(self, environment_id: str) -> _LocalShell:
+    def _local_shell(self, environment_id: str) -> LocalShell:
         shell = self._local().shells.get(environment_id)
         if shell is None:
             raise NotFoundError(f"실행 환경을 찾을 수 없다: {environment_id}")
@@ -723,15 +566,6 @@ def claude_shell_environment_id(tool_name: str) -> str:
     if tool_name == "PowerShell":
         return "powershell"
     return "gitbash" if _IS_WINDOWS else "bash"
-
-
-_FAMILY: dict[str, ShellFamily] = {
-    "powershell": "powershell",
-    "cmd": "cmd",
-    "gitbash": "posix",
-    "wsl": "posix",
-    "bash": "posix",
-}
 
 
 def _ssh_environment(host: SshHost, ssh: str | None) -> Environment:
@@ -835,108 +669,15 @@ def _ssh_options(host: SshHost) -> list[str]:
     return options
 
 
-def _with_remote_cwd(family: ShellFamily, command: str, cwd: str | None) -> str:
-    """원격 셸이 `cwd`로 이동한 뒤 `command`를 실행하는 문자열. 이동에 실패하면 셸을 끝낸다.
-
-    `cd X && command`는 쓰지 않는다. `&&`는 명령의 첫 문장에만 걸려 `a; b`, `a || b`, 여러 줄
-    명령, cmd의 `a & b`에서 뒷부분이 원격 홈에서 실행된다.
-    """
-    if not cwd:
-        return command
-    if family == "posix":
-        # `_WSL_CD`처럼 cd를 따로 한 줄로 두어 명령의 문법과 상관없이 먼저 끝나게 한다.
-        return f"cd -- {quote_posix_path(cwd)} || exit 1\n{command}"
-    if family == "powershell":
-        # Set-Location 실패는 기본적으로 종료 오류가 아니어서 `;` 뒤 명령이 원격 홈에서 실행된다.
-        # -ErrorAction Stop만으로는 부족하다: 명령 안의 `trap`은 같은 범위의 앞 문장 오류도 잡아
-        # 이어서 실행한다. try/catch는 trap보다 먼저 잡고 `exit`는 trap이 막지 못한다.
-        return (
-            f"try{{Set-Location -LiteralPath {quote_powershell(cwd)} -ErrorAction Stop}}"
-            f"catch{{[Console]::Error.WriteLine($_.Exception.Message);exit 1}}; {command}"
-        )
-    # sshd는 명령을 `cmd /c <한 줄>`로 실행한다. `&`는 `||`보다 약하게 묶여
-    # `(cd || exit /b 1) & command`로 읽히고, `exit /b`는 `/c` 줄의 나머지를 실행하지 않고 끝낸다.
-    return f"cd /d {quote_cmd(cwd)} || exit /b 1 & {command}"
-
-
-def _cmd_spec(exe: str, command: str, cwd: str, outer: str) -> LaunchSpec:
-    """바깥 cmd가 환경 변수로 받은 안쪽 cmd 줄을 실행한다(바깥 cmd의 인용 규칙을 피한다).
-
-    `outer`: exec는 `chcp 65001` 뒤에 실행하고, 산출물 터미널은 그대로 실행한다.
-    """
-    line = _single_cmd_line(command)
-    escaped = "".join(f"^{ch}" if ch in _CMD_SPECIAL else ch for ch in line)
-    inner = f'"{exe}" /d /s /c ^"{escaped}^"'
-    argv = [exe, "/d", "/v:off", "/s", "/c", outer]
-    return LaunchSpec(argv, "cmd", cwd=cwd, env={_CMD_EXEC_VAR: inner})
-
-
-def _check_command(command: str, cwd: str | None) -> None:
-    if not command.strip():
-        raise InvalidRequestError("명령이 비어 있다.")
-    if "\x00" in command:
-        raise InvalidRequestError("명령에 NUL 문자를 쓸 수 없다.")
-    if cwd and _NUL_OR_NEWLINE.search(cwd):
-        # 원격에서는 cd 줄을 끊어 뒤를 명령으로 실행시킬 수 있다. 정상 경로에는 없다.
-        raise InvalidRequestError("작업 디렉터리에 NUL·줄바꿈 문자를 쓸 수 없다.")
-
-
-def _single_cmd_line(command: str) -> str:
-    """cmd에 넘길 한 줄. `cmd /c`는 첫 줄만 실행하고 나머지를 조용히 버리므로 여러 줄은 거부한다.
-
-    sshd도 원격 cmd에 `cmd /c <명령>`으로 넘긴다.
-    """
-    line = command.strip("\r\n")
-    if "\n" in line or "\r" in line:
-        raise InvalidRequestError("cmd 환경은 여러 줄 명령을 지원하지 않는다.")
-    return line
-
-
-def _local_cwd(cwd: str | None) -> str:
-    if not cwd:
-        return str(Path.home())
-    path = Path(cwd).expanduser()
-    if not path.is_dir():
-        raise InvalidRequestError(f"작업 디렉터리가 없다: {cwd}")
-    return str(path)
-
-
-# WSL 안에서 `$1`로 cd한다. 실패하면 뒤따르는 명령을 실행하지 않는다(exit 1).
-# `wsl --cd`는 없는 리눅스 경로를 만나면 경고만 출력하고 `/`에서 명령을 실행하므로 쓰지 않는다.
-# `$1`: `~`, `~/...`, 리눅스 절대 경로, 또는 Windows 경로(wslpath가 automount 설정대로 변환).
-_WSL_CHANGE_DIR = (
-    'case $1 in "~") __ssd_cwd=$HOME;; "~/"*) __ssd_cwd=$HOME/${1#"~/"};; '
-    '/*) __ssd_cwd=$1;; *) __ssd_cwd=$(wslpath -u "$1") || exit 1;; esac; '
-    'cd -- "$__ssd_cwd" || exit 1; unset __ssd_cwd; '
-)
-_WSL_CD = _WSL_CHANGE_DIR + "set --"
-
-
-def _wsl_cwd(cwd: str | None) -> str | None:
-    """`_WSL_CD`에 넘길 경로. None이면 홈에서 시작한다."""
-    if not cwd:
-        return None
-    if cwd.startswith(("\\\\", "//")):
-        # \\wsl$\<배포판>\... 는 리눅스 경로로 바꾼다. 그 밖의 UNC 경로는 wslpath에 맡긴다.
-        return to_wsl_path(cwd)
-    if is_windows_path(cwd):
-        if not Path(cwd).is_dir():
-            raise InvalidRequestError(f"작업 디렉터리가 없다: {cwd}")
-        return cwd
-    if cwd == "~" or cwd.startswith(("/", "~/")):
-        return cwd
-    raise InvalidRequestError(f"WSL 작업 디렉터리는 절대 경로여야 한다: {cwd}")
-
-
 # --- 로컬 탐지 ---
 
 
 def detect_local() -> _Detected:
-    shells: dict[str, _LocalShell] = {}
+    shells: dict[str, LocalShell] = {}
 
     def add(kind: EnvironmentKind, label: str, exe: str, env: dict[str, str] | None = None) -> None:
         environment = Environment(id=kind, kind=kind, label=label, location="local", detail=exe)
-        shells[kind] = _LocalShell(environment, exe, env=env or {})
+        shells[kind] = LocalShell(environment, exe, env=env or {})
 
     if not _IS_WINDOWS:
         bash = find_posix_bash()
@@ -962,7 +703,7 @@ def detect_local() -> _Detected:
                     location="wsl",
                     detail=f"wsl.exe -d {distro}",
                 )
-                shells[environment.id] = _LocalShell(environment, wsl, distro=distro)
+                shells[environment.id] = LocalShell(environment, wsl, distro=distro)
     return _Detected(shells=shells, ssh=find_ssh())
 
 

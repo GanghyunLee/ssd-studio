@@ -2,6 +2,9 @@
 
 [아키텍처와 전체 계약 목록](architecture.md)
 
+- [연동과 Provider](#6-agent-연동) · [도구](#61-agent-tool) · [질문·계획](#62-질문계획할-일) · [추론 표시](#63-추론생각-표시) · [위임](#64-작업-위임과-fixture-검증)
+- [지침과 스킬](#65-지침과-스킬) · [Local LLM 메모리](#66-local-llm-작업-메모리) · [끼어들기](#67-실행-중-끼어들기) · [도구 검색](#68-local-llm-도구-검색)
+
 ## 6. Agent 연동
 
 `frontend/src/components/agent/AgentChat.tsx`는 대화 패널을 구성한다. 같은 디렉터리의 `useAgentChatClient.ts`는 HTTP 요청과 실행 이벤트를 처리하고, `useAgentRuntime.tsx`는 제공자별 모델 목록과 저장된 실행 옵션을 동기화한다.

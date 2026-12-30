@@ -95,7 +95,7 @@ function global:PSConsoleHostReadLine {
             scope, artifact=artifact
         )
 
-    monkeypatch.setattr("ssd_studio.services.environments.powershell_init", init)
+    monkeypatch.setattr("ssd_studio.services.shell_launch.powershell_init", init)
     service = integrated_terminals
     terminal = await service.create("powershell", cwd=str(tmp_path))
     async with asyncio.timeout(WAIT):

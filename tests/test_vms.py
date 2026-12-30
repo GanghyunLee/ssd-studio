@@ -27,8 +27,9 @@ from ssd_studio.api.vms import VmIsoUploadQuery, _upload_iso
 from ssd_studio.errors import ConflictError, InvalidRequestError
 from ssd_studio.models import Environment, ExecResult, LaunchSpec, Terminal
 from ssd_studio.services import vm_host
-from ssd_studio.services.environments import SshHostSpec, _Detected, _LocalShell
+from ssd_studio.services.environments import SshHostSpec, _Detected
 from ssd_studio.services.exec import ExecPipe, ExecService
+from ssd_studio.services.shell_launch import LocalShell
 from ssd_studio.services.state import StateStore
 from ssd_studio.services.vms import VmService, _windows_bootstrap
 from ssd_studio.terminal.pty_pipe import PipeBackend
@@ -324,7 +325,7 @@ def test_windows_local_launch_uses_isolated_python(vm_api, monkeypatch, frozen: 
     monkeypatch.setattr(
         studio.services.environments,
         "_detected",
-        _Detected(shells={"powershell": _LocalShell(environment, "powershell.exe")}, ssh="ssh"),
+        _Detected(shells={"powershell": LocalShell(environment, "powershell.exe")}, ssh="ssh"),
     )
     monkeypatch.setattr(sys, "frozen", frozen, raising=False)
     run.return_value = reply(
@@ -711,7 +712,7 @@ def test_wsl_does_not_offer_host_disks_or_accept_a_selection(vm_api, monkeypatch
     monkeypatch.setattr(
         studio.services.environments,
         "_detected",
-        _Detected(shells={env.id: _LocalShell(env, "wsl.exe")}, ssh="ssh"),
+        _Detected(shells={env.id: LocalShell(env, "wsl.exe")}, ssh="ssh"),
     )
     dest = {"environment_id": env.id}
     assert studio.client.get(f"{API}/physical-disks", params=dest).status_code == 422

@@ -11,6 +11,7 @@ import {
   type ReactNode,
 } from "react";
 import type { Environment, Project, Terminal, VmTarget, Workspace } from "../api";
+import { ArtifactsProvider } from "./artifacts";
 import { useEnvironments } from "./catalog";
 import { useProjects } from "./projects";
 import {
@@ -61,6 +62,7 @@ interface SelectionContextValue {
   selectTerminal: (terminal: Terminal) => void;
 }
 
+const DevSelectionContext = createContext<SelectionContextValue | null>(null);
 const SelectionContext = createContext<SelectionContextValue | null>(null);
 
 type PcTarget = { id: string; version: string | null };
@@ -90,9 +92,11 @@ export function usePcTargets(workspaceId: string) {
   const locked = [...context.pending.values()].includes(workspaceId);
   const { selections, setSelections } = context;
   const pcTargets = selections[workspaceId] ?? null;
-  const stale = !!pcTargets?.some(({ id, version }) =>
-    environments.status !== "ready" || !environments.data?.some((host) =>
-      host.kind === "ssh" && host.available && host.id === id && (host.connection_version ?? null) === version));
+  const stale = !!pcTargets?.some(({ id, version }) => {
+    const host = environments.byId?.get(id);
+    return environments.status !== "ready" || host?.kind !== "ssh" || !host.available ||
+      (host.connection_version ?? null) !== version;
+  });
   function setPcTargets(targets: PcTarget[] | null) {
     if (locked) return;
     setSelections((previous) => ({ ...previous, [workspaceId]: targets }));
@@ -211,25 +215,28 @@ export function SelectionProvider({ children }: { children: ReactNode }) {
     }),
     [state, activeProject, activeWorkspace, visibleTerminals, pcs, selectedPc, activeTerminal, terminalView, scope],
   );
+  const devTerminals = useMemo(() => visibleTerminals.filter((item) => item.vm_id == null), [visibleTerminals]);
+  const devValue = useMemo<SelectionContextValue>(() => ({
+    ...value,
+    visibleTerminals: devTerminals,
+    terminalView: "terminal",
+    activeTerminal: pickActiveTerminal(devTerminals, state.terminalByScope[scope]),
+    selectTerminal: (terminal) => dispatch({ type: "selectTerminal", scope, terminalId: terminal.id }),
+  }), [value, devTerminals, state.terminalByScope, scope]);
+
   return (
     <PcTargetsContext.Provider value={targets}>
-      <SelectionContext.Provider value={value}>{children}</SelectionContext.Provider>
+      <SelectionContext.Provider value={value}>
+        <DevSelectionContext.Provider value={devValue}>
+          <ArtifactsProvider projectId={activeProject?.id ?? null}>{children}</ArtifactsProvider>
+        </DevSelectionContext.Provider>
+      </SelectionContext.Provider>
     </PcTargetsContext.Provider>
   );
 }
 
-/** Dev shows the same shell in the tab strip, header and chat, without losing SSD's VM selection. */
 export function useSelection(dev = false): SelectionContextValue {
-  const context = useContext(SelectionContext);
-  return useMemo<SelectionContextValue>(() => {
-    if (!context) throw new Error("useSelection must be used inside SelectionProvider");
-    if (!dev) return context;
-    const visibleTerminals = context.visibleTerminals.filter((terminal) => terminal.vm_id == null);
-    const scope = terminalScope(context.activeWorkspace?.id ?? null);
-    const activeTerminal = pickActiveTerminal(visibleTerminals, context.state.terminalByScope[scope]);
-    return {
-      ...context, visibleTerminals, terminalView: "terminal", activeTerminal,
-      selectTerminal: (terminal) => context.dispatch({ type: "selectTerminal", scope, terminalId: terminal.id }),
-    };
-  }, [context, dev]);
+  const context = useContext(dev ? DevSelectionContext : SelectionContext);
+  if (!context) throw new Error("useSelection must be used inside SelectionProvider");
+  return context;
 }

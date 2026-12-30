@@ -1,4 +1,5 @@
 import { act, screen, waitFor, within } from "@testing-library/react";
+import { useState } from "react";
 import userEvent from "@testing-library/user-event";
 import { beforeEach, describe, expect, it, vi } from "vitest";
 import type { Artifact, Terminal } from "../../api";
@@ -11,6 +12,7 @@ import {
   terminalFixture,
   workspaceFixture,
 } from "../../test/harness";
+import { ArtifactsSettings } from "../settings/ArtifactsSettings";
 import { TerminalWorkspace } from "./TerminalWorkspace";
 
 vi.mock("./TerminalView", () => ({
@@ -64,6 +66,12 @@ function routes(overrides: Record<string, unknown> = {}) {
 async function openMenu(user: ReturnType<typeof userEvent.setup>) {
   await user.click(await screen.findByRole("button", { name: "새 터미널" }));
   return screen.getByRole("menu", { name: "새 터미널" });
+}
+
+function MenuWithSettings() {
+  const [open, setOpen] = useState(false);
+  return <><TerminalWorkspace /><button onClick={() => setOpen(true)}>Show settings</button>
+    {open && <ArtifactsSettings />}</>;
 }
 
 describe("NewTerminalMenu artifacts", () => {
@@ -288,10 +296,10 @@ describe("NewTerminalMenu artifacts", () => {
     expect(shell.openSettings).toHaveBeenCalledWith("artifacts");
   });
 
-  it("follows artifacts_changed", async () => {
+  it("shares one list request per change between settings and the terminal menu", async () => {
     const user = userEvent.setup();
     let list: Artifact[] = [smart];
-    renderStudio(<TerminalWorkspace />, {
+    const { calls } = renderStudio(<MenuWithSettings />, {
       routes: routes({ "GET /api/studio/projects/p1/artifacts": () => list }),
     });
     await screen.findByRole("tab", { name: /Ubuntu/ });
@@ -299,10 +307,42 @@ describe("NewTerminalMenu artifacts", () => {
     if (!events) throw new Error("events socket missing");
     act(() => events.open());
 
+    const firstMenu = await openMenu(user);
+    await within(firstMenu).findByRole("menuitem", { name: /smart-log/ });
+    const requests = () => calls.filter(call => call.path.endsWith("/artifacts")).length;
+    const before = requests();
+    await user.click(screen.getByText("Show settings"));
+    screen.getByRole("button", { name: "smart-log 편집" }).focus();
+    expect(requests()).toBe(before);
     list = [smart, artifact({ id: "a5", name: "fio-run" })];
     act(() => events.receive({ type: "artifacts_changed", project_id: "p1" }));
+    expect(screen.getByRole("button", { name: "실행 파일 추가" })).toHaveFocus();
     const menu = await openMenu(user);
     expect(await within(menu).findByRole("menuitem", { name: /fio-run/ })).toBeInTheDocument();
+    expect(screen.getByRole("button", { name: "fio-run 편집" })).toBeInTheDocument();
+    expect(requests()).toBe(before + 1);
+  });
+
+  it.each(["offline", "reconnecting"])("waits for a fresh list before editing while %s", async (mode) => {
+    const user = userEvent.setup();
+    let resolve!: (items: Artifact[]) => void;
+    const pending = new Promise<Artifact[]>(done => { resolve = done; });
+    const load = vi.fn().mockResolvedValueOnce([smart]).mockReturnValue(pending);
+    renderStudio(<MenuWithSettings />, { routes: routes({ "GET /api/studio/projects/p1/artifacts": load }) });
+    await within(await openMenu(user)).findByRole("menuitem", { name: /smart-log/ });
+    if (mode === "reconnecting") {
+      const events = FakeWebSocket.instances.find(socket => socket.url.endsWith("/api/studio/events"))!;
+      load.mockResolvedValueOnce([smart]);
+      await act(async () => events.open());
+      act(() => events.drop());
+      await waitFor(() => expect(FakeWebSocket.last()).not.toBe(events), { timeout: 3000 });
+      await act(async () => FakeWebSocket.last().open());
+    }
+    await user.click(screen.getByText("Show settings"));
+    expect(screen.queryByRole("button", { name: "smart-log 편집" })).toBeNull();
+    expect(screen.queryByRole("button", { name: "smart-log 삭제" })).toBeNull();
+    resolve([build]);
+    await screen.findByRole("button", { name: "build 편집" });
   });
 
   it("closes the add dialog when its project is unregistered meanwhile", async () => {

@@ -1,10 +1,10 @@
 import { Cpu, KeyRound, ListChecks, Package, Plus, RefreshCw, RotateCw, SquarePlus, Upload } from "lucide-react";
-import { useEffect, useMemo, useState } from "react";
+import { useEffect, useState } from "react";
 import type { Artifact, ArtifactDeployInput, ArtifactDeployResult, Environment, Workspace } from "../../api";
 import { useEnvironments, useRefreshEnvironments } from "../../state/catalog";
 import { useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
-import type { Resource } from "../../state/useResource";
+import { useArtifacts } from "../../state/artifacts";
 import { ArtifactEditor } from "../artifacts/ArtifactEditor";
 import { DeployArtifactDialog } from "../artifacts/DeployArtifactDialog";
 import { artifactCommandSummary } from "../artifacts/artifactText";
@@ -80,8 +80,6 @@ export interface NewTerminalMenuProps {
   onVm?: (create: boolean) => void;
   /** Opens a shell terminal in the environment. */
   onOpen: (environment: Environment) => void;
-  /** Artifacts of the active project (`useArtifacts`). */
-  artifacts: Resource<Artifact[]>;
   /** Runs an artifact in a new artifact terminal. */
   onRunArtifact: (artifact: Artifact) => void;
   onDeployArtifact: (artifact: Artifact, input: ArtifactDeployInput) => Promise<ArtifactDeployResult>;
@@ -91,7 +89,7 @@ export interface NewTerminalMenuProps {
  * "+" of the tab strip: detected environments grouped by execution target, then the active
  * project's artifacts (architecture.md §9.2), then management.
  */
-export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
+export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, onRunArtifact, onDeployArtifact }: NewTerminalMenuProps) {
   const environments = useEnvironments();
   const refreshEnvironments = useRefreshEnvironments();
   const notify = useNotify();
@@ -102,8 +100,8 @@ export function NewTerminalMenu({ dev, openingWsl, onVm, onOpen, artifacts, onRu
   const [addingTo, setAddingTo] = useState<string | null>(null);
   const [deployingFrom, setDeployingFrom] = useState<Workspace | null>(null);
   const addingProject = addingTo === null ? null : (projects.data?.find((project) => project.id === addingTo) ?? null);
-  const byId = useMemo(() => environments.data && new Map(environments.data.map(env => [env.id, env])),
-    [environments.data]);
+  const artifacts = useArtifacts();
+  const { byId } = environments;
   function canDeploy(artifact: Artifact) {
     const env = byId?.get(artifact.environment_id);
     return artifact.kind === "program" && env && env.location !== "remote";

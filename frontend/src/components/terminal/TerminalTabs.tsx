@@ -1,7 +1,7 @@
 import { Cpu, Unplug, X } from "lucide-react";
 import { useEffect, useRef, useState, type KeyboardEvent, type ReactNode } from "react";
 import type { Terminal } from "../../api";
-import type { TerminalConnectionState } from "../../api/terminalSocket";
+import { hasUnknownSshExit } from "./TerminalResult";
 import type { VmTab } from "../../state/selection";
 import { LOCATION_META } from "./environment";
 
@@ -13,17 +13,13 @@ export function terminalPanelId(terminalId: string): string {
   return `ss-terminal-panel-${terminalId}`;
 }
 
-export function hasUnknownSshExit(terminal: Terminal): boolean {
-  return terminal.status === "exited" && terminal.environment.kind === "ssh" && terminal.exit_code === 255;
-}
-
 export interface TerminalTabsProps {
   dev?: boolean;
   terminals: Terminal[];
   activeId: string | null;
   /** Background tabs that printed output since they were last shown. */
   unread: ReadonlySet<string>;
-  connection: Readonly<Record<string, TerminalConnectionState>>;
+  reconnecting: ReadonlySet<string>;
   onSelect: (terminalId: string, focusTerminal: boolean) => void;
   onRename: (terminalId: string, title: string) => Promise<void>;
   onClose: (terminal: Terminal) => void;
@@ -52,7 +48,7 @@ export function TerminalTabs({
   terminals,
   activeId,
   unread,
-  connection,
+  reconnecting,
   onSelect,
   onRename,
   onClose,
@@ -136,10 +132,12 @@ export function TerminalTabs({
           const agent = terminal.controller === "agent";
           const auth = exited ? null : terminal.ssh_password_attempt ? "SSH 비밀번호 입력 필요"
             : terminal.sudo_prompt ? "sudo 인증 확인 필요" : null;
-          const disconnected = connection[terminal.id] === "reconnecting";
+          const disconnected = reconnecting.has(terminal.id);
           const devices = dev || guestSerial || !terminal.disk_allowlist_enabled ? [] : terminal.test_devices ?? [];
           const isArtifact = !guestSerial && terminal.artifact_id != null;
           const locationLabel = guestSerial ? "VM 시리얼 콘솔" : meta.label;
+          const activity = auth ?? (agent ? "에이전트 실행 중" : null);
+          const status = [exited ? exitLabel : null, disconnected ? "재연결 중" : null];
           const description = [
             `${locationLabel} · ${terminal.environment.label}`,
             terminal.environment.detail,
@@ -147,18 +145,16 @@ export function TerminalTabs({
             isArtifact && terminal.command ? `명령: ${terminal.command}` : null,
             devices.length > 0 ? `허용 디스크: ${devices.join(", ")}` : null,
             guestSerial ? null : terminal.cwd,
-            exited ? exitLabel : null,
-            disconnected ? "재연결 중" : null,
-            auth ?? (agent ? "에이전트 실행 중" : null),
+            ...status,
+            activity,
           ]
             .filter(Boolean)
             .join("\n");
           const accessibleName = [
             terminal.title,
             locationLabel,
-            auth ?? (agent ? "에이전트 실행 중" : null),
-            exited ? exitLabel : null,
-            disconnected ? "재연결 중" : null,
+            activity,
+            ...status,
             unread.has(terminal.id) ? "새 출력" : null,
           ]
             .filter(Boolean)

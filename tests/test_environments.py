@@ -16,7 +16,6 @@ from ssd_studio.services import environments as environments_module
 from ssd_studio.services.environments import (
     EnvironmentService,
     SshHostSpec,
-    _with_remote_cwd,
     find_cmd,
     find_git_bash,
     find_posix_bash,
@@ -25,6 +24,7 @@ from ssd_studio.services.environments import (
     parse_wsl_list,
 )
 from ssd_studio.services.events import EventBus
+from ssd_studio.services.shell_launch import _PS_EPILOGUE, _with_remote_cwd
 
 windows_only = pytest.mark.skipif(sys.platform != "win32", reason="Windows 전용")
 
@@ -449,7 +449,7 @@ def test_ssh_command_terminal_spec(environments: EnvironmentService) -> None:
     pwsh = environments.create_ssh_host(SshHostSpec(name="p", host="ps", remote_shell="powershell"))
     _, spec = environments.command_terminal_launch(f"ssh:{pwsh.id}", "Get-Date", "/srv")
     # 원격 PowerShell에도 네이티브 명령의 종료 코드를 되살리는 에필로그를 붙인다.
-    epilogue = environments_module._PS_EPILOGUE
+    epilogue = _PS_EPILOGUE
     assert spec.argv[-1] == _PS_CD.format(path="'/srv'") + f"Get-Date\n{epilogue}"
 
 
@@ -461,7 +461,7 @@ def test_local_command_terminal_specs(
     assert env.id == "powershell" and spec.shell_family == "powershell"
     # 프로필을 읽고(-NoProfile 없음) 프롬프트에 답할 수 있다(-NonInteractive 없음).
     assert spec.argv[1:3] == ["-NoLogo", "-Command"]
-    assert spec.argv[3] == f"Read-Host x\nexit 3\n{environments_module._PS_EPILOGUE}"
+    assert spec.argv[3] == f"Read-Host x\nexit 3\n{_PS_EPILOGUE}"
     assert "-NonInteractive" not in spec.argv and "-NoProfile" not in spec.argv
     assert spec.cwd == str(Path.home())
     # 작업 폴더가 있으면 프로필이 바꿨을 수 있는 위치를 되돌린다(실패하면 실행하지 않고 1).
@@ -594,6 +594,4 @@ def test_local_powershell_command_terminal_moves_to_the_absolute_folder(
     _, spec = environments.command_terminal_launch("powershell", "Get-Location", "out dir")
     target = str(tmp_path / "out dir")
     assert spec.cwd == target
-    assert spec.argv[3] == (
-        _PS_CD.format(path=f"'{target}'") + f"Get-Location\n{environments_module._PS_EPILOGUE}"
-    )
+    assert spec.argv[3] == (_PS_CD.format(path=f"'{target}'") + f"Get-Location\n{_PS_EPILOGUE}")

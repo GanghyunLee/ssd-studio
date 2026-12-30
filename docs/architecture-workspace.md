@@ -2,6 +2,9 @@
 
 [아키텍처와 전체 계약 목록](architecture.md)
 
+- [산출물 모델](#91-모델과-명령-줄) · [메뉴와 설정](#92-화면) · [실행](#93-산출물-터미널) · [제안과 고정](#94-에이전트의-실행-파일-제안과-명령-고정)
+- [Worktree 검토](#97-worktree-변경분과-검토-코멘트) · [Edge](#98-dev-studio의-microsoft-edge-새-창) · [파일 편집](#99-workspace-파일-탐색과-편집) · [배포](#910-복사-후-실행)
+
 ## 9. 실행 파일(산출물)
 
 사용자 화면에서 실행 파일은 터미널 탭 바의 + 메뉴에서 고르고, 새 터미널 탭에서 실행한다. 등록은 + 메뉴의 대화 상자, 편집·삭제는 설정에서 한다. 에이전트가 실행한 `exec_command`와 Claude 자체 셸(`Bash`, `PowerShell`) 명령은 사용자가 고정해 실행 파일로 등록할 수 있다. 출력 캡처(stdout/stderr 분리)는 에이전트(`exec_command`, `artifact_run` 캡처)에만 있다.
@@ -22,6 +25,9 @@
 
 ### 9.2 화면
 
+- `ArtifactsProvider`가 활성 프로젝트의 실행 파일 목록을 한 번 조회하고 메뉴와 설정이 `useArtifacts()`로 공유한다. 해당 프로젝트의 `artifacts_changed`, 이벤트 소켓 연결·재연결, 설정 저장·삭제 시 갱신한다. 연결이 끊긴 동안 설정을 열어도 다시 조회한다.
+- `useResource`의 `showReload` 옵션으로 갱신 중에도 메뉴에는 이전 목록을 유지한다. 설정은 새 목록을 받은 뒤에만 편집·삭제 항목을 표시한다.
+
 공통 `MenuButton`과 `ContextMenu`는 `getSections(): MenuSection[]`을 받는다.
 메뉴가 열린 동안 렌더링할 때만 호출해 현재 항목과 활성화 상태를 표시한다.
 
@@ -41,7 +47,7 @@
   | 실행 파일 추가… | 등록 대화 상자. 실행 환경 기본값은 활성 터미널의 환경(사용 가능할 때). 고른 때의 활성 프로젝트에 등록하며 그동안 활성 프로젝트가 바뀌어도 그대로다. 그 프로젝트가 등록 목록에서 빠지면(`projects_changed` 포함) 대화 상자를 저장 없이 닫는다 |
   | 실행 파일 관리… | 설정 › 실행 파일 |
 
-  활성 프로젝트가 없으면 비활성 줄 "선택된 프로젝트가 없습니다"만 둔다. 등록된 것이 없으면 비활성 줄 "등록된 실행 파일이 없습니다"를 둔다. 목록을 불러오는 중·실패는 실행 환경 구역과 같은 꼴(불러오는 중 줄, 다시 불러오기 줄)이고, 그동안에도 추가·관리 항목은 쓸 수 있다. 비활성 항목의 설명은 "사용할 수 없음 · <환경 상세>" 또는 "실행 환경이 목록에 없음 · <id>"이다. 목록은 프로젝트별 공유 훅이 읽고 `artifacts_changed`를 받으면 다시 읽는다(+ 메뉴, 설정이 같이 쓴다).
+  활성 프로젝트가 없으면 비활성 줄 "선택된 프로젝트가 없습니다"만 둔다. 등록된 것이 없으면 비활성 줄 "등록된 실행 파일이 없습니다"를 둔다. 목록을 불러오는 중·실패는 실행 환경 구역과 같은 꼴(불러오는 중 줄, 다시 불러오기 줄)이고, 그동안에도 추가·관리 항목은 쓸 수 있다. 비활성 항목의 설명은 "사용할 수 없음 · <환경 상세>" 또는 "실행 환경이 목록에 없음 · <id>"이다.
 - 실행: `POST /projects/{id}/artifacts/{artifact_id}/run`에 `workspace_id`(활성 Workspace가 그 프로젝트 소속일 때)를 넣는다. 돌려받은 `Terminal`을 터미널 목록에 바로 넣고 그 탭을 선택한다. 실패하면 "실행 파일을 실행하지 못했습니다" 토스트에 서버 메시지를 보인다.
 - 설정 › 실행 파일(설정 항목 `artifacts`, "실행 환경" 다음): 활성 프로젝트 이름, 등록 목록(이름, 실행 환경 배지, 경로·기본 인자 또는 명령 줄, 설명), 추가·편집·삭제. 삭제는 지금 확인 문구("디스크의 실행 파일은 삭제되지 않습니다")를 쓴다. 활성 프로젝트가 없으면 안내만 보인다. 여기에는 실행 버튼이 없다.
 - 등록·편집 대화 상자(`ArtifactEditor`)는 지금 필드를 그대로 쓰고 "종류"를 더한다.
@@ -96,7 +102,7 @@
    - Claude 셸: `status`는 CLI가 준 `ToolResultBlock.is_error`를 agent-loom이 그대로 옮긴 값이다(`_convert.py`의 `_on_user`). 훅 `deny`(정책 거부, 다른 호스트 거부, 계획 모드, 승인할 수 없는 Run), 사용자의 거절이 `is_error`로 오는 것은 CLI 동작이고 agent-loom 코드로는 확인할 수 없다(agent-loom 테스트는 거부된 호출을 `is_error=True`인 가짜 결과로 흉내 낸다). CLI는 0이 아닌 종료 코드로 끝난 셸 명령도 `is_error`로 낼 수 있으며, 그 호출에는 버튼이 없다. 거부가 `success`로 오더라도 등록은 사용자가 대화 상자에서 명령을 보고 저장해야 일어난다.
 2. 인자에서 명령을 그대로 얻을 수 있다: `parsedArguments.command`가 비어 있지 않은 문자열이고 `[redacted]`를 포함하지 않는다(가려진 명령은 되살릴 수 없다). `{"input": "[redacted]"}`에는 버튼이 없다. `exec_command`는 `environment_id`도 비어 있지 않은 문자열이어야 한다. 산출물에 표준 입력 파일을 저장할 수 없어 `stdin_file`을 지정한 호출에는 고정 버튼이 없다.
 3. Claude 셸은 `run_in_background`가 `true`가 아니다. 백그라운드 호출의 결과는 실행 결과가 아니라 시작 알림이다.
-4. `result`에 거부·미실행 문구가 없다. `status`만으로는 거부를 다 가리지 못하므로(1) `pinCommand.ts`의 `REFUSAL_MARKERS` 중 하나라도 결과 어디에든(대소문자 구분) 들어 있으면 버튼이 없다: "Nothing was run: this command logs in to another host"(`agent/command_policy.py`의 `remote_hop_message`), "Nothing was run: terminal '"(`agent/tools.py`의 `_not_shell`), "Plan mode does not run", "The run has ended", "cannot ask for approval"(agent-loom `agent_claude/_command_policy.py`·`_host_tools.py`), "was not executed"(`agent_core/tools/approval.py`, `agent_claude/_host_tools.py`), "This tool call was not approved.", "could not be safely presented for approval"(`agent_claude/_permissions.py`), "so it was not run."(`agent_claude/_command_policy.py`의 `POLICY_FAILED`·`UNREADABLE_COMMAND`), "permission mode does not ask for command approval"(같은 파일의 `MODE_CANNOT_ASK`). 문구가 바뀌면 이 목록도 함께 고친다.
+4. 결과에 거부·미실행 문구가 없어야 한다. `success`로 보고된 호출도 결과 안에 [`REFUSAL_MARKERS`의 문구](../frontend/src/components/agent/pinCommand.ts)가 하나라도 있으면 고정할 수 없다. 대소문자를 구분하며 Studio와 agent-loom의 거부 문구가 바뀌면 이 목록과 [판정 테스트](../frontend/src/components/agent/pinCommand.test.ts)를 함께 고친다.
 
 누르면 등록 대화 상자를 "에이전트 명령 고정" 제목으로 연다. 등록할 프로젝트는 그 채팅 Workspace의 프로젝트이고 대화 상자에 이름을 보인다. 미리 채우는 값:
 
@@ -111,38 +117,23 @@
 
 - 실행 환경 id가 환경 목록에 없으면(탐지되지 않은 Git Bash 등) 기존처럼 "(목록에 없음)"으로 보이고 저장하면 서버가 422로 거부한다. `/bootstrap`에 `claude_shell_environments`가 없으면 Claude 셸 호출에는 버튼이 없다.
 - 이름: 첫 낱말 앞의 PowerShell 호출 연산자(`& `)는 건너뛰고, 따옴표로 묶인 첫 낱말은 통째로 읽는다. 남는 것이 없으면 "명령"이다. Claude 셸의 작업 폴더 도움말은 일반 작업 폴더 도움말 뒤에 덧붙인다.
-- `timeout_seconds`, `timeout`, `run_in_background`, `dangerouslyDisableSandbox`는 쓰지 않는다. 사용자 실행에는 시한이 없다.
+- `timeout_seconds`, `timeout`, `run_in_background`, `dangerouslyDisableSandbox`는 쓰지 않는다. 실행 시한과 만료 후 처리는 [§9.3](#93-산출물-터미널)을 따른다.
 - 저장은 기존 `POST /projects/{id}/artifacts`다. 사용자가 저장을 눌러야 등록된다. 고정해 만든 산출물은 손으로 등록한 것과 구별하지 않는다.
 - 고정과 등록 제안 모두 브라우저 양식에서 사용자가 확인한 뒤 저장한다. REST는 세션 쿠키가 필요하다(4.1). `artifact_run`은 매번 분류·판정한다(7.5).
 
 ### 9.5 테스트
 
-Backend(pytest):
-
-- 모델·저장: `kind` 없는 기존 `studio.json` 산출물을 `program`으로 읽고, 다시 쓰면 `kind`가 기록된다.
-- `ArtifactSpec`: 종류별 필수·금지 필드, `command` 길이 한도, `command`의 줄바꿈 허용과 그 밖의 제어 문자 거부, cmd 환경(로컬, `remote_shell: "cmd"` SSH)의 여러 줄 거부.
-- `command_line`: `command` 종류는 문자열 그대로, 추가 인수는 `invalid_request`. `program` 종류는 지금 결과와 같다.
-- `command_terminal_launch`: 환경별 argv(PowerShell 에필로그와 `-NonInteractive` 없음, CMD 전달 방식과 `chcp` 없음, Git Bash 로그인 셸, WSL cwd 이동, SSH `-tt`와 `BatchMode` 없음과 원격 cwd 이동), 보호 변수 `unset_env`.
-- `ArtifactService.run`: 새 터미널의 `artifact_id`, `command`, 제목, Workspace, cwd. 지금 열린 터미널에는 입력하지 않는다.
-- 종료 코드: 실제 ConPTY로 PowerShell(`exit 3`, 실패한 네이티브 명령), CMD(`exit /b 4`), Git Bash, WSL(없으면 건너뜀)의 `Terminal.exit_code`. POSIX는 가짜 PTY. SSH는 테스트용 루프백 SSH 서버(키 인증)에서 원격 종료 코드.
-- REST: `/bootstrap`의 `claude_shell_environments`가 `local_environment_id()`와 같다(Windows·그 밖). `run`이 `Terminal`을 돌려준다, 옛 필드(`mode`, `args`, `terminal_id`, `timeout`)는 422, 산출물 터미널의 허용 디스크 지정은 409 `not_shell_terminal`.
-- Agent Tool: 산출물 터미널의 `terminal_read`, 일회성 실행의 `terminal_send_input`, 전용 셸 입력 거부, `terminal_run`과 기존 산출물 터미널을 대상으로 한 `artifact_run`의 승인 전 거부를 검증한다. `terminal_list`·Context의 표시. `artifact_list`·Context의 `command=` 표시. `command` 산출물의 `artifact_run` 세 방식이 저장한 문자열로 분류·판정·실행되고, 다른 호스트 예외가 그대로다. `studio_tools()`에 산출물을 쓰는 Tool이 없다.
-
-Frontend(vitest):
-
-- `AppShell`: 실행 파일 패널이 없고, 시작할 때 `ssd-studio.layout.centre`를 지운다.
-- `NewTerminalMenu`: 활성 프로젝트의 산출물 목록, 사용 불가 환경의 비활성 항목, 프로젝트 없음·불러오는 중·실패 줄. 고르면 `workspace_id`를 넣어 실행 API를 부르고 돌려받은 탭을 선택한다. 실패 토스트. "실행 파일 추가…"가 대화 상자를, "실행 파일 관리…"가 설정 › 실행 파일을 연다. `artifacts_changed`로 목록이 바뀐다.
-- `TerminalTabs`·`TerminalWorkspace`: 산출물 탭의 종료 배지(0, 0 아님, 없음), 툴팁의 명령, 허용 디스크 줄 없음, 종료 줄의 "다시 실행"과 산출물이 지워졌을 때 토스트.
-- 설정 › 실행 파일: 목록, 추가·편집·삭제, 활성 프로젝트 없음.
-- `ArtifactEditor`: 종류 전환과 보내는 필드, 명령 줄 검증(cmd 여러 줄), 미리 채운 값.
-- `AgentChat`: 실제 `ChatPanel`에서 성공한 `exec_command` 호출 줄에만 "고정"이 보이고(대기 중·다른 Tool 없음), 누르면 미리 채운 대화 상자가 열린다.
-- 고정 조건(`pinCommand`, `usePinCommand`): `exec_command`·`mcp__host__exec_command`·`Bash`·`PowerShell`의 `success`만 버튼이 있다. `pending`·`error`·`interrupted`, 다른 Tool(`terminal_run` 포함), 인자가 객체가 아니거나 필드가 빠진 호출, `{"input": "[redacted]"}`, `[redacted]`가 든 명령, `run_in_background: true`인 셸 호출에는 없다. 누르면 그 Workspace 프로젝트로 미리 채운 대화 상자가 열린다: `exec_command`는 인자의 환경·명령·cwd, `Bash`·`PowerShell`은 `claude_shell_environments`의 환경(Windows·그 밖), 명령, 빈 작업 폴더와 폴더 도움말. 환경이 목록에 없으면 "(목록에 없음)".
-- API 클라이언트: 실행 API 본문과 응답, 캡처 API 없음.
+| 검증 범위 | 관련 테스트 |
+|---|---|
+| [§9.1 모델과 명령 줄](#91-모델과-명령-줄) | [기존 데이터 호환, 입력 검증과 실행](../tests/test_artifacts.py) · [REST와 오류 응답](../tests/test_api.py) · [클라이언트 요청](../frontend/src/api/studio.test.ts) |
+| [§9.2 화면](#92-화면) | [메뉴와 설정의 동시 조회·재연결](../frontend/src/components/terminal/NewTerminalMenu.test.tsx) · [목록과 저장](../frontend/src/components/settings/ArtifactsSettings.test.tsx) · [종류별 양식](../frontend/src/components/artifacts/ArtifactEditor.test.tsx) |
+| [§9.3 산출물 터미널](#93-산출물-터미널) | [환경별 인수·작업 폴더·보호 변수](../tests/test_environments.py) · [실행과 종료 코드](../tests/test_artifact_terminals.py) · [원격 실행](../tests/integration/test_ssh_e2e.py) · [탭 표시와 재실행](../frontend/src/components/terminal/TerminalWorkspace.test.tsx) |
+| [§9.4 제안과 고정](#94-에이전트의-실행-파일-제안과-명령-고정) | [도구 권한과 제한](../tests/agent/test_tools.py) · [채팅 표시](../frontend/src/components/agent/AgentChat.test.tsx) · [등록 양식 초기값](../frontend/src/components/agent/usePinCommand.test.tsx) |
 
 ### 9.6 범위 밖
 
 - 화면에서 출력 캡처, 이미 열린 터미널에서 실행, 실행할 때 추가 인수 입력. 다른 인수가 필요하면 산출물을 따로 등록한다.
-- 명령이 끝난 뒤 그 탭을 셸로 남기기, 같은 탭에서 다시 실행. 셸 통합(OSC 133)으로 종료 코드를 sentinel 없이 받게 되면 다시 본다([roadmap.md](roadmap.md)).
+- 전용 산출물 탭을 일반 셸로 전환하거나 일회성 프로세스를 같은 탭에서 다시 실행하기. 전용 셸의 재실행 조건은 [§9.3](#93-산출물-터미널)을 따른다.
 - `terminal_run`, `terminal_send_input`, `artifact_run` 호출의 고정. Claude 하위 에이전트의 셸 호출(이벤트에 나오지 않는다), 인자가 가려진 셸 호출, 백그라운드 셸 호출의 고정.
 - Claude 셸 호출이 실제로 실행된 폴더를 알아내 작업 폴더로 채우기.
 - 에이전트의 직접 등록. 산출물 출처 기록.

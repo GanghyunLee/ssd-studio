@@ -19,13 +19,15 @@ export interface Resource<T> {
 export function useResource<T>(
   key: string | null,
   load: (signal: AbortSignal) => Promise<T>,
+  { showReload = false } = {},
 ): Resource<T> {
   const [state, setState] = useState<{
+    generation: number;
     key: string | null;
     status: ResourceStatus;
     data: T | undefined;
     error: unknown;
-  }>({ key, status: "loading", data: undefined, error: null });
+  }>({ generation: 0, key, status: "loading", data: undefined, error: null });
   const [generation, setGeneration] = useState(0);
   const loadRef = useRef(load);
   useEffect(() => {
@@ -34,7 +36,7 @@ export function useResource<T>(
 
   // A new key starts from scratch (no stale data from another key).
   if (state.key !== key) {
-    setState({ key, status: "loading", data: undefined, error: null });
+    setState({ generation, key, status: "loading", data: undefined, error: null });
   }
 
   useEffect(() => {
@@ -42,12 +44,12 @@ export function useResource<T>(
     return startRead(
       // Capture this key's loader before the microtask, even if a new render commits first.
       loadRef.current,
-      (data) => setState({ key, status: "ready", data, error: null }),
+      (data) => setState({ generation, key, status: "ready", data, error: null }),
       (error) => {
         if (isAbortError(error)) return;
         setState((previous) =>
           previous.key === key
-            ? { key, status: previous.data === undefined ? "error" : "ready", data: previous.data, error }
+            ? { generation, key, status: previous.data === undefined ? "error" : "ready", data: previous.data, error }
             : previous,
         );
       },
@@ -56,6 +58,8 @@ export function useResource<T>(
 
   const reload = useCallback(() => setGeneration((value) => value + 1), []);
 
-  const { status, data, error } = state;
+  const { data, error } = state;
+  // Editors can wait for a fresh snapshot while read-only views keep displaying the last one.
+  const status = showReload && state.generation !== generation ? "loading" : state.status;
   return useMemo(() => ({ status, data, error, reload }), [status, data, error, reload]);
 }

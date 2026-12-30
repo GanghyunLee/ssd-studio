@@ -28,7 +28,11 @@ function diskChoices(disks: VmPhysicalDisk[]) {
       choices.get(id)!.members.push(disk);
     }
   }
-  return [...choices.values()];
+  return [...choices.values()].map(choice => ({
+    ...choice,
+    blocked: choice.members.find(disk => disk.blocked_reason),
+    size: choice.members.reduce((total, disk) => total + disk.size, 0),
+  }));
 }
 
 export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTargetChanged, onClose, onStart }: VmPhysicalDiskDialogProps) {
@@ -54,15 +58,25 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
   const choices = useMemo(() => diskChoices(inventory.data?.disks ?? []), [inventory.data]);
   const controllers = inventory.data?.controllers ?? [];
   const limit = nvme ? (inventory.data?.multi ? 16 : 1) : 64;
-  const selectedDisks = new Set(choices.filter((c) => ids.includes(c.id)).flatMap((c) => c.members));
-  const selectedControllers = controllers.filter((c) => ids.includes(c.id));
-  const missing = controllers.filter((c) => c.subsysnqn && !ids.includes(c.id)
-    && selectedControllers.some((selected) => selected.subsysnqn === c.subsysnqn));
-  const valid = !missing.length && ids.length > 0 && ids.length <= limit && selectedDisks.size <= 128 && ids.every((id) => nvme
-    ? controllers.some((c) => c.id === id && !c.blocked_reason)
-    : choices.some((c) => c.id === id && c.members.every((d) => !d.blocked_reason)));
+  const selected = new Set(ids);
+  const selectedChoices = choices.filter(choice => selected.has(choice.id));
+  const selectedDisks = new Set(selectedChoices.flatMap(choice => choice.members));
+  const selectedControllers = controllers.filter(controller => selected.has(controller.id));
+  const subsystems = new Set(selectedControllers.map(controller => controller.subsysnqn));
+  const missing = controllers.filter(c => c.subsysnqn && !selected.has(c.id) && subsystems.has(c.subsysnqn));
+  const allowed = new Set(nvme
+    ? selectedControllers.filter(c => !c.blocked_reason).map(c => c.id)
+    : selectedChoices.filter(choice => !choice.blocked).map(choice => choice.id));
+  const valid = !missing.length && ids.length > 0 && ids.length <= limit && selectedDisks.size <= 128
+    && ids.every(id => allowed.has(id));
   const canSubmit = available && (!win11 || accepted) && valid && confirmed;
   const device = nvme ? "NVMe 컨트롤러" : "실제 디스크";
+
+  function checkbox(id: string, blocked: boolean) {
+    const checked = selected.has(id);
+    return <input type="checkbox" value={nvme ? id : undefined} checked={checked}
+      disabled={blocked || starting || (!checked && selected.size >= limit)} onChange={() => toggle(id)} />;
+  }
 
   function toggle(id: string) {
     setIds((prev) => prev.includes(id) ? prev.filter((i) => i !== id) : [...prev, id]);
@@ -121,8 +135,7 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
               {limit === 1 && controllers.length > 1 && <p>여러 컨트롤러를 연결하려면 호스트 VFIO 서비스를 업데이트하세요.</p>}
               {controllers.map((item) => (
                 <label key={item.id} className="ss-vm-disk-summary">
-                  <input type="checkbox" value={item.id} disabled={!!item.blocked_reason || starting || (!ids.includes(item.id) && ids.length >= limit)}
-                    checked={ids.includes(item.id)} onChange={() => toggle(item.id)} />
+                  {checkbox(item.id, !!item.blocked_reason)}
                   {" "}<strong>{item.controller} {item.bdf}</strong> · PCI {item.vendor}:{item.device}
                   <br />{item.model || "모델 미확인"} · S/N {item.serial || "미확인"}
                   {item.subsysnqn && <><br />{item.subsysnqn} · CNTLID {item.cntlid}</>}
@@ -147,14 +160,12 @@ export function VmPhysicalDiskDialog({ nvme, target, machine, available, onTarge
               </AttachmentConsent>
             </> : disks.length === 0 ? (!unmapped.length && <p>연결할 수 있는 실제 디스크가 없습니다.</p>) : (
               <>
-                {choices.map(({ id, path, members }) => {
-                  const blocked = members.find((d) => d.blocked_reason);
+                {choices.map(({ id, path, members, blocked, size }) => {
                   const grouped = !!members[0]?.controllers?.length;
                   return (
                     <label key={id} className="ss-vm-disk-summary">
-                      <input type="checkbox" checked={ids.includes(id)} onChange={() => toggle(id)}
-                        disabled={!!blocked || starting || (!ids.includes(id) && ids.length >= limit)} />
-                      {" "}<strong>{path}</strong> · {describeDisk(members[0]!)} · {formatSize(members.reduce((total, d) => total + d.size, 0))}
+                      {checkbox(id, !!blocked)}
+                      {" "}<strong>{path}</strong> · {describeDisk(members[0]!)} · {formatSize(size)}
                       {grouped && <>
                         <br />네임스페이스 {members.length}개
                         <span className="ss-vm-namespaces">{members.map((d) =>

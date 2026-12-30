@@ -1,4 +1,4 @@
-import { CircleStop, RotateCw, SquareTerminal } from "lucide-react";
+import { SquareTerminal } from "lucide-react";
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
 import type { Artifact, ArtifactDeployInput, Environment, Terminal } from "../../api";
 import type { TerminalConnectionState } from "../../api/terminalSocket";
@@ -10,7 +10,7 @@ import { useSelection, type VmTab } from "../../state/selection";
 import { useTerminals } from "../../state/terminals";
 import { useShell } from "../layout/shellContext";
 import { DeploymentDetails, DeploymentSummary } from "../artifacts/DeployArtifactDialog";
-import { Button } from "../ui/Button";
+import { TerminalResult } from "./TerminalResult";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
@@ -20,10 +20,33 @@ import { AgentBannerSlot } from "./AgentControlBanner";
 import { LOCATION_META } from "./environment";
 import { NewTerminalMenu } from "./NewTerminalMenu";
 import { PcEmpty, PcList, PcOpenButton } from "./PcList";
-import { hasUnknownSshExit, TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
+import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { canManageDisks } from "./AllowedDisks";
 import { TerminalDiskDock } from "./TerminalDiskDock";
 import { TerminalView } from "./TerminalView";
+
+function useTabFlags(terminals: Terminal[]) {
+  const [ids, setIds] = useState<ReadonlySet<string>>(() => new Set());
+  const update = useCallback((id: string, on: boolean) => {
+    setIds(previous => {
+      if (previous.has(id) === on) return previous;
+      const next = new Set(previous);
+      if (on) next.add(id);
+      else next.delete(id);
+      return next;
+    });
+  }, []);
+
+  useEffect(() => {
+    setIds(previous => {
+      if (!previous.size) return previous;
+      const remaining = new Set<string>();
+      for (const { id } of terminals) if (previous.has(id)) remaining.add(id);
+      return remaining.size === previous.size ? previous : remaining;
+    });
+  }, [terminals]);
+  return [ids, update] as const;
+}
 
 interface WslOpening {
   workspaceId: string | undefined;
@@ -50,15 +73,15 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
   const vmOpen = !pcView && view !== "terminal";
   const vmTab = typeof view === "object" ? view : undefined;
   const { workspaces } = useProjects();
-  const artifacts = useArtifacts(activeProject?.id ?? null);
+  const artifacts = useArtifacts();
   const artifactNames = useMemo(
     () => new Map((artifacts.data ?? []).map((artifact) => [artifact.id, artifact.name])),
     [artifacts.data],
   );
   const { resolvedTheme, terminalFontSize } = usePreferences();
   const notify = useNotify();
-  const [unread, setUnread] = useState<ReadonlySet<string>>(() => new Set());
-  const [connection, setConnection] = useState<Record<string, TerminalConnectionState>>({});
+  const [unread, setUnread] = useTabFlags(terminals.terminals);
+  const [reconnecting, setReconnecting] = useTabFlags(terminals.terminals);
   // Addressed to one terminal, so a view that merely becomes visible (arrow keys in the tab strip)
   // never sees its request number change and never takes focus.
   const [focusRequest, setFocusRequest] = useState<{ terminalId: string; seq: number } | null>(null);
@@ -88,25 +111,17 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
     terminalsRef.current = terminals.terminals;
   });
 
-  // Showing a tab clears its activity dot.
   useEffect(() => {
-    if (!activeId) return;
-    setUnread((previous) => {
-      if (!previous.has(activeId)) return previous;
-      const next = new Set(previous);
-      next.delete(activeId);
-      return next;
-    });
-  }, [activeId]);
+    if (activeId) setUnread(activeId, false);
+  }, [activeId, setUnread]);
 
-  const markOutput = useCallback((terminalId: string) => {
-    if (terminalId === activeIdRef.current) return;
-    setUnread((previous) => (previous.has(terminalId) ? previous : new Set(previous).add(terminalId)));
-  }, []);
+  const markOutput = useCallback((id: string) => {
+    if (id !== activeIdRef.current) setUnread(id, true);
+  }, [setUnread]);
 
-  const updateConnection = useCallback((terminalId: string, state: TerminalConnectionState) => {
-    setConnection((previous) => (previous[terminalId] === state ? previous : { ...previous, [terminalId]: state }));
-  }, []);
+  const updateConnection = useCallback((id: string, state: TerminalConnectionState) => {
+    setReconnecting(id, state === "reconnecting");
+  }, [setReconnecting]);
 
   const rememberSize = useCallback((cols: number, rows: number) => {
     lastSize.current = { cols, rows };
@@ -309,7 +324,7 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
         terminals={tabs}
         activeId={vmTab?.id ?? activeId}
         unread={unread}
-        connection={connection}
+        reconnecting={reconnecting}
         onSelect={(id, focus) => {
           const tab = vmTabs.find((item) => item.id === id);
           if (tab) setView(tab);
@@ -333,7 +348,6 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
             openingWsl={openingWsl}
             onVm={!dev && features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
             onOpen={(environment) => void openTerminal(environment)}
-            artifacts={artifacts}
             onRunArtifact={runFromMenu}
             onDeployArtifact={deployFromMenu}
           />
@@ -380,7 +394,7 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
               </div>
               <div className="ss-exited-slot" data-open={showResult || undefined}>
                 {shown && showResult && (
-                  <ExitedBar
+                  <TerminalResult
                     terminal={terminal}
                     reopening={openingWsl.has(terminal.environment.id)}
                     onReopen={() => void openTerminal(terminal.environment)}
@@ -441,103 +455,6 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
         />
       )}
     </section>
-  );
-}
-
-const RUN_LABELS = {
-  running: "실행 중",
-  completed: "실행 종료",
-  cancelled: "실행 취소",
-  timed_out: "시간 초과 · 실행이 계속될 수 있습니다",
-  shell_exited: "실행 중 셸 종료",
-  unknown: "실행 결과 확인 불가",
-} as const;
-
-function ExitedBar({
-  terminal,
-  reopening,
-  onReopen,
-  onOpenSsh,
-  rerunning,
-  onRerun,
-  onClose,
-}: {
-  terminal: Terminal;
-  reopening: boolean;
-  onReopen: () => void;
-  onOpenSsh?: () => void;
-  /** A "다시 실행" request is in flight: the button is busy until it settles. */
-  rerunning: boolean;
-  onRerun: () => void;
-  onClose: () => void;
-}) {
-  if (terminal.vm_id != null) {
-    return (
-      <div className="ss-terminal-exited" role="status">
-        <CircleStop size={14} aria-hidden />
-        <span>시리얼 콘솔 연결이 종료되었습니다 · 탭 줄의 가상 머신에서 상태를 확인하세요.</span>
-        <span className="ss-terminal-exited__spacer" />
-        <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
-      </div>
-    );
-  }
-  const run = terminal.artifact_run;
-  const sameTab = terminal.artifact_rerun === "same_tab";
-  const disconnected = hasUnknownSshExit(terminal);
-  const code = run ? run.exit_code : disconnected ? null : terminal.exit_code;
-  const shellCode = run && terminal.status === "exited" ? terminal.exit_code : null;
-  const failed = code !== null && code !== 0;
-  let label = "프로세스 종료";
-  if (terminal.ssh_start_error) {
-    label = terminal.ssh_start_error;
-  } else if (disconnected && !terminal.deployment) {
-    label = "SSH 종료 · 원격 실행 결과 확인 불가";
-  } else if (terminal.deployment?.execution === "unknown") {
-    label = "터미널 연결 종료";
-  } else if (run) {
-    label = RUN_LABELS[run.status];
-    if (terminal.status === "exited" && run.status !== "shell_exited") label = `셸 종료 · ${label}`;
-  }
-  return (
-    <div className="ss-terminal-exited" role="status">
-      <CircleStop size={14} aria-hidden data-failed={failed || undefined} className="ss-terminal-exited__icon" />
-      <span>
-        {label}
-        {!terminal.deployment && code !== null && (
-          <>
-            {" "}
-            · 종료 코드 <code>{code}</code>
-          </>
-        )}
-        {shellCode !== null && <> · 셸 종료 코드 <code>{shellCode}</code></>}
-        {sameTab && terminal.status === "running" && !terminal.artifact_ready && run?.status !== "running" && (
-          <> · 셸 프롬프트 대기 중. 필요하면 Ctrl+C로 중단하세요.</>
-        )}
-      </span>
-      <span className="ss-terminal-exited__spacer" />
-      {terminal.status === "exited" && (
-        <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
-      )}
-      {terminal.ssh_start_error && onOpenSsh && (
-        <Button size="sm" variant="secondary" onClick={onOpenSsh}>기본 OpenSSH로 다시 열기</Button>
-      )}
-      {terminal.deployment ? null : terminal.artifact_id != null ? (
-        <Button
-          size="sm"
-          variant="secondary"
-          icon={<RotateCw size={13} aria-hidden />}
-          disabled={sameTab ? !terminal.artifact_ready : !terminal.environment.available}
-          busy={rerunning}
-          onClick={onRerun}
-        >
-          {sameTab ? "다시 실행" : "새 탭에서 다시 실행"}
-        </Button>
-      ) : (
-        <Button size="sm" variant="secondary" disabled={!terminal.environment.available} busy={reopening} onClick={onReopen}>
-          같은 환경으로 새 터미널
-        </Button>
-      )}
-    </div>
   );
 }
 

@@ -1,9 +1,10 @@
-import { useEffect, useId, useRef, useState, type FormEvent } from "react";
+import { memo, useCallback, useEffect, useId, useRef, useState, type FormEvent } from "react";
 import { ApiError, type VmStatus, type VmTarget } from "../../api";
 import { useApi } from "../../state/StudioContext";
 import { Button } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
+import { vmRuns } from "./vmInventory";
 import { Field } from "../ui/Field";
 
 const MAX_ISO_BYTES = 64 * 2 ** 30;
@@ -30,6 +31,11 @@ export function VmIsoDialog({ target, status, available, onRefresh, onTargetChan
   const [checksum, setChecksum] = useState("");
   const [error, setError] = useState<unknown>(null);
   const [remove, setRemove] = useState<string | null>(null);
+
+  const requestRemoval = useCallback((name: string) => {
+    setFile(null);
+    setRemove(name);
+  }, []);
 
   useEffect(() => () => {
     uploadRef.current?.abort();
@@ -88,7 +94,13 @@ export function VmIsoDialog({ target, status, available, onRefresh, onTargetChan
         confirmLabel="ISO 삭제"
         message={<p><strong>{remove}</strong> 파일을 <strong>{target.label}</strong>에서 삭제합니다.</p>}
         onClose={() => setRemove(null)}
-        onConfirm={() => onRemove(remove)}
+        onConfirm={() => {
+          if (!available || !status || vmRuns(status).some(run => run.iso === remove)
+            || status.machines.some(machine => machine.iso === remove)) {
+            throw new Error("ISO를 삭제하기 전에 모든 VM에서 분리하세요.");
+          }
+          return onRemove(remove);
+        }}
       />
     );
   }
@@ -136,27 +148,45 @@ export function VmIsoDialog({ target, status, available, onRefresh, onTargetChan
         {checksum && <p className="ss-muted">SHA-256 <code style={{ overflowWrap: "anywhere" }}>{checksum}</code></p>}
         {error != null && <InlineError title="ISO를 업로드하지 못했습니다" error={error} />}
       </form>
-      {status?.isos.length === 0 && <p className="ss-muted">저장된 설치 ISO가 없습니다.</p>}
-      {status && status.isos.length > 0 && (
+      {status && <IsoList status={status} disabled={!available || uploading} onRemove={requestRemoval} />}
+    </Dialog>
+  );
+}
+
+// Upload progress changes much more often than the host inventory.
+const IsoList = memo(function IsoList({ status, disabled, onRemove }: {
+  status: VmStatus;
+  disabled: boolean;
+  onRemove: (name: string) => void;
+}) {
+  const names = new Map<string, string[]>();
+  for (const machine of status.machines) {
+    if (!machine.iso) continue;
+    const group = names.get(machine.iso);
+    if (group) group.push(machine.name);
+    else names.set(machine.iso, [machine.name]);
+  }
+  const running = new Set(status.instances?.map(run => run.iso));
+  return (
+    <>
+      {status.isos.length === 0 && <p className="ss-muted">저장된 설치 ISO가 없습니다.</p>}
+      {status.isos.length > 0 && (
         <ul className="ss-vm-list" aria-label="저장된 설치 ISO">
           {status.isos.map((name) => {
-            const machines = status.machines.filter((machine) => machine.iso === name);
-            const inUse = status.iso === name || status.instances?.some((run) => run.iso === name) || machines.length > 0;
+            const machines = names.get(name);
+            const inUse = status.iso === name || running.has(name) || !!machines;
             return (
               <li key={name} className="ss-vm-list__item">
                 <div className="ss-vm-list__main">
                   <strong>{name}</strong>
-                  {inUse && <span className="ss-muted">{machines.length ? `연결된 VM · ${machines.map((machine) => machine.name).join(", ")}` : "실행 중인 VM에 연결됨"}</span>}
+                  {inUse && <span className="ss-muted">{machines ? `연결된 VM · ${machines.join(", ")}` : "실행 중인 VM에 연결됨"}</span>}
                 </div>
-                <Button size="sm" variant="ghost" aria-label={`${name} 삭제`} disabled={!available || uploading || inUse} onClick={() => {
-                  setFile(null);
-                  setRemove(name);
-                }}>삭제</Button>
+                <Button size="sm" variant="ghost" aria-label={`${name} 삭제`} disabled={disabled || inUse} onClick={() => onRemove(name)}>삭제</Button>
               </li>
             );
           })}
         </ul>
       )}
-    </Dialog>
+    </>
   );
-}
+});

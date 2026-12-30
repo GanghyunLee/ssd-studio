@@ -8,22 +8,14 @@ export const AGENT_BANNER_LINGER_MS = 900;
 
 /** `value`, held true for `ms` after it turns false (restarted on every true → false edge). */
 function useLingering(value: boolean, ms: number): boolean {
-  const [previous, setPrevious] = useState(value);
-  const [lingering, setLingering] = useState(false);
-  const [edge, setEdge] = useState(0);
-  if (previous !== value) {
-    setPrevious(value);
-    if (!value) {
-      setLingering(true);
-      setEdge((count) => count + 1);
-    }
-  }
+  const [open, setOpen] = useState(value);
+  if (value && !open) setOpen(true);
   useEffect(() => {
-    if (!lingering) return undefined;
-    const timer = setTimeout(() => setLingering(false), ms);
+    if (value || !open) return;
+    const timer = setTimeout(() => setOpen(false), ms);
     return () => clearTimeout(timer);
-  }, [lingering, edge, ms]);
-  return value || lingering;
+  }, [value, open, ms]);
+  return open;
 }
 
 export interface AgentBannerSlotProps {
