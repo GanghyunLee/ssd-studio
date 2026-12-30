@@ -322,6 +322,48 @@ def test_reset_modes(
     assert (repo / "local").read_bytes() == b"untracked"
 
 
+def test_soft_reset_needs_no_second_index_copy(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    index = repo / ".git/index"
+    original = index.read_bytes()
+
+    def no_space(alternate):
+        raise OSError("No space for backup")
+
+    monkeypatch.setattr(git_reset, "_save_index", no_space)
+    GitClient(make_studio, repo).act("reset", target, "soft")
+    assert index.read_bytes() == original
+
+
+def test_hard_reset_cleanup_continues_after_backup_unlink_failure(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    caplog: pytest.LogCaptureFixture,
+) -> None:
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    readme = repo / "README.md"
+    readme.write_bytes(b"working\n")
+    metadata = repo / ".git"
+    unlink = Path.unlink
+
+    def locked_backup(path, *args, **kwargs):
+        if path.name.startswith("ssd-reset-index-"):
+            raise PermissionError("File in use")
+        unlink(path, *args, **kwargs)
+
+    monkeypatch.setattr(Path, "unlink", locked_backup)
+    GitClient(make_studio, repo).act("reset", target, "hard")
+    (saved,) = metadata.glob("ssd-reset-index-*")
+    assert str(saved) in caplog.text
+    assert readme.read_bytes().strip() == b"hello"
+    assert not list(metadata.glob("ssd-reset-recovery-*"))
+    assert not run_git(repo, "for-each-ref", "refs/ssd-studio/reset-recovery/")
+
+
 def test_reset_protects_untracked_paths(
     make_studio: StudioFactory, repo: Path, run_git: GitRunner
 ) -> None:

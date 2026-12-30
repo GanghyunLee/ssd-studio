@@ -20,6 +20,8 @@ from ssd_studio.services.git_worktree import check_same_file
 from ssd_studio.services.projects import GitRefReceipt, defer_git_cancellation
 from ssd_studio.services.reviews import checked_git_path
 
+_LOG = logging.getLogger(__name__)
+
 
 def _save_index(alternate: Path) -> Path | None:
     if not alternate.exists():
@@ -27,6 +29,13 @@ def _save_index(alternate: Path) -> Path | None:
     original = alternate.with_name("original-index")
     shutil.copyfile(alternate, original)
     return original
+
+
+def _discard_index(original: Path) -> None:
+    try:
+        original.unlink(missing_ok=True)
+    except OSError:
+        _LOG.warning("Reset index backup cleanup failed: %s", original, exc_info=True)
 
 
 def _restore_index(original: Path | None, index: Path) -> None:
@@ -107,11 +116,15 @@ class GitReset:
         self.state = state
         self.index = index
         self.alternate = alternate
+        self.original: Path | None = None
         self.receipt = GitRefReceipt(f"SSD Studio reset {uuid4().hex}")
         self.phase: Literal["prepared", "started", "published"] = "prepared"
 
     async def run(self, target: str, mode: str) -> None:
-        self.original = await defer_git_cancellation(asyncio.to_thread(_save_index, self.alternate))
+        if mode != "soft":
+            self.original = await defer_git_cancellation(
+                asyncio.to_thread(_save_index, self.alternate)
+            )
         if mode == "hard":
             await self._hard_reset(target)
         else:
@@ -191,9 +204,7 @@ class GitReset:
             if self.original is not None and (
                 self.phase == "started" or self.receipt.outcome == "committed"
             ):
-                await defer_git_cancellation(
-                    asyncio.to_thread(self.original.unlink, missing_ok=True)
-                )
+                await defer_git_cancellation(asyncio.to_thread(_discard_index, self.original))
 
     async def _reset_snapshot(self) -> str:
         root, head, index = self.root, self.state.head, self.alternate
@@ -288,11 +299,14 @@ class GitReset:
         recovery_id = uuid4().hex
         recovery = f"refs/ssd-studio/reset-recovery/{recovery_id}"
         saved_files = self.index.parent / f"ssd-reset-recovery-{recovery_id}"
+        files_moved = False
 
         async def apply_checkout() -> None:
+            nonlocal files_moved
             await self.repos.confirmed_state(root, self.state.version)
             if saved:
                 os.replace(raw_backup, saved_files)
+                files_moved = True
             self._start()
             await self.projects.run_git_action(
                 project, root, *checkout, target, "--", index_file=alternate
@@ -301,17 +315,18 @@ class GitReset:
 
         async def discard_backup() -> None:
             if self.original is not None:
-                await asyncio.to_thread(self.original.unlink, missing_ok=True)
-            if saved:
-                await asyncio.to_thread(shutil.rmtree, saved_files, True)
+                await asyncio.to_thread(_discard_index, self.original)
+            if files_moved:
+                try:
+                    await asyncio.to_thread(shutil.rmtree, saved_files)
+                except OSError:
+                    _LOG.warning("Reset file backup cleanup failed: %s", saved_files, exc_info=True)
             try:
                 await self.projects.run_git_action(
                     project, root, "update-ref", "-d", recovery, snapshot
                 )
             except StudioError:
-                logging.getLogger(__name__).warning(
-                    "Hard reset recovery ref cleanup failed: %s", recovery, exc_info=True
-                )
+                _LOG.warning("Hard reset recovery ref cleanup failed: %s", recovery, exc_info=True)
 
         try:
             await self.projects.run_git_action(project, root, "update-ref", recovery, snapshot)
@@ -321,7 +336,7 @@ class GitReset:
                 await defer_git_cancellation(discard_backup())
                 raise
             detail = f" 현재 작업 파일을 보존했습니다. 리셋 전 스냅샷은 {recovery}에 있습니다."
-            if saved:
+            if files_moved:
                 detail += f" 원본 파일은 {saved_files}에 있습니다."
             try:
                 self._rollback_if_aborted()
