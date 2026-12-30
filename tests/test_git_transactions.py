@@ -81,6 +81,21 @@ async def test_stderr_failure_after_submission_waits_for_ack(
     tree.close.assert_called_once()
 
 
+async def test_completed_git_closes_tree_without_waiting_twice(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    tree = Mock()
+    process = _ref_process(monkeypatch, tree)
+    process.returncode = process.wait.return_value = 0
+    process.stdout.feed_eof()
+    process.stderr.feed_eof()
+    result = await projects._run_bounded_git(["git"], str(tmp_path), {}, 100, None)
+    assert result.stdout == b"start: ok\nprepare: ok\n"
+    process.wait.assert_awaited_once()
+    tree.kill.assert_not_called()
+    tree.close.assert_called_once()
+
+
 @pytest.mark.parametrize("reply", [b"", b"commit: ok\n", b"commit: unexpected\n"])
 async def test_cancel_while_waiting_for_ref_acknowledgement(
     reply: bytes, tmp_path: Path, monkeypatch: pytest.MonkeyPatch

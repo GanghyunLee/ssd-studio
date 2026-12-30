@@ -922,12 +922,16 @@ async def _run_bounded_git(
                     await process.stdin.drain()
             stdout, stderr = await asyncio.shield(capture)
             returncode = await process.wait()
-    finally:
+    except BaseException:
         submitted = ref_receipt is not None and ref_receipt.submitted
         # Stop an unsubmitted callback before yielding to any other task.
         if before_ref_commit is not None and not submitted and not output.done():
             output.cancel()
         await defer_git_cancellation(cleanup(submitted))
+        raise
+    else:
+        # Both readers and the process have already finished.
+        tree.close()
     if len(stdout) > limit:
         if not truncate_output:
             raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
