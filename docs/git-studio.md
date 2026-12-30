@@ -27,3 +27,12 @@
   상위 저장소의 Stash에는 모듈 안에서 작업한 파일 내용이 포함되지 않는다.
 - HTTPS·SSH 인증에는 호스트 Git의 기존 자격 증명이 필요하다. Pull은 fast-forward만 허용한다.
   인증이나 서명에 대화형 입력이 필요하면 Dev Studio 터미널에서 처리한 뒤 새로 고친다.
+
+## 병합이나 리셋이 중단된 경우
+
+연결이 끊기면 오류 응답을 받을 수 없다. 다시 실행하기 전에 해당 Worktree에서 `git status`로 현재 상태를 확인한다.
+`git rev-parse --absolute-git-dir`로 찾은 폴더에서 `ssd-reset-index-*`(이전 인덱스),
+`ssd-reset-recovery-*`(원본 파일), `ssd-merge-index-*`(병합 결과)를 확인한다.
+`git for-each-ref refs/ssd-studio/reset-recovery/`로 hard 리셋 전 스냅샷을 찾을 수 있다.
+강제 종료 시에는 임시 폴더나 잠금 파일이 남을 수 있고 백업이 완전하지 않을 수 있다.
+작업 중인 Git 프로세스를 확인하고 현재 파일과 [복구 자료](architecture-git.md#리셋과-복구)를 별도로 보관한 뒤 복구한다.

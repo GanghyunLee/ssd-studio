@@ -21,20 +21,21 @@ from ssd_studio.services.projects import GitRefReceipt, defer_git_cancellation
 from ssd_studio.services.reviews import checked_git_path
 
 
-def _save_index(alternate: Path) -> Path:
+def _save_index(alternate: Path) -> Path | None:
+    if not alternate.exists():
+        return None
     original = alternate.with_name("original-index")
-    if alternate.exists():
-        shutil.copyfile(alternate, original)
+    shutil.copyfile(alternate, original)
     return original
 
 
-def _restore_index(original: Path, index: Path) -> None:
-    if original.exists():
+def _restore_index(original: Path | None, index: Path) -> None:
+    if original is not None:
         try:
             os.replace(original, index)
         except OSError as exc:
             raise ConflictError(
-                f"인덱스를 원복할 수 없습니다. 이전 인덱스는 {original}에 있습니다."
+                f"인덱스를 원복할 수 없습니다. 이전 인덱스 백업 경로는 {original}입니다."
             ) from exc
     else:
         try:
@@ -117,10 +118,10 @@ class GitReset:
             await self._reset_head(target, mixed=mode == "mixed")
 
     def _start(self) -> None:
-        saved = self.index.with_name(f"ssd-reset-index-{uuid4().hex}")
-        if self.original.exists():
+        if self.original is not None:
+            saved = self.index.with_name(f"ssd-reset-index-{uuid4().hex}")
             os.replace(self.original, saved)
-        self.original = saved
+            self.original = saved
         self.phase = "started"
 
     def _publish(self) -> None:
@@ -133,6 +134,7 @@ class GitReset:
     def _rollback_if_aborted(self) -> None:
         if self.phase == "published" and self.receipt.outcome == "aborted":
             _restore_index(self.original, self.index)
+            self.original = None
 
     async def _reset_ref(self, target: str, before_commit: Callable[[], Awaitable[None]]) -> None:
         state, receipt = self.state, self.receipt
@@ -178,15 +180,20 @@ class GitReset:
             if (
                 self.phase == "published"
                 and self.receipt.outcome == "unknown"
-                and await asyncio.to_thread(self.original.exists)
+                and self.original is not None
             ):
                 raise ConflictError(
                     "리셋 참조 결과를 확인할 수 없습니다. "
-                    f"이전 인덱스는 {self.original}에 있습니다."
+                    f"이전 인덱스 백업 경로는 {self.original}입니다."
                 ) from error
-            await defer_git_cancellation(asyncio.to_thread(self.original.unlink, missing_ok=True))
             raise
-        await defer_git_cancellation(asyncio.to_thread(self.original.unlink, missing_ok=True))
+        finally:
+            if self.original is not None and (
+                self.phase == "started" or self.receipt.outcome == "committed"
+            ):
+                await defer_git_cancellation(
+                    asyncio.to_thread(self.original.unlink, missing_ok=True)
+                )
 
     async def _reset_snapshot(self) -> str:
         root, head, index = self.root, self.state.head, self.alternate
@@ -273,7 +280,7 @@ class GitReset:
 
     async def _hard_reset(self, target: str) -> None:
         root, project, alternate = self.root, self.project, self.alternate
-        if not await asyncio.to_thread(self.original.exists):
+        if self.original is None:
             await self.projects.run_review_git(root, "read-tree", "--empty", index_file=alternate)
         snapshot = await self._reset_snapshot()
         raw_backup = alternate.with_name("raw-preimage")
@@ -293,7 +300,8 @@ class GitReset:
             self._publish()
 
         async def discard_backup() -> None:
-            await asyncio.to_thread(self.original.unlink, missing_ok=True)
+            if self.original is not None:
+                await asyncio.to_thread(self.original.unlink, missing_ok=True)
             if saved:
                 await asyncio.to_thread(shutil.rmtree, saved_files, True)
             try:
@@ -318,8 +326,8 @@ class GitReset:
             try:
                 self._rollback_if_aborted()
             except (StudioError, OSError) as failure:
-                raise ConflictError(f"{failure}{detail}") from exc
-            if await asyncio.to_thread(self.original.exists):
-                detail += f" 원래 인덱스는 {self.original}에 있습니다."
+                raise ConflictError(f"{failure}{detail}") from failure
+            if self.original is not None:
+                detail += f" 원래 인덱스 백업 경로는 {self.original}입니다."
             raise ConflictError(f"리셋을 완료하지 못했습니다.{detail}") from exc
         await defer_git_cancellation(discard_backup())

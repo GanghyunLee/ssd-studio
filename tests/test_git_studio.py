@@ -1497,6 +1497,70 @@ def test_mixed_reset_interrupted_after_index_install(
     assert not list(metadata.glob("ssd-git-*"))
 
 
+@pytest.mark.parametrize("mode", ["mixed", "hard"])
+@pytest.mark.parametrize("submitted", [True, False], ids=["lost-ack", "backup-moved"])
+async def test_reset_recovery_during_repeated_cancellation(
+    mode: str,
+    submitted: bool,
+    state: StateStore,
+    events: EventBus,
+    git: str,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+) -> None:
+    readme = repo / "README.md"
+    readme.write_bytes(b"staged\n")
+    run_git(repo, "add", "README.md")
+    readme.write_bytes(b"working\n")
+    service = git_studio.GitStudioService(projects.ProjectService(state, events, git=git))
+    project = service.projects.register(str(repo)).id
+    workspace = workspace_id_for(repo)
+    status = await service.status(project, workspace, git_studio.GitQuery())
+    request = git_studio.GitAction(
+        action="reset", target=status.head, value=mode, version=status.version
+    )
+    metadata = repo / ".git"
+    index = metadata / "index"
+    original = index.read_bytes()
+    moved = metadata / "moved-index"
+
+    async def interrupt(self, target, before_commit):
+        await before_commit()
+        assert self.phase == "published"
+        self.receipt.submitted = submitted
+        if not submitted:
+            self.original.rename(moved)
+        task.cancel("interrupted transaction")
+        try:
+            await asyncio.sleep(0)
+        finally:
+            asyncio.get_running_loop().call_soon(task.cancel, "disconnect")
+
+    monkeypatch.setattr(git_reset.GitReset, "_reset_ref", interrupt)
+    task = asyncio.create_task(service.action(project, workspace, request))
+    with pytest.raises(git_studio.ConflictError, match="ssd-reset-index-") as caught:
+        await task
+    if submitted:
+        (backup,) = metadata.glob("ssd-reset-index-*")
+        assert str(backup) in str(caught.value)
+        assert backup.read_bytes() == original
+        assert isinstance(caught.value.__cause__, asyncio.CancelledError)
+        assert caught.value.__cause__.args == ("interrupted transaction",)
+    else:
+        assert moved.read_bytes() == original
+    assert index.is_file()
+    assert run_git(repo, "show", ":README.md").strip() == "hello"
+    if mode == "hard":
+        (saved,) = metadata.glob("ssd-reset-recovery-*")
+        assert (saved / "README.md").read_bytes() == b"working\n"
+        assert str(saved) in str(caught.value)
+        ref = "refs/ssd-studio/reset-recovery/" + saved.name.removeprefix("ssd-reset-recovery-")
+        assert ref in str(caught.value)
+        assert run_git(repo, "show", f"{ref}:README.md").strip() == "working"
+    assert not (metadata / "index.lock").exists()
+
+
 @pytest.mark.parametrize("fail_install", [False, True])
 async def test_cancel_during_merge_publication_keeps_head_and_index_together(
     fail_install: bool,
