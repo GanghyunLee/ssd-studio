@@ -10,7 +10,7 @@ from typing import Any
 import pytest
 
 from ssd_studio.errors import UnavailableError
-from ssd_studio.services import git_commands, git_studio, projects
+from ssd_studio.services import git_commands, git_studio, git_worktree, projects
 from ssd_studio.services.projects import GitError, _run_bounded_git, mask_git_urls, workspace_id_for
 from tests.conftest import GitRunner, StudioFactory
 
@@ -1270,7 +1270,7 @@ def test_untracked_change_while_reading(
     if during_second:
         (repo / "z-last").write_bytes(b"second file")
     version = git.post("status")["version"]
-    original = git_studio._hash_file
+    original = git_worktree._hash_file
     sizes: list[int] = []
 
     def changed(stream: io.BufferedReader, size: int, deadline: float) -> bytes:
@@ -1283,7 +1283,7 @@ def test_untracked_change_while_reading(
         os.utime(new, ns=(timestamp, timestamp))
         return result
 
-    monkeypatch.setattr(git_studio, "_hash_file", changed)
+    monkeypatch.setattr(git_worktree, "_hash_file", changed)
     response = git.client.post(
         git.url + "/action", json={"version": version, "action": "stage-all"}
     )
@@ -1299,14 +1299,14 @@ def test_new_file_during_snapshot(
     git = GitClient(make_studio, repo)
     (repo / "reviewed").write_bytes(b"reviewed")
     version = git.post("status")["version"]
-    original = git_studio._worktree_version
+    original = git_worktree._worktree_version
 
     def new_file(root: Path, files: list[git_studio.GitFile], deadline: float) -> bytes:
         digest = original(root, files, deadline)
         (root / "late").write_bytes(b"late")
         return digest
 
-    monkeypatch.setattr(git_studio, "_worktree_version", new_file)
+    monkeypatch.setattr(git_worktree, "_worktree_version", new_file)
     response = git.client.post(git.url + "/action", json={"version": version, "action": action})
     assert response.status_code == 409
     assert "미추적 파일 목록" in response.json()["error"]["message"]

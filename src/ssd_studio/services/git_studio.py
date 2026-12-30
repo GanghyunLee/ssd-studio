@@ -4,15 +4,10 @@ from __future__ import annotations
 
 import asyncio
 import filecmp
-import hashlib
-import io
 import logging
 import os
-import re
 import shutil
 import stat
-import sys
-import time
 from collections.abc import Awaitable, Callable, Iterator
 from contextlib import contextmanager
 from pathlib import Path
@@ -20,37 +15,31 @@ from tempfile import TemporaryDirectory
 from typing import Literal
 from uuid import uuid4
 
-from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError, UnavailableError
-from ssd_studio.services import git_commands, git_parsing
+from ssd_studio.errors import ConflictError, InvalidRequestError, StudioError
+from ssd_studio.services import git_commands, git_diff, git_parsing
+from ssd_studio.services.git_inspection import GitInspection
 from ssd_studio.services.git_models import (
     GitAction,
     GitDiff,
     GitDiffQuery,
-    GitFile,
     GitModule,
     GitQuery,
     GitRepository,
-    GitScope,
     GitStatus,
 )
 from ssd_studio.services.git_models import GitCommit as GitCommit
+from ssd_studio.services.git_models import GitFile as GitFile
 from ssd_studio.services.git_models import GitRef as GitRef
+from ssd_studio.services.git_models import GitScope as GitScope
+from ssd_studio.services.git_worktree import check_same_file
 from ssd_studio.services.projects import (
     GitMergeGuard,
     GitRefReceipt,
     ProjectService,
     workspace_id_for,
 )
-from ssd_studio.services.reviews import checked_git_path, untracked_patch
+from ssd_studio.services.reviews import checked_git_path
 
-_PATCH = ("--no-ext-diff", "--no-textconv", "--no-color", "--no-renames", "--submodule=short")
-_OPERATIONS = {
-    "rebase-merge": "rebase",
-    "rebase-apply": "rebase",
-    "MERGE_HEAD": "merge",
-    "CHERRY_PICK_HEAD": "cherry-pick",
-    "REVERT_HEAD": "revert",
-}
 _MERGE_REF_HOOK = b"""#!/bin/sh
 records=$(mktemp "$SSD_STUDIO_MERGE_HOOKS/refs.XXXXXXXX") || exit 1
 trap 'rm -f -- "$records"' EXIT
@@ -219,24 +208,13 @@ def _back_up_raw_files(root: Path, names: bytes, backup: Path) -> list[str]:
         destination = backup / name
         destination.parent.mkdir(parents=True, exist_ok=True)
         with os.fdopen(os.open(path, flags), "rb") as source, destination.open("xb") as out:
-            _check_same_file(info, os.fstat(source.fileno()))
+            check_same_file(info, os.fstat(source.fileno()))
             shutil.copyfileobj(source, out)
-            _check_same_file(info, os.fstat(source.fileno()))
+            check_same_file(info, os.fstat(source.fileno()))
         os.chmod(destination, stat.S_IMODE(info.st_mode))
         os.utime(destination, ns=(info.st_atime_ns, info.st_mtime_ns))
         saved.append(name)
     return saved
-
-
-def _hunks(patch: bytes) -> dict[str, bytes]:
-    # Only plain text modifications. Creation, deletion, symlink and mode
-    # changes need whole-file staging. Hash the full diff to detect stale clicks.
-    chunks = re.split(rb"(?m)(?=^@@ -)", patch)
-    header = chunks[0]
-    if not re.search(rb"(?m)^index [0-9a-f]+\.\.[0-9a-f]+ 100(?:644|755)$", header):
-        return {}
-    digest = hashlib.sha256(patch).hexdigest()
-    return {f"{digest}-{i}": header + chunk for i, chunk in enumerate(chunks[1:])}
 
 
 def _check_new_root(root: Path, clone: bool) -> None:
@@ -252,375 +230,20 @@ def _check_new_root(root: Path, clone: bool) -> None:
         raise ConflictError("저장소 초기화 경로를 확인할 수 없습니다.") from exc
 
 
-def _change_time(fd: int) -> int:
-    if sys.platform != "win32":
-        return os.fstat(fd).st_ctime_ns
-    # Windows st_ctime can mean creation time, even on the same Python
-    # version where a handle and a directory entry report different values.
-    import ctypes
-    import msvcrt
-    from ctypes import wintypes
-
-    class FileBasicInfo(ctypes.Structure):
-        _fields_ = (
-            ("creation", ctypes.c_int64),
-            ("access", ctypes.c_int64),
-            ("write", ctypes.c_int64),
-            ("change", ctypes.c_int64),
-            ("attributes", wintypes.DWORD),
-        )
-
-    info = FileBasicInfo()
-    query = ctypes.WinDLL("kernel32", use_last_error=True).GetFileInformationByHandleEx
-    query.argtypes = (wintypes.HANDLE, ctypes.c_int, wintypes.LPVOID, wintypes.DWORD)
-    if not query(msvcrt.get_osfhandle(fd), 0, ctypes.byref(info), ctypes.sizeof(info)):
-        raise ctypes.WinError(ctypes.get_last_error())
-    return info.change
-
-
-def _check_deadline(deadline: float) -> None:
-    if time.monotonic() >= deadline:
-        raise UnavailableError("작업 파일 확인 시간이 초과됐습니다.")
-
-
-def _hash_file(stream: io.BufferedReader, size: int, deadline: float) -> bytes:
-    digest = hashlib.sha256()
-    while size:
-        _check_deadline(deadline)
-        data = stream.read(min(size, 1_048_576))
-        _check_deadline(deadline)
-        if not data:
-            raise ConflictError("작업 파일이 바뀌었습니다. 다시 확인하세요.")
-        digest.update(data)
-        size -= len(data)
-    return digest.digest()
-
-
-def _check_same_file(before: os.stat_result, after: os.stat_result) -> None:
-    if (
-        not os.path.samestat(before, after)
-        or before.st_size != after.st_size
-        or before.st_mtime_ns != after.st_mtime_ns
-    ):
-        raise ConflictError("작업 파일이 바뀌었습니다. 다시 확인하세요.")
-
-
-def _worktree_version(root: Path, files: list[GitFile], deadline: float) -> bytes:
-    digest = hashlib.sha256()
-    remaining = 8 * 1024**3
-    observed: list[tuple[str, os.stat_result, int]] = []
-    flags = (
-        os.O_RDONLY
-        | getattr(os, "O_NOFOLLOW", 0)
-        | getattr(os, "O_NONBLOCK", 0)
-        | getattr(os, "O_BINARY", 0)
-    )
-    for file in files:
-        _check_deadline(deadline)
-        if not file.working:
-            continue
-        path = root / file.path
-        try:
-            info = path.lstat()
-        except FileNotFoundError:
-            if file.working == "?":
-                raise ConflictError("미추적 파일이 사라졌습니다. 다시 확인하세요.") from None
-            continue
-        digest.update(
-            f"{info.st_mtime_ns}/{info.st_ctime_ns}/{info.st_size}/{info.st_ino}\0".encode()
-        )
-        if not stat.S_ISREG(info.st_mode):
-            continue
-        _check_deadline(deadline)
-        checked_git_path(root, file.path)
-        remaining -= info.st_size
-        if remaining < 0:
-            raise UnavailableError("변경된 작업 파일이 합계 8 GiB를 초과했습니다.")
-        _check_deadline(deadline)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            _check_deadline(deadline)
-            stamp = _change_time(stream.fileno())
-            _check_deadline(deadline)
-            _check_same_file(info, os.fstat(stream.fileno()))
-            digest.update(_hash_file(stream, info.st_size, deadline))
-            _check_deadline(deadline)
-            if stamp != _change_time(stream.fileno()):
-                raise ConflictError("작업 파일이 바뀌었습니다. 다시 확인하세요.")
-            _check_deadline(deadline)
-            _check_same_file(info, os.fstat(stream.fileno()))
-            observed.append((file.path, info, stamp))
-    # Revisit earlier paths after hashing the last file. This is an optimistic
-    # snapshot, not a lock against external writers during a later Git command.
-    for name, info, stamp in observed:
-        _check_deadline(deadline)
-        path = checked_git_path(root, name)
-        _check_deadline(deadline)
-        _check_same_file(info, path.lstat())
-        _check_deadline(deadline)
-        with os.fdopen(os.open(path, flags), "rb") as stream:
-            _check_deadline(deadline)
-            _check_same_file(info, os.fstat(stream.fileno()))
-            _check_deadline(deadline)
-            if _change_time(stream.fileno()) != stamp:
-                raise ConflictError("작업 파일이 바뀌었습니다. 다시 확인하세요.")
-    _check_deadline(deadline)
-    return digest.digest()
-
-
 class GitStudioService:
     def __init__(self, projects: ProjectService):
         self.projects = projects
         self._write = asyncio.Lock()
-        self._probes = asyncio.Semaphore(6)
-
-    async def _index(self, root: Path) -> bytes:
-        return await self.projects.run_review_git(
-            root, "ls-files", "--stage", "-z", limit=32_000_000
-        )
-
-    async def _child(
-        self, root: Path, path: str, parent_git: Path | None = None
-    ) -> tuple[Path, Path] | None:
-        child = checked_git_path(root, path)
-        if parent_git is None:
-            base = await self.projects.run_review_git(root, "rev-parse", "--absolute-git-dir")
-            parent_git = Path(base.decode().rstrip("\n"))
-        modules = checked_git_path(parent_git, "modules")
-        marker = child / ".git"
-        if marker.is_symlink() or marker.is_junction():
-            raise ConflictError("서브모듈의 .git 링크를 사용할 수 없습니다.")
-        if not marker.exists():
-            return None
-        expected = marker
-        if marker.is_file():
-            with marker.open("rb") as stream:
-                line = stream.read(8192)
-            if not line.startswith(b"gitdir: ") or len(line) >= 8192:
-                raise ConflictError("서브모듈 Git 경로가 올바르지 않습니다.")
-            # Normalize .. lexically, without resolving links or accessing the filesystem.
-            expected = Path(os.path.normpath(child / line[8:].decode().rstrip("\r\n")))  # noqa: ASYNC240
-            if not expected.is_relative_to(modules) or expected == modules:
-                raise ConflictError("서브모듈 Git 경로가 저장소 밖입니다.")
-            checked_git_path(parent_git, expected.relative_to(parent_git).as_posix())
-        if not expected.is_dir() or (expected / "commondir").exists():
-            raise ConflictError("서브모듈 Git 디렉터리 경계를 확인할 수 없습니다.")
-        layout = await self.projects.run_review_git(
-            child,
-            "rev-parse",
-            "--path-format=absolute",
-            "--show-toplevel",
-            "--absolute-git-dir",
-            "--git-common-dir",
-        )
-        if [Path(line) for line in layout.decode().splitlines()] != [child, expected, expected]:
-            raise ConflictError("서브모듈의 작업 폴더 또는 Git 디렉터리가 일치하지 않습니다.")
-        return child, expected
+        self._repos = GitInspection(projects)
 
     async def repositories(self, project: str, workspace: str) -> list[GitRepository]:
         _, root, _ = await self.projects.review_workspace(project, workspace)
         base = await self.projects.run_review_git(root, "rev-parse", "--absolute-git-dir")
-        return await self._scan(root, Path(base.decode().rstrip("\n")), GitRepository())
-
-    async def _scan(self, root: Path, directory: Path, row: GitRepository) -> list[GitRepository]:
-        # Each checkout reports its own files. Letting Git walk nested modules
-        # here would repeat that work at every depth and count the same edit twice.
-        async with self._probes:
-            try:
-                if row.repo:
-                    child = await self._child(root, row.repo[-1], directory)
-                    if child is None:
-                        return [row]
-                    root, directory = child
-                row.initialized = True
-                raw, index, staged = await asyncio.gather(
-                    self.projects.run_review_git(
-                        root,
-                        "status",
-                        "--porcelain=v2",
-                        "--branch",
-                        "-z",
-                        "--no-renames",
-                        "--untracked-files=all",
-                        "--ignore-submodules=all",
-                        limit=8_000_000,
-                    ),
-                    self._index(root),
-                    self.projects.run_review_git(
-                        root,
-                        "diff",
-                        "--cached",
-                        "--raw",
-                        "-z",
-                        "--no-renames",
-                        "--no-ext-diff",
-                        "--no-textconv",
-                        "--ignore-submodules=none",
-                        "--diff-filter=ADMT",
-                        "--",
-                        limit=8_000_000,
-                    ),
-                )
-                git_parsing.summarize(row, raw, staged)
-                links = git_parsing.parse_index(index).links
-            except (ConflictError, UnavailableError, OSError, ValueError, RuntimeError) as exc:
-                row.error = str(exc)
-                return [row]
-        if links and len(row.repo) >= 24:
-            row.error = "24단계 아래의 서브모듈은 표시할 수 없습니다."
-            return [row]
-        # Release the probe slot before waiting for child tasks.
-        children = await asyncio.gather(
-            *(
-                self._scan(root, directory, GitRepository(repo=[*row.repo, path], index=oid))
-                for path, oid in links.items()
-            )
-        )
-        return [row, *(item for group in children for item in group)]
-
-    async def _root(self, project: str, workspace: str, scope: GitScope) -> Path:
-        _, root, _ = await self.projects.review_workspace(project, workspace)
-        for path in scope.repo:
-            if path not in git_parsing.parse_index(await self._index(root)).links:
-                raise InvalidRequestError("등록된 서브모듈이 아닙니다.")
-            child = await self._child(root, path)
-            if child is None:
-                raise ConflictError("서브모듈 초기화가 필요합니다.")
-            root, _ = child
-        return root
-
-    async def _verify_links(
-        self, root: Path, index: git_parsing.GitIndex, depth: int = 0
-    ) -> dict[str, Path]:
-        # Validate even unmerged entries before Git may recurse via status,
-        # diff, sync or update. Never hold a probe slot during recursion.
-        paths = index.module_paths()
-        if not paths:
-            return {}
-        if depth >= 24:
-            raise ConflictError("서브모듈 깊이 제한을 초과했습니다.")
-        base = await self.projects.run_review_git(root, "rev-parse", "--absolute-git-dir")
-        directory = Path(base.decode().rstrip("\n"))
-        children: dict[str, Path] = {}
-
-        async def check(path: str) -> None:
-            async with self._probes:
-                child = await self._child(root, path, directory)
-                if child is None:
-                    return
-                children[path] = child[0]
-                nested_index = await self._index(child[0])
-            await self._verify_links(child[0], git_parsing.parse_index(nested_index), depth + 1)
-
-        try:
-            await asyncio.gather(*(check(path) for path in paths))
-        except (OSError, ValueError, RuntimeError) as exc:
-            raise ConflictError("서브모듈 경로를 확인할 수 없습니다.") from exc
-        return children
-
-    async def _module(self, child: Path | None, path: str, oid: str, dirty: bool) -> GitModule:
-        result = GitModule(path=path, index=oid, dirty=dirty)
-        async with self._probes:
-            try:
-                if child:
-                    data = await self.projects.run_review_git(
-                        child, "log", "-1", "--format=%H%x00%D", "HEAD", "--"
-                    )
-                    result.head, _, refs = data.decode(errors="replace").strip().partition("\0")
-                    result.branch = next(
-                        (r[8:] for r in refs.split(", ") if r.startswith("HEAD -> ")), ""
-                    )
-            except (UnavailableError, ConflictError, OSError, ValueError) as exc:
-                result.error = str(exc)
-        return result
-
-    async def _snapshot(self, root: Path) -> GitStatus:
-        git = self.projects.run_review_git
-        flagged = await git(root, "ls-files", "--stage", "-v", "-z", limit=32_000_000)
-        index = git_parsing.parse_index(flagged, flagged=True)
-        children = await self._verify_links(root, index)
-        raw, refs, remotes, stashes, git_dir = await asyncio.gather(
-            git(
-                root,
-                "status",
-                "--porcelain=v2",
-                "--branch",
-                "-z",
-                "--no-renames",
-                "--untracked-files=all",
-                "--ignore-submodules=none",
-                limit=8_000_000,
-            ),
-            git(
-                root,
-                "for-each-ref",
-                "--format=%(refname)%00%(objectname)%00%(*objectname)%00%(symref)"
-                "%00%(upstream:remotename)%00%(upstream:remoteref)",
-                "refs/heads",
-                "refs/remotes",
-                "refs/tags",
-            ),
-            git(root, "remote", "-v"),
-            git(root, "stash", "list", "--format=%H%x00%gs"),
-            git(root, "rev-parse", "--absolute-git-dir"),
-        )
-        try:
-            info, files = git_parsing.parse_status(raw.decode())
-            hidden = [GitFile(path=path.decode(), working="M") for path in index.hidden]
-        except UnicodeError as exc:
-            raise ConflictError("UTF-8로 읽을 수 없는 파일 이름이 있습니다.") from exc
-        tracking = git_parsing.branch_info(info)
-        directory = Path(git_dir.decode().rstrip("\n"))
-        operation = next(
-            (op for marker, op in _OPERATIONS.items() if (directory / marker).exists()), ""
-        )
-        if not operation and await asyncio.to_thread((directory / "sequencer").exists):
-            operation = "sequencer"
-        version = hashlib.sha256()
-        for item in (raw, flagged, refs, remotes, stashes, operation.encode()):
-            version.update(item)
-        ref_list, upstream_remote, upstream_branch = git_parsing.parse_refs(refs, tracking.branch)
-        dirty = {f.path for f in files if f.sub and f.sub[2:] != ".."}
-        modules = await asyncio.gather(
-            *(
-                self._module(children.get(path), path, oid, path in dirty)
-                for path, oid in index.links.items()
-            )
-        )
-        for module in modules:
-            version.update(module.head.encode())
-        urls = git_parsing.remote_urls(remotes)
-        try:
-            deadline = time.monotonic() + 15
-            async with asyncio.timeout(deadline - time.monotonic()):
-                version.update(
-                    await asyncio.to_thread(_worktree_version, root, files + hidden, deadline)
-                )
-        except TimeoutError as exc:
-            raise UnavailableError("작업 파일 확인 시간이 초과됐습니다.") from exc
-        except OSError as exc:
-            raise ConflictError("작업 폴더의 변경을 확인할 수 없습니다.") from exc
-        return GitStatus(
-            root=str(root),
-            version=version.hexdigest(),
-            head=tracking.head,
-            branch=tracking.branch,
-            upstream=tracking.upstream,
-            upstream_remote=upstream_remote,
-            upstream_branch=upstream_branch,
-            ahead=tracking.ahead,
-            behind=tracking.behind,
-            operation=operation,
-            files=files,
-            modules=modules,
-            refs=ref_list,
-            remotes=list(urls),
-            remote_urls=urls,
-            stashes=git_parsing.parse_stashes(stashes),
-        )
+        return await self._repos.scan(root, Path(base.decode().rstrip("\n")), GitRepository())
 
     async def status(self, project: str, workspace: str, query: GitQuery) -> GitStatus:
-        root = await self._root(project, workspace, query)
-        status = await self._snapshot(root)
+        root = await self._repos.root(project, workspace, query)
+        status = await self._repos.snapshot(root)
         if status.head or status.refs:
             raw = await self.projects.run_review_git(
                 root,
@@ -641,103 +264,16 @@ class GitStudioService:
         return status
 
     async def diff(self, project: str, workspace: str, query: GitDiffQuery) -> GitDiff:
-        root = await self._root(project, workspace, query)
-        git = self.projects.run_review_git
+        root = await self._repos.root(project, workspace, query)
         path = query.path
         if "\0" in path:
             raise InvalidRequestError("경로가 올바르지 않습니다.")
         if query.kind == "merge":
-            if not git_commands.OID.fullmatch(query.base) or not git_commands.OID.fullmatch(
-                query.oid
-            ):
-                raise InvalidRequestError("병합할 커밋을 다시 선택하세요.")
-            args = ["diff", *_PATCH, "--ignore-submodules=none", f"{query.base}...{query.oid}"]
-            if path:
-                patch = await git(root, *args, "--", path)
-                return GitDiff(patch=patch.decode(errors="replace"))
-            names, subjects = await asyncio.gather(
-                git(root, *args, "--name-only", "-z", "--"),
-                git(
-                    root,
-                    "log",
-                    "-31",
-                    "--no-show-signature",
-                    "--format=%h%x09%s",
-                    f"{query.base}..{query.oid}",
-                    "--",
-                ),
-            )
-            return GitDiff(
-                files=[p.decode(errors="replace") for p in names.split(b"\0") if p],
-                message=subjects.decode(errors="replace").removesuffix("\n"),
-                patch="",
-            )
+            return await git_diff.merge_preview(self.projects, root, query)
         if query.kind in ("commit", "stash"):
-            oid = query.oid
-            if not git_commands.OID.fullmatch(oid):
-                raise InvalidRequestError("커밋 ID가 올바르지 않습니다.")
-            message = await git(root, "show", "-s", "--no-show-signature", "--format=%B", oid, "--")
-            args = [
-                "diff-tree",
-                "-r",
-                "--root",
-                "--diff-merges=first-parent",
-                "--no-commit-id",
-                *_PATCH,
-                oid,
-            ]
-            if query.kind == "stash":
-                args = ["stash", "show", "--include-untracked", *_PATCH, oid]
-            names = await git(root, *args, "--name-only", "-z")
-            files = [p.decode(errors="replace") for p in names.split(b"\0") if p]
-            if not path or path not in files:
-                path = files[0] if files else ""
-            if query.kind == "stash":
-                patch = await git(root, *args, "-p")
-            else:
-                patch = await git(root, *args, "-p", "--", path) if path else b""
-            return GitDiff(
-                files=[] if query.kind == "stash" else files,
-                patch=patch.decode(errors="replace"),
-                message=message.decode(errors="replace").strip(),
-            )
-        await self._verify_links(root, git_parsing.parse_index(await self._index(root)))
-        raw = await git(
-            root,
-            "status",
-            "--porcelain=v2",
-            "--no-renames",
-            "-z",
-            "-uall",
-            "--ignore-submodules=none",
-            "--",
-            path,
-        )
-        _, files_changed = git_parsing.parse_status(raw.decode(errors="replace"))
-        file = next((f for f in files_changed if f.path == path), None)
-        if file is None:
-            raise ConflictError("변경 파일을 다시 선택하세요.")
-        if query.kind == "working" and file.working == "?":
-            return GitDiff(patch=await asyncio.to_thread(untracked_patch, root, path))
-        patch = await self._file_patch(root, path, query.kind == "staged")
-        return GitDiff(patch=patch.decode(errors="replace"), hunks=list(_hunks(patch)))
-
-    async def _file_patch(self, root: Path, path: str, staged: bool) -> bytes:
-        return await self.projects.run_review_git(
-            root,
-            "diff",
-            *_PATCH,
-            "--src-prefix=a/",
-            "--dst-prefix=b/",
-            "--output-indicator-new=+",
-            "--output-indicator-old=-",
-            "--output-indicator-context= ",
-            "--submodule=log",
-            "--ignore-submodules=none",
-            *(["--cached"] if staged else []),
-            "--",
-            path,
-        )
+            return await git_diff.revision(self.projects, root, query)
+        await self._repos.verify_links(root, git_parsing.parse_index(await self._repos.index(root)))
+        return await git_diff.file_diff(self.projects, root, query)
 
     async def _pull(self, project: str, root: Path, state: GitStatus, args: list[str]) -> str:
         run = self.projects.run_git_action
@@ -746,7 +282,7 @@ class GitStudioService:
         try:
             await run(project, root, *args[:-1], f"{args[-1]}:{ref}", network=True)
             fetched = (await git(root, "rev-parse", "--verify", ref)).decode().strip()
-            current = await self._snapshot(root)
+            current = await self._repos.snapshot(root)
             branch = (await git(root, "symbolic-ref", "HEAD")).decode().strip()
             if (
                 not git_commands.OID.fullmatch(fetched)
@@ -844,7 +380,7 @@ class GitStudioService:
     ) -> str:
         # A checkout can introduce a new .gitmodules. Let Git handle one
         # level at a time and re-discover the next level after the checkout.
-        paths = git_parsing.parse_index(await self._index(root)).links
+        paths = git_parsing.parse_index(await self._repos.index(root)).links
         if not paths:
             return ""
         if depth >= 24:
@@ -866,7 +402,7 @@ class GitStudioService:
                 raise ConflictError("서브모듈 설정을 확인하세요.")
             if checked_git_path(base, "modules/" + names[path] + "/commondir").exists():
                 raise ConflictError("서브모듈의 공용 Git 디렉터리를 재사용할 수 없습니다.")
-            await self._child(root, path, base)
+            await self._repos.child(root, path, base)
             args = (
                 ["sync"]
                 if op == "sync"
@@ -882,130 +418,46 @@ class GitStudioService:
                     project, root, "submodule", *args, "--", path, network=op != "sync"
                 )
             )
-            child = await self._child(root, path, base)
+            child = await self._repos.child(root, path, base)
             if child is not None:
                 outputs.append(await self._update_modules(project, child[0], op, "", depth + 1))
         return "\n".join(filter(None, outputs))[:100000]
 
     async def action(self, project: str, workspace: str, request: GitAction) -> dict[str, str]:
         async with self._write:
-            data = request.value.encode() if request.action in ("commit", "amend") else None
             if "\0" in request.target + request.value:
                 raise InvalidRequestError("잘못된 인자입니다.")
             if request.action in ("init", "clone"):
-                registered = self.projects.get(project)
-                root = Path(registered.path)
-                if (
-                    registered.is_git
-                    or request.repo
-                    or workspace_id_for(root) != workspace
-                    or not registered.exists
-                ):
-                    raise ConflictError("Git 저장소가 아닌 프로젝트를 선택하세요.")
-                await asyncio.to_thread(_check_new_root, root, request.action == "clone")
-                args = (
-                    ["init"]
-                    if request.action == "init"
-                    else ["clone", "--", git_commands.checked_url(request.target), "."]
+                root, args = await self._new_repository(project, workspace, request)
+                output = await self.projects.run_git_action(
+                    project, root, *args, network=request.action == "clone"
                 )
+                return {"output": output}
+            root = await self._repos.root(project, workspace, request)
+            if request.action in ("merge", "reset"):
+                return await self._locked_checkout(project, root, request)
+            state = await self._repos.confirmed_state(root, request.version)
+            if request.action in ("update", "update-remote", "sync"):
+                git_commands.check_modules(state, request)
+                output = await self._update_modules(
+                    project, root, request.action, request.target, len(request.repo)
+                )
+                return {"output": output}
+            if request.action in ("stage-all", "stash"):
+                await self._repos.confirm_untracked(root, state)
+            if request.action in ("stage-modules", "stage-all"):
+                args, data = git_commands.stage_changes(state, request)
+            elif request.action in ("stage-hunk", "unstage-hunk"):
+                args, data = await git_diff.hunk_command(self.projects, root, state, request)
             else:
-                root = await self._root(project, workspace, request)
-                if request.action in ("merge", "reset"):
-                    return await self._locked_checkout(project, root, request)
-                state = await self._confirmed_state(root, request.version)
-                if request.action in ("update", "update-remote", "sync"):
-                    modules = [
-                        m for m in state.modules if not request.target or m.path == request.target
-                    ]
-                    if not modules or any(m.error for m in modules):
-                        raise InvalidRequestError("서브모듈을 확인하세요.")
-                    if request.action != "sync" and any(m.dirty for m in modules):
-                        raise ConflictError(
-                            "서브모듈 내부 변경을 먼저 커밋하거나 stash에 보관하세요."
-                        )
-                    output = await self._update_modules(
-                        project, root, request.action, request.target, len(request.repo)
-                    )
-                    return {"output": output}
-                if request.action in ("stage-all", "stash"):
-                    # Detect new arrivals while submodules and file contents were inspected.
-                    latest = await self.projects.run_review_git(
-                        root,
-                        "status",
-                        "--porcelain=v2",
-                        "--no-renames",
-                        "-z",
-                        "--untracked-files=all",
-                        "--ignore-submodules=all",
-                        limit=8_000_000,
-                    )
-                    try:
-                        _, current = git_parsing.parse_status(latest.decode())
-                    except UnicodeError as exc:
-                        raise ConflictError("UTF-8로 읽을 수 없는 파일 이름이 있습니다.") from exc
-                    if {f.path for f in current if f.working == "?"} != {
-                        f.path for f in state.files if f.working == "?"
-                    }:
-                        raise ConflictError("미추적 파일 목록이 변경됐습니다. 다시 확인하세요.")
-                    if any(f.path.endswith("/") for f in current if f.working == "?"):
-                        raise ConflictError("미등록 중첩 저장소를 먼저 별도로 처리하세요.")
-                if request.action in ("stage-modules", "stage-all"):
-                    if request.action == "stage-all":
-                        if any(f.conflict for f in state.files):
-                            raise ConflictError("충돌 파일은 개별적으로 해결하세요.")
-                        paths = [f.path for f in state.files if f.working]
-                    else:
-                        paths = [m.path for m in state.modules if m.head and m.head != m.index]
-                    if not paths:
-                        raise ConflictError("스테이징할 변경이 없습니다.")
-                    args = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"]
-                    data = b"".join(path.encode() + b"\0" for path in paths)
-                elif request.action in ("stage-hunk", "unstage-hunk"):
-                    staged = request.action == "unstage-hunk"
-                    if not any(
-                        f.path == request.target and not f.conflict and not f.sub
-                        for f in state.files
-                    ):
-                        raise InvalidRequestError("부분 스테이징할 파일을 다시 선택하세요.")
-                    patch = await self._file_patch(root, request.target, staged)
-                    data = _hunks(patch).get(request.value)
-                    if not data:
-                        raise ConflictError("변경 구간이 달라졌습니다. 다시 확인하세요.")
-                    args = [
-                        "apply",
-                        "--cached",
-                        "--whitespace=nowarn",
-                        *(["--reverse"] if staged else []),
-                        "-",
-                    ]
-                else:
-                    args = git_commands.command(root, state, request)
-                    if request.action == "pull":
-                        return {"output": await self._pull(project, root, state, args)}
-                    if args[0] in ("rebase", "cherry-pick", "switch") and (
-                        request.action not in ("abort", "continue")
-                        and (request.action != "branch" or request.value)
-                    ):
-                        target = (
-                            "refs/heads/" + request.target
-                            if request.action == "switch"
-                            else args[-1]
-                        )
-                        await self._protect_checkout(root, target)
-                    if request.action == "add-module":
-                        base = await self.projects.run_review_git(
-                            root, "rev-parse", "--absolute-git-dir"
-                        )
-                        directory = Path(base.decode().rstrip("\n"))
-                        checked_git_path(root, ".gitmodules")
-                        if checked_git_path(directory, "modules/" + request.target).exists():
-                            raise ConflictError(
-                                "기존 서브모듈 Git 디렉터리를 재사용할 수 없습니다."
-                            )
+                args = git_commands.command(root, state, request)
+                if request.action == "pull":
+                    return {"output": await self._pull(project, root, state, args)}
+                await self._preflight(root, request, args)
+                data = request.value.encode() if request.action in ("commit", "amend") else None
             network = request.action in (
                 "fetch",
                 "push",
-                "clone",
                 "add-module",
             )
             output = await self.projects.run_git_action(
@@ -1013,13 +465,39 @@ class GitStudioService:
             )
             return {"output": output}
 
-    async def _confirmed_state(self, root: Path, version: str) -> GitStatus:
-        state = await self._snapshot(root)
-        if state.version != version:
-            raise ConflictError(
-                "저장소 상태가 변경됐습니다. 최신 내용을 확인한 뒤 다시 시도하세요."
-            )
-        return state
+    async def _new_repository(
+        self, project: str, workspace: str, request: GitAction
+    ) -> tuple[Path, list[str]]:
+        registered = self.projects.get(project)
+        root = Path(registered.path)
+        if (
+            registered.is_git
+            or request.repo
+            or workspace_id_for(root) != workspace
+            or not registered.exists
+        ):
+            raise ConflictError("Git 저장소가 아닌 프로젝트를 선택하세요.")
+        await asyncio.to_thread(_check_new_root, root, request.action == "clone")
+        args = (
+            ["init"]
+            if request.action == "init"
+            else ["clone", "--", git_commands.checked_url(request.target), "."]
+        )
+        return root, args
+
+    async def _preflight(self, root: Path, request: GitAction, args: list[str]) -> None:
+        if args[0] in ("rebase", "cherry-pick", "switch") and (
+            request.action not in ("abort", "continue")
+            and (request.action != "branch" or request.value)
+        ):
+            target = "refs/heads/" + request.target if request.action == "switch" else args[-1]
+            await self._protect_checkout(root, target)
+        if request.action == "add-module":
+            base = await self.projects.run_review_git(root, "rev-parse", "--absolute-git-dir")
+            directory = Path(base.decode().rstrip("\n"))
+            checked_git_path(root, ".gitmodules")
+            if checked_git_path(directory, "modules/" + request.target).exists():
+                raise ConflictError("기존 서브모듈 Git 디렉터리를 재사용할 수 없습니다.")
 
     async def _git_path(self, root: Path, name: str) -> Path:
         path = await self.projects.run_review_git(
@@ -1050,7 +528,7 @@ class GitStudioService:
     ) -> dict[str, str]:
         index = await self._git_path(root, "index")
         with _locked_index(index) as alternate:
-            state = await self._confirmed_state(root, request.version)
+            state = await self._repos.confirmed_state(root, request.version)
             args = git_commands.command(root, state, request)
             await self._check_sequencer(root)
             if git_commands.OID.fullmatch(request.target):
@@ -1344,7 +822,7 @@ class GitStudioService:
         affected = await git(
             root,
             "diff",
-            *_PATCH,
+            *git_diff.PATCH,
             "--diff-filter=a",
             "--name-only",
             "-z",
@@ -1384,7 +862,7 @@ class GitStudioService:
 
         async def apply_checkout() -> None:
             nonlocal original, started, published
-            await self._confirmed_state(root, state.version)
+            await self._repos.confirmed_state(root, state.version)
             if saved:
                 os.replace(raw_backup, saved_files)
             original = _persist_index_backup(original, index)

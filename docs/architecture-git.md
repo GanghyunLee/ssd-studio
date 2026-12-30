@@ -4,7 +4,7 @@
 
 `services/git_commands.py`는 확인된 상태와 요청을 검사해 Git 인자를 구성한다. 저장소 잠금, 실행 직전 재확인, 명령 실행과 복구는 `GitStudioService`가 맡는다.
 
-`services/git_studio.py`는 저장소 경계를 확인하고 Git을 실행한다. 출력 해석은 `services/git_parsing.py`, API에 전달하는 모델은 `services/git_models.py`에 둔다. 서브모듈 경계를 검증할 때는 충돌 중인 인덱스 항목도 포함하고, 체크아웃 대상은 stage 0 항목에서만 찾는다.
+`services/git_inspection.py`는 저장소 경계와 상태를 확인하고, `git_worktree.py`는 기한 안에 작업 파일 변경을 검사한다. `git_diff.py`는 미리보기와 부분 스테이징에 같은 패치 생성·식별 규칙을 쓴다. 출력 해석은 `git_parsing.py`, API 모델은 `git_models.py`에 둔다. 서브모듈 경계를 검증할 때는 충돌 중인 인덱스 항목도 포함하고, 체크아웃 대상은 stage 0 항목에서만 찾는다.
 
 기존 프로젝트·Worktree 선택에 연결한다. 중앙에 저장소 경로와 원격 작업, 커밋 그래프와 파일별 diff,
 태그·stash·서브모듈을 표시한다. 이력의 로컬 브랜치 이름에서 전환을 확인할 수 있다.

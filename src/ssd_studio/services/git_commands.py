@@ -176,3 +176,25 @@ def _remote_command(state: GitStatus, request: GitAction) -> list[str]:
             "HEAD:" + branch,
         ]
     raise InvalidRequestError(_INVALID)
+
+
+def stage_changes(state: GitStatus, request: GitAction) -> tuple[list[str], bytes]:
+    if request.action == "stage-all":
+        if any(f.conflict for f in state.files):
+            raise ConflictError("충돌 파일은 개별적으로 해결하세요.")
+        paths = [f.path for f in state.files if f.working]
+    else:
+        paths = [m.path for m in state.modules if m.head and m.head != m.index]
+    if not paths:
+        raise ConflictError("스테이징할 변경이 없습니다.")
+    args = ["add", "--pathspec-from-file=-", "--pathspec-file-nul"]
+    data = b"".join(path.encode() + b"\0" for path in paths)
+    return args, data
+
+
+def check_modules(state: GitStatus, request: GitAction) -> None:
+    modules = [m for m in state.modules if not request.target or m.path == request.target]
+    if not modules or any(m.error for m in modules):
+        raise InvalidRequestError("서브모듈을 확인하세요.")
+    if request.action != "sync" and any(m.dirty for m in modules):
+        raise ConflictError("서브모듈 내부 변경을 먼저 커밋하거나 stash에 보관하세요.")
