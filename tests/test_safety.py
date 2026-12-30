@@ -1805,3 +1805,30 @@ def test_a_10k_script_takes_tens_of_milliseconds() -> None:
     risk = classify_command(script)
     assert time.perf_counter() - started < 0.1
     assert risk.targets == ("/dev/nvme1n1",)
+
+
+def test_rule_priority_and_remote_operation_order() -> None:
+    risk = classify_command(
+        "nvme list /dev/sda; mkfs.ext4 /dev/sdb; mytool /dev/sdc; ssh host dd of=/dev/sda"
+    )
+    assert risk == CommandRisk(
+        ops=(
+            DeviceOp("mkfs.ext4", "mkfs.ext4: 파일 시스템 생성(기존 데이터 삭제)", ("/dev/sdb",)),
+            DeviceOp(
+                "mytool",
+                "mytool: 장치 경로를 인수로 받는 실행(내부는 분석하지 않음)",
+                ("/dev/sdc",),
+                argument_only=True,
+            ),
+            DeviceOp("dd", "dd of=: 장치에 직접 쓰기 (원격·컨테이너 안)", ("/dev/sda",), True),
+        ),
+        hops=(Hop("remote", "ssh", False),),
+    )
+
+
+def test_windows_rule_sources_and_reasons() -> None:
+    risk = classify_command("Get-Disk 3 | Clear-Disk; format E:", "powershell")
+    assert risk.ops == (
+        DeviceOp("Clear-Disk", "Clear-Disk: 디스크 초기화(데이터 삭제)", ("disk:3",)),
+        DeviceOp("format", "format: 볼륨 포맷", ("E:",)),
+    )

@@ -1430,3 +1430,59 @@ def test_resolve_and_continue(make_studio: StudioFactory, repo: Path, run_git: G
     git.act("switch", "topic")
     git.act("rebase", "refs/heads/main")
     assert git.post("status")["head"] == after["head"]
+
+
+@pytest.mark.parametrize("submitted", [False, True])
+def test_mixed_reset_interrupted_after_index_install(
+    make_studio: StudioFactory,
+    repo: Path,
+    run_git: GitRunner,
+    monkeypatch: pytest.MonkeyPatch,
+    submitted: bool,
+) -> None:
+    target = run_git(repo, "rev-parse", "HEAD").strip()
+    readme = repo / "README.md"
+    readme.write_bytes(b"staged\n")
+    run_git(repo, "add", "README.md")
+    readme.write_bytes(b"working\n")
+    client = GitClient(make_studio, repo)
+    version = client.post("status")["version"]
+    metadata = repo / ".git"
+    index = metadata / "index"
+    original = index.read_bytes()
+    run_action = projects.ProjectService.run_git_action
+
+    async def interrupt(self, project_id, root, *args, **kwargs):
+        callback = kwargs.get("before_ref_commit")
+        if callback is not None:
+
+            async def abort():
+                await callback()
+                assert index.read_bytes() != original
+                assert not kwargs["ref_receipt"].submitted
+                if submitted:
+                    kwargs["ref_receipt"].submitted = True
+                raise GitError("Interrupted ref transaction")
+
+            kwargs["before_ref_commit"] = abort
+        return await run_action(self, project_id, root, *args, **kwargs)
+
+    monkeypatch.setattr(projects.ProjectService, "run_git_action", interrupt)
+    response = client.client.post(
+        client.url + "/action",
+        json={"version": version, "action": "reset", "target": target, "value": "mixed"},
+    )
+    assert response.status_code == 409, response.text
+    backups = list(metadata.glob("ssd-reset-index-*"))
+    if submitted:
+        (saved,) = backups
+        assert saved.name in response.json()["error"]["message"]
+        assert saved.read_bytes() == original
+        assert run_git(repo, "show", ":README.md").strip() == "hello"
+    else:
+        assert "Interrupted ref transaction" in response.json()["error"]["message"]
+        assert not backups
+        assert index.read_bytes() == original
+    assert readme.read_bytes() == b"working\n"
+    assert not (metadata / "index.lock").exists()
+    assert not list(metadata.glob("ssd-git-*"))
