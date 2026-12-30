@@ -59,7 +59,9 @@ def classify_command(command: str, shell_family: ShellFamily = "posix") -> Comma
 
 - 동기 함수이고 예외를 던지지 않는다. 이벤트 루프에서 돈다.
 - 도구별 규칙에서 구분하는 조회·도움말·모의 실행(`--help`, `-WhatIf`, `--no-act`, `/?`, `fio --readonly` 등)은 op를 만들지 않는다.
-- 한도: 32,000자를 넘는 입력, 래퍼·치환 중첩 6단계 초과, 재귀 한도, 내부 예외는 `DeviceOp("?", "판정 불가: …", (), True)` 하나다. 그때까지 찾은 hop은 남긴다.
+- 32,000자를 넘는 입력이나 재귀 한도 오류·내부 예외는 `DeviceOp("?", "판정 불가: …", (), True)` 하나로 처리한다. 그때까지 찾은 hop은 남긴다.
+- 명령 문자열을 다시 분석하는 래퍼·치환은 최초 입력을 포함해 6단계까지 분석한다. 다음 단계에서는 판정 불가 op를 추가하고 나머지 분석을 계속한다. 이미 나눈 인수에서 하위 명령을 찾는 처리는 이 깊이를 늘리지 않는다.
+- 같은 op와 같은 hop은 각각 처음 나온 순서로 한 번씩만 반환한다.
 - hop은 위험 op가 아니다. `level`·`destructive`에 영향이 없다.
 - `safety` 패키지는 FastAPI와 `agent_*`를 import하지 않는다(3.1).
 
@@ -316,6 +318,18 @@ agent-loom 옵션 사용(`agent/hub.py`의 `tool_profile()`이 Claude Provider�
 - **실제 차단이 아니다:** 묻기만 한다. 테스트 PC 계정 권한으로 장치 접근을 막지 않는다([roadmap.md](roadmap.md)).
 
 ### 7.9 측정
+
+분류기 변경 전후에는 같은 말뭉치로 다음 두 명령을 순서대로 실행한다. 하드 링크를 지원하는 파일 시스템에서
+저장소 밖의 새 파일 경로를 지정한다. 기록이 끝나면 해당 경로에 연결하며 기존 파일은 덮어쓰지 않는다.
+
+```text
+uv run python tests/data/command_corpus/compare.py --write ../ssd-baseline.json
+uv run python tests/data/command_corpus/compare.py --check ../ssd-baseline.json
+```
+
+블라인드와 과거 판정 모음까지 모든 JSONL 행을 문자열로 분류한다. 셸·입력과 전체 판정(순서가 있는 op·hop 및 파생 속성)의 해시를 비교한다.
+입력 변경이나 판정 차이가 있으면 파일·줄과 가능한 경우 ID를 출력하고 종료 코드 1을 반환한다.
+차이는 검토 대상으로 삼고 정책의 정확성은 [검증 기준](safety-must-catch.md)과 라벨로 따로 확인한다.
 
 `PYTHONIOENCODING=utf-8 uv run --no-sync python -B tests/data/command_corpus/measure.py`로 잰다. 명령은 실행하지 않고 분류만 한다. 말뭉치(`tests/data/command_corpus/*.jsonl`)의 라벨은 사람이 명령 문자열만 보고 붙였다. 2026-12-19 결과(669개, 가장 느린 분류 약 10ms. 블라인드 세트 파일은 라벨이 없어 읽지 않는다):
 
