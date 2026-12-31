@@ -45,6 +45,7 @@ interface Props {
   drafts: ReturnType<typeof commitDrafts>;
   draftKey: string;
   busy: boolean;
+  readBusy: boolean;
   writing: boolean;
 }
 
@@ -58,7 +59,7 @@ export function GitChanges(props: Props) {
       <span className="gs-grow" title={state.root}>{name} · {state.branch || "분리된 HEAD"}</span>
       <Button size="sm" disabled={busy || conflict || !state.files.length} onClick={() => ask("stash")}>Stash</Button>
     </div>
-    {state.operation && <div className="gs-bar gs-warn">
+    {state.operation && state.operation !== "merge-recovery" && <div className="gs-bar gs-warn">
       <strong className="gs-grow">{state.operation === "sequencer" ? "체리픽·되돌리기" : state.operation} 진행 중</strong>
       {state.operation !== "sequencer" && <>
         <Button size="sm" disabled={busy} onClick={() => ask("abort")}>중단</Button>
@@ -88,7 +89,7 @@ export function GitChanges(props: Props) {
                 onClick={() => select({ kind, path: file.path })}>
                 <b data-code={file[kind]}>{file[kind]}</b><span className="gs-grow">{file.path}</span>
               </button>
-              {module?.head && <Button size="sm" variant="ghost" onClick={() => enter(file.path)} disabled={busy}>
+              {module?.head && <Button size="sm" variant="ghost" onClick={() => enter(file.path)} disabled={props.readBusy}>
                 {module.dirty ? "내부 변경" : "모듈 열기"}</Button>}
               {work && !file.sub && (file.conflict ? <>
                 <Button size="sm" disabled={busy} onClick={() => ask("ours", file.path)}>현재</Button>
@@ -117,7 +118,8 @@ function CommitForm({ drafts, draftKey, state, changes, busy, writing, ask, run 
     if (allowed) (amend ? ask : run)(amend ? "amend" : "commit", "", draft);
   }
   return <div className="gs-compose">
-    {conflict && <span className="gs-warn">충돌 파일을 해결한 뒤 + 버튼으로 스테이징하세요.</span>}
+    {conflict && state.operation !== "merge-recovery" &&
+      <span className="gs-warn">충돌 파일을 해결한 뒤 + 버튼으로 스테이징하세요.</span>}
     {!state.branch && <span className="gs-warn">HEAD가 분리돼 있습니다. 커밋을 유지하려면 브랜치를 만드세요.</span>}
     <textarea rows={3} aria-label="커밋 메시지" aria-keyshortcuts="Control+Enter Meta+Enter" value={draft} disabled={writing}
       placeholder="커밋 메시지  ·  Ctrl + Enter" onChange={(e) => drafts.set(draftKey, e.target.value)}

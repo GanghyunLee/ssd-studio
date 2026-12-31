@@ -72,7 +72,7 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
           {refs.slice(0, 2).map(({ name }) => {
             const short = name.replace(/^refs\/(heads|remotes|tags)\//, "");
             return name.startsWith("refs/heads/") && short !== state.branch
-              ? <button key={name} className="gs-ref gs-switch" disabled={busy} title={short + " 브랜치로 전환"}
+              ? <button key={name} className="gs-ref gs-switch" disabled={busy || state.operation === "merge-recovery"} title={short + " 브랜치로 전환"}
                 aria-label={short + " 브랜치로 전환"} onClick={() => ask("switch", short)}>{short}</button>
               : <span key={name} className="gs-ref">{short}</span>;
           })}
@@ -102,7 +102,8 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
   </div>;
 }
 
-export function GitPatch({ selection, workspace, repo, select, ask, busy, run, head, canChangeHead, showMerge, cache, cacheKey }: {
+export function GitPatch({ selection, workspace, repo, select, ask, busy, readOnly, run, head, canChangeHead, showMerge, cache, cacheKey }: {
+  readOnly: boolean;
   selection: DiffSelection; workspace: Workspace; repo: string[]; select: (s: DiffSelection) => void; ask: Run; busy: boolean; run: Run;
   cache: GitReadCache<GitDiff>; cacheKey: string;
   head: string; canChangeHead: boolean; showMerge: boolean;
@@ -135,7 +136,7 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
     <div className="gs-bar">
       <strong>{kind === "commit" ? "커밋" : kind === "stash" ? "Stash" : kind === "working" ? "작업 폴더" : "스테이징됨"}</strong>
       <code className="gs-grow" title={oid || path}>{oid?.slice(0, 10) || path}</code>
-      {kind === "commit" && <>
+      {kind === "commit" && !readOnly && <>
         <Button size="sm" disabled={busy} onClick={() => ask("branch", "", oid)}>브랜치</Button>
         <Button size="sm" disabled={busy} aria-label="이 커밋에 태그 추가" onClick={() => ask("tag", "", oid)}>태그</Button>
         <Button size="sm" disabled={busy} onClick={() => ask("cherry-pick", oid)}>체리픽</Button>
@@ -169,7 +170,7 @@ export function GitPatch({ selection, workspace, repo, select, ask, busy, run, h
             return <span key={i} data-op={line[0]}>
               <i>{numbered && line[0] !== "+" ? oldLine++ : ""}</i>
               <i>{numbered && line[0] !== "-" ? newLine++ : ""}</i>
-              {hunk && <button disabled={busy} className="gs-hunk" onClick={() =>
+              {hunk && <button disabled={busy || readOnly} className="gs-hunk" onClick={() =>
                 run(kind === "staged" ? "unstage-hunk" : "stage-hunk", path, hunk)}>
                 {kind === "staged" ? "구간 해제" : "구간 스테이징"}</button>}
               {line + "\n"}</span>;

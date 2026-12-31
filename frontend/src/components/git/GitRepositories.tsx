@@ -118,7 +118,8 @@ export function Stashes({ state, ask, select, busy }: Props) {
   </div>;
 }
 
-export function Submodules({ state, changes, ask, run, enter, busy, select }: Props & {
+export function Submodules({ state, changes, ask, run, enter, busy, readBusy, select }: Props & {
+  readBusy: boolean;
   run: Run; enter: (path: string) => void; changes: ChangeIndex;
 }) {
   const [changedOnly, setChangedOnly] = useState(false);
@@ -139,7 +140,7 @@ export function Submodules({ state, changes, ask, run, enter, busy, select }: Pr
         const staged = changes.stagedPaths.has(m.path);
         return <section key={m.path} className="gs-module">
           <div className="gs-row">
-            <button className="gs-pick" title={m.path} disabled={!m.head || busy} onClick={() => enter(m.path)}>
+            <button className="gs-pick" title={m.path} disabled={!m.head || readBusy} onClick={() => enter(m.path)}>
               <Boxes size={16} /><strong className="gs-grow">{m.path}</strong>
             </button>
             {m.dirty && <b className="gs-warn">내부 변경</b>}
@@ -153,10 +154,10 @@ export function Submodules({ state, changes, ask, run, enter, busy, select }: Pr
             {m.error && <span className="gs-warn">{m.error}</span>}
           </div>
           <div className="gs-row">
-            {m.head && <Button size="sm" disabled={busy} onClick={() => enter(m.path)}>열기</Button>}
+            {m.head && <Button size="sm" disabled={readBusy} onClick={() => enter(m.path)}>열기</Button>}
             {staged && <Button size="sm" onClick={() => select({ kind: "staged", path: m.path })}>스테이징 비교</Button>}
             {changed && <>
-              <Button size="sm" disabled={busy} onClick={() => select({ kind: "working", path: m.path })}>비교</Button>
+              <Button size="sm" disabled={readBusy} onClick={() => select({ kind: "working", path: m.path })}>비교</Button>
               <Button size="sm" variant="primary" disabled={busy} onClick={() => run("stage", m.path)}>포인터 스테이징</Button>
             </>}
             <Button size="sm" disabled={busy || !!m.error} onClick={() => ask("update", m.path)}>{m.head ? "기록된 커밋으로" : "초기화"}</Button>

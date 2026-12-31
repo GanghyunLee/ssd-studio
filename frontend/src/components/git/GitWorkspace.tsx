@@ -89,6 +89,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
     setRefresh((v) => v + 1);
   }
   const busy = !!running || loading;
+  const recovery = state?.operation === "merge-recovery";
   const { id, project_id: project } = workspace;
 
   async function readStatus(path: string[], count: number, signal: AbortSignal): Promise<Snapshot> {
@@ -163,7 +164,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const enter = (path: string) => navigate([...repo, path]);
   const ask: Run = (action, target = "", value = "") => setRequest({ action, target, value });
   const run: Run = (action, target = "", value = "") => {
-    if (busy) return;
+    if (busy || recovery) return;
     setOverview(false);
     setRequest(null);
     setRunning(labels[action]);
@@ -189,7 +190,8 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
   const patchKey = current && snapshot ? diffKey(repo, snapshot, current) : "";
   const root = state?.root ?? workspace.path;
   const closeDialog = () => setRequest(null);
-  const props = { ask, select: (s: DiffSelection) => { setOverview(false); setSelection(s); }, busy };
+  const props = { ask, select: (s: DiffSelection) => { setOverview(false); setSelection(s); },
+    busy: busy || recovery, readBusy: busy };
   const changes = useMemo(() => state && indexChanges(state), [state]);
 
   return <div className="gs">
@@ -216,7 +218,10 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
       {isGit && <IconButton label="Git 새로 고침" disabled={busy} icon={<RefreshCw size={15} />}
         onClick={() => { setNotice(undefined); reload(); }} />}
     </div>
-    {state && <div className="gs-bar">
+    {recovery && <div className="gs-bar gs-warn">
+      <strong>병합 인덱스 복구 필요 · 터미널에서 Git으로 복구를 완료하세요.</strong>
+    </div>}
+    {state && !recovery && <div className="gs-bar">
       <Button size="sm" icon={<GitBranch size={14} />} disabled={busy} onClick={() => ask("branch")}>브랜치 만들기</Button>
       <span className="gs-grow" title={state.upstream}>{state.upstream || (state.remotes.length ? "추적 대상 없음" : "")}</span>
       {state.remotes.length ? <>
@@ -253,7 +258,7 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
         {current && <>
           <Separator className="gs-divider" />
           <Panel minSize={85}>
-            <GitPatch {...props} run={run} cache={diffs} cacheKey={patchKey} key={patchKey}
+            <GitPatch {...props} busy={busy} readOnly={recovery} run={run} cache={diffs} cacheKey={patchKey} key={patchKey}
               showMerge={view === "history"} head={state.head}
               canChangeHead={!!state.head && !state.operation && !changes.conflict}
               selection={current} workspace={workspace} repo={repo} />

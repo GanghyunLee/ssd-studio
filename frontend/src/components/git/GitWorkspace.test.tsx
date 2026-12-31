@@ -47,6 +47,23 @@ function setup(repositories: GitRepository[] = [root], details: GitStatus | Rout
 }
 
 describe("Git Studio", () => {
+  it("cannot continue or commit a merge whose result index was not installed", async () => {
+    const { panel, user } = setup([root], { ...status, operation: "merge-recovery", more: true });
+    expect(await screen.findByText(/병합 인덱스 복구 필요/)).toBeVisible();
+    expect(panel.queryByRole("button", { name: "계속" })).toBeNull();
+    expect(panel.queryByRole("button", { name: "중단" })).toBeNull();
+    expect(panel.getByRole("button", { name: "Stash" })).toBeDisabled();
+    expect(panel.getByRole("button", { name: "notes 변경 버리기" })).toBeDisabled();
+    expect(screen.getByRole("button", { name: "Git 새로 고침" })).toBeEnabled();
+    expect(await screen.findByText("+text")).toBeVisible();
+    expect(screen.getByRole("button", { name: "이전 커밋 더 보기" })).toBeEnabled();
+    await user.click(screen.getByRole("button", { name: /서브모듈/ }));
+    expect(screen.getByRole("button", { name: "열기" })).toBeEnabled();
+    expect(screen.getByRole("button", { name: "전체 동기화" })).toBeDisabled();
+    await user.type(screen.getByLabelText("커밋 메시지"), "unsafe");
+    expect(screen.getByRole("button", { name: /커밋 · 1/ })).toBeDisabled();
+  });
+
   it("retries only the failed patch and keeps the selected repository", async () => {
     let attempts = 0;
     const { calls, user } = setup([root], status, () => ++attempts === 1
@@ -269,8 +286,8 @@ describe("Git Studio", () => {
     await panel.findByRole("button", { name: "main 전환" });
     expect(screen.getByRole("button", { name: "Release", pressed: true })).toBeVisible();
     expect(reads).toBe(2);
-    expect(calls.filter((c) => c.path.endsWith("/diff")).map((c) => c.body))
-      .toEqual(["abcd", "5678", "1234"].map((oid) => ({ repo: [], kind: "commit", oid })));
+    await waitFor(() => expect(calls.filter((c) => c.path.endsWith("/diff")).map((c) => c.body))
+      .toEqual(["abcd", "5678", "1234"].map((oid) => ({ repo: [], kind: "commit", oid }))));
   });
 
   it("reuses the summary, history and diff across menus and focus until explicitly refreshed", async () => {
