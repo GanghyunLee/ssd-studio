@@ -118,6 +118,24 @@ def _storage_key(scope: WorkspaceScope) -> str:
     return f"dev-{scope.workspace_id}" if scope.dev else scope.workspace_id
 
 
+async def _open_sessions(path: Path) -> SQLiteSessionStore:
+    # An existing database may need a full history index build on first open.
+    opening = asyncio.create_task(
+        asyncio.to_thread(SQLiteSessionStore, path, include_delegated_in_history=False)
+    )
+    try:
+        return await asyncio.shield(opening)
+    except asyncio.CancelledError:
+        # Cancelling the await cannot interrupt SQLite. Let it release its write lock
+        # before the hub reports shutdown, even if the migration itself failed.
+        while not opening.done():
+            with suppress(asyncio.CancelledError):
+                await asyncio.wait({opening})
+        if not opening.cancelled():
+            opening.exception()
+        raise
+
+
 class _Settings(ServerSettings):
     """환경 변수와 `.env`를 읽지 않는 agent-loom 서버 설정.
 
@@ -1013,6 +1031,10 @@ class AgentHub:
         scope = WorkspaceScope(
             services, project.id, workspace.id, workspace.path, self.terminal_inputs, dev=self._dev
         )
+        suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
+        sessions = await _open_sessions(
+            self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"
+        )
         # agent-loom은 여기서 Local LLM YAML을 다시 읽는다. 위의 await 동안 파일이 바뀌었으면 새
         # api_key_env 이름이 그 설정으로 앱을 만들기 전에 보호되게 한 번 더 읽는다.
         self.providers.load()
@@ -1049,11 +1071,6 @@ class AgentHub:
                 raise UnavailableError(
                     "Workspace 연결 대상이 바뀌었습니다.", code="workspace_changed"
                 )
-        suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
-        sessions = SQLiteSessionStore(
-            self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}",
-            include_delegated_in_history=False,
-        )
         profile = replace(profile, model_cache=self.providers.models(config, label).cache)
         return self._compose_app(settings, profile, sessions)
 

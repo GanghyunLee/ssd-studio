@@ -10,6 +10,7 @@ import json
 import os
 import shutil
 import subprocess
+import threading
 from collections.abc import AsyncIterator, Iterable
 from contextlib import asynccontextmanager
 from pathlib import Path
@@ -1478,6 +1479,42 @@ async def test_refresh_rollback_reserves_readers_over_capacity(
     finally:
         resume.set()
         await hub.aclose()
+
+
+async def test_hub_waits_for_off_loop_session_migration_on_shutdown(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    loop = asyncio.get_running_loop()
+    started = asyncio.Event()
+    release = threading.Event()
+    closed = threading.Event()
+    loop_thread = threading.get_ident()
+    store = hub_module.SQLiteSessionStore
+
+    def slow_open(*args: Any, **kwargs: Any) -> hub_module.SQLiteSessionStore:
+        assert threading.get_ident() != loop_thread
+        loop.call_soon_threadsafe(started.set)
+        assert release.wait(5)
+        try:
+            return store(*args, **kwargs)
+        finally:
+            closed.set()
+
+    monkeypatch.setattr(hub_module, "SQLiteSessionStore", slow_open)
+    pending = asyncio.create_task(hub.acquire(world.workspace_id, "mock"))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        shutdown = asyncio.create_task(hub.aclose())
+        with pytest.raises(UnavailableError) as exc:
+            await asyncio.wait_for(pending, 2)
+        assert exc.value.code == "service_closed"
+        assert not shutdown.done()
+    finally:
+        release.set()
+        await hub.aclose()
+    await asyncio.wait_for(shutdown, 5)
+    assert closed.is_set()
 
 
 async def test_shutdown_before_worker_starts_unblocks_waiters(world: World) -> None:
