@@ -254,9 +254,18 @@
   --alc-color-danger-bg: var(--ss-danger-bg);
 }
 
-.ss-chat {
+.ss-chat-host {
+  display: contents;
+}
+
+.ss-chat-host > .ss-chat {
   flex: 1;
   min-height: 0;
+}
+
+.ss-agent[data-file-over] .ss-chat .alc-input {
+  outline: 2px dashed var(--ss-accent);
+  outline-offset: 2px;
 }
 
 /* The composer already identifies the task. Keep loading, errors and all messages visible. */

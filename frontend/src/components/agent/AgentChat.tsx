@@ -570,7 +570,8 @@ export function AgentChat({
   const resolveImageUrl = useCallback((path: string) => workspaceImageUrl(workspace, path), [workspace]);
 
   return (
-    <>
+    <div className="ss-chat-host" data-workspace-id={workspace.id}
+      data-conversation={JSON.stringify([workspace.id, provider.id, sessionId])}>
       <ChatPanel
         client={client}
         reconnect={isCodex}
@@ -702,6 +703,6 @@ export function AgentChat({
         <AgentPlanView ref={planViewRef} preview={preview} hidden={!active} theme={resolvedTheme} onClose={closePlan} />,
         planHost.container,
       )}
-    </>
+    </div>
   );
 }

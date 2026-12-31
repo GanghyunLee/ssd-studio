@@ -14,7 +14,7 @@ const status: GitStatus = {
   remote_urls: { origin: ["(fetch) https://example.org/repo"] },
   files: [{ path: "notes", staged: "A", working: "M", conflict: false, deleted_side: "", sub: "" }],
   modules: [{ path: "lib/widget", branch: "main", head: "aaaa", index: "bbbb", dirty: false, error: "" }],
-  commits: [{ subject: "First commit", author: "Author", date: "2026-01-11", oid: "abcd", parents: [] }],
+  commits: [{ subject: "First commit", author: "Author", date: "2026-01-11", oid: "abcd", parents: [], reachable_from_head: true }],
 };
 
 const root: GitRepository = {
@@ -81,13 +81,16 @@ describe("Git Studio", () => {
     const first = status.commits[0]!;
     const { user } = setup([root, { ...root, repo: ["widget"] }], {
       ...status, commits: [first, { ...first, oid: "defa", subject: "skip" },
-        { ...first, oid: "abdc", subject: "Third commit" }],
+        { ...first, oid: "abdc", subject: "Third commit", reachable_from_head: false }],
     });
     fireEvent.change(await screen.findByLabelText("커밋 검색"), { target: { value: "commit" } });
     screen.getByText("First commit").focus();
     await user.keyboard("{ArrowDown}");
     expect(screen.getByText("Third commit")).toHaveFocus();
     expect(screen.getByText("Third commit")).toHaveAttribute("aria-pressed", "true");
+    expect(screen.getByText("First commit")).toHaveAttribute("data-reachable", "true");
+    expect(screen.getByText("Third commit")).toHaveAttribute("data-reachable", "false");
+    expect(screen.getByRole("button", { name: "Third commit" })).toHaveAccessibleDescription(/포함되지 않은 커밋/);
     await user.click(screen.getByRole("tab", { name: /^widget/ }));
     expect(await screen.findByLabelText("커밋 검색")).toHaveValue("");
     await user.click(screen.getByRole("tab", { name: /^firmware/ }));

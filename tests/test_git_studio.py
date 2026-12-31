@@ -100,6 +100,33 @@ def test_index_history_and_stale_actions(
     )
 
 
+def test_history_reachability_follows_all_head_parents(
+    make_studio: StudioFactory, repo: Path, run_git: GitRunner
+) -> None:
+    configure(repo, run_git)
+    base = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "-qc", "topic")
+    run_git(repo, "commit", "--allow-empty", "-qm", "topic")
+    topic = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "-q", "main")
+    run_git(repo, "merge", "--no-ff", "--no-edit", "topic")
+    head = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "-qc", "ahead")
+    run_git(repo, "commit", "--allow-empty", "-qm", "ahead")
+    ahead = run_git(repo, "rev-parse", "HEAD").strip()
+    run_git(repo, "switch", "-q", "--detach", head)
+    git = GitClient(make_studio, repo)
+    assert {c["oid"]: c["reachable_from_head"] for c in git.post("status")["commits"]} == {
+        ahead: False,
+        head: True,
+        topic: True,
+        base: True,
+    }
+    limited = git.post("status", limit=1)
+    assert limited["more"] and limited["commits"][0]["oid"] == ahead
+    assert limited["commits"][0]["reachable_from_head"] is False
+
+
 def test_refs_and_stash(make_studio: StudioFactory, repo: Path, run_git: GitRunner) -> None:
     configure(repo, run_git)
     git = GitClient(make_studio, repo)

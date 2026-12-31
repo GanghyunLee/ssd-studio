@@ -46,6 +46,8 @@ ProjectService.review_workspace로 확인한 루트부터 각 단계에서 인�
   원격 차이는 마지막으로 가져온 추적 참조 기준이다.
 - POST /status는 {repo, limit}에 대해 루트, HEAD·추적 정보, 변경 파일과 인덱스 상태, refs, remotes, stash,
   서브모듈의 기록된 커밋과 체크아웃·수정 상태, 진행 중 작업, 최신 커밋 목록 및 변경 확인용 version을 반환한다.
+  각 커밋의 `reachable_from_head`는 현재 HEAD 자신과 모든 부모 경로에서 도달 가능한 커밋을 표시한다.
+  이력의 순서는 유지하며 현재 HEAD에서 도달할 수 없는 커밋은 메시지를 옅게 표시하고 그래프에 빈 원을 쓴다. 첫 커밋 전에는 모든 커밋을 옅게 표시한다.
   upstream_remote와 upstream_branch는 추적 원격명과 원격 브랜치명을 분리해 제공한다.
   remote_urls 및 Git 진단 메시지에서 URL 인증 정보·쿼리·프래그먼트를 가린다. URL 변경도 version에 반영한다.
   충돌 파일의 deleted_side는 삭제한 쪽(ours, theirs, 양쪽은 both)을 나타내며 해당 쪽 선택 시 삭제를 스테이징한다.

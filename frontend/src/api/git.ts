@@ -17,6 +17,7 @@ export interface GitModule {
 }
 
 export interface GitCommit {
+  reachable_from_head: boolean;
   oid: string;
   parents: string[];
   subject: string;

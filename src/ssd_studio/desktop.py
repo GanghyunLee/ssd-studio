@@ -3,8 +3,10 @@
 from __future__ import annotations
 
 import ctypes
+import json
 import logging
 import os
+import re
 import signal
 import sys
 import time
@@ -364,8 +366,9 @@ class _DesktopWindow:
         settings.AreBrowserAcceleratorKeysEnabled = False
         settings.IsStatusBarEnabled = False
         settings.IsBuiltInErrorPageEnabled = False
-        settings.IsWebMessageEnabled = False
+        settings.IsWebMessageEnabled = True
         settings.AreHostObjectsAllowed = False
+        core.WebMessageReceived += self.on_file_drop
         if self.controller is not None:
             settings.UserAgent = f"{settings.UserAgent} SSDStudioDesktop"
             self.recovery = DisplayRecovery(self, core)
@@ -467,6 +470,27 @@ class _DesktopWindow:
         args.Cancel = not self.is_studio_origin(str(args.Uri))
         if not args.Cancel and self.recovery:
             self.recovery.navigating()
+
+    def on_file_drop(self, core: Any, args: Any) -> None:
+        try:
+            if not self.is_studio_origin(str(args.Source)) or not self.is_studio_origin(
+                str(core.Source)
+            ):
+                return
+            request = args.TryGetWebMessageAsString()
+            if not re.fullmatch(r"studio-file-drop:[0-9a-f-]{36}", request):
+                return
+            files = args.AdditionalObjects
+            if files is None or not 1 <= files.Count <= 100:
+                return
+            # Only native File objects carry a path. Never resolve a path from message text.
+            paths = [file.Path for file in files]
+            if not all(isinstance(path, str) and os.path.isabs(path) for path in paths):
+                return
+            core.PostWebMessageAsJson(json.dumps({"id": request, "paths": paths}))
+        except Exception:
+            # A malformed message or an older runtime must not interrupt the UI thread.
+            _LOG.debug("WebView2 file drop unavailable")
 
     def on_new_window(self, _sender: Any, args: Any) -> None:
         args.Handled = True

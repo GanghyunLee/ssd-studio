@@ -143,11 +143,11 @@ class GitStudioService:
                 "--branches",
                 "--tags",
                 "--remotes",
-                *(["HEAD"] if status.head else []),
+                *([status.head] if status.head else []),
                 "--",
                 limit=5_000_000,
             )
-            status.commits, status.more = git_parsing.parse_history(raw, query.limit)
+            status.commits, status.more = git_parsing.parse_history(raw, query.limit, status.head)
         return status
 
     async def diff(self, project: str, workspace: str, query: GitDiffQuery) -> GitDiff:

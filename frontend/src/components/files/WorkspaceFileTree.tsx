@@ -9,6 +9,7 @@ import { EmptyState, InlineError } from "../ui/Feedback";
 import { contextMenuHandlers, MenuPopover, type MenuPoint } from "../ui/Menu";
 import { LoadingBlock } from "../ui/Spinner";
 import { usePathMenuSections } from "../usePathMenuSections";
+import { WORKSPACE_ID, WORKSPACE_PATH } from "./fileDrop";
 
 interface TreeProps {
   workspace: Workspace;
@@ -159,6 +160,12 @@ const TreeEntry = memo(function TreeEntry({ entry, ...props }: DirectoryProps & 
   return (
     <li>
       <button ref={rowRef} type="button" {...contextMenuHandlers(setPoint)}
+        draggable={!unsupported}
+        onDragStart={({ dataTransfer }) => {
+          dataTransfer.effectAllowed = "copy";
+          dataTransfer.setData(WORKSPACE_ID, props.workspace.id);
+          dataTransfer.setData(WORKSPACE_PATH, entry.path);
+        }}
         className={directory ? "ss-file-tree__row" : "ss-file-tree__row ss-file-tree__row--file"}
         style={rowStyle}
         data-git-status={gitStatus} aria-description={badge?.label}

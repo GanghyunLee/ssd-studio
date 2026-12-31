@@ -32,7 +32,7 @@ from agent_server.composition import ComposedService
 from claude_agent_sdk import ClaudeAgentOptions, ClaudeSDKClient, Transport
 
 from ssd_studio.agent import hub as hub_module
-from ssd_studio.agent.hub import MAX_STEPS, RUN_TIMEOUT, AgentApp, AgentHub, provider_settings
+from ssd_studio.agent.hub import MAX_STEPS, AgentApp, AgentHub, provider_settings
 from ssd_studio.agent.mount import (
     CREDENTIAL_ENV,
     STUDIO_PRINCIPAL,
@@ -1761,7 +1761,7 @@ def test_settings_ignore_the_process_environment_and_dotenv(
     assert settings.model_provider_label == "사내 LLM"
     assert settings.openai_api_key is not None
     assert settings.openai_api_key.get_secret_value() == "not-needed"
-    assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, RUN_TIMEOUT)
+    assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, 21_600)
     assert settings.web.enabled is False
     assert settings.system_prompt is not None
     assert load_prompt("domain").strip()[:80] in settings.system_prompt
@@ -1786,7 +1786,7 @@ def test_codex_settings_use_the_workspace_runtime(tmp_path: Path) -> None:
     assert settings.codex_model == "gpt-6.2-sol"
     assert settings.codex_additional_models == ["gpt-6.3-astra"]
     assert settings.codex_effort == "high"
-    assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, RUN_TIMEOUT)
+    assert (settings.max_steps, settings.run_timeout) == (MAX_STEPS, 21_600)
     assert settings.web.enabled is False
     assert settings.system_prompt is not None and load_prompt("codex") in settings.system_prompt
 

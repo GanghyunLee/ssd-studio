@@ -116,6 +116,7 @@ class GitRepository(GitScope):
 class GitCommit(BaseModel):
     oid: str
     parents: list[str]
+    reachable_from_head: bool
     author: str
     date: str
     subject: str

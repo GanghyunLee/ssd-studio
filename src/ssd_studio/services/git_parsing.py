@@ -159,14 +159,27 @@ def parse_stashes(stashes: bytes) -> list[GitRef]:
     return result
 
 
-def parse_history(raw: bytes, limit: int) -> tuple[list[GitCommit], bool]:
+def parse_history(raw: bytes, limit: int, head: str) -> tuple[list[GitCommit], bool]:
     commits: list[GitCommit] = []
+    # Topological order puts every child before its parents, even across merge lanes.
+    reachable = {head} if head else set()
     parts = iter(raw.decode(errors="replace").removesuffix("\0").split("\0"))
     for oid, parents, author, date, subject in zip(parts, parts, parts, parts, parts, strict=False):
         if len(commits) == limit:
             return commits, True
+        parent_oids = parents.split()
+        from_head = oid in reachable
+        if from_head:
+            reachable.update(parent_oids)
         commits.append(
-            GitCommit(oid=oid, parents=parents.split(), author=author, date=date, subject=subject)
+            GitCommit(
+                oid=oid,
+                parents=parent_oids,
+                reachable_from_head=from_head,
+                author=author,
+                date=date,
+                subject=subject,
+            )
         )
     return commits, False
 

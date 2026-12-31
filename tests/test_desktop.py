@@ -1,6 +1,7 @@
 from __future__ import annotations
 
 import asyncio
+import json
 import subprocess
 import sys
 from pathlib import Path
@@ -206,6 +207,38 @@ def test_webview_navigation_timeout_respects_shared_startup_budget(startup_timeo
     shell.on_timeout()
     assert shell.failure is not None and failure in shell.failure
     close.assert_called_once()
+
+
+def test_file_drop_only_returns_native_paths_to_studio(tmp_path: Path) -> None:
+    shell = desktop._DesktopWindow(BOOTSTRAP, lambda: None, lambda: False, lambda: None)
+    core = Mock(Source=BOOTSTRAP)
+    request = "studio-file-drop:aa124526-b823-4424-a91b-50205454316e"
+    paths = [str(tmp_path / name) for name in ("a.txt", "설계 #.md")]
+    files = MagicMock(Count=len(paths))
+    files.__iter__.return_value = [SimpleNamespace(Path=path) for path in paths]
+    args = SimpleNamespace(
+        Source=BOOTSTRAP,
+        TryGetWebMessageAsString=Mock(return_value=request),
+        AdditionalObjects=files,
+    )
+    shell.on_file_drop(core, args)
+    assert json.loads(core.PostWebMessageAsJson.call_args.args[0]) == {
+        "id": request,
+        "paths": paths,
+    }
+    core.reset_mock()
+    other = "https://example.com/"
+    args.Source = other
+    shell.on_file_drop(core, args)
+    args.Source, core.Source = BOOTSTRAP, other
+    shell.on_file_drop(core, args)
+    core.Source = BOOTSTRAP
+    files.__iter__.return_value = paths
+    shell.on_file_drop(core, args)
+    files.__iter__.return_value = [SimpleNamespace(Path=path) for path in paths]
+    args.TryGetWebMessageAsString.return_value = paths[0]
+    shell.on_file_drop(core, args)
+    core.PostWebMessageAsJson.assert_not_called()
 
 
 def test_webview_initialization_error_preserves_only_safe_diagnostics() -> None:

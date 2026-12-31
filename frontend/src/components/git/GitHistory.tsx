@@ -32,7 +32,8 @@ function graph(commits: GitCommit[]) {
         {oid !== commit.oid && line(i, outgoing.indexOf(oid), oid)}
       </g>)}
       {commit.parents.map((parent) => line(lane, outgoing.indexOf(parent), parent))}
-      <circle cx={x(lane)} cy="14" r="4" stroke={colors[lane % colors.length]} fill="var(--ss-bg)" />
+      <circle cx={x(lane)} cy="14" r="4" stroke={colors[lane % colors.length]}
+        fill={commit.reachable_from_head ? colors[lane % colors.length] : "var(--ss-bg)"} />
     </svg>;
   });
 }
@@ -44,6 +45,7 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
   const selected = useRef<HTMLDivElement>(null);
   useEffect(() => { selected.current?.scrollIntoView?.({ block: "nearest" }); }, [oid]);
   const rows = useMemo(() => graph(state.commits), [state.commits]);
+  const outside = state.branch ? "현재 브랜치 이력에 포함되지 않은 커밋" : "현재 HEAD 이력에 포함되지 않은 커밋";
   const labels = useMemo(() => {
     const map = new Map<string, GitRef[]>();
     for (const ref of state.refs) {
@@ -79,6 +81,7 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
           {refs.length > 2 && <small>+{refs.length - 2}</small>}
         </span>}
         <button className="gs-grow gs-commit-select" aria-pressed={oid === c.oid} onClick={() => select(c.oid)}
+          data-reachable={c.reachable_from_head} aria-description={c.reachable_from_head ? undefined : outside}
           onKeyDown={(event) => {
             if (event.altKey || event.ctrlKey || event.metaKey || event.shiftKey) return;
             if (event.key !== "ArrowUp" && event.key !== "ArrowDown") return;
@@ -91,7 +94,8 @@ export function GitHistory({ state, oid, select, more, limit, busy, ask, query, 
             const sibling = down ? row?.nextElementSibling : row?.previousElementSibling;
             sibling?.querySelector<HTMLButtonElement>(".gs-commit-select")?.focus();
           }}
-          title={[c.subject, c.author + " · " + c.date, c.oid, ...refs.map((r) => r.name)].join("\n")}>{c.subject}</button>
+          title={[c.subject, ...(c.reachable_from_head ? [] : [outside]), c.author + " · " + c.date,
+            c.oid, ...refs.map((r) => r.name)].join("\n")}>{c.subject}</button>
         <span className="gs-author">{c.author}</span>
         <time>{c.date.slice(0, 10)}</time><code>{c.oid.slice(0, 7)}</code>
       </div>)}

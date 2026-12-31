@@ -19,6 +19,7 @@ import { DbWorkspace } from "../db/DbWorkspace";
 import { ExcelWorkspace } from "../excel/ExcelWorkspace";
 import { WorkspaceFileEditor, type WorkspaceFileTabs } from "../files/WorkspaceFileEditor";
 import { WorkspaceFileTree } from "../files/WorkspaceFileTree";
+import { useAgentFileDrop } from "../files/fileDrop";
 import { GitWorkspace } from "../git/GitWorkspace";
 import { EdgeWindowDialog } from "../preview/EdgeWindowDialog";
 import { ProjectSidebar } from "../projects/ProjectSidebar";
@@ -85,6 +86,7 @@ export function AppShell() {
   const [opened, setOpened] = useState<{ scope: string; view: "review" | "file" } | null>(null);
   const windows = useBootstrap().host.os.toLowerCase() === "windows";
   const [rightTab, setRightTab] = useState<RightSidebarTab>("agent");
+  const fileDrop = useAgentFileDrop(() => setRightTab("agent"));
   const [files, setFiles] = useState<ReadonlyMap<string, WorkspaceFileTabs>>(() => new Map());
   const [fileSaveVersions, setFileSaveVersions] = useState<ReadonlyMap<string, number>>(() => new Map());
   const currentFiles = scope ? files.get(scope) : undefined;
@@ -239,7 +241,7 @@ export function AppShell() {
   return (
     <ReviewTargetProvider onReveal={() => { setRightTab("agent"); rightRef.current?.expand(); }}>
       <ShellContext.Provider value={shell}>
-        <div className="ss-app">
+        <div className="ss-app" {...fileDrop}>
           <TopBar
             studio={studio}
             onSelectStudio={selectStudio}

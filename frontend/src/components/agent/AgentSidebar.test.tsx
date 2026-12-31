@@ -15,7 +15,7 @@ import { SettingsDialog } from "../settings/SettingsDialog";
 import { AgentSidebar, isProviderGone, keptProvider, prunePanels } from "./AgentSidebar";
 import { providerGroups } from "./AgentProviders";
 import claudeIcon from "./brands/claude.svg";
-import codexIcon from "./brands/codex.png";
+import chatgptIcon from "./brands/chatgpt.svg";
 import { ReviewTargetProvider } from "./reviewTarget";
 import { worktreeCommand } from "./worktreeCommand";
 
@@ -367,7 +367,7 @@ describe("AgentSidebar", () => {
     expect(screen.getByRole("button", { name: "main" })).toHaveAttribute("aria-current", "true");
     const marker = screen.getByRole("button", { name: /대화 열기 · .*main.*Codex.*응답 대기/ });
     expect(marker).toHaveAccessibleName(/Codex · 작업 · 응답 대기/);
-    expect(marker.querySelector("img")).toHaveAttribute("src", codexIcon);
+    expect(marker.querySelector("img")).toHaveAttribute("src", chatgptIcon);
   });
 
   it.each(["background", "failed", "cancelled", "away", "existing", "unrelated", "changed branch", "reopened", "rejected", "recreated", "queued",
@@ -694,13 +694,14 @@ describe("AgentSidebar", () => {
       expect(await log.findByText("저장된 대화")).toBeVisible();
     }
     const panel = await screen.findByRole("region", { name: `${label} 에이전트` });
-    const logo = label === "Claude" ? claudeIcon : codexIcon;
+    const logo = label === "Claude" ? claudeIcon : chatgptIcon;
     const sidebar = screen.getByRole("complementary", { name: "에이전트" });
     expect(sidebar.querySelector(".ss-agent__bar img")).toHaveAttribute("src", logo);
     expect(panel.querySelector(".alc-brand img")).toHaveAttribute("src", logo);
     await user.click(await screen.findByRole("button", { name: label }));
     const dialog = await screen.findByRole("dialog", { name: "모델 설정" });
     expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Codex", "Claude", "Local LLM"]);
+    expect(within(dialog).getByRole("tab", { name: "Codex" }).querySelector("img")).toHaveAttribute("src", chatgptIcon);
     expect(within(dialog).getByRole("tab", { name: label })).toHaveAttribute("aria-selected", "true");
     expect(window.localStorage.getItem(choiceKey)).toBe(savedChoices);
   });

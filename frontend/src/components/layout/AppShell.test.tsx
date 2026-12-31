@@ -6,6 +6,7 @@ import type { SshHost } from "../../api";
 import { Terminal as FakeXTerm } from "../../test/fakeXterm";
 import { environmentFixture, FakeWebSocket, jsonResponse, projectFixture, renderStudio, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AppShell } from "./AppShell";
+import { WORKSPACE_ID, WORKSPACE_PATH } from "../files/fileDrop";
 
 vi.mock("@xterm/xterm", () => import("../../test/fakeXterm"));
 vi.mock("@xterm/addon-fit", () => import("../../test/fakeXterm"));
@@ -441,6 +442,67 @@ describe("AppShell", () => {
     expect(screen.getByRole("tab", { name: /PowerShell/ })).toBe(terminal);
     expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBe(composer);
     expect(screen.queryByText("프로젝트 목록을 불러오지 못했습니다")).not.toBeInTheDocument();
+  });
+
+  it("drops a tree path on the agent tab into the current draft without sending", async () => {
+    const user = userEvent.setup();
+    selectMain();
+    const name = "설계 + #.md";
+    const { calls } = renderStudio(<AppShell />, { routes: {
+      ...routes,
+      [`GET ${mainWorkspace}/files`]: { entries: [{ name, path: `docs/${name}`, kind: "file" }], truncated: false },
+    } });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    fireEvent.change(composer, { target: { value: "이 파일 확인" } });
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    const transfer = new Map<string, string>();
+    const dataTransfer = {
+      files: [],
+      get types() { return [...transfer.keys()]; },
+      setData: transfer.set.bind(transfer), getData: transfer.get.bind(transfer),
+    };
+    fireEvent.dragStart(await screen.findByRole("button", { name }), { dataTransfer });
+    const tab = screen.getByRole("tab", { name: "에이전트" });
+    fireEvent.dragOver(tab, { dataTransfer });
+    expect(composer).toBeVisible();
+    expect(composer).toHaveValue("이 파일 확인");
+    fireEvent.drop(tab, { dataTransfer });
+    expect(composer).toHaveFocus();
+    await user.keyboard("해줘");
+    expect(composer).toHaveValue(`이 파일 확인 "docs/${name}"해줘`);
+    const unusual = 'docs/a "b"\n.md';
+    transfer.set(WORKSPACE_PATH, unusual);
+    fireEvent.drop(composer, { dataTransfer });
+    expect(composer).toHaveValue(`이 파일 확인 "docs/${name}"해줘 ${JSON.stringify(unusual)}`);
+    transfer.set(WORKSPACE_ID, "w2");
+    fireEvent.drop(composer, { dataTransfer });
+    expect(await screen.findByText(/파일을 가져온 Workspace/)).toBeVisible();
+    expect(composer).toHaveValue(`이 파일 확인 "docs/${name}"해줘 ${JSON.stringify(unusual)}`);
+    expect(calls.some((call) => call.path.endsWith("/messages"))).toBe(false);
+  });
+
+  it("inserts only desktop paths and keeps browser drafts intact without full paths", async () => {
+    selectMain();
+    renderStudio(<AppShell />, { routes });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    const files = [new File(["private"], "a.txt"), new File([], "b c.png")];
+    const dataTransfer = { types: ["Files"], files, getData: () => "" };
+    fireEvent.change(composer, { target: { value: "확인" } });
+    fireEvent.drop(composer, { dataTransfer });
+    await screen.findByText(/경로로 복사/);
+    expect(composer).toHaveValue("확인");
+
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Edge SSDStudioDesktop");
+    const paths = ["D:\\a.txt", "D:\\b c.png"];
+    const webview = Object.assign(new EventTarget(), {
+      postMessageWithAdditionalObjects: vi.fn((id: string) => {
+        webview.dispatchEvent(new MessageEvent("message", { data: { id, paths } }));
+      }),
+    });
+    vi.stubGlobal("chrome", { webview });
+    fireEvent.drop(composer, { dataTransfer });
+    expect(webview.postMessageWithAdditionalObjects).toHaveBeenCalledWith(expect.any(String), files);
+    await waitFor(() => expect(composer).toHaveValue(`확인 ${paths[0]} "${paths[1]}"`));
   });
 
   it("loads only expanded folders, keeps the chat and terminal mounted, and reopens file tabs", async () => {

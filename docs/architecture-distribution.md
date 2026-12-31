@@ -29,13 +29,19 @@ Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받
 
 #### Windows 내장 창의 화면 복구
 
-- pywebview 6.2.1의 WinForms 초기화와 번들 SDK(1.0.3856.49)를 쓰되, 기본 EdgeChrome은 생성 즉시 공유 가능 환경을 열므로 Studio STA에서 직접 환경과 컨트롤러를 만든다. 기존 프로필을 `ExclusiveUserDataFolderAccess=true`로 열며 공유로 재시도하지 않는다. 웹 메시지·호스트 객체·개발자 도구·브라우저 단축키 차단과 origin 제한은 그대로다.
+- pywebview 6.2.1의 WinForms 초기화와 번들 SDK(1.0.3856.49)를 쓰되, 기본 EdgeChrome은 생성 즉시 공유 가능 환경을 열므로 Studio STA에서 직접 환경과 컨트롤러를 만든다. 기존 프로필을 `ExclusiveUserDataFolderAccess=true`로 열며 공유로 재시도하지 않는다. 호스트 객체·개발자 도구·브라우저 단축키 차단과 origin 제한은 그대로다.
 - 활성 창의 Ctrl+Shift+R은 컨트롤러 AcceleratorKeyPressed와 폼에서 소비한다. 키 반복은 무시하고 이벤트 반환 후 처리한다. 설정 → 정보는 내장 창의 User-Agent 표식 `SSDStudioDesktop`이 있을 때만 같은 origin의 `/_studio/display-recovery` 새 창 요청을 제공한다. 네이티브는 사용자 동작인 Studio 요청만 받아 복구 버튼, 이 창의 자동 복구 스위치와 최근 결과를 표시한다. 서버 API나 JS 브리지는 추가하지 않는다.
 - 수동 요청은 재출력 후에도 실제 표시를 판정할 수 없어 GPU 교체를 시도한다. 독점 환경의 프로필, BrowserProcessId와 GetProcessInfos의 유일한 Browser/Gpu, 현재 호스트 → 브라우저 → GPU의 부모·생성 시각과 실행 경로를 대조한다. 열린 핸들을 유지하고 종료 직전에 재검증한다. 불명확하거나 이미 교체 중이면 종료하지 않는다. WebView2가 GPU를 재생성하는 동안 페이지, 실행과 연결을 직접 조작하지 않는다.
 - ProcessFailed의 RenderProcessUnresponsive는 활성·표시 상태에서 5초 간격 세 번 연속 비동기 응답 실패 시에만 재출력을 시도한다. 비활성·잠금·최소화·대화상자·탐색·긴 타이머 공백에는 감지를 초기화한다. 자동 시도는 한 번에 하나, 60초 간격, 10분에 최대 두 번이다. GpuProcessExited는 자체 재생성을 기다린다. 자동으로 프로세스를 종료하지 않는다. RenderProcessExited에는 사용자 선택으로 Reload, BrowserProcessExited에는 선택 후 새 일회용 인증 주소로 컨트롤러 재생성이 필요하다.
 - ExecuteScriptAsync는 렌더러 응답, requestAnimationFrame은 프레임 콜백 진행만 확인한다. GPU 교체 뒤에는 PID 변경과 새 프레임을 따로 확인한다. 둘 다 모니터까지의 합성을 증명하지 못한다. CapturePreview도 데스크톱의 실제 출력 확인 수단이 아니며 정적 화면 비교·상시 캡처는 하지 않는다. 자동 성공은 확인된 응답 범위만 표시한다. 실패 시 네이티브 창에서 재시도·화면 새로고침·취소를 선택한다. 새로고침은 초안과 미저장 편집을 잃을 수 있고, 현재 AgentChat은 Codex만 재연결을 요청한다(마지막 구독 해제 뒤 30초 유예, agent-loom 18장). 다른 Run은 연결 해제로 취소될 수 있다.
 - 서버 종료 요청(업데이트 포함)부터 복구를 중지한다. studio.log에는 장애와 복구 시점의 버전·상태·소요 시간·프로세스 종류와 PID·메모리 통계만 남기며 URL, 명령줄, 페이지 내용이나 예외 본문을 기록하지 않는다.
 - Microsoft [프로세스 모델](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-model) · [장애 이벤트](https://learn.microsoft.com/en-us/microsoft-edge/webview2/concepts/process-related-events) · [환경 독점](https://learn.microsoft.com/en-us/microsoft-edge/webview2/reference/win32/icorewebview2environmentoptions2)
+
+#### 파일 드롭
+
+- 파일 트리에서 에이전트 탭으로 끌면 대화를 표시한다. 탭이나 에이전트 패널에 놓으면 원본 파일과 대화의 Workspace가 일치할 때만 상대 경로를 현재 입력란의 초안에 추가한다. 자동 전송이나 파일 내용 업로드는 하지 않는다.
+- 내장 창에서 탐색기 파일을 한 번에 최대 100개 놓으면 WebView2의 `postMessageWithAdditionalObjects`로 `studio-file-drop:<UUID>`와 File 객체를 전달한다. 요청과 현재 문서가 모두 Studio origin일 때만 네이티브가 WebView2 파일 객체의 경로를 읽어 `{id, paths}`로 돌려준다. 문자열로 지정한 파일을 조회하지 않는다. 응답 시점에 원래 대화의 입력란이 활성 상태일 때만 삽입한다.
+- 일반 브라우저에서 외부 파일의 전체 경로를 확인할 수 없으면 경로 복사 방법을 안내한다.
 
 ### 10.1 업데이트
 

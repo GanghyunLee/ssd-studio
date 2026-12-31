@@ -23,7 +23,7 @@ agent-loom의 대화형 도구(`AskUserQuestion`, `ExitPlanMode`, `TodoWrite`, a
 - 모드 동기화: `permission_mode_changed`를 받으면 `onPermissionModeChange`로 런타임 선택(`useRuntimeOptions.setOptions`)을 바꾼다. 선택은 Provider별로 저장되므로 같은 Provider의 다른 Workspace 패널도 다시 보일 때 그 모드로 바뀐다.
 - Studio는 기본 대화와 자식 실행 기록의 하단에서 할 일 목록을 숨긴다(`showTodos={false}`). `TodoWrite` 상태는 에이전트 실행과 대화 기록에서 사용한다.
 - 숨은 패널을 포함해 [작업 상태](architecture-agent.md#병렬-작업과-전환)를 프로젝트 트리와 에이전트 헤더에 표시한다.
-- 카드에는 별도 제한 시간이 없다. Run 시작부터 2시간이 지나면 `RUN_TIMEOUT`으로 끝나고 카드는 닫힌다.
+- 카드에는 별도 제한 시간이 없다. Run 시작부터 6시간이 지나면 `RUN_TIMEOUT`으로 끝나고 카드는 닫힌다.
 
 ## 6.3 추론("생각") 표시
 
