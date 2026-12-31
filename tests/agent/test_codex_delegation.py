@@ -716,6 +716,9 @@ async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex:
         saved = (await client.get(parent_path)).json()
         assert saved["subagents"][0]["id"] == child_id
         assert saved["subagents"][0]["status"] == "completed"
+        history = await client.get(f"{base}/api/sessions")
+        assert history.status_code == 200
+        assert [session["id"] for session in history.json()["sessions"]] == [parent]
         path = f"{base}/api/sessions/{child_id}"
         child = (await client.get(path)).json()
         assert child["delegation"] == {

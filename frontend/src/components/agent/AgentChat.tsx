@@ -8,6 +8,7 @@ import {
   type PlanRequestChangeHandler,
   type RunOptions,
   type SessionSummary,
+  type Subagent,
   type ToolCallActionTarget,
   type RuntimePickerFocus,
   type RuntimeProviderSwitch,
@@ -236,6 +237,17 @@ export function AgentChat({
   const [composerReady, setComposerReady] = useState(false);
   const [lastFinishedRun, setLastFinishedRun] = useState<string | null>(null);
   const planViewRef = useRef<HTMLElement>(null);
+
+  const renderSubagents = useCallback(([agent]: readonly Subagent[]) => {
+    if (!agent || agent.status === "failed" || agent.status === "stopped") return null;
+    return (
+      <SubagentStatus
+        key={sessionId}
+        agent={agent}
+        onOpenTranscript={(id, label, running) => setChild({ id, label, running, parentId: sessionId ?? null })}
+      />
+    );
+  }, [sessionId]);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
     planHost?.reveal?.();
@@ -669,13 +681,7 @@ export function AgentChat({
         onOpenPlan={planHost ? openPlan : undefined}
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}
-        renderSubagents={(subagents) => (
-          <SubagentStatus
-            key={sessionId}
-            subagents={subagents}
-            onOpenTranscript={(id, label, running) => setChild({ id, label, running, parentId: sessionId ?? null })}
-          />
-        )}
+        renderSubagents={renderSubagents}
       />
       {cards}
       {pin.dialog}

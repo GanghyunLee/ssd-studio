@@ -19,57 +19,43 @@ const sourceLabels: Record<Subagent["source"], string> = {
 };
 
 export function SubagentStatus({
-  subagents,
+  agent,
   onOpenTranscript,
 }: {
-  subagents: readonly Subagent[];
+  agent: Subagent;
   onOpenTranscript: (id: string, label: string, running: boolean) => void;
 }) {
-  const visibleAgents = subagents.filter(({ status }) => status !== "failed" && status !== "stopped");
-  if (visibleAgents.length === 0) return null;
-
-  const activeCount = visibleAgents.filter(isSubagentActive).length;
-  const completedCount = visibleAgents.filter(({ status }) => status === "completed").length;
-  const unknownCount = visibleAgents.length - activeCount - completedCount;
+  const name = agent.label ?? agent.id.slice(0, 8);
+  const status = statusLabels[agent.status];
+  const running = isSubagentActive(agent);
+  const canOpen = agent.source === "delegation" || agent.source === "codex_delegation";
   return (
     <details className="alc-tools ss-subagents">
       <summary className="alc-tools-summary">
         <GitFork className="alc-tools-icon" size={14} aria-hidden />
-        <span className="alc-tools-text">
-          <span className="alc-tools-title">맡기기 {visibleAgents.length}개</span>
-          {activeCount > 0 && <span className="alc-tools-names"> · 진행 중 {activeCount}</span>}
-          {completedCount > 0 && <span className="alc-tools-names"> · 완료 {completedCount}</span>}
-          {unknownCount > 0 && <span className="alc-tools-names"> · 상태 미확인 {unknownCount}</span>}
+        <span className="alc-tools-text" title={name}>
+          <span className="alc-tools-title">맡기기</span>
+          <span className="alc-tools-names"> · {name}</span>
         </span>
-        {activeCount > 0 && <span className="alc-spinner" aria-hidden="true" />}
+        <span className="ss-subagents__status" data-status={agent.status}>{status}</span>
+        {running && <span className="alc-spinner" aria-hidden="true" />}
         <ChevronRight className="alc-chevron" size={14} aria-hidden />
       </summary>
-      <ul className="alc-tools-body ss-subagents__list">
-        {visibleAgents.reverse().map((agent) => {
-          const name = agent.label ?? agent.id.slice(0, 8);
-          const status = statusLabels[agent.status];
-          const running = isSubagentActive(agent);
-          const canOpen = agent.source === "delegation" || agent.source === "codex_delegation";
-          return (
-            <li key={`${agent.source}:${agent.id}`} className="alc-tool ss-subagents__row">
-              <div className="ss-subagents__name" title={agent.id}>
-                {name} <span>{sourceLabels[agent.source]}</span>
-              </div>
-              <span className="ss-subagents__status" data-status={agent.status}>{status}</span>
-              {canOpen && (
-                <button
-                  type="button"
-                  className="alc-tool-action"
-                  aria-label={`${name} 실행 기록 열기`}
-                  onClick={() => onOpenTranscript(agent.id, running ? name : `${name} · ${status}`, running)}
-                >
-                  기록 열기
-                </button>
-              )}
-            </li>
-          );
-        })}
-      </ul>
+      <div className="alc-tools-body ss-subagents__row">
+        <div className="ss-subagents__name" title={agent.id}>
+          {name} <span>{sourceLabels[agent.source]}</span>
+        </div>
+        {canOpen && (
+          <button
+            type="button"
+            className="alc-tool-action"
+            aria-label={`${name} 실행 기록 열기`}
+            onClick={() => onOpenTranscript(agent.id, running ? name : `${name} · ${status}`, running)}
+          >
+            기록 열기
+          </button>
+        )}
+      </div>
     </details>
   );
 }

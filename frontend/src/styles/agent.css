@@ -370,11 +370,6 @@
   transform: rotate(90deg);
 }
 
-.ss-subagents__list {
-  max-height: min(24vh, 12rem);
-  overflow: auto;
-}
-
 .ss-subagents__row {
   display: flex;
   align-items: center;

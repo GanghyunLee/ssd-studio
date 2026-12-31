@@ -978,11 +978,14 @@ async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mo
             (result["child_session_id"], "completed"),
         ]
         saved_parent = (await client.get(parent_path)).json()
+        call = next(event for event in stream.events if event["type"] == "tool_call_started")
         assert saved_parent["subagents"] == [
             {
                 **subagents[-1],
                 "label": subagents[0]["label"],
                 "turn_id": saved_parent["messages"][0]["id"],
+                "start_order": 0,
+                "after_id": f"call:1:{call['call_id']}",
             }
         ]
         assert [request["model"] for request in requests] == ["default-model", "default-model"]

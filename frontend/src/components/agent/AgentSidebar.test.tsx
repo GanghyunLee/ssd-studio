@@ -886,6 +886,43 @@ describe("AgentSidebar", () => {
     expect(calls.some(({ method, path }) => method === "POST" && path.startsWith(base))).toBe(false);
   });
 
+  it("keeps a child transcript out of both gesture directions after opening it", async () => {
+    const user = userEvent.setup();
+    const base = "/agent/w1/claude/api/sessions";
+    const { calls } = renderStudio(
+      <ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>,
+      { routes: {
+        "GET /api/studio/projects": [projectFixture()],
+        "GET /api/studio/projects/p1/workspaces": [main],
+        "GET /api/studio/agent/providers": providers,
+        ...agentRoutes("w1", {
+          [`GET ${base}`]: { sessions: [{ id: "recent" }, { id: "older" }] },
+          [`GET ${base}/recent`]: {
+            id: "recent", messages: [{ id: "u", role: "user", content: "최근 요청" }],
+            subagents: [{ id: "child", status: "completed", source: "delegation", label: "리뷰", turn_id: "u" }],
+          },
+          [`GET ${base}/child`]: {
+            id: "child", delegation: { parent_session_id: "recent" },
+            messages: [{ id: "c", role: "user", content: "자식 요청" }],
+          },
+          [`GET ${base}/older`]: { id: "older", messages: [{ id: "o", role: "user", content: "이전 요청" }] },
+        }),
+      } },
+    );
+    const log = () => within(screen.getByRole("log", { name: "대화 내용" }));
+    await waitFor(() => expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeEnabled());
+    expect(swipeConversation("left")).toBe("이전 대화");
+    await user.click(await log().findByText("맡기기"));
+    await user.click(screen.getByRole("button", { name: "리뷰 실행 기록 열기" }));
+    expect(await screen.findByText("자식 요청", { selector: "article" })).toBeVisible();
+    await user.keyboard("{Escape}");
+    expect(swipeConversation("left")).toBe("이전 대화");
+    expect(await log().findByText("이전 요청")).toBeVisible();
+    expect(swipeConversation("right")).toBe("다음 대화");
+    expect(await log().findByText("최근 요청")).toBeVisible();
+    expect(calls.filter(({ path }) => path === `${base}/child`)).toHaveLength(1);
+  });
+
   it("keeps draft order across eviction and preserves an image-only draft", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/claude/api/sessions";
@@ -1738,10 +1775,11 @@ describe("AgentSidebar", () => {
       review.send({ type: "run_started", run_id: "r1", session_id: "parent" });
       review.send({ type: "subagent_updated", run_id: "r1", subagent: child });
     });
-    const group = await screen.findByText("맡기기 1개");
+    const group = await screen.findByText("맡기기");
     await user.type(composer, "검토 결과 요약{Enter}");
     expect(screen.getByRole("button", { name: "1번 예약 취소" })).toBeEnabled();
-    expect(group.closest("summary")).toHaveTextContent("진행 중 1");
+    expect(group.closest("summary")).toHaveTextContent("실행 중");
+    expect(group.closest(".alc-turn")).toHaveTextContent("변경분 검토");
     expect(review.state.cancelled).toBe(false);
     expect(calls.some(({ path }) => /\/(cancel|steer)$/.test(path))).toBe(false);
     act(() => {

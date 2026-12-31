@@ -1051,7 +1051,8 @@ class AgentHub:
                 )
         suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
         sessions = SQLiteSessionStore(
-            self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"
+            self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}",
+            include_delegated_in_history=False,
         )
         profile = replace(profile, model_cache=self.providers.models(config, label).cache)
         return self._compose_app(settings, profile, sessions)

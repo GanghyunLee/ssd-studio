@@ -247,7 +247,8 @@ ISO 업로드는 본문을 모두 읽은 뒤에만 별도로 연결 종료를 �
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱의 생성과 정리는 [AgentHub](architecture-agent.md#6-agent-연동)가 맡는다.
 
-- `delegate_task`가 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
+- 대화 기록과 이전·다음 대화 제스처가 사용하는 세션 목록은 개수 제한 전에 `delegation`이 있는 모든 자식 세션을 제외한다. 기존 기록도 같은 기준을 적용한다.
+- 위임으로 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, [질문·계획](architecture-agent-chat.md#62-질문계획할-일) 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
 - [실행 중 끼어들기](architecture-agent-chat.md#67-실행-중-끼어들기)는 `POST /api/sessions/{id}/runs/{run_id}/steer`를 사용한다.
