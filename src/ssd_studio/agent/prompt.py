@@ -88,12 +88,51 @@ _DEV_TOOLS: dict[ProviderKind, str] = {
 }
 
 
+CODEX_TEAM_HINT = (
+    "As the lead agent, proactively use spawn_agent for independent work at task start. "
+    "Launch independent tasks together with fork_turns=none, a clear goal and disjoint "
+    "file ownership. Keep dependent work local. Use wait_agent to gather all results, "
+    "integrate and verify them before finishing. Respect user opt-outs and permissions. "
+    "As a subagent, stay within the assigned scope and do not delegate further."
+)
+
+
+def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bool) -> str:
+    if kind == "openai" or (kind == "codex" and not codex_available):
+        return ""
+    if not enabled:
+        return "Delegate only on explicit request or for mandatory reviews."
+    if kind == "local":
+        return (
+            "Proactively delegate independent work first. ToolSearch select:delegate_parallel "
+            "for 2-8 parallel read-only tasks. Skip groups and opt-outs."
+        )
+    if kind == "claude":
+        method = (
+            "Launch native subagents together with multiple Agent calls in one message. "
+            "Use studio-worker for independent implementation tasks with disjoint files. "
+            "Plan mode is read-only. Collect results and verify the combined changes."
+        )
+    else:
+        method = (
+            "As lead, prefer native spawn_agent for independent implementation tasks. "
+            "Assign disjoint files, wait for results and verify the combined changes. "
+            "Use `delegate_parallel` for 2-3 read-only investigations in this workspace. "
+            "Subagents must not delegate further."
+        )
+    return (
+        "Proactively delegate independent work in parallel at task start. "
+        f"{method} Skip for simple or dependent work, target groups or user opt-out."
+    )
+
+
 def system_prompt(
     kind: ProviderKind,
     features: Mapping[str, bool] = FEATURES,
     *,
     local_targets: Mapping[str, str] | None = None,
     codex_delegation_available: bool = False,
+    auto_delegate: bool = True,
     dev: bool = False,
 ) -> str:
     """Runtime에 넘길 시스템 프롬프트.
@@ -111,22 +150,30 @@ def system_prompt(
     if kind == "local":
         delegation = (
             "`delegate_task` without `target` uses this model for read-only investigation, "
-            "review, or fixture QA. Require evidence. No frontier targets. "
+            "review, or fixture QA. "
         )
         delegation += (
             "Omit `workspace` for this checkout."
             if dev
-            else "For another project set `workspace` to its absolute root."
+            else "Elsewhere set `workspace` to its absolute root."
         )
     if kind in ("claude", "codex", "local") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
         lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
+        budget = 700 if kind == "claude" else 1200
+        if len(lines) > budget:
+            lines = lines[:budget].rpartition("\n")[0] + "\n(list truncated)"
         cross_provider = (
             f"Use `{tool}` with `target` only when the current user explicitly requests or "
             "permits Local LLM delegation. Call each once per workspace in order "
             "through tool approval."
-            f"\nRegistered Local LLMs:\n{lines[:1200]}"
+            f"\nRegistered Local LLMs:\n{lines}"
         )
+        if kind == "local":
+            cross_provider = (
+                "Named targets need explicit user permission and approval, once each in order:\n"
+                + lines
+            )
         if kind == "codex":
             cross_provider = (
                 "Use a named target only if the current runtime context confirms that the "
@@ -141,6 +188,8 @@ def system_prompt(
             "\nReview one workspace per call. For another registered project or worktree, "
             "set `workspace` to its absolute root."
         )
+    automatic = _automatic_delegation(kind, auto_delegate, codex_delegation_available)
+    delegation = "\n\n".join(filter(None, (automatic, delegation)))
     host = "mcp__host__" if kind == "claude" else ""
     if dev:
         studio_tools = (

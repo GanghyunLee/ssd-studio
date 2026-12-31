@@ -501,6 +501,13 @@ async def test_continue_session_in_registered_worktree(
         text_response("continued"),
     ]
     endpoint = "/api/studio/agent/worktree-session"
+
+    def disable_delegation() -> None:
+        config = world.data_dir / "providers.yaml"
+        config.write_text(
+            "auto_delegate: false\n" + config.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+
     async with studio.client() as client:
         session = await new_session(client, base)
         message = f"{base}/api/sessions/{session}"
@@ -528,6 +535,67 @@ async def test_continue_session_in_registered_worktree(
                 await asyncio.wait_for(handle.wait(), 10)
             finally:
                 studio.hub.release(slot)
+            disable_delegation()
+            started, fail = asyncio.Event(), asyncio.Event()
+
+            async def failed_refresh(*args, **kwargs):
+                started.set()
+                await fail.wait()
+                raise ConflictError("changed")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(studio.hub, "_build", failed_refresh)
+                refreshing = asyncio.create_task(
+                    studio.hub.acquire(source.id, "mock", starts_run=True)
+                )
+                await asyncio.wait_for(started.wait(), 5)
+                reader = asyncio.create_task(studio.hub.acquire(source.id, "mock"))
+                await asyncio.sleep(0)
+                fail.set()
+                with pytest.raises(ConflictError):
+                    await refreshing
+                restored = await asyncio.wait_for(reader, 5)
+                assert restored is slot
+                studio.hub.release(restored)
+            assert (await client.get(f"{message}/run")).json()["run"]["run_id"] == approval[
+                "run_id"
+            ]
+            assert studio.hub._apps[source.id, "mock"] is slot
+            # A different chat starts with the new tools before the first one reconnects.
+            builds.script = lambda: [text_response("other")]
+            other = await new_session(client, base)
+            start_refresh = studio.hub._build
+            recovering = []
+
+            async def reconnect_during_build(*args, **kwargs):
+                recovering.append(
+                    asyncio.create_task(
+                        studio.hub.worktree_target(
+                            STUDIO_PRINCIPAL,
+                            project.id,
+                            source.id,
+                            "mock",
+                            session,
+                            approval["run_id"],
+                        )
+                    )
+                )
+                await asyncio.sleep(0)
+                return await start_refresh(*args, **kwargs)
+
+            with monkeypatch.context() as patch:
+                patch.setattr(studio.hub, "_build", reconnect_during_build)
+                response = await client.post(
+                    f"{base}/api/sessions/{other}/messages", json={"content": "other"}
+                )
+            assert response.status_code == 200 and "run_completed" in response.text
+            recovered, fresh = await asyncio.wait_for(recovering[0], 5)
+            assert fresh and Path(recovered.path) == checkout / "sub"
+            assert not studio.hub._apps[source.id, "mock"].auto_delegate
+            await finished(slot)
+            retained = (await client.get(f"{message}/run")).json()["run"]
+            assert retained["run_id"] == approval["run_id"]
+            assert retained["terminal"]["type"] == "run_completed"
         _, target = await world.services.projects.workspaces(project.id)
         assert Path(target.path) == checkout / "sub"
         destination = f"{mount}/{target.id}/mock/api/sessions"
@@ -558,6 +626,22 @@ async def test_continue_session_in_registered_worktree(
         ):
             assert (await client.post(endpoint, json=body | invalid)).status_code in (404, 409)
         hub = studio.app.state.dev_hub if dev else studio.hub
+        if not dev and not disconnect:
+            # Refresh only the delegation tools after the checkout, before continuation.
+            disable_delegation()
+
+            async def fail_with_live_proof(*args, **kwargs):
+                assert (project.id, source.id, "mock") not in hub._completed
+                raise ConflictError("changed")
+
+            with monkeypatch.context() as patch:
+                patch.setattr(hub, "_build", fail_with_live_proof)
+                with pytest.raises(ConflictError):
+                    await hub.acquire(source.id, "mock", starts_run=True)
+            assert (project.id, source.id, "mock") not in hub._completed
+            refreshed = await hub.acquire(source.id, "mock", project_id=project.id, starts_run=True)
+            assert not refreshed.auto_delegate
+            hub.release(refreshed)
         if detached:
             previous = hub._apps[source.id, "mock"]
             hub._close(previous)
@@ -1249,6 +1333,7 @@ async def test_providers_endpoint_lists_availability_and_the_config_path(
         response = await client.get("/api/studio/agent/providers")
     assert response.status_code == 200
     assert response.json() == {
+        "auto_delegate": True,
         "providers": [
             {"id": "mock", "label": "Mock", "kind": "openai", "available": True, "managed": False},
             {
@@ -1356,6 +1441,119 @@ async def test_apps_over_the_limit_are_closed_only_when_idle(
     assert builds.closed == [1, 0, 2]
     with pytest.raises(UnavailableError):
         await hub.acquire(world.workspace_id, "a")
+
+
+async def test_refresh_rollback_reserves_readers_over_capacity(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = make_hub(world, TWO_PROVIDERS, max_apps=1)
+    key = (world.workspace_id, "a")
+    first = await hub.acquire(*key)
+    hub.release(first)
+    path = world.data_dir / "providers.yaml"
+    path.write_text("auto_delegate: false\n" + TWO_PROVIDERS, encoding="utf-8")
+    entered, resume = asyncio.Event(), asyncio.Event()
+
+    async def fail(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        raise ConflictError("changed")
+
+    try:
+        with monkeypatch.context() as patch:
+            patch.setattr(hub, "_build", fail)
+            request = asyncio.create_task(hub.acquire(*key, starts_run=True))
+            await asyncio.wait_for(entered.wait(), 5)
+        other = await hub.acquire(world.workspace_id, "b")
+        reader = asyncio.create_task(hub.acquire(*key))
+        await asyncio.sleep(0)
+        resume.set()
+        with pytest.raises(ConflictError):
+            await request
+        assert await reader is first
+        assert hub._apps[key] is first and first.active == 1
+        hub.release(other)
+        hub.release(first)
+        assert first.active == 0
+    finally:
+        resume.set()
+        await hub.aclose()
+
+
+async def test_shutdown_before_worker_starts_unblocks_waiters(world: World) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    pending = asyncio.create_task(hub.acquire(world.workspace_id, "mock"))
+    await asyncio.sleep(0)
+    await hub.aclose()
+    with pytest.raises(UnavailableError) as exc:
+        await asyncio.wait_for(pending, 2)
+    assert exc.value.code == "service_closed"
+
+
+async def test_cancelled_waiter_does_not_allow_a_second_refresh(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = make_hub(world, PROVIDERS_YAML)
+    key = (world.workspace_id, "mock")
+    first = await hub.acquire(*key)
+    hub.release(first)
+    path = world.data_dir / "providers.yaml"
+    path.write_text("auto_delegate: false\n" + PROVIDERS_YAML, encoding="utf-8")
+    entered, resume = asyncio.Event(), asyncio.Event()
+    build = hub._build
+
+    async def paused(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return await build(*args, **kwargs)
+
+    monkeypatch.setattr(hub, "_build", paused)
+    try:
+        request = asyncio.create_task(hub.acquire(*key, starts_run=True))
+        await asyncio.wait_for(entered.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        path.write_text(PROVIDERS_YAML, encoding="utf-8")
+        retry = asyncio.create_task(hub.acquire(*key, starts_run=True))
+        await asyncio.sleep(0)
+        resume.set()
+        with pytest.raises(ConflictError):
+            await asyncio.wait_for(retry, 5)
+        assert hub._apps[key] is first
+    finally:
+        resume.set()
+        await hub.aclose()
+
+
+async def test_app_uses_captured_delegation_setting_during_reload(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    disabled = "auto_delegate: false\n" + PROVIDERS_YAML
+    hub = make_hub(world, disabled)
+    path = world.data_dir / "providers.yaml"
+    original = hub._build
+    observed: list[bool] = []
+    profile = hub_module.tool_profile
+
+    def record_profile(*args: Any, **kwargs: Any) -> Any:
+        observed.append(kwargs["auto_delegate"])
+        return profile(*args, **kwargs)
+
+    async def toggle(*args: Any, **kwargs: Any) -> Any:
+        path.write_text(PROVIDERS_YAML, encoding="utf-8")
+        try:
+            return await original(*args, **kwargs)
+        finally:
+            path.write_text(disabled, encoding="utf-8")
+
+    monkeypatch.setattr(hub_module, "tool_profile", record_profile)
+    monkeypatch.setattr(hub, "_build", toggle)
+    try:
+        hub.release(await hub.acquire(world.workspace_id, "mock"))
+        assert observed == [False]
+    finally:
+        await hub.aclose()
 
 
 async def test_changed_provider_config_rebuilds_the_app_once_idle(
@@ -2414,6 +2612,7 @@ class ClaudeSteeringTransport(Transport):
         self.incoming: asyncio.Queue[dict[str, Any] | None] = asyncio.Queue()
         self.prompts: asyncio.Queue[dict[str, Any]] = asyncio.Queue()
         self.controls: list[str] = []
+        self.agents: dict[str, Any] = {}
         self.connected = False
 
     async def connect(self) -> None:
@@ -2426,6 +2625,8 @@ class ClaudeSteeringTransport(Transport):
                 self.prompts.put_nowait(message)
             elif message["type"] == "control_request":
                 self.controls.append(message["request"]["subtype"])
+                if message["request"]["subtype"] == "initialize":
+                    self.agents = message["request"].get("agents") or {}
                 self.incoming.put_nowait(
                     {
                         "type": "control_response",
@@ -2618,6 +2819,44 @@ async def test_paid_cost_survives_studio_restart(
         assert (await client.get(other)).raise_for_status().json()["cost_usd"] is None
 
 
+@pytest.mark.parametrize("group", [True, False])
+async def test_claude_omits_studio_workers_for_target_groups_or_opt_out(
+    world: World,
+    mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
+    group: bool,
+) -> None:
+    transport, launches = mock_claude_sdk
+    providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
+    context = {}
+    if group:
+        context = {
+            "target_group": {
+                "name": "Lab",
+                "environments": [{"id": "wsl:Ubuntu", "version": None}],
+                "consoles": [],
+            }
+        }
+    else:
+        providers = "auto_delegate: false\n" + providers
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/claude"
+        call = studio.stream(
+            f"{base}/api/sessions/{await new_session(client, base)}/messages",
+            {
+                "content": "Inspect project",
+                "options": {"model": "claude-haiku-5-5"},
+                "client_context": context,
+            },
+        )
+        async with asyncio.timeout(10):
+            running = call.start()
+            first = await transport.prompts.get()
+            transport.result([first["uuid"]])
+            await running
+        assert call.events[-1]["type"] == "run_completed", call.text
+        assert not transport.agents and launches[0].agents is None
+
+
 async def test_mounted_claude_plan_and_retired_modes(
     world: World, mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]]
 ) -> None:
@@ -2647,6 +2886,7 @@ async def test_mounted_claude_plan_and_retired_modes(
         assert call.events[-1]["type"] == "run_completed"
         assert [launch.permission_mode for launch in launches] == ["plan"]
         assert launches[0].setting_sources == []
+        assert transport.agents["studio-worker"]["tools"] == ["Read", "Glob", "Grep"]
 
 
 @pytest.mark.parametrize("mount", ["dev-agent", "agent"])
@@ -2655,7 +2895,7 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
     mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
     mount: str,
 ) -> None:
-    transport, _ = mock_claude_sdk
+    transport, launches = mock_claude_sdk
     providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
     async with running_studio(world, providers) as studio, studio.client() as client:
         base = f"/{mount}/{world.workspace_id}/claude"
@@ -2665,26 +2905,31 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
             {"content": "Review the changes", "options": {"model": "claude-haiku-5-5"}},
         )
         state = {"type": "system", "subtype": "session_state_changed", "sdk_host_only": True}
-        task = {"type": "system", "session_id": "sdk-1", "task_id": "review"}
+        tasks = [
+            {"type": "system", "session_id": "sdk-1", "task_id": key}
+            for key in ("review", "inspect")
+        ]
         async with asyncio.timeout(10):
             running = call.start()
             first = await transport.prompts.get()
             transport.incoming.put_nowait({**state, "state": "running"})
-            transport.incoming.put_nowait(
-                {
-                    **task,
-                    "subtype": "task_started",
-                    "uuid": "start",
-                    "task_type": "local_agent",
-                    "description": "Review",
-                }
-            )
+            for task in tasks:
+                transport.incoming.put_nowait(
+                    {
+                        **task,
+                        "subtype": "task_started",
+                        "uuid": "start-" + task["task_id"],
+                        "task_type": "local_agent",
+                        "description": task["task_id"],
+                    }
+                )
             transport.result([first["uuid"]])
             await call.wait_for("event: usage\n")
             assert not running.done() and transport.connected
-            transport.incoming.put_nowait(
-                {**task, "subtype": "task_updated", "patch": {"status": "completed"}}
-            )
+            for task in reversed(tasks):
+                transport.incoming.put_nowait(
+                    {**task, "subtype": "task_updated", "patch": {"status": "completed"}}
+                )
             transport.incoming.put_nowait({**state, "state": "idle"})
             await running
         assert call.events[-1]["type"] == "run_completed"
@@ -2692,11 +2937,21 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
             e["subagent"]["status"] for e in call.events if e["type"] == "subagent_updated"
         ] == [
             "running",
+            "running",
+            "completed",
             "completed",
         ]
         saved = (await client.get(session)).raise_for_status().json()
-        assert saved["subagents"][0]["status"] == "completed"
+        assert len(saved["subagents"]) == 2
+        assert all(s["status"] == "completed" for s in saved["subagents"])
         assert transport.controls == ["initialize"]
+        worker = transport.agents["studio-worker"]
+        assert worker["model"] == "inherit"
+        assert {"Read", "Edit", "Write", "Bash"} <= set(worker["tools"])
+        assert "Agent" not in worker["tools"]
+        assert "Agent" not in launches[0].disallowed_tools
+        assert launches[0].wait_for_background_agents
+        assert "multiple Agent calls" in str(launches[0].system_prompt)
 
 
 async def test_mounted_claude_steering_uses_the_active_cli_and_records_delivery(

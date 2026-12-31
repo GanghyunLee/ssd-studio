@@ -145,7 +145,9 @@ class AgentDispatcher:
             ("/messages", "/compact")
         )
         try:
-            slot = await self._hub.acquire(workspace_id, provider_id, project_id=project_id)
+            slot = await self._hub.acquire(
+                workspace_id, provider_id, project_id=project_id, starts_run=starts_run
+            )
         except StudioError as exc:
             response = error_response(exc.status, exc.code, exc.message)
             await response(scope, receive, send)

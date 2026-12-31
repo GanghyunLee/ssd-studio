@@ -41,6 +41,42 @@ OPENAI = OpenAIProvider.model_validate(
 )
 
 
+@pytest.mark.parametrize("config", [CLAUDE, CODEX, LOCAL])
+@pytest.mark.parametrize("dev", [False, True])
+def test_auto_delegation_is_default_and_can_be_disabled(
+    config: ProviderConfig, dev: bool, world: Any
+) -> None:
+    for enabled in (True, False):
+        prompt = system_prompt(
+            config.kind, dev=dev, codex_delegation_available=True, auto_delegate=enabled
+        )
+        profile = tool_profile(
+            config,
+            replace(world.scope, dev=dev),
+            codex_delegation_available=True,
+            auto_delegate=enabled,
+        )
+        names = {tool.name for tool in profile.tools.list()}
+        assert ("Proactively delegate independent work" in prompt) == enabled
+        assert ("Launch native subagents together" in prompt) == (enabled and config == CLAUDE)
+        assert (
+            ("delegate_parallel" in prompt)
+            == ("delegate_parallel" in names)
+            == (enabled and config != CLAUDE)
+        )
+        assert "Always delegate code and pre-commit reviews" in prompt
+        assert ("only on explicit request" in prompt) != enabled
+
+
+def test_long_target_list_keeps_complete_provider_labels() -> None:
+    targets = {f"local-{i}": "Lab" * 20 for i in range(25)}
+    prompt = system_prompt("claude", local_targets=targets)
+    listed = [line for line in prompt.splitlines() if line.startswith("- local-")]
+    assert 0 < len(listed) < len(targets)
+    assert "(list truncated)" in prompt
+    assert listed == [f"- {key}: {value!r}" for key, value in targets.items()][: len(listed)]
+
+
 def test_prompts_are_packaged_with_the_module() -> None:
     prompts = resources.files("ssd_studio.agent").joinpath("prompts")
     for name in ("domain", "dev", "system", "claude", "codex", "loop", "local", "workflow"):
@@ -61,7 +97,7 @@ def test_dev_profile_preserves_workflow_without_specialized_features(
     for tool in profile.tools.list():
         if tool.name.startswith("terminal_") or tool.name == "exec_command":
             assert not re.search(r"\b(?:WSL2?|SSH)\b", tool.spec().model_dump_json(), re.I)
-    assert "Proactively use subagents whenever possible." in prompt
+    assert ("Proactively delegate independent work" in prompt) == (config.kind != "openai")
     assert load_prompt("system") in prompt and prompt.endswith(load_prompt("workflow"))
     assert ("mcp__host__preview_open" in prompt) == (config.kind == "claude")
     assert ("delegate_task" in prompt) == (config.kind in {"codex", "local"})
@@ -204,7 +240,7 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
         assert "Default to <10 agents" not in system
     doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
     assert doing_tasks.count("### Context management") == 1
-    assert "Proactively use subagents whenever possible." in doing_tasks
+    assert "Request concise evidence" in doing_tasks
     assert studio.endswith(load_prompt("workflow"))
 
 
@@ -330,7 +366,7 @@ def test_prompts_only_name_tools_that_exist(
     assert prompt is not None and "### Context management" in prompt
     mentioned = set(
         re.findall(
-            r"`(?:mcp__host__)?((?:terminal|exec|artifact|fs)_[a-z_]+|delegate_task)`",
+            r"`(?:mcp__host__)?((?:terminal|exec|artifact|fs)_[a-z_]+|delegate_task|delegate_parallel)`",
             prompt,
         )
     )

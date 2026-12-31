@@ -120,6 +120,8 @@ _DEFAULT_FILE_WITHOUT_CODEX = _PREVIOUS_DEFAULT_FILE.replace(
 DEFAULT_FILE = _DEFAULT_FILE_WITHOUT_CODEX.replace(
     "providers:\n",
     """\
+# SSD·Dev 전체에서 독립 작업 자동 위임을 끄려면 false로 바꾼다.
+auto_delegate: true
 providers:
   # Codex. PATH에 있는 CLI를 사용한다. ChatGPT 로그인은 터미널에서 `codex login`.
   - id: codex
@@ -218,6 +220,7 @@ class ProviderFile:
     entries: tuple[ProviderEntry, ...] = ()
     error: str | None = None
     """파일 전체를 읽지 못한 이유(YAML 문법 오류 등)."""
+    auto_delegate: bool = True
 
     def find(self, provider_id: str) -> ProviderEntry | None:
         return next((entry for entry in self.entries if entry.id == provider_id), None)
@@ -240,11 +243,14 @@ def parse_providers(text: str, base_dir: Path) -> ProviderFile:
         return ProviderFile(error="YAML 값을 해석하지 못했다(날짜 형식 등).")
     if data is None:
         return ProviderFile()
-    if not isinstance(data, dict) or set(data) - {"providers"}:
-        return ProviderFile(error="최상위에는 `providers` 목록만 둘 수 있다.")
+    if not isinstance(data, dict) or set(data) - {"providers", "auto_delegate"}:
+        return ProviderFile(error="최상위에는 `providers`와 `auto_delegate`만 둘 수 있다.")
+    auto_delegate = data.get("auto_delegate", True)
+    if not isinstance(auto_delegate, bool):
+        return ProviderFile(error="`auto_delegate`는 true 또는 false여야 한다.")
     raw_entries = data.get("providers")
     if raw_entries is None:
-        return ProviderFile()
+        return ProviderFile(auto_delegate=auto_delegate)
     if not isinstance(raw_entries, list):
         return ProviderFile(error="`providers`는 목록이어야 한다.")
     entries: list[ProviderEntry] = []
@@ -261,7 +267,7 @@ def parse_providers(text: str, base_dir: Path) -> ProviderFile:
             )
         seen.add(entry.id)
         entries.append(replace(entry, key_env=_key_env(raw)))
-    return ProviderFile(entries=tuple(entries))
+    return ProviderFile(entries=tuple(entries), auto_delegate=auto_delegate)
 
 
 def env_value(name: str | None) -> str:
@@ -484,7 +490,9 @@ def _merge(
             used.add(fallback)
             entry = replace(entry, id=fallback)
         entries.append(entry)
-    return ProviderFile(entries=tuple(entries), error=base.error)
+    return replace(
+        base, entries=tuple(entries), auto_delegate=base.error is None and base.auto_delegate
+    )
 
 
 @dataclass
@@ -753,6 +761,7 @@ class ProviderCatalog:
                 item["local_llm_id"] = entry.local_llm_id
             providers.append(item)
         body: dict[str, Any] = {"providers": providers, "config_path": str(self.path)}
+        body["auto_delegate"] = file.auto_delegate
         if file.error is not None:
             body["error"] = file.error
         return body

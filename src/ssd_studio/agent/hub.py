@@ -13,6 +13,7 @@ import logging
 import os
 from collections import OrderedDict
 from collections.abc import Callable, Mapping
+from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
@@ -45,6 +46,7 @@ from agent_server.composition import (
 from agent_server.settings import ServerSettings
 from agent_workspace import LoadSkillTool, WorkspaceInstructions, WorkspaceRoot, workspace_tools
 from agent_workspace.memory import MarkdownMemory
+from claude_agent_sdk import AgentDefinition
 from fastapi import FastAPI
 from pydantic import SecretStr
 from pydantic_settings import BaseSettings, PydanticBaseSettingsSource
@@ -56,12 +58,14 @@ from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.delegation import (
     CODEX_REVIEW_PROMPT,
     CodexDelegateTaskTool,
+    LocalParallelDelegateTool,
+    ParallelDelegateTool,
     WorkspaceDelegateTaskTool,
     WorkspaceReview,
 )
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.preview import PreviewOpenTool
-from ssd_studio.agent.prompt import system_prompt
+from ssd_studio.agent.prompt import CODEX_TEAM_HINT, system_prompt
 from ssd_studio.agent.providers import (
     FILE_NAME,
     ClaudeProvider,
@@ -163,6 +167,7 @@ def provider_settings(
     local_targets: Mapping[str, str] | None = None,
     codex_child_cli: Path | None = None,
     dev: bool = False,
+    auto_delegate: bool = True,
 ) -> ServerSettings:
     """Provider 항목을 agent-loom 서버 설정으로 옮긴다. `config_path`는 안내 문구에 쓴다."""
     values: dict[str, Any] = {
@@ -171,6 +176,7 @@ def provider_settings(
             local_targets=local_targets,
             codex_delegation_available=codex_child_cli is not None,
             dev=dev,
+            auto_delegate=auto_delegate,
         ),
         "run_timeout": RUN_TIMEOUT,
         "max_steps": MAX_STEPS,
@@ -243,6 +249,26 @@ def _codex_native_access_allowed(context: Mapping[str, object]) -> bool:
     return "target_group" not in context
 
 
+def _claude_subagents(context: Mapping[str, object], mode: str) -> dict[str, AgentDefinition]:
+    if "target_group" in context:
+        return {}
+    tools = ["Read", "Glob", "Grep"]
+    if mode == "bypassPermissions":
+        tools.extend(["Edit", "Write", "Bash", "PowerShell"])
+    return {
+        "studio-worker": AgentDefinition(
+            description="Handle one independent local task in parallel with other workers.",
+            prompt=(
+                "Work only on your assigned part in the current workspace. Respect user edits "
+                "and other workers' files. In plan mode investigate only. Never delegate, commit, "
+                "access devices or remote systems. Report changes, checks and blockers to the lead."
+            ),
+            tools=tools,
+            model="inherit",
+        )
+    }
+
+
 def _local_child_workspace(request: DelegationRequest) -> ChildWorkspace | None:
     if not isinstance(request, WorkspaceReview):
         return None
@@ -266,6 +292,7 @@ def tool_profile(
     providers: ProviderCatalog | None = None,
     local_targets: LocalTargets | None = None,
     codex_delegation_available: bool = False,
+    auto_delegate: bool = True,
 ) -> WebToolProfile:
     """Provider 종류에 맞는 Tool, 정책, Context.
 
@@ -317,6 +344,9 @@ def tool_profile(
     elif delegated is not None:
         assert root is not None
         tools.append(WorkspaceDelegateTaskTool(root, labels, projects=scope.services.projects))
+    if auto_delegate and (delegated_codex is not None or isinstance(config, LocalProvider)):
+        assert root is not None
+        tools.append(ParallelDelegateTool(root) if codex else LocalParallelDelegateTool(root))
     if not claude:
         assert root is not None
         if isinstance(config, (LocalProvider, OpenAIProvider)):
@@ -344,6 +374,9 @@ def tool_profile(
             delegated_codex=delegated_codex,
             codex_native_access_only=codex,
             codex_native_access_allowed=_codex_native_access_allowed if codex else None,
+            codex_multi_agent_hint=(
+                CODEX_TEAM_HINT if auto_delegate and delegated_codex is not None else None
+            ),
             codex_max_native_calls="unlimited" if codex else None,
             codex_unlimited_tools=frozenset(tool.name for tool in tools) if codex else frozenset(),
         )
@@ -364,6 +397,7 @@ def tool_profile(
             cwd == Path(scope.workspace_path) and _claude_source_allowed(cwd, mode, source)
         ),
         claude_settings_allowed=settings_allowed,
+        claude_subagents=_claude_subagents if auto_delegate else None,
         permission_mode_labels=CLAUDE_PERMISSION_MODE_LABELS,
         delegated=delegated,
         delegated_local_configs=local_configs,
@@ -386,6 +420,9 @@ class AgentApp:
     registration: Workspace | None = None
     worktree_runs: WorktreeRuns | None = None
     project_id: str | None = None
+    # A prompt/tool refresh does not invalidate a previous checkout or its lock.
+    auto_delegate: bool = True
+    restored: AgentApp | None = None
 
     def workspace_changed(self) -> bool:
         try:
@@ -399,6 +436,22 @@ class AgentApp:
     @property
     def busy(self) -> bool:
         return self.active > 0 or (self.has_active_runs is not None and self.has_active_runs())
+
+    def transfer_replay(
+        self, replacement: AgentApp, app: FastAPI, workspace: Workspace
+    ) -> WorktreeRuns | None:
+        tracker = self.worktree_runs
+        if (
+            tracker is None
+            or tracker.workspace.project_id != workspace.project_id
+            or tracker.workspace.path != workspace.path
+            or self.workspace_paths != replacement.workspace_paths
+        ):
+            return None
+        assert isinstance(self.asgi, FastAPI)
+        service: AgentService = self.asgi.state.studio_service
+        service.transfer_retained_runs_to(app.state.studio_service)
+        return tracker
 
     @property
     def asgi(self) -> ASGIApp:
@@ -444,6 +497,7 @@ class AgentHub:
         provider_id: str,
         *,
         project_id: str | None = None,
+        starts_run: bool = False,
     ) -> AgentApp:
         """요청을 넘길 앱을 돌려준다. 다 쓰면 `release`를 부른다.
 
@@ -461,7 +515,8 @@ class AgentHub:
             slot = None
         # 요청을 처리 중인 앱은 설정을 보지 않고 그대로 쓴다. 그 사이 Provider가 바뀌거나 지워지거나
         # 쓸 수 없게 돼도, 진행 중인 Run의 승인·취소 요청은 그 Run을 가진 앱으로 가야 한다.
-        if slot is None or not slot.busy:
+        # A cancelled waiter can leave a shielded build with no active requests.
+        if slot is None or (slot.ready.done() and not slot.busy):
             try:
                 entry = self._entry(provider_id)
             except NotFoundError:
@@ -472,11 +527,17 @@ class AgentHub:
                 raise
             targets = self._delegation_targets(entry.config)
             fingerprint = self._app_fingerprint(entry, targets)
+            auto_delegate = self._auto_delegate()
+            previous = None
             if slot is not None and (
                 slot.retry_when_idle or slot.fingerprint != fingerprint or slot.workspace_changed()
             ):
                 # 설정(providers.yaml, Local LLM YAML)이 바뀌었다. 유휴 상태이므로 다시 만든다.
                 self._close(slot)
+                slot = None
+            elif slot is not None and starts_run and slot.auto_delegate != auto_delegate:
+                # Another session may need the old replay buffer after this run starts.
+                previous = slot
                 slot = None
             if slot is None:
                 # 조회와 등록 사이에 await가 없으므로 키 하나에 빌드는 하나만 돈다.
@@ -484,12 +545,19 @@ class AgentHub:
                     key,
                     fingerprint,
                     asyncio.get_running_loop().create_future(),
-                    project_id=project_id,
+                    project_id=previous.project_id if previous else project_id,
+                    worktree_runs=previous.worktree_runs if previous else None,
+                    auto_delegate=auto_delegate,
                 )
-                slot.worker = asyncio.create_task(self._serve(slot, entry, workspace_id, targets))
+                slot.worker = asyncio.create_task(
+                    self._serve(slot, entry, workspace_id, targets, previous)
+                )
                 self._live.add(slot)
                 self._apps[key] = slot
         self._apps.move_to_end(key)
+        return await self._wait_for_slot(slot, starts_run=starts_run)
+
+    async def _wait_for_slot(self, slot: AgentApp, *, starts_run: bool) -> AgentApp:
         slot.active += 1
         try:
             # 요청 하나가 취소돼도 다른 요청이 기다리는 빌드는 계속한다.
@@ -498,12 +566,16 @@ class AgentHub:
             self.release(slot)
             raise
         if isinstance(result, StudioError):
+            if not starts_run and slot.restored is not None:
+                return slot.restored
             self.release(slot)
             raise result
         self._trim()
         return slot
 
     def release(self, slot: AgentApp) -> None:
+        # Rollback transfers outstanding reservations, including cancelled waiters.
+        slot = slot.restored or slot
         slot.active -= 1
         self._trim()
 
@@ -523,6 +595,12 @@ class AgentHub:
             slot.stop.set()
             if not slot.ready.done() and slot.worker is not None:
                 slot.worker.cancel()
+            # A worker cancelled before its first step never enters _serve's finally block.
+            if not slot.ready.done():
+                slot.ready.set_result(
+                    UnavailableError("에이전트 서비스가 종료됐다.", code="service_closed")
+                )
+                self._live.discard(slot)
         await asyncio.gather(*workers, return_exceptions=True)
 
     @property
@@ -556,11 +634,21 @@ class AgentHub:
         session_id: str,
         run_id: str,
     ) -> tuple[Workspace, bool]:
+        # Completed proofs remain usable even while a replacement is starting.
+        with suppress(ConflictError):
+            saved = self._worktree_run(project_id, workspace_id, provider_id, session_id, run_id)
+            if saved.completed:
+                assert saved.target
+                return saved.target, saved.before is not None
         slot = self._apps.get((workspace_id, provider_id))
-        if slot and slot.worktree_runs and slot.worktree_runs.workspace.project_id == project_id:
-            runs = slot.worktree_runs
-            observed = runs.get(session_id, run_id)
-            if not observed or not observed.completed:
+        if slot is not None:
+            if slot.project_id != project_id:
+                raise ConflictError("워크트리를 만든 실행을 확인할 수 없습니다.")
+            slot = await self._wait_for_slot(slot, starts_run=False)
+            try:
+                runs = slot.worktree_runs
+                if runs is None or runs.workspace.project_id != project_id:
+                    raise ConflictError("워크트리를 만든 실행을 확인할 수 없습니다.")
                 assert isinstance(slot.asgi, FastAPI)
                 service: AgentService = slot.asgi.state.studio_service
                 try:
@@ -575,6 +663,8 @@ class AgentHub:
                         await runs.recover(await service.attach_run(principal, session_id, run_id))
                 except (RunEventsExpiredError, RunNotFoundError, SessionNotFoundError):
                     pass
+            finally:
+                self.release(slot)
         run = self._worktree_run(project_id, workspace_id, provider_id, session_id, run_id)
         assert run.target
         return run.target, run.before is not None
@@ -699,6 +789,9 @@ class AgentHub:
             if key == provider_id and slot.busy and slot.fingerprint[-1] != revision
         ]
 
+    def _auto_delegate(self) -> bool:
+        return self.providers.load().auto_delegate
+
     def _app_fingerprint(
         self, entry: ProviderEntry, targets: tuple[ProviderEntry, ...]
     ) -> tuple[object, ...]:
@@ -808,6 +901,7 @@ class AgentHub:
         entry: ProviderEntry,
         workspace_id: str,
         targets: tuple[ProviderEntry, ...],
+        previous: AgentApp | None,
     ) -> None:
         """앱을 만들고 닫힐 때까지 lifespan을 유지한다. 실패하면 이유를 `ready`에 싣고 끝난다."""
         failure: StudioError = UnavailableError(
@@ -847,12 +941,22 @@ class AgentHub:
                     )
                 target = slot.workspace_paths[Path(workspace.path)]
                 workspace = workspace.model_copy(update={"path": str(target)})
-            app = await self._build(entry.config, entry.label, project, workspace, local_targets)
+            app = await self._build(
+                entry.config,
+                entry.label,
+                project,
+                workspace,
+                local_targets,
+                auto_delegate=slot.auto_delegate,
+            )
             install_studio_error_handler(app)
             async with app.router.lifespan_context(app):
                 current = self._entry(entry.id)
                 current_targets = self._delegation_targets(current.config)
-                if slot.fingerprint != self._app_fingerprint(current, current_targets):
+                if (
+                    slot.fingerprint != self._app_fingerprint(current, current_targets)
+                    or slot.auto_delegate != self._auto_delegate()
+                ):
                     raise ConflictError("시작 중 Provider 설정이 변경되었습니다. 다시 시도하세요.")
                 slot.has_active_runs = getattr(app.state, "has_active_runs", None)
                 # Keep the saved proof visible until the replacement tracker is ready.
@@ -860,6 +964,10 @@ class AgentHub:
                 saved = self._completed.pop((project.id, *slot.key), None)
                 if saved and saved[0] == slot.fingerprint and saved[1] == workspace.path:
                     runs.restore_checkouts(saved[2])
+                if previous is not None:
+                    runs = previous.transfer_replay(slot, app, workspace) or runs
+                    previous.stop.set()
+                    previous = None
                 slot.worktree_runs = runs
                 slot.ready.set_result(app)
                 await slot.stop.wait()
@@ -871,6 +979,16 @@ class AgentHub:
         except Exception:
             logger.exception("에이전트 앱이 오류로 끝났다: %s", slot.key)
         finally:
+            if previous is not None:
+                # A failed tool refresh must not discard the only copy of retained events.
+                if not self._closed and self._apps.get(slot.key) is slot:
+                    # Reserve the restored app before waking any reader or trimming the cache.
+                    previous.active += slot.active
+                    slot.active = 0
+                    slot.restored = previous
+                    self._apps[slot.key] = previous
+                else:
+                    previous.stop.set()
             if not slot.ready.done():
                 slot.ready.set_result(failure)
             self._live.discard(slot)
@@ -885,6 +1003,8 @@ class AgentHub:
         project: Project,
         workspace: Workspace,
         local_targets: LocalTargets,
+        *,
+        auto_delegate: bool,
     ) -> FastAPI:
         services = self._services
         # Tool의 approval()이 루프에서 블로킹 탐지를 일으키지 않게 실행 환경을 미리 탐지해 둔다.
@@ -913,6 +1033,7 @@ class AgentHub:
             local_targets={id_: label for id_, (label, _) in local_targets.items()},
             codex_child_cli=codex_child_cli,
             dev=scope.dev,
+            auto_delegate=auto_delegate,
         ).model_copy(update={"network": network})
         profile = tool_profile(
             config,
@@ -920,6 +1041,7 @@ class AgentHub:
             providers=self.providers,
             local_targets=local_targets,
             codex_delegation_available=codex_child_cli is not None,
+            auto_delegate=auto_delegate,
         )
         if isinstance(config, (ClaudeProvider, CodexProvider, LocalProvider)):
             captured = Path(workspace.path)

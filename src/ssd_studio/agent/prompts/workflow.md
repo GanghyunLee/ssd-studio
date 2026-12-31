@@ -7,7 +7,7 @@
 
 ### Context management
 
-Proactively use subagents whenever possible. Delegate focused checks. Request concise evidence.
+When delegating, send goals and paths only. Request concise evidence.
 
 ### Code review
 

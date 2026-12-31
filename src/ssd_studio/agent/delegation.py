@@ -3,12 +3,13 @@
 import asyncio
 from collections.abc import Mapping
 from pathlib import Path
+from typing import Annotated, ClassVar
 
-from agent_core import ToolApprovalRequest, ToolContext, ToolError
-from agent_core.delegation import DelegationRequest
+from agent_core import Tool, ToolApprovalRequest, ToolContext, ToolError
+from agent_core.delegation import MAX_PARALLEL_TASKS, DelegationBatch, DelegationRequest
 from agent_core.tools.delegation import DelegateTaskTool
 from agent_workspace import WorkspaceRoot
-from pydantic import ConfigDict, Field
+from pydantic import BaseModel, ConfigDict, Field
 
 from ssd_studio.errors import StudioError
 from ssd_studio.models import Project, Workspace
@@ -17,7 +18,7 @@ from ssd_studio.services.projects import ProjectService, workspace_id_for
 ALLOW_LOCAL_DELEGATION = "allow_local_delegation"
 
 CODEX_REVIEW_PROMPT = (
-    "Perform the assigned read-only investigation or independent review in {studio}. "
+    "Perform the assigned read-only investigation, implementation proposal or review in {studio}. "
     "Use your native shell for read-only local workspace inspection, including git diff "
     "and git status. Stay in the workspace. Do not build, test, write, access devices, "
     "or connect to remote systems. Read only relevant sections of large logs. "
@@ -47,6 +48,52 @@ class WorkspaceReview(DelegationRequest):
 
     model_config = ConfigDict(arbitrary_types_allowed=True)
     root: WorkspaceRoot
+
+
+class ParallelReview(WorkspaceReview):
+    tool_name: ClassVar[str] = "delegate_parallel"
+
+
+Objective = Annotated[str, Field(min_length=1, max_length=1200)]
+
+
+class ParallelTasks(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    tasks: list[Objective] = Field(min_length=2, max_length=3)
+
+
+class LocalParallelTasks(ParallelTasks):
+    tasks: list[Objective] = Field(min_length=2, max_length=MAX_PARALLEL_TASKS)
+
+
+class ParallelDelegateTool(Tool[ParallelTasks]):
+    name = ParallelReview.tool_name
+    description = "Run 2-3 read-only tasks in parallel here. Include paths. Results in order."
+    input_model = ParallelTasks
+    capabilities = DelegateTaskTool.capabilities
+    timeout = DelegateTaskTool.timeout
+    prioritize_context = True
+    retain_result = True
+    read_only = True
+
+    def __init__(self, root: WorkspaceRoot) -> None:
+        self._root = root
+
+    async def run(self, args: ParallelTasks, ctx: ToolContext) -> str:
+        if ctx.delegate is None or "target_group" in ctx.run_client_context:
+            raise ToolError("Parallel delegation is unavailable for this run.")
+        if len(set(args.tasks)) != len(args.tasks):
+            raise ToolError("Provide distinct objectives.")
+        requests = tuple(ParallelReview(instruction=task, root=self._root) for task in args.tasks)
+        return await ctx.delegate(ctx.call_id, DelegationBatch(requests))
+
+
+class LocalParallelDelegateTool(ParallelDelegateTool):
+    # Keep the schema out of unrelated turns on small-context models.
+    description = "Run 2-8 read-only tasks here, four at a time. Include paths. Results in order."
+    input_model = LocalParallelTasks
+    defer_loading = True
+    read_only = True
 
 
 class WorkspaceDelegateTaskTool(DelegateTaskTool):

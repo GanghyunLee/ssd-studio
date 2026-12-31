@@ -8,6 +8,7 @@ from __future__ import annotations
 import json
 from pathlib import Path
 from typing import Any
+from unittest.mock import AsyncMock
 
 import pytest
 from agent_core import (
@@ -31,6 +32,7 @@ from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import tools as tools_module
 from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.context import StudioContextProvider
+from ssd_studio.agent.delegation import LocalParallelTasks, ParallelTasks
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, LocalProvider, OpenAIProvider
@@ -318,6 +320,44 @@ async def test_workspace_edit_binds_preview_to_original(world: Any, tool_ctx: To
     assert not result.is_error and target.read_bytes() == external.replace(b"b=off", b"b=on")
 
 
+@pytest.mark.parametrize("schema, limit", [(ParallelTasks, 3), (LocalParallelTasks, 8)])
+def test_parallel_delegation_accepts_only_bounded_current_workspace_tasks(
+    schema: type[ParallelTasks], limit: int
+) -> None:
+    tasks = [str(i) for i in range(limit)]
+    assert schema(tasks=tasks).tasks == tasks
+    for args in (
+        {"tasks": ["one"]},
+        {"tasks": ["one", "  "]},
+        {"tasks": [*tasks, "extra"]},
+        {"tasks": tasks, "target": "another-model"},
+        {"tasks": tasks, "workspace": "other"},
+    ):
+        with pytest.raises(ValidationError):
+            schema.model_validate(args)
+
+
+@pytest.mark.parametrize("local", [True, False])
+async def test_parallel_delegation_blocks_target_groups_and_duplicate_work(
+    world: Any, tool_ctx: ToolContext, local: bool
+) -> None:
+    config = (
+        LocalProvider(id="l", kind="local", config=Path("model.yaml"))
+        if local
+        else CodexProvider(id="c", kind="codex")
+    )
+    profile = tool_profile(config, world.scope, codex_delegation_available=True)
+    tool = next(t for t in profile.tools.list() if t.name == "delegate_parallel")
+    delegate = AsyncMock()
+    ctx = tool_ctx.model_copy(update={"delegate": delegate})
+    with pytest.raises(ToolError, match="distinct"):
+        await tool.run(tool.input_model(tasks=["task", " task "]), ctx)
+    group = ctx.model_copy(update={"run_client_context": {"target_group": {}}})
+    with pytest.raises(ToolError, match="unavailable"):
+        await tool.run(tool.input_model(tasks=["task", "second"]), group)
+    delegate.assert_not_awaited()
+
+
 def test_codex_gets_studio_tools_and_distinct_delegation_profiles(world: Any) -> None:
     openai = OpenAIProvider.model_validate(
         {"id": "o", "kind": "openai", "base_url": "http://x/v1", "model": "m", "no_api_key": True}
@@ -333,7 +373,7 @@ def test_codex_gets_studio_tools_and_distinct_delegation_profiles(world: Any) ->
         codex_delegation_available=True,
     )
     assert {tool.name for tool in codex.tools.list()} == (
-        {tool.name for tool in studio_tools(world.scope)} | {"delegate_task"}
+        {tool.name for tool in studio_tools(world.scope)} | {"delegate_task", "delegate_parallel"}
     )
     assert not any(tool.defer_loading for tool in codex.tools.list())
     assert [type(provider) for provider in codex.context_providers] == [StudioContextProvider]

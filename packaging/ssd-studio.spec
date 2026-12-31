@@ -21,6 +21,7 @@ if not (FRONTEND_DIST / "index.html").is_file():
 datas = [(str(FRONTEND_DIST), "frontend/dist")]
 # ssd_studio.agent.prompt가 importlib.resources로 읽는 프롬프트(*.md).
 datas += collect_data_files("ssd_studio")
+datas += collect_data_files("agent_core", includes=["PI-NOTICE.txt"])
 for source in ("vm_host.py", "vm_linux.py", "vm_win11.py", "vm_win_storage.py", "vm_windows.py", "nvme_linux.py"):
     datas.append((str(ROOT / "src/ssd_studio/services" / source), "ssd_studio/services"))
 datas += copy_metadata("openai-codex")

@@ -248,6 +248,8 @@ class ExcelHub(PlannerHub):
         project: Project,
         workspace: Workspace,
         local_targets: LocalTargets,
+        *,
+        auto_delegate: bool,
     ) -> FastAPI:
         self.excel.check_policy()
         supports_auto_apply = isinstance(config, (ClaudeProvider, CodexProvider, LocalProvider))

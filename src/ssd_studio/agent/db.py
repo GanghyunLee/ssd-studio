@@ -295,6 +295,8 @@ class DbHub(PlannerHub):
         project: Project,
         workspace: Workspace,
         local_targets: LocalTargets,
+        *,
+        auto_delegate: bool,
     ) -> FastAPI:
         make_private_dir(self._cwd)
         tool = DbTool(self._db, self._services.workspace_files, workspace)

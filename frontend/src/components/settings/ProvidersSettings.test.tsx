@@ -39,6 +39,14 @@ function failure(status: number, code: string, message: string): Response {
 }
 
 describe("ProvidersSettings", () => {
+  it.each([true, false])("shows the shared delegation setting (%s)", async (enabled) => {
+    renderStudio(<ProvidersSettings />, {
+      routes: { "GET /api/studio/agent/providers": { ...catalogOf([claude]), auto_delegate: enabled } },
+    });
+    expect(await screen.findByText(enabled ? /자동 위임 켜짐/ : /자동 위임 꺼짐/)).toBeVisible();
+    expect(screen.getByText(`auto_delegate: ${!enabled}`)).toBeVisible();
+  });
+
   it("shows Codex setup help for an edited catalog and reports runtime support in About", async () => {
     const user = userEvent.setup();
     renderStudio(<SettingsDialog initialTarget="providers" onClose={() => {}} />, {

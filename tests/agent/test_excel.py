@@ -169,6 +169,21 @@ async def session(client: httpx.AsyncClient, studio: Studio) -> str:
     return response.json()["id"]
 
 
+@pytest.mark.parametrize("mount", ["excel-agent", "db-agent"])
+async def test_chat_delegation_toggle_preserves_planner_sessions(
+    excel_studio: Studio, mount: str
+) -> None:
+    path = excel_studio.world.data_dir / "providers.yaml"
+    base = f"/{mount}/{excel_studio.world.workspace_id}/mock/api/sessions"
+    async with excel_studio.client() as client:
+        session_id = (await client.post(base)).raise_for_status().json()["id"]
+        path.write_text(
+            "auto_delegate: false\n" + path.read_text(encoding="utf-8"), encoding="utf-8"
+        )
+        response = await client.get(f"{base}/{session_id}")
+        assert response.status_code == 200, response.text
+
+
 async def applied_scope(client: httpx.AsyncClient, book: str = BOOK) -> str:
     listing = (
         (await client.post(f"{API}/inspect", json={"book_id": book})).raise_for_status().json()

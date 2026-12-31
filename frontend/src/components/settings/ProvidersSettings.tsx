@@ -49,6 +49,13 @@ export function ProvidersSettings() {
             <span className="ss-settings-path">
               <code className="ss-settings-code">{catalog.config_path}</code>
             </span>
+            {!catalog.error && catalog.auto_delegate !== undefined && (
+              <span className="ss-settings-path">
+                독립 작업 자동 위임 {catalog.auto_delegate ? "켜짐" : "꺼짐"} · 모든 프로젝트의 Claude, Codex, Local LLM에 적용됩니다.
+                파일 최상위에 <code className="ss-settings-code">auto_delegate: {catalog.auto_delegate ? "false" : "true"}</code>를
+                설정하면 {catalog.auto_delegate ? "끌" : "켤"} 수 있습니다.
+              </span>
+            )}
             {features.codex && (
               <>
                 {!hasCodex && !catalog.error && (

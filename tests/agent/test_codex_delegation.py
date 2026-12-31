@@ -5,6 +5,7 @@ from __future__ import annotations
 import asyncio
 import json
 import sys
+import tomllib
 from collections.abc import Iterator
 from contextlib import AsyncExitStack
 from pathlib import Path
@@ -57,6 +58,8 @@ class FakeCodex:
     def __init__(self, monkeypatch: pytest.MonkeyPatch) -> None:
         self.clients: list[Mock] = []
         self.threads: list[tuple[str, dict[str, Any]]] = []
+        self.teams: dict[str, Any] = {}
+        self.native_tasks: list[str] = []
         self.turns: list[tuple[str, str, dict[str, Any]]] = []
         self.replies: dict[tuple[str, str], dict[str, Any]] = {}
         self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
@@ -82,7 +85,9 @@ class FakeCodex:
 
     def connect(self, config: Any, *, approval_handler: Any) -> Mock:
         assert "features.multi_agent=false" in config.config_overrides
-        assert "features.multi_agent_v2=false" in config.config_overrides
+        overrides = tomllib.loads("\n".join(config.config_overrides))
+        team = overrides["features"]["multi_agent_v2"]
+        assert overrides["features"]["multi_agent_v2_dynamic_tools"] is False
         client = Mock()
         self.clients.append(client)
         client.account_read.return_value.account.root.type = "chatgpt"
@@ -120,6 +125,16 @@ class FakeCodex:
             assert config.codex_bin == "mock-codex.exe"
             thread = existing or f"{'child' if child else 'parent'}-{len(self.threads)}"
             self.threads.append((thread, params))
+            self.teams[thread] = team
+            if not native:
+                assert team is False
+            if team:
+                assert overrides["agents"]["default_subagent_model"] == SOL
+                assert team["enabled"] and team["wait_agent_enabled"]
+                assert (
+                    not team["disable_native_tools"]
+                    and not team["expose_spawn_agent_model_overrides"]
+                )
             return SimpleNamespace(
                 thread=SimpleNamespace(id=thread, ephemeral=child and self.ephemeral),
                 approval_policy=AskForApproval.model_validate("never"),
@@ -151,6 +166,29 @@ class FakeCodex:
             calls = (
                 self.child_calls if child else self.parent_calls or [("delegate_task", self.args)]
             )
+            if not child and self.native_tasks:
+                calls = []
+                assert team
+                ids = [f"worker-{i}" for i in range(len(self.native_tasks))]
+                for i, prompt in enumerate([*self.native_tasks, None]):
+                    item = {
+                        "id": f"native-{i}",
+                        "type": "collabAgentToolCall",
+                        "tool": "spawnAgent" if prompt else "wait",
+                        "senderThreadId": thread,
+                        "receiverThreadIds": [ids[i]] if prompt else ids,
+                        "prompt": prompt,
+                        "status": "completed",
+                        "agentsStates": {}
+                        if prompt
+                        else {key: {"status": "completed"} for key in ids},
+                    }
+                    yield Notification(
+                        "item/completed",
+                        ItemCompletedNotification.model_validate(
+                            {"threadId": thread, "turnId": turn, "completedAtMs": i, "item": item}
+                        ),
+                    )
             if self.question and not child:
                 calls = []
                 if turn == "turn-1":
@@ -564,6 +602,67 @@ async def test_review_rejects_mixed_unregistered_and_escaping_paths(
         assert len(results) == len(codex.parent_calls)
         assert all(result["is_error"] for result in results)
         assert len(codex.threads) == 1
+
+
+@pytest.mark.parametrize("mount", ["agent", "dev-agent"])
+async def test_codex_leader_can_spawn_and_wait_for_native_workers(
+    world: World, codex: FakeCodex, mount: str
+) -> None:
+    codex.native_tasks = ["Update history UI", "Adjust run timeout"]
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/{mount}/{world.workspace_id}/codex"
+        path = f"{base}/api/sessions/{await new_session(client, base)}"
+        stream = studio.stream(path + "/messages", _message())
+        await asyncio.wait_for(stream.start(), 10)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        ((thread, params),) = codex.threads
+        assert "spawn_agent" in params["developerInstructions"]
+        assert "proactively use spawn_agent" in codex.teams[thread]["multi_agent_mode_hint_text"]
+        assert codex.turns[0][2]["effort"] == "high"
+        updates = [e["subagent"] for e in stream.events if e["type"] == "subagent_updated"]
+        assert [u["status"] for u in updates] == ["running", "running", "completed", "completed"]
+        saved = (await client.get(path)).json()["subagents"]
+        assert {u["label"] for u in saved} == set(codex.native_tasks)
+        assert all(u["source"] == "codex" and u["status"] == "completed" for u in saved)
+
+
+async def test_parallel_codex_tasks_use_isolated_sol_sessions_and_reload_setting(
+    world: World, codex: FakeCodex
+) -> None:
+    tasks = ["Investigate history", "Propose timeout changes", "Inspect file drop"]
+    codex.parent_calls = [("delegate_parallel", {"tasks": tasks})]
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/codex"
+        parent = await new_session(client, base)
+        path = f"{base}/api/sessions/{parent}"
+        stream = studio.stream(path + "/messages", _message())
+        await asyncio.wait_for(stream.start(), 15)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        (result,) = [e for e in stream.events if e["type"] == "tool_call_completed"]
+        assert not result["is_error"], result
+        children = json.loads(result["content"])
+        assert len({c["child_session_id"] for c in children}) == len(tasks)
+        for task, child in zip(tasks, children, strict=True):
+            assert child["model_summary"] == REPORT
+            session = (await client.get(f"{base}/api/sessions/{child['child_session_id']}")).json()
+            assert session["messages"][0]["content"] == task
+            assert session["delegation"]["parent_call_id"] == result["call_id"]
+        assert len(codex.threads) == 4
+        for _, params in codex.threads[1:]:
+            assert params["ephemeral"] and params["sandbox"] == "read-only"
+            assert params["model"] == SOL and params["dynamicTools"] == []
+        assert "delegate_parallel" in codex.threads[0][1]["developerInstructions"]
+        (world.data_dir / "providers.yaml").write_text(
+            "auto_delegate: false\n" + CODEX, encoding="utf-8"
+        )
+        next_parent = await new_session(client, base)
+        stream = studio.stream(f"{base}/api/sessions/{next_parent}/messages", _message())
+        await asyncio.wait_for(stream.start(), 10)
+        assert len(codex.threads) == 5
+        params = codex.threads[-1][1]
+        assert codex.teams[codex.threads[-1][0]] is False
+        assert "delegate_parallel" not in params["developerInstructions"]
+        assert "delegate_parallel" not in {t["name"] for t in params["dynamicTools"]}
 
 
 async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex: FakeCodex) -> None:

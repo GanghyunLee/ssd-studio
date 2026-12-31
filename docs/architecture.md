@@ -11,6 +11,8 @@
 - [§5–5.4 터미널, 명령 실행, 디스크 목록](architecture-terminal.md)
 - [§5.5 QEMU, 직접 할당, SSD 동결건조](architecture-vm.md)
 - [§6 Provider와 병렬 작업](architecture-agent.md) · [대화와 워크트리 이동](architecture-agent-chat.md) · [도구, 위임, 스킬과 메모리](architecture-agent-tools.md)
+  - SSD·Dev 공통 자동 위임은 `providers.yaml` 최상위 `auto_delegate`로 지정한다. 기본값은 true이며 Provider 목록 API가 같은 필드로 반환한다. [동작과 범위](architecture-agent-tools.md#64-작업-위임과-fixture-검증)를 따른다.
+  - 일반 Workspace에서 Codex와 Claude는 각 CLI의 네이티브 서브에이전트에 독립적인 구현을 맡긴다. 에이전트 선택과 작업 분해는 리더 모델이 담당한다.
 - [§7 승인 정책, 장치 판정, 입력 중재와 한계](architecture-safety.md) · [명령 분류](architecture-safety.md#72-명령-분류기-ssd_studiosafety) · [승인 판정](architecture-safety.md#75-판정-규칙-decide)
 - [§9 산출물, Worktree 검토, 파일 편집과 배포](architecture-workspace.md)
 - [§10 Windows 실행 파일, 업데이트와 폴더 선택](architecture-distribution.md)

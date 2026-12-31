@@ -206,6 +206,56 @@ providers:
             await asyncio.wait_for(task, 10)
 
 
+@pytest.mark.parametrize("partial_failure", [False, True])
+async def test_local_parallel_tasks_use_the_selected_model_and_read_only_files(
+    world: World,
+    partial_failure: bool,
+) -> None:
+    tasks = ["Inspect parser", "Plan UI tests"]
+    if partial_failure:
+        tasks.extend(f"Review module {i}" for i in range(6))
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["content"] in tasks:
+            if partial_failure and last["content"] == tasks[1]:
+                return Response(status_code=500)
+            return _completion(model, {"content": last["content"] + " result"})
+        if last["role"] == "user":
+            return _call(model, "ToolSearch", {"query": "select:delegate_parallel"})
+        if last.get("tool_call_id") == "ToolSearch-call":
+            return _call(model, "delegate_parallel", {"tasks": tasks})
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(
+            world, reply=reply, context_window=65536 if partial_failure else 16384
+        ) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}/local"
+        path = f"{base}/api/sessions/{await new_session(client, base)}"
+        stream = studio.stream(
+            path + "/messages", _user_message("local", "Inspect parser and plan UI tests")
+        )
+        await asyncio.wait_for(stream.start(), 15)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert "delegate_parallel" in _wire_tools(requests[1])
+        children = requests[2:-1]
+        assert len(children) == len(tasks), stream.text
+        for child in children:
+            assert child["model"] == "selected-model"
+            assert set(_wire_tools(child)) == {"fs_read", "fs_list", "fs_glob", "fs_grep"}
+        results = json.loads(requests[-1]["messages"][-1]["content"])
+        for i, (result, task) in enumerate(zip(results, tasks, strict=True)):
+            if partial_failure and i == 1:
+                assert result["run_status"] == "failed"
+            else:
+                assert result["model_summary"] == task + " result"
+        assert len((await client.get(path)).json()["subagents"]) == len(tasks)
+
+
 async def test_local_model_change_keeps_session_and_replays_previous_turn(world: World) -> None:
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         return _completion(model, {"content": f"Reply from {model}"})

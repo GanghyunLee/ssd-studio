@@ -17,6 +17,10 @@ from ssd_studio.errors import UnavailableError
 
 
 class PlannerHub(AgentHub):
+    def _auto_delegate(self) -> bool:
+        # Isolated planners keep their own tools and in-memory sessions.
+        return False
+
     def _delegation_targets(self, parent: ProviderConfig | None) -> tuple[ProviderEntry, ...]:
         return ()
 

@@ -216,9 +216,10 @@ def test_empty_file_has_no_providers() -> None:
     ("text", "message"),
     [
         ("providers: [", "YAML 문법 오류"),
-        ("- id: a\n", "`providers` 목록만"),
+        ("- id: a\n", "최상위"),
+        ("auto_delegate: 'false'\n", "`auto_delegate`"),
         ("providers: {}\n", "목록이어야"),
-        ("providers: []\nextra: 1\n", "`providers` 목록만"),
+        ("providers: []\nextra: 1\n", "최상위"),
     ],
 )
 def test_unreadable_file_is_reported_without_entries(text: str, message: str) -> None:
@@ -489,6 +490,7 @@ providers:
             },
         ],
         "config_path": str(catalog.path),
+        "auto_delegate": True,
     }
     assert os.path.isabs(body["config_path"])
 

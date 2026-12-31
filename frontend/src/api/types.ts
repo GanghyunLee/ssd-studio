@@ -576,6 +576,7 @@ export interface AgentProvider {
 
 /** `GET /api/studio/agent/providers`. */
 export interface AgentProviderCatalog {
+  auto_delegate?: boolean;
   providers: AgentProvider[];
   /** Absolute path of the `providers.yaml` the user edits. */
   config_path: string;
