@@ -889,6 +889,8 @@ describe("AgentSidebar", () => {
   it("keeps a child transcript out of both gesture directions after opening it", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/claude/api/sessions";
+    let releaseSessionList!: () => void;
+    const sessionListReady = new Promise<void>((resolve) => { releaseSessionList = resolve; });
     const { calls } = renderStudio(
       <ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>,
       { routes: {
@@ -896,7 +898,10 @@ describe("AgentSidebar", () => {
         "GET /api/studio/projects/p1/workspaces": [main],
         "GET /api/studio/agent/providers": providers,
         ...agentRoutes("w1", {
-          [`GET ${base}`]: { sessions: [{ id: "recent" }, { id: "older" }] },
+          [`GET ${base}`]: async () => {
+            await sessionListReady;
+            return { sessions: [{ id: "recent" }, { id: "older" }] };
+          },
           [`GET ${base}/recent`]: {
             id: "recent", messages: [{ id: "u", role: "user", content: "최근 요청" }],
             subagents: [{ id: "child", status: "completed", source: "delegation", label: "리뷰", turn_id: "u" }],
@@ -911,6 +916,8 @@ describe("AgentSidebar", () => {
     );
     const log = () => within(screen.getByRole("log", { name: "대화 내용" }));
     await waitFor(() => expect(screen.getByRole("textbox", { name: "메시지 입력" })).toBeEnabled());
+    await waitFor(() => expect(calls.some(({ method, path }) => method === "GET" && path === base)).toBe(true));
+    await act(async () => releaseSessionList());
     expect(swipeConversation("left")).toBe("이전 대화");
     await user.click(await log().findByText("맡기기"));
     await user.click(screen.getByRole("button", { name: "리뷰 실행 기록 열기" }));
