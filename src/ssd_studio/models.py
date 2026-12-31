@@ -168,6 +168,7 @@ class ArtifactDeployment(_Model):
     source_path: str
     target_environment: Environment
     target_path: str
+    staging_path: str | None = Field(default=None, exclude=True)
     sha256: str | None = None
     transfer: Literal["failed", "verified"] = "failed"
     execution: Literal["not_started", "starting", "running", "finished", "unknown"] = "not_started"

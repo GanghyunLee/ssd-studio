@@ -707,11 +707,11 @@ class TerminalSession:
             self._exit_code = code
         else:
             if self._deployment.execution in ("starting", "running"):
+                message = "실행 결과를 확인하지 못했습니다. 대상에서 상태를 확인하세요."
+                if self._deployment.staging_path:
+                    message += f" 배포 임시 폴더를 확인하세요. {self._deployment.staging_path}"
                 self._deployment = self._deployment.model_copy(
-                    update={
-                        "execution": "unknown",
-                        "error": "실행 결과를 확인하지 못했습니다. 대상에서 상태를 확인하세요.",
-                    }
+                    update={"execution": "unknown", "error": message}
                 )
             self._exit_code = self._deployment.exit_code
         cleared = bool(self._test_devices)

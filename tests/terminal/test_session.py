@@ -10,6 +10,7 @@ import time
 from collections.abc import AsyncIterator, Callable
 from contextlib import nullcontext
 from dataclasses import replace
+from pathlib import Path
 from typing import Any
 
 import pytest
@@ -22,6 +23,7 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.models import Environment, LaunchSpec, ShellFamily, Terminal
+from ssd_studio.services import create_services
 from ssd_studio.terminal import OutputEvent, StateEvent, Subscription, TerminalService, _output
 from ssd_studio.terminal import session as session_module
 from ssd_studio.terminal.pty import WriteGate
@@ -225,12 +227,12 @@ async def next_state(
 # ---- 생성·조회·종료 ----
 
 
-async def test_create_list_get_rename_close(fx: Fixture) -> None:
+async def test_create_list_get_rename_close(fx: Fixture, tmp_path: Path) -> None:
     first = await fx.service.create(
-        ENVIRONMENT.id, workspace_id="ws1", cwd="/work", title=" Build "
+        ENVIRONMENT.id, workspace_id="ws1", cwd=str(tmp_path), title=" Build "
     )
     second = await fx.service.create(ENVIRONMENT.id)
-    assert first.title == "Build" and first.cwd == "/work" and first.workspace_id == "ws1"
+    assert first.title == "Build" and first.cwd == str(tmp_path) and first.workspace_id == "ws1"
     assert second.title == "Fake" and second.status == "running" and second.controller == "none"
     assert [t.id for t in fx.service.list()] == [first.id, second.id]
     assert [t.id for t in fx.service.list("ws1")] == [first.id]
@@ -249,6 +251,224 @@ async def test_create_list_get_rename_close(fx: Fixture) -> None:
         fx.service.get(first.id)
     with pytest.raises(NotFoundError):
         await fx.service.close(first.id)
+
+
+async def test_worktree_removal_observes_opening_and_closing_terminals(
+    fx: Fixture, repo: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    services = create_services(repo.parent / "state")
+    services.terminals = fx.service
+    project = services.projects.register(str(repo))
+    ws = await services.projects.add_worktree(project.id, "topic", True)
+    with fx.service.reserve_removal(ws.id):
+        with pytest.raises(ConflictError):
+            await fx.service.create("fake", workspace_id=ws.id)
+        other = await fx.service.create("fake", workspace_id="other")
+        await fx.service.close(other.id)
+    entered = asyncio.Event()
+    resume = asyncio.Event()
+    spawn = fx.service._spawn
+
+    async def delayed_spawn(*args, **kwargs):
+        entered.set()
+        await resume.wait()
+        return await spawn(*args, **kwargs)
+
+    monkeypatch.setattr(fx.service, "_spawn", delayed_spawn)
+    opening = asyncio.create_task(fx.service.create("fake", workspace_id=ws.id))
+    try:
+        await entered.wait()
+        with pytest.raises(ConflictError):
+            await services.remove_worktree(project.id, ws.id, force=True)
+    finally:
+        resume.set()
+        shell = await opening
+    entered.clear()
+    resume.clear()
+    session = fx.service._session(shell.id)
+    dispose = session.dispose
+
+    async def delayed_dispose():
+        entered.set()
+        await resume.wait()
+        await dispose()
+
+    monkeypatch.setattr(session, "dispose", delayed_dispose)
+    closing = asyncio.create_task(fx.service.close(shell.id))
+    try:
+        await entered.wait()
+        with pytest.raises(ConflictError):
+            await services.remove_worktree(project.id, ws.id, force=True)
+    finally:
+        resume.set()
+        await closing
+        await services.aclose()
+
+
+@pytest.mark.parametrize("restart", [False, True, "root", "linked"])
+async def test_worktree_removal_respects_other_registered_prefix(
+    fx: Fixture, repo: Path, restart: bool | str
+) -> None:
+    services = create_services(repo.parent / "state")
+    services.terminals = fx.service
+    try:
+        project = services.projects.register(str(repo))
+        folder = repo / "sub/dir"
+        if restart == "linked":
+            link = repo.parent / "alias"
+            try:
+                link.symlink_to(repo, target_is_directory=True)
+            except OSError:
+                pytest.skip("Directory symlinks unavailable")
+            folder = link / "sub/dir"
+        nested = services.projects.register(str(folder))
+        ws = await services.projects.add_worktree(project.id, "alias", True)
+        _, alias = await services.projects.workspaces(nested.id)
+        assert alias.checkout_root_id == ws.id
+        if restart:
+            services.projects._checkout_keys.clear()
+        from_alias = restart is True
+        shell = await fx.service.create("fake", workspace_id=ws.id if from_alias else alias.id)
+        with pytest.raises(ConflictError):
+            await services.remove_worktree(
+                nested.id if from_alias else project.id,
+                alias.id if from_alias else ws.id,
+                close_terminals=True,
+            )
+        assert fx.service.get(shell.id).status == "running"
+    finally:
+        await services.aclose()
+
+
+@pytest.mark.parametrize("retarget", [False, True])
+async def test_terminal_in_direct_subfolder_link_blocks_removal(
+    fx: Fixture, repo: Path, retarget: bool
+) -> None:
+    services = create_services(repo.parent / "state")
+    services.terminals = fx.service
+    try:
+        project = services.projects.register(str(repo))
+        ws = await services.projects.add_worktree(project.id, "root-alias", True)
+        link = repo.parent / "direct"
+        try:
+            link.symlink_to(Path(ws.path) / "sub/dir", target_is_directory=True)
+        except OSError:
+            pytest.skip("Directory symlinks unavailable")
+        nested = services.projects.register(str(link))
+        [alias] = await services.projects.workspaces(nested.id)
+        await fx.service.create("fake", workspace_id=alias.id, cwd=str(link))
+        if retarget:
+            link.unlink()
+            link.symlink_to(repo / "sub/dir", target_is_directory=True)
+        with pytest.raises(ConflictError):
+            await services.remove_worktree(project.id, ws.id, force=True)
+    finally:
+        await services.aclose()
+
+
+@pytest.mark.parametrize("artifact", [False, True])
+async def test_untagged_local_terminal_protects_launch_path(
+    fx: Fixture, tmp_path: Path, artifact: bool
+) -> None:
+    (tmp_path / "child").mkdir()
+    alias = tmp_path / "child" / ".."
+    shell = await fx.service.create(
+        "fake",
+        cwd=str(alias),
+        command="tool" if artifact else None,
+        artifact_id="build" if artifact else None,
+    )
+    assert fx.specs[0].cwd == str(await asyncio.to_thread(tmp_path.resolve))
+    assert shell.cwd == str(alias)
+    with pytest.raises(ConflictError), fx.service.reserve_removal("ws", root=tmp_path):
+        pass
+    await fx.service.close(shell.id)
+
+
+@pytest.mark.parametrize("requested", ["/alias", r"\\wsl.localhost\Other\alias"])
+async def test_wsl_terminal_protects_mapped_checkout(
+    fx: Fixture, tmp_path: Path, requested: str
+) -> None:
+    environment = Environment(id="wsl:Dev", kind="wsl", label="Dev", location="wsl")
+
+    async def resolve_cwd(environment_id: str, cwd: str) -> tuple[str, str]:
+        assert (environment_id, cwd) == ("wsl:Dev", requested)
+        return "/custom/d/repo", str(tmp_path)
+
+    service = TerminalService(
+        lambda _, cwd: (environment, LaunchSpec(["wsl", cwd or ""], "posix")),
+        backend=fx,
+        resolve_wsl_cwd=resolve_cwd,
+    )
+    try:
+        shell = await service.create(environment.id, cwd=requested)
+        assert shell.cwd == requested
+        assert fx.specs[0].argv[-1] == "/custom/d/repo"
+        with pytest.raises(ConflictError), service.reserve_removal("ws", root=tmp_path):
+            pass
+    finally:
+        await service.aclose()
+
+
+async def test_repeated_cancel_during_spawn_keeps_removal_blocked(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    started = asyncio.Event()
+    release = threading.Event()
+    spawn = fx.spawn
+
+    def slow_spawn(*args):
+        fx.loop.call_soon_threadsafe(started.set)
+        release.wait(10)
+        return spawn(*args)
+
+    monkeypatch.setattr(fx, "spawn", slow_spawn)
+    opening = asyncio.create_task(fx.service.create("fake", workspace_id="busy"))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        opening.cancel()
+        await asyncio.sleep(0)
+        opening.cancel()
+        await asyncio.sleep(0)
+        with pytest.raises(ConflictError), fx.service.reserve_removal("busy"):
+            pass
+    finally:
+        release.set()
+        await asyncio.gather(opening, return_exceptions=True)
+        await fx.service.aclose()
+    assert fx.processes[0].closed
+
+
+async def test_cancelled_integration_cleanup_keeps_removal_blocked(
+    fx: Fixture, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    fx.integrate = True
+    started = asyncio.Event()
+    release = threading.Event()
+    close = FakeProcess.close
+
+    def slow_close(proc):
+        fx.loop.call_soon_threadsafe(started.set)
+        release.wait(10)
+        close(proc)
+
+    async def fallback(_session):
+        return False
+
+    monkeypatch.setattr(FakeProcess, "close", slow_close)
+    monkeypatch.setattr(session_module.TerminalSession, "wait_for_integration", fallback)
+    opening = asyncio.create_task(fx.service.create("fake", workspace_id="busy"))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        opening.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await opening
+        with pytest.raises(ConflictError), fx.service.reserve_removal("busy"):
+            pass
+    finally:
+        release.set()
+        await fx.service.aclose()
+    assert fx.processes[0].closed
 
 
 async def test_spawn_failure_and_resolve_errors(fx: Fixture) -> None:
@@ -1147,7 +1367,9 @@ async def test_artifact_terminal_runs_one_command_and_reports_its_exit_code(fx: 
         artifact_id="a1",
     )
     process = fx.processes[-1]
-    assert fx.specs[-1].argv == ["fake", "-c", "make test"] and fx.specs[-1].cwd == "/work"
+    assert terminal.cwd == "/work"
+    assert fx.specs[-1].argv == ["fake", "-c", "make test"]
+    assert fx.specs[-1].cwd == str(await asyncio.to_thread(Path("/work").resolve))
     assert terminal.artifact_id == "a1" and terminal.command == "make test"
     assert terminal.title == "smoke" and terminal.status == "running"
     subscription = fx.service.subscribe(terminal.id)

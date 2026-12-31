@@ -5,7 +5,7 @@
 
 from __future__ import annotations
 
-from contextlib import suppress
+from contextlib import ExitStack, suppress
 from dataclasses import dataclass, field
 from pathlib import Path
 from typing import TYPE_CHECKING
@@ -74,24 +74,35 @@ class StudioServices:
         셸이 폴더를 잡아 폴더가 남고, 셸은 사라진 경로에 남기 때문이다. `close_terminals`면
         그 Workspace의 터미널을 모두 닫고 진행한다.
         """
+
         # 터미널을 닫기 전에 소속·존재·main·잠김·변경 사항을 확인한다. 실패할 요청이 터미널만
         # 닫아 버리거나 다른 프로젝트의 터미널을 닫지 않게 하기 위해서다.
         # None: 이 프로젝트에서 이미 제거한 worktree(남은 터미널은 요청하면 닫는다).
-        target = await self.projects.check_worktree_removal(project_id, workspace_id, force=force)
-        sessions = self.terminals.list(workspace_id)
-        if close_terminals:
-            for terminal in sessions:
-                with suppress(NotFoundError):  # 그 사이에 닫힌 터미널
-                    await self.terminals.close(terminal.id)
-        elif target is not None:
-            running = sum(terminal.status == "running" for terminal in sessions)
-            if running:
-                raise ConflictError(
-                    f"이 Worktree에서 실행 중인 터미널이 {running}개 있다. 터미널을 닫거나 "
-                    "close_terminals=true로 다시 요청한다.",
-                    code="worktree_in_use",
-                )
-        return await self.projects.remove_worktree(project_id, workspace_id, force=force)
+        async def prepare_terminals(target: Path | None) -> None:
+            # Resolving the target first also registers subdirectory aliases.
+            reservations.enter_context(
+                self.terminals.reserve_removal(workspace_id, self.projects.checkout_key, target)
+            )
+            sessions = self.terminals.list(workspace_id)
+            if close_terminals:
+                for terminal in sessions:
+                    with suppress(NotFoundError):  # 그 사이에 닫힌 터미널
+                        await self.terminals.close(terminal.id)
+            elif target is not None:
+                running = sum(terminal.status == "running" for terminal in sessions)
+                if running:
+                    raise ConflictError(
+                        f"이 Worktree에서 실행 중인 터미널이 {running}개 있다. 터미널을 닫거나 "
+                        "close_terminals=true로 다시 요청한다.",
+                        code="worktree_in_use",
+                    )
+
+            await self.terminals.wait_for_closing(workspace_id)
+
+        with ExitStack() as reservations:
+            return await self.projects.remove_worktree(
+                project_id, workspace_id, force=force, before_remove=prepare_terminals
+            )
 
     async def aclose(self) -> None:
         """디스크 조회, 터미널, 실행 중인 명령을 정리하고 이벤트 구독을 끝낸다."""
@@ -123,6 +134,7 @@ def create_services(data_dir: Path | None = None) -> StudioServices:
         resolve_user_launch=environments.user_terminal_launch,
         resolve_command_launch=environments.command_terminal_launch,
         resolve_integration=environments.integrated_terminal_launch,
+        resolve_wsl_cwd=exec_service.resolve_wsl_cwd,
         notify=lambda: events.publish({"type": "terminals_changed"}),
         on_test_devices_cleared=lambda terminal_id, reason: events.publish(
             {"type": "test_devices_cleared", "terminal_id": terminal_id, "reason": reason}

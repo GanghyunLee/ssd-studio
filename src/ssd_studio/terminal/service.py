@@ -13,9 +13,10 @@ import asyncio
 import logging
 import re
 import secrets
-from collections.abc import Awaitable, Callable
+from collections.abc import Awaitable, Callable, Coroutine, Iterator
+from contextlib import contextmanager
 from dataclasses import replace
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import Literal
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
@@ -49,12 +50,17 @@ ClearedReason = Literal[
 ]
 # (터미널 id, 사유)
 TestDevicesCleared = Callable[[str, str], None]
+_Location = tuple[str | None, str | None]  # workspace ID and resolved local launch directory
 
 ResolveLaunch = Callable[[str, str | None], tuple[Environment, LaunchSpec]]
 ResolveUserLaunch = Callable[[str, str | None, bool], Awaitable[tuple[Environment, LaunchSpec]]]
 # (environment_id, command, cwd) → 명령 한 줄을 실행하고 끝나는 프로세스(산출물 터미널, docs 9.3)
 ResolveCommandLaunch = Callable[[str, str, str | None], tuple[Environment, LaunchSpec]]
 ResolveIntegration = Callable[[Environment, LaunchSpec, str | None, str, bool], LaunchSpec | None]
+
+
+def _resolve_local_cwd(cwd: str, strict: bool) -> str:
+    return str(Path(cwd).expanduser().resolve(strict=strict))
 
 
 def _check_size(cols: int, rows: int) -> None:
@@ -76,6 +82,7 @@ class TerminalService:
         resolve_user_launch: ResolveUserLaunch | None = None,
         resolve_command_launch: ResolveCommandLaunch | None = None,
         resolve_integration: ResolveIntegration | None = None,
+        resolve_wsl_cwd: Callable[[str, str], Awaitable[tuple[str, str]]] | None = None,
     ) -> None:
         """`resolve_launch(environment_id, cwd)`는 대화형 셸의 실행 명세를 돌려준다.
         `resolve_command_launch(environment_id, command, cwd)`는 산출물 터미널의 실행 명세다.
@@ -87,10 +94,14 @@ class TerminalService:
         self._resolve_user_launch = resolve_user_launch
         self._resolve_command_launch = resolve_command_launch
         self._resolve_integration = resolve_integration
+        self._resolve_wsl_cwd = resolve_wsl_cwd
         self._notify_callback = notify
         self._on_test_devices_cleared = on_test_devices_cleared
         self._backend = backend if backend is not None else default_backend()
         self._sessions: dict[str, TerminalSession] = {}
+        self._opening: dict[object, _Location] = {}
+        self._closing: dict[asyncio.Task[None], _Location] = {}
+        self._removing: dict[str, Callable[[_Location], bool]] = {}
         self._console_lock = asyncio.Lock()
         # 환경별 SSH 호스트 접속 설정 변경 횟수. 여는 도중에 바뀐 터미널도 `host_changed`로 연다.
         self._host_generations: dict[str, int] = {}
@@ -110,6 +121,53 @@ class TerminalService:
             raise NotFoundError(f"터미널을 찾을 수 없다: {terminal_id}", code="terminal_not_found")
         return session
 
+    @contextmanager
+    def reserve_removal(
+        self, workspace_id: str, checkout_key: Callable[[str], str] = str, root: Path | None = None
+    ) -> Iterator[None]:
+        def matches(location: _Location) -> bool:
+            other, cwd = location
+            return (other is not None and checkout_key(other) == checkout_key(workspace_id)) or (
+                cwd is not None and root is not None and Path(cwd).is_relative_to(root)
+            )
+
+        changing = (*self._opening.values(), *self._closing.values())
+        if (
+            any(matches((ws, None)) for ws in self._removing)
+            or any(matches(location) for location in changing)
+            or any(
+                t.workspace_id != workspace_id
+                and matches((t.workspace_id, t.launch_cwd))
+                and t.status == "running"
+                for t in self.list()
+            )
+        ):
+            raise ConflictError(
+                "Worktree 또는 터미널 작업이 진행 중입니다.", code="worktree_in_use"
+            )
+        self._removing[workspace_id] = matches
+        try:
+            yield
+        finally:
+            del self._removing[workspace_id]
+
+    @contextmanager
+    def _starting(self, location: _Location) -> Iterator[None]:
+        if any(matches(location) for matches in self._removing.values()):
+            raise ConflictError("Worktree를 제거하고 있습니다.", code="worktree_in_use")
+        key = object()
+        self._opening[key] = location
+        try:
+            yield
+        finally:
+            del self._opening[key]
+
+    async def wait_for_closing(self, workspace_id: str) -> None:
+        # A concurrent close may already have removed a terminal from list().
+        pending = [task for task, (ws, _) in self._closing.items() if ws == workspace_id]
+        if pending:
+            await asyncio.shield(asyncio.gather(*pending))
+
     async def create(
         self,
         environment_id: str,
@@ -122,7 +180,7 @@ class TerminalService:
         rows: int = 30,
         command: str | None = None,
         artifact_id: str | None = None,
-        deployment: tuple[ArtifactDeployment, str, LaunchSpec] | None = None,
+        deployment: tuple[ArtifactDeployment, str, LaunchSpec, str | None] | None = None,
         user_launch: bool = False,
         allow_saved_ssh_password: bool = False,
         openssh: bool = False,
@@ -137,28 +195,39 @@ class TerminalService:
         generation = self._host_generations.get(environment_id, 0)
         requested_cwd = cwd
         launch_cwd = None
-        if (
-            cwd
-            and workspace_id
-            and not environment_id.startswith("ssh:")
-            and command is None
-            and Path(cwd).is_absolute()
-        ):
+        if deployment is not None:
+            launch_cwd = deployment[3]
+        elif cwd and not environment_id.startswith("ssh:"):
+            wsl = environment_id.startswith("wsl:")
             try:
-                launch_cwd = str(await asyncio.to_thread(Path(cwd).resolve, strict=True))
+                with self._starting((workspace_id, cwd)):
+                    windows = PureWindowsPath(cwd)
+                    if wsl and (
+                        not windows.is_absolute()
+                        or windows.drive.lower().startswith(("\\\\wsl$\\", "\\\\wsl.localhost\\"))
+                    ):
+                        if self._resolve_wsl_cwd:
+                            cwd, launch_cwd = await self._resolve_wsl_cwd(environment_id, cwd)
+                    else:
+                        strict = bool(workspace_id and command is None and Path(cwd).is_absolute())
+                        launch_cwd = await asyncio.to_thread(_resolve_local_cwd, cwd, strict)
+                        cwd = launch_cwd
             except (OSError, RuntimeError, ValueError) as exc:
                 raise InvalidRequestError("터미널 시작 경로를 확인할 수 없습니다.") from exc
-            cwd = launch_cwd
+        location = (workspace_id, launch_cwd)
         terminal_deployment = None
         if deployment is not None:
-            report, marker, spec = deployment
+            report, marker, spec, _ = deployment
             terminal_deployment = (report, marker)
             environment = report.target_environment
             if environment.id != environment_id or artifact_id is None:
                 raise InvalidRequestError("배포 터미널의 환경과 산출물이 필요하다.")
         elif command is None:
             if user_launch and self._resolve_user_launch:
-                environment, spec = await self._resolve_user_launch(environment_id, cwd, openssh)
+                with self._starting(location):
+                    environment, spec = await self._resolve_user_launch(
+                        environment_id, cwd, openssh
+                    )
                 if not allow_saved_ssh_password and spec.ssh_credentials is not None:
                     spec = replace(spec, ssh_credentials=None)
             else:
@@ -167,6 +236,15 @@ class TerminalService:
             raise UnavailableError("명령 터미널을 열 수 없다", code="unsupported")
         else:
             environment, spec = self._resolve_command_launch(environment_id, command, cwd)
+        # A local launch without an explicit directory defaults to the user's home.
+        if launch_cwd is None and environment.location == "local" and spec.cwd:
+            with self._starting((workspace_id, spec.cwd)):
+                try:
+                    launch_cwd = str(await asyncio.to_thread(Path(spec.cwd).resolve))
+                except (OSError, RuntimeError, ValueError) as exc:
+                    raise InvalidRequestError("터미널 시작 경로를 확인할 수 없습니다.") from exc
+            location = (workspace_id, launch_cwd)
+            spec = replace(spec, cwd=launch_cwd)
         if connection_version is not None and environment.connection_version != connection_version:
             raise ConflictError(
                 "SSH 호스트 설정이 바뀌었습니다. PC를 다시 선택하세요.",
@@ -188,7 +266,7 @@ class TerminalService:
         async def open_session(
             launch: LaunchSpec, integration_scope: str | None
         ) -> TerminalSession:
-            proc = await self._spawn(environment, launch, cols, rows)
+            proc = await self._spawn(environment, launch, cols, rows, location)
             session = TerminalSession(
                 terminal_id=terminal_id,
                 title=title or environment.label,
@@ -211,27 +289,28 @@ class TerminalService:
             return session
 
         session: TerminalSession | None = None
-        try:
-            if integration is not None:
-                try:
-                    session = await open_session(integration, scope)
-                except UnavailableError:
-                    if self._closed:
-                        raise
+        with self._starting(location):
+            try:
+                if integration is not None:
+                    try:
+                        session = await open_session(integration, scope)
+                    except UnavailableError:
+                        if self._closed:
+                            raise
+                    if session is not None:
+                        if not await session.wait_for_integration():
+                            fallback, session = session, None
+                            await self._cleanup(location, fallback.dispose())
+                        elif command is not None:
+                            session.start_artifact()
+                if session is None:
+                    session = await open_session(spec, None)
+                if self._closed:
+                    raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
+            except BaseException:
                 if session is not None:
-                    if not await session.wait_for_integration():
-                        await session.dispose()
-                        session = None
-                    elif command is not None:
-                        session.start_artifact()
-            if session is None:
-                session = await open_session(spec, None)
-            if self._closed:
-                raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
-        except BaseException:
-            if session is not None:
-                await session.dispose()
-            raise
+                    await self._cleanup(location, session.dispose())
+                raise
         if self._host_generations.get(environment_id, 0) != generation:
             session.host_changed = True
         self._sessions[terminal_id] = session
@@ -268,30 +347,34 @@ class TerminalService:
                     )
                 return terminal
             cols, rows = 120, 30
-            proc = await self._spawn(environment, spec, cols, rows, backend=PipeBackend())
-            try:
-                if self._host_generations.get(environment.id, 0) != generation:
-                    raise ConflictError(
-                        "SSH 호스트 설정이 바뀌었습니다. 가상 머신 상태를 다시 조회하세요.",
-                        code="environment_changed",
-                    )
-                session = TerminalSession(
-                    terminal_id=secrets.token_hex(6),
-                    title=f"가상 머신 · {environment.label}",
-                    environment=environment,
-                    shell_family="posix",  # 선택한 게스트 셸. spec은 호스트의 실행 명세다.
-                    proc=proc,
-                    cols=cols,
-                    rows=rows,
-                    workspace_id=workspace_id,
-                    cwd=None,
-                    vm_id=vm_id,
-                    on_change=self._notify,
+            location = (workspace_id, None)
+            with self._starting(location):
+                proc = await self._spawn(
+                    environment, spec, cols, rows, location, backend=PipeBackend()
                 )
-                session.start()
-            except BaseException:
-                await asyncio.to_thread(proc.close)
-                raise
+                try:
+                    if self._host_generations.get(environment.id, 0) != generation:
+                        raise ConflictError(
+                            "SSH 호스트 설정이 바뀌었습니다. 가상 머신 상태를 다시 조회하세요.",
+                            code="environment_changed",
+                        )
+                    session = TerminalSession(
+                        terminal_id=secrets.token_hex(6),
+                        title=f"가상 머신 · {environment.label}",
+                        environment=environment,
+                        shell_family="posix",  # 선택한 게스트 셸. spec은 호스트의 실행 명세다.
+                        proc=proc,
+                        cols=cols,
+                        rows=rows,
+                        workspace_id=workspace_id,
+                        cwd=None,
+                        vm_id=vm_id,
+                        on_change=self._notify,
+                    )
+                    session.start()
+                except BaseException:
+                    await self._cleanup(location, asyncio.to_thread(proc.close))
+                    raise
             self._sessions[session.id] = session
             self._notify()
             return session.snapshot()
@@ -302,6 +385,7 @@ class TerminalService:
         spec: LaunchSpec,
         cols: int,
         rows: int,
+        location: _Location,
         *,
         backend: PtyBackend | None = None,
     ) -> PtyProcess:
@@ -315,19 +399,22 @@ class TerminalService:
             # ConPTY 생성과 프로세스 시작은 수십 ms 이상 걸릴 수 있다.
             proc = await asyncio.shield(spawn)
         except asyncio.CancelledError:
-            try:
-                proc = await spawn
-            except OSError:
-                pass
-            else:
-                await asyncio.to_thread(proc.close)
+
+            async def reap() -> None:
+                try:
+                    pending = await spawn
+                except OSError:
+                    return
+                await asyncio.to_thread(pending.close)
+
+            await self._cleanup(location, reap())
             raise
         except OSError as exc:
             raise UnavailableError(
                 f"{environment.label} 터미널을 시작할 수 없다: {exc}", code="spawn_failed"
             ) from exc
         if self._closed:
-            await asyncio.to_thread(proc.close)
+            await self._cleanup(location, asyncio.to_thread(proc.close))
             raise UnavailableError("터미널 서비스가 종료됐다", code="service_closed")
         return proc
 
@@ -372,9 +459,17 @@ class TerminalService:
         session = self._session(terminal_id)
         del self._sessions[terminal_id]
         try:
-            await session.dispose()
+            await self._cleanup(
+                (session.workspace_id, session.snapshot().launch_cwd), session.dispose()
+            )
         finally:
             self._notify()
+
+    async def _cleanup(self, location: _Location, work: Coroutine[object, object, None]) -> None:
+        closing = asyncio.create_task(work)
+        self._closing[closing] = location
+        closing.add_done_callback(self._closing.pop)
+        await asyncio.shield(closing)
 
     # ---- 허용 디스크 지정 (docs 7) ----
     # 메모리에만 둔다. 키는 터미널 id(세션)다. 셸이 끝나거나 터미널을 닫거나 서버가 다시 시작하면
@@ -556,10 +651,10 @@ class TerminalService:
         async with self._console_lock:
             sessions = list(self._sessions.values())
             self._sessions.clear()
-        if not sessions:
+        if not sessions and not self._closing:
             return
         results = await asyncio.gather(
-            *(session.dispose() for session in sessions), return_exceptions=True
+            *(session.dispose() for session in sessions), *self._closing, return_exceptions=True
         )
         for result in results:
             if isinstance(result, Exception):

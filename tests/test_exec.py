@@ -13,6 +13,7 @@ from pathlib import Path
 import pytest
 
 from ssd_studio.errors import InvalidRequestError, NotFoundError
+from ssd_studio.models import ExecResult, LaunchSpec
 from ssd_studio.services._proc import NO_WINDOW, child_env, decode_output
 from ssd_studio.services.environments import EnvironmentService
 from ssd_studio.services.exec import ExecService
@@ -24,6 +25,31 @@ KOREAN = "한글 출력 테스트"
 @pytest.fixture
 def executor(environments: EnvironmentService) -> ExecService:
     return ExecService(environments)
+
+
+async def test_wsl_directory_uses_selected_mount_mapping(
+    executor: ExecService, environments: EnvironmentService, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    def deploy(environment_id, command):
+        assert environment_id == "wsl:Dev"
+        assert "cd -P -- '/alias $(test)'" in command
+        assert "wslpath -a -w" in command
+        return None, LaunchSpec(["probe"], "posix")
+
+    result = ExecResult(exit_code=0, stdout="/vol/d/repo\nD:\\repo\n", stderr="", duration_ms=1)
+
+    async def run(spec, **kwargs):
+        assert spec.argv == ["probe"]
+        assert kwargs["timeout"] == 15
+        return result
+
+    monkeypatch.setattr(environments, "deployment_launch", deploy)
+    monkeypatch.setattr(executor, "run_spec", run)
+    for cwd in ("/alias $(test)", r"\\wsl$\Other\alias $(test)"):
+        assert await executor.resolve_wsl_cwd("wsl:Dev", cwd) == ("/vol/d/repo", r"D:\repo")
+    result.truncated = True
+    with pytest.raises(InvalidRequestError):
+        await executor.resolve_wsl_cwd("wsl:Dev", "/alias $(test)")
 
 
 def test_decode_output_handles_oem_code_page() -> None:

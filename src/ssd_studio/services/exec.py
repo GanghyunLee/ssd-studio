@@ -13,7 +13,7 @@ import sys
 import time
 from collections.abc import AsyncIterator
 from contextlib import asynccontextmanager
-from pathlib import Path
+from pathlib import Path, PureWindowsPath
 from typing import TYPE_CHECKING, Any, BinaryIO
 
 if TYPE_CHECKING:
@@ -23,6 +23,7 @@ from ssd_studio.errors import InvalidRequestError, UnavailableError
 from ssd_studio.models import ExecResult, LaunchSpec
 from ssd_studio.services._proc import TREE_SPAWN_FLAGS, ProcessTree, child_env, decode_output
 from ssd_studio.services.environments import EnvironmentService
+from ssd_studio.services.shell import quote_posix_path, to_wsl_path
 from ssd_studio.services.workspace_files import open_workspace_binary
 
 DEFAULT_TIMEOUT = 120.0
@@ -110,6 +111,29 @@ class ExecService:
         workspace, relative_path = stdin_file
         with open_workspace_binary(Path(workspace), relative_path) as source:
             return await self.run_spec(spec, timeout=timeout, stdin=source)
+
+    async def resolve_wsl_cwd(self, environment_id: str, cwd: str) -> tuple[str, str]:
+        if cwd.startswith(("\\\\", "//")):
+            # Match the terminal launcher, which uses the selected distro.
+            cwd = to_wsl_path(cwd)
+        if not environment_id.startswith("wsl:") or not (cwd == "~" or cwd.startswith(("/", "~/"))):
+            raise InvalidRequestError("WSL 작업 디렉터리는 절대 경로여야 한다.")
+        _, probe = self._environments.deployment_launch(
+            environment_id,
+            f'cd -P -- {quote_posix_path(cwd)} && pwd -P && wslpath -a -w "$(pwd -P)"',
+        )
+        result = await self.run_spec(probe, timeout=15)
+        paths = result.stdout.splitlines()
+        if (
+            result.exit_code != 0
+            or result.truncated
+            or len(paths) != 2
+            or not paths[0].startswith("/")
+            or not PureWindowsPath(paths[1]).is_absolute()
+            or "\x00" in result.stdout
+        ):
+            raise InvalidRequestError("선택한 WSL 배포판에서 작업 디렉터리를 확인하지 못했습니다.")
+        return paths[0], paths[1]
 
     async def run_spec(
         self,

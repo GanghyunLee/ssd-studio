@@ -91,7 +91,37 @@ Agent Tool ───────────┘            (StudioServices)
 
 ### 3.2 Service API
 
-`StudioServices` 컨테이너가 아래 서비스를 묶는다.
+`StudioServices` 컨테이너가 아래 서비스를 묶는다. `ProjectService.git_write`는 Git Studio 변경과
+연결된 Worktree의 생성·제거를 직렬화한다. 제거 전 검사와 실제 제거 모두 [복구 자료](architecture-git.md#병합)를 확인한다.
+체크아웃 확인과 제거 전 검사는 `_checkout.read_git_marker`로 열기 전후의 파일 식별자가 같은 일반 파일만 읽는다.
+복구 자료 검사는 기존 체크아웃 확인 프로세스의 `backups` 작업으로 실행한다. 시간 초과, 중복 등록, 검사 실패 시 제거를 중단한다.
+생성·제거 대상 조회와 실행에는 Git 검토 명령과 동일하게 상속한 `GIT_*` 환경 변수를 제외한다.
+제거는 대상 Workspace만 조회한다. `ProjectService.remove_worktree`는 Worktree의 `index.lock`과
+Studio 잠금을 잡고 등록과 복구 자료를 확인한 뒤 `before_remove` 콜백에 제거할 체크아웃 루트(이미 제거했으면 `None`)를 전달한다.
+콜백이 끝나면 복구 자료를 다시 확인하며 Git이 종료될 때까지 잠금을 유지한다.
+중첩 Worktree 생성·제거도 대상 경로와 Git 관리 디렉터리를 포함하는 연결된 Worktree의 Studio 잠금을 잡는다.
+생성과 제거는 공용 Git 디렉터리의 `ssd-worktree-add.lock`으로 직렬화한다. 제거 전 검사의 등록 경로와
+`gitdir` 파일 식별자를 터미널 정리 후에도 확인한다.
+같은 서버에서 `TerminalService.reserve_removal`은 대상 Workspace의 터미널이 시작·종료 중이면 제거를 거부한다.
+제거가 끝날 때까지 같은 체크아웃의 새 셸과 콘솔 시작을 거부한다. `ProjectService.checkout_key`는
+하위 폴더로 조회한 Workspace ID를 해당 체크아웃 루트 ID와 연결한다. 다른 등록 경로의 실행 중 터미널은
+자동 종료하지 않고 제거를 거부한다. 로컬 셸을 시작할 때 확인한 실제 경로도 비교해
+링크 대상이 달라지거나 중첩 Worktree에 셸이 있어도 보호한다. 셸과 산출물 명령은 이 실제 경로로
+시작하며 요청 경로는 터미널 정보에 따로 유지한다. WSL의 리눅스 경로는 조합 계층이 제공하는
+`resolve_wsl_cwd`로 해당 배포판의 물리 경로와 Windows 경로를 확인해 각각 실행과 제거 검사에 쓴다.
+WSL 배포도 업로드 전에 `ExecService.resolve_wsl_cwd`로 대상 폴더를 확인하고 실행 명세와 함께
+해당 Windows 경로를 `TerminalService.create`의 내부 배포 인수에 전달한다. SSH는 로컬 경로를 쓰지 않는다.
+업로드 후 실행되지 않았음이 확인되면 임시 파일 정리를 시도한다. SSH 채널 개설 중 연결 종료 등으로
+실행 여부를 확인할 수 없으면 자동으로 지우지 않고 `unknown` 오류에 대상 임시 경로를 안내한다.
+이 경로는 배포 객체 내부에서만 보관하고 별도 API 필드로 보내지 않는다.
+터미널 시작을 취소해도 진행 중인 PTY 종료 작업을 계속 추적한다.
+Studio의 기존 저장소 변경과 Worktree 제거는 Git 관리 디렉터리의 `ssd-studio-write.lock`을 공유한다.
+별도 등록한 서브모듈도 Git이 알려 주는 상위 저장소들까지 잠근다. 외부 체크아웃도 실제 Git 관리 디렉터리가
+들어 있는 연결된 Worktree까지 잠근다. 경합하면 기다리지 않고 변경 요청을 거부한다.
+gitlink가 사라진 뒤에도 작업 폴더를 포함하는 연결된 Worktree는 등록 연결을 확인해 잠근다.
+제거 중 `.git`이 먼저 사라져도 하위 저장소에서 Studio 쓰기를 시작하지 않도록 작업 폴더 옆에
+`.<폴더 이름>.ssd-studio-removing`을 배타적으로 만들고 Git이 종료될 때까지 유지한다.
+상위 등록을 찾지 못하면 탐색이 끝난 뒤에도 제거 잠금을 확인한다. 초기화와 복제도 같은 검사를 통과해야 한다.
 
 | 서비스 | 책임 |
 |---|---|

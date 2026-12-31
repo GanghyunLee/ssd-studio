@@ -87,7 +87,8 @@ exit "$code"
 
 _CLEANUP = """
 cd -P -- "$1" || exit 1
-if [ -d "$2" ]; then rm -f -- "$2/file"; rmdir -- "$2"; fi
+[ -d "$2" ] || exit 1
+rm -f -- "$2/file" && rmdir -- "$2"
 """
 
 
@@ -148,14 +149,25 @@ class DeploymentService:
         )
         source_path = await self._source_path(artifact, workspace_path)
         path = await self._target_path(environment_id, path)
-        nonce = secrets.token_hex(16)
-        target = DeploymentTarget(path, f"./.ssd-studio-{nonce}", f"SSD_DEPLOY_{nonce}")
         report = ArtifactDeployment(
             source_workspace_id=workspace_id,
             source_path=str(source_path),
             target_environment=environment,
             target_path=path,
         )
+        nonce = secrets.token_hex(16)
+        destination = path
+        launch_cwd = None
+        if environment.kind == "wsl":
+            try:
+                physical, launch_cwd = await self._exec.resolve_wsl_cwd(
+                    environment_id, posixpath.dirname(path)
+                )
+            except (InvalidRequestError, UnavailableError) as exc:
+                report.error = exc.message
+                return DeploymentResult(deployment=report)
+            destination = posixpath.join(physical, posixpath.basename(path))
+        target = DeploymentTarget(destination, f"./.ssd-studio-{nonce}", f"SSD_DEPLOY_{nonce}")
         try:
             with _open_source(source_path) as stream:
                 checksum = await asyncio.to_thread(_hash_source, stream)
@@ -209,6 +221,15 @@ class DeploymentService:
             report.error = _transfer_error(result, environment.kind == "ssh", target.marker)
             return DeploymentResult(deployment=report)
 
+        stage = posixpath.join(posixpath.dirname(destination), target.stage)
+        report.staging_path = stage
+
+        async def cleanup_notice() -> str:
+            with suppress(UnavailableError):
+                if (await self._exec.run_spec(cleanup, timeout=15)).exit_code == 0:
+                    return ""
+            return f" 배포 임시 폴더를 확인하세요. {stage}"
+
         report.transfer = "verified"
         report.execution = "starting"
         try:
@@ -221,17 +242,21 @@ class DeploymentService:
                 rows=rows,
                 command=join_command("posix", path, artifact.args),
                 artifact_id=artifact.id,
-                deployment=(report, target.marker, run),
+                deployment=(report, target.marker, run, launch_cwd),
             )
+        except ConflictError as exc:
+            if exc.code == "worktree_in_use" and (notice := await cleanup_notice()):
+                raise ConflictError(exc.message + notice, code=exc.code) from exc
+            raise
         except UnavailableError as exc:
             if exc.code == "service_closed":
                 report.execution = "unknown"
-                report.error = "터미널 서비스가 종료됐습니다. 대상에서 실행 상태를 확인하세요."
+                report.error = (
+                    f"터미널 서비스가 종료됐습니다. 실행 상태와 임시 폴더를 확인하세요. {stage}"
+                )
             else:
-                with suppress(UnavailableError):
-                    await self._exec.run_spec(cleanup, timeout=15)
                 report.execution = "not_started"
-                report.error = "실행 터미널을 시작하지 못했습니다."
+                report.error = "실행 터미널을 시작하지 못했습니다." + await cleanup_notice()
             return DeploymentResult(deployment=report)
         return DeploymentResult(deployment=terminal.deployment or report, terminal=terminal)
 

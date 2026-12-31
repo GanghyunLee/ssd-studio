@@ -216,6 +216,16 @@ def test_worktrees(make_studio, repo: Path) -> None:
     assert any(t["id"] == terminal["id"] for t in client.get(f"{API}/terminals").json())
     untracked.unlink()
 
+    root = Path(workspace["path"])
+    admin = root / (root / ".git").read_text(encoding="utf-8").strip().removeprefix("gitdir: ")
+    for name in ("index.lock", "ssd-studio-write.lock"):
+        lock = admin / name
+        lock.touch(exist_ok=False)
+        busy = client.delete(f"{base}/worktrees/{workspace['id']}?close_terminals=true")
+        assert busy.status_code == 409
+        assert any(t["id"] == terminal["id"] for t in client.get(f"{API}/terminals").json())
+        lock.unlink()
+
     removed = client.delete(f"{base}/worktrees/{workspace['id']}?close_terminals=true")
     assert removed.status_code == 200, removed.text
     assert removed.json() == {"removed": True, "already_removed": False, "leftover_path": None}
