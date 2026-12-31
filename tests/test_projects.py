@@ -7,10 +7,12 @@ import shutil
 import subprocess
 import sys
 import threading
+from contextlib import nullcontext
 from pathlib import Path
 
 import pytest
 
+from ssd_studio import _checkout
 from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.models import Artifact
 from ssd_studio.services import create_services
@@ -175,6 +177,482 @@ async def test_add_and_remove_worktree(
     assert removal == WorktreeRemoval(removed=True, already_removed=False, leftover_path=None)
     assert not expected.exists()
     assert len(await projects.workspaces(project.id)) == 1
+
+
+def test_separate_gitdir_prefers_canonical_head(tmp_path: Path, monkeypatch) -> None:
+    admin = tmp_path / "admin"
+    admin.mkdir()
+    (admin / "HEAD").write_bytes(b"ref: refs/heads/main\n")
+    (admin / "commondir").write_bytes(b"../common\n")
+    backup = admin / "ssd-reset-original"
+    backup.write_bytes(b"backup")
+    # Supply the shadow entry last even on a case-insensitive test volume.
+    shadow = tmp_path / "other"
+    shadow.mkdir()
+    (shadow / "head").write_bytes(b"ordinary file")
+    with os.scandir(admin) as markers, os.scandir(shadow) as extra:
+        entries = [*markers, *extra]
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", lambda path: nullcontext(entries))
+        assert _checkout._nested_backup(admin, metadata=False) == str(backup)
+
+
+@pytest.mark.parametrize("value", ["a" * 40, "ref: refs/store"])
+def test_commondir_ref_shape_does_not_hide_existing_directory(
+    tmp_path: Path, monkeypatch, value: str
+) -> None:
+    folder = tmp_path / "refs" / "group"
+    folder.mkdir(parents=True)
+    common = folder / "commondir"
+    common.write_bytes(value.encode() + b"\n")
+    # POSIX permits a colon in a directory name. Simulate it on Windows too.
+    with monkeypatch.context() as patch:
+        store = folder / value
+        patch.setattr(Path, "is_dir", lambda path: path in (store, store / "objects/pack"))
+        assert not _checkout._common_ref(common)
+
+
+def test_case_variant_cannot_redirect_nested_store(tmp_path: Path, monkeypatch) -> None:
+    admin = tmp_path / "admin"
+    (admin / "refs").mkdir(parents=True)
+    (admin / "objects").mkdir()
+    (admin / "HEAD").write_bytes(b"ref: refs/heads/main\n")
+    (admin / "packed-refs").touch()
+    shadow = tmp_path / "other"
+    shadow.mkdir()
+    (shadow / "COMMONDIR").write_bytes(b"..\n")
+    scan = os.scandir
+    with scan(admin) as markers, scan(shadow) as extra:
+        entries = [*markers, *extra]
+    stores = []
+    with monkeypatch.context() as patch:
+        patch.setattr(os, "scandir", lambda p: nullcontext(entries) if p == admin else scan(p))
+        _checkout._nested_backup(admin, metadata=False, stores=stores, boundaries=(admin,))
+    assert stores == [str(admin)]
+
+
+@pytest.mark.parametrize("preflight", [True, False])
+@pytest.mark.parametrize("location", ["admin", "module", "embedded", "separate", "hex", "damaged"])
+async def test_removal_preserves_worktree_recovery_data(
+    projects: ProjectService, repo: Path, run_git, preflight: bool, location: str
+) -> None:
+    project = projects.register(str(repo))
+    created = await projects.add_worktree(project.id, "recovery", new_branch=True)
+    root = Path(created.path)
+    metadata = Path(run_git(root, "rev-parse", "--absolute-git-dir").strip())
+    if location in ("hex", "damaged"):
+        metadata = root / "private/refs/group"
+        metadata.parent.mkdir(parents=True)
+        run_git(root, "init", "--separate-git-dir", str(metadata), "lib")
+        shared = metadata / ("a" * 40)
+        shared.mkdir()
+        for item in ("refs", "objects"):
+            (metadata / item).rename(shared / item)
+        (metadata / "commondir").write_bytes(shared.name.encode() + b"\n")
+        assert run_git(root / "lib", "rev-parse", "--git-common-dir").strip()
+        if location == "damaged":
+            (shared / "objects").rename(shared / "displaced-objects")
+    elif location == "separate":
+        metadata = root / "private"
+        run_git(root, "init", "--separate-git-dir", str(metadata), "lib")
+        if (metadata / "head").exists():
+            (metadata / "HEAD").rename(metadata / "head")
+    elif location != "admin":
+        metadata = metadata / "modules/lib/child" if location == "module" else root / "lib/.git"
+        run_git(root, "init", "--bare", str(metadata))
+    backup = metadata / "ssd-merge-index-retained"
+    backup.write_bytes(b"result")
+    remove = projects.check_worktree_removal if preflight else projects.remove_worktree
+    with pytest.raises(ConflictError, match="ssd-merge-index-retained"):
+        await remove(project.id, created.id, force=True)
+    assert backup.read_bytes() == b"result"
+    assert await asyncio.to_thread(root.is_dir)
+
+
+@pytest.mark.parametrize(
+    "backend",
+    ["loose", "packed", "reftable", "refs", "logs", "objects", "spaces", "shared", "self"],
+)
+async def test_removal_preserves_nested_reset_refs(
+    projects: ProjectService, repo: Path, run_git, backend: str
+) -> None:
+    project = projects.register(str(repo))
+    ws = await projects.add_worktree(project.id, "nested-ref", True)
+    child = Path(ws.path) / "child"
+    if backend in ("refs", "logs", "objects"):
+        admin = Path(run_git(Path(ws.path), "rev-parse", "--absolute-git-dir").strip())
+        child = admin / backend / "nested"
+    run_git(repo, "clone", str(repo), str(child))
+    if backend == "reftable":
+        if "refs" not in run_git(child, "--list-cmds=builtins").splitlines():
+            pytest.skip("Git does not provide git refs migrate")
+        run_git(child, "refs", "migrate", "--ref-format=reftable")
+    name = "refs/ssd-studio/reset-recovery/retained"
+    run_git(child, "update-ref", name, "HEAD")
+    metadata = child / ".git"
+    if backend == "spaces":
+        (metadata / "HEAD").write_bytes(
+            run_git(child, "rev-parse", "HEAD").strip().encode() + b" \t\n"
+        )
+    if backend == "self":
+        (metadata / "commondir").write_bytes(b".\n")
+    if backend == "shared":
+        shared = child / "shared"
+        shared.mkdir()
+        for item in ("refs", "objects"):
+            (metadata / item).rename(shared / item)
+        (metadata / "commondir").write_bytes(b"../shared\n")
+    if backend == "packed":
+        run_git(child, "pack-refs", "--all")
+    with pytest.raises(ConflictError, match="reset-recovery"):
+        await projects.remove_worktree(project.id, ws.id, force=True)
+    assert run_git(child, "rev-parse", name) == run_git(child, "rev-parse", "HEAD")
+
+
+def test_removal_starts_while_child_probes_parent(tmp_path: Path, monkeypatch) -> None:
+    root = tmp_path / "parent"
+    child = root / "child"
+    child.mkdir(parents=True)
+    read_marker = _checkout.read_git_marker
+
+    def remove_before_read(path: Path):
+        if path == root / ".git":
+            _checkout.removal_lock(root).touch()
+        return read_marker(path)
+
+    monkeypatch.setattr(_checkout, "read_git_marker", remove_before_read)
+    assert _checkout._containing_worktree(child) == "removing"
+
+
+def test_removal_preserves_gitdir_with_linked_object_store(tmp_path: Path) -> None:
+    gitdir = tmp_path / "separate"
+    gitdir.mkdir()
+    (gitdir / "HEAD").write_bytes(b"ref: refs/heads/main\n")
+    (gitdir / "ssd-reset-index-retained").write_bytes(b"backup")
+    store = tmp_path / "store"
+    store.mkdir()
+    try:
+        (gitdir / "objects").symlink_to(store, target_is_directory=True)
+    except OSError:
+        pytest.skip("Directory symlinks unavailable")
+    assert _checkout._nested_backup(gitdir, metadata=False).endswith("ssd-reset-index-retained")
+
+
+def test_removal_rejects_replaced_worktree_backlink(tmp_path: Path, monkeypatch) -> None:
+    admin = tmp_path / "worktrees/topic"
+    admin.mkdir(parents=True)
+    backlink = admin / "gitdir"
+    backlink.write_bytes(b"unrelated")
+    target = tmp_path / "checkout"
+    other = tmp_path / "other"
+    other.write_bytes(os.fsencode(target / ".git"))
+    lstat = Path.lstat
+
+    def replace_after_stat(path: Path):
+        info = lstat(path)
+        if path == backlink and other.exists():
+            other.replace(backlink)
+        return info
+
+    monkeypatch.setattr(Path, "lstat", replace_after_stat)
+    with pytest.raises(ValueError, match="Missing worktree registration"):
+        _checkout._worktree_backup(tmp_path, target)
+
+
+@pytest.mark.parametrize("case", ["duplicate", "environment", "timeout"])
+async def test_removal_checks_registered_admin_in_bounded_probe(
+    projects: ProjectService, repo: Path, run_git, monkeypatch, case: str
+) -> None:
+    project = projects.register(str(repo))
+    created = await projects.add_worktree(project.id, "probe", new_branch=True)
+    root = Path(created.path)
+    admin = Path(run_git(root, "rev-parse", "--absolute-git-dir").strip())
+    if case == "environment":
+        monkeypatch.setenv("GIT_COMMON_DIR", str(repo / "absent"))
+        assert await projects.check_worktree_removal(project.id, created.id)
+        await projects.remove_worktree(project.id, created.id)
+        assert not await asyncio.to_thread(root.exists)
+        return
+    if case == "duplicate":
+        shutil.copytree(admin, admin.with_name("duplicate"))
+    else:
+        probe = projects._checkout_io
+
+        async def timeout_backups(*args):
+            if args[0] == "backups":
+                monkeypatch.setattr(projects_module, "_CHECKOUT_GIT_TIMEOUT", 0)
+            return await probe(*args)
+
+        monkeypatch.setattr(projects, "_checkout_io", timeout_backups)
+    with pytest.raises(ConflictError):
+        await projects.check_worktree_removal(project.id, created.id, force=True)
+    assert not projects.git_write.locked()
+    assert await asyncio.to_thread(root.exists)
+
+
+async def test_worktree_removal_observes_other_process_index_lock(
+    projects: ProjectService, repo: Path, run_git
+) -> None:
+    project = projects.register(str(repo))
+    created = await projects.add_worktree(project.id, "guard", new_branch=True)
+    root = Path(created.path)
+    admin = Path(run_git(root, "rev-parse", "--absolute-git-dir").strip())
+    lock = admin / "index.lock"
+    lock.write_bytes(b"other writer")
+    with pytest.raises(ConflictError):
+        await projects.remove_worktree(project.id, created.id, force=True)
+    assert lock.read_bytes() == b"other writer"
+
+
+async def test_worktree_creation_observes_common_lock(projects: ProjectService, repo: Path) -> None:
+    project = projects.register(str(repo))
+    existing = await projects.add_worktree(project.id, "existing", True)
+    lock = repo / ".git/ssd-worktree-add.lock"
+    lock.touch()
+    with pytest.raises(ConflictError):
+        await projects.add_worktree(project.id, "busy", True)
+    assert lock.exists()
+    with pytest.raises(ConflictError):
+        await projects.remove_worktree(project.id, existing.id, force=True)
+
+
+async def test_removal_rechecks_identity_after_prefix_probe(
+    projects: ProjectService, repo: Path, run_git, monkeypatch
+) -> None:
+    project = projects.register(str(repo / "sub/dir"))
+    ws = await projects.add_worktree(project.id, "prefix", True)
+    root = Path(ws.path).parent.parent
+    probe = projects._run_checkout_probe
+
+    async def replace_during_probe(*args):
+        if args[0] == "path":
+            run_git(repo, "worktree", "remove", "--force", str(root))
+            run_git(repo, "worktree", "add", str(root), "prefix")
+        return await probe(*args)
+
+    monkeypatch.setattr(projects, "_run_checkout_probe", replace_during_probe)
+    with pytest.raises(ConflictError):
+        await projects.remove_worktree(project.id, ws.id, force=True)
+    assert (root / ".git").is_file()
+
+
+@pytest.mark.parametrize("recovery", [False, True])
+def test_standalone_packed_refs_fixture(tmp_path: Path, recovery: bool):
+    packed = tmp_path / "packed-refs"
+    data = b"# pack-refs with: peeled\n" + (b"1" * 40 + b" refs/heads/topic\n") * 1500
+    data += b"x" * 65_536 + b"2" * 40 + b" refs/ssd-studio/reset-recovery/continuation\n"
+    if recovery:
+        data += b"2" * 40 + b" refs/ssd-studio/reset-recovery/retained\n"
+    packed.write_bytes(data)
+    assert bool(_checkout._nested_backup(tmp_path, metadata=False)) == recovery
+
+
+def test_packed_link_under_refs_preserves_recovery(tmp_path: Path) -> None:
+    admin = tmp_path / "refs/group"
+    storage = admin / "refs/.storage/data"
+    storage.parent.mkdir(parents=True)
+    storage.write_bytes(b"2" * 40 + b" refs/ssd-studio/reset-recovery/retained\n")
+    try:
+        (admin / "packed-refs").symlink_to("refs/.storage/data")
+    except OSError:
+        pytest.skip("Symlinks unavailable")
+    assert _checkout._nested_backup(tmp_path, metadata=False)
+
+
+@pytest.mark.parametrize("packed", [False, True, "index", "linked", "packed-only"])
+async def test_removal_preserves_headless_common_store(
+    projects: ProjectService, repo: Path, run_git, packed: bool | str
+) -> None:
+    project = projects.register(str(repo))
+    ws = await projects.add_worktree(project.id, "store", True)
+    store = Path(ws.path) / "shared"
+    if packed == "linked":
+        run_git(repo, "clone", str(repo), str(store))
+        child = repo.parent / "linked-child"
+        run_git(store, "worktree", "add", "-b", "inner", str(child))
+        store = Path(run_git(child, "rev-parse", "--absolute-git-dir").strip())
+        (store / "ssd-merge-index-retained").write_bytes(b"recover")
+    elif packed == "index":
+        run_git(repo, "init", "--bare", str(store))
+        (store / "ssd-merge-index-retained").write_bytes(b"recover")
+    else:
+        run_git(repo, "clone", "--bare", str(repo), str(store))
+        run_git(store, "update-ref", "refs/ssd-studio/reset-recovery/keep", "HEAD")
+    if packed is True or packed == "packed-only":
+        run_git(store, "pack-refs", "--all")
+    if packed == "packed-only":
+        (store / "commondir").write_bytes(b".\n")
+        (store / "refs").rename(store / "displaced-refs")
+    (store / "HEAD").unlink()
+    with pytest.raises(ConflictError):
+        await projects.remove_worktree(project.id, ws.id, force=True)
+    assert store.is_dir()
+
+
+@pytest.mark.parametrize("timing", ["selected", "status"])
+async def test_direct_removal_rechecks_identity_after_status(
+    projects: ProjectService, repo: Path, run_git, monkeypatch, timing: str
+) -> None:
+    project = projects.register(str(repo))
+    ws = await projects.add_worktree(project.id, "changed", True)
+    method = "_workspace_pairs" if timing == "selected" else "_run_git"
+    run = getattr(projects, method)
+
+    async def replace_after_status(cwd, *args, **kwargs):
+        result = await run(cwd, *args, **kwargs)
+        if timing == "selected" or args[0] == "status":
+            run_git(repo, "worktree", "remove", "--force", ws.path)
+            run_git(repo, "worktree", "add", ws.path, "changed")
+        return result
+
+    monkeypatch.setattr(projects, method, replace_after_status)
+    with pytest.raises(ConflictError):
+        await projects.remove_worktree(project.id, ws.id)
+    assert (Path(ws.path) / ".git").is_file()
+
+
+@pytest.mark.parametrize("during_refs", [False, True])
+async def test_removal_rechecks_registration_after_terminal_cleanup(
+    projects: ProjectService, repo: Path, run_git, during_refs: bool, monkeypatch
+) -> None:
+    project = projects.register(str(repo))
+    ws = await projects.add_worktree(project.id, "replace", True)
+
+    async def replace(_workspace):
+        run_git(repo, "worktree", "remove", "--force", ws.path)
+        run_git(repo, "worktree", "add", ws.path, "replace")
+
+    if during_refs:
+        run_git(repo, "clone", str(repo), str(Path(ws.path) / "child"))
+        review = projects.run_review_git
+
+        async def replace_after_query(root, *args, **kwargs):
+            result = await review(root, *args, **kwargs)
+            if "for-each-ref" in args:
+                await replace(ws)
+            return result
+
+        monkeypatch.setattr(projects, "run_review_git", replace_after_query)
+    with pytest.raises(ConflictError):
+        await projects.remove_worktree(
+            project.id, ws.id, force=True, before_remove=None if during_refs else replace
+        )
+    assert (Path(ws.path) / ".git").is_file()
+
+
+@pytest.mark.parametrize("action", ["add", "remove"])
+async def test_nested_worktree_observes_parent_writer(
+    projects: ProjectService, repo: Path, run_git, action: str
+) -> None:
+    project = projects.register(str(repo))
+    parent = await projects.add_worktree(project.id, "parent", True)
+    root = Path(parent.path)
+    target = root / "nested"
+    admin = Path(run_git(root, "rev-parse", "--absolute-git-dir").strip())
+    child = (
+        await projects.add_worktree(project.id, "child", True, path=str(target))
+        if action == "remove"
+        else None
+    )
+    lock = admin / "ssd-studio-write.lock"
+    lock.write_bytes(b"other writer")
+    with pytest.raises(ConflictError):
+        if child is not None:
+            await projects.remove_worktree(project.id, child.id, force=True)
+        else:
+            await projects.add_worktree(project.id, "child", True, path=str(target))
+    assert lock.read_bytes() == b"other writer"
+    assert target.exists() == (action == "remove")
+
+
+async def test_worktree_removal_skips_sibling_paths(
+    projects: ProjectService, repo: Path, run_git, monkeypatch
+) -> None:
+    await asyncio.to_thread((repo / "folder").mkdir)
+    project = projects.register(str(repo / "folder"))
+    created = await projects.add_worktree(project.id, "selected", new_branch=True)
+    await projects.add_worktree(project.id, "sibling", new_branch=True)
+    probe = projects_module.probe_workspace_path
+
+    def reject_sibling(root: str, prefix: str):
+        assert not root.endswith("sibling")
+        return probe(root, prefix)
+
+    monkeypatch.setattr(projects_module, "probe_workspace_path", reject_sibling)
+    assert await projects.check_worktree_removal(project.id, created.id, force=True)
+
+
+async def test_worktree_removal_ignores_surviving_common_refs(
+    projects: ProjectService, repo: Path, run_git
+) -> None:
+    project = projects.register(str(repo))
+    ws = await projects.add_worktree(project.id, "local", True)
+    admin = Path(run_git(Path(ws.path), "rev-parse", "--absolute-git-dir").strip())
+    for name in ("refs", "objects"):
+        run_git(repo, "init", "--bare", str(admin / name / "nested"))
+    run_git(repo, "update-ref", "refs/ssd-studio/reset-recovery/retained", "HEAD")
+    assert await projects.check_worktree_removal(project.id, ws.id, force=True)
+
+
+async def test_worktree_removal_allows_similar_ref_and_module_names(
+    projects: ProjectService, repo: Path, run_git
+) -> None:
+    project = projects.register(str(repo))
+    created = await projects.add_worktree(project.id, "normal", new_branch=True)
+    root = Path(created.path)
+    metadata = Path(run_git(root, "rev-parse", "--absolute-git-dir").strip())
+    module = metadata / "modules/ssd-git-tools"
+    data = root / "data"
+    (data / "objects").mkdir(parents=True)
+    (data / "refs").mkdir()
+    (data / "HEAD").write_bytes(b"ordinary data")
+    run_git(root, "init", "--bare", str(module))
+    run_git(root, "branch", "ssd-merge-fix")
+    run_git(root, "push", str(module), "ssd-merge-fix")
+    for name in ("HEAD", "objects/topic", "ssd-merge-fix", "commondir", "gitdir"):
+        run_git(module, "update-ref", "refs/heads/group/" + name, "refs/heads/ssd-merge-fix")
+    for name in ("HEAD", "commondir"):
+        run_git(module, "update-ref", "refs/heads/other/" + name, "refs/heads/ssd-merge-fix")
+    oid = run_git(module, "rev-parse", "refs/heads/other/commondir").strip()
+    for name in ("packed-refs", "refs/topic", "reftable/topic"):
+        run_git(module, "update-ref", f"refs/heads/plain/{name}", oid)
+    for name in (
+        f"{oid}/objects/topic",
+        f"{oid}/refs/topic",
+        "ssd-merge-fix/topic",
+        "ssd-git-tools/topic",
+        "objects/topic",
+        "refs/topic",
+    ):
+        run_git(module, "update-ref", f"refs/heads/other/{name}", oid)
+    for name in ("HEAD", "COMMONDIR", "GITDIR", "ssd-merge-fix"):
+        run_git(module, "update-ref", "refs/heads/caps/" + name, "refs/heads/ssd-merge-fix")
+    assert await projects.check_worktree_removal(project.id, created.id, force=True)
+
+
+@pytest.mark.parametrize("head", ["valid", "missing", "invalid"])
+@pytest.mark.parametrize("local", [True, False])
+async def test_damaged_hex_common_store_preserves_refs(
+    projects: ProjectService, repo: Path, run_git, head: str, local: bool
+):
+    project = projects.register(str(repo))
+    created = await projects.add_worktree(project.id, "damaged", new_branch=True)
+    root = Path(created.path)
+    metadata = root / "private/refs/group"
+    metadata.parent.mkdir(parents=True)
+    run_git(root, "init", "--separate-git-dir", str(metadata), "lib")
+    shared = metadata if local else metadata / ("b" * 40)
+    recovery = shared / "refs/ssd-studio/reset-recovery/retained"
+    recovery.parent.mkdir(parents=True)
+    recovery.write_bytes(b"1" * 40 + b"\n")
+    (metadata / "objects").rename(shared / "displaced-objects")
+    (metadata / "commondir").write_bytes(b".\n" if local else shared.name.encode() + b"\n")
+    if head == "missing":
+        (metadata / "HEAD").rename(metadata / "displaced-HEAD")
+    elif head == "invalid":
+        (metadata / "HEAD").write_bytes(b"broken\n")
+    with pytest.raises(ConflictError):
+        await projects.check_worktree_removal(project.id, created.id, force=True)
 
 
 async def test_cancelled_checkout_reads_release_slots(

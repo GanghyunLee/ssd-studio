@@ -1,13 +1,14 @@
 """Git reference acknowledgement and cancellation without a real repository."""
 
 import asyncio
+import hashlib
 import os
 from pathlib import Path
 from unittest.mock import AsyncMock, Mock
 
 import pytest
 
-from ssd_studio.services import projects
+from ssd_studio.services import git_index, projects
 from tests.conftest import GitRunner
 
 
@@ -21,6 +22,14 @@ def _ref_process(monkeypatch: pytest.MonkeyPatch, tree: Mock) -> Mock:
     monkeypatch.setattr(asyncio, "create_subprocess_exec", AsyncMock(return_value=process))
     monkeypatch.setattr(projects, "ProcessTree", Mock(return_value=tree))
     return process
+
+
+async def test_git_digest_includes_bytes_beyond_capture_limit() -> None:
+    data = b"record\0" * 200_000 + b"last path"
+    stream = asyncio.StreamReader()
+    stream.feed_data(data)
+    stream.feed_eof()
+    assert await projects._digest_git_output(stream) == hashlib.sha256(data).digest()
 
 
 @pytest.mark.parametrize("hang", [False, True])
@@ -49,6 +58,17 @@ async def test_job_failure_waits_for_exit_across_repeated_cancellation(
         process._transport.close.assert_called_once()
     else:
         assert reaped.is_set()
+
+
+async def test_unconfirmed_writer_exit_preserves_workspace_lock(
+    tmp_path: Path, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    process = _ref_process(monkeypatch, Mock())
+    process.wait.side_effect = asyncio.Event().wait
+    lock = tmp_path / "ssd-studio-write.lock"
+    with git_index.exclusive_lock(lock):
+        await projects.defer_git_cancellation(projects._wait_for_git_exit(process))
+    assert lock.exists()
 
 
 async def test_stderr_failure_after_submission_waits_for_ack(

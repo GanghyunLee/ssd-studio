@@ -20,14 +20,20 @@ import sys
 import time
 from collections import OrderedDict
 from collections.abc import Awaitable, Callable, Coroutine
-from contextlib import suppress
-from dataclasses import dataclass
+from contextlib import AsyncExitStack, suppress
+from dataclasses import dataclass, replace
 from pathlib import Path
 from typing import Literal
 
 from pydantic import BaseModel
 
-from ssd_studio._checkout import PROBE_ARG, normalize_path, probe_workspace_path, project_kind
+from ssd_studio._checkout import (
+    PROBE_ARG,
+    normalize_path,
+    probe_workspace_path,
+    project_kind,
+    removal_lock,
+)
 from ssd_studio.errors import (
     ConflictError,
     InvalidRequestError,
@@ -36,6 +42,7 @@ from ssd_studio.errors import (
     UnavailableError,
 )
 from ssd_studio.models import Project, Workspace
+from ssd_studio.services import git_index
 from ssd_studio.services._proc import (
     NO_WINDOW,
     TREE_SPAWN_FLAGS,
@@ -115,6 +122,7 @@ class _Worktree:
     bare: bool
     locked: bool
     prunable: bool
+    registration: str = ""
 
 
 class ProjectService:
@@ -140,6 +148,11 @@ class ProjectService:
         self._listed_paths: dict[str, OrderedDict[tuple[str, str], tuple[str, int]]] = {}
         # 제거한 worktree: workspace_id → (project_id, 폴더). 재요청에 답하기 위해 메모리에만 둔다.
         self._removed: OrderedDict[str, tuple[str, str]] = OrderedDict()
+        self.git_write = asyncio.Lock()
+        self._checkout_keys: dict[str, str] = {}
+
+    def checkout_key(self, workspace_id: str) -> str:
+        return self._checkout_keys.get(workspace_id, workspace_id)
 
     # --- 프로젝트 ---
 
@@ -355,6 +368,7 @@ class ProjectService:
         data: bytes | None = None,
         index_file: Path | None = None,
         truncate_output: bool = False,
+        digest_output: bool = False,
     ) -> bytes:
         result = await self._run_git(
             str(root),
@@ -364,6 +378,7 @@ class ProjectService:
             data=data,
             index_file=index_file,
             truncate_output=truncate_output,
+            digest_output=digest_output,
         )
         if result.returncode != 0:
             raise UnavailableError(_git_message(result, args[0]))
@@ -454,19 +469,31 @@ class ProjectService:
             raise InvalidRequestError("base가 올바르지 않다.")
         if not self._project(stored).is_git:
             raise ConflictError("Git 저장소가 아니다.", code="not_git")
-        check = await self._run_git(stored.path, "check-ref-format", "--branch", branch)
+        check = await self._run_git(
+            stored.path, "check-ref-format", "--branch", branch, review_limit=_REVIEW_GIT_OUTPUT
+        )
         if check.returncode != 0:
             raise InvalidRequestError(f"브랜치 이름이 올바르지 않다: {branch}")
-        worktrees, _ = await self._git_layout(stored.path)
+        worktrees, _ = await self._git_layout(stored.path, review=True)
         target = _worktree_target(worktrees[0].path, branch, path)
         target_str = str(target)
         if new_branch:
             args = ["worktree", "add", "-b", branch, "--", target_str, *([base] if base else [])]
         else:
             args = ["worktree", "add", "--", target_str, branch]
-        await self._git_checked(stored.path, *args)
+        async with self.git_write, AsyncExitStack() as locks:
+            common = Path(await self._worktree_common_dir(stored))
+            locks.enter_context(git_index.exclusive_lock(common / "ssd-worktree-add.lock"))
+            await self.lock_containing_worktrees(locks, target, common, locked_common=common)
+            result = await defer_git_cancellation(
+                self._run_git(
+                    stored.path, *args, review_limit=_REVIEW_GIT_OUTPUT, action=True, network=True
+                )
+            )
+            if result.returncode:
+                raise GitError(_git_message(result, "worktree"))
         self._publish(project_id)
-        for workspace, worktree in await self._workspace_pairs(stored):
+        for workspace, worktree in await self._workspace_pairs(stored, review=True):
             if worktree is not None and normalize_path(worktree.path) == normalize_path(target):
                 return workspace
         raise StudioError("worktree를 만들었지만 목록에서 찾지 못했다.", code="git_error")
@@ -480,9 +507,60 @@ class ProjectService:
         없거나 main이거나 잠겼거나 `force` 없이 변경 사항이 있으면 `remove_worktree`와 같은 오류를
         낸다. git이 실제 제거에서 다른 이유로 거부할 수는 있다.
         """
-        stored = self._stored(project_id)
+        async with self.git_write:
+            workspace, *_ = await self._removal_target(
+                self._stored(project_id), workspace_id, force
+            )
+            return workspace
+
+    async def lock_containing_worktrees(
+        self,
+        locks: AsyncExitStack,
+        *paths: Path,
+        held: tuple[Path, ...] = (),
+        locked_common: Path | None = None,
+    ) -> None:
+        seen = set(held)
+        outer_locks: set[Path] = set()
+        if locked_common:
+            outer_locks.add(
+                await asyncio.to_thread(locked_common.resolve) / "ssd-worktree-add.lock"
+            )
+        for path in paths:
+            root = await asyncio.to_thread(path.resolve)
+            # A different checkout can keep its metadata inside the admin
+            # directory that Git removes together with a linked worktree.
+            for ancestor in root.parents:
+                if ancestor.parent.name.lower() != "worktrees":
+                    continue
+                lock = ancestor.parent.parent / "ssd-worktree-add.lock"
+                if lock not in outer_locks and (
+                    lock.exists() or (ancestor / "commondir").is_file()
+                ):
+                    locks.enter_context(git_index.exclusive_lock(lock))
+                    outer_locks.add(lock)
+            while parent := await self._checkout_io("containing", str(root)):
+                if parent == "removing" or Path(parent) not in root.parents:
+                    raise ConflictError("상위 Worktree의 제거 작업과 잠금을 확인하세요.")
+                root = Path(parent)
+                raw = await self.run_review_git(root, "rev-parse", "--absolute-git-dir")
+                directory = Path(os.fsdecode(raw.removesuffix(b"\n")))
+                if directory in seen:
+                    break
+                locks.enter_context(git_index.exclusive_lock(directory / "ssd-studio-write.lock"))
+                seen.add(directory)
+
+    async def _removal_target(
+        self,
+        stored: StoredProject,
+        workspace_id: str,
+        force: bool,
+        locks: AsyncExitStack | None = None,
+    ) -> tuple[Workspace | None, str, str, str]:
         self._require_git()
-        for workspace, worktree in await self._workspace_pairs(stored):
+        for workspace, worktree in await self._workspace_pairs(
+            stored, review=True, only_id=workspace_id, verify_id=workspace_id, identify_aliases=True
+        ):
             if workspace.id != workspace_id:
                 continue
             if workspace.is_main or worktree is None:
@@ -492,40 +570,70 @@ class ProjectService:
                 raise GitError(
                     f"잠긴 worktree다. `git worktree unlock` 후 다시 시도한다: {worktree.path}"
                 )
-            if not force and await asyncio.to_thread(os.path.isdir, worktree.path):
-                status = await self._run_git(
-                    worktree.path, "status", "--porcelain", "--ignore-submodules=none"
+            registration = worktree.registration
+            admin = Path(json.loads(registration)[0])
+            common = str(admin.parent.parent)
+            present = await self._checkout_io("directory", worktree.path) != "missing"
+            if locks is not None:
+                locks.enter_context(
+                    git_index.exclusive_lock(Path(common) / "ssd-worktree-add.lock")
                 )
-                if status.returncode == 0 and status.stdout.strip():
+                await self.lock_containing_worktrees(
+                    locks, Path(worktree.path), Path(common), locked_common=Path(common)
+                )
+                for name in ("ssd-studio-write.lock", "index.lock"):
+                    locks.enter_context(git_index.exclusive_lock(admin / name))
+                if present:
+                    locks.enter_context(git_index.exclusive_lock(removal_lock(Path(worktree.path))))
+                current, _ = await self._git_layout(stored.path, review=True)
+                if replace(worktree, registration="") not in current:
+                    raise ConflictError("Worktree 등록 정보가 변경됐습니다.")
+            await self._check_recovery_files(common, worktree.path, registration)
+            if not force and present:
+                status = await self._run_git(
+                    worktree.path,
+                    "status",
+                    "--porcelain",
+                    "--ignore-submodules=none",
+                    review_limit=_REVIEW_GIT_OUTPUT,
+                    truncate_output=True,
+                )
+                if status.returncode:
+                    raise GitError(_git_message(status, "status"))
+                if status.stdout.strip():
                     raise GitError(
                         "worktree에 커밋하지 않은 변경 사항이나 추적하지 않는 파일이 있다. "
                         "force로 제거하면 함께 삭제된다."
                     )
-            return workspace
+            return workspace, worktree.path, common, registration
         remembered = self._removed.get(workspace_id)
-        if remembered is not None and remembered[0] == project_id:
-            return None
+        if remembered is not None and remembered[0] == stored.id:
+            return None, remembered[1], "", ""
         raise NotFoundError(f"Workspace를 찾을 수 없다(이미 제거되었을 수 있다): {workspace_id}")
 
     async def remove_worktree(
-        self, project_id: str, workspace_id: str, force: bool = False
+        self,
+        project_id: str,
+        workspace_id: str,
+        force: bool = False,
+        *,
+        before_remove: Callable[[Path | None], Awaitable[None]] | None = None,
     ) -> WorktreeRemoval:
-        """`git worktree remove`. 같은 서버 실행 중 이미 제거한 Workspace를 다시 요청하면
-        오류 대신 `already_removed`로 답하고 남은 빈 폴더 정리만 다시 시도한다.
-        """
-        stored = self._stored(project_id)
-        self._require_git()
-        for workspace, worktree in await self._workspace_pairs(stored):
-            if workspace.id != workspace_id:
-                continue
-            if workspace.is_main or worktree is None:
-                raise ConflictError("main worktree는 제거할 수 없다.", code="main_worktree")
-            return await self._remove_worktree(stored, workspace_id, worktree.path, force)
-        remembered = self._removed.get(workspace_id)
-        if remembered is not None and remembered[0] == project_id:
-            leftover = await asyncio.to_thread(_remove_empty_dir, remembered[1])
-            return WorktreeRemoval(already_removed=True, leftover_path=leftover)
-        raise NotFoundError(f"Workspace를 찾을 수 없다(이미 제거되었을 수 있다): {workspace_id}")
+        async with self.git_write, AsyncExitStack() as locks:
+            stored = self._stored(project_id)
+            workspace, path, common, registration = await self._removal_target(
+                stored, workspace_id, force, locks
+            )
+            if before_remove is not None:
+                await before_remove(Path(path) if workspace is not None else None)
+            if workspace is None:
+                leftover = await asyncio.to_thread(_remove_empty_dir, path)
+                return WorktreeRemoval(already_removed=True, leftover_path=leftover)
+            if before_remove is not None or not force:
+                await self._check_recovery_files(common, path, registration)
+            return await defer_git_cancellation(
+                self._remove_worktree(stored, workspace_id, path, force)
+            )
 
     # --- 내부 ---
 
@@ -568,6 +676,7 @@ class ProjectService:
         only_root: Path | None = None,
         only_id: str | None = None,
         require_project_directory: bool = False,
+        identify_aliases: bool = False,
     ) -> list[tuple[Workspace, _Worktree | None]]:
         verifying = bool(verify_id)
         seconds = _CHECKOUT_GIT_TIMEOUT if verifying else _REVIEW_GIT_TIMEOUT
@@ -587,6 +696,7 @@ class ProjectService:
         if not project.is_git:
             return [(root, None)] if only_id is None or root.id == only_id else []
         # Git 저장소인데 목록을 못 얻으면 루트만 돌려주지 않고 오류를 낸다(_git_layout).
+        common = await self._worktree_common_dir(stored) if identify_aliases else ""
         worktrees, prefix = await self._git_layout(stored.path, review=review, seconds=seconds)
         pairs: list[tuple[Workspace, _Worktree | None]] = []
         # Only list endpoints may reuse a previously observed subdirectory mapping.
@@ -597,6 +707,14 @@ class ProjectService:
                 continue
             path = worktree.path
             revision = 0
+            if identify_aliases and index != 0:
+                if only_id not in (workspace_id_for(path), workspace_id_for(Path(path) / prefix)):
+                    continue
+                try:
+                    registration = await self._checkout_io("admin", common, path)
+                except UnavailableError as exc:
+                    raise ConflictError("Worktree 등록 정보를 확인할 수 없습니다.") from exc
+                worktree = replace(worktree, registration=registration)
             if prefix:
                 key = (path, prefix)
                 cached = known.get(key) if verifying or discovery else None
@@ -622,8 +740,27 @@ class ProjectService:
             if require_project_directory and Path(path) != Path(worktree.path) / prefix:
                 continue
             workspace_id = workspace_id_for(path)
+            if prefix and path != worktree.path:
+                self._checkout_keys[workspace_id] = workspace_id_for(worktree.path)
             if only_id is not None and workspace_id != only_id:
                 continue
+            if identify_aliases and index != 0:
+                # A caller can reuse a subdirectory ID after server restart,
+                # before that project's workspace list has been requested.
+                projects = self._state.projects()
+                resolved = json.loads(
+                    await self._checkout_io("aliases", *(p.path for p in projects))
+                )
+                root_id = workspace_id_for(worktree.path)
+                for registered, real in zip(projects, resolved, strict=True):
+                    if Path(real).is_relative_to(worktree.path):
+                        self._checkout_keys[workspace_id_for(registered.path)] = root_id
+                    for name in (registered.path, real):
+                        for tree in worktrees:
+                            if not tree.bare and Path(name).is_relative_to(tree.path):
+                                relative = Path(name).relative_to(tree.path)
+                                alias = workspace_id_for(Path(worktree.path) / relative)
+                                self._checkout_keys[alias] = root_id
             is_main = index == 0
             pairs.append(
                 (
@@ -694,6 +831,7 @@ class ProjectService:
         action: bool = False,
         network: bool = False,
         truncate_output: bool = False,
+        digest_output: bool = False,
         index_file: Path | None = None,
         reflog_action: str | None = None,
         before_ref_commit: Callable[[], Awaitable[None]] | None = None,
@@ -735,6 +873,8 @@ class ProjectService:
                 extra.update(GIT_EDITOR="true", GIT_MERGE_AUTOEDIT="no", GCM_INTERACTIVE="Never")
                 if network:
                     del extra["GIT_ALLOW_PROTOCOL"]
+                    if args[:2] == ("worktree", "add"):
+                        del extra["GIT_NO_LAZY_FETCH"]
         env = child_env(extra, unset)
         try:
             if review_limit is not None:
@@ -764,6 +904,7 @@ class ProjectService:
                     before_ref_commit=before_ref_commit,
                     ref_receipt=ref_receipt,
                     truncate_output=truncate_output or (action and args[0] == "merge"),
+                    digest_output=digest_output,
                 )
             return await asyncio.to_thread(
                 subprocess.run,
@@ -781,16 +922,49 @@ class ProjectService:
         except (OSError, subprocess.TimeoutExpired) as exc:
             raise UnavailableError(f"git을 실행하지 못했다: {exc}") from exc
 
-    async def _git_checked(self, cwd: str, *args: str) -> None:
-        result = await self._run_git(cwd, *args)
-        if result.returncode != 0:
-            raise GitError(_git_message(result, args[0]))
+    async def _worktree_common_dir(self, stored: StoredProject) -> str:
+        raw = await self.run_review_git(
+            Path(stored.path), "rev-parse", "--path-format=absolute", "--git-common-dir"
+        )
+        return os.fsdecode(raw.removesuffix(b"\n"))
+
+    async def _check_recovery_files(self, common: str, path: str, registration: str) -> None:
+        try:
+            backup, stores = json.loads(
+                await self._checkout_io("backups", common, path, registration, "refs")
+            )
+            if not backup:
+                for store in stores:
+                    refs = await self.run_review_git(
+                        Path(store),
+                        f"--git-dir={store}",
+                        "for-each-ref",
+                        "--count=1",
+                        "--format=%(refname)",
+                        "refs/ssd-studio/reset-recovery/",
+                    )
+                    if refs:
+                        backup = f"{store} ({os.fsdecode(refs).strip()})"
+                        break
+                if (
+                    stores
+                    and registration
+                    and not backup
+                    and await self._checkout_io("admin", common, path) != registration
+                ):
+                    raise ConflictError("Worktree 등록 정보가 변경됐습니다.")
+        except UnavailableError as exc:
+            raise ConflictError("Worktree 복구 자료를 확인할 수 없습니다.") from exc
+        if backup:
+            raise ConflictError(f"Worktree 제거 전에 복구 자료를 확인하고 보관하세요: {backup}")
 
     async def _remove_worktree(
         self, stored: StoredProject, workspace_id: str, path: str, force: bool
     ) -> WorktreeRemoval:
         args = ["worktree", "remove", *(["--force"] if force else []), "--", path]
-        result = await self._run_git(stored.path, *args)
+        result = await self._run_git(
+            stored.path, *args, review_limit=_REVIEW_GIT_OUTPUT, action=True
+        )
         if result.returncode != 0:
             registered = await self._is_registered(stored.path, path)
             if registered is not False:
@@ -811,7 +985,7 @@ class ProjectService:
     async def _is_registered(self, cwd: str, path: str) -> bool | None:
         """worktree가 아직 등록돼 있는지. git 목록을 얻지 못하면 None."""
         try:
-            worktrees, _ = await self._git_layout(cwd)
+            worktrees, _ = await self._git_layout(cwd, review=True)
         except UnavailableError:
             return None
         key = normalize_path(path)
@@ -840,6 +1014,8 @@ async def _wait_for_git_exit(
         await asyncio.wait_for(asyncio.gather(*readers, process.wait(), return_exceptions=True), 2)
     except TimeoutError:
         # asyncio.Process has no public close method for its read pipes.
+        if process.returncode is None:
+            git_index.note_unconfirmed_exit(process.pid)
         transport = getattr(process, "_transport", None)
         if transport is not None:
             transport.close()
@@ -856,6 +1032,7 @@ async def _run_bounded_git(
     before_ref_commit: Callable[[], Awaitable[None]] | None = None,
     ref_receipt: GitRefReceipt | None = None,
     truncate_output: bool = False,
+    digest_output: bool = False,
 ) -> subprocess.CompletedProcess[bytes]:
     process = await asyncio.create_subprocess_exec(
         *args,
@@ -875,11 +1052,14 @@ async def _run_bounded_git(
         await defer_git_cancellation(_wait_for_git_exit(process))
         raise
     assert process.stdout is not None and process.stderr is not None
-    stdout_reader = (
-        _read_git_ref_transaction(process, limit + 1, before_ref_commit, ref_receipt)
-        if before_ref_commit is not None
-        else _read_git_output(process.stdout, limit + 1)
-    )
+    if before_ref_commit is not None:
+        stdout_reader = _read_git_ref_transaction(
+            process, limit + 1, before_ref_commit, ref_receipt
+        )
+    elif digest_output:
+        stdout_reader = _digest_git_output(process.stdout)
+    else:
+        stdout_reader = _read_git_output(process.stdout, limit + 1)
     output = asyncio.create_task(stdout_reader)
     errors = asyncio.create_task(_read_git_output(process.stderr, 4096))
     capture = asyncio.gather(output, errors)
@@ -932,7 +1112,7 @@ async def _run_bounded_git(
     else:
         # Both readers and the process have already finished.
         tree.close()
-    if len(stdout) > limit:
+    if not digest_output and len(stdout) > limit:
         if not truncate_output:
             raise UnavailableError("Git 검토 출력의 크기 제한을 넘었다.", code="review_limit")
         stdout = stdout[:limit]
@@ -978,6 +1158,13 @@ async def _read_git_ref_transaction(
     finally:
         process.stdin.close()
     return await _read_git_output(process.stdout, limit)
+
+
+async def _digest_git_output(stream: asyncio.StreamReader) -> bytes:
+    digest = hashlib.sha256()
+    while chunk := await stream.read(65_536):
+        digest.update(chunk)
+    return digest.digest()
 
 
 async def _read_git_output(stream: asyncio.StreamReader, limit: int) -> bytes:

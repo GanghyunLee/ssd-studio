@@ -5,6 +5,8 @@ from __future__ import annotations
 import asyncio
 import logging
 import os
+import shutil
+from contextlib import AsyncExitStack
 from pathlib import Path
 from uuid import uuid4
 
@@ -27,6 +29,7 @@ from ssd_studio.services.git_models import GitScope as GitScope
 from ssd_studio.services.git_reset import GitReset
 from ssd_studio.services.projects import (
     GitMergeGuard,
+    GitRefReceipt,
     ProjectService,
     defer_git_cancellation,
     workspace_id_for,
@@ -47,6 +50,11 @@ if test "$1" = prepared; then
     while IFS=' ' read -r old new ref; do
         case "$ref" in
             ORIG_HEAD) test "$new" = "$SSD_STUDIO_MERGE_HEAD" || reject ;;
+            AUTO_MERGE)
+                # Pin before Git releases the ref lock. Another merge can recreate the same tree.
+                tmp="$SSD_STUDIO_MERGE_HOOKS/.."
+                ln "$tmp/../AUTO_MERGE.lock" "$tmp/auto-merge" &&
+                    printf '%s\\n' "$new" > "$tmp/auto-merge.oid" ;;
             HEAD|"$SSD_STUDIO_MERGE_BRANCH")
                 test "$old" = "$SSD_STUDIO_MERGE_HEAD" || reject ;;
         esac
@@ -113,7 +121,6 @@ def _check_new_root(root: Path, clone: bool) -> None:
 class GitStudioService:
     def __init__(self, projects: ProjectService):
         self.projects = projects
-        self._write = asyncio.Lock()
         self._repos = GitInspection(projects)
 
     async def repositories(self, project: str, workspace: str) -> list[GitRepository]:
@@ -277,9 +284,14 @@ class GitStudioService:
                 continue
             if not names.get(path):
                 raise ConflictError("서브모듈 설정을 확인하세요.")
+            module_dir = checked_git_path(base, "modules/" + names[path])
             if checked_git_path(base, "modules/" + names[path] + "/commondir").exists():
                 raise ConflictError("서브모듈의 공용 Git 디렉터리를 재사용할 수 없습니다.")
-            await self._repos.child(root, path, base)
+            child = await self._repos.child(root, path, base)
+            if git_index.merge_requires_recovery(module_dir) or (
+                child and git_index.merge_requires_recovery(child[1])
+            ):
+                raise ConflictError(f"서브모듈의 병합 인덱스 복구를 완료하세요: {path}")
             args = (
                 ["sync"]
                 if op == "sync"
@@ -300,8 +312,45 @@ class GitStudioService:
                 outputs.append(await self._update_modules(project, child[0], op, "", depth + 1))
         return "\n".join(filter(None, outputs))[:100000]
 
+    async def _lock_writers(self, root: Path, locks: AsyncExitStack) -> None:
+        # Also cover submodules registered as separate projects. Acquire without
+        # waiting so independent Studio processes cannot deadlock on ancestors.
+        directories: list[Path] = []
+        while True:
+            raw = await self.projects.run_review_git(
+                root,
+                "rev-parse",
+                "--show-toplevel",
+                "--absolute-git-dir",
+                "--show-superproject-working-tree",
+            )
+            layout = os.fsdecode(raw.removesuffix(b"\n")).split("\n")
+            if (
+                len(layout) not in (2, 3)
+                or Path(layout[0]) != root
+                or not Path(layout[1]).is_absolute()
+            ):
+                raise ConflictError("Git 관리 디렉터리를 확인할 수 없습니다.")
+            _, directory, *parents = layout
+            locks.enter_context(git_index.exclusive_lock(Path(directory) / "ssd-studio-write.lock"))
+            directories.append(Path(directory))
+            containing = (
+                parents[0] if parents else await self.projects._checkout_io("containing", str(root))
+            )
+            if not containing:
+                await self.projects.lock_containing_worktrees(
+                    locks, *directories, held=tuple(directories)
+                )
+                return
+            if containing == "removing":
+                raise ConflictError("상위 Worktree의 제거 작업과 잠금을 확인하세요.")
+            parent = Path(containing)
+            if parent not in root.parents:
+                raise ConflictError("서브모듈의 상위 저장소를 확인할 수 없습니다.")
+            root = parent
+
     async def action(self, project: str, workspace: str, request: GitAction) -> dict[str, str]:
-        async with self._write:
+        async with self.projects.git_write, AsyncExitStack() as locks:
             if "\0" in request.target + request.value:
                 raise InvalidRequestError("잘못된 인자입니다.")
             if request.action in ("init", "clone"):
@@ -311,6 +360,7 @@ class GitStudioService:
                 )
                 return {"output": output}
             root = await self._repos.root(project, workspace, request)
+            await self._lock_writers(root, locks)
             if request.action in ("merge", "reset"):
                 return await self._locked_checkout(project, root, request)
             state = await self._repos.confirmed_state(root, request.version)
@@ -355,6 +405,8 @@ class GitStudioService:
         ):
             raise ConflictError("Git 저장소가 아닌 프로젝트를 선택하세요.")
         await asyncio.to_thread(_check_new_root, root, request.action == "clone")
+        if await self.projects._checkout_io("containing", str(root)):
+            raise ConflictError("상위 Worktree의 제거 작업과 잠금을 확인하세요.")
         args = (
             ["init"]
             if request.action == "init"
@@ -435,6 +487,8 @@ class GitStudioService:
         receiver = _receiver(state)
         reflog = f"SSD Studio merge {uuid4().hex}"
         completed = False
+        previous_squash = git_index.squash_message(index.parent)
+        git_index.begin_merge(index.parent)
         try:
             output = await self.projects.run_git_action(
                 project,
@@ -449,8 +503,19 @@ class GitStudioService:
         finally:
             # Git may already have advanced HEAD. Keep index.lock and the alternate
             # alive until publication or recovery finishes, even on repeated cancellation.
+            git_index.require_merge_exit(alternate)
             await defer_git_cancellation(
-                self._finish_merge(project, root, state, reflog, index, alternate, completed)
+                self._finish_merge(
+                    project,
+                    root,
+                    state,
+                    reflog,
+                    index,
+                    alternate,
+                    completed,
+                    args[-1],
+                    previous_squash,
+                )
             )
         return output
 
@@ -463,17 +528,38 @@ class GitStudioService:
         index: Path,
         alternate: Path,
         completed: bool,
+        target: str,
+        previous_squash: tuple[int, int] | None,
     ) -> None:
+        published = False
+        verified = False
         try:
             if completed or await self._merge_wrote_result(root, state, alternate, reflog):
-                await self._publish_merge_index(project, root, state, reflog, index, alternate)
-            elif await asyncio.to_thread(git_index.index_changed, alternate, index):
-                saved = await self._keep_rejected_merge(project, root, index, alternate)
-                raise ConflictError(f"병합이 거부됐습니다. 결과 인덱스는 {saved}에 보존했습니다.")
+                await self._publish_merge_index(
+                    project,
+                    root,
+                    state,
+                    reflog,
+                    index,
+                    alternate,
+                    target,
+                    previous_squash,
+                    completed,
+                )
+                published = True
+            else:
+                await self._repos.confirm_head(root, state)
+                squash = git_index.squash_message(index.parent)
+                if squash is not None and squash != previous_squash:
+                    raise ConflictError("squash 병합의 완료 여부를 확인할 수 없습니다.")
+                if await self._staging_changed(root, state.head, index, alternate):
+                    raise ConflictError("중단된 병합의 스테이징 결과를 확인하세요.")
+                verified = True
         except _MergeIndexError as exc:
             saved_index = git_index.save_merge_result(alternate, index)
             try:
-                await self._recover_merge(project, root, state, saved_index, reflog)
+                await self._recover_merge(project, root, state, reflog)
+                verified = True
             except StudioError as recovery_error:
                 raise ConflictError(
                     f"{recovery_error} 병합 결과 인덱스는 {saved_index}에 보존했습니다."
@@ -484,11 +570,37 @@ class GitStudioService:
             ) from exc
         except StudioError as exc:
             if await asyncio.to_thread(alternate.exists):
-                saved = await self._keep_rejected_merge(project, root, index, alternate)
+                saved = git_index.save_merge_result(alternate, index)
                 raise ConflictError(
                     f"병합 인덱스를 반영할 수 없습니다. 병합 결과는 {saved}에 보존했습니다."
                 ) from exc
             raise
+        finally:
+            if published or verified:
+                git_index.finish_merge(index.parent, published)
+
+    async def _staging_changed(self, root: Path, head: str, index: Path, alternate: Path) -> bool:
+        # A rejected merge can refresh index stat data without changing staged files.
+        args = (
+            "diff-index",
+            "--cached",
+            "--raw",
+            "--no-abbrev",
+            "--no-renames",
+            "--ignore-submodules=none",
+            "-z",
+            head,
+            "--",
+        )
+        git = self.projects.run_review_git
+        # Both views matter: intent-to-add can otherwise look like either a
+        # staged empty blob or an absent entry.
+        for visibility in ("--ita-visible-in-index", "--ita-invisible-in-index"):
+            command = (args[0], visibility, *args[1:])
+            original = await git(root, *command, index_file=index, digest_output=True)
+            if original != await git(root, *command, index_file=alternate, digest_output=True):
+                return True
+        return False
 
     async def _merge_wrote_result(
         self, root: Path, state: GitStatus, alternate: Path, reflog: str
@@ -504,85 +616,183 @@ class GitStudioService:
         )
         return bool(conflicts or await self._merge_result_oid(root, _receiver(state), reflog))
 
-    async def _keep_rejected_merge(
-        self, project: str, root: Path, index: Path, alternate: Path
-    ) -> Path:
-        saved = git_index.save_merge_result(alternate, index)
-        await self.projects.run_git_action(project, root, "merge", "--quit", index_file=saved)
-        return saved
-
-    async def _merge_result_oid(self, root: Path, name: str, reflog: str) -> str:
+    async def _merge_result_oid(
+        self, root: Path, name: str, reflog: str, *, latest_only: bool = False
+    ) -> str:
         log = await self.projects.run_review_git(
-            root, "reflog", "show", "-32", "--format=%H%x09%gs", "-z", name, "--"
+            root,
+            "reflog",
+            "show",
+            "-1" if latest_only else "-32",
+            "--format=%H%x09%gs",
+            "-z",
+            name,
+            "--",
         )
         marker = b"\t" + reflog.encode() + b":"
         return next(
             (row.split(b"\t", 1)[0].decode() for row in log.split(b"\0") if marker in row), ""
         )
 
+    async def _confirm_merge_receiver(
+        self, root: Path, state: GitStatus, merged: str, reflog: str
+    ) -> None:
+        # Under the prepared HEAD lock, reject even a move away and back to the same OID.
+        expected = state.model_copy(update={"head": merged}) if merged else state
+        await self._repos.confirm_head(root, expected)
+        if merged:
+            latest = await self._merge_result_oid(root, _receiver(state), reflog, latest_only=True)
+            if latest != merged:
+                raise ConflictError("병합 이후 브랜치 변경을 보존했습니다.")
+
     async def _publish_merge_index(
-        self, project: str, root: Path, state: GitStatus, reflog: str, index: Path, alternate: Path
+        self,
+        project: str,
+        root: Path,
+        state: GitStatus,
+        reflog: str,
+        index: Path,
+        alternate: Path,
+        target: str,
+        previous_squash: tuple[int, int] | None,
+        completed: bool,
     ) -> None:
         name = _receiver(state)
-        expected = await self._merge_result_oid(root, name, reflog) or state.head
+        pending = git_index.merge_head(index.parent)
+        squash = git_index.squash_message(index.parent)
+        merged = await self._merge_result_oid(root, name, reflog)
+        expected = merged or state.head
+        up_to_date = False
+        expected_squash = None
+        require_auto = not completed and not merged
+        if merged and squash is not None and squash != previous_squash:
+            raise ConflictError("다른 squash 병합의 메시지를 보존했습니다.")
+        if pending is not None:
+            commit = await self.projects.run_review_git(
+                root, "rev-parse", "--verify", f"{target}^{{commit}}"
+            )
+            if merged or pending[1] not in (target, commit.decode().strip()):
+                raise ConflictError("진행 중인 병합의 대상이 다릅니다.")
+        elif not merged:
+            incoming = await self.projects.run_review_git(
+                root, "rev-list", "-1", target, f"^{state.head}", "--"
+            )
+            up_to_date = not incoming
+            if incoming and (squash is None or squash == previous_squash):
+                raise ConflictError(
+                    "병합 진행 정보를 찾을 수 없습니다. HEAD와 인덱스를 확인하세요."
+                )
+            if incoming and completed:
+                # A post-merge hook could already be observing another client's message.
+                history = await self.projects.run_review_git(
+                    root,
+                    "log",
+                    "--no-use-mailmap",
+                    "--no-decorate",
+                    "--no-notes",
+                    "--no-color",
+                    "--no-show-signature",
+                    "--no-abbrev-commit",
+                    "--date=default",
+                    "--pretty=medium",
+                    target,
+                    f"^{state.head}",
+                    "--",
+                )
+                expected_squash = b"Squashed commit of the following:\n"
+                if history:
+                    expected_squash += b"\n" + history
+                require_auto = git_index.has_auto_merge(index.parent)
+                if not require_auto:
+                    # Reproduce a fast-forward without touching the worktree.
+                    # Unrelated staged entries survive Git's two-tree merge.
+                    if not await asyncio.to_thread(alternate.is_file):
+                        raise ConflictError("squash 병합 결과 인덱스를 찾을 수 없습니다.")
+                    await self.projects.run_review_git(
+                        root, "merge-base", "--is-ancestor", state.head, target
+                    )
+                    expected_index = alternate.with_name("expected-index")
+                    if await asyncio.to_thread(index.exists):
+                        try:
+                            await asyncio.to_thread(shutil.copyfile, index, expected_index)
+                        except OSError as exc:
+                            raise ConflictError("병합 전 인덱스를 확인할 수 없습니다.") from exc
+                    await self.projects.run_review_git(
+                        root, "read-tree", "-i", "-m", state.head, target, index_file=expected_index
+                    )
+                    if await self._staging_changed(root, target, expected_index, alternate):
+                        raise ConflictError("squash 병합의 스테이징 결과가 다릅니다.")
 
         async def publish() -> None:
-            await self._repos.confirm_head(root, state.model_copy(update={"head": expected}))
+            await self._confirm_merge_receiver(root, state, merged, reflog)
             try:
-                git_index.install_index(alternate, index)
+                install()
             except OSError as exc:
+                if not merged and not up_to_date and pending is None:
+                    raise ConflictError("squash 병합 인덱스를 교체할 수 없습니다.") from exc
+                # A squash merge also leaves HEAD unchanged but needs its staged result.
+                if (
+                    isinstance(exc, FileNotFoundError)
+                    and up_to_date
+                    and not await asyncio.to_thread(index.exists)
+                ):
+                    return
                 raise _MergeIndexError("병합 인덱스를 교체할 수 없습니다.") from exc
 
+        with git_index.merge_publication(
+            alternate,
+            index,
+            pending,
+            squash,
+            require_auto=require_auto,
+            expected_squash=expected_squash,
+        ) as install:
+            await self.projects.run_git_action(
+                project,
+                root,
+                "update-ref",
+                "--stdin",
+                # Verify symbolic HEAD itself: Git locks both HEAD and its current referent.
+                data=f"start\nverify HEAD {expected}\nprepare\n".encode(),
+                before_ref_commit=publish,
+                ref_receipt=GitRefReceipt("verify HEAD for merge publication"),
+            )
+
+    async def _recover_merge(self, project: str, root: Path, state: GitStatus, reflog: str) -> None:
+        # MERGE_HEAD and MERGE_MSG can belong to another client using its own index.
+        git = self.projects.run_review_git
+        name = _receiver(state)
+        current = (await git(root, "rev-parse", "--verify", name)).decode().strip()
+        merged = current if current != state.head else ""
+
+        async def verify_receiver() -> None:
+            await self._confirm_merge_receiver(root, state, merged, reflog)
+            if merged:
+                directory = (await self._git_path(root, "MERGE_HEAD")).parent
+                if (
+                    git_index.merge_head(directory)
+                    or git_index.squash_message(directory)
+                    or git_index.has_auto_merge(directory)
+                ):
+                    raise ConflictError("다른 병합이 진행 중이어서 HEAD를 유지했습니다.")
+
+        if merged:
+            option = "" if state.branch else "option no-deref\n"
+            change = f"{option}update HEAD {state.head} {current}"
+        else:
+            change = f"verify HEAD {state.head}"
+        receipt = GitRefReceipt("restore HEAD after merge index failure")
         await self.projects.run_git_action(
             project,
             root,
             "update-ref",
+            "-m",
+            receipt.message,
             "--stdin",
-            # Verify symbolic HEAD itself: Git locks both HEAD and its current referent.
-            data=f"start\nverify HEAD {expected}\nprepare\n".encode(),
-            before_ref_commit=publish,
+            before_ref_commit=verify_receiver,
+            ref_receipt=receipt,
+            data=f"start\n{change}\nprepare\n".encode(),
         )
-
-    async def _recover_merge(
-        self, project: str, root: Path, state: GitStatus, alternate: Path, reflog: str
-    ) -> None:
-        git = self.projects.run_review_git
-        name = _receiver(state)
-        current = (await git(root, "rev-parse", "--verify", name)).decode().strip()
-        if current != state.head:
-            merged = await self._merge_result_oid(root, name, reflog)
-            if not merged or current != merged:
-                raise ConflictError(
-                    "병합 인덱스를 반영하지 못했습니다. 이후 브랜치 변경을 보존했습니다."
-                )
-            if state.branch:
-                await self.projects.run_git_action(
-                    project,
-                    root,
-                    "update-ref",
-                    "-m",
-                    "restore HEAD after merge index failure",
-                    name,
-                    state.head,
-                    merged,
-                )
-            else:
-
-                async def verify_detached() -> None:
-                    await self._repos.confirm_head(root, state.model_copy(update={"head": merged}))
-
-                transaction = f"start\noption no-deref\nupdate HEAD {state.head} {merged}\n"
-                await self.projects.run_git_action(
-                    project,
-                    root,
-                    "update-ref",
-                    "-m",
-                    "restore detached HEAD after merge index failure",
-                    "--stdin",
-                    before_ref_commit=verify_detached,
-                    data=(transaction + "prepare\n").encode(),
-                )
-        await self.projects.run_git_action(project, root, "merge", "--quit", index_file=alternate)
 
     async def _require_commit(self, root: Path, target: str) -> None:
         oid = target.encode()

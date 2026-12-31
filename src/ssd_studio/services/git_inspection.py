@@ -8,7 +8,7 @@ import os
 from pathlib import Path
 
 from ssd_studio.errors import ConflictError, InvalidRequestError, UnavailableError
-from ssd_studio.services import git_parsing, git_worktree
+from ssd_studio.services import git_index, git_parsing, git_worktree
 from ssd_studio.services.git_models import (
     GitFile,
     GitModule,
@@ -205,6 +205,8 @@ class GitInspection:
         operation = next(
             (op for marker, op in _OPERATIONS.items() if (directory / marker).exists()), ""
         )
+        if git_index.merge_requires_recovery(directory):
+            operation = "merge-recovery"
         if not operation and await asyncio.to_thread((directory / "sequencer").exists):
             operation = "sequencer"
         version = hashlib.sha256()
@@ -271,6 +273,8 @@ class GitInspection:
 
     async def confirmed_state(self, root: Path, version: str) -> GitStatus:
         state = await self.snapshot(root)
+        if state.operation == "merge-recovery":
+            raise ConflictError("병합 인덱스를 확인하고 터미널에서 Git으로 복구를 완료하세요.")
         if state.version != version:
             raise ConflictError(
                 "저장소 상태가 변경됐습니다. 최신 내용을 확인한 뒤 다시 시도하세요."
