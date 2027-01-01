@@ -1552,7 +1552,7 @@ wheels = [
 
 [[package]]
 name = "ssd-studio"
-version = "0.0.78"
+version = "0.0.79"
 source = { editable = "." }
 dependencies = [
     { name = "agent-loom-claude" },
