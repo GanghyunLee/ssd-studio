@@ -784,9 +784,14 @@ class AgentHub:
                             or head.strip() != proof.target.head.encode()
                         ):
                             raise ConflictError("워크트리의 HEAD가 바뀌었습니다.")
-                    await store.save(continued)
-                    proof.continued = continued.id
-                    return continued.id
+
+                    async def save_continuation() -> str:
+                        await store.save(continued)
+                        proof.continued = continued.id
+                        return continued.id
+
+                    # Keep the lock until both the write and its retry marker settle.
+                    return await _wait_for_cleanup(asyncio.create_task(save_continuation()))
             finally:
                 self.release(destination)
         except SessionNotFoundError:

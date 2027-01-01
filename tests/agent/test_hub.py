@@ -25,6 +25,7 @@ from agent_claude import AccountStatus, CliAccountProbe, CliStatus, CliVerifier
 from agent_claude import _client as claude_client
 from agent_claude import runtime as claude_runtime
 from agent_claude._models import DiscoveredModels
+from agent_core import Session
 from agent_core.llm import LLMRequest, LLMStreamEvent
 from agent_core.steering import RunSteering
 from agent_core.testing import MockLLMProvider, text_response, tool_call_response
@@ -681,6 +682,37 @@ async def test_continue_session_in_registered_worktree(
             restored = await client.post("/api/studio/agent/worktree-target", json=lookup)
             assert restored.json() == pending.json()
         resolve = AsyncMock(wraps=world.services.projects.resolve_workspace)
+        if disconnect:
+            slot = await hub.acquire(target.id, "mock", project_id=project.id)
+            store = cast(Any, slot.asgi).state.studio_sessions
+            save = store.save
+            hub.release(slot)
+            committed, finish_save = asyncio.Event(), asyncio.Event()
+            saved_ids: list[str] = []
+
+            async def delayed_save(session: Session) -> None:
+                await save(session)
+                saved_ids.append(session.id)
+                committed.set()
+                await finish_save.wait()
+
+            with monkeypatch.context() as patch:
+                patch.setattr(store, "save", delayed_save)
+                copying = asyncio.create_task(client.post(endpoint, json=body))
+                try:
+                    await asyncio.wait_for(committed.wait(), 5)
+                    copying.cancel()
+                    await asyncio.sleep(0)
+                    assert not copying.done()
+                finally:
+                    finish_save.set()
+                    with pytest.raises(asyncio.CancelledError):
+                        await asyncio.wait_for(copying, 5)
+            retried = await client.post(endpoint, json=body)
+            assert retried.status_code == 200, retried.text
+            assert saved_ids == [retried.json()["session_id"]]
+            hub._close(slot)
+            await finished(slot)
         with monkeypatch.context() as patch:
             patch.setattr(world.services.projects, "resolve_workspace", resolve)
             response = await client.post(endpoint, json=body)
