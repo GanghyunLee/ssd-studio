@@ -172,6 +172,25 @@ class FakeCodex:
                 assert team
                 ids = [f"worker-{i}" for i in range(len(self.native_tasks))]
                 for i, prompt in enumerate([*self.native_tasks, None]):
+                    if i == 0:
+                        yield Notification(
+                            "item/completed",
+                            ItemCompletedNotification.model_validate(
+                                {
+                                    "threadId": thread,
+                                    "turnId": turn,
+                                    "completedAtMs": 0,
+                                    "item": {
+                                        "id": "started-0",
+                                        "type": "subAgentActivity",
+                                        "kind": "started",
+                                        "agentThreadId": ids[0],
+                                        "agentPath": "/root/ui",
+                                        "model": SOL,
+                                    },
+                                }
+                            ),
+                        )
                     item = {
                         "id": f"native-{i}",
                         "type": "collabAgentToolCall",
@@ -649,9 +668,19 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
         assert "proactively use spawn_agent" in codex.teams[thread]["multi_agent_mode_hint_text"]
         assert codex.turns[0][2]["effort"] == "high"
         updates = [e["subagent"] for e in stream.events if e["type"] == "subagent_updated"]
-        assert [u["status"] for u in updates] == ["running", "running", "completed", "completed"]
+        assert [u["status"] for u in updates] == [
+            "running",
+            "running",
+            "running",
+            "completed",
+            "completed",
+        ]
         saved = (await client.get(path)).json()["subagents"]
-        assert {u["label"] for u in saved} == set(codex.native_tasks)
+        assert {u["label"]: u["instruction"] for u in saved} == {
+            "/root/ui": "Update history UI",
+            "Adjust run timeout": "Adjust run timeout",
+        }
+        assert all(u["model"] == SOL for u in saved)
         assert all(u["source"] == "codex" and u["status"] == "completed" for u in saved)
 
 
@@ -762,6 +791,8 @@ async def test_studio_codex_child_is_isolated_and_persisted(world: World, codex:
         saved = (await client.get(parent_path)).json()
         assert saved["subagents"][0]["id"] == child_id
         assert saved["subagents"][0]["status"] == "completed"
+        assert saved["subagents"][0]["instruction"] == OBJECTIVE
+        assert saved["subagents"][0]["model"] == SOL
         history = await client.get(f"{base}/api/sessions")
         assert history.status_code == 200
         assert [session["id"] for session in history.json()["sessions"]] == [parent]

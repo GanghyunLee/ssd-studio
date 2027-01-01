@@ -266,7 +266,12 @@ async def test_local_parallel_tasks_use_the_selected_model_and_read_only_files(
                 assert result["run_status"] == "failed"
             else:
                 assert result["model_summary"] == task + " result"
-        assert len((await client.get(path)).json()["subagents"]) == len(tasks)
+        saved = (await client.get(path)).json()["subagents"]
+        assert len(saved) == len(tasks)
+        assert {s["id"]: s["instruction"] for s in saved} == {
+            result["child_session_id"]: task for result, task in zip(results, tasks, strict=True)
+        }
+        assert all(s["model"] == "selected-model" for s in saved)
 
 
 async def test_local_model_change_keeps_session_and_replays_previous_turn(world: World) -> None:
@@ -996,6 +1001,8 @@ async def test_claude_delegates_to_local_default_and_keeps_child_under_parent_mo
             {
                 **subagents[-1],
                 "label": subagents[0]["label"],
+                "model": "default-model",
+                "instruction": "Verify SMART parser fixture boundary cases.",
                 "turn_id": saved_parent["messages"][0]["id"],
                 "start_order": 0,
                 "after_id": f"call:1:{call['call_id']}",
@@ -1161,7 +1168,7 @@ async def test_claude_runs_multiple_named_local_targets_with_separate_approvals(
         CLAUDE_PROVIDERS + "  - {id: probe, kind: local, label: Lab Probe, config: probe.yaml}\n"
     )
     async with (
-        _model_server(world, model_id="default-model") as analyzer,
+        _model_server(world, model_id="default-model", default_model="null") as analyzer,
         _model_server(world, default_model="selected-model", config_name="probe.yaml") as probe,
         running_studio(world, providers) as studio,
         studio.client() as client,
@@ -1191,6 +1198,11 @@ async def test_claude_runs_multiple_named_local_targets_with_separate_approvals(
         results = [json.loads(event["content"]) for event in _delegation_events(stream.events)]
         assert [result["target"] for result in results] == ["local", "probe"]
         assert len({result["child_session_id"] for result in results}) == 2
+        saved = (await client.get(parent_path)).json()["subagents"]
+        assert {s["id"]: s["model"] for s in saved} == {
+            results[0]["child_session_id"]: "default-model",
+            results[1]["child_session_id"]: "selected-model",
+        }
         assert all(result["status"] == "passed" for result in results)
 
 

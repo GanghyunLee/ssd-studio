@@ -406,6 +406,15 @@
   overflow-wrap: anywhere;
 }
 
+.ss-subagents__instruction {
+  border-top: 1px solid var(--ss-border);
+  padding: 8px 12px;
+  color: var(--ss-text);
+  white-space: pre-wrap;
+  overflow-wrap: anywhere;
+  line-height: 1.55;
+}
+
 .ss-subagents__icon,
 .ss-subagents__name span,
 .ss-subagents__status {

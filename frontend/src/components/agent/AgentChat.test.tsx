@@ -655,7 +655,7 @@ describe("AgentChat", () => {
             { role: "assistant", id: "a2", content: "결과 정리", tool_calls: [] },
             { role: "user", id: "u2", content: "다른 작업을 해 줘" },
           ],
-          subagents: [failed, stopped, local, legacy],
+          subagents: [failed, stopped, { ...local, model: "local-qa", instruction: "경계값을 검증해 줘" }, legacy],
         },
         [`GET ${base}/sessions/child`]: {
           id: "child", created_at,
@@ -670,7 +670,9 @@ describe("AgentChat", () => {
     await user.type(composer, "문서를 확인해 줘{Enter}");
     act(() => {
       stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
-      stream.send({ type: "subagent_updated", run_id: "r1", subagent: native });
+      stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
+        ...native, model: "claude-haiku-5-5", instruction: "  문서를 읽고\n누락된 항목을 정리해 줘\n",
+      } });
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: paused });
     });
     const rows = await screen.findAllByText("맡기기");
@@ -685,6 +687,10 @@ describe("AgentChat", () => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: { ...native, label: null } });
     });
     const report = await screen.findByText("검토 중간 보고");
+    await user.click(rows[0]!);
+    const worker = within(rows[0]!.closest("details")!);
+    expect(worker.getByText("claude-haiku-5-5")).toBeVisible();
+    expect(worker.getByText(/누락된 항목/).textContent).toBe("  문서를 읽고\n누락된 항목을 정리해 줘\n");
     expect(screen.getAllByText("맡기기")[0]).toBe(rows[0]);
     expect(rows[1]!.compareDocumentPosition(report) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(composer).toBeEnabled();
@@ -710,12 +716,23 @@ describe("AgentChat", () => {
     });
     await waitFor(() => expect(screen.queryByText(/맡기기/)).not.toBeInTheDocument());
     act(() => {
-      stream.send({
-        type: "subagent_updated", run_id: "r1", subagent: { ...native, id: "unreported", label: "추가 검토" },
-      });
+      const codex = { source: "codex", id: "unreported", status: "running" };
+      stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
+        ...codex, label: "/root/ui", model: "gpt-6.2-sol",
+      } });
+      stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
+        ...codex, label: null, instruction: "추가 검토 <main>\n입력 창을 확인해 줘",
+      } });
       stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
     });
     expect(await screen.findByText("상태 미확인")).toBeVisible();
+    const codexRow = screen.getByText("맡기기").closest("details")!;
+    expect(codexRow.querySelector("summary")).toHaveTextContent("/root/ui");
+    await user.click(within(codexRow).getByText("맡기기"));
+    expect(within(codexRow).getByText("gpt-6.2-sol")).toBeVisible();
+    expect(within(codexRow).getByText(/추가 검토 <main>/)).toBeVisible();
+    expect(codexRow).not.toHaveTextContent("Codex 네이티브");
+    expect(within(codexRow).queryByRole("button")).toBeNull();
     expect(screen.queryByText(/진행 중/)).not.toBeInTheDocument();
 
     await user.click(screen.getByRole("button", { name: "저장된 대화 열기" }));
@@ -734,7 +751,12 @@ describe("AgentChat", () => {
     expect(savedSummary.closest("details")).not.toHaveAttribute("open");
     expect(savedSummary.closest(".alc-footer")).toBeNull();
     await user.click(savedSummary);
+    expect(screen.getByText("local-qa")).toBeVisible();
+    expect(screen.getByText("경계값을 검증해 줘")).toBeVisible();
     const legacyGroup = screen.getByText("이전 검토").closest("details")!;
+    await user.click(within(legacyGroup).getByText("맡기기"));
+    expect(within(legacyGroup).getByText("로컬 위임")).toBeVisible();
+    expect(legacyGroup.querySelector(".ss-subagents__instruction")).toBeNull();
     expect(legacyGroup.closest(".alc-turn")).toBeNull();
     expect(legacyGroup.closest(".alc-messages")).not.toBeNull();
     expect(screen.queryByText("문서 검토")).not.toBeInTheDocument();
@@ -786,7 +808,10 @@ describe("AgentChat", () => {
     }));
     expect(permission).not.toBeChecked();
 
-    const child = { source: "codex_delegation", id: "child", label: "경계 검토", status: "running" };
+    const child = {
+      source: "codex_delegation", id: "child", label: "경계 검토", status: "running",
+      model: "gpt-6.2-sol", instruction: "로그의 시작과 끝을 확인해 줘",
+    };
     act(() => {
       first.send({ type: "run_started", run_id: "r1", session_id: "parent" });
       first.send({ type: "subagent_updated", run_id: "r1", subagent: child });
@@ -799,7 +824,9 @@ describe("AgentChat", () => {
     const spinner = within(summary).getByRole("img", { name: "실행 중" });
     expect(spinner.querySelector(".alc-spinner")).toBeInTheDocument();
     await user.click(activeGroup);
-    expect(screen.getByText("Studio Codex")).toBeVisible();
+    const details = within(activeGroup.closest("details")!);
+    expect(details.getByText("gpt-6.2-sol")).toBeVisible();
+    expect(details.getByText("로그의 시작과 끝을 확인해 줘")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "경계 검토 실행 기록 열기" }));
     const dialog = within(screen.getByRole("dialog", { name: "자식 실행 기록 · 경계 검토" }));
     expect(await dialog.findByRole("article", { name: "나" })).toHaveTextContent("로그 경계 검토");

@@ -26,6 +26,8 @@ export function SubagentStatus({
   onOpenTranscript: (id: string, label: string, running: boolean) => void;
 }) {
   const name = agent.label ?? agent.id.slice(0, 8);
+  const model = agent.model?.trim();
+  const instruction = agent.instruction?.trim() ? agent.instruction : null;
   const status = statusLabels[agent.status];
   const running = isSubagentActive(agent);
   const canOpen = agent.source === "delegation" || agent.source === "codex_delegation";
@@ -54,20 +56,24 @@ export function SubagentStatus({
         )}
         <ChevronRight className="alc-chevron" size={14} aria-hidden />
       </summary>
-      <div className="alc-tools-body ss-subagents__row">
-        <div className="ss-subagents__name" title={agent.id}>
-          {name} <span>{sourceLabels[agent.source]}</span>
+      <div className="alc-tools-body">
+        <div className="ss-subagents__row">
+          <div className="ss-subagents__name" title={agent.id}>
+            {!instruction && `${name} `}
+            <span>{model || sourceLabels[agent.source]}</span>
+          </div>
+          {canOpen && (
+            <button
+              type="button"
+              className="alc-tool-action"
+              aria-label={`${name} 실행 기록 열기`}
+              onClick={() => onOpenTranscript(agent.id, running ? name : `${name} · ${status}`, running)}
+            >
+              기록 열기
+            </button>
+          )}
         </div>
-        {canOpen && (
-          <button
-            type="button"
-            className="alc-tool-action"
-            aria-label={`${name} 실행 기록 열기`}
-            onClick={() => onOpenTranscript(agent.id, running ? name : `${name} · ${status}`, running)}
-          >
-            기록 열기
-          </button>
-        )}
+        {instruction && <div className="ss-subagents__instruction">{instruction}</div>}
       </div>
     </details>
   );
