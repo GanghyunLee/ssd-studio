@@ -334,7 +334,7 @@ npm --prefix frontend run typecheck
 npm --prefix frontend test
 ```
 
-Windows에서 건너뛰는 테스트는 네이티브 bash 환경 테스트다. 터미널 테스트는 실제 PowerShell, CMD, Git Bash, WSL을 띄우므로 해당 셸이 없으면 건너뛴다.
+먼저 [검증 범위와 실행 조건](docs/verification.md)을 확인한다. Windows에서는 네이티브 bash 테스트 등 일부 항목을 건너뛴다. 실제 사유는 `uv run pytest -rs`로 확인한다. 터미널 테스트는 실제 PowerShell, CMD, Git Bash, WSL을 띄우므로 해당 셸이 없으면 건너뛴다.
 
 [환경별 검증 기록](docs/verification.md)에서 실제 장비, 모의 응답과 미검증 항목을 구분한다.
 
