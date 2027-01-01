@@ -1444,8 +1444,40 @@ async def test_apps_over_the_limit_are_closed_only_when_idle(
         await hub.acquire(world.workspace_id, "a")
 
 
-async def test_refresh_rollback_reserves_readers_over_capacity(
+async def test_cancelled_build_waiter_does_not_leave_cache_over_capacity(
     world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    hub = make_hub(world, TWO_PROVIDERS, max_apps=1)
+    first = await hub.acquire(world.workspace_id, "a")
+    started, resume = asyncio.Event(), asyncio.Event()
+    build = hub._build
+
+    async def paused(*args, **kwargs):
+        started.set()
+        await resume.wait()
+        return await build(*args, **kwargs)
+
+    monkeypatch.setattr(hub, "_build", paused)
+    key = (world.workspace_id, "b")
+    request = asyncio.create_task(hub.acquire(*key))
+    try:
+        await asyncio.wait_for(started.wait(), 5)
+        second = hub._apps[key]
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        resume.set()
+        await asyncio.wait_for(asyncio.shield(second.ready), 5)
+        assert tuple(hub._apps.values()) == (first,)
+        await finished(second)
+    finally:
+        hub.release(first)
+        await hub.aclose()
+
+
+@pytest.mark.parametrize("with_reader", [True, False])
+async def test_refresh_rollback_under_capacity_pressure(
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch, with_reader: bool
 ) -> None:
     hub = make_hub(world, TWO_PROVIDERS, max_apps=1)
     key = (world.workspace_id, "a")
@@ -1466,8 +1498,27 @@ async def test_refresh_rollback_reserves_readers_over_capacity(
             request = asyncio.create_task(hub.acquire(*key, starts_run=True))
             await asyncio.wait_for(entered.wait(), 5)
         other = await hub.acquire(world.workspace_id, "b")
-        reader = asyncio.create_task(hub.acquire(*key))
-        await asyncio.sleep(0)
+        if not with_reader:
+            refreshing = hub._apps[key]
+            request.cancel()
+            with pytest.raises(asyncio.CancelledError):
+                await request
+            resume.set()
+            outcome = await asyncio.wait_for(asyncio.shield(refreshing.ready), 5)
+            assert isinstance(outcome, ConflictError)
+            assert tuple(hub._apps.values()) == (other,)
+            await finished(first)
+            hub.release(other)
+            return
+
+        reading = asyncio.Event()
+
+        async def acquire_reader():
+            reading.set()
+            return await hub.acquire(*key)
+
+        reader = asyncio.create_task(acquire_reader())
+        await asyncio.wait_for(reading.wait(), 5)
         resume.set()
         with pytest.raises(ConflictError):
             await request

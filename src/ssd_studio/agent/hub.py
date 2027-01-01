@@ -996,6 +996,8 @@ class AgentHub:
                     previous = None
                 slot.worktree_runs = runs
                 slot.ready.set_result(app)
+                # The build can finish after its last waiting request was cancelled.
+                self._trim()
                 await slot.stop.wait()
         except StudioError as exc:
             failure = exc
@@ -1013,6 +1015,7 @@ class AgentHub:
                     slot.active = 0
                     slot.restored = previous
                     self._apps[slot.key] = previous
+                    self._trim()
                 else:
                     previous.stop.set()
             if not slot.ready.done():
