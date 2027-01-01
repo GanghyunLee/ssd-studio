@@ -20,6 +20,24 @@ async function isForbidden(response: Response): Promise<boolean> {
   }
 }
 
+export function useAgentFetch(projectId?: string) {
+  const { fetch: fetchOverride, session } = useStudioDeps();
+  return useMemo<typeof fetch>(() => {
+    const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
+    return async (input, init) => {
+      if (projectId !== undefined) {
+        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
+        headers.set("X-Studio-Project", projectId);
+        init = { ...init, headers };
+      }
+      const response = await baseFetch(input, init);
+      if (response.status === 401) session.expire("expired");
+      else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
+      return response;
+    };
+  }, [fetchOverride, projectId, session]);
+}
+
 /** A late close after cancellation cannot update a newer run. */
 async function* trackStream(
   events: AsyncIterable<AgentEvent>,
@@ -69,7 +87,7 @@ interface ChatClientOptions {
   isolated: boolean;
   isDb: boolean;
   isCodex: boolean;
-  onActivity?: (activity: AgentActivity, title?: string) => void;
+  onActivity?: (activity: AgentActivity, title?: string, sessionId?: string) => void;
   onSessionListStart?: () => (sessions: readonly SessionSummary[]) => void;
 }
 
@@ -83,7 +101,7 @@ export function useAgentChatClient({
   const busyRef = useRef(runtimeBusy);
   useLayoutEffect(() => { busyRef.current = runtimeBusy; }, [runtimeBusy]);
   useLayoutEffect(() => runtimeBusy ? models.hold(key) : undefined, [runtimeBusy, models, key]);
-  const { fetch: fetchOverride, session } = useStudioDeps();
+  const fetchAgent = useAgentFetch(mountProject);
   const onActivityRef = useRef(onActivity);
   const onSessionListStartRef = useRef(onSessionListStart);
   const runTitle = useRef<string | undefined>(undefined);
@@ -120,29 +138,12 @@ export function useAgentChatClient({
     approve: (approval: ExcelAutoApproval) => void;
   } | null>(null);
   const autoApprovedRuns = useRef(new Set<string>());
-  const fetchAgent = useMemo(() => {
-    const baseFetch = fetchOverride ?? ((input: RequestInfo | URL, init?: RequestInit) => globalThis.fetch(input, init));
-    // A 401/403 from the agent mount comes from the same session check as the REST API
-    // (`auth.protect`), so it means the same thing: the browser session is over.
-    const fetchWithSession: typeof fetch = async (input, init) => {
-      if (!isolated) {
-        const headers = new Headers(init?.headers ?? (input instanceof Request ? input.headers : undefined));
-        headers.set("X-Studio-Project", projectId);
-        init = { ...init, headers };
-      }
-      const response = await baseFetch(input, init);
-      if (response.status === 401) session.expire("expired");
-      else if (response.status === 403 && (await isForbidden(response))) session.expire("forbidden");
-      return response;
-    };
-    return fetchWithSession;
-  }, [fetchOverride, isolated, projectId, session]);
   const client = useMemo<AgentClient>(() => {
     const { compact, ...base } = createHttpAgentClient({
       baseUrl,
       fetch: fetchAgent,
     });
-    const reconnect = isCodex && !isolated;
+    const reconnect = isCodex;
     let requestId: string | undefined;
     const publish = (status: AgentActivity, dropped = false) => {
       if (reconnect && dropped) {
@@ -151,8 +152,9 @@ export function useAgentChatClient({
         return;
       }
       settleDrop.current = null;
+      const sessionId = currentRun.current?.session;
       if (status === "completed" || status === "cancelled" || status === "failed") currentRun.current = null;
-      onActivityRef.current?.(status, runTitle.current);
+      onActivityRef.current?.(status, runTitle.current, sessionId);
     };
     // For new messages and compaction chat-ui aborts the original signal when
     // the entire run settles, even if a subsequent history load fails.
@@ -243,7 +245,7 @@ export function useAgentChatClient({
     if (!isolated && compact) {
       client.compact = (id, input, signal) => {
         runTitle.current = "대화 요약";
-        if (reconnect) currentRun.current = { session: id };
+        currentRun.current = { session: id };
         watchRun(input.clientRequestId, signal);
         return trackStream(compact(id, input, signal), signal, publish);
       };
@@ -282,7 +284,7 @@ export function useAgentChatClient({
         if (!signal?.aborted && matches && run?.status === "finished") {
           const end = run.terminal?.type;
           // chat-ui reloads history instead of replaying events for finished snapshots.
-          if (end === "run_completed" && active?.sentHere && active.session === id) {
+          if (!isolated && end === "run_completed" && active?.sentHere && active.session === id) {
             onRecovered.current?.(id, run.run_id);
           }
           settleDrop.current?.(end === "run_completed" ? "completed" : end === "run_cancelled" ? "cancelled" : "failed");

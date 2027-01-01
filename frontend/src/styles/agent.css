@@ -388,14 +388,13 @@
   overflow-wrap: anywhere;
 }
 
+.ss-subagents__icon,
 .ss-subagents__name span,
 .ss-subagents__status {
   color: var(--ss-text-muted);
 }
 
-.ss-subagents__status[data-status="running"] { color: var(--ss-accent); }
-.ss-subagents__status[data-status="completed"] { color: var(--ss-success); }
-
+.ss-subagents__icon,
 .ss-subagents__status,
 .ss-subagents__row > .alc-tool-action {
   flex: none;

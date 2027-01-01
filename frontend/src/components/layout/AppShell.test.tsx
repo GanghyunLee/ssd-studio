@@ -268,6 +268,71 @@ describe("AppShell", () => {
     expect(screen.queryByRole("button", suggestion)).toBeNull();
   });
 
+  it("keeps a background completion until dismissed and reopens its original Studio and session", async () => {
+    const user = userEvent.setup();
+    const { startRun, send } = renderPlanRun({
+      [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages: [
+        { id: "u", role: "user", content: "계획 세워 줘" },
+        { id: "a", role: "assistant", content: "기존 대화의 답변", tool_calls: [] },
+      ] },
+    });
+    await startRun(user);
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    const notices = within(screen.getByRole("region", { name: "작업 완료 알림" }));
+    expect(notices.queryByRole("button")).toBeNull();
+    act(() => send({ type: "run_completed", run_id: "r1" }));
+    const open = await notices.findByRole("button", { name: /Dev Studio · Claude 작업 완료.*계획 세워 줘/ });
+    expect(screen.getByRole("tab", { name: "SSD Studio", selected: true })).toBeVisible();
+    await user.click(open);
+    expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
+    expect(screen.getByRole("tab", { name: "에이전트", selected: true })).toBeVisible();
+    expect(within(screen.getByRole("log")).getByText("계획 세워 줘")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    await user.click(open);
+    expect(await screen.findByText("기존 대화의 답변")).toBeVisible();
+    expect(open).toBeVisible();
+    await user.click(notices.getByRole("button", { name: "완료 알림 닫기" }));
+    expect(notices.queryByRole("button")).toBeNull();
+  });
+
+  it("dismisses one completion without losing the other Studio's conversation", async () => {
+    const user = userEvent.setup();
+    const { startRun, send } = renderPlanRun({
+      "GET /agent/w1/claude/api/sessions": { sessions: [] },
+      "POST /agent/w1/claude/api/sessions": { id: "ssd" },
+      "POST /agent/w1/claude/api/sessions/ssd/messages": () => new Response(
+        'data: {"type":"run_started","run_id":"r2","session_id":"ssd"}\n\ndata: {"type":"run_completed","run_id":"r2"}\n\n',
+        { headers: { "Content-Type": "text/event-stream" } }),
+    });
+    await startRun(user);
+    act(() => send({ type: "run_completed", run_id: "r1" }));
+    const notices = within(screen.getByRole("region", { name: "작업 완료 알림" }));
+    const dev = await notices.findByRole("button", { name: /Dev Studio.*계획 세워 줘/ });
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    (await screen.findByRole("textbox", { name: "메시지 입력" })).focus();
+    await user.keyboard("디스크 확인{Enter}");
+    const ssd = await notices.findByRole("button", { name: /SSD Studio.*디스크 확인/ });
+    expect(dev).toBeVisible();
+    await user.click(notices.getAllByRole("button", { name: "완료 알림 닫기" })[0]!);
+    expect(ssd).not.toBeInTheDocument();
+    await user.click(dev);
+    expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
+    expect(within(screen.getByRole("log")).getByText("계획 세워 줘")).toBeVisible();
+  });
+
+  it.each(["run_failed", "run_cancelled"])("skips completion notices on %s", async (type) => {
+    const user = userEvent.setup();
+    const { startRun, send } = renderPlanRun();
+    await startRun(user);
+    act(() => send(type === "run_failed"
+      ? { type, run_id: "r1", error: { code: "failed", message: "모의 작업 실패" } }
+      : { type, run_id: "r1" }));
+    if (type === "run_failed") expect(await screen.findByText(/모의 작업 실패/)).toBeVisible();
+    await waitFor(() => expect(screen.queryByRole("button", { name: /대화 열기 · Dev Studio/ })).toBeNull());
+    expect(screen.getByRole("region", { name: "작업 완료 알림" })).toBeEmptyDOMElement();
+  });
+
   it("opens the matching Studio and chat from the tree when Dev and SSD share a panel key", async () => {
     const user = userEvent.setup();
     const { startRun, cancelled } = renderPlanRun({

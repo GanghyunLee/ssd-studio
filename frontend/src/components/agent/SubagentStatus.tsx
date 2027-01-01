@@ -32,13 +32,26 @@ export function SubagentStatus({
   return (
     <details className="alc-tools ss-subagents">
       <summary className="alc-tools-summary">
-        <GitFork className="alc-tools-icon" size={14} aria-hidden />
+        <GitFork className="ss-subagents__icon" size={14} aria-hidden />
         <span className="alc-tools-text" title={name}>
           <span className="alc-tools-title">맡기기</span>
           <span className="alc-tools-names"> · {name}</span>
         </span>
-        <span className="ss-subagents__status" data-status={agent.status}>{status}</span>
-        {running && <span className="alc-spinner" aria-hidden="true" />}
+        {agent.status === "completed" || agent.status === "running" ? (
+          <span
+            className={running ? "alc-status alc-status--pending" : "alc-status alc-status--success"}
+            role="img"
+            aria-label={status}
+            title={status}
+          >
+            {running && <span className="alc-spinner" />}
+          </span>
+        ) : (
+          <>
+            <span className="ss-subagents__status">{status}</span>
+            {running && <span className="alc-spinner" aria-hidden="true" />}
+          </>
+        )}
         <ChevronRight className="alc-chevron" size={14} aria-hidden />
       </summary>
       <div className="alc-tools-body ss-subagents__row">

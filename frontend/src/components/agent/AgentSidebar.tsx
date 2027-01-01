@@ -29,6 +29,7 @@ import { LoadingBlock } from "../ui/Spinner";
 import { useNotify } from "../ui/Toasts";
 import { AgentProviderStatus, pickProvider, providerGroups } from "./AgentProviders";
 import { AgentChat } from "./AgentChat";
+import { useAgentCompletions } from "./AgentCompletions";
 import type { ConversationNavigation } from "./AgentMouseGestures";
 import { AgentPanelHeader } from "./AgentPanelHeader";
 import type { PlanViewHost } from "./AgentPlanView";
@@ -236,6 +237,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const [panels, setPanels] = useState<Panel[]>([]);
   const continueInWorktree = useWorktreeContinuation(dev);
   const notify = useNotify();
+  const completions = useAgentCompletions();
+  const studio = dev ? "dev" : "ssd";
   const [following, setFollowing] = useState<Record<string, Follow>>({});
   const [pendingSources, setPendingSources] = usePersistentState(`${storage}.pendingSources`, {}, parseStringRecord);
   const transfers = useRef(new Map<Follow, { request: Promise<{ session_id: string }>; activity: AgentPanelActivity }>());
@@ -519,6 +522,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         if (!reopened) setPanels((previous) => previous.filter((entry) => entry.key !== key));
         reportActivity(key, null);
         reportActivity(targetKey, { ...current, workspaceId: target.id });
+        completions?.move({ studio, projectId: panel.projectId, workspaceId: workspace.id,
+          providerId: provider.id, session }, target.id, id);
         if (claudePlans.has(key)) changeClaudePlan(targetKey, true);
         if (!reopened) changeClaudePlan(key, false);
         if (selectedKey === targetKey) notify.info(`${workspaceLabel(target)} 워크트리에서 대화를 이어갑니다.`);
@@ -549,7 +554,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     return () => { stale = true; };
   }, [activity, continueInWorktree, claudePlans, draftKeys, following, imageKeys, notify, projects, latestWorkspaces, sourceMissing, recoveringKeys, reportActivity,
     activeWorkspace, panelScope, selected, selection, selectedConversations, selectedKey, sessions, setSessions, setSelectedConversations,
-    setPendingSources, showPanel, steeringKeys, workspaces]);
+    setPendingSources, showPanel, steeringKeys, workspaces, completions, studio]);
 
   const openConversation = (workspace: Workspace, chosen: AgentProvider, sessionId?: string) => {
     const scope = sessionKey(panelScope(workspace), chosen.id);
@@ -710,6 +715,21 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   }, [activity, tasks, reportActivity]);
   const showTask = (workspace: Workspace, chosen: AgentProvider, key: string) =>
     showPanel(workspace, chosen, following[key]?.targetKey ?? key);
+  useLayoutEffect(() => {
+    if (!completions) return;
+    completions.openers.set(studio, ({ projectId, workspaceId, providerId, session }) => {
+      const chosen = catalog?.providers.find(entry => entry.id === providerId && entry.available);
+      const workspace = workspaces[projectId]?.data?.find(entry => entry.id === workspaceId);
+      if (!workspace || missingDirectory(workspace) || !chosen) return false;
+      const key = conversationInScope(sessionKey(panelScope(workspace), providerId), session);
+      onReveal?.();
+      if (key && following[key]) showTask(following[key].target, chosen, key);
+      else openConversation(workspace, chosen, session);
+      if (!hidden && activeKey === key) titleRef.current?.focus({ preventScroll: true });
+      return true;
+    });
+    return () => { completions.openers.delete(studio); };
+  });
   useRegisterAgentOpener(dev, (key) => {
     const task = tasks.find((item) => item.key === key);
     if (!task || !isBusy(task.status)) return;

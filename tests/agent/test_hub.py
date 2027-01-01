@@ -2817,7 +2817,7 @@ def mock_claude_sdk(
     launches: list[ClaudeAgentOptions] = []
 
     async def verified(_verifier: CliVerifier) -> CliStatus:
-        return CliStatus(path="unused-claude.exe")
+        return CliStatus(path="unused-claude.exe", version=(2, 1, 354))
 
     async def signed_in(_probe: CliAccountProbe, _cli: CliStatus) -> AccountStatus:
         return AccountStatus(logged_in=True, auth_method="claude.ai")
@@ -2836,6 +2836,26 @@ def mock_claude_sdk(
     monkeypatch.setattr(claude_runtime, "discover_models", discover)
     monkeypatch.setattr(claude_client, "ClaudeSDKClient", mock_client)
     return transport, launches
+
+
+async def test_claude_model_picker_offers_56_and_keeps_previous_versions_on_empty_discovery(
+    world: World,
+    mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
+) -> None:
+    providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
+    async with running_studio(world, providers) as studio, studio.client() as client:
+        response = await client.get("/api/studio/agent/models/claude")
+        catalog = response.raise_for_status().json()["catalog"]
+        choices = {m["id"]: m for m in catalog["models"]}
+        for family in ("opus", "sonnet"):
+            model = choices[f"claude-{family}-5-6"]
+            assert model["available"] is True
+            assert model["label"] == f"{family.title()} 5.6"
+            assert model["context_window"] == 1_000_000
+            assert "medium" in model["efforts"]
+            assert choices[f"claude-{family}-5-5"]["available"]
+        assert catalog["defaults"]["effort"] == "medium"
+        assert not mock_claude_sdk[1]
 
 
 @pytest.mark.parametrize(

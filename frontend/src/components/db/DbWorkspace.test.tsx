@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { useState } from "react";
 import { describe, expect, it } from "vitest";
 import { useAgentProviders } from "../../state/catalog";
+import { AgentCompletions } from "../agent/AgentCompletions";
 import { jsonResponse, renderStudio, runtimeFixture, workspaceFixture } from "../../test/harness";
 import { fitsResultBudget, useDbTabs } from "./DbTabs";
 import { DbWorkspace } from "./DbWorkspace";
@@ -58,6 +59,48 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
+  it.each(["stream", "recovered"])("opens a %s completion without changing the current data source", async (mode) => {
+    const user = userEvent.setup();
+    const path = "/db-agent/w1/codex/api/sessions";
+    let reveals = 0;
+    let requestId: string | undefined;
+    renderStudio(<AgentCompletions reveal={studio => { if (studio === "db") reveals++; }}>
+      <DbHarness project />
+    </AgentCompletions>, { routes: {
+      ...previewRoutes,
+      "GET /api/studio/agent/providers": {
+        providers: [{ id: "codex", label: "Codex", kind: "codex", available: true }], config_path: "",
+      },
+      "GET /api/studio/agent/models/codex": runtimeFixture("codex", "gpt-6.2-sol"),
+      [`POST ${path}`]: { id: "s1" },
+      [`POST ${path}/s1/messages`]: ({ body }: { body: { client_request_id: string } }) => {
+        requestId = body.client_request_id;
+        const events = mode === "recovered" ? [] : [
+          { type: "run_started", run_id: "r1", session_id: "s1" },
+          { type: "run_completed", run_id: "r1" },
+        ];
+        return new Response(events.map(event => `data: ${JSON.stringify(event)}\n\n`).join(""),
+          { headers: { "Content-Type": "text/event-stream" } });
+      },
+      [`GET ${path}/s1/run`]: () => ({ run: { client_request_id: requestId, run_id: "r1",
+        status: "finished", terminal: { type: "run_completed", run_id: "r1" } } }),
+      [`GET ${path}/s1`]: { id: "s1", messages: [{ id: "u", role: "user", content: "이전 요청" }] },
+    } });
+    const source = await selectSource(user);
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "요청{Enter}");
+    const open = await screen.findByRole("button", { name: /DB Studio · Codex 작업 완료/ });
+    await user.click(open);
+    expect(reveals).toBe(1);
+    expect(screen.queryByRole("dialog")).toBeNull();
+    await user.selectOptions(source, second.id);
+    await user.click(open);
+    const record = within(await screen.findByRole("dialog", { name: "DB Studio · 대화 기록" }));
+    expect(await within(record.getByRole("log")).findByText("이전 요청")).toBeVisible();
+    expect(record.queryByRole("textbox")).toBeNull();
+    expect(source).toHaveValue(second.id);
+    expect(screen.getAllByRole("button", { name: /DB Studio · Codex 작업 완료/ })).toHaveLength(1);
+  });
+
   it("requests sources once in StrictMode and disambiguates duplicate names", async () => {
     const { calls } = renderStudio(<DbHarness />, { reactStrictMode: true, routes: {
       [`GET ${base}/sources`]: [first, { ...first, id: "backup" }, second],

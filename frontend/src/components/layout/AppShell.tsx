@@ -13,6 +13,7 @@ import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { useUpdates } from "../../state/updates";
 import type { PlanViewHost } from "../agent/AgentPlanView";
+import { AgentCompletions } from "../agent/AgentCompletions";
 import { AgentSidebar } from "../agent/AgentSidebar";
 import { ReviewTargetProvider } from "../agent/reviewTarget";
 import { DbWorkspace } from "../db/DbWorkspace";
@@ -239,6 +240,7 @@ export function AppShell() {
   }
 
   return (
+    <AgentCompletions reveal={(next) => { selectStudio(next); rightRef.current?.expand(); }}>
     <ReviewTargetProvider onReveal={() => { setRightTab("agent"); rightRef.current?.expand(); }}>
       <ShellContext.Provider value={shell}>
         <div className="ss-app" {...fileDrop}>
@@ -397,5 +399,6 @@ export function AppShell() {
         {settings && <SettingsDialog initialTarget={settings} onClose={() => setSettings(null)} updates={updates} />}
       </ShellContext.Provider>
     </ReviewTargetProvider>
+    </AgentCompletions>
   );
 }

@@ -13,6 +13,7 @@ import { ProjectSidebar } from "../projects/ProjectSidebar";
 import { GeneralSettings } from "../settings/GeneralSettings";
 import { SettingsDialog } from "../settings/SettingsDialog";
 import { AgentSidebar, isProviderGone, keptProvider, prunePanels } from "./AgentSidebar";
+import { AgentCompletions } from "./AgentCompletions";
 import { providerGroups } from "./AgentProviders";
 import claudeIcon from "./brands/claude.svg";
 import chatgptIcon from "./brands/chatgpt.svg";
@@ -115,7 +116,9 @@ describe("AgentSidebar", () => {
     const others = ["a", "b", "c", "d", "e"].map((id) => ({ ...feature, id, branch: id }));
     const list = [main, ...others];
     const target = { ...feature, checkout_available: true };
-    const { calls } = renderStudio(<><ProjectSidebar hidden={false} /><AgentSidebar hidden={false} /></>, {
+    const { calls } = renderStudio(<AgentCompletions reveal={vi.fn()}>
+      <ProjectSidebar hidden={false} /><AgentSidebar hidden={false} />
+    </AgentCompletions>, {
       routes: {
         "GET /api/studio/projects": [projectFixture()],
         "GET /api/studio/projects/p1/workspaces": ({ url }: { url: URL }) =>
@@ -124,6 +127,9 @@ describe("AgentSidebar", () => {
         "GET /api/studio/agent/providers": providers,
         "POST /api/studio/agent/worktree-target": { target_id: target.id, branch: target.branch },
         "POST /api/studio/agent/worktree-session": { session_id: "continued" },
+        "GET /agent/w2/claude/api/sessions/continued": { id: "continued", messages: [
+          { id: "u", role: "user", content: "이동한 작업" },
+        ] },
         ...agentRoutes("w1", { "POST /agent/w1/claude/api/sessions/s-w1/messages": () => stream.response() }),
       },
     });
@@ -141,6 +147,8 @@ describe("AgentSidebar", () => {
     await act(async () => finish([...list, target]));
     await waitFor(() => expect(calls.filter((call) => call.path.endsWith("/worktree-session"))).toHaveLength(1));
     expect(screen.getByRole("button", { name: "e worktree" })).toHaveAttribute("aria-current", "true");
+    await user.click(screen.getByRole("button", { name: /SSD Studio · Claude 작업 완료/ }));
+    expect(await within(screen.getByRole("log")).findByText("이동한 작업")).toBeVisible();
   });
 
   it("keeps a verified target when discovery takes more than fifteen seconds", async () => {
@@ -1026,7 +1034,7 @@ describe("AgentSidebar", () => {
     });
     const panel = screen.getByRole("complementary", { name: "에이전트" });
     const answer = await within(panel).findByText("저장된 답변");
-    const list = within(panel).getByRole("log").parentElement!;
+    const list = within(panel).getByRole("log").closest<HTMLElement>(".alc-messages")!;
     Object.defineProperty(list, "scrollHeight", { value: 700 });
     const start = () => fireEvent.mouseDown(answer, { button: 2, buttons: 2, clientX: 50, clientY: 50 });
     const move = (clientX: number, clientY: number) => fireEvent.mouseMove(list, { buttons: 2, clientX, clientY });
@@ -1785,7 +1793,7 @@ describe("AgentSidebar", () => {
     const group = await screen.findByText("맡기기");
     await user.type(composer, "검토 결과 요약{Enter}");
     expect(screen.getByRole("button", { name: "1번 예약 취소" })).toBeEnabled();
-    expect(group.closest("summary")).toHaveTextContent("실행 중");
+    expect(within(group.closest("summary")!).getByRole("img", { name: "실행 중" })).toBeVisible();
     expect(group.closest(".alc-turn")).toHaveTextContent("변경분 검토");
     expect(review.state.cancelled).toBe(false);
     expect(calls.some(({ path }) => /\/(cancel|steer)$/.test(path))).toBe(false);

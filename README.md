@@ -136,6 +136,7 @@ uv run --group build python packaging/build_exe.py
 
 - Claude와 Codex는 소스 실행과 Windows 배포본 모두 실행 PC에 설치된 CLI를 쓴다. Windows 배포본에는 Python SDK만 들어 있다.
 - Claude는 `providers.yaml`의 `cli_path`, PATH의 `claude.exe`, `~\.local\bin\claude.exe` 순으로 찾는다. Windows에서는 네이티브 `claude.exe`가 필요하다. Studio를 실행한 사용자 환경에서 `claude auth status`로 로그인 상태를 확인할 수 있다.
+- [Opus 5.6과 Sonnet 5.6](https://code.claude.com/docs/en/model-config)을 사용하려면 Claude Code 2.1.354 이상과 해당 모델을 지원하는 계정이 필요하다. `claude --version`으로 버전을 확인하고, 업그레이드한 뒤 **설정 → 모델**에서 Claude 목록을 새로고침한다. 조직 설정이나 게이트웨이에 따라 선택할 수 있는 모델이 다르다.
 - Codex는 PATH의 `codex.exe` 또는 공식 npm 설치의 `codex.cmd`와 함께 설치된 `codex.exe`를 쓴다. 로그인 상태는 `codex login status`로 확인한다. `/compact`를 쓰려면 도구가 격리된 요약 스레드를 지원하는 CLI가 필요하다. Codex CLI 0.179.0은 이 프로토콜을 지원한다.
 - WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
 - 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.

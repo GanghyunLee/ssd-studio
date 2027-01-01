@@ -33,6 +33,7 @@ import {
 import { IconButton } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import { useNotify } from "../ui/Toasts";
+import { useAgentCompletions } from "./AgentCompletions";
 import { AgentPlanView, type PlanViewState, type PlanViewHost } from "./AgentPlanView";
 import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { SubscriptionUsageStatus } from "./SubscriptionUsageStatus";
@@ -289,8 +290,24 @@ export function AgentChat({
     setPreview(null);
   }, [preview, sessionId, restorePlanFocus]);
 
+  const completions = useAgentCompletions();
+  const studio = isDb ? "db" : isExcel ? "excel" : dev ? "dev" : "ssd";
+  useLayoutEffect(() => {
+    if (!isolated || !completions) return;
+    completions.openers.set(studio, target => target.projectId === workspace.project_id &&
+      target.workspaceId === workspace.id && target.providerId === provider.id && target.session === sessionId);
+    return () => { completions.openers.delete(studio); };
+  }, [isolated, completions, studio, workspace.project_id, workspace.id, provider.id, sessionId]);
+
   const { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun } = useAgentChatClient({
-    baseUrl, isolated, isDb, isCodex, projectId: workspace.project_id, providerId: provider.id, runtimeBusy, onActivity, onSessionListStart,
+    baseUrl, isolated, isDb, isCodex, projectId: workspace.project_id, providerId: provider.id, runtimeBusy, onSessionListStart,
+    onActivity(status, title, session) {
+      onActivity?.(status, title);
+      if (status === "completed" && session) {
+        completions?.add({ studio, projectId: workspace.project_id, workspaceId: workspace.id,
+          providerId: provider.id, provider: provider.label, session, title: title ?? "대화 열기" });
+      }
+    },
   });
   useLayoutEffect(() => {
     if (!panelKey) return;

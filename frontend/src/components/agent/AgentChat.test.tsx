@@ -690,7 +690,14 @@ describe("AgentChat", () => {
     expect(composer).toBeEnabled();
     expect(screen.getByRole("button", { name: "예약" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "끼어들기" })).not.toBeInTheDocument();
-    expect(screen.getByText("실행 중")).toBeVisible();
+    expect(within(rows[0]!.closest("summary")!).getByRole("img", { name: "실행 중" })).toBeVisible();
+    expect(rows[1]?.closest("summary")).toHaveTextContent("일시 정지");
+    expect(rows[1]?.closest("summary")?.querySelector(".alc-spinner")).toBeVisible();
+    act(() => {
+      stream.send({ type: "subagent_updated", run_id: "r1", subagent: { ...paused, status: "pending" } });
+    });
+    await waitFor(() => expect(rows[1]?.closest("summary")).toHaveTextContent("시작 대기"));
+    expect(rows[1]?.closest("summary")?.querySelector(".alc-spinner")).toBeVisible();
     expect(screen.getByText(/별도 검토/, { selector: ".alc-tools-names" })).toBeVisible();
     act(() => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: { ...failed, label: null } });
@@ -716,7 +723,8 @@ describe("AgentChat", () => {
     const originalTurn = (await log.findByText("검증을 맡겨 줘")).closest<HTMLElement>(".alc-turn")!;
     expect(screen.getByText("다른 작업을 해 줘").closest(".alc-turn")).not.toHaveTextContent("맡기기");
     const savedSummary = within(originalTurn).getByText("맡기기").closest("summary")!;
-    expect(savedSummary).toHaveTextContent("맡기기 · 검증 모델완료");
+    expect(savedSummary).toHaveTextContent(/^맡기기 · 검증 모델$/);
+    expect(within(savedSummary).getByRole("img", { name: "완료" })).toHaveClass("alc-status--success");
     const tools = within(originalTurn).getAllByRole("button", { name: /도구 .*tool/ });
     expect(tools).toHaveLength(2);
     expect(tools[0]).toHaveTextContent("first_tool");
@@ -786,8 +794,10 @@ describe("AgentChat", () => {
     const activeGroup = await screen.findByText("맡기기");
     expect(activeGroup.closest(".alc-footer")).toBeNull();
     expect(activeGroup.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
-    expect(activeGroup.closest("summary")).toHaveTextContent("맡기기 · 경계 검토실행 중");
-    expect(activeGroup.closest("summary")?.querySelector(".alc-spinner")).toBeInTheDocument();
+    const summary = activeGroup.closest("summary")!;
+    expect(summary).toHaveTextContent(/^맡기기 · 경계 검토$/);
+    const spinner = within(summary).getByRole("img", { name: "실행 중" });
+    expect(spinner.querySelector(".alc-spinner")).toBeInTheDocument();
     await user.click(activeGroup);
     expect(screen.getByText("Studio Codex")).toBeVisible();
     await user.click(screen.getByRole("button", { name: "경계 검토 실행 기록 열기" }));
@@ -805,8 +815,9 @@ describe("AgentChat", () => {
     expect(completedGroup).toBe(activeGroup);
     expect(completedGroup.closest(".alc-footer")).toBeNull();
     expect(completedGroup.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
-    expect(completedGroup.closest("summary")).toHaveTextContent("맡기기 · 경계 검토완료");
-    expect(completedGroup.closest("summary")?.querySelector(".alc-spinner")).toBeNull();
+    expect(summary).toHaveTextContent(/^맡기기 · 경계 검토$/);
+    expect(within(summary).getByRole("img", { name: "완료" })).toHaveClass("alc-status--success");
+    expect(summary.querySelector(".alc-spinner")).toBeNull();
     expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
     act(() => first.send({ type: "run_completed", run_id: "r1" }));
     await waitFor(() => expect(composer).toBeEnabled());
