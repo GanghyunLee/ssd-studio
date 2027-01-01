@@ -22,8 +22,8 @@ import httpx
 import httpx2
 import pytest
 from agent_claude import AccountStatus, CliAccountProbe, CliStatus, CliVerifier
+from agent_claude import _catalog_state as claude_catalog
 from agent_claude import _client as claude_client
-from agent_claude import runtime as claude_runtime
 from agent_claude._models import DiscoveredModels
 from agent_core import Session
 from agent_core.llm import LLMRequest, LLMStreamEvent
@@ -2950,9 +2950,9 @@ def mock_claude_sdk(
 
     monkeypatch.setattr(CliVerifier, "check", verified)
     monkeypatch.setattr(CliAccountProbe, "status", signed_in)
-    monkeypatch.setattr(claude_runtime, "read_stored_login", lambda: None)
-    monkeypatch.setattr(claude_runtime, "read_user_settings", dict)
-    monkeypatch.setattr(claude_runtime, "discover_models", discover)
+    monkeypatch.setattr(claude_catalog, "read_stored_login", lambda: None)
+    monkeypatch.setattr(claude_catalog, "read_user_settings", dict)
+    monkeypatch.setattr(claude_catalog, "discover_models", discover)
     monkeypatch.setattr(claude_client, "ClaudeSDKClient", mock_client)
     return transport, launches
 

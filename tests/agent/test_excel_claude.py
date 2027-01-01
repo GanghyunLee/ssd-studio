@@ -7,7 +7,7 @@ from unittest.mock import AsyncMock, Mock
 import claude_agent_sdk as sdk
 import pytest
 from agent_claude import AccountStatus, ClaudeCodeRuntime, CliAccountProbe, CliStatus, CliVerifier
-from agent_claude import runtime as claude_runtime
+from agent_claude import _catalog_state as claude_catalog
 from agent_claude._models import DiscoveredModels
 from agent_core import (
     Conversation,
@@ -42,8 +42,8 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
     monkeypatch.setattr(
         CliAccountProbe, "status", AsyncMock(return_value=AccountStatus(logged_in=False))
     )
-    monkeypatch.setattr(claude_runtime, "read_stored_login", lambda: None)
-    monkeypatch.setattr(claude_runtime, "read_user_settings", dict)
+    monkeypatch.setattr(claude_catalog, "read_stored_login", lambda: None)
+    monkeypatch.setattr(claude_catalog, "read_user_settings", dict)
     discover = AsyncMock(
         return_value=DiscoveredModels(
             models=tuple(
@@ -52,7 +52,7 @@ def gateway(monkeypatch: pytest.MonkeyPatch) -> AsyncMock:
             resolved_models={"haiku": "gateway-haiku", "custom": "custom-version"},
         )
     )
-    monkeypatch.setattr(claude_runtime, "discover_models", discover)
+    monkeypatch.setattr(claude_catalog, "discover_models", discover)
     return discover
 
 
