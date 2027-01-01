@@ -99,9 +99,15 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 
 ### 이전 버전의 위임 기록 점검
 
-부모와 자식을 별도로 저장하던 버전에서 강제 종료됐다면 Studio 데이터 디렉터리의 `sessions/<workspace_id>/`(Dev는 `sessions/dev-<workspace_id>/`) 아래 관련 `*.sqlite3` 파일을 SQLite 백업 API로 각각 보존한다. Agent Loom 저장소에서 `uv run --package agent-loom-core python -I scripts/check_delegated_history.py <사본 경로>`로 각 사본을 검사한다. 출력은 해당 파일에서 연결을 확인하지 못한 후보이며 자세한 절차와 종료 코드는 Agent Loom `docs/architecture-service.md`의 ‘이전 버전의 위임 이력 확인과 복구’를 따른다.
+부모와 자식을 별도로 저장하던 버전에서 강제 종료됐다면 Studio 데이터 디렉터리의 `sessions/<workspace_id>/`(Dev는 `sessions/dev-<workspace_id>/`) 아래 관련 `*.sqlite3` 파일을 SQLite 백업 API로 각각 보존한다. Provider 전환 전후에 부모와 자식이 다른 파일에 저장됐을 수 있다. 같은 Studio·Workspace에서 쓰기를 멈춘 동안 만든 Provider별 사본을 Agent Loom 저장소에서 함께 검사한다. 원본이나 시점이 다른 사본을 섞지 않는다.
 
-Provider 전환 전후의 파일이 다르면 다른 파일에 부모가 있을 수 있다. 같은 Workspace와 소유자의 사본에서 부모 ID와 위임 결과를 대조한다. 부모만 삭제한 경우에도 자식은 보존된다. 위임을 실행한 Provider가 남아 있으면 해당 Provider의 인증된 세션 상세 조회로 자식 기록을 확인한다. 원래 Provider가 제거되면 다른 Provider의 조회가 404를 반환할 수 있다. 이때나 부모 복원이 필요할 때는 별도 경로에서 백업을 검증한다. 후보를 일괄 삭제하거나 일반 대화로 바꾸지 않는다.
+```sh
+uv run --package agent-loom-core python -I scripts/check_delegated_history.py a.sqlite3 b.sqlite3 --all
+```
+
+`child_db`와 `parent_db`는 사본의 입력 순번(1부터)이다. `linked`는 같은 소유자의 부모에 연결 근거가 있는 정상 기록이다. `suspected_orphan`은 부모 삭제나 일부 사본 누락으로도 생긴다. `unknown`이면 ID 중복이나 소유자 불일치 등 `reason`부터 확인한다. `--all`을 생략하면 정상 기록은 출력하지 않는다.
+
+위임을 실행한 Provider가 남아 있으면 인증된 세션 상세 조회로 자식 기록을 확인한다. 원래 Provider가 제거되면 다른 Provider의 조회가 404를 반환할 수 있다. 소유자를 확인한 관리자는 위 명령에 `--export-child <자식 세션 ID> --output <새 파일.json>`을 추가해 고아 의심 한 건을 추출할 수 있다. 대화와 도구 결과를 포함한 스냅샷이므로 접근을 제한한 별도 경로에 보관한다. 부모 복원이 필요하면 별도 경로에서 백업을 검증한다. 후보를 삭제하거나 강제로 재연결하거나 일반 대화로 바꾸지 않는다. 판정 기준과 종료 코드는 Agent Loom `docs/architecture-service.md`의 ‘이전 버전의 위임 이력 확인과 복구’를 따른다.
 
 ## 6.5 지침과 스킬
 
