@@ -27,6 +27,7 @@ from agent_claude import runtime as claude_runtime
 from agent_claude._models import DiscoveredModels
 from agent_core import Session
 from agent_core.llm import LLMRequest, LLMStreamEvent
+from agent_core.session.models import ProviderContinuation
 from agent_core.steering import RunSteering
 from agent_core.testing import MockLLMProvider, text_response, tool_call_response
 from agent_openai import OpenAICompatibleProvider
@@ -776,7 +777,7 @@ async def test_provider_switch_keeps_one_conversation(
 
 
 async def test_previous_provider_history_survives_restart_and_provider_removal(
-    world: World, builds: FakeBuilds
+    world: World, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
 ) -> None:
     builds.script = lambda: [text_response("answer")]
     async with running_studio(world) as studio, studio.client() as client:
@@ -784,20 +785,45 @@ async def test_previous_provider_history_survives_restart_and_provider_removal(
         path = f"/api/sessions/{session}/messages"
         response = await client.post(studio.base + path, json={"content": "original"})
         assert "run_completed" in response.text
+    directory = world.data_dir / "sessions" / world.workspace_id
+    original_store = hub_module.SQLiteSessionStore(directory / "mock.sqlite3")
+    saved = await original_store.get(session)
+    assert saved is not None
+    saved.continuation = ProviderContinuation(
+        provider="mock",
+        session_id=session,
+        tenant_id=saved.tenant_id,
+        user_id=saved.user_id,
+        directory="test",
+        auth=None,
+        through_message_id=saved.messages[-1].id,
+        provider_session_id="previous-thread",
+    )
+    await original_store.save(saved)
     async with running_studio(world, TWO_PROVIDERS) as studio, studio.client() as client:
         base = f"/agent/{world.workspace_id}/a"
         result = await client.get(base + "/api/sessions")
         assert [entry["id"] for entry in result.json()["sessions"]] == [session]
+        llm = builds.llms[-1]
+        stream = llm.stream
+        snapshots: list[Session | None] = []
+
+        async def observe(request: LLMRequest) -> AsyncIterator[LLMStreamEvent]:
+            snapshots.append(await original_store.get(session))
+            async for event in stream(request):
+                yield event
+
+        monkeypatch.setattr(llm, "stream", observe)
         response = await client.post(base + path, json={"content": "follow-up"})
         assert "run_completed" in response.text
+        assert snapshots == [saved.model_copy(update={"continuation": None})]
         assert [m.content for m in builds.llms[-1].requests[0].messages] == [
             "original",
             "answer",
             "follow-up",
         ]
-    directory = world.data_dir / "sessions" / world.workspace_id
-    original = await hub_module.SQLiteSessionStore(directory / "mock.sqlite3").get(session)
-    assert original and len(original.messages) == 4
+    original = await original_store.get(session)
+    assert original and len(original.messages) == 4 and original.continuation is None
     assert await hub_module.SQLiteSessionStore(directory / "a.sqlite3").get(session) is None
 
 
@@ -1190,6 +1216,40 @@ async def test_client_disconnect_cancels_the_run(studio: Studio, builds: FakeBui
     slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
     studio.hub.release(slot)
     assert slot.active == 0
+
+
+async def test_detached_deletion_keeps_app_busy(
+    studio: Studio, builds: FakeBuilds, monkeypatch: pytest.MonkeyPatch
+) -> None:
+    entered, release = asyncio.Event(), asyncio.Event()
+    slot = await studio.hub.acquire(studio.world.workspace_id, "mock")
+    app = cast(Any, slot.asgi)
+    service = app.state.studio_service
+    store = app.state.studio_sessions
+    session = await service.create_session(STUDIO_PRINCIPAL)
+    delete = store.delete
+    deleted = asyncio.Event()
+
+    async def blocked(session_id: str) -> None:
+        entered.set()
+        await release.wait()
+        await delete(session_id)
+        deleted.set()
+
+    monkeypatch.setattr(store, "delete", blocked)
+    request = asyncio.create_task(service.delete_session(STUDIO_PRINCIPAL, session.id))
+    try:
+        await asyncio.wait_for(entered.wait(), 5)
+        request.cancel()
+        with pytest.raises(asyncio.CancelledError):
+            await request
+        studio.hub.release(slot)
+        assert slot.active == 0 and slot.busy and studio.hub.has_active_work
+    finally:
+        release.set()
+    await asyncio.wait_for(deleted.wait(), 5)
+    assert await store.get(session.id) is None
+    assert not slot.busy
 
 
 async def test_detached_run_survives_provider_changes_and_cache_pressure(

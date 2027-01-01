@@ -19,10 +19,10 @@
 
 ### AgentHub와 Provider 설정
 
-- `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 [§3.2의 SQLite 경로](architecture.md#32-service-api)에 저장한다.
+- `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 [§3.2의 SQLite 경로](architecture.md#32-service-api)에 저장한다. Provider 전환 후에도 `ProviderSessions.consume_continuation`은 원래 세션 파일에서 agent-loom의 재개 지점만 비운다. 이후 저장이 실패하면 다음 실행은 마지막으로 저장된 대화에서 시작한다.
   - 종료 호출은 같은 정리 작업을 기다린다. 호출 하나가 취소되어도 런타임 정리와 진행 중이던 SQLite 초기화가 끝난 뒤 취소를 전달한다. 그래야 앱 종료 스택이 터미널과 데이터 서비스를 먼저 닫지 않는다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.
-  - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청과 실행 중인 Run이 둘 다 없는 것부터 닫는다. 빌드를 기다리던 요청이 모두 취소되어도, 빌드가 끝나면 유지 한도를 적용한다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
+  - 앱은 최대 8개를 유지하고, 넘으면 열린 HTTP 요청이 없고 `AgentService.has_pending_work()`가 거짓인 앱부터 닫는다. 요청이 끊긴 뒤에도 Run과 세션 삭제가 끝날 때까지 앱 교체와 재생 기록 이전을 보류한다. 빌드를 기다리던 요청이 모두 취소되어도, 빌드가 끝나면 유지 한도를 적용한다. `providers.yaml`(또는 Local LLM YAML, `local-llms/`의 파일)이 바뀌면 해당 앱을 유휴일 때 다시 만들고, 항목이 없어졌으면 유휴 앱을 닫고 404다. Provider가 바뀌거나 지워져도 재연결 유예 중인 Run의 상태 조회·재연결·승인·취소 요청은 기존 앱에 닿는다.
   - Run 한도는 6시간이고 공통 `max_steps`는 50이다. SSD·Dev의 Codex 주 대화와 Studio 관리 Codex 자식은 자체 셸·파일 변경(`codex_max_native_calls="unlimited"`)과 각 프로필에 등록된 모든 호스트 도구(`codex_unlimited_tools`)의 호출 횟수를 제한하지 않는다. 도구별 권한과 승인 정책은 유지한다. 자식은 별도 임시 세션에서 호스트 도구 없이 Codex 자체 셸을 읽기 전용으로 쓴다. 이 설정은 Local LLM 위임과 대화 압축에는 적용하지 않는다.
   - Local LLM 대화(Dev·SSD·DB·Excel)와 Local 위임은 agent-loom 3.9의 `use_local_steps` 또는 `use_config_steps`를 켠다. [Pi](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/agent/src/agent-loop.ts#L188-L327)처럼 도구 호출이나 추가 지시가 있으면 50단계 이후에도 계속한다. [OpenCode](https://opencode.ai/docs/agents/#steps)처럼 Local YAML 최상위에 양의 정수 `steps`를 지정하면 마지막 단계는 도구 없는 답변 전용이고 새 사용자 지시를 반영하면 처음부터 센다. 같은 도구와 인자가 세 번 연속 나오면 실행 전에 별도로 확인한다. 거절·만료·승인 채널 부재 시 남은 호출을 실행하지 않고 결과를 요약한다. Run 시간과 수동 압축 한도는 유지한다.
   - Codex는 App Server의 `turn/completed` 상태로 성공과 실패를 구분한다. 사용자 중지나 시간 만료 시 진행 중인 턴에 `turn/interrupt`를 요청하고 응답이 없으면 연결을 닫는다. 승인·질문·계획 카드 대기도 6시간에 들어간다(6.2). 스트림은 작업 출력이 없는 동안에도 SSE keepalive를 보낸다.

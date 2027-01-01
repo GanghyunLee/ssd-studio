@@ -87,6 +87,10 @@ class ProviderSessions:
         store = await self._owner(session.id)
         await store.save(session)
 
+    async def consume_continuation(self, session: Session) -> None:
+        store = await self._owner(session.id)
+        await store.consume_continuation(session)
+
     async def checkpoint_cost(self, session: Session, total: float) -> None:
         store = await self._owner(session.id)
         await store.checkpoint_cost(session, total)

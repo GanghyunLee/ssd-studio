@@ -444,7 +444,7 @@ class AgentApp:
     worker: asyncio.Task[None] | None = None
     active: int = 0
     retry_when_idle: bool = False
-    has_active_runs: Callable[[], bool] | None = None
+    has_pending_work: Callable[[], bool] | None = None
     workspace_paths: dict[Path, Path] = field(default_factory=dict)
     registration: Workspace | None = None
     worktree_runs: WorktreeRuns | None = None
@@ -464,7 +464,7 @@ class AgentApp:
 
     @property
     def busy(self) -> bool:
-        return self.active > 0 or (self.has_active_runs is not None and self.has_active_runs())
+        return self.active > 0 or (self.has_pending_work is not None and self.has_pending_work())
 
     def transfer_replay(
         self, replacement: AgentApp, app: FastAPI, workspace: Workspace
@@ -1001,7 +1001,7 @@ class AgentHub:
                     or slot.auto_delegate != self._auto_delegate()
                 ):
                     raise ConflictError("시작 중 Provider 설정이 변경되었습니다. 다시 시도하세요.")
-                slot.has_active_runs = getattr(app.state, "has_active_runs", None)
+                slot.has_pending_work = getattr(app.state, "has_pending_work", None)
                 # Keep the saved proof visible until the replacement tracker is ready.
                 runs = WorktreeRuns(workspace, self._services, dev=self._dev)
                 saved = self._completed.pop((project.id, *slot.key), None)
@@ -1112,7 +1112,7 @@ class AgentHub:
         app = create_app(composed, self._authenticator, settings)
         app.state.studio_service = composed.service
         app.state.studio_sessions = sessions
-        app.state.has_active_runs = composed.service.has_active_runs
+        app.state.has_pending_work = composed.service.has_pending_work
         return app
 
 
