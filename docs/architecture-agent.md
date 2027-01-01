@@ -19,6 +19,8 @@
 
 ### AgentHub와 Provider 설정
 
+위임이 끝난 자식은 부모의 원래 SQLite 파일에서 부모의 최종 상태와 함께 한 트랜잭션으로 저장한다. 저장 전에는 같은 WorkspaceHistory에서 ID로 읽을 수 있다. Provider 전환 후 다른 마운트에서 위임하면 자식의 `delegation_origin`에 실행 마운트의 파일 이름을 기록한다. 이 값은 조회 범위를 비교할 때만 쓴다. 기존 자식의 조회 범위는 파일 위치로 판단한다. 실행 마운트 외부에서 자식을 읽으려면 실제 부모 ID와 일치하는 `X-Studio-Parent-Session`이 필요하다.
+
 - `AgentHub`: (workspace_id, provider_id)별로 런타임, `AgentService`, FastAPI 앱을 지연 생성한다. 세션은 [§3.2의 SQLite 경로](architecture.md#32-service-api)에 저장한다. Provider 전환 후에도 `ProviderSessions.consume_continuation`은 원래 세션 파일에서 agent-loom의 재개 지점만 비운다. 이후 저장이 실패하면 다음 실행은 마지막으로 저장된 대화에서 시작한다.
   - 종료 호출은 같은 정리 작업을 기다린다. 호출 하나가 취소되어도 런타임 정리와 진행 중이던 SQLite 초기화가 끝난 뒤 취소를 전달한다. 그래야 앱 종료 스택이 터미널과 데이터 서비스를 먼저 닫지 않는다.
   - 네 종류 모두 agent-loom의 `build_agent_service`와 `create_app`으로 조립한다. 설정은 `providers.yaml`(과 아래 `local-llms/` 디렉터리)에서만 오며 `AGENT_*` 환경 변수와 `.env`는 읽지 않는다.

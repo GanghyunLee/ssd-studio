@@ -31,7 +31,7 @@ class WorkspaceHistory:
             path = self._directory / filename
             if path not in self._files:
                 self._files[path] = await self._open(path)
-            return ProviderSessions(self, self._files[path])
+            return ProviderSessions(self, self._files[path], filename)
 
     def _existing(self) -> list[Path]:
         return [
@@ -53,26 +53,28 @@ class WorkspaceHistory:
 
 
 class ProviderSessions:
-    def __init__(self, history: WorkspaceHistory, home: SQLiteSessionStore) -> None:
+    def __init__(self, history: WorkspaceHistory, home: SQLiteSessionStore, filename: str) -> None:
         self._history = history
         self._home = home
+        self._filename = filename
+        self._delegated: dict[str, SQLiteSessionStore] = {}
 
     async def create(self, principal: Principal) -> Session:
         return await self._home.create(principal)
 
     async def get(self, session_id: str) -> Session | None:
         session = await self._home.get(session_id)
-        if session is not None:
-            return session
-        for store in await self._history.stores():
-            if store is not self._home and (session := await store.get(session_id)) is not None:
-                if (
-                    session.delegation
-                    and session.delegation.parent_session_id != transcript_parent.get()
-                ):
-                    return None
-                return session
-        return None
+        local = session is not None
+        if session is None:
+            for store in await self._history.stores():
+                if store is not self._home and (session := await store.get(session_id)) is not None:
+                    break
+        if session is not None and session.delegation:
+            if session.delegation_origin is not None:
+                local = session.delegation_origin == self._filename
+            if not local and session.delegation.parent_session_id != transcript_parent.get():
+                return None
+        return session
 
     async def _owner(self, session_id: str) -> SQLiteSessionStore:
         if await self._home.get_access(session_id) is not None:
@@ -86,6 +88,29 @@ class ProviderSessions:
     async def save(self, session: Session) -> None:
         store = await self._owner(session.id)
         await store.save(session)
+
+    async def stage_delegated_session(self, child: Session) -> None:
+        link = child.delegation
+        assert link is not None
+        store = self._delegated.get(link.parent_run_id)
+        if store is None:
+            # Concurrent siblings can finish on either side of a parent deletion.
+            owner = await self._owner(link.parent_session_id)
+            store = self._delegated.setdefault(link.parent_run_id, owner)
+        if store is not self._home:
+            child = child.model_copy(update={"delegation_origin": self._filename})
+        await store.stage_delegated_session(child)
+
+    async def save_with_delegated_sessions(self, parent: Session, run_id: str) -> None:
+        store = self._delegated.get(run_id)
+        if store is None:
+            await self.save(parent)
+        else:
+            await store.save_with_delegated_sessions(parent, run_id)
+
+    def clear_delegated_sessions(self, run_id: str) -> None:
+        if (store := self._delegated.pop(run_id, None)) is not None:
+            store.clear_delegated_sessions(run_id)
 
     async def consume_continuation(self, session: Session) -> None:
         store = await self._owner(session.id)
