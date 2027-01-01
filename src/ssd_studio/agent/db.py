@@ -306,4 +306,5 @@ class DbHub(PlannerHub):
             str(self._cwd),
             LocalDbTool(tool) if isinstance(config, LocalProvider) else tool,
             db_system_prompt(config.kind),
+            (project.id, workspace.id),
         )

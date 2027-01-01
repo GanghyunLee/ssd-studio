@@ -35,6 +35,7 @@ from .test_delegation import (
     OTHER_PROVIDERS,
     PROVIDERS,
     _answer_approval,
+    _completion,
     _delegation_events,
     _delegation_result,
     _fixtures,
@@ -335,6 +336,33 @@ def _message(**fields: Any) -> dict[str, Any]:
     }
 
 
+async def test_codex_local_codex_round_trip_uses_intervening_answer(
+    world: World, codex: FakeCodex
+) -> None:
+    codex.native_tasks = ["Inspect workspace"]
+    async with (
+        _model_server(
+            world, reply=lambda model, _: _completion(model, {"content": "Local result 1234"})
+        ) as requests,
+        running_studio(world, CODEX_WITH_LOCAL) as studio,
+        studio.client() as client,
+    ):
+        base = f"/agent/{world.workspace_id}"
+        path = f"/api/sessions/{await new_session(client, base + '/codex')}/messages"
+        for provider, body in [
+            ("codex", _message()),
+            ("local", {"content": "Check previous result", "options": {"model": "selected-model"}}),
+            ("codex", _message(content="Finish this task")),
+        ]:
+            response = await client.post(f"{base}/{provider}{path}", json=body)
+            assert "run_completed" in response.text, response.text
+        assert PARENT_CONTEXT in json.dumps(requests[0]["messages"])
+        first, last = codex.turns
+        assert first[0] != last[0]
+        assert "Local result 1234" in last[1]
+        assert last[1].endswith("Finish this task")
+
+
 async def test_codex_sends_only_current_native_skill_selections(
     world: World, codex: FakeCodex
 ) -> None:
@@ -616,6 +644,7 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
         await asyncio.wait_for(stream.start(), 10)
         assert stream.events[-1]["type"] == "run_completed", stream.text
         ((thread, params),) = codex.threads
+        assert params["config"]["agents.max_concurrent_threads_per_session"] == 3
         assert "spawn_agent" in params["developerInstructions"]
         assert "proactively use spawn_agent" in codex.teams[thread]["multi_agent_mode_hint_text"]
         assert codex.turns[0][2]["effort"] == "high"
@@ -624,6 +653,22 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
         saved = (await client.get(path)).json()["subagents"]
         assert {u["label"] for u in saved} == set(codex.native_tasks)
         assert all(u["source"] == "codex" and u["status"] == "completed" for u in saved)
+
+
+async def test_codex_concurrency_is_applied_per_thread_on_shared_client(
+    world: World, codex: FakeCodex
+) -> None:
+    codex.native_tasks = ["Inspect workspace"]
+    key = "agents.max_concurrent_threads_per_session"
+    async with running_studio(world, CODEX) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/codex"
+        first, second = await new_session(client, base), await new_session(client, base)
+        for session, limit in [(first, 1), (second, 8), (first, 5)]:
+            body = _message(client_context={"max_subagents": limit})
+            stream = studio.stream(f"{base}/api/sessions/{session}/messages", body)
+            await asyncio.wait_for(stream.start(), 10)
+            assert stream.events[-1]["type"] == "run_completed", stream.text
+            assert codex.threads[-1][1]["config"][key] == limit
 
 
 async def test_parallel_codex_tasks_use_isolated_sol_sessions_and_reload_setting(
@@ -649,6 +694,7 @@ async def test_parallel_codex_tasks_use_isolated_sol_sessions_and_reload_setting
             assert session["delegation"]["parent_call_id"] == result["call_id"]
         assert len(codex.threads) == 4
         for _, params in codex.threads[1:]:
+            assert "agents.max_concurrent_threads_per_session" not in params.get("config", {})
             assert params["ephemeral"] and params["sandbox"] == "read-only"
             assert params["model"] == SOL and params["dynamicTools"] == []
         assert "delegate_parallel" in codex.threads[0][1]["developerInstructions"]
@@ -804,6 +850,12 @@ async def test_codex_to_local_requires_current_permission_and_approval(
         assert (
             await client.get(f"/agent/{world.workspace_id}/local{child_path}")
         ).status_code == 404
+        switched = f"/agent/{world.workspace_id}/local{child_path}"
+        assert (
+            await client.get(switched, headers={"X-Studio-Parent-Session": "other"})
+        ).status_code == 404
+        recording = await client.get(switched, headers={"X-Studio-Parent-Session": parent})
+        assert recording.json() == child
         other = Path(world.workspace_path).parent / "other"
         other.mkdir()
         project = world.services.projects.register(str(other))

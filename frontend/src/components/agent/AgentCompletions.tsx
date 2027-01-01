@@ -34,7 +34,7 @@ export const useAgentCompletions = () => useContext(Context);
 
 function matches(a: Conversation, b: Conversation) {
   return a.studio === b.studio && a.projectId === b.projectId && a.workspaceId === b.workspaceId &&
-    a.providerId === b.providerId && a.session === b.session;
+    a.session === b.session;
 }
 
 /** Keep only identifiers, never a callback or client from a panel that may be evicted. */

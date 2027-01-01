@@ -12,7 +12,7 @@
 - [§5.5 QEMU, 직접 할당, SSD 동결건조](architecture-vm.md)
 - [§6 Provider와 병렬 작업](architecture-agent.md) · [대화와 워크트리 이동](architecture-agent-chat.md) · [도구, 위임, 스킬과 메모리](architecture-agent-tools.md)
   - SSD·Dev 공통 자동 위임은 `providers.yaml` 최상위 `auto_delegate`로 지정한다. 기본값은 true이며 Provider 목록 API가 같은 필드로 반환한다. [동작과 범위](architecture-agent-tools.md#64-작업-위임과-fixture-검증)를 따른다.
-  - 일반 Workspace에서 Codex와 Claude는 각 CLI의 네이티브 서브에이전트에 독립적인 구현을 맡긴다. 에이전트 선택과 작업 분해는 리더 모델이 담당한다.
+  - 일반 Workspace에서 Codex와 Claude는 각 CLI의 네이티브 서브에이전트에 독립적인 구현을 맡긴다. 에이전트 선택과 작업 분해는 리더 모델이 담당한다. 모델 선택창에서 대화별 동시 서브에이전트 상한을 1~8개로 조정한다(기본 3개).
 - [§7 승인 정책, 장치 판정, 입력 중재와 한계](architecture-safety.md) · [명령 분류](architecture-safety.md#72-명령-분류기-ssd_studiosafety) · [승인 판정](architecture-safety.md#75-판정-규칙-decide)
 - [§9 산출물, Worktree 검토, 파일 편집과 배포](architecture-workspace.md)
 - [§10 Windows 실행 파일, 업데이트와 폴더 선택](architecture-distribution.md)
@@ -244,12 +244,14 @@ ISO 업로드는 본문을 모두 읽은 뒤에만 별도로 연결 종료를 �
 
 ### 4.4 Agent
 
-같은 Workspace·Provider·세션에서 agent-loom이 SQLite에 저장한 대화를 이어 간다. Claude는 일치하는 로컬 CLI 기록이 확인되면 그 세션을 복원하고, 없으면 저장된 대화와 압축 요약을 참고한다. Codex는 같은 계정·작업 폴더·도구 구성에서 확인된 스레드를 다시 열며, 새 스레드와 Local LLM도 같은 대화 기록으로 요청을 구성한다. 긴 도구 출력 때문에 이전 턴 전체가 빠질 때는 예산 안에서 최근 사용자 요청과 답변을 발췌한다. 새 대화나 다른 Provider로 기록을 복사하지 않는다.
+같은 Studio와 Workspace에서 세션 ID로 대화를 이어 간다. Provider를 바꿔도 세션과 기록 목록은 유지한다. Dev·SSD에서는 기존 SQLite 파일들을 한 목록으로 읽고 각 대화는 처음 만든 파일에 계속 저장한다. Claude는 일치하는 로컬 CLI 기록이 확인되면 그 세션을 복원하고, 없으면 저장된 대화와 압축 요약을 참고한다. Codex는 같은 계정·작업 폴더·도구 구성에서 확인된 스레드를 다시 열며, 새 스레드와 Local LLM도 같은 대화 기록으로 요청을 구성한다. 긴 도구 출력 때문에 이전 턴 전체가 빠질 때는 예산 안에서 최근 사용자 요청과 답변을 발췌한다. 새 대화에는 이전 기록을 넘기지 않는다. 같은 세션에서 다른 Provider의 메시지 전송·압축·삭제가 겹치면 409로 거부한다. Excel은 결과 값 공유를 켜고 요청한 대화를 다른 Provider에게 전달하기 전에 별도로 동의를 받는다.
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱의 생성과 정리는 [AgentHub](architecture-agent.md#6-agent-연동)가 맡는다.
 
+다음 자식 세션 조회 규칙은 SSD·Dev의 SQLite 대화에 적용한다.
+
 - 대화 기록과 이전·다음 대화 제스처가 사용하는 세션 목록은 개수 제한 전에 `delegation`이 있는 모든 자식 세션을 제외한다. 기존 기록도 같은 기준을 적용한다.
-- 위임으로 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 부모 마운트에 저장한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
+- 위임으로 시작한 자식 세션은 부모 Workspace·Provider 마운트의 `GET /api/sessions/{id}`로 읽는다. 다른 Provider로 위임한 기록도 실행을 시작한 부모 마운트에 저장한다. Provider 변경 후 자식 기록을 읽을 때는 GET 요청의 `X-Studio-Parent-Session`이 실제 부모 세션 ID와 일치해야 한다. 응답 `delegation`에는 부모 세션·Run·호스트 도구 호출 ID와 자식 Run ID가 들어 있다. 자식 세션에서는 메시지 전송과 압축을 거부하며 실행 중에는 부모 Run으로 취소한다. 부모 채팅에서 기록을 읽기 전용으로 연다.
 
 - 하위 경로와 응답은 agent-loom API 그대로다(`/api/sessions`, `/api/sessions/{id}/messages`(SSE), 승인, [질문·계획](architecture-agent-chat.md#62-질문계획할-일) 응답(`/api/sessions/{id}/runs/{run_id}/inputs/{request_id}`, 6.2), 취소, `/api/runtime`).
 - [실행 중 끼어들기](architecture-agent-chat.md#67-실행-중-끼어들기)는 `POST /api/sessions/{id}/runs/{run_id}/steer`를 사용한다.
@@ -305,13 +307,13 @@ DB와 Excel은 작업 대상을 선택하면 SSD와 같은 우선순위로 사�
 아래로 곧게 그어 놓으면 현재 대화의 최신 메시지로 이동하고, 아래로 그은 뒤 오른쪽으로
 꺾어(ㄴ) 놓으면 현재 패널의 **새 대화**(`/clear`)가 실행된다.
 대화 기록이 있는 Dev·SSD Studio에서는 왼쪽으로 그으면 이전(더 오래된) 대화로,
-오른쪽으로 그으면 다음(더 최근) 대화로 이동한다. 현재 Workspace와 제공자의 대화 기록 순서를
+오른쪽으로 그으면 다음(더 최근) 대화로 이동한다. 현재 Workspace의 대화 기록 순서를
 따른다. 아직 기록에 없는 초안과 작업은 기록보다 앞에 두며 빈 새 대화에서는 왼쪽으로 가장 최근 대화를 연다.
 목록 끝에서는 멈춘다. 대화 기록에서 선택할 때와 같이 기존 패널과 실행 중인 작업을 유지한다.
 제공자를 사용할 수 없으면 실행 중이거나 응답 대기 중인 대화만 이동 대상으로 삼는다.
-`useConversationHistory`는 Workspace·제공자별 세션 ID와 패널 키를 연결하고 서버의 제목과 순서를 관리한다.
+`useConversationHistory`는 Workspace별 세션 ID와 패널 키를 연결하고 서버의 제목과 순서를 관리한다.
 각 패널이 목록을 요청할 때 `onSessionListStart`에서 응답 처리 함수를 받는다. 사이드바는
-Workspace·제공자별로 마지막에 반영한 요청이나 삭제보다 앞서 시작한 목록 응답을 무시한다.
+Workspace별로 마지막에 반영한 요청이나 삭제보다 앞서 시작한 목록 응답을 무시한다.
 기록에 없는 패널은 처음 열린 순서로 이동한다. 캐시에서 빠졌다 돌아와도 순서가 바뀌지 않는다.
 `ChatPanel.onImageDraftChange`로 이미지 첨부 여부를 받아 이미지만 있는 초안도 이동 대상에 넣고 첨부가 있는 동안 해당 패널을 캐시에서 제거하지 않는다.
 일반 우클릭은 기존 메뉴를 유지한다. Esc를 누르거나 패널을 벗어나면 취소된다.

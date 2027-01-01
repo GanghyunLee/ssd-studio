@@ -59,16 +59,12 @@ Objective = Annotated[str, Field(min_length=1, max_length=1200)]
 
 class ParallelTasks(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    tasks: list[Objective] = Field(min_length=2, max_length=3)
-
-
-class LocalParallelTasks(ParallelTasks):
     tasks: list[Objective] = Field(min_length=2, max_length=MAX_PARALLEL_TASKS)
 
 
 class ParallelDelegateTool(Tool[ParallelTasks]):
     name = ParallelReview.tool_name
-    description = "Run 2-3 read-only tasks in parallel here. Include paths. Results in order."
+    description = "Queue 2-8 read-only tasks here. Include paths. Results in order."
     input_model = ParallelTasks
     capabilities = DelegateTaskTool.capabilities
     timeout = DelegateTaskTool.timeout
@@ -90,8 +86,6 @@ class ParallelDelegateTool(Tool[ParallelTasks]):
 
 class LocalParallelDelegateTool(ParallelDelegateTool):
     # Keep the schema out of unrelated turns on small-context models.
-    description = "Run 2-8 read-only tasks here, four at a time. Include paths. Results in order."
-    input_model = LocalParallelTasks
     defer_loading = True
     read_only = True
 

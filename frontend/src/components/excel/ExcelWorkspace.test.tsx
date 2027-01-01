@@ -633,6 +633,54 @@ async function sendMessage(user: ReturnType<typeof userEvent.setup>, message: st
   await user.click(screen.getByRole("button", { name: "보내기" }));
 }
 
+it("requires consent before forwarding a shared Excel conversation to another provider", async () => {
+  useFixtureWorkspace();
+  const user = userEvent.setup();
+  const events = stagedEvents();
+  const claude = "/excel-agent/w1/claude/api";
+  const next = `${excelAgent}/sessions/s1/messages`;
+  const { calls } = renderStudio(<AppShell />, { routes: {
+    ...routes,
+    "GET /api/studio/agent/providers": { providers: [
+      { id: "claude", kind: "claude", label: "Claude", available: true }, local,
+    ], config_path: "" },
+    "GET /api/studio/agent/models/claude": runtimeFixture("claude", "claude-haiku-5-5"),
+    "GET /api/studio/agent/models/local": runtimeFixture("local", "local-model"),
+    [`POST ${claude}/sessions`]: { id: "s1", created_at: "2026-12-23T00:00:00Z" },
+    [`POST ${claude}/sessions/s1/messages`]: events.response,
+    [`POST ${next}`]: events.response,
+  } });
+  await openExcel(user);
+  await screen.findByRole("button", { name: /claude-haiku-5-5/i });
+  await user.click(screen.getByRole("checkbox", { name: "결과 값 모델 공유" }));
+  await sendMessage(user, "조회");
+  await waitFor(() => expect(events.streams).toHaveLength(1));
+  events.send(0, runStarted("one"), { type: "run_completed", run_id: "one" });
+  events.close(0);
+  const composer = screen.getByRole("textbox", { name: "메시지 입력" });
+  await waitFor(() => expect(composer).toBeEnabled());
+  composer.focus();
+  await user.keyboard("이어서");
+  expect(composer).toHaveValue("이어서");
+  await selectExcelProvider(user, "Local LLM");
+  const consent = await screen.findByRole("checkbox", { name: /이전 대화의 결과 값을 Local/ });
+  expect(consent).not.toBeChecked();
+  expect(screen.getByRole("checkbox", { name: "결과 값 모델 공유" })).not.toBeChecked();
+  expect(composer).toBeDisabled();
+  expect(composer).toHaveValue("이어서");
+  expect(screen.getByRole("button", { name: "보내기" })).toBeDisabled();
+  expect(calls.some(call => call.path === next)).toBe(false);
+  await user.click(consent);
+  expect(composer).toHaveValue("이어서");
+  await user.click(screen.getByRole("button", { name: "보내기" }));
+  await waitFor(() => expect(events.streams).toHaveLength(2));
+  expect(calls.find(call => call.path === next)?.body).not.toHaveProperty("client_context.excel_share_values");
+  events.send(1, runStarted("two"), { type: "run_completed", run_id: "two" });
+  events.close(1);
+  await user.click(screen.getByRole("button", { name: "새 대화" }));
+  expect(screen.queryByRole("checkbox", { name: /이전 대화의 결과 값/ })).toBeNull();
+});
+
 it("keeps discovery out of result tabs and shows an explicitly requested mapping", async () => {
   useFixtureWorkspace();
   const user = userEvent.setup();

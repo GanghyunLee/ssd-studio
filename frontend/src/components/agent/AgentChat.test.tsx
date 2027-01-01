@@ -340,7 +340,7 @@ describe("AgentChat", () => {
     if (dev) expect(screen.queryByText("선택한 PC 2대")).toBeNull();
     else expect(screen.getByText("선택한 PC 2대")).toBeVisible();
     await user.type(input, "hostname{Enter}");
-    const context = dev ? { active_workspace_id: "w1", active_terminal_id: "t1" } : {
+    const context = dev ? { active_workspace_id: "w1", active_terminal_id: "t1", max_subagents: 3 } : {
       active_workspace_id: "w1", active_terminal_id: null,
       target_group: { name: "선택한 PC", environments: targets, consoles: [] },
     };

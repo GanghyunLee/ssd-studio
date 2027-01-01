@@ -319,7 +319,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
         }} />}
       {confirmation && <QueryConfirmation active={active} label={label} sql={confirmation.draft.sql}
         onClose={closeConfirmation} execute={execute} />}
-      {agentHost && provider && createPortal(<DbConversation key={JSON.stringify([key, provider.id])} workspace={workspace} provider={provider}
+      {agentHost && provider && createPortal(<DbConversation key={key} workspace={workspace} provider={provider}
         active={agentActive} runtimeBusy={isBusy(activity)} onActivity={onActivity} pickerProps={pickerProps} db={{ sourceId: source.id, markdown,
           canSend,
           onColumns: (page) => setCandidates({ key, page }),

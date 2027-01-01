@@ -38,6 +38,7 @@ class StudioContextProvider:
             group = selected_group(self._scope, request.client_context)
         except ToolError as exc:
             return [ContextItem(source=self.name, title="Invalid target group", content=str(exc))]
+        limit = request.client_context.get("max_subagents")
         active_id = request.client_context.get("active_terminal_id")
         try:
             default = self._scope.dev_environment(active_id) if self._scope.dev else None
@@ -50,6 +51,11 @@ class StudioContextProvider:
             *(
                 ["The user enabled Local LLM delegation for this message."]
                 if request.client_context.get(ALLOW_LOCAL_DELEGATION) is True
+                else []
+            ),
+            *(
+                [f"Concurrent subagent limit: {limit}."]
+                if not group and type(limit) is int and 1 <= limit <= 8
                 else []
             ),
             *await self._workspace_lines(),

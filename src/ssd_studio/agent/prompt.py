@@ -109,7 +109,7 @@ def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bo
         )
     if kind == "claude":
         method = (
-            "Launch native subagents together with multiple Agent calls in one message. "
+            "Launch native subagents together via multiple Agent calls when the limit permits. "
             "Use studio-worker for independent implementation tasks with disjoint files. "
             "Plan mode is read-only. Collect results and verify the combined changes."
         )
@@ -117,11 +117,12 @@ def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bo
         method = (
             "As lead, prefer native spawn_agent for independent implementation tasks. "
             "Assign disjoint files, wait for results and verify the combined changes. "
-            "Use `delegate_parallel` for 2-3 read-only investigations in this workspace. "
+            "Use `delegate_parallel` for 2-8 read-only investigations in this workspace. "
             "Subagents must not delegate further."
         )
     return (
-        "Proactively delegate independent work in parallel at task start. "
+        "Proactively delegate independent work within the session concurrency limit. "
+        "Wait for native workers before host delegation. "
         f"{method} Skip for simple or dependent work, target groups or user opt-out."
     )
 

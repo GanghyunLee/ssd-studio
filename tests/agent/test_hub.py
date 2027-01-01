@@ -742,6 +742,65 @@ async def test_continue_session_in_registered_worktree(
         assert (await client.get(message)).json()["messages"] == original["messages"]
 
 
+@pytest.mark.parametrize("mount", ["agent", "dev-agent", "db-agent", "excel-agent"])
+async def test_provider_switch_keeps_one_conversation(
+    world: World, builds: FakeBuilds, mount: str
+) -> None:
+    builds.script = lambda: [text_response("answer"), text_response("final")]
+    a, b = [f"/{mount}/{world.workspace_id}/{name}" for name in ("a", "b")]
+    async with running_studio(world, TWO_PROVIDERS) as studio, studio.client() as client:
+        session = await new_session(client, a)
+        path = f"/api/sessions/{session}"
+        for provider, text in [(a, "first"), (b, "continue"), (a, "finish")]:
+            response = await client.post(f"{provider}{path}/messages", json={"content": text})
+            assert response.status_code == 200 and "run_completed" in response.text, response.text
+        assert [m.content for m in builds.llms[1].requests[0].messages] == [
+            "first",
+            "answer",
+            "continue",
+        ]
+        assert [m.content for m in builds.llms[0].requests[-1].messages] == [
+            "first",
+            "answer",
+            "continue",
+            "answer",
+            "finish",
+        ]
+        for provider in (a, b):
+            assert len((await client.get(provider + path)).json()["messages"]) == 6
+        if mount in ("agent", "dev-agent"):
+            history = (await client.get(b + "/api/sessions")).json()["sessions"]
+            assert [item["id"] for item in history] == [session]
+        assert (await client.delete(b + path)).status_code == 204
+        assert (await client.get(a + path)).status_code == 404
+
+
+async def test_previous_provider_history_survives_restart_and_provider_removal(
+    world: World, builds: FakeBuilds
+) -> None:
+    builds.script = lambda: [text_response("answer")]
+    async with running_studio(world) as studio, studio.client() as client:
+        session = await new_session(client, studio.base)
+        path = f"/api/sessions/{session}/messages"
+        response = await client.post(studio.base + path, json={"content": "original"})
+        assert "run_completed" in response.text
+    async with running_studio(world, TWO_PROVIDERS) as studio, studio.client() as client:
+        base = f"/agent/{world.workspace_id}/a"
+        result = await client.get(base + "/api/sessions")
+        assert [entry["id"] for entry in result.json()["sessions"]] == [session]
+        response = await client.post(base + path, json={"content": "follow-up"})
+        assert "run_completed" in response.text
+        assert [m.content for m in builds.llms[-1].requests[0].messages] == [
+            "original",
+            "answer",
+            "follow-up",
+        ]
+    directory = world.data_dir / "sessions" / world.workspace_id
+    original = await hub_module.SQLiteSessionStore(directory / "mock.sqlite3").get(session)
+    assert original and len(original.messages) == 4
+    assert await hub_module.SQLiteSessionStore(directory / "a.sqlite3").get(session) is None
+
+
 async def test_dev_hub_shares_shell_state_and_isolates_sessions(
     studio: Studio, builds: FakeBuilds
 ) -> None:
@@ -3008,6 +3067,7 @@ async def test_claude_omits_studio_workers_for_target_groups_or_opt_out(
             await running
         assert call.events[-1]["type"] == "run_completed", call.text
         assert not transport.agents and launches[0].agents is None
+        assert "CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS" not in launches[0].env
 
 
 async def test_mounted_claude_plan_and_retired_modes(
@@ -3028,6 +3088,7 @@ async def test_mounted_claude_plan_and_retired_modes(
             path,
             {
                 "content": "plan only",
+                "client_context": {"max_subagents": 1},
                 "options": {"model": "claude-haiku-5-5", "permission_mode": "plan"},
             },
         )
@@ -3039,6 +3100,7 @@ async def test_mounted_claude_plan_and_retired_modes(
         assert call.events[-1]["type"] == "run_completed"
         assert [launch.permission_mode for launch in launches] == ["plan"]
         assert launches[0].setting_sources == []
+        assert launches[0].env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "1"
         assert transport.agents["studio-worker"]["tools"] == ["Read", "Glob", "Grep"]
 
 
@@ -3098,6 +3160,7 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
         assert len(saved["subagents"]) == 2
         assert all(s["status"] == "completed" for s in saved["subagents"])
         assert transport.controls == ["initialize"]
+        assert launches[0].env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "3"
         worker = transport.agents["studio-worker"]
         assert worker["model"] == "inherit"
         assert {"Read", "Edit", "Write", "Bash"} <= set(worker["tools"])

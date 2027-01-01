@@ -25,6 +25,7 @@ from starlette.types import ASGIApp, Receive, Scope, Send
 from ssd_studio.agent.db import DbHub
 from ssd_studio.agent.excel import ExcelHub
 from ssd_studio.agent.gateway_budget import GatewayBudget, GatewayBudgetReader
+from ssd_studio.agent.history import transcript_parent
 from ssd_studio.agent.hub import AgentHub
 from ssd_studio.agent.local_llms import MAX_TEXT, LocalLLMFile, LocalLLMSpec, LocalLLMStore
 from ssd_studio.agent.models import model_router
@@ -59,7 +60,7 @@ CREDENTIAL_ENV = (
     "AWS_BEARER_TOKEN_BEDROCK",
 )
 
-# SSD Studio는 로컬 사용자 한 명이 쓴다. 대화 기록은 Workspace·Provider별 DB로 나뉜다.
+# 로컬 사용자 한 명이 같은 Studio와 Workspace에서 Provider별 런타임을 함께 쓴다.
 STUDIO_PRINCIPAL = Principal(user_id="local", tenant_id="ssd-studio")
 
 
@@ -192,7 +193,15 @@ class AgentDispatcher:
                             send = runs.observe(
                                 send, starting=False, replay_through=active.last_seq, run_id=run_id
                             )
-            await slot.asgi(child, receive, send)
+            parent = HTTPConnection(scope).headers.get("x-studio-parent-session")
+            if parent and scope["method"] == "GET":
+                token = transcript_parent.set(parent)
+                try:
+                    await slot.asgi(child, receive, send)
+                finally:
+                    transcript_parent.reset(token)
+            else:
+                await slot.asgi(child, receive, send)
         finally:
             self._hub.release(slot)
 

@@ -260,4 +260,5 @@ class ExcelHub(PlannerHub):
             workspace.path,
             LocalExcelTool(tool) if isinstance(config, LocalProvider) else tool,
             PROMPT,
+            (project.id, workspace.id),
         )

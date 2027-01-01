@@ -236,12 +236,25 @@ async def test_local_parallel_tasks_use_the_selected_model_and_read_only_files(
     ):
         base = f"/agent/{world.workspace_id}/local"
         path = f"{base}/api/sessions/{await new_session(client, base)}"
-        stream = studio.stream(
-            path + "/messages", _user_message("local", "Inspect parser and plan UI tests")
-        )
+        body = _user_message("local", "Inspect parser and plan UI tests")
+        if not partial_failure:
+            body["client_context"] = {"max_subagents": 1}
+        stream = studio.stream(path + "/messages", body)
         await asyncio.wait_for(stream.start(), 15)
         assert stream.events[-1]["type"] == "run_completed", stream.text
         assert "delegate_parallel" in _wire_tools(requests[1])
+        active: set[str] = set()
+        peak = 0
+        for event in stream.events:
+            if event["type"] != "subagent_updated":
+                continue
+            child_state = event["subagent"]
+            if child_state["status"] == "running":
+                active.add(child_state["id"])
+                peak = max(peak, len(active))
+            else:
+                active.discard(child_state["id"])
+        assert not active and peak == (3 if partial_failure else 1)
         children = requests[2:-1]
         assert len(children) == len(tasks), stream.text
         for child in children:

@@ -96,7 +96,11 @@ export function useAgentRuntime({
   const lastCatalog = useRef(runtime.catalog);
   useLayoutEffect(() => {
     const next = runtime.catalog;
-    if (provider.kind !== "local" || !active || !next || next === lastCatalog.current) return;
+    if (!next) {
+      lastCatalog.current = null;
+      return;
+    }
+    if (provider.kind !== "local" || !active || next === lastCatalog.current) return;
     const previous = lastCatalog.current;
     lastCatalog.current = next;
     const oldDefault = previous?.defaults.model;
@@ -148,7 +152,9 @@ interface PickerControl {
  * Model picker. With provider tabs it always shows (loading, failed and option-less states
  * included). Without them: its loading/failed chip, or nothing when the provider takes no options.
  */
-export function useRuntimeActions(runtime: UseRuntimeOptionsResult, picker: PickerControl | null): ReactNode {
+export function useRuntimeActions(
+  runtime: UseRuntimeOptionsResult, picker: PickerControl | null, extraControls?: ReactNode,
+): ReactNode {
   const catalog = useMemo(() => runtime.catalog && ({
     ...runtime.catalog,
     models: runtime.catalog.models.map((model) => ({ ...model, description: "" })),
@@ -159,6 +165,7 @@ export function useRuntimeActions(runtime: UseRuntimeOptionsResult, picker: Pick
   if (picker) {
     return (
       <RuntimePicker
+        extraControls={extraControls}
         catalog={catalog}
         status={runtime.status}
         error={runtime.error}
@@ -175,6 +182,7 @@ export function useRuntimeActions(runtime: UseRuntimeOptionsResult, picker: Pick
   if (runtime.status === "ready" && catalog) {
     return (
       <RuntimePicker
+        extraControls={extraControls}
         catalog={catalog}
         options={runtime.options}
         onChange={runtime.setOptions}

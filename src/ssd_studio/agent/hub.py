@@ -17,6 +17,7 @@ from contextlib import suppress
 from dataclasses import dataclass, field, replace
 from pathlib import Path
 from typing import Any
+from weakref import WeakValueDictionary
 
 from agent_claude import PermissionModeLabel
 from agent_codex import find_system_cli
@@ -28,6 +29,7 @@ from agent_core import (
     RunNotFoundError,
     Session,
     SessionNotFoundError,
+    SessionRunGroup,
     SessionStore,
     SQLiteSessionStore,
     ToolRegistry,
@@ -63,6 +65,7 @@ from ssd_studio.agent.delegation import (
     WorkspaceDelegateTaskTool,
     WorkspaceReview,
 )
+from ssd_studio.agent.history import WorkspaceHistory
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.preview import PreviewOpenTool
 from ssd_studio.agent.prompt import CODEX_TEAM_HINT, system_prompt
@@ -391,6 +394,9 @@ def tool_profile(
             tool_policy=policy_for(tools),
             context_providers=tuple(context_providers),
             use_local_steps=isinstance(config, LocalProvider),
+            default_max_subagents=3
+            if auto_delegate and (codex or isinstance(config, LocalProvider))
+            else None,
             delegated=delegated,
             delegated_local_configs=local_configs,
             delegated_codex=delegated_codex,
@@ -414,6 +420,7 @@ def tool_profile(
         tools=ToolRegistry(tools),
         tool_policy=policy_for(tools),
         context_providers=(StudioContextProvider(scope),),
+        default_max_subagents=3 if auto_delegate else None,
         command_policy=claude_command_policy(scope.services, dev=scope.dev),
         claude_setting_source_allowed=lambda cwd, mode, source: (
             cwd == Path(scope.workspace_path) and _claude_source_allowed(cwd, mode, source)
@@ -499,6 +506,8 @@ class AgentHub:
         self._dev = dev
         self._services = services
         self._sessions_dir = data_dir / "sessions"
+        self._histories: WeakValueDictionary[Path, WorkspaceHistory] = WeakValueDictionary()
+        self._run_groups: WeakValueDictionary[str, SessionRunGroup] = WeakValueDictionary()
         self._authenticator = authenticator
         self._max_apps = max_apps
         # 공유 터미널마다 에이전트가 보낸 입력. 앱마다 두면 앱을 닫거나 다시 만들 때(한도 초과, 설정
@@ -980,6 +989,9 @@ class AgentHub:
                 local_targets,
                 auto_delegate=slot.auto_delegate,
             )
+            if service := getattr(app.state, "studio_service", None):
+                group = self._run_groups.setdefault(workspace_id, SessionRunGroup())
+                service.join_session_group(group)
             install_studio_error_handler(app)
             async with app.router.lifespan_context(app):
                 current = self._entry(entry.id)
@@ -1048,9 +1060,12 @@ class AgentHub:
             services, project.id, workspace.id, workspace.path, self.terminal_inputs, dev=self._dev
         )
         suffix = ".codex.sqlite3" if isinstance(config, CodexProvider) else ".sqlite3"
-        sessions = await _open_sessions(
-            self._sessions_dir / _storage_key(scope) / f"{config.id}{suffix}"
-        )
+        directory = self._sessions_dir / _storage_key(scope)
+        history = self._histories.get(directory)
+        if history is None:
+            history = WorkspaceHistory(directory, _open_sessions)
+            self._histories[directory] = history
+        sessions = await history.for_provider(f"{config.id}{suffix}")
         # agent-loom은 여기서 Local LLM YAML을 다시 읽는다. 위의 await 동안 파일이 바뀌었으면 새
         # api_key_env 이름이 그 설정으로 앱을 만들기 전에 보호되게 한 번 더 읽는다.
         self.providers.load()

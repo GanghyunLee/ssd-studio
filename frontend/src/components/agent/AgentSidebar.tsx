@@ -19,6 +19,7 @@ import { useAgentProviders } from "../../state/catalog";
 import { isWorkspaceGone, useProjects } from "../../state/projects";
 import { useSelection } from "../../state/selection";
 import { matchesCheckout, missingDirectory, useWorktreeContinuation } from "./useWorktreeContinuation";
+import { copyLimit, saveLimit } from "./SubagentLimit";
 import { isRecord, parseStringRecord, STORAGE_PREFIX, usePersistentState } from "../../state/storage";
 import { useShell } from "../layout/shellContext";
 import { basename } from "../paths";
@@ -114,6 +115,7 @@ interface PickerState {
 }
 
 interface Panel {
+  mountKey: string;
   key: string;
   projectId: string;
   /** As last seen; the current listing wins when it has the workspace. */
@@ -214,6 +216,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   const [selectedConversations, setSelectedConversations] = usePersistentState(`${storage}.selectedConversations`, {}, parseStringRecord);
   const { histories, conversationInScope, beginHistoryLoad, removeHistory, savedTitle } = useConversationHistory(sessions);
   // Keep an explicit plan choice with the conversation even when its idle panel is evicted.
+  const draftLimits = useRef(new Map<string, number>());
   const [claudePlans, setClaudePlans] = useState(() => new Set<string>());
   const changeClaudePlan = (key: string, enabled: boolean) => {
     setClaudePlans((previous) => {
@@ -294,7 +297,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   // A followed key may only reveal an existing source panel, never mount it at the destination.
   if (activeKey && activeKey === selectedKey && activeWorkspace && provider && !panels.some((panel) => panel.key === activeKey)) {
     if (!firstOpened.includes(activeKey)) setFirstOpened([...firstOpened, activeKey]);
-    setPanels([...panels, { key: activeKey, projectId: activeWorkspace.project_id, workspace: activeWorkspace, provider }]);
+    setPanels([...panels, { mountKey: crypto.randomUUID(), key: activeKey, projectId: activeWorkspace.project_id, workspace: activeWorkspace, provider }]);
   }
 
   const shownAt = useRef(new Map<string, number>());
@@ -334,7 +337,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
         inConversationScope(key, sessionKey(panelScope(workspace), entry.id)));
       if (!provider) return !!catalog.error;
       if (additions.some((panel) => panel.key === key)) return false;
-      additions.push({ key, projectId, workspace, provider });
+      additions.push({ mountKey: crypto.randomUUID(), key, projectId, workspace, provider });
       reportRecovery(key, true);
       return false;
     });
@@ -401,6 +404,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     reportDraft(key, false);
     reportImages(key, false);
     changeClaudePlan(key, false);
+    draftLimits.current.delete(key);
     setSessions((previous) => {
       if (!(key in previous) || (expectedId !== undefined && previous[key] !== expectedId)) return previous;
       const next = { ...previous };
@@ -513,6 +517,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
               (selectedKey === targetKey || cleared) && sessions[key] === session) showPanel(workspace, provider, key);
           return;
         }
+        copyLimit(dev, session, id);
         const reopened = rememberedConversation(sessionKey(panelScope(workspace), provider.id), selectedConversations) === key;
         setSessions((previous) => {
           const next = { ...previous, [targetKey]: id };
@@ -556,6 +561,12 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     activeWorkspace, panelScope, selected, selection, selectedConversations, selectedKey, sessions, setSessions, setSelectedConversations,
     setPendingSources, showPanel, steeringKeys, workspaces, completions, studio]);
 
+  const panelProvider = (key: string) => {
+    const mounted = panels.find((panel) => panel.key === key);
+    if (mounted && (switchLocked(key) || catalog?.error)) return mounted.provider;
+    return catalog?.providers.find((item) => item.available && item.id === key.split("/")[1]);
+  };
+
   const openConversation = (workspace: Workspace, chosen: AgentProvider, sessionId?: string) => {
     const scope = sessionKey(panelScope(workspace), chosen.id);
     if (!sessionId) {
@@ -564,6 +575,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       const closed = new Set([...Object.keys(sessions), ...activity.keys(), ...panels.map(({ key }) => key)]
         .filter((key) => inConversationScope(key, scope) && !keepPanel(key) && !hasDraft(key)));
       for (const key of closed) {
+        draftLimits.current.delete(key);
         reportActivity(key, null);
         shownAt.current.delete(key);
       }
@@ -571,18 +583,32 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       setClaudePlans((previous) => new Set([...previous].filter((key) => !closed.has(key))));
       setSessions((previous) => Object.fromEntries(Object.entries(previous).filter(([key]) => !closed.has(key))));
     }
-    const existing = sessionId ? conversationInScope(scope, sessionId) : undefined;
-    const key = existing ?? `${scope}/${crypto.randomUUID()}`;
-    if (!existing && sessionId) setSessions((previous) => ({ ...previous, [key]: sessionId }));
+    const existing = sessionId ? conversationInScope(panelScope(workspace), sessionId) : undefined;
+    const owner = existing && panelProvider(existing);
+    if (existing && owner) {
+      focusAfterSwitch.current = existing;
+      showPanel(workspace, owner, existing);
+      return;
+    }
+    // A removed provider may still have an entry in browser storage. Reopen the
+    // saved session under the selected provider without retaining a duplicate.
+    const key = `${scope}/${crypto.randomUUID()}`;
+    if (sessionId) setSessions((previous) => {
+      const next = { ...previous, [key]: sessionId };
+      if (existing) delete next[existing];
+      return next;
+    });
     focusAfterSwitch.current = key;
     showPanel(workspace, chosen, key);
   };
 
-  const removeConversation = (workspace: Workspace, chosen: AgentProvider, sessionId: string) => {
-    const scope = sessionKey(panelScope(workspace), chosen.id);
-    removeHistory(scope, sessionId);
-    const key = conversationInScope(scope, sessionId);
+  const removeConversation = (workspace: Workspace, sessionId: string) => {
+    const workspaceId = panelScope(workspace);
+    removeHistory(workspaceId, sessionId);
+    saveLimit(dev, sessionId, null);
+    const key = conversationInScope(workspaceId, sessionId);
     if (!key) return;
+    const scope = key.split("/", 2).join("/");
     clearSession(key, sessionId);
     if (key === activeKey) return;
     setSelectedConversations((previous) => {
@@ -596,7 +622,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   };
 
   const conversationNavigation = (workspace: Workspace, chosen: AgentProvider, key: string): ConversationNavigation => {
-    const scope = sessionKey(panelScope(workspace), chosen.id);
+    const scope = panelScope(workspace);
     const history = histories[scope]?.titles;
     // An unavailable provider is retained only while the selected panel is busy.
     const available = catalog?.providers.some((entry) => entry.id === chosen.id && entry.available);
@@ -604,7 +630,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     const local = firstOpened.filter((panelKey) => {
       if (!activity.has(panelKey) && !draftKeys.has(panelKey) && !imageKeys.has(panelKey)) return false;
       const session = sessions[panelKey];
-      return inConversationScope(panelKey, scope) && (available || isBusy(activity.get(panelKey)?.status))
+      return inConversationScope(panelKey, scope) && panelProvider(panelKey) && (available || isBusy(activity.get(panelKey)?.status))
         && (!session || !history?.has(session));
     }).reverse();
     const ordered = Array.from(history?.keys() ?? []);
@@ -620,7 +646,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
       const panelKey = local[position];
       if (panelKey) return () => {
         focusAfterSwitch.current = panelKey;
-        showPanel(workspace, chosen, panelKey);
+        showPanel(workspace, panelProvider(panelKey) ?? chosen, panelKey);
       };
       const target = saved[position - local.length];
       return target ? () => openConversation(workspace, chosen, target) : undefined;
@@ -628,37 +654,61 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
     return { previous: action(index + 1), next: action(index - 1) };
   };
 
-  // The provider is chosen in the model picker's tabs (the panel header has no control for it).
-  // Switching shows that provider's own panel, whose picker opens with focus where the user chose
-  // it: on the tab, or on the provider row when picked from the tab's list.
+  // Keep the mounted ChatPanel (including attachments and scroll position). Only its
+  // provider-scoped storage key and the client for subsequent requests change.
+  const switchLocked = (key: string) => isBusy(activity.get(key)?.status) || !!following[key] ||
+    recoveringKeys.has(key) || steeringKeys.has(key) || discoveryKeys.has(key);
   const selectProvider = (workspace: Workspace, providerId: string, source: RuntimeProviderSource) => {
     const chosen = catalog?.providers.find((item) => item.id === providerId);
-    if (!chosen?.available || !provider || !activeKey || panelScope(workspace) !== workspaceId) return;
+    if (!chosen?.available || !provider || providerId === provider.id || !activeKey ||
+        panelScope(workspace) !== workspaceId || switchLocked(activeKey)) return;
     const scope = sessionKey(workspaceId, providerId);
-    let key = rememberedConversation(scope, selectedConversations);
-    if (key !== activeKey && draftKeys.has(activeKey)) {
-      // Never overwrite a draft or turn it into an instruction for an ongoing run.
-      if (draftKeys.has(key) || imageKeys.has(key) || isBusy(activity.get(key)?.status)) {
-        key = `${scope}/${crypto.randomUUID()}`;
-        setSelectedConversations((previous) => ({ ...previous, [scope]: key }));
-      }
-      if (transferDraft(workspace, provider, activeKey, chosen, key)) {
-        reportDraft(activeKey, false);
-        reportDraft(key, true);
-      }
+    const key = `${scope}/${crypto.randomUUID()}`;
+    const session = sessions[activeKey];
+    if (transferDraft(workspace, provider, activeKey, chosen, key)) {
+      reportDraft(activeKey, false);
+      reportDraft(key, true);
     }
+    if (imageKeys.has(activeKey)) {
+      reportImages(activeKey, false);
+      reportImages(key, true);
+    }
+    const draftLimit = draftLimits.current.get(activeKey);
+    if (draftLimit !== undefined) {
+      draftLimits.current.delete(activeKey);
+      draftLimits.current.set(key, draftLimit);
+    }
+    if (claudePlans.has(activeKey)) {
+      changeClaudePlan(activeKey, false);
+      changeClaudePlan(key, true);
+    }
+    if (session) setSessions((previous) => {
+      const next = { ...previous, [key]: session };
+      delete next[activeKey];
+      return next;
+    });
+    const current = activity.get(activeKey);
+    if (current) {
+      reportActivity(activeKey, null);
+      reportActivity(key, { ...current, provider: chosen });
+    }
+    shownAt.current.delete(activeKey);
+    setFirstOpened((previous) => previous.map((item) => item === activeKey ? key : item));
+    setPanels((previous) => previous.map((item) => item.key === activeKey
+      ? { ...item, key, provider: chosen } : item));
+    setSelectedConversations((previous) => ({ ...previous, [scope]: key }));
     setProviderByWorkspace((previous) => ({ ...previous, [workspaceId]: providerId }));
     setProviderByKind((previous) => ({ ...previous, [chosen.kind]: providerId }));
-    setPicker({
-      key,
-      focus: source === "list" ? "provider-row" : "provider",
-    });
+    setPicker({ key, focus: source === "list" ? "provider-row" : "provider" });
   };
   const providerSwitch = (panel: Panel, workspace: Workspace): RuntimeProviderSwitch | undefined =>
     catalog
       ? {
           // A kept panel (see keptProvider) still lists its own provider, so the chip names it.
-          groups: providerGroups(withProvider(catalog.providers, panel.provider), {
+          groups: providerGroups(withProvider(catalog.providers, panel.provider).map((item) =>
+            switchLocked(panel.key) && item.id !== panel.provider.id
+              ? { ...item, available: false, reason: "진행 중인 작업이 끝난 뒤에 변경할 수 있습니다." }
+              : item), {
             workspace: { id: workspace.id, projectId: workspace.project_id, activity },
             preferredByKind: providerByKind,
             onManageLocal: () => openSettings("providers"),
@@ -718,10 +768,12 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
   useLayoutEffect(() => {
     if (!completions) return;
     completions.openers.set(studio, ({ projectId, workspaceId, providerId, session }) => {
-      const chosen = catalog?.providers.find(entry => entry.id === providerId && entry.available);
       const workspace = workspaces[projectId]?.data?.find(entry => entry.id === workspaceId);
-      if (!workspace || missingDirectory(workspace) || !chosen) return false;
-      const key = conversationInScope(sessionKey(panelScope(workspace), providerId), session);
+      if (!workspace || missingDirectory(workspace)) return false;
+      const key = conversationInScope(panelScope(workspace), session);
+      const chosen = (key ? panelProvider(key) : undefined) ??
+        catalog?.providers.find(entry => entry.id === providerId && entry.available);
+      if (!chosen) return false;
       onReveal?.();
       if (key && following[key]) showTask(following[key].target, chosen, key);
       else openConversation(workspace, chosen, session);
@@ -776,7 +828,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
           const shown = panel.key === activeKey && placeholder === null;
           const workspace = currentWorkspace(panel);
           return (
-            <div key={panel.key} className="ss-agent__panel" hidden={!shown}>
+            <div key={panel.mountKey} className="ss-agent__panel" hidden={!shown}>
               <AgentChat
                 workspace={workspace}
                 transferring={!!following[panel.key]}
@@ -789,6 +841,8 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 dev={dev}
                 onPreview={onPreview}
                 panelKey={panel.key}
+                draftLimit={draftLimits.current.get(panel.key)}
+                onDraftLimitChange={value => draftLimits.current.set(panel.key, value)}
                 claudePlanChoice={{
                   enabled: claudePlans.has(panel.key),
                   onChange: (enabled) => changeClaudePlan(panel.key, enabled),
@@ -799,13 +853,19 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                 onDiscoveryChange={reportDiscovery}
                 onRunRecoveryChange={reportRecovery}
                 sessionId={sessions[panel.key] || undefined}
-                onSessionChange={(id) => id
-                  ? setSessions((previous) => previous[panel.key] === id ? previous : { ...previous, [panel.key]: id })
-                  : clearSession(panel.key)}
+                onSessionChange={(id) => {
+                  if (!id) return clearSession(panel.key);
+                  const limit = draftLimits.current.get(panel.key);
+                  if (limit !== undefined) {
+                    saveLimit(dev, id, limit);
+                    draftLimits.current.delete(panel.key);
+                  }
+                  setSessions((previous) => previous[panel.key] === id ? previous : { ...previous, [panel.key]: id });
+                }}
                 onNewConversation={() => openConversation(following[panel.key]?.target ?? workspace, currentProvider(panel))}
                 onOpenConversation={(id) => openConversation(workspace, currentProvider(panel), id)}
-                onConversationDeleted={(id) => removeConversation(workspace, currentProvider(panel), id)}
-                onSessionListStart={() => beginHistoryLoad(sessionKey(panelScope(workspace), panel.provider.id))}
+                onConversationDeleted={(id) => removeConversation(workspace, id)}
+                onSessionListStart={() => beginHistoryLoad(panelScope(workspace))}
                 onActivity={(status, title) => reportActivity(panel.key, {
                   status,
                   title,
@@ -815,6 +875,7 @@ export function AgentSidebar({ hidden, planHost, dev = false, selected = true, o
                   provider: currentProvider(panel),
                 })}
                 activeTerminal={shown && panelScope(workspace) === workspaceId ? activeTerminal : null}
+                autoDelegate={catalog?.auto_delegate !== false}
                 localDelegationAvailable={catalog?.providers.some((entry) => entry.kind === "local" && entry.available)}
                 planHost={planHost}
                 agentTitleRef={titleRef}

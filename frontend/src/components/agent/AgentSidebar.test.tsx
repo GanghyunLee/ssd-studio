@@ -79,6 +79,18 @@ function swipeConversation(direction: "left" | "right") {
 }
 
 describe("AgentSidebar", () => {
+  it("hides the subagent slider when automatic delegation is disabled", async () => {
+    const user = userEvent.setup();
+    renderStudio(<AgentSidebar hidden={false} />, { routes: {
+      "GET /api/studio/projects": [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": [main],
+      "GET /api/studio/agent/providers": { ...providers, auto_delegate: false },
+      ...agentRoutes("w1"),
+    } });
+    await user.click(await screen.findByRole("button", { name: "Claude" }));
+    expect(within(screen.getByRole("dialog", { name: "모델 설정" })).queryByRole("slider")).toBeNull();
+  });
+
   it("keeps a live conversation in the selected project when two registrations share a checkout", async () => {
     const user = userEvent.setup();
     const stream = eventStream();
@@ -1204,6 +1216,13 @@ describe("AgentSidebar", () => {
     const visibleLog = () => within(screen.getByRole("log", { name: "대화 내용" }));
     const sends = () => calls.filter((call) => call.path.endsWith("/messages"));
 
+    await user.click(await screen.findByRole("button", { name: "Claude" }));
+    const slider = screen.getByRole("slider", { name: "동시 서브에이전트 최대 개수" });
+    expect(slider).toHaveValue("3");
+    expect(slider).toHaveAttribute("min", "1");
+    expect(slider).toHaveAttribute("max", "8");
+    fireEvent.change(slider, { target: { value: "1" } });
+    await user.keyboard("{Escape}");
     await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "빌드해 줘{Enter}");
     await waitFor(() => expect(sends()).toHaveLength(1));
     act(() => build.send({ type: "run_started", run_id: "r1", session_id: "build" }));
@@ -1214,8 +1233,8 @@ describe("AgentSidebar", () => {
 
     await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "질문이 있어{Enter}");
     await waitFor(() => expect(sends()).toMatchObject([
-      { path: `${base}/build/messages`, body: { content: "빌드해 줘", client_context: { active_workspace_id: "w2" } } },
-      { path: `${base}/question/messages`, body: { content: "질문이 있어", client_context: { active_workspace_id: "w2" } } },
+      { path: `${base}/build/messages`, body: { content: "빌드해 줘", client_context: { active_workspace_id: "w2", max_subagents: 1 } } },
+      { path: `${base}/question/messages`, body: { content: "질문이 있어", client_context: { active_workspace_id: "w2", max_subagents: 3 } } },
     ]));
     act(() => {
       question.send({ type: "run_started", run_id: "r2", session_id: "question" });
@@ -1269,11 +1288,13 @@ describe("AgentSidebar", () => {
     await user.click(await screen.findByRole("button", { name: "에이전트 대화" }));
     await user.click(await screen.findByRole("menuitem", { name: /feature\/x.*빌드해 줘/ }));
     expect(await visibleLog().findByText("저장된 빌드 기록")).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "Claude" }));
+    expect(screen.getByRole("slider")).toHaveValue("1");
   });
 
-  it("moves unsent text only on explicit provider switches and keeps other drafts intact", async () => {
+  it("keeps the current history and draft instead of opening the other provider’s last conversation", async () => {
     const user = userEvent.setup();
-    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/codex": "saved" }));
+    window.localStorage.setItem("ssd-studio.agent.sessions", JSON.stringify({ "w1/codex": "saved", "w1/claude": "other" }));
     const { calls } = renderStudio(<ReviewTargetProvider onReveal={() => {}}><AgentSidebar hidden={false} /></ReviewTargetProvider>, {
       routes: {
         "GET /api/studio/projects": [projectFixture()],
@@ -1282,7 +1303,11 @@ describe("AgentSidebar", () => {
           ...providers, providers: [...providers.providers, { id: "codex", label: "Codex", kind: "codex", available: true }],
         },
         ...providerRoutes("w1", "codex"),
-        "GET /agent/w1/codex/api/sessions/saved": { id: "saved", messages: [] },
+        "GET /agent/w1/codex/api/sessions/saved/run": { run: null },
+        "GET /agent/w1/claude/api/sessions/other": { id: "other", messages: [] },
+        "GET /agent/w1/codex/api/sessions/saved": { id: "saved", messages: [
+          { id: "m1", role: "assistant", content: "이전 작업", tool_calls: [] },
+        ] },
         ...agentRoutes("w1", {
           "GET /api/studio/agent/models/claude": { catalog: {
             provider: "claude", label: "Claude", auth_methods: [], efforts: [], permission_modes: [],
@@ -1300,26 +1325,80 @@ describe("AgentSidebar", () => {
     await waitFor(() => expect(input()).toBeEnabled());
     await user.type(input(), "첫 줄{Shift>}{Enter}{/Shift}둘째 줄");
     await user.click(screen.getByRole("button", { name: "Codex" }));
+    fireEvent.change(picker().getByRole("slider"), { target: { value: "4" } });
     await user.click(picker().getByRole("tab", { name: "Claude" }));
+    expect(picker().getByRole("slider")).toHaveValue("4");
     await picker().findByRole("radio", { name: "Haiku" });
     expect(picker().queryByText("가장 빠르게 답하는 모델")).toBeNull();
     expect(picker().getByRole("radio", { name: "Missing" })).toHaveAccessibleDescription("권한이 필요합니다");
     expect(input()).toHaveValue("첫 줄\n둘째 줄");
+    expect(screen.getByText("이전 작업")).toBeVisible();
+    await user.click(picker().getByRole("tab", { name: "Codex" }));
+    expect(input()).toHaveValue("첫 줄\n둘째 줄");
+    expect(screen.getByText("이전 작업")).toBeVisible();
     await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
-    await user.click(screen.getByRole("menuitem", { name: /대화 saved/ }));
+    await user.click(screen.getByRole("menuitem", { name: /대화 other/ }));
     expect(input()).toHaveValue("");
     await user.type(input(), "다른 질문");
-    await user.click(screen.getByRole("button", { name: "Codex" }));
-    await user.click(picker().getByRole("tab", { name: "Claude" }));
-    expect(input()).toHaveValue("다른 질문");
-    await user.click(picker().getByRole("tab", { name: "Codex" }));
-    expect(input()).toHaveValue("다른 질문");
-    await user.keyboard("{Escape}");
     await user.click(screen.getByRole("button", { name: "에이전트 대화" }));
-    await user.click(screen.getByRole("menuitem", { name: /새 대화/ }));
+    await user.click(screen.getByRole("menuitem", { name: /대화 saved/ }));
     expect(input()).toHaveValue("첫 줄\n둘째 줄");
     expect(calls.some(({ path }) => path.endsWith("/messages"))).toBe(false);
+  });
+
+  it.each(["agent", "dev-agent"])("sends the follow-up to a different model on the same /%s session", async (mount) => {
+    const user = userEvent.setup();
+    const dev = mount === "dev-agent";
+    const stream = eventStream();
+    const path = `/${mount}/w1/local/api/sessions/saved/messages`;
+    window.localStorage.setItem(`ssd-studio.${mount}.sessions`, JSON.stringify({ "w1/claude": "saved" }));
+    const { calls } = renderStudio(<AgentSidebar hidden={false} dev={dev} />, { routes: {
+      "GET /api/studio/projects": [projectFixture()],
+      "GET /api/studio/projects/p1/workspaces": [main],
+      "GET /api/studio/agent/providers": {
+        ...providers, providers: [...providers.providers, { id: "local", label: "Local", kind: "local", available: true }],
+      },
+      "GET /api/studio/agent/models/claude": { catalog: null },
+      "GET /api/studio/agent/models/local": runtimeFixture("local", "first", ["first", "second"]),
+      [`GET /${mount}/w1/claude/api/sessions`]: { sessions: [] },
+      [`GET /${mount}/w1/local/api/sessions`]: { sessions: [] },
+      [`GET /${mount}/w1/claude/api/sessions/saved`]: { id: "saved", messages: [
+        { id: "u", role: "user", content: "작업 시작" },
+        { id: "a", role: "assistant", content: "작업 준비 완료", tool_calls: [] },
+      ] },
+      [`POST ${path}`]: () => stream.response(),
+    } });
+    const answer = await screen.findByText("작업 준비 완료");
+    const input = screen.getByRole("textbox", { name: "메시지 입력" });
+    await user.type(input, "이어서 진행");
+    const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+    const file = new File([Uint8Array.from(atob(png), (c) => c.charCodeAt(0))], "screen.png", { type: "image/png" });
+    fireEvent.paste(input, { clipboardData: { files: [file] } });
+    const image = await screen.findByAltText("첨부 이미지 1");
+    await user.click(screen.getByRole("button", { name: "Claude" }));
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "8" } });
+    await user.click(screen.getByRole("tab", { name: "Local LLM" }));
+    await user.click(await screen.findByRole("radio", { name: "second" }));
+    expect(screen.getByRole("slider")).toHaveValue("8");
+    await user.keyboard("{Escape}");
+    expect(answer).toBeVisible();
+    expect(input).toHaveValue("이어서 진행");
+    expect(image).toBeVisible();
+    await user.click(screen.getByRole("button", { name: "보내기" }));
+    await waitFor(() => expect(calls.find(call => call.path === path)?.body).toMatchObject({
+      content: "이어서 진행", options: { model: "second" }, client_context: { max_subagents: 8 },
+    }));
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r", session_id: "saved" });
+      stream.send({ type: "text_delta", run_id: "r", text: "작업 끝" });
+      stream.send({ type: "run_completed", run_id: "r" });
+      stream.close();
+    });
+    expect(await screen.findByText("작업 끝")).toBeVisible();
+    expect(screen.getByText("작업 시작", { selector: "article" })).toBeVisible();
+    expect(calls.some(call => call.method === "POST" && call.path.endsWith("/sessions"))).toBe(false);
+    expect(Object.values(JSON.parse(window.localStorage.getItem(`ssd-studio.${mount}.sessions`)!))).toEqual(["saved"]);
   });
 
   it("restores a Claude plan and its unsent draft after other conversations evict its panel", async () => {
@@ -1362,6 +1441,7 @@ describe("AgentSidebar", () => {
       return picker.getByRole("radio", { name: "플랜" });
     };
     await user.click(await openPlanChoice());
+    fireEvent.change(screen.getByRole("slider"), { target: { value: "1" } });
     await user.keyboard("{Escape}");
     const original = input();
     for (const { title } of history) {
@@ -1378,6 +1458,7 @@ describe("AgentSidebar", () => {
     await user.click(screen.getByRole("menuitem", { name: /main.*새 대화/ }));
     expect(input()).toHaveValue("아직 보내지 않은 질문");
     expect(await openPlanChoice()).toBeChecked();
+    expect(screen.getByRole("slider")).toHaveValue("1");
   });
 
   it("keeps deleted drafts and unused blank conversations out of the work menu", async () => {
@@ -1960,14 +2041,26 @@ describe("AgentSidebar", () => {
     expect(within(dialog).getAllByRole("tab").map((tab) => tab.textContent)).toEqual(["Claude", "Local LLM"]);
     expect(within(dialog).getByRole("tab", { name: "Claude · 실행 중" })).toHaveAttribute("aria-selected", "true");
 
-    // The Local LLM tab switches to its first available one, shown in its own panel, picker open.
+    // An active run keeps its client and controls until completion.
+    await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
+    expect(within(dialog).getByRole("radio", { name: "Qwen 로컬" })).toHaveAttribute("aria-disabled", "true");
+    expect(screen.getByRole("button", { name: "중지" })).toBeVisible();
+    expect(stream.state.cancelled).toBe(false);
+    act(() => {
+      stream.send({ type: "text_delta", run_id: "r1", text: "빌드 완료" });
+      stream.send({ type: "run_completed", run_id: "r1" });
+      stream.close();
+    });
+    await screen.findByText("빌드 완료");
+    await user.click(within(dialog).getByRole("tab", { name: "Claude" }));
+    // The Local LLM tab switches to its first available one in the same conversation.
     await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
     dialog = await screen.findByRole("dialog", { name: "모델 설정" });
     expect(screen.getByRole("button", { name: "Qwen 로컬" })).toHaveAttribute("aria-expanded", "true");
     expect(within(dialog).getByRole("tab", { name: "Local LLM" })).toHaveFocus();
     expect(document.querySelectorAll('[role="dialog"]')).toHaveLength(1);
-    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(2);
-    expect(stream.state.cancelled).toBe(false); // the Claude run goes on, hidden
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1);
+    expect(screen.getByText("빌드 완료")).toBeVisible();
 
     // The group's providers, the unavailable one with its reason; picking one switches again.
     const local = within(dialog).getByRole("radiogroup", { name: "Provider" });
@@ -1986,11 +2079,11 @@ describe("AgentSidebar", () => {
       local: "gemma",
     });
 
-    // Back to Claude (its panel and run are still there), then Local LLM again: the last one used.
-    await user.click(within(dialog).getByRole("tab", { name: "Claude · 실행 중" }));
+    // Back to Claude, then Local LLM again: the last one used.
+    await user.click(within(dialog).getByRole("tab", { name: "Claude" }));
     dialog = await screen.findByRole("dialog", { name: "모델 설정" });
-    expect(screen.getByRole("button", { name: "중지" })).toBeInTheDocument();
-    expect(within(dialog).getByRole("tab", { name: "Claude · 실행 중" })).toHaveFocus();
+    expect(screen.getByText("빌드 완료")).toBeVisible();
+    expect(within(dialog).getByRole("tab", { name: "Claude" })).toHaveFocus();
     await user.click(within(dialog).getByRole("tab", { name: "Local LLM" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Gemma" })).toHaveAttribute("aria-expanded", "true"));
 
@@ -1999,16 +2092,16 @@ describe("AgentSidebar", () => {
     expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
     expect(screen.getByRole("button", { name: "Gemma" })).toHaveFocus();
 
-    // A Local LLM deleted in Settings lets its idle, hidden panel go; the busy Claude panel stays.
+    // Removing the previous provider leaves this conversation alone.
     await user.click(screen.getByRole("button", { name: "Gemma" }));
     await user.click(within(screen.getByRole("dialog")).getByRole("radio", { name: "Qwen 로컬" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Qwen 로컬" })).toHaveAttribute("aria-expanded", "true"));
     expect(within(screen.getByRole("dialog")).getByRole("radio", { name: "Qwen 로컬" })).toHaveFocus();
-    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(3);
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1);
     catalog = { ...catalog, providers: catalog.providers.filter((provider) => provider.id !== "gemma") };
     await user.click(screen.getByRole("button", { name: "reload providers" }));
-    await waitFor(() => expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(2));
-    expect(stream.state.cancelled).toBe(false);
+    await waitFor(() => expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1));
+    expect(screen.getByText("빌드 완료")).toBeVisible();
   });
 
   it.each([false, true])("reloads the local catalog in an open session (old default retained: %s)", async (keepOld) => {
@@ -2199,10 +2292,11 @@ describe("AgentSidebar", () => {
     expect(screen.getByRole("textbox", { name: "메시지 입력" })).toHaveValue("초안");
     expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1);
 
-    // Choosing Gemma still switches; the hidden, idle Claude panel is not let go meanwhile.
+    // Choosing Gemma still switches; the draft stays on the same panel.
     await user.click(within(screen.getByRole("dialog")).getByRole("radio", { name: "Gemma" }));
     await waitFor(() => expect(screen.getByRole("button", { name: "Gemma" })).toHaveAttribute("aria-expanded", "true"));
-    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(2);
+    expect(document.querySelectorAll(".ss-agent__panel")).toHaveLength(1);
+    expect(screen.getByRole("textbox", { name: "메시지 입력" })).toHaveValue("초안");
   });
 
   it("shows the Local LLM tab without Local LLMs and leads to Settings", async () => {

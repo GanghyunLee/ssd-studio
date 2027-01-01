@@ -98,6 +98,6 @@ DB·Excel의 `useStudioAgentPicker`는 작업 중 전환 제한을 적용한다.
 이를 위해 chat-ui에 다음을 더했고, 계약은 agent-loom `docs/chat-ui-design.md` 8.8에 있다.
 
 - `providers`: 탭과 그룹별 Provider 목록, 활성 Provider(`groups`, `selected`), `onSelect(providerId, source)`. `source`는 전환에 쓴 컨트롤이다(`"tab"` | `"list"`).
-- `open`·`onOpenChange`: 호스트가 팝업 열림을 제어한다. Provider마다 패널이 따로 있어서, 전환한 뒤 새로 보이는 패널의 팝업을 열린 채로 둔다.
+- `open`·`onOpenChange`: 호스트가 팝업 열림을 제어한다. Provider 전환 시 같은 패널에서 팝업을 열린 채로 두고 새 저장 키로 모델 목록과 선택을 읽는다.
 - `focusOnOpen`: 열릴 때 포커스 대상이다(`"model"` | `"provider"` | `"provider-row"`). 전환한 뒤에는 사용자가 누른 탭이나 Provider 행에 포커스를 둔다.
 - `catalog: null`과 `status`·`error`·`onRetry`: 모델 설정을 불러오는 중이거나 실패했거나 없을 때도 팝업이 열려서 다른 Provider로 바꿀 수 있다.

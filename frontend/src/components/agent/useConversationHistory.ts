@@ -8,13 +8,13 @@ interface ConversationHistory {
 }
 
 // Transfers keep their original panel key until a new session is assigned.
-const panelScope = (key: string) => key.split("/", 2).join("/");
+const panelScope = (key: string) => key.split("/", 1)[0]!;
 
 export function useConversationHistory(sessions: Record<string, string>) {
   const [histories, setHistories] = useState<Record<string, ConversationHistory>>({});
   const historyVersion = useRef(0);
 
-  // A session may appear under different providers or workspaces. Keep the first
+  // A session may appear under different workspaces. Keep the first
   // matching panel in storage order, as when reopening from the history dialog.
   const panels = useMemo(() => {
     const scopes = new Map<string, Map<string, string>>();

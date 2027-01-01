@@ -254,6 +254,24 @@
   --alc-color-danger-bg: var(--ss-danger-bg);
 }
 
+.ss-chat .ss-subagent-limit .alc-runtime-heading {
+  display: flex;
+  justify-content: space-between;
+  align-items: baseline;
+}
+
+.ss-subagent-limit strong {
+  color: var(--ss-text);
+  font-variant-numeric: tabular-nums;
+}
+
+.ss-subagent-limit input[type="range"] {
+  width: 100%;
+  margin: 0;
+  accent-color: var(--ss-accent);
+  cursor: pointer;
+}
+
 .ss-chat-host {
   display: contents;
 }

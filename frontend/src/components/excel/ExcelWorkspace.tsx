@@ -137,7 +137,7 @@ export function ExcelWorkspace({
           )}
           <StudioDraftProvider scope={scope}>
             {chatWorkspace && book && provider && agentHost && agentBody && (
-              <ExcelConversation key={JSON.stringify([scope, provider.id, applied.id])}
+              <ExcelConversation key={JSON.stringify([scope, applied.id])}
                 workspace={chatWorkspace} book={book} provider={provider} active={agentActive}
                 studioVisible={active}
                 agentHost={agentBody} onBusyChange={reportLock} updatingBook={undoing || applying}
@@ -181,7 +181,16 @@ function ExcelConversation({
   const currentSession = useRef<string | undefined>(undefined);
   const [permission, setPermission] = useState<ExcelPermission>("manual");
   const [shareValues, setShareValues] = useState(false);
+  const [valuesOwner, setValuesOwner] = useState<string | null>(null);
+  const [approvedHistory, setApprovedHistory] = useState<string | null>(null);
+  const needsHistoryConsent = !!sessionId && valuesOwner !== null && valuesOwner !== provider.id;
+  const historyBlocked = needsHistoryConsent && approvedHistory !== provider.id;
   const supportsAuto = supportsExcelAutoApproval(provider.kind);
+  useLayoutEffect(() => {
+    setPermission("manual");
+    setShareValues(false);
+    setApprovedHistory(null);
+  }, [provider.id]);
   const id = useId();
   const { history, setHistory, selected, selectResult, closeTab, getResult, inspecting,
     setInspecting, approvalCheck } = useExcelHistory(book.id, lastUndoneId);
@@ -213,7 +222,11 @@ function ExcelConversation({
     if (!next || (previous && previous !== next)) {
       setPermission("manual");
       setShareValues(false);
+      setValuesOwner(null);
+      setApprovedHistory(null);
       setHistory((current) => ({ ...current, sourceId: undefined }));
+    } else if (!previous && shareValues) {
+      setValuesOwner(provider.id);
     }
     currentSession.current = next ?? undefined;
     setSessionId(next ?? undefined);
@@ -359,6 +372,16 @@ function ExcelConversation({
           </p>
         </div>
       )}
+      {needsHistoryConsent && (
+        <div className="ss-excel__permission">
+          <label>
+            <input type="checkbox" checked={approvedHistory === provider.id} disabled={runningRun || updatingBook}
+              onChange={event => setApprovedHistory(event.target.checked ? provider.id : null)} />
+            이전 대화의 결과 값을 {provider.label}에 전달
+          </label>
+          <p className="ss-excel__policy">기존 대화에 셀 값이 포함될 수 있습니다. 전달하지 않으려면 새 대화를 시작하세요.</p>
+        </div>
+      )}
       <div className="ss-excel__permission">
         <label>
           <input type="checkbox" checked={shareValues} disabled={runningRun || updatingBook}
@@ -367,7 +390,7 @@ function ExcelConversation({
         </label>
         <p className="ss-excel__policy">
           {shareValues ? "조회·차트·필터 결과마다 첫 20행까지 모델에 보냅니다. 공유를 꺼도 보낸 값은 대화에 남습니다."
-            : "건수와 열 정보만 전달합니다. 공유를 켜면 첫 20행까지 모델에 보냅니다."}
+            : "새 조회는 건수와 열 정보만 전달합니다. 공유를 켜면 첫 20행까지 모델에 보냅니다."}
         </p>
       </div>
       {inspecting && <p role="status" className="ss-excel__policy">시트 구조를 확인하고 있습니다…</p>}
@@ -443,6 +466,13 @@ function ExcelConversation({
           activeTerminal={null} onActivity={onActivity}
           {...pickerProps}
           excel={{ bookId: book.id, sourceId: history.sourceId, scopeId: applied.id, shareValues,
+            checkHistory: () => {
+              if (historyBlocked) {
+                throw new Error("이전 대화의 결과 값 전달을 허용하거나 새 대화를 시작하세요.");
+              }
+              if (sessionId && shareValues) setValuesOwner(provider.id);
+            },
+            historyBlocked,
             updating: !!confirming || change !== null || updatingBook,
             permission, onResult: getResult, onAutoApprove: autoApprove }} />,
         agentHost,

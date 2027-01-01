@@ -1,6 +1,7 @@
 import {
   ChatChip,
   ChatPanel,
+  createHttpAgentClient,
   isSubagentActive,
   type AgentEvent,
   type ClientContext,
@@ -44,9 +45,10 @@ import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useStudioDraft } from "./StudioAgentPanel";
 import { useReviewDraft } from "./reviewTarget";
-import { useAgentChatClient } from "./useAgentChatClient";
+import { useAgentChatClient, useAgentFetch } from "./useAgentChatClient";
 import { matchesCheckout } from "./useWorktreeContinuation";
 import { worktreeCommand } from "./worktreeCommand";
+import { useSubagentLimit } from "./SubagentLimit";
 import { runOptionsStorageKey, useAgentRuntime, useRuntimeActions } from "./useAgentRuntime";
 
 export { runOptionsStorageKey };
@@ -99,6 +101,8 @@ export interface AgentChatProps {
   excel?: {
     bookId: string;
     shareValues?: boolean;
+    historyBlocked?: boolean;
+    checkHistory?: () => void;
     sourceId?: string;
     scopeId: string;
     permission: ExcelPermission;
@@ -116,6 +120,8 @@ export interface AgentChatProps {
   /** A run in any conversation on this workspace/provider keeps the old runtime alive. */
   runtimeBusy?: boolean;
   panelKey?: string;
+  draftLimit?: number;
+  onDraftLimitChange?: (value: number) => void;
   claudePlanChoice?: { enabled: boolean; onChange: (enabled: boolean) => void };
   onDraftChange?: (key: string, hasDraft: boolean) => void;
   onImageDraftChange?: (key: string, attached: boolean) => void;
@@ -129,6 +135,7 @@ export interface AgentChatProps {
   onConversationDeleted?: (sessionId: string) => void;
   onSessionListStart?: () => (sessions: readonly SessionSummary[]) => void;
   activeTerminal: Terminal | null;
+  autoDelegate?: boolean;
   localDelegationAvailable?: boolean;
   planHost?: PlanViewHost | null;
   agentTitleRef?: RefObject<HTMLHeadingElement | null>;
@@ -146,7 +153,7 @@ export interface AgentChatProps {
   onPickerOpenChange?: (open: boolean) => void;
 }
 
-function readDelegation(result: string | null, codexParent: boolean) {
+function readDelegation(result: string | null) {
   if (result === null) return null;
   try {
     const value = JSON.parse(result) as {
@@ -158,14 +165,13 @@ function readDelegation(result: string | null, codexParent: boolean) {
     const id = value?.child_session_id;
     if (typeof id !== "string" || !/^[a-zA-Z0-9_-]{1,128}$/.test(id)) return null;
     const target = typeof value?.target === "string" ? value.target : undefined;
-    const codexChild = codexParent && !target;
+    // A saved call may belong to a different provider. Only show its recorded target.
     const status = value?.run_status === "cancelled" ? "취소됨"
       : value?.run_status === "failed" ? "실행 실패"
       : value?.status === "failed" ? "실패"
       : value?.status === "passed" ? "통과"
-      : codexChild ? "완료" : "완료 · 검증 근거 없음";
-    const source = codexChild ? "Studio Codex" : target;
-    const label = source ? `${source} · ${status}` : status;
+      : target ? "완료 · 검증 근거 없음" : "완료";
+    const label = target ? `${target} · ${status}` : status;
     return { id, label };
   } catch {
     return null;
@@ -187,6 +193,8 @@ export function AgentChat({
   runtimeBusy = false,
   active,
   panelKey,
+  draftLimit,
+  onDraftLimitChange,
   claudePlanChoice,
   onDraftChange,
   onImageDraftChange,
@@ -200,6 +208,7 @@ export function AgentChat({
   onConversationDeleted,
   onSessionListStart,
   activeTerminal: selectedTerminal,
+  autoDelegate = true,
   localDelegationAvailable = false,
   planHost: workspacePlanHost,
   agentTitleRef,
@@ -233,6 +242,11 @@ export function AgentChat({
     parentId: string | null;
     running: boolean;
   } | null>(null);
+  const transcriptFetch = useAgentFetch(isolated ? undefined : workspace.project_id);
+  const transcriptClient = useMemo(() => child && createHttpAgentClient({
+    baseUrl, fetch: transcriptFetch,
+    getHeaders: () => ({ "X-Studio-Parent-Session": child.parentId ?? "" }),
+  }), [baseUrl, child, transcriptFetch]);
   const [allowLocalDelegation, setAllowLocalDelegation] = useState(false);
   const [targetGroup, setTargetGroup] = useState<TargetGroup | null>(null);
   const [composerReady, setComposerReady] = useState(false);
@@ -295,9 +309,9 @@ export function AgentChat({
   useLayoutEffect(() => {
     if (!isolated || !completions) return;
     completions.openers.set(studio, target => target.projectId === workspace.project_id &&
-      target.workspaceId === workspace.id && target.providerId === provider.id && target.session === sessionId);
+      target.workspaceId === workspace.id && target.session === sessionId);
     return () => { completions.openers.delete(studio); };
-  }, [isolated, completions, studio, workspace.project_id, workspace.id, provider.id, sessionId]);
+  }, [isolated, completions, studio, workspace.project_id, workspace.id, sessionId]);
 
   const { client, currentRun, excelApproval, onSend, onRecovered, onRunStateChange, checkingRun } = useAgentChatClient({
     baseUrl, isolated, isDb, isCodex, projectId: workspace.project_id, providerId: provider.id, runtimeBusy, onSessionListStart,
@@ -331,12 +345,15 @@ export function AgentChat({
   useLayoutEffect(() => {
     setTargetGroup(null);
     setLocalPlan(false);
-  }, [workspace.id, provider.id]);
+  }, [workspace.id]);
 
   // Background conversations can send queued messages for a different workspace.
   const selectionTargets = usePcTargets(workspace.id);
   const pcTargets = dev || isolated ? null : selectionTargets.pcTargets;
   const pcBlocked = pcTargets !== null && (!pcTargets.length || selectionTargets.stale);
+  const subagents = useSubagentLimit(dev, sessionId, draftLimit, onDraftLimitChange);
+  const showLimit = autoDelegate && !isolated && !pcTargets && !targetGroup &&
+    (isCodex || workspaceClaude || provider.kind === "local");
   const showLocalDelegation = !isolated && !pcTargets && !targetGroup && isCodex && localDelegationAvailable;
   const getClientContext = useCallback((): ClientContext => {
     if (db) return {
@@ -355,11 +372,12 @@ export function AgentChat({
     setAllowLocalDelegation(false);
     return {
       active_workspace_id: workspace.id,
+      ...(showLimit && { max_subagents: subagents.value }),
       active_terminal_id: group ? null : activeTerminal?.id ?? null,
       ...(group && { target_group: group }),
       ...(showLocalDelegation && allowLocalDelegation && { allow_local_delegation: true }),
     };
-  }, [db, excel, pcBlocked, pcTargets, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id, activeTerminal?.id]);
+  }, [db, excel, pcBlocked, pcTargets, showLimit, subagents.value, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id, activeTerminal?.id]);
   useEffect(() => {
     setAllowLocalDelegation(false);
   }, [showLocalDelegation, sessionId]);
@@ -560,7 +578,7 @@ export function AgentChat({
   const pin = usePinCommand(projectId);
   const getToolCallActions = useCallback((call: ToolCallActionTarget) => {
     if (call.toolName === "delegate_task") {
-      const result = readDelegation(call.result, isCodex);
+      const result = readDelegation(call.result);
       if (result) return [{
         id: "open-delegation",
         label: `자식 실행 기록 · ${result.label}`,
@@ -568,7 +586,7 @@ export function AgentChat({
       }];
     }
     return actionFor(call) ?? pin.getToolCallActions(call);
-  }, [actionFor, isCodex, pin.getToolCallActions]);
+  }, [actionFor, pin.getToolCallActions]);
 
   useEffect(() => {
     if (!active || (child && child.parentId !== sessionId)) setChild(null);
@@ -591,6 +609,7 @@ export function AgentChat({
     providerSwitch
       ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
       : null,
+    showLimit ? subagents.control : undefined,
   );
   const model = useMemo(
     () => runtime.catalog?.models.find((item) => item.id === runtime.options.model),
@@ -607,7 +626,7 @@ export function AgentChat({
         requestPopups
         showTodos={false}
         queueMessages={!pcBlocked && !transferring}
-        queueBlocked={db ? !db.canSend() : !!excel?.updating || pcBlocked || transferring}
+        queueBlocked={db ? !db.canSend() : !!excel?.updating || !!excel?.historyBlocked || pcBlocked || transferring}
         steering={isDb || pcBlocked || transferring ? undefined : runtime.steering}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
@@ -644,6 +663,7 @@ export function AgentChat({
             }
             options.model = selected;
           }
+          excel?.checkHistory?.();
           if (excel?.permission === "auto" && supportsExcelAutoApproval(provider.kind)) {
             excelApproval.current = { bookId: excel.bookId, sessionId, approve: excel.onAutoApprove };
           }
@@ -703,7 +723,7 @@ export function AgentChat({
       {cards}
       {pin.dialog}
       {active && artifactDialog}
-      {active && child && child.parentId === sessionId && (
+      {active && child && transcriptClient && child.parentId === sessionId && (
         <Dialog
           title={`자식 실행 기록 · ${child.label}`}
           size="lg"
@@ -712,7 +732,7 @@ export function AgentChat({
         >
           <ChatPanel
             key={`${child.id}:${child.running}`}
-            client={client}
+            client={transcriptClient}
             sessionId={child.id}
             resolveImageUrl={resolveImageUrl}
             theme={resolvedTheme}

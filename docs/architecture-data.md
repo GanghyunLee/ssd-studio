@@ -11,12 +11,12 @@ DB와 Excel은 왼쪽 `StudioDock`을 공유한다. 접기와 드래그·방향�
 소스 또는 통합 문서 ID로 대화 범위를 정한다. 작업 시작 시 Workspace와 당시 선택된 Provider를 고정하고
 다음 렌더링 전에도 사용자 전환을 막는다. Provider 없이 직접 SQL을 시작한 경우에는 Workspace만
 고정하며 사용 가능한 Provider가 생기면 기존 선택 규칙으로 대화 패널을 표시한다.
-`StudioDraftProvider`는 같은 범위에서 Provider를 바꿔도 입력 초안을 유지하며 `AgentChat`만 초안을 구독한다.
+`StudioDraftProvider`는 같은 범위에서 Provider를 바꿔도 입력 초안을 유지한다. 대화는 같은 세션에서 이어 가며 Excel 자동 승인과 값 공유는 초기화한다. 결과 값 공유를 켠 채 요청한 대화는 새 Provider에게 기존 값 전달을 허용하기 전까지 메시지 전송과 압축을 차단한다. 새 대화를 열면 이 이력과 동의도 초기화한다. `AgentChat`만 초안을 구독한다.
 
 ## 대화 격리
 
 `/excel-agent`와 `/db-agent`는 각각 `auth.protect(AgentDispatcher(hub))`로 마운트한다.
-`PlannerHub`는 AgentHub의 수명 관리를 공유한다. 세션은 메모리에만 두고
+`PlannerHub`는 AgentHub의 수명 관리를 공유한다. 세션은 Studio·프로젝트·Workspace별로 Provider 앱들이 공유하는 메모리에만 두고
 `WebToolProfile(isolated_read_only=True)`에 각 Studio의 계획 도구 하나만 등록한다.
 Codex는 격리된 동적 도구를 지원하는 CLI에서만 사용한다. Claude는 전용 임시 디렉터리에서
 CLI 세션 저장을 끄고 두 번째 요청부터 메모리 대화 기록을 전달한다. Claude 기본 도구,

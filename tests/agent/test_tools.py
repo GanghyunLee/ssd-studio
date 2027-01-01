@@ -32,7 +32,7 @@ from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import tools as tools_module
 from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.context import StudioContextProvider
-from ssd_studio.agent.delegation import LocalParallelTasks, ParallelTasks
+from ssd_studio.agent.delegation import ParallelTasks
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, LocalProvider, OpenAIProvider
@@ -320,12 +320,9 @@ async def test_workspace_edit_binds_preview_to_original(world: Any, tool_ctx: To
     assert not result.is_error and target.read_bytes() == external.replace(b"b=off", b"b=on")
 
 
-@pytest.mark.parametrize("schema, limit", [(ParallelTasks, 3), (LocalParallelTasks, 8)])
-def test_parallel_delegation_accepts_only_bounded_current_workspace_tasks(
-    schema: type[ParallelTasks], limit: int
-) -> None:
-    tasks = [str(i) for i in range(limit)]
-    assert schema(tasks=tasks).tasks == tasks
+def test_parallel_delegation_accepts_only_bounded_current_workspace_tasks() -> None:
+    tasks = [str(i) for i in range(8)]
+    assert ParallelTasks(tasks=tasks).tasks == tasks
     for args in (
         {"tasks": ["one"]},
         {"tasks": ["one", "  "]},
@@ -334,7 +331,7 @@ def test_parallel_delegation_accepts_only_bounded_current_workspace_tasks(
         {"tasks": tasks, "workspace": "other"},
     ):
         with pytest.raises(ValidationError):
-            schema.model_validate(args)
+            ParallelTasks.model_validate(args)
 
 
 @pytest.mark.parametrize("local", [True, False])

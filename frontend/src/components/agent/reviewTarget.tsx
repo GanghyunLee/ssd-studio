@@ -59,7 +59,7 @@ export function useProviderDraftTransfer(dev: boolean, sessions: Record<string, 
   return (workspace: Workspace, from: AgentProvider, fromKey: string, to: AgentProvider, toKey: string) => {
     if (!host || fromKey === toKey) return false;
     const source = draftKey(dev, workspace, from, fromKey, sessions[fromKey] || undefined);
-    const target = draftKey(dev, workspace, to, toKey, sessions[toKey] || undefined);
+    const target = draftKey(dev, workspace, to, toKey, sessions[fromKey] || undefined);
     const value = host.drafts.get(source);
     if (!value || host.drafts.has(target)) return false;
     host.drafts.set(target, value);
