@@ -1510,10 +1510,23 @@ async def test_hub_waits_for_off_loop_session_migration_on_shutdown(
             await asyncio.wait_for(pending, 2)
         assert exc.value.code == "service_closed"
         assert not shutdown.done()
+        shutdown.cancel()
+        joined = asyncio.Event()
+
+        async def close_again() -> None:
+            joined.set()
+            await hub.aclose()
+
+        second = asyncio.create_task(close_again())
+        await joined.wait()
+        assert not shutdown.done()
+        assert not second.done()
     finally:
         release.set()
         await hub.aclose()
-    await asyncio.wait_for(shutdown, 5)
+    with pytest.raises(asyncio.CancelledError):
+        await asyncio.wait_for(shutdown, 5)
+    await asyncio.wait_for(second, 5)
     assert closed.is_set()
 
 

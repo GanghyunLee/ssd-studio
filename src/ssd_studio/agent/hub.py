@@ -123,16 +123,20 @@ async def _open_sessions(path: Path) -> SQLiteSessionStore:
     opening = asyncio.create_task(
         asyncio.to_thread(SQLiteSessionStore, path, include_delegated_in_history=False)
     )
+    return await _wait_for_cleanup(opening)
+
+
+async def _wait_for_cleanup[T](work: asyncio.Future[T]) -> T:
+    # SQLite may still hold a write lock. The lifespan stack also needs the
+    # runtimes to finish before it closes the services used by their tools.
     try:
-        return await asyncio.shield(opening)
+        return await asyncio.shield(work)
     except asyncio.CancelledError:
-        # Cancelling the await cannot interrupt SQLite. Let it release its write lock
-        # before the hub reports shutdown, even if the migration itself failed.
-        while not opening.done():
+        while not work.done():
             with suppress(asyncio.CancelledError):
-                await asyncio.wait({opening})
-        if not opening.cancelled():
-            opening.exception()
+                await asyncio.wait({work})
+        if not work.cancelled():
+            work.exception()
         raise
 
 
@@ -507,7 +511,7 @@ class AgentHub:
             tuple[str, str, str], tuple[tuple[object, ...], str, tuple[WorktreeRun, ...]]
         ] = OrderedDict()
         self._live: set[AgentApp] = set()
-        self._closed = False
+        self._shutdown: asyncio.Future[list[BaseException | None]] | None = None
 
     async def acquire(
         self,
@@ -521,7 +525,7 @@ class AgentHub:
 
         없는 Provider·Workspace는 `NotFoundError`, 쓸 수 없는 Provider는 `UnavailableError`다.
         """
-        if self._closed:
+        if self._shutdown is not None:
             raise UnavailableError("에이전트 서비스가 종료됐다.", code="service_closed")
         key = (workspace_id, provider_id)
         slot = self._apps.get(key)
@@ -603,7 +607,11 @@ class AgentHub:
 
     async def aclose(self) -> None:
         """모든 앱을 닫는다(Runtime 정리 포함). 이후의 `acquire`는 실패한다."""
-        self._closed = True
+        if self._shutdown is None:
+            self._shutdown = self._begin_shutdown()
+        await _wait_for_cleanup(self._shutdown)
+
+    def _begin_shutdown(self) -> asyncio.Future[list[BaseException | None]]:
         self._apps.clear()
         self._completed.clear()
         live = list(self._live)
@@ -619,7 +627,7 @@ class AgentHub:
                     UnavailableError("에이전트 서비스가 종료됐다.", code="service_closed")
                 )
                 self._live.discard(slot)
-        await asyncio.gather(*workers, return_exceptions=True)
+        return asyncio.gather(*workers, return_exceptions=True)
 
     @property
     def sessions_dir(self) -> Path:
@@ -999,7 +1007,7 @@ class AgentHub:
         finally:
             if previous is not None:
                 # A failed tool refresh must not discard the only copy of retained events.
-                if not self._closed and self._apps.get(slot.key) is slot:
+                if self._shutdown is None and self._apps.get(slot.key) is slot:
                     # Reserve the restored app before waking any reader or trimming the cache.
                     previous.active += slot.active
                     slot.active = 0
