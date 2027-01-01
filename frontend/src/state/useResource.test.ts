@@ -10,6 +10,13 @@ it("reports a synchronous loader failure instead of leaving the resource pending
   expect(result.current).toMatchObject({ status: "error", error });
 });
 
+it("reports an abort from the active loader as a failed read", async () => {
+  const error = new DOMException("Read stopped", "AbortError");
+  const { result } = renderHook(() => useResource("inventory", () => Promise.reject(error)));
+  await act(async () => {});
+  expect(result.current).toMatchObject({ status: "error", error });
+});
+
 it("skips discarded StrictMode reads and ignores responses from an old key", async () => {
   let finish!: (value: string) => void;
   const first = new Promise<string>((resolve) => { finish = resolve; });

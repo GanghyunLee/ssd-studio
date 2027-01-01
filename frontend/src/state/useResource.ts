@@ -1,5 +1,4 @@
 import { useCallback, useEffect, useMemo, useRef, useState } from "react";
-import { isAbortError } from "../api";
 import { startRead } from "./startRead";
 
 export type ResourceStatus = "loading" | "ready" | "error";
@@ -47,7 +46,6 @@ export function useResource<T>(
       loadRef.current,
       (data) => setState({ generation, key, status: "ready", data, error: null }),
       (error) => {
-        if (isAbortError(error)) return;
         setState((previous) =>
           previous.key === key
             ? { generation, key, status: previous.data === undefined ? "error" : "ready", data: previous.data, error }
