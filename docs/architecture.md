@@ -28,7 +28,9 @@ Provider 전환 후에도 `ProviderSessions.checkpoint_turn(session, run_id, tur
 
 ## 대화 목표
 
-일반 SSD·Dev 대화에서 agent-loom의 ChatPanel.goalMode를 설정한다. Claude·Codex는 네이티브 `/goal`을 쓰며 Local은 모델 선택 팝업에서 Goal과 팀 모드를 켜고, 입력창에 표시된 켜진 항목을 눌러 끌 수 있다. Goal은 현재 초안에만 적용한다. 도구를 지원하지 않는 모델에서는 두 토글을 숨긴다. Local에서 `/goal 목표` 또는 `/goal resume`으로 시작한 실행에만 get_goal이 제공된다. 응답 후 같은 모델로 달성 여부를 판정하므로 추가 토큰이 발생한다. 기존 정지 버튼으로 멈추며 `/goal`로 상태를 보고 `/goal clear`로 지운다. DB·Excel 전용 창에는 표시하지 않는다.
+일반 SSD·Dev 대화에서 agent-loom의 ChatPanel.goalMode를 설정한다. Claude·Codex는 네이티브 `/goal`을 쓰며 Local은 모델 선택 팝업에서 Goal과 팀 모드를 켜고, 입력창에 표시된 켜진 항목을 눌러 끌 수 있다. Goal은 현재 초안에만 적용한다. 도구를 지원하지 않는 모델에서는 두 토글을 숨긴다. DB·Excel 전용 창에는 표시하지 않는다.
+
+Local의 `/goal 목표`와 `/goal resume`은 agent-loom에서 [OpenCode의 목표 판정](https://github.com/anomalyco/opencode/blob/6e366542dc02e023aecf5d254baf38f5fed0e1f1/packages/core/src/plugin/goal.ts)과 [Pi의 실행 종료 전 후속 입력 처리](https://github.com/earendil-works/pi/blob/fb582c9f461a7b5711aff99d59de29aff4d0be96/packages/coding-agent/docs/extensions.md#agent_before_settle)를 따른다. 목표 전용 도구는 없다. 도구와 끼어들기 처리가 끝나면 같은 모델이 근거를 판정하므로 추가 토큰이 발생한다. 정지 버튼으로 멈추며 현재 패널에서 시작한 실행은 실행 ID를 확인한 뒤 입력창의 `/goal pause`로도 멈출 수 있다. `/goal`로 상태를 보며 `/goal clear`로 지운다. 일반 대화에서는 자동 재개하지 않는다.
 
 ## Dev Studio
 

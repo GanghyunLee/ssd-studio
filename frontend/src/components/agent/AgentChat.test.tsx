@@ -122,6 +122,34 @@ it("does not advertise Goal or team tools for a text-only Local model", async ()
   });
 });
 
+it("pauses a running Local goal without queueing another model request", async () => {
+  const user = userEvent.setup();
+  const stream = eventStream();
+  const base = "/agent/w1/local/api/sessions/live";
+  const { calls } = renderStudio(
+    <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+      onSessionChange={() => {}} activeTerminal={null} />,
+    { routes: {
+      "GET /api/studio/agent/models/local": { catalog: reasoningCatalog(), steering: true },
+      [`GET ${base}`]: { id: "live", messages: [] },
+      [`POST ${base}/messages`]: () => stream.response(),
+      [`POST ${base}/runs/r/cancel`]: { cancelled: true },
+    } },
+  );
+  const input = screen.getByRole("textbox", { name: "메시지 입력" });
+  await screen.findByRole("button", { name: /qwen3:8b/ });
+  await user.type(input, "/goal 로그 확인{Enter}");
+  const messages = () => calls.filter(({ path }) => path === `${base}/messages`);
+  await waitFor(() => expect(messages()).toHaveLength(1));
+  act(() => stream.send({ type: "run_started", run_id: "r", session_id: "live" }));
+  await user.type(input, "/goal pause{Enter}");
+  await waitFor(() => expect(calls.some(({ path }) => path === `${base}/runs/r/cancel`)).toBe(true));
+  await screen.findByRole("button", { name: "보내기" });
+  expect(calls.some(({ path }) => path === `${base}/cancel`)).toBe(false);
+  expect(screen.queryByRole("button", { name: "1번 예약 취소" })).toBeNull();
+  expect(messages()).toHaveLength(1);
+});
+
 it("uses the Local team toggle once and ignores team text in ordinary requests", async () => {
   const user = userEvent.setup();
   const first = eventStream(), second = eventStream();
