@@ -1874,7 +1874,7 @@ describe("AgentSidebar", () => {
     const group = await screen.findByText("맡기기");
     await user.type(composer, "검토 결과 요약{Enter}");
     expect(screen.getByRole("button", { name: "1번 예약 취소" })).toBeEnabled();
-    expect(within(group.closest("summary")!).getByText("실행 중")).toBeVisible();
+    expect(within(group.closest("summary")!).getByRole("img", { name: "실행 중" })).toBeVisible();
     expect(group.closest(".alc-turn")).toHaveTextContent("변경분 검토");
     expect(review.state.cancelled).toBe(false);
     expect(calls.some(({ path }) => /\/(cancel|steer)$/.test(path))).toBe(false);

@@ -106,7 +106,7 @@ export function ReviewCommentDialog({ editor, onSave, onConflict, onClose }: {
       initialFocusRef={input}
       footer={
         <>
-          <Button variant="ghost" disabled={busy} onClick={onClose}>{conflict ? "닫기" : "취소"}</Button>
+          {!conflict && <Button variant="ghost" disabled={busy} onClick={onClose}>취소</Button>}
           <Button form="ss-review-comment-form" type="submit" title="저장 (Ctrl+Enter / Cmd+Enter)" variant="primary" busy={busy} disabled={!body.trim() || conflict}>
             저장
           </Button>

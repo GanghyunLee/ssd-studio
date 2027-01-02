@@ -9,7 +9,7 @@ import { useStudioDeps } from "../../state/StudioContext";
 import { AgentChat } from "../agent/AgentChat";
 import { StudioAgentPanel, StudioDraftProvider } from "../agent/StudioAgentPanel";
 import { useStudioAgentPicker, type StudioAgentPickerProps, type StudioAgentTarget } from "../agent/useStudioAgentPicker";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog } from "../ui/Dialog";
 import { EmptyState, InlineError } from "../ui/Feedback";
 import { supportsExcelAutoApproval, type ExcelAutoApproval, type ExcelPermission } from "./excelApproval";
@@ -406,8 +406,8 @@ function ExcelConversation({
               </TabButton>
             ))}
           </div>
-          <Button size="sm" aria-label={`${resultLabel(selected)} 탭 닫기`}
-            icon={<X size={14} aria-hidden />} onClick={() => closeResult(selected)}>닫기</Button>
+          <IconButton size="sm" label={`${resultLabel(selected)} 탭 닫기`}
+            icon={<X size={14} aria-hidden />} onClick={() => closeResult(selected)} />
         </div>
       )}
       {history.tabs.map((tab) => {

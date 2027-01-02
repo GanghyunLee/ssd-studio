@@ -1,7 +1,7 @@
 import { Markdown, type PlanViewTarget } from "@agent-loom/chat-ui";
 import { X } from "lucide-react";
 import { useLayoutEffect, useRef, type Ref } from "react";
-import { Button } from "../ui/Button";
+import { IconButton } from "../ui/Button";
 
 export interface PlanViewHost {
   container: HTMLDivElement;
@@ -77,9 +77,7 @@ export function AgentPlanView({ ref, preview, hidden, theme, onClose }: {
       <header className="ss-plan-view__header">
         <h2 ref={heading} tabIndex={-1}>{title}</h2>
         <p role="status" className="ss-plan-view__status">{statusLabel}</p>
-        <Button size="sm" variant="ghost" icon={<X size={15} aria-hidden />} onClick={onClose}>
-          닫기
-        </Button>
+        <IconButton size="sm" label="닫기" icon={<X size={15} aria-hidden />} onClick={onClose} />
       </header>
       {isPlanWaiting(target) && (
         <p className="ss-plan-view__hint">승인과 피드백은 에이전트 패널에서 보내세요.</p>

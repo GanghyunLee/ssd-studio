@@ -134,6 +134,7 @@ it("pauses a running Local goal without queueing another model request", async (
       [`GET ${base}`]: { id: "live", messages: [] },
       [`POST ${base}/messages`]: () => stream.response(),
       [`POST ${base}/runs/r/cancel`]: { cancelled: true },
+      [`GET ${base}/run`]: { run: null },
     } },
   );
   const input = screen.getByRole("textbox", { name: "메시지 입력" });
@@ -142,6 +143,7 @@ it("pauses a running Local goal without queueing another model request", async (
   const messages = () => calls.filter(({ path }) => path === `${base}/messages`);
   await waitFor(() => expect(messages()).toHaveLength(1));
   act(() => stream.send({ type: "run_started", run_id: "r", session_id: "live" }));
+  expect(await screen.findByRole("button", { name: "목표 일시 정지" })).not.toHaveTextContent("일시 정지");
   await user.type(input, "/goal pause{Enter}");
   await waitFor(() => expect(calls.some(({ path }) => path === `${base}/runs/r/cancel`)).toBe(true));
   await screen.findByRole("button", { name: "보내기" });
@@ -876,8 +878,8 @@ describe("AgentChat", () => {
     });
     const groupTitle = await screen.findByText("맡기기 2개");
     const group = within(groupTitle.closest("details")!);
-    expect(group.getByRole("img", { name: "진행 중" })).toBeVisible();
-    expect(groupTitle.closest("summary")).toHaveTextContent("진행 중 2");
+    expect(group.getByRole("img", { name: "진행 중 2개" })).toBeVisible();
+    expect(groupTitle.closest("summary")).not.toHaveTextContent("진행 중");
     expect(groupTitle.closest("details")).toHaveAttribute("open");
     const rows = group.getAllByText("맡기기");
     expect(rows).toHaveLength(2);
@@ -898,7 +900,7 @@ describe("AgentChat", () => {
     expect(composer).toBeEnabled();
     expect(screen.getByRole("button", { name: "예약" })).toBeDisabled();
     expect(screen.queryByRole("button", { name: "끼어들기" })).not.toBeInTheDocument();
-    expect(within(rows[0]!.closest("summary")!).getByText("실행 중")).toBeVisible();
+    expect(within(rows[0]!.closest("summary")!).getByRole("img", { name: "실행 중" })).toBeVisible();
     expect(rows[1]?.closest("summary")).toHaveTextContent("일시 정지");
     expect(rows[1]?.closest("summary")?.querySelector(".alc-spinner")).toBeVisible();
     act(() => {
@@ -918,7 +920,7 @@ describe("AgentChat", () => {
     });
     await waitFor(() => expect(rows[1]?.closest("summary")).toHaveTextContent("중단됨"));
     expect(groupTitle.closest("summary")).toHaveTextContent("중단 1");
-    expect(group.queryByRole("img", { name: "진행 중" })).toBeNull();
+    expect(group.queryByRole("img", { name: /^진행 중/ })).toBeNull();
     act(() => {
       const codex = { source: "codex", id: "unreported", status: "running" };
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
@@ -957,10 +959,10 @@ describe("AgentChat", () => {
     await user.click(savedSummary);
     const savedMembers = within(savedSummary.closest("details")!).getAllByText("맡기기");
     expect(savedMembers.map((member) => member.closest("summary")?.textContent)).toEqual([
-      "맡기기 · 검증 모델완료", "맡기기 · 문서 검토실패", "맡기기 · 별도 검토중단됨",
+      "맡기기 · 검증 모델", "맡기기 · 문서 검토실패", "맡기기 · 별도 검토중단됨",
     ]);
     const savedWorker = savedMembers[0]!.closest("summary")!;
-    expect(within(savedWorker).getByText("완료")).toBeVisible();
+    expect(within(savedWorker).getByRole("img", { name: "완료" })).toBeVisible();
     await user.click(savedWorker);
     expect(screen.getByText("local-qa")).toBeVisible();
     expect(screen.getByText("경계값을 검증해 줘")).toBeVisible();
@@ -1029,7 +1031,8 @@ describe("AgentChat", () => {
     expect(activeGroup.closest(".alc-footer")).toBeNull();
     expect(activeGroup.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
     const summary = activeGroup.closest("summary")!;
-    expect(summary).toHaveTextContent("실행 중");
+    expect(summary).not.toHaveTextContent("실행 중");
+    expect(within(summary).getByRole("img", { name: "실행 중" })).toBeVisible();
     expect(summary.querySelector(".alc-spinner")).toBeInTheDocument();
     await user.click(activeGroup);
     const details = within(activeGroup.closest("details")!);
@@ -1050,7 +1053,8 @@ describe("AgentChat", () => {
     expect(completedGroup).toBe(activeGroup);
     expect(completedGroup.closest(".alc-footer")).toBeNull();
     expect(completedGroup.closest(".alc-turn")).toHaveTextContent("독립 검토를 시작해 줘");
-    expect(summary).toHaveTextContent("완료");
+    expect(summary).not.toHaveTextContent("완료");
+    expect(within(summary).getByRole("img", { name: "완료" })).toBeVisible();
     expect(summary.querySelector(".alc-spinner")).toBeNull();
     expect(screen.getByRole("button", { name: "중지" })).toBeEnabled();
     act(() => first.send({ type: "run_completed", run_id: "r1" }));

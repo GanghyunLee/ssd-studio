@@ -458,10 +458,6 @@
   color: var(--ss-danger);
 }
 
-.ss-subagents__status[data-status="running"] {
-  color: var(--ss-accent);
-}
-
 .ss-subagents__icon,
 .ss-subagents__status,
 .ss-subagents__row > .alc-tool-action {

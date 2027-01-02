@@ -973,7 +973,7 @@ describe("TerminalWorkspace artifact terminals", () => {
     });
     await user.click(await screen.findByRole("tab", { name: /내 이름/ }));
     const bar = screen.getByRole("status", { name: "" });
-    expect(within(bar).getByRole("button", { name: "탭 닫기" })).toBeInTheDocument();
+    expect(within(bar).getByRole("button", { name: "탭 닫기" }).textContent).toBe("");
     expect(within(bar).queryByRole("button", { name: "같은 환경으로 새 터미널" })).not.toBeInTheDocument();
     await user.click(within(bar).getByRole("button", { name: "새 탭에서 다시 실행" }));
 

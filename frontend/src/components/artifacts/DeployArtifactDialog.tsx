@@ -99,12 +99,9 @@ export function DeployArtifactDialog({
       onClose={onClose}
       closeDisabled={pending}
       footer={
-        <>
-          <Button variant="secondary" disabled={pending} onClick={onClose}>닫기</Button>
-          <Button type="submit" form={formId} busy={pending} disabled={!artifact || !target || !path}>
-            복사 후 실행
-          </Button>
-        </>
+        <Button type="submit" form={formId} busy={pending} disabled={!artifact || !target || !path}>
+          복사 후 실행
+        </Button>
       }
     >
       <form id={formId} className="ss-form-grid" onSubmit={(event) => { event.preventDefault(); void deploy(); }}>

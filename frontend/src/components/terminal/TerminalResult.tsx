@@ -1,6 +1,6 @@
-import { CircleStop, RotateCw } from "lucide-react";
+import { CircleStop, RotateCw, X } from "lucide-react";
 import type { Terminal } from "../../api";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 
 export function hasUnknownSshExit(terminal: Terminal): boolean {
   return terminal.status === "exited" && terminal.environment.kind === "ssh" && terminal.exit_code === 255;
@@ -39,7 +39,7 @@ export function TerminalResult({
         <CircleStop size={14} aria-hidden />
         <span>시리얼 콘솔 연결이 종료되었습니다 · 탭 줄의 가상 머신에서 상태를 확인하세요.</span>
         <span className="ss-terminal-exited__spacer" />
-        <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
+        <IconButton size="sm" label="탭 닫기" icon={<X size={14} aria-hidden />} onClick={onClose} />
       </div>
     );
   }
@@ -78,7 +78,7 @@ export function TerminalResult({
       </span>
       <span className="ss-terminal-exited__spacer" />
       {terminal.status === "exited" && (
-        <Button size="sm" variant="ghost" onClick={onClose}>탭 닫기</Button>
+        <IconButton size="sm" label="탭 닫기" icon={<X size={14} aria-hidden />} onClick={onClose} />
       )}
       {terminal.ssh_start_error && onOpenSsh && (
         <Button size="sm" variant="secondary" onClick={onOpenSsh}>기본 OpenSSH로 다시 열기</Button>

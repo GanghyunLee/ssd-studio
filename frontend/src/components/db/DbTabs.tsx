@@ -187,7 +187,7 @@ export function DbTabs({ model, locked, active }: {
         icon={<Copy size={15} aria-hidden />} onClick={() => add(tab.sql)} />
       {active && closing !== null && <ConfirmDialog title={`SQL ${closing} 닫기`} tone="danger"
         message="이 탭의 SQL과 입력값, 조회 결과를 지울까요? 저장한 즐겨찾기는 유지됩니다."
-        confirmLabel="탭 닫기" onConfirm={() => { if (!locked) remove(closing); }} onClose={() => setClosing(null)} />}
+        confirmLabel="SQL과 결과 버리고 닫기" onConfirm={() => { if (!locked) remove(closing); }} onClose={() => setClosing(null)} />}
     </div>
   </>;
 }

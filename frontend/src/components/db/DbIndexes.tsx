@@ -1,4 +1,4 @@
-import { KeyRound } from "lucide-react";
+import { KeyRound, X } from "lucide-react";
 import { useId, useState } from "react";
 import type { DbKey } from "../../api/studio";
 import { useStudioDeps } from "../../state/StudioContext";
@@ -21,9 +21,10 @@ export function DbIndexes({ sourceId, table, locked }: Props) {
 
   return (
     <>
-      <Button size="sm" icon={<KeyRound size={14} aria-hidden />} disabled={locked}
-        aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
-        {open ? "키·인덱스 닫기" : "키·인덱스 보기"}
+      <Button size="sm" icon={open ? <X size={14} aria-hidden /> : <KeyRound size={14} aria-hidden />}
+        aria-label={open ? "키·인덱스 닫기" : undefined} title={open ? "키·인덱스 닫기" : undefined}
+        disabled={locked} aria-expanded={open} aria-controls={panelId} onClick={() => setOpen(!open)}>
+        {open ? undefined : "키·인덱스 보기"}
       </Button>
       <div id={panelId} className="ss-db__indexes" role="region" aria-label="키·인덱스" tabIndex={0} hidden={!open}>
         {open && status === "loading" && <p className="ss-db__hint" role="status">키·인덱스 불러오는 중…</p>}

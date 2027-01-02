@@ -48,13 +48,13 @@ export function SubagentProgress({
           <span className="alc-tools-title">맡기기 {agents.length}개</span>
           <span className="alc-tools-names">
             {" · 완료 "}{completed}
-            {active > 0 && ` · 진행 중 ${active}`}
             {failed > 0 && ` · 실패 ${failed}`}
             {stopped > 0 && ` · 중단 ${stopped}`}
           </span>
         </span>
         {active > 0 && (
-          <span className="alc-status alc-status--pending" role="img" aria-label="진행 중">
+          <span className="alc-status alc-status--pending" role="img"
+            aria-label={`진행 중 ${active}개`} title={`진행 중 ${active}개`}>
             <span className="alc-spinner" />
           </span>
         )}
@@ -96,8 +96,17 @@ function SubagentStatus({
           <span className="alc-tools-title">맡기기</span>
           <span className="alc-tools-names"> · {name}</span>
         </span>
-        <span className="ss-subagents__status" data-status={agent.status}>{status}</span>
-        {running && <span className="alc-spinner" aria-hidden="true" />}
+        {agent.status === "running" || agent.status === "completed" ? (
+          <span className={running ? "alc-status alc-status--pending" : "alc-status alc-status--success"}
+            role="img" aria-label={status} title={status}>
+            {running && <span className="alc-spinner" />}
+          </span>
+        ) : (
+          <>
+            <span className="ss-subagents__status" data-status={agent.status}>{status}</span>
+            {running && <span className="alc-spinner" aria-hidden="true" />}
+          </>
+        )}
         <ChevronRight className="alc-chevron" size={14} aria-hidden />
       </summary>
       <div className="alc-tools-body">

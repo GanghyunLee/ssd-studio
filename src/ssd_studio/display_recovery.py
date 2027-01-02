@@ -389,7 +389,7 @@ class DisplayRecovery:
         for text, result in [
             ("다시 시도" if message else "화면 복구", forms.DialogResult.Retry),
             ("화면 새로고침", forms.DialogResult.Yes),
-            ("닫기" if not message else "취소", forms.DialogResult.Cancel),
+            ("취소" if message else "\N{MULTIPLICATION SIGN}", forms.DialogResult.Cancel),
         ]:
             if self.exited and result == forms.DialogResult.Retry:
                 continue
@@ -398,6 +398,8 @@ class DisplayRecovery:
             button.AutoSize = True
             button.DialogResult = result
             if result == forms.DialogResult.Cancel:
+                if not message:
+                    button.AccessibleName = "닫기"
                 dialog.CancelButton = button
                 dialog.AcceptButton = button
             row.Controls.Add(button)

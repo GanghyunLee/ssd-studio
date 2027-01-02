@@ -338,7 +338,7 @@ describe("DB Studio", () => {
       { source_id: first.id, draft_id: "SELECT 10", confirmed: true },
     ]);
     await user.click(button("SQL 1 닫기"));
-    await user.click(button("탭 닫기"));
+    await user.click(button("SQL과 결과 버리고 닫기"));
     expect(editor()).toHaveValue("SELECT 20");
     expect(screen.getByRole("cell", { name: "20" })).toBeVisible();
     await user.click(button("새 SQL 탭"));
