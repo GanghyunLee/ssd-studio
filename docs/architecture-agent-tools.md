@@ -105,11 +105,19 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 uv run --package agent-loom-core python -I scripts/check_delegated_history.py a.sqlite3 b.sqlite3 --all --conservative
 ```
 
-명령에 지정한 파일을 백업 목록과 대조한다. 결과 행의 `db_count`는 지정한 파일 수다. 결과가 0건이면 이 값도 출력되지 않는다. `child_db`와 `parent_db`는 사본의 입력 순번(1부터)이다. `linked`는 같은 소유자의 부모에 연결 근거가 있는 정상 기록이다. `--all`을 생략하면 정상 기록은 출력하지 않는다.
+백업을 만들 때 제거된 Provider까지 포함한 동일 범위의 전체 파일명과 SHA-256을 `{"version":1,"files":{"a.sqlite3":"<64자리 해시>","b.sqlite3":"<64자리 해시>"}}` 형식으로 별도 보관한다. 위 명령에 `--manifest backups.json`을 붙이면 검증한 임시 사본에서 조회한다. 원본과 임시 디렉터리의 접근 권한을 제한한다. 해시 불일치는 검사 오류다. 사본 누락(`incomplete_backup`), 목록과 일치한 사본에서 부모 부재(`missing_parent_complete`), 같은 소유자의 부모 삭제(`parent_deleted`), 삭제 증거 충돌(`conflicting_deletion`)은 모두 판정 불가이며 추출을 거부한다. 목록 자체의 누락이나 구버전 삭제는 확인할 수 없다.
 
-`--conservative`를 쓰면 부모가 없는 경우(`missing_parent`)와 연결 확인 없이 호출 ID만 일치하는 경우(`partial_call`)를 `unknown`으로 분류한다. 전자는 부모 삭제와 사본 누락을 구분할 수 없다. 후자는 `parent_evidence`의 요청·응답·중단 여부를 확인한다. 소유자를 검증한 부모에 연결과 호출 흔적이 모두 없을 때만 `suspected_orphan`이 된다. 이 옵션을 생략하는 기존 명령은 부모 누락과 일부 호출 흔적도 고아 의심에 포함하므로 결과를 비교할 때 판정 옵션을 맞춘다.
+결과 행의 `db_count`는 검사한 파일 수다. 결과가 0건이면 이 값도 출력되지 않는다. `child_db`와 `parent_db`는 사본의 입력 순번(1부터)이다. `linked`는 같은 소유자의 부모에 연결 근거가 있는 정상 기록이다. `--all`을 생략하면 정상 기록은 출력하지 않는다.
+
+목록과 삭제 근거가 없는 경우 `--conservative`를 쓰면 부모가 없는 경우(`missing_parent`)와 연결 확인 없이 호출 ID만 일치하는 경우(`partial_call`)를 `unknown`으로 분류한다. 전자는 부모 삭제와 사본 누락을 구분할 수 없다. 후자는 `parent_evidence`의 요청·응답·중단 여부를 확인한다. 소유자를 검증한 부모에 연결과 호출 흔적이 모두 없을 때만 `suspected_orphan`이 된다. 이 옵션을 생략하는 기존 명령은 부모 누락과 일부 호출 흔적도 고아 의심에 포함하므로 결과를 비교할 때 판정 옵션을 맞춘다.
 
 위임을 실행한 Provider가 남아 있으면 인증된 세션 상세 조회로 자식 기록을 확인한다. 원래 Provider가 제거되면 다른 Provider의 조회가 404를 반환할 수 있다. 소유자를 확인한 관리자는 위 명령에 `--export-child <자식 세션 ID> --output <새 파일.json>`을 추가해 고아 의심 한 건을 추출할 수 있다. 대화와 도구 결과를 포함한 스냅샷이므로 접근을 제한한 별도 경로에 보관한다. 부모 복원이 필요하면 별도 경로에서 백업을 검증한다. 자식 기록만으로 저장되지 않은 부모의 요청과 응답을 재구성할 수 없다. 후보를 삭제하거나 강제로 재연결하거나 일반 대화로 바꾸지 않는다. 판정 기준과 종료 코드는 Agent Loom `docs/architecture-service.md`의 ‘이전 버전의 위임 이력 확인과 복구’를 따른다.
+
+### 강제 종료 후 체크포인트 확인
+
+메시지 실행 전과 위임 결과 반환 직전, 도구 호출 없는 메시지가 완료될 때 부모의 원래 SQLite 파일에 복구용 기록을 남긴다. 전환 후에도 자식의 Provider 정보와 접근 범위를 유지한다. 최종 저장은 부모·자식을 함께 커밋하며 복구용 기록을 정리한다. 부모를 삭제하면 복구용 기록도 제거하고 본문을 제외한 ID·소유자만 삭제 증거로 보관한다. 이미 커밋된 자식은 유지한다.
+
+강제 종료되면 같은 부모의 다음 실행이나 저장 전에 쓰기를 멈추고 위와 같이 백업한다. Agent Loom에서 `uv run --package agent-loom-core python -I scripts/recover_turn.py a.sqlite3`로 후보 ID를 확인한다. 관리자 확인 뒤 같은 명령에 `--run-id <Run ID> --output recovered.sqlite3`를 붙여 **Studio 이력 디렉터리 밖의 새 사본**으로만 복구한다. 원본 교체나 자동 재연결은 하지 않는다. 마지막 체크포인트 이후 내용은 없을 수 있다. 상세 검증과 한계는 Agent Loom `docs/architecture-service.md`의 ‘중단된 메시지 Run의 복구 경계’를 따른다.
 
 ## 6.5 지침과 스킬
 

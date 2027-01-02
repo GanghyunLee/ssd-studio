@@ -89,6 +89,10 @@ class ProviderSessions:
         store = await self._owner(session.id)
         await store.save(session)
 
+    async def checkpoint_turn(self, session: Session, run_id: str, turn_id: str) -> None:
+        store = self._delegated.get(run_id) or await self._owner(session.id)
+        await store.checkpoint_turn(session, run_id, turn_id)
+
     async def stage_delegated_session(self, child: Session) -> None:
         link = child.delegation
         assert link is not None

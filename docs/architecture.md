@@ -5,6 +5,8 @@
 
 ## 계약 찾기
 
+Provider 전환 후에도 `ProviderSessions.checkpoint_turn(session, run_id, turn_id)`는 부모의 원래 SQLite 파일에서 준비된 자식과 함께 복구 기록을 갱신한다. 삭제 증거와 사본 대조, 별도 사본 복구는 [위임 기록 점검](architecture-agent-tools.md#이전-버전의-위임-기록-점검)을 따른다.
+
 - [Dev Studio](#dev-studio) · [§3 계층](#31-계층) · [화면 상태](#프런트엔드의-공유-상태와-요청-처리) · [서비스와 저장소](#32-service-api) · [도메인 모델](#33-도메인-모델) · [프로젝트 트리](#34-프로젝트-트리)
 - [§4 인증](#41-인증) · [REST](#42-rest-apistudio) · [WebSocket](#43-websocket) · [Agent](#44-agent) · [환경 그룹](#실행-환경-그룹) · [§11 화면 전환과 제스처](#11-studio-전환)
 - [§1–2 agent-loom 의존성과 chat-ui 확장](architecture-loom.md)
