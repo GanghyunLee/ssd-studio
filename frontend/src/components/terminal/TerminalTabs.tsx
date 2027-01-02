@@ -28,8 +28,6 @@ export interface TerminalTabsProps {
   newTerminal: ReactNode;
   vmTabs: VmTab[];
   onCloseVm: (id: string) => void;
-  vmOpen: boolean;
-  onToggleVm?: () => void;
   /**
    * Name of an artifact terminal's artifact, looked up in its project's list; `undefined` when not
    * known (deleted, other project), then the tab title stands in.
@@ -54,10 +52,8 @@ export function TerminalTabs({
   onRename,
   onClose,
   newTerminal,
-  vmOpen,
   vmTabs,
   onCloseVm,
-  onToggleVm,
   artifactName,
 }: TerminalTabsProps) {
   const [renaming, setRenaming] = useState<string | null>(null);
@@ -102,7 +98,7 @@ export function TerminalTabs({
   return (
     <div className="ss-tabs">
       <div className="ss-tabs__list" role="tablist" aria-label="터미널 세션">
-        {terminals.map((terminal, index) => {
+        {terminals.map((terminal) => {
           const active = terminal.id === activeId;
           const meta = LOCATION_META[terminal.environment.location] ?? LOCATION_META.local;
           const guestSerial = terminal.vm_id != null;
@@ -172,7 +168,7 @@ export function TerminalTabs({
                   selected={active}
                   aria-controls={terminalPanelId(terminal.id)}
                   aria-label={accessibleName}
-                  tabIndex={active || (vmOpen && index === 0) ? 0 : -1}
+                  tabIndex={active ? 0 : -1}
                   title={`${description}\n더블클릭하거나 F2를 눌러 이름 변경`}
                   onClick={() => onSelect(terminal.id, true)}
                   onDoubleClick={() => setRenaming(terminal.id)}
@@ -227,18 +223,6 @@ export function TerminalTabs({
         })}
       </div>
       {newTerminal}
-      {onToggleVm && (
-        <button
-          type="button"
-          className="ss-tabs__vm"
-          aria-pressed={vmOpen}
-          title={vmOpen ? "터미널로 돌아가기" : "가상 머신 관리"}
-          onClick={onToggleVm}
-        >
-          <Cpu size={15} aria-hidden />
-          가상 머신
-        </button>
-      )}
     </div>
   );
 }

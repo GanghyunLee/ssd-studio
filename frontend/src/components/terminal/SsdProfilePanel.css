@@ -1,0 +1,32 @@
+.ss-ssd-profile-panel {
+  display: grid;
+  flex: 1;
+  align-content: start;
+  grid-template-columns: minmax(0, 1fr);
+  gap: 8px;
+  min-height: 0;
+  padding: 10px 12px;
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--ss-bg-raised);
+  font-size: var(--ss-text-sm);
+}
+
+.ss-ssd-profile-panel h2,
+.ss-ssd-profile-panel__row {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: center;
+  gap: 6px 8px;
+}
+
+.ss-ssd-profile-panel h2 {
+  margin: 0;
+  font-size: var(--ss-text-lg);
+}
+
+.ss-ssd-profile-panel p {
+  margin: 0;
+  color: var(--ss-text-muted);
+  word-break: keep-all;
+}

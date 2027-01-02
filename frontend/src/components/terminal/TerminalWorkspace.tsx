@@ -22,7 +22,7 @@ import { NewTerminalMenu } from "./NewTerminalMenu";
 import { PcEmpty, PcList, PcOpenButton } from "./PcList";
 import { TerminalTabs, terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { canManageDisks } from "./AllowedDisks";
-import { TerminalDiskDock } from "./TerminalDiskDock";
+import { useTerminalDock } from "./TerminalDock";
 import { TerminalView } from "./TerminalView";
 
 function useTabFlags(terminals: Terminal[]) {
@@ -65,13 +65,13 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
   const [vmTabs, setVmTabs] = useState<VmTab[]>([]);
   const {
     activeProject, activeWorkspace, visibleTerminals, activeTerminal, selectTerminal,
-    terminalView: view, setTerminalView: setView, selectedPc,
+    terminalView: view, setTerminalView: setView, selectedPc, selectPc,
   } = useSelection(dev);
   const pcView = view === "pc";
   const tabs = dev ? visibleTerminals : selectedPc?.terminals ?? [];
   const [openingSelected, setOpeningSelected] = useState(false);
-  const vmOpen = !pcView && view !== "terminal";
   const vmTab = typeof view === "object" ? view : undefined;
+  const dock = useTerminalDock({ dev, activeTerminal, onOpen: openTerminal }, !!vmTab, () => setView("pc"));
   const { workspaces } = useProjects();
   const artifacts = useArtifacts();
   const artifactNames = useMemo(
@@ -127,13 +127,11 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
     lastSize.current = { cols, rows };
   }, []);
 
-  const select = useCallback(
-    (terminal: Terminal, focusTerminal: boolean) => {
-      selectTerminal(terminal);
-      if (focusTerminal) requestFocus(terminal.id);
-    },
-    [selectTerminal, requestFocus],
-  );
+  function select(terminal: Terminal, focusTerminal: boolean) {
+    dock.revealTerminal();
+    selectTerminal(terminal);
+    if (focusTerminal) requestFocus(terminal.id);
+  }
 
   async function openTerminal(environment: Pick<Environment, "id" | "label" | "location">, openssh = false) {
     const workspaceId = activeWorkspace?.id;
@@ -208,9 +206,10 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
     setVmTabs(vmTabs.filter((item) => item.id !== id));
     if (vmTab?.id !== id) return;
     const next = vmTabs[index + 1] ?? vmTabs[index - 1];
-    setView(next ?? "manager");
-    if (next) document.getElementById(terminalTabId(next.id))?.focus();
-    else document.querySelector<HTMLButtonElement>(".ss-tabs__vm")?.focus();
+    if (next) {
+      setView(next);
+      document.getElementById(terminalTabId(next.id))?.focus();
+    } else dock.openVm();
   }
 
   async function openVmConsole(environmentId: string, vmId: string, version?: string | null) {
@@ -335,8 +334,6 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
         }}
         vmTabs={dev ? [] : vmTabs}
         onCloseVm={closeVm}
-        vmOpen={vmOpen && !vmTab}
-        onToggleVm={!dev && features.vm ? () => setView(vmOpen && !vmTab ? "pc" : "manager") : undefined}
         onRename={rename}
         onClose={requestClose}
         artifactName={(artifactId) => artifactNames.get(artifactId)}
@@ -346,15 +343,19 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
           <NewTerminalMenu
             dev={dev}
             openingWsl={openingWsl}
-            onVm={!dev && features.vm ? (create) => setView(create ? "create" : "manager") : undefined}
+            onVm={!dev && features.vm ? dock.openVm : undefined}
             onOpen={(environment) => void openTerminal(environment)}
             onRunArtifact={runFromMenu}
             onDeployArtifact={deployFromMenu}
           />
         </>}
       />
-      {pcView && <PcList onOpenSelected={openSelected} busy={openingSelected} unread={unread} />}
-      <div className="ss-terminal-stack" hidden={vmOpen}>
+      {pcView && <PcList onOpenSelected={openSelected} busy={openingSelected} unread={unread}
+        onSelect={id => {
+          dock.revealTerminal();
+          selectPc(id);
+        }} />}
+      <div className="ss-terminal-stack" hidden={!!vmTab} inert={dock.maximized || undefined}>
         {terminals.terminals.map((terminal) => {
           const shown = terminal.id === activeId;
           const exited = terminal.status === "exited";
@@ -423,10 +424,9 @@ export function TerminalWorkspace({ covered = false, dev = false }: { covered?: 
           </div>
         )}
       </div>
-      <TerminalDiskDock dev={dev} activeTerminal={activeTerminal} onOpen={openTerminal} />
-      {features.vm && <VmDock active={vmOpen && !covered} tab={vmTab}
-        createRequested={view === "create"} onCreatedDialog={() => setView("manager")}
-        onOpenVm={openVm} onOpenConsole={openVmConsole} onOpenSsh={openSshForVm} />}
+      {dock.render(features.vm && <VmDock active={dock.vmActive && !covered} tab={vmTab}
+        createRequested={dock.createRequested} onCreatedDialog={dock.onCreatedDialog}
+        onOpenVm={openVm} onOpenConsole={openVmConsole} onOpenSsh={openSshForVm} />)}
       {closing && (
         <ConfirmDialog
           title="터미널 닫기"

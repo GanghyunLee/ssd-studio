@@ -1,4 +1,3 @@
-import { Snowflake } from "lucide-react";
 import { useEffect, useMemo, useState } from "react";
 import type { VmGuest, VmMachine, VmRun, VmTarget } from "../../api";
 import type { VmTab } from "../../state/selection";
@@ -13,7 +12,6 @@ import { Field } from "../ui/Field";
 import { LoadingBlock } from "../ui/Spinner";
 import { attachedControllers, vmActions, vmInventory, vmRuns } from "./vmInventory";
 import { VmStorage } from "./VmStorage";
-import { SsdProfilesDialog } from "./SsdProfilesDialog";
 import { terminalPanelId, terminalTabId } from "./TerminalTabs";
 import { useVmStatus } from "./useVmStatus";
 import { VmGraphicsDialog } from "./VmGraphicsDialog";
@@ -72,22 +70,6 @@ function freeSpace(bytes: number): string {
 
 function machineTag(machine: VmMachine) {
   return <code className="ss-muted" title={machine.machine_id}>{machine.machine_id.slice(0, 8)}</code>;
-}
-
-function SsdProfileManager() {
-  const enabled = useBootstrap().features.freeze_dry;
-  const [open, setOpen] = useState(false);
-  return (
-    <aside className="ss-vm-dock__profiles" aria-label="SSD 프로파일">
-      <div className="ss-vm-dock__row ss-vm-dock__status">
-        <h3><Snowflake size={15} aria-hidden />SSD 프로파일 {!enabled && <Badge tone="subtle">예정</Badge>}</h3>
-        {enabled && <Button size="sm" onClick={() => setOpen(true)}>SSD 프로파일 관리</Button>}
-      </div>
-      <p>{enabled ? "NVMe 응답을 수집하거나 직접 정의해 재생을 검사합니다. VM 연결에는 동결건조 확장을 지원하는 Linux 호스트의 QEMU가 필요합니다."
-        : "실제 SSD 응답을 프로파일로 저장하고 여러 VM에 적용하는 기능을 준비 중입니다."}</p>
-      {enabled && open && <SsdProfilesDialog onClose={() => setOpen(false)} />}
-    </aside>
-  );
 }
 
 export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
@@ -177,7 +159,6 @@ export function VmDock({ active, ...view }: { active: boolean } & VmViewProps) {
           reloadTargets={targets.reload}
         />
       )}
-      {!tab && <SsdProfileManager />}
     </section>
   );
 }

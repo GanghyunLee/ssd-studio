@@ -37,7 +37,7 @@ export interface VmTab {
   vmId: string | null;
 }
 
-type TerminalView = "terminal" | "pc" | "manager" | "create" | VmTab;
+type TerminalView = "terminal" | "pc" | VmTab;
 
 interface PcGroup {
   id: string;

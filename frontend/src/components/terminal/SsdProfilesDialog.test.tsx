@@ -3,6 +3,7 @@ import userEvent from "@testing-library/user-event";
 import { expect, it, vi } from "vitest";
 import type { SsdProfile, VmMachine, VmStatus } from "../../api";
 import { bootstrapFixture, jsonResponse, renderStudio } from "../../test/harness";
+import { SsdProfilePanel } from "./SsdProfilePanel";
 import { VmDock } from "./VmDock";
 
 const bootstrap = { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true, freeze_dry: true } };
@@ -24,8 +25,8 @@ const stopped: VmStatus = {
   kvm: true, whpx: false, tcg: true, graphics: true, free_bytes: 32 * 2 ** 30, accelerator: "kvm", message: "",
 };
 
-function setup(routes: Record<string, unknown>) {
-  const { calls } = renderStudio(<VmDock active onOpenConsole={vi.fn()} />, {
+function setup(routes: Record<string, unknown>, view = <SsdProfilePanel />) {
+  const { calls } = renderStudio(view, {
     bootstrap, routes: {
       "GET /api/studio/vms/targets": [target],
       [`GET ${base}`]: { profiles: [summary] },
@@ -40,14 +41,22 @@ function button(name: string) {
   return screen.findByRole("button", { name });
 }
 
+it("shows the disabled feature without reading profiles", async () => {
+  const { calls } = renderStudio(<SsdProfilePanel />, { bootstrap: bootstrapFixture, routes: {} });
+  expect(await screen.findByRole("heading", { name: "SSD 동결건조" })).toBeVisible();
+  expect(screen.getByText("예정")).toBeVisible();
+  expect(screen.queryByRole("button", { name: "규칙으로 만들기" })).not.toBeInTheDocument();
+  expect(calls.some((call) => call.path === base)).toBe(false);
+});
+
 it("keeps keyboard focus inside the dialog while loading rules", async () => {
   const { user } = setup({ [`GET ${base}/${ref.id}`]: () => new Promise(() => {}) });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
   const loading = screen.getByRole("dialog", { name: "SSD 프로파일 조회" });
   expect(within(loading).getByRole("button", { name: "닫기" })).toHaveFocus();
   await user.keyboard("{Escape}");
-  expect(await button("규칙으로 만들기")).toBeVisible();
+  expect(screen.queryByRole("dialog")).not.toBeInTheDocument();
+  expect(await button("규칙 보기")).toHaveFocus();
 });
 
 it("browses saved rules, checks commands independently and protects edits and deletes with revisions", async () => {
@@ -58,7 +67,6 @@ it("browses saved rules, checks commands independently and protects edits and de
     [`PUT ${base}/${ref.id}`]: () => jsonResponse({ error: { code: "conflict", message: "버전 충돌" } }, 409),
     [`DELETE ${base}/${ref.id}`]: () => jsonResponse(undefined, 204),
   });
-  await user.click(await button("SSD 프로파일 관리"));
   expect(await screen.findByText(/장치 수집 1개/)).toBeVisible();
   await user.click(await button("규칙 보기"));
   expect(await screen.findByLabelText("저장된 응답 (hex)")).toHaveValue("00010203");
@@ -94,7 +102,6 @@ it("overrides Identify SN without rewriting captured bytes and restores the orig
     [`GET ${base}/${ref.id}`]: saved,
     [`PUT ${base}/${ref.id}`]: { ...saved, serial: "LAB-7" },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
   expect(await screen.findByText("ABC")).toBeVisible();
   await user.click(await button("프로파일 편집"));
@@ -128,7 +135,6 @@ it("resets Vendor state and blocks stale replay until the displayed revision is 
       return { action: "respond", source: "defined", status: 0, next_state: 7, data: rule.data };
     },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
   await user.click(await button("재생 검사"));
   expect(await screen.findByText(/검사 상태 7/)).toBeVisible();
@@ -149,11 +155,14 @@ it("resets Vendor state and blocks stale replay until the displayed revision is 
 
 it("creates a defined rule from JSON without reading a device", async () => {
   const rules = [{ ...command, status: 0, data: "01020304" }];
+  let profiles: typeof summary[] = [];
   const { user, calls } = setup({
-    [`GET ${base}`]: { profiles: [] },
-    [`POST ${base}`]: { ...ref, rules: [{ ...rules[0], source: "defined" }] },
+    [`GET ${base}`]: () => ({ profiles }),
+    [`POST ${base}`]: () => {
+      profiles = [{ ...summary, captured_count: 0 }];
+      return { ...ref, rules: [{ ...rules[0], source: "defined" }] };
+    },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
   const input = screen.getByLabelText("응답 규칙 (JSON 배열)");
@@ -163,6 +172,8 @@ it("creates a defined rule from JSON without reading a device", async () => {
   fireEvent.change(input, { target: { value: JSON.stringify(rules) } });
   await user.click(await button("저장"));
   expect(await screen.findByText("직접 정의")).toBeVisible();
+  await user.click(await button("목록으로"));
+  expect(await screen.findByText(ref.name)).toBeVisible();
   expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{ name: ref.name, rules }]);
   expect(calls.some((c) => c.path.endsWith("/devices"))).toBe(false);
 });
@@ -174,7 +185,6 @@ it("converts a Security Send trace into editable rules without automatically sav
     [`POST ${base}/trace`]: { rules: [send] },
     [`POST ${base}`]: { ...ref, rules: [send] },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
   await user.click(await button("외부 명령 기록 추가"));
@@ -196,7 +206,6 @@ it("converts a Security Send trace into editable rules without automatically sav
 
 it("requires fresh consent for incomplete recordings after each input or file replacement", async () => {
   const { user, calls } = setup({ [`POST ${base}/trace`]: { rules: profile.rules, preserved: 0 } });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.click(await button("외부 명령 기록 추가"));
   const submit = await button("규칙으로 변환해 추가");
@@ -228,7 +237,6 @@ it("requires fresh consent for incomplete recordings after each input or file re
 
 it("keeps the draft unchanged and skips conversion for observation-only traces", async () => {
   const { user, calls } = setup({});
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
   await user.click(await button("프로파일 편집"));
   const label = "응답 규칙 (JSON 배열)";
@@ -246,7 +254,6 @@ it("keeps the draft unchanged and skips conversion for observation-only traces",
 
 it("rejects malformed loss counters before sending any trace entries", async () => {
   const { user, calls } = setup({});
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.click(await button("외부 명령 기록 추가"));
   const input = screen.getByLabelText("외부 명령 기록 (JSON 배열)");
@@ -265,7 +272,6 @@ it("keeps the current draft after a trace rejection and appends a successful ret
     [`POST ${base}/trace`]: () => failed
       ? jsonResponse({ error: { code: "invalid_request", message: "CID 불일치" } }, 422) : { rules: [...original, rule] },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
   await user.click(await button("프로파일 편집"));
   const original = [{ ...profile.rules[0], offset: 4 }];
@@ -288,7 +294,6 @@ it("captures only after explicit local device confirmation and clears selection 
     [`GET ${base}/devices`]: { devices: [device], message: null },
     [`POST ${base}/capture`]: profile,
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("로컬 NVMe 수집"));
   expect(screen.getByText(/RAE=0과 RAE=1/)).toBeVisible();
   await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
@@ -319,7 +324,6 @@ it("binds a remote read to the selected POSIX SSH host and connection version", 
     [`GET ${base}/devices`]: { devices: [device], message: null },
     [`POST ${base}/capture`]: profile,
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("SSH Linux 수집"));
   await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
   await user.selectOptions(await screen.findByLabelText("SSH NVMe 장치"), device.id);
@@ -348,7 +352,6 @@ it("imports an entire SSH vendor session without per-command prompts and keeps o
       preserved: 0, observations: [{ opcode: 128, nsid: 1, cdw: [4, 0, 0, 0, 0, 0], result: 0, status: 0, count: 1 }] },
     [`POST ${base}`]: { ...ref, rules },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
   await user.click(await button("SSH 수집 기록 가져오기"));
@@ -378,7 +381,6 @@ it("warns about an incomplete collector session before requesting the snapshot",
       oversize_count: 3, max_payload_bytes: 1048577,
     },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.click(await button("SSH 수집 기록 가져오기"));
   await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
@@ -399,7 +401,6 @@ it("pages a 16,384-rule profile and large hex fields while replaying the entire 
     [`GET ${base}/${ref.id}`]: { ...ref, rules },
     [`POST ${base}/${ref.id}/replay`]: { action: "respond", source: "defined", status: 0, data: "" },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙 보기"));
   const select = await screen.findByLabelText<HTMLSelectElement>("저장된 규칙");
   expect(select.options).toHaveLength(32);
@@ -423,7 +424,6 @@ it("allows a 72 MiB trace file containing 16,384 records and rejects larger file
   const { user, calls } = setup({
     [`POST ${base}/trace`]: { rules: profile.rules, preserved: 0 },
   });
-  await user.click(await button("SSD 프로파일 관리"));
   await user.click(await button("규칙으로 만들기"));
   await user.click(await button("외부 명령 기록 추가"));
   const input = screen.getByLabelText("수집 파일 (JSON 또는 JSONL)");
@@ -440,9 +440,13 @@ it("allows a 72 MiB trace file containing 16,384 records and rejects larger file
   expect((calls.find((c) => c.method === "POST")?.body as { entries: unknown[] }).entries).toHaveLength(16384);
 });
 
+function setupVm(routes: Record<string, unknown>) {
+  return setup(routes, <VmDock active onOpenConsole={vi.fn()} />);
+}
+
 it("starts a VM with a confirmed revision and displays the running snapshot", async () => {
   let status = { ...stopped, freeze_dry: true };
-  const { user, calls } = setup({
+  const { user, calls } = setupVm({
     "GET /api/studio/vms/status": () => status,
     "POST /api/studio/vms/machines/start": () => (status = {
       ...status, state: "running", instances: [{
@@ -467,7 +471,7 @@ it("starts a VM with a confirmed revision and displays the running snapshot", as
 });
 
 it("requires reselection after a profile changes and keeps a regular start separate", async () => {
-  const { user, calls } = setup({
+  const { user, calls } = setupVm({
     "GET /api/studio/vms/status": { ...stopped, freeze_dry: true },
     "POST /api/studio/vms/machines/start": () => jsonResponse({ error: { code: "conflict", message: "버전 충돌" } }, 409),
   });
@@ -495,12 +499,12 @@ it.each([
   ["linux", false, "linux", /이 호스트에 동결건조 확장/],
   ["linux", true, "windows-11", /Windows 11 VM은 SSD 프로파일/],
 ] as const)("hides attachment on %s with extension %s for %s", async (platform, supported, guest, message) => {
-  const { user } = setup({
+  const { user } = setupVm({
     "GET /api/studio/vms/targets": [{ ...target, platform }],
     "GET /api/studio/vms/status": { ...stopped, freeze_dry: supported, machines: [{ ...machine, guest }] },
   });
   await user.selectOptions(await screen.findByLabelText("VM 실행 대상"), target.id);
   expect(await screen.findByText(message)).toBeVisible();
   expect(screen.queryByRole("button", { name: /SSD 프로파일 연결 후 시작/ })).not.toBeInTheDocument();
-  expect(await button("SSD 프로파일 관리")).toBeEnabled();
+  expect(screen.queryByRole("heading", { name: "SSD 동결건조" })).not.toBeInTheDocument();
 });

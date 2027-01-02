@@ -15,12 +15,13 @@ function target(host: Environment) {
   return { id: host.id, version: host.connection_version ?? null };
 }
 
-export function PcList({ onOpenSelected, busy, unread }: {
+export function PcList({ onSelect, onOpenSelected, busy, unread }: {
+  onSelect: (id: string) => void;
   unread: ReadonlySet<string>;
   onOpenSelected: (hosts: Environment[]) => Promise<void>;
   busy: boolean;
 }) {
-  const { pcs, selectedPc, selectPc, activeWorkspace } = useSelection();
+  const { pcs, selectedPc, activeWorkspace } = useSelection();
   const [dashboard, setDashboard] = useState(false);
   const { pcTargets, stale, setPcTargets, locked } = usePcTargets(activeWorkspace?.id ?? "");
   const { openSettings } = useShell();
@@ -72,7 +73,7 @@ export function PcList({ onOpenSelected, busy, unread }: {
               ) : <Monitor size={14} aria-hidden />}
               <button type="button" ref={id === selectedPc?.id ? selected : undefined}
                 aria-pressed={id === selectedPc?.id}
-                title={`${label}\n${detail}`} onClick={() => selectPc(id)}>
+                title={`${label}\n${detail}`} onClick={() => onSelect(id)}>
                 <span className="ss-truncate">{label}</span>
                 <span className="ss-pcs__count" aria-label={`열린 터미널 ${terminals.length}개`}>{terminals.length}</span>
                 <span className="ss-pcs__detail ss-truncate">{detail}</span>

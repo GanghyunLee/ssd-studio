@@ -486,6 +486,41 @@ describe("TerminalWorkspace", () => {
     expect(create).toHaveBeenCalledTimes(2);
   });
 
+  it("reveals quick start when selecting an empty PC with the dock maximized", async () => {
+    const user = userEvent.setup();
+    renderStudio(<TerminalWorkspace />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({ "GET /api/studio/vms/targets": [] }),
+    });
+    const host = await screen.findByRole("button", { name: /lab.*0개/ });
+    await user.click(screen.getByRole("button", { name: "하단 패널 최대화" }));
+    expect(screen.getByTestId("xterm-t1").closest(".ss-terminal-stack")).toHaveAttribute("inert");
+    await user.click(host);
+    const quick = screen.getByRole("button", { name: "터미널 열기" });
+    expect(quick.closest(".ss-terminal-stack")).not.toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "하단 패널 최대화" })).toBeVisible();
+  });
+
+  it("reveals a new session when the dock was maximized during WSL startup", async () => {
+    const user = userEvent.setup();
+    let finish!: (terminal: Terminal) => void;
+    const pending = new Promise<Terminal>((resolve) => { finish = resolve; });
+    renderStudio(<TerminalWorkspace />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, vm: true } },
+      routes: routes({
+        "GET /api/studio/terminals": [],
+        "GET /api/studio/vms/targets": [],
+        "POST /api/studio/terminals": () => pending,
+      }),
+    });
+    await user.click(await screen.findByRole("button", { name: /Ubuntu/ }));
+    await user.click(screen.getByRole("button", { name: "하단 패널 최대화" }));
+    finish(terminalFixture({ id: "ready", title: "Ubuntu", environment: wsl }));
+    expect(await screen.findByRole("tab", { name: /Ubuntu/, selected: true })).toBeVisible();
+    expect(screen.getByTestId("xterm-ready").closest(".ss-terminal-stack")).not.toHaveAttribute("inert");
+    expect(screen.getByRole("button", { name: "하단 패널 최대화" })).toBeVisible();
+  });
+
   it("tracks a pending WSL start separately for each workspace", async () => {
     const user = userEvent.setup();
     let finish!: (terminal: Terminal) => void;
@@ -634,7 +669,7 @@ describe("TerminalWorkspace artifact terminals", () => {
     await user.click(tab);
     expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
     expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("button", { name: "가상 머신" })).not.toBeInTheDocument();
+    expect(screen.queryByRole("tab", { name: "가상 머신" })).not.toBeInTheDocument();
     expect(screen.queryByText("SSD 프로파일")).not.toBeInTheDocument();
   });
 
@@ -651,7 +686,7 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(screen.getByRole("tabpanel")).toContainElement(screen.getByTestId("xterm-t1"));
     expect(screen.queryByRole("tab", { name: /게스트/ })).toBeNull();
     expect(screen.queryByRole("region", { name: "터미널 도크" })).toBeNull();
-    expect(screen.queryByRole("button", { name: "가상 머신" })).toBeNull();
+    expect(screen.queryByRole("tab", { name: "가상 머신" })).toBeNull();
     const events = FakeWebSocket.instances.find((socket) => socket.url.endsWith("/api/studio/events"))!;
     act(() => {
       events.receive({ type: "test_devices_cleared", terminal_id: local.id });
@@ -678,14 +713,14 @@ describe("TerminalWorkspace artifact terminals", () => {
       routes: routes({ "GET /api/studio/vms/targets": [] }),
     });
     await user.click(await screen.findByRole("tab", { name: /빌드/ }));
-    await user.click(screen.getByRole("button", { name: "가상 머신" }));
+    await user.click(screen.getByRole("tab", { name: "가상 머신" }));
     const toggle = screen.getByRole("button", { name: "전환" });
     await user.click(toggle);
     expect(screen.getByRole("tab", { selected: true })).toHaveTextContent("PowerShell");
     expect(screen.queryByRole("region", { name: "가상 머신 관리" })).toBeNull();
     await user.click(toggle);
     expect(screen.getByRole("region", { name: "가상 머신 관리" })).toBeVisible();
-    expect(screen.queryByRole("tabpanel")).toBeNull();
+    expect(screen.getByRole("tab", { name: /빌드/, selected: true })).toBeVisible();
   });
 
   it("manages VMs without a terminal and shows profiles only as a planned VM feature", async () => {
@@ -698,16 +733,44 @@ describe("TerminalWorkspace artifact terminals", () => {
       }),
     });
     await screen.findByText("열린 터미널이 없습니다");
-    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
-    const toggle = screen.getByRole("button", { name: "가상 머신" });
+    const dock = within(screen.getByRole("tablist", { name: "하단 패널" }));
+    expect(dock.getAllByRole("tab").map(tab => tab.textContent)).toEqual(["가상 머신", "SSD 동결건조", "허용 디스크"]);
+    const toggle = screen.getByRole("tab", { name: "가상 머신" });
     await user.click(toggle);
     const manager = within(screen.getByRole("region", { name: "가상 머신 관리" }));
     expect(await manager.findByLabelText("VM 실행 대상")).toHaveValue("");
-    expect(manager.getByRole("heading", { name: /SSD 프로파일.*예정/ })).toBeVisible();
+    await user.keyboard("{ArrowRight}");
+    expect(dock.getByRole("tab", { name: "SSD 동결건조", selected: true })).toHaveFocus();
+    expect(screen.getByText("예정")).toBeVisible();
+    expect(calls.some(({ path }) => path.includes("ssd-profiles"))).toBe(false);
     expect(screen.queryByRole("button", { name: /SSD 프로파일/ })).not.toBeInTheDocument();
     await user.click(toggle);
     expect(screen.getByText("열린 터미널이 없습니다")).toBeVisible();
     expect(calls.some(({ path }) => path.endsWith("/disks") || path.endsWith("/vms/status"))).toBe(false);
+  });
+
+  it("keeps the SSH warning when switching or collapsing panels and supports profiles without VMs", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<TerminalWorkspace />, {
+      bootstrap: { ...bootstrapFixture, features: { ...bootstrapFixture.features, freeze_dry: true } },
+      routes: routes({
+        "GET /api/studio/terminals": [{ ...shell, environment: ssh }],
+        "GET /api/studio/ssd-profiles": { profiles: [] },
+      }),
+    });
+    const warning = await screen.findByText("SSH 자동 조회 꺼짐");
+    expect(screen.queryByRole("tab", { name: "가상 머신" })).toBeNull();
+    await user.click(screen.getByRole("tab", { name: "SSD 동결건조" }));
+    expect(await screen.findByRole("button", { name: "규칙으로 만들기" })).toBeVisible();
+    expect(warning).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "허용 디스크" }));
+    expect(screen.getByRole("switch", { name: "허용 디스크 사용" })).not.toBeChecked();
+    await user.click(screen.getByRole("button", { name: "하단 패널 최대화" }));
+    expect(screen.getByTestId("xterm-t1").closest(".ss-terminal-stack")).toHaveAttribute("inert");
+    await user.click(screen.getByRole("button", { name: "하단 패널 접기" }));
+    expect(screen.getByTestId("xterm-t1").closest(".ss-terminal-stack")).not.toHaveAttribute("inert");
+    expect(warning).toBeVisible();
+    expect(calls.some(({ path }) => path.endsWith("/disks") || path.includes("/vms/"))).toBe(false);
   });
 
   it("opens a serial console in the selected workspace and closes only the console tab", async () => {
@@ -730,10 +793,9 @@ describe("TerminalWorkspace artifact terminals", () => {
     await screen.findByRole("tab", { name: /PowerShell/ });
     expect(calls.filter(({ path }) => path.includes("/vms/"))).toHaveLength(0);
 
-    await user.click(screen.getByRole("button", { name: "가상 머신" }));
-    expect(screen.queryByRole("tabpanel")).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
-    expect(screen.getByTestId("xterm-t1")).toBeInTheDocument();
+    await user.click(screen.getByRole("tab", { name: "가상 머신" }));
+    expect(screen.getByRole("tabpanel", { name: /PowerShell/ })).toContainElement(screen.getByTestId("xterm-t1"));
+    expect(screen.getByRole("region", { name: "터미널 도크" })).toHaveTextContent("PowerShell");
     const target = await screen.findByRole("combobox", { name: "VM 실행 대상" });
     expect(calls.filter(({ path }) => path.endsWith("/vms/status"))).toHaveLength(0);
     await user.selectOptions(target, wsl.id);
@@ -745,8 +807,8 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(calls.find(({ path }) => path.endsWith("/vms/console"))?.body).toEqual({
       environment_id: wsl.id, vm_id: "vm1", workspace_id: "w1",
     });
-    expect(screen.queryByRole("region", { name: "가상 머신 관리" })).not.toBeInTheDocument();
-    expect(screen.queryByRole("region", { name: "터미널 도크" })).not.toBeInTheDocument();
+    expect(screen.getByRole("region", { name: "가상 머신 관리" })).toBeVisible();
+    expect(screen.getByText("허용 디스크 사용 불가")).toBeVisible();
     expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "Ubuntu 게스트 닫기" }));
     await waitFor(() => expect(tab).not.toBeInTheDocument());
@@ -754,13 +816,12 @@ describe("TerminalWorkspace artifact terminals", () => {
     expect(calls.some(({ path }) => path === "/api/studio/terminals/serial")).toBe(true);
     expect(calls.some(({ path }) => path.endsWith("/vms/stop"))).toBe(false);
     await user.click(screen.getByRole("tab", { name: /PowerShell/ }));
-    await user.click(screen.getByRole("button", { name: "가상 머신" }));
+    await user.click(screen.getByRole("tab", { name: "가상 머신" }));
     expect(await screen.findByLabelText("VM 실행 대상")).toHaveValue(wsl.id);
     const firstTab = screen.getByRole("tab", { name: /PowerShell/ });
-    expect(firstTab).toHaveAttribute("aria-selected", "false");
+    expect(firstTab).toHaveAttribute("aria-selected", "true");
     expect(firstTab).toHaveAttribute("tabindex", "0");
-    firstTab.focus();
-    await user.keyboard("{Enter}");
+    await user.click(screen.getByRole("button", { name: "하단 패널 접기" }));
     expect(firstTab).toHaveAttribute("aria-selected", "true");
     expect(screen.getByRole("region", { name: "터미널 도크" })).toHaveTextContent("PowerShell");
     expect(screen.queryByRole("region", { name: "가상 머신 관리" })).not.toBeInTheDocument();
@@ -811,9 +872,9 @@ describe("TerminalWorkspace artifact terminals", () => {
     await screen.findByRole("button", { name: "Ubuntu 열기" });
     for (const name of ["Ubuntu", "Windows", "Ubuntu"]) {
       await open(name);
-      await user.click(button("가상 머신"));
+      await user.click(screen.getByRole("tab", { name: "가상 머신" }));
     }
-    expect(screen.getAllByRole("tab")).toHaveLength(3);
+    expect(within(screen.getByRole("tablist", { name: "터미널 세션" })).getAllByRole("tab")).toHaveLength(3);
     const queries = calls.filter(({ path }) => path.endsWith("/vms/status"));
     expect(queries).toHaveLength(1);
     expect(queries[0]?.search).toBe("?environment_id=ssh%3Alab&target_version=version");
@@ -823,11 +884,11 @@ describe("TerminalWorkspace artifact terminals", () => {
     await user.keyboard("{Delete}");
     expect(screen.getByRole("tab", { name: "VM Ubuntu" })).toHaveFocus();
     await user.click(button("VM Ubuntu 닫기"));
-    expect(screen.getAllByRole("tab")).toHaveLength(1);
+    expect(within(screen.getByRole("tablist", { name: "터미널 세션" })).getAllByRole("tab")).toHaveLength(1);
     expect(screen.getByTestId("xterm-t1")).toBe(original);
-    expect(screen.getByTestId("active-session")).toBeEmptyDOMElement();
+    expect(screen.getByTestId("active-session")).toHaveTextContent("t1");
     await open("Ubuntu");
-    await user.click(button("가상 머신"));
+    await user.click(screen.getByRole("tab", { name: "가상 머신" }));
     await open("Windows");
     expect(calls.filter(({ method, path }) => method !== "GET" && path.includes("/vms/"))).toEqual([]);
     await user.click(button("정상 종료"));

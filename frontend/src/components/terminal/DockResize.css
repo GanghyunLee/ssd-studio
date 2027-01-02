@@ -1,0 +1,25 @@
+.ss-dock-resize__handle {
+  display: grid;
+  flex: 0 0 8px;
+  place-items: center;
+  cursor: row-resize;
+  touch-action: none;
+}
+
+.ss-dock-resize__handle[hidden] { display: none; }
+
+.ss-dock-resize__handle::before {
+  content: "";
+  width: 32px;
+  height: 2px;
+  border-radius: 2px;
+  background: var(--ss-border-strong);
+}
+
+.ss-dock-resize__handle:is(:hover, :focus-visible)::before { background: var(--ss-accent); }
+
+.ss-dock-resize__buttons {
+  display: flex;
+  flex: none;
+  margin-inline-start: auto;
+}

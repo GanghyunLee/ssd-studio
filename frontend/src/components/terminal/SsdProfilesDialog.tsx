@@ -31,10 +31,14 @@ const OPERATIONS: Record<number, string> = {
 const SOURCES = { captured: "장치 수집", defined: "직접 정의" };
 const ACTIONS = { respond: "규칙 응답", emulate: "QEMU 기본 처리", abort: "명령 중단 (Abort)" };
 
-type View =
-  | { page: "list" | "capture" | "remote" }
+export type SsdProfileAction =
+  | { page: "capture" | "remote" }
   | { page: "open"; id: string }
   | { page: "delete"; profile: SsdProfileSummary }
+  | { page: "edit" };
+
+type View =
+  | Exclude<SsdProfileAction, { page: "edit" }>
   | { page: "edit"; profile?: SsdProfile }
   | { page: "detail"; profile: SsdProfile };
 
@@ -43,36 +47,32 @@ function commandText({ opcode, nsid, cdw, offset, length, payload }: SsdRule, st
   return JSON.stringify({ opcode, nsid, cdw, offset, length, payload: input, ...(opcode >= 192 ? { state } : {}) });
 }
 
-export function SsdProfilesDialog({ onClose }: { onClose: () => void }) {
+export function SsdProfilesDialog({ action, onClose }: { action: SsdProfileAction; onClose: () => void }) {
   const api = useApi();
-  const [view, setView] = useState<View>({ page: "list" });
+  const [view, setView] = useState<View>(action);
   const [attempt, setAttempt] = useState(0);
   const opening = view.page === "open" ? view.id : null;
-  const list = useResource(view.page === "list" ? "profiles" : null, (signal) => api.listSsdProfiles(signal));
   const detail = useResource(opening ? opening + "/" + attempt : null, (signal) => api.getSsdProfile(opening!, signal));
 
-  function back() {
-    setView({ page: "list" });
-  }
   function inspect(profile: SsdProfile) {
     setView({ page: "detail", profile });
   }
 
   if (view.page === "delete") {
     const { id, name, revision } = view.profile;
-    return <ConfirmDialog title="SSD 프로파일 삭제" tone="danger" confirmLabel="프로파일 삭제" onClose={back}
+    return <ConfirmDialog title="SSD 프로파일 삭제" tone="danger" confirmLabel="프로파일 삭제" onClose={onClose}
       message={<p><strong>{name}</strong> ({id.slice(0, 8)})의 모든 응답 규칙을 삭제합니다. 실행 중인 VM에는 변경이 적용되지 않습니다.</p>}
       onConfirm={() => api.deleteSsdProfile(id, revision)} />;
   }
-  if (view.page === "remote") return <RemoteCapture onCancel={back} onSaved={inspect} />;
-  if (view.page === "capture") return <ProfileEditor capture onCancel={back} onSaved={inspect} />;
+  if (view.page === "remote") return <RemoteCapture onCancel={onClose} onSaved={inspect} />;
+  if (view.page === "capture") return <ProfileEditor capture onCancel={onClose} onSaved={inspect} />;
   if (view.page === "edit") {
     const { profile } = view;
-    return <ProfileEditor profile={profile} onCancel={() => profile ? inspect(profile) : back()} onSaved={inspect} />;
+    return <ProfileEditor profile={profile} onCancel={() => profile ? inspect(profile) : onClose()} onSaved={inspect} />;
   }
   const profile = view.page === "detail" ? view.profile : detail.data;
   if (profile) {
-    return <ProfileDetail key={profile.revision} profile={profile} onBack={back}
+    return <ProfileDetail key={profile.revision} profile={profile} onBack={onClose}
       onEdit={() => setView({ page: "edit", profile })}
       onReload={() => {
         setAttempt((n) => n + 1);
@@ -80,42 +80,12 @@ export function SsdProfilesDialog({ onClose }: { onClose: () => void }) {
       }} />;
   }
   if (opening) {
-    return <Dialog key={opening} title="SSD 프로파일 조회" onClose={back}>
+    return <Dialog key={opening} title="SSD 프로파일 조회" onClose={onClose}>
       {detail.error != null ? <InlineError error={detail.error} onRetry={detail.reload} />
         : <LoadingBlock>응답 규칙을 읽는 중…</LoadingBlock>}
     </Dialog>;
   }
-  return (
-    <Dialog title="SSD 프로파일 관리" size="lg" onClose={onClose}
-      description="수정과 삭제는 실행 중인 VM에 영향을 주지 않습니다.">
-      <div className="ss-vm-dock__row">
-        <Button variant="primary" onClick={() => setView({ page: "capture" })}>로컬 NVMe 수집</Button>
-        <Button onClick={() => setView({ page: "remote" })}>SSH Linux 수집</Button>
-        <Button onClick={() => setView({ page: "edit" })}>규칙으로 만들기</Button>
-        <Button variant="ghost" onClick={list.reload}>새로고침</Button>
-      </div>
-      {list.status === "loading" && <LoadingBlock>프로파일 목록을 읽는 중…</LoadingBlock>}
-      {list.error != null && <InlineError error={list.error} onRetry={list.reload} />}
-      {list.data && (list.data.profiles.length === 0 ? <p>저장한 SSD 프로파일이 없습니다.</p> :
-        <ul className="ss-vm-list" aria-label="저장한 프로파일">
-          {list.data.profiles.map((item) => (
-            <li className="ss-vm-list__item" key={item.id}>
-              <div className="ss-vm-list__main">
-                <div className="ss-vm-dock__row">
-                  <strong>{item.name}</strong><code className="ss-muted" title={item.id}>{item.id.slice(0, 8)}</code>
-                </div>
-                <span className="ss-muted">장치 수집 {item.captured_count}개 · 직접 정의 {item.rule_count - item.captured_count}개</span>
-              </div>
-              <div className="ss-vm-dock__row">
-                <Button size="sm" onClick={() => setView({ page: "open", id: item.id })}>규칙 보기</Button>
-                <Button size="sm" variant="ghost" onClick={() => setView({ page: "delete", profile: item })}>삭제</Button>
-              </div>
-            </li>
-          ))}
-        </ul>
-      )}
-    </Dialog>
-  );
+  return null;
 }
 
 interface EditorProps {

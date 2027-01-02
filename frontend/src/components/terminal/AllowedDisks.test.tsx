@@ -74,6 +74,7 @@ describe("test SSD designation", () => {
         return { ...shell, disk_allowlist_enabled: puts.length === 1, test_devices_version: puts.length };
       },
     }) });
+    await user.click(await screen.findByRole("button", { name: "허용 디스크" }));
     const toggle = await screen.findByRole("switch", { name: "허용 디스크 사용" });
     expect(toggle).not.toBeChecked();
     expect(screen.queryByRole("region", { name: "허용 디스크 관리" })).not.toBeInTheDocument();
@@ -99,7 +100,7 @@ describe("test SSD designation", () => {
       },
     }) });
     const dock = within(await screen.findByRole("region", { name: "터미널 도크" }));
-    expect(dock.getByRole("heading")).toHaveAccessibleName("허용 디스크 PowerShell");
+    expect(dock.getByText("PowerShell")).toBeVisible();
     const toggle = await dock.findByRole("switch", { name: "디스크 목록 확인" });
     expect(toggle).toBeChecked();
     expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
@@ -108,7 +109,7 @@ describe("test SSD designation", () => {
     expect(puts).toEqual([{ devices: [], version: 0, require_disk_inventory: false }]);
 
     await user.click(screen.getByRole("tab", { name: /rig/ }));
-    expect(dock.getByRole("heading")).toHaveAccessibleName("허용 디스크 rig");
+    expect(dock.getByText("rig")).toBeVisible();
     expect(dock.getByRole("switch", { name: "디스크 목록 확인" })).toBeChecked();
     expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
   });
@@ -591,7 +592,8 @@ describe("test SSD disk list", () => {
       "GET /api/studio/terminals": [shell],
       [`GET ${DISKS_PATH}`]: inventoryFixture({ disks: [], error: "lsblk 실패" }),
     }) });
-    expect(await screen.findByText("시스템 디스크 미확인")).toBeInTheDocument();
+    expect(await screen.findByText("디스크 조회 실패")).toBeInTheDocument();
+    await userEvent.setup().click(screen.getByRole("button", { name: "허용 디스크" }));
     expect(screen.getByRole("switch", { name: "허용 디스크 사용" })).not.toBeChecked();
     expect(screen.queryByRole("region", { name: "디스크 목록" })).not.toBeInTheDocument();
   });
@@ -635,6 +637,7 @@ describe("test SSD disk list", () => {
         ...shell, test_devices_version: ++version, disk_allowlist_enabled: version === 1,
       }),
     }) });
+    await user.click(await screen.findByRole("button", { name: "허용 디스크" }));
     const toggle = await screen.findByRole("switch", { name: "허용 디스크 사용" });
     const login = () => act(() => eventsSocket().receive({ type: "disks_changed", machine: environment.id, invalidated: true }));
     const queries = () => calls.filter((call) => call.path === path);
