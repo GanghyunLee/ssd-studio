@@ -5,7 +5,8 @@ import { Button } from "../ui/Button";
 import { Dialog } from "../ui/Dialog";
 import "./TeamMenu.css";
 
-const teamPrefix = /^\s*@team(?:\s+|$)/;
+// Consume the command separator without removing indentation from the task.
+const teamPrefix = /^\s*@team(?:\r?\n(?:\r?\n)?|\s|$)/;
 
 export function isTeamRequest(content: string) {
   return teamPrefix.test(content);
@@ -22,6 +23,19 @@ const workflows = [
     prompt: "구현한 뒤 독립 리뷰 담당에게 변경분과 호출부를 검토하게 하고, 지적 사항을 반영해 다시 검증해 주세요." },
 ];
 
+function taskBody(value: string) {
+  if (!isTeamRequest(value)) return value;
+  const end = value.indexOf("\n");
+  if (end !== -1 && value[end + 1] === "\n") {
+    const header = value.slice(0, end);
+    // Older drafts used just the unedited prompt, without the workflow name.
+    const generated = workflows.some(({ label, prompt }) =>
+      (header.startsWith(`@team [${label} · `) && header.endsWith("]")) || header === `@team ${prompt}`);
+    if (generated) return value.slice(end + 2);
+  }
+  return value.replace(teamPrefix, "");
+}
+
 export function TeamMenu({ planOnly, disabled, draft }: {
   planOnly: boolean;
   disabled: boolean;
@@ -30,11 +44,8 @@ export function TeamMenu({ planOnly, disabled, draft }: {
   const [open, setOpen] = useState(false);
   const [error, setError] = useState(false);
 
-  function select(prompt: string) {
-    const request = draft.value.replace(teamPrefix, "");
-    const previous = workflows.find((item) => request.startsWith(item.prompt + "\n\n"));
-    const task = previous ? request.slice(previous.prompt.length + 2) : request;
-    const next = `@team ${prompt}\n\n${task}`;
+  function select({ label, prompt }: typeof workflows[number]) {
+    const next = `@team [${label} · ${prompt}]\n\n${taskBody(draft.value)}`;
     if (Array.from(next).length > 32_000) {
       setError(true);
       return;
@@ -49,10 +60,10 @@ export function TeamMenu({ planOnly, disabled, draft }: {
       setOpen(true);
     }}>팀</ChatChip>
     {open && !disabled && <Dialog title="팀 작업 방식" size="sm" onClose={() => setOpen(false)}
-      description="이번 요청에만 적용합니다. 작성창에 @team과 작업 방식을 넣고, 편집한 뒤 보낼 수 있습니다.">
+      description="이번 요청에만 적용합니다. 다시 선택하면 첫 줄의 작업 방식이 교체됩니다. 요청은 빈 줄 아래에 작성하세요.">
       <div className="ss-team-options">
         {workflows.filter((workflow) => !planOnly || workflow.readOnly).map((workflow) => (
-          <Button key={workflow.label} onClick={() => select(workflow.prompt)}>{workflow.label}</Button>
+          <Button key={workflow.label} onClick={() => select(workflow)}>{workflow.label}</Button>
         ))}
       </div>
       {error && <p role="alert" className="ss-field__error">작성창 내용을 줄인 뒤 다시 추가하세요.</p>}
