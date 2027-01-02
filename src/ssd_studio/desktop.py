@@ -20,7 +20,7 @@ from urllib.parse import urlsplit
 from ssd_studio import __version__, taskbar
 from ssd_studio.display_recovery import DisplayRecovery
 from ssd_studio.services.paths import make_private_dir
-from ssd_studio.task_notification import TaskNotifications, parse_completions
+from ssd_studio.task_notification import Completion, TaskNotifications, parse_completions
 
 _LOG = logging.getLogger(__name__)
 _TITLE = f"SSD Studio v{__version__}"
@@ -492,6 +492,9 @@ class _DesktopWindow:
             self.notification_revision, items, theme = payload
         except Exception:
             return
+        self.completion_status(core, self.show_completions(items, theme))
+
+    def show_completions(self, items: list[Completion], theme: str) -> bool:
         try:
             if items and self.task_notifications is None:
                 self.task_notifications = TaskNotifications(
@@ -503,12 +506,24 @@ class _DesktopWindow:
                 )
         except Exception as exc:
             _LOG.debug("Windows task notification unavailable (%s)", _error_details(exc))
-            shown = False
-        else:
-            # SetWindowPos can synchronously paint and clear a failed popup before show returns.
-            popup = self.task_notifications
-            shown = bool(items and popup and popup.window and popup.items)
-        self.completion_status(core, shown)
+            return False
+        # SetWindowPos can synchronously paint and clear a failed popup before show returns.
+        popup = self.task_notifications
+        return bool(items and popup and popup.shown)
+
+    def refresh_completions(self) -> None:
+        popup = self.task_notifications
+        if not popup or not popup.needs_refresh() or self.controller is None:
+            return
+        was_shown = popup.shown
+        shown = self.show_completions(popup.items, popup.theme)
+        if shown != was_shown:
+            try:
+                core = self.controller.CoreWebView2
+                if self.is_studio_origin(str(core.Source)):
+                    self.completion_status(core, shown)
+            except Exception as exc:
+                _LOG.debug("Windows notification refresh failed (%s)", _error_details(exc))
 
     def completion_failed(self) -> None:
         if self.controller is not None and not self.is_stopping():
@@ -693,6 +708,8 @@ class _DesktopWindow:
             self.advance_creation()
             if self.ready and self.recovery:
                 self.recovery.tick()
+            if self.ready:
+                self.refresh_completions()
         except Exception as exc:
             if not self.ready:
                 self.fail_initialization(exc)

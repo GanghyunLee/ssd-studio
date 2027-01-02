@@ -13,7 +13,7 @@ import pytest
 import uvicorn
 
 from ssd_studio import __main__ as entry
-from ssd_studio import desktop, taskbar, update_launcher
+from ssd_studio import desktop, task_notification, taskbar, update_launcher
 from ssd_studio.task_notification import Completion, TaskNotifications
 
 BOOTSTRAP = "http://127.0.0.1:8765/_studio/bootstrap/desktop-test"
@@ -60,7 +60,7 @@ def test_task_completions_require_both_studio_origins_and_valid_payload(monkeypa
         'studio-completions:{"revision":4,"items":[{"id":2,"heading":"Done","title":"Chat"}]}'
     )
     # A synchronous paint failure may clear the popup without raising from show().
-    native.window = 0
+    native.shown = False
     shell.on_completions(core, args)
     assert json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"] is False
     native.show.side_effect = OSError("Could not create notification window")
@@ -80,6 +80,114 @@ def test_task_completions_require_both_studio_origins_and_valid_payload(monkeypa
     }
 
 
+def test_borderless_fullscreen_uses_client_area_on_foreground_monitor(monkeypatch) -> None:
+    monkeypatch.setattr(task_notification, "_shell_busy", lambda: False)
+    native = TaskNotifications.__new__(TaskNotifications)
+    gui, api = Mock(), Mock()
+    monkeypatch.setattr(native, "gui", gui, raising=False)
+    monkeypatch.setattr(native, "api", api, raising=False)
+    monkeypatch.setattr(native, "con", Mock(), raising=False)
+    api.GetMonitorInfo.return_value = {"Monitor": (-1920, 0, 0, 1080)}
+    gui.ClientToScreen.return_value = (-1920, 0)
+    gui.GetClientRect.return_value = (0, 0, 1920, 1040)
+    assert not native.should_defer(10, 42)
+    gui.GetClientRect.return_value = (0, 0, 1920, 1080)
+    assert native.should_defer(10, 42)
+    assert not native.should_defer(42, 42)
+    gui.GetClassName.return_value = "WorkerW"
+    assert not native.should_defer(10, 42)
+    assert native.should_defer(0, 42)
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows notification window")
+def test_fullscreen_defers_popup_and_restores_only_current_completions(monkeypatch) -> None:
+    import win32api  # pyright: ignore[reportMissingImports]
+    import win32gui  # pyright: ignore[reportMissingImports]
+
+    owner = win32gui.GetDesktopWindow()
+    foreground = Mock(return_value=owner)
+    monkeypatch.setattr(win32gui, "GetForegroundWindow", foreground)
+    position = Mock()
+    monkeypatch.setattr(win32gui, "SetWindowPos", position)
+    busy = Mock(return_value=True)
+    monkeypatch.setattr(task_notification, "_shell_busy", busy)
+    shell = desktop._DesktopWindow(BOOTSTRAP, lambda: None, lambda: False, lambda: None)
+    shell.ready = True
+    shell.form = Mock()
+    shell.form.Handle.ToInt64.return_value = owner
+    shell.form.DeviceDpi = 96
+    core = SimpleNamespace(Source=BOOTSTRAP, PostWebMessageAsJson=Mock())
+    shell.controller = SimpleNamespace(CoreWebView2=core)
+
+    def send(revision, ids, theme="dark"):
+        items = [{"id": i, "heading": "Done", "title": "Chat"} for i in ids]
+        data = json.dumps({"revision": revision, "items": items, "theme": theme})
+        args = SimpleNamespace(
+            Source=BOOTSTRAP, TryGetWebMessageAsString=lambda: "studio-completions:" + data
+        )
+        shell.on_completions(core, args)
+
+    try:
+        send(1, [1])
+        send(2, [2, 1], "light")
+        popup = shell.task_notifications
+        assert popup and not popup.window
+        popup.next_check = 0
+        shell.finish_close()
+        position.assert_not_called()
+        assert core.PostWebMessageAsJson.call_count == 2
+        assert not json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"]
+
+        busy.return_value = False
+        with monkeypatch.context() as patch:
+            patch.setattr(win32api, "MonitorFromWindow", Mock(side_effect=OSError("window gone")))
+            popup.next_check = 0
+            shell.finish_close()
+            position.assert_not_called()
+            assert not popup.window and popup.items
+        position.side_effect = win32api.error(1400, "SetWindowPos", "window gone")
+        popup.next_check = 0
+        shell.finish_close()
+        position.assert_called_once()
+        assert not popup.window and popup.items
+        position.reset_mock(side_effect=True)
+        popup.next_check = 0
+        shell.finish_close()
+        shell.finish_close()
+        position.assert_called_once()
+        assert popup.window and popup.theme == "light" and list(popup.cards) == [2, 1]
+        assert json.loads(core.PostWebMessageAsJson.call_args.args[0]) == {
+            "type": "studio-completions-status",
+            "revision": 2,
+            "shown": True,
+        }
+        busy.return_value = True
+        foreground.return_value = owner + 1
+        popup.next_check = float("inf")
+        with monkeypatch.context() as patch:
+            patch.setattr(win32gui, "DestroyWindow", Mock(side_effect=OSError("busy")))
+            shell.finish_close()
+            assert popup.window and not popup.shown
+        assert not json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"]
+        busy.return_value = False
+        foreground.return_value = owner
+        shell.finish_close()
+        assert popup.shown and json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"]
+        position.reset_mock()
+        busy.return_value = True
+        popup.next_check = 0
+        shell.finish_close()
+        assert not popup.window
+        send(3, [])
+        busy.return_value = False
+        foreground.return_value = owner
+        shell.finish_close()
+        position.assert_not_called()
+        shell.form.Activate.assert_not_called()
+    finally:
+        shell.dispose_task_notifications()
+
+
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows notification window")
 def test_native_completion_stack_scrolls_and_reports_actions(monkeypatch) -> None:
     import win32api  # pyright: ignore[reportMissingImports]
@@ -92,6 +200,8 @@ def test_native_completion_stack_scrolls_and_reports_actions(monkeypatch) -> Non
     action = Mock()
     failed = Mock()
     native = TaskNotifications(action, failed)
+    monkeypatch.setattr(win32gui, "GetForegroundWindow", win32gui.GetDesktopWindow)
+    monkeypatch.setattr(native, "should_defer", lambda *_: False)
     items = [Completion(index, "Done", "Chat") for index in range(200, 0, -1)]
     try:
         native.show(items, win32gui.GetDesktopWindow(), 96)
@@ -148,6 +258,8 @@ def test_native_completion_paints_studio_card_and_buttons(monkeypatch) -> None:
     monkeypatch.setattr(win32gui, "SetWindowPos", Mock())
     failed = Mock()
     native = TaskNotifications(Mock(), failed)
+    monkeypatch.setattr(win32gui, "GetForegroundWindow", win32gui.GetDesktopWindow)
+    monkeypatch.setattr(native, "should_defer", lambda *_: False)
     from System.Drawing import Bitmap, Graphics  # pyright: ignore[reportMissingImports]
 
     try:

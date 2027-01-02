@@ -4,10 +4,25 @@ from __future__ import annotations
 
 import ctypes
 import json
+import time
 from collections.abc import Callable
 from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
+
+_QUNS_BUSY = 2
+_QUNS_RUNNING_D3D_FULL_SCREEN = 3
+_QUNS_PRESENTATION_MODE = 4
+
+
+def _shell_busy() -> bool:
+    state = ctypes.c_int()
+    result = ctypes.windll.shell32.SHQueryUserNotificationState(ctypes.byref(state))
+    return result == 0 and state.value in (
+        _QUNS_BUSY,
+        _QUNS_RUNNING_D3D_FULL_SCREEN,
+        _QUNS_PRESENTATION_MODE,
+    )
 
 
 class _DrawItem(ctypes.Structure):
@@ -75,6 +90,8 @@ class TaskNotifications:
         self.action = action
         self.failed = failed
         self.window = 0
+        self.foreground = 0
+        self.next_check = 0.0
         self.items: list[Completion] = []
         self.controls: dict[int, tuple[str, int]] = {}
         self.cards: dict[int, Any] = {}
@@ -92,9 +109,52 @@ class TaskNotifications:
     def scaled(self, value: int) -> int:
         return round(value * self.dpi / 96)
 
+    @property
+    def shown(self) -> bool:
+        # A hidden HWND can survive a failed DestroyWindow until the next cleanup.
+        return bool(self.window and self.cards)
+
+    def needs_refresh(self) -> bool:
+        # Check app switches on the next UI tick. Also catch toggling fullscreen in place.
+        return bool(self.items) and (
+            self.gui.GetForegroundWindow() != self.foreground or time.monotonic() >= self.next_check
+        )
+
+    def should_defer(self, target: int, owner: int) -> bool:
+        # A topmost window can interrupt exclusive fullscreen even with SWP_NOACTIVATE.
+        if not target or _shell_busy():
+            return True
+        if target == owner:
+            return False
+        gui = self.gui
+        try:
+            if gui.GetClassName(target) in ("Progman", "WorkerW"):
+                return False
+            # Borderless games may not register with the shell. Compare client bounds
+            # to the whole monitor so ordinary maximized windows still get popups.
+            monitor = self.api.MonitorFromWindow(target, self.con.MONITOR_DEFAULTTONEAREST)
+            left, top, right, bottom = self.api.GetMonitorInfo(monitor)["Monitor"]
+            _, _, width, height = gui.GetClientRect(target)
+            x, y = gui.ClientToScreen(target, (0, 0))
+            return x <= left and y <= top and x + width >= right and y + height >= bottom
+        except self.api.error:
+            # The foreground window may disappear during a display switch.
+            return True
+
     def show(self, items: list[Completion], owner: int, dpi: int, theme: str = "dark") -> None:
-        if items == self.items:
-            if items and theme != self.theme:
+        if not items:
+            self.clear()
+            return
+        gui, con = self.gui, self.con
+        target = self.foreground = gui.GetForegroundWindow()
+        self.next_check = time.monotonic() + 1
+        if self.should_defer(target, owner):
+            self.items, self.theme = items, theme
+            self.offset = 0
+            self.hide()
+            return
+        if self.shown and items == self.items:
+            if theme != self.theme:
                 self.theme = theme
                 try:
                     self.render()
@@ -103,13 +163,10 @@ class TaskNotifications:
                     raise
             return
         previous_first = self.items[0] if self.items else None
-        offset = self.offset if items and items[0] == previous_first else 0
-        self.clear()
-        if not items:
-            return
-        self.theme = theme
-        gui, con = self.gui, self.con
-        target = gui.GetForegroundWindow() or owner
+        offset = self.offset if items[0] == previous_first else 0
+        # Keep the latest list even if window cleanup or creation needs another attempt.
+        self.items, self.theme = items, theme
+        self.hide()
         monitor = self.api.MonitorFromWindow(target, con.MONITOR_DEFAULTTONEAREST)
         # Foreground applications may be DPI-unaware. Query the monitor in Studio's context.
         x, y = ctypes.c_uint(), ctypes.c_uint()
@@ -142,9 +199,11 @@ class TaskNotifications:
             None,
         )
         try:
-            self.items = items
             self.shape(width, height)
             self.render()
+            if gui.GetForegroundWindow() != target or self.should_defer(target, owner):
+                self.hide()
+                return
             gui.SetWindowPos(
                 self.window,
                 con.HWND_TOPMOST,
@@ -154,6 +213,9 @@ class TaskNotifications:
                 0,
                 con.SWP_NOMOVE | con.SWP_NOSIZE | con.SWP_NOACTIVATE | con.SWP_SHOWWINDOW,
             )
+        except (self.api.error, OSError):
+            self.hide()
+            raise
         except Exception:
             self.clear()
             raise
@@ -335,6 +397,9 @@ class TaskNotifications:
 
     def clear(self) -> None:
         self.items = []
+        self.hide()
+
+    def hide(self) -> None:
         self.controls.clear()
         self.release_cards()
         if self.window:
