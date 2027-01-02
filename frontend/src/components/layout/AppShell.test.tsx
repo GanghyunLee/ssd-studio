@@ -268,7 +268,7 @@ describe("AppShell", () => {
     expect(screen.queryByRole("button", suggestion)).toBeNull();
   });
 
-  it("keeps a background completion until dismissed and reopens its original Studio and session", async () => {
+  it("closes a background completion when reopening its original Studio and session", async () => {
     const user = userEvent.setup();
     const { startRun, send } = renderPlanRun({
       [`GET ${mainAgent}/sessions/s1`]: { id: "s1", messages: [
@@ -284,15 +284,16 @@ describe("AppShell", () => {
     act(() => send({ type: "run_completed", run_id: "r1" }));
     const open = await notices.findByRole("button", { name: /Dev Studio · Claude 작업 완료.*계획 세워 줘/ });
     expect(screen.getByRole("tab", { name: "SSD Studio", selected: true })).toBeVisible();
+    await user.click(screen.getByRole("tab", { name: "Dev Studio" }));
+    await user.click(screen.getByRole("tab", { name: "에이전트" }));
+    await user.click(screen.getByRole("button", { name: "새 대화" }));
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    await user.click(screen.getByRole("tab", { name: "파일" }));
+    expect(open).toBeVisible();
     await user.click(open);
     expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
     expect(screen.getByRole("tab", { name: "에이전트", selected: true })).toBeVisible();
-    expect(within(screen.getByRole("log")).getByText("계획 세워 줘")).toBeVisible();
-    await user.click(screen.getByRole("button", { name: "새 대화" }));
-    await user.click(open);
     expect(await screen.findByText("기존 대화의 답변")).toBeVisible();
-    expect(open).toBeVisible();
-    await user.click(notices.getByRole("button", { name: "완료 알림 닫기" }));
     expect(notices.queryByRole("button")).toBeNull();
   });
 
@@ -314,14 +315,16 @@ describe("AppShell", () => {
     await user.keyboard("디스크 확인{Enter}");
     const ssd = await notices.findByRole("button", { name: /SSD Studio.*디스크 확인/ });
     expect(dev).toBeVisible();
-    await user.click(notices.getAllByRole("button", { name: "완료 알림 닫기" })[0]!);
-    expect(ssd).not.toBeInTheDocument();
     await user.click(dev);
+    expect(dev).not.toBeInTheDocument();
+    expect(ssd).toBeVisible();
+    await user.click(notices.getByRole("button", { name: "완료 알림 닫기" }));
+    expect(ssd).not.toBeInTheDocument();
     expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
     expect(within(screen.getByRole("log")).getByText("계획 세워 줘")).toBeVisible();
   });
 
-  it("synchronizes desktop notifications and handles actions without a duplicate browser notice", async () => {
+  it.each(["open", "disable"])("synchronizes desktop notifications and handles %s without a duplicate browser notice", async (name) => {
     const user = userEvent.setup();
     const webview = Object.assign(new EventTarget(), { postMessage: vi.fn() });
     vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Edge SSDStudioDesktop");
@@ -353,13 +356,17 @@ describe("AppShell", () => {
     status(true);
     expect(region).toHaveAttribute("data-native");
     await user.keyboard("{Escape}");
-    const action = (name: string) => act(() => {
+    act(() => {
       webview.dispatchEvent(new MessageEvent("message", { data: { type: "studio-completion", action: name, id: 1 } }));
     });
-    action("open");
-    expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
-    action("disable");
     expect(lastSnapshot().items).toEqual([]);
+    expect(region).toBeEmptyDOMElement();
+    if (name === "open") {
+      expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
+      expect(screen.getByRole("tab", { name: "에이전트", selected: true })).toBeVisible();
+      return;
+    }
+    expect(screen.getByRole("tab", { name: "SSD Studio", selected: true })).toBeVisible();
     await user.click(screen.getByRole("button", { name: "설정" }));
     const toggle = screen.getByRole("checkbox", { name: "작업 완료 알림" });
     expect(toggle).not.toBeChecked();

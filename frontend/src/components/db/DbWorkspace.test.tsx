@@ -59,7 +59,10 @@ const previewRoutes = {
 };
 
 describe("DB Studio", () => {
-  it.each(["stream", "recovered"])("opens a %s completion without changing the current data source", async (mode) => {
+  it.each([
+    ["stream", "current"], ["stream", "changed"],
+    ["recovered", "current"], ["recovered", "changed"],
+  ])("opens and dismisses a %s completion with the %s data source", async (mode, scope) => {
     const user = userEvent.setup();
     const path = "/db-agent/w1/codex/api/sessions";
     let reveals = 0;
@@ -89,16 +92,20 @@ describe("DB Studio", () => {
     const source = await selectSource(user);
     await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "요청{Enter}");
     const open = await screen.findByRole("button", { name: /DB Studio · Codex 작업 완료/ });
+    if (scope === "changed") await user.selectOptions(source, second.id);
     await user.click(open);
     expect(reveals).toBe(1);
-    expect(screen.queryByRole("dialog")).toBeNull();
-    await user.selectOptions(source, second.id);
-    await user.click(open);
+    expect(open).not.toBeInTheDocument();
+    if (scope === "current") {
+      expect(screen.queryByRole("dialog")).toBeNull();
+      expect(source).toHaveValue(first.id);
+      return;
+    }
     const record = within(await screen.findByRole("dialog", { name: "DB Studio · 대화 기록" }));
     expect(await within(record.getByRole("log")).findByText("이전 요청")).toBeVisible();
     expect(record.queryByRole("textbox")).toBeNull();
     expect(source).toHaveValue(second.id);
-    expect(screen.getAllByRole("button", { name: /DB Studio · Codex 작업 완료/ })).toHaveLength(1);
+    expect(screen.queryByRole("button", { name: /DB Studio · Codex 작업 완료/ })).toBeNull();
   });
 
   it("requests sources once in StrictMode and disambiguates duplicate names", async () => {

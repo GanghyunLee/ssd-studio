@@ -81,7 +81,8 @@ export function AgentCompletions({ children, reveal }: {
     },
   }), []);
 
-  function open(item: Completion) {
+  function open(item: Completion & { id: number }) {
+    dismiss(item.id);
     const { studio } = item;
     if (studio === "db" || studio === "excel") {
       reveal(studio);
