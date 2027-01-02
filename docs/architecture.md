@@ -26,6 +26,10 @@ Provider 전환 후에도 `ProviderSessions.checkpoint_turn(session, run_id, tur
 사용 방법은 [README](../README.md), [Excel 안내](excel-studio.md), [DB 안내](db-studio.md)를 참고한다.
 [로드맵](roadmap.md)에 향후 계획을, [안전 정책 검증 기준](safety-must-catch.md)에 판정 사례를 둔다.
 
+## 대화 목표
+
+일반 SSD·Dev 대화에서 agent-loom의 ChatPanel.goalMode를 설정한다. Claude·Codex는 네이티브 `/goal`을 쓰며 Local은 모델 선택 팝업에서 Goal과 팀 모드를 켜고, 입력창에 표시된 켜진 항목을 눌러 끌 수 있다. Goal은 현재 초안에만 적용한다. 도구를 지원하지 않는 모델에서는 두 토글을 숨긴다. Local에서 `/goal 목표` 또는 `/goal resume`으로 시작한 실행에만 get_goal이 제공된다. 응답 후 같은 모델로 달성 여부를 판정하므로 추가 토큰이 발생한다. 기존 정지 버튼으로 멈추며 `/goal`로 상태를 보고 `/goal clear`로 지운다. DB·Excel 전용 창에는 표시하지 않는다.
+
 ## Dev Studio
 
 두 Hub는 공유 터미널의 입력 기록(`TerminalInputs`)을 함께 쓴다. Dev에서는 기존 시스템 디스크 캐시와 명시적인 원시 장치·볼륨 파괴 명령을 기준으로 강제 승인하며, 디스크를 새로 조회하지 않는다. 도구별 쓰기 규칙 없이 인수만으로 분류한 작업(`DeviceOp.argument_only: bool = False` 값이 참)과 일반 SSH 호출만으로는 강제 승인을 요구하지 않는다.

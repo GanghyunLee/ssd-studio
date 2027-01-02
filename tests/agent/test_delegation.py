@@ -238,7 +238,7 @@ async def test_local_parallel_tasks_use_the_selected_model_and_read_only_files(
         path = f"{base}/api/sessions/{await new_session(client, base)}"
         body = _user_message("local", "Inspect parser and plan UI tests")
         if not partial_failure:
-            body["client_context"] = {"max_subagents": 1}
+            body["client_context"]["max_subagents"] = 1
         stream = studio.stream(path + "/messages", body)
         await asyncio.wait_for(stream.start(), 15)
         assert stream.events[-1]["type"] == "run_completed", stream.text
@@ -291,6 +291,8 @@ async def test_local_team_role_handoffs_and_transcripts(world: World, mode: str)
         last = messages[-1]
         if last["content"] == "@team Team request":
             return _call(model, "ToolSearch", {"query": f"select:{name}"})
+        if last["content"] == "Ordinary follow-up":
+            return _call(model, "ToolSearch", {"query": "select:delegate_task,delegate_chain"})
         if last.get("tool_call_id") == "ToolSearch-call":
             return _call(model, name, {"chain" if sequential else "tasks": steps})
         if last["role"] == "user":
@@ -314,6 +316,7 @@ async def test_local_team_role_handoffs_and_transcripts(world: World, mode: str)
         await asyncio.wait_for(stream.start(), 15)
         assert stream.events[-1]["type"] == "run_completed", stream.text
         assert name in _wire_tools(requests[1])
+        assert "delegate_task" in _wire_tools(requests[0])
         assert "Agent team for this request only" in requests[0]["messages"][0]["content"]
         results = json.loads(requests[-1]["messages"][-1]["content"])
         expected = steps[:2] if mode == "chain_failure" else steps
@@ -332,6 +335,29 @@ async def test_local_team_role_handoffs_and_transcripts(world: World, mode: str)
                 assert agent["status"] == result["run_status"] == "failed"
             else:
                 assert result["model_summary"] == f"{role} report"
+
+        if mode == "review":
+            previous_count = len(requests)
+            follow_up = studio.stream(
+                path + "/messages", {"content": "Ordinary follow-up", "options": body["options"]}
+            )
+            await asyncio.wait_for(follow_up.start(), 15)
+            assert follow_up.events[-1]["type"] == "run_completed", follow_up.text
+            ordinary = requests[previous_count:]
+            for request in ordinary:
+                assert (
+                    not {"delegate_task", "delegate_parallel", "delegate_chain"}
+                    & _wire_tools(request).keys()
+                )
+            assert "Agent team for this request only" not in ordinary[0]["messages"][0]["content"]
+            assert json.loads(ordinary[1]["messages"][-1]["content"]) == {"tools": []}
+            rejected = [
+                event
+                for event in follow_up.events
+                if event["type"] == "tool_call_completed" and event["tool_name"] == name
+            ]
+            assert len(rejected) == 1 and rejected[0]["is_error"]
+            assert not any(event["type"] == "subagent_updated" for event in follow_up.events)
 
 
 async def test_local_model_change_keeps_session_and_replays_previous_turn(world: World) -> None:
@@ -458,7 +484,8 @@ async def test_local_tool_search_limits_visibility_to_the_next_request_and_curre
     initial, after_search, after_read, same_session, new_session_request = requests
     initial_tools = _wire_tools(initial)
     assert {"ToolSearch", "fs_read", "fs_list", "fs_glob", "fs_grep"} <= initial_tools.keys()
-    eager_writes = {"exec_command", "fs_write", "fs_edit", "delegate_task"}
+    eager_writes = {"exec_command", "fs_write", "fs_edit"}
+    assert not {"delegate_task", "delegate_parallel", "delegate_chain"} & initial_tools.keys()
     assert not any(
         name.startswith(("terminal_", "artifact_", "skill_", "memory_")) for name in initial_tools
     )
@@ -927,6 +954,7 @@ def _user_message(provider: str = "local", instruction: str = "") -> dict[str, A
     message: dict[str, Any] = {"content": f"PARENT_PRIVATE_CONTEXT {instruction}".rstrip()}
     if provider == "local":
         message["options"] = {"model": "selected-model"}
+        message["client_context"] = {"agent_team": True}
     else:
         message["tool_approvals"] = True
     return message

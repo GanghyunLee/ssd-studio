@@ -62,6 +62,7 @@ from ssd_studio.agent.delegation import (
     TEAM_ROLES,
     CodexDelegateTaskTool,
     LocalChainDelegateTool,
+    LocalDelegateTaskTool,
     LocalParallelDelegateTool,
     WorkspaceDelegateTaskTool,
     WorkspaceReview,
@@ -70,7 +71,12 @@ from ssd_studio.agent.delegation import (
 from ssd_studio.agent.history import WorkspaceHistory
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.preview import PreviewOpenTool
-from ssd_studio.agent.prompt import CODEX_TEAM_HINT, TEAM_INSTRUCTIONS, system_prompt
+from ssd_studio.agent.prompt import (
+    CODEX_TEAM_HINT,
+    TEAM_INSTRUCTIONS,
+    local_team_delegation,
+    system_prompt,
+)
 from ssd_studio.agent.providers import (
     FILE_NAME,
     ClaudeProvider,
@@ -381,17 +387,25 @@ def tool_profile(
                 projects=scope.services.projects,
             )
         )
-    elif delegated is not None:
+    elif delegated is not None and not isinstance(config, LocalProvider):
         assert root is not None
         tools.append(WorkspaceDelegateTaskTool(root, labels, projects=scope.services.projects))
     if auto_delegate and isinstance(config, LocalProvider):
         assert root is not None
-        tools.extend((LocalParallelDelegateTool(root), LocalChainDelegateTool(root)))
+        tools.extend(
+            (
+                LocalDelegateTaskTool(root, labels, projects=scope.services.projects),
+                LocalParallelDelegateTool(root),
+                LocalChainDelegateTool(root),
+            )
+        )
     team_prompt = (
         TEAM_INSTRUCTIONS.get(config.kind)
         if auto_delegate and (not codex or delegated_codex)
         else None
     )
+    if isinstance(config, LocalProvider) and team_prompt:
+        team_prompt += local_team_delegation(dev=scope.dev, local_targets=labels)
     context = StudioContextProvider(scope, team_prompt=team_prompt)
     if not claude:
         assert root is not None

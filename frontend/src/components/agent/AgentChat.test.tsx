@@ -26,13 +26,13 @@ it.each([
   const streams = [first, second];
   const { calls } = renderStudio(
     <ReviewTargetProvider onReveal={() => {}}>
-      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId="live"
         onSessionChange={() => {}} activeTerminal={null} />
     </ReviewTargetProvider>,
     { routes: {
-      "GET /api/studio/agent/models/local": { catalog: null, steering: true },
-      "GET /agent/w1/local/api/sessions/live": { id: "live", messages: [] },
-      "POST /agent/w1/local/api/sessions/live/messages": () => streams.shift()!.response(),
+      "GET /api/studio/agent/models/claude": { catalog: null, steering: true },
+      "GET /agent/w1/claude/api/sessions/live": { id: "live", messages: [] },
+      "POST /agent/w1/claude/api/sessions/live/messages": () => streams.shift()!.response(),
     } },
   );
   const messages = () => calls.filter(({ path }) => path.endsWith("/messages"));
@@ -60,6 +60,114 @@ it.each([
   await waitFor(() => expect(messages()).toHaveLength(2));
   expect(messages()[1]?.body).not.toHaveProperty("client_context.agent_team");
   expect(messages()[1]?.body).toHaveProperty("client_context.max_subagents", 3);
+  act(() => {
+    second.send({ type: "run_started", run_id: "r2", session_id: "live" });
+    second.send({ type: "run_completed", run_id: "r2" });
+  });
+});
+
+it("hides Claude goal commands when PC targets prevent native commands", async () => {
+  const user = userEvent.setup();
+  function Panel() {
+    const { setPcTargets } = usePcTargets("w1");
+    return <>
+      <button onClick={() => setPcTargets([{ id: "ssh:a", version: "v1" }])}>PC 선택</button>
+      <AgentChat workspace={workspaceFixture()} provider={provider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />
+    </>;
+  }
+  renderStudio(<Panel />, { routes: {
+    "GET /api/studio/environments": [environmentFixture({
+      id: "ssh:a", kind: "ssh", location: "remote", label: "ssh:a", connection_version: "v1",
+    })],
+    "GET /api/studio/agent/models/claude": { catalog: null },
+    "GET /agent/w1/claude/api/sessions/live": { id: "live", messages: [] },
+  } });
+  const input = screen.getByRole("textbox", { name: "메시지 입력" });
+  await waitFor(() => expect(input).toBeEnabled());
+  await user.type(input, "/");
+  expect(screen.getByRole("option", { name: /goal/ })).toBeVisible();
+  await user.click(screen.getByRole("button", { name: "PC 선택" }));
+  await user.click(input);
+  expect(screen.getByRole("option", { name: /compact/ })).toBeVisible();
+  expect(screen.queryByRole("option", { name: /goal/ })).toBeNull();
+});
+
+it("does not advertise Goal or team tools for a text-only Local model", async () => {
+  const user = userEvent.setup();
+  const stream = eventStream();
+  const { calls } = renderStudio(
+    <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+      onSessionChange={() => {}} activeTerminal={null} />,
+    { routes: {
+      "GET /api/studio/agent/models/local": { catalog: reasoningCatalog(false), steering: true },
+      "POST /agent/w1/local/api/sessions/live/messages": () => stream.response(),
+      "GET /agent/w1/local/api/sessions/live": { id: "live", messages: [] },
+    } },
+  );
+  await user.click(await screen.findByRole("button", { name: /qwen3:8b/ }));
+  const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+  expect(picker.queryByRole("switch", { name: "Goal" })).toBeNull();
+  expect(picker.queryByRole("slider", { name: /서브에이전트/ })).toBeNull();
+  expect(picker.queryByRole("switch", { name: "팀 모드" })).toBeNull();
+  await user.keyboard("{Escape}");
+  await user.type(screen.getByRole("textbox", { name: "메시지 입력" }), "@team 로그 분석{Enter}");
+  const message = () => calls.find(({ path }) => path.endsWith("/messages"));
+  await waitFor(() => expect(message()).toBeDefined());
+  expect(message()?.body).not.toHaveProperty("client_context.agent_team");
+  expect(message()?.body).not.toHaveProperty("client_context.max_subagents");
+  act(() => {
+    stream.send({ type: "run_started", run_id: "r", session_id: "live" });
+    stream.send({ type: "run_completed", run_id: "r" });
+  });
+});
+
+it("uses the Local team toggle once and ignores team text in ordinary requests", async () => {
+  const user = userEvent.setup();
+  const first = eventStream(), second = eventStream();
+  const streams = [first, second];
+  const { calls } = renderStudio(
+    <ReviewTargetProvider onReveal={() => {}}>
+      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />
+    </ReviewTargetProvider>,
+    { routes: {
+      "GET /api/studio/agent/models/local": { catalog: reasoningCatalog(), steering: true },
+      "GET /agent/w1/local/api/sessions/live": { id: "live", messages: [] },
+      "POST /agent/w1/local/api/sessions/live/messages": () => streams.shift()!.response(),
+    } },
+  );
+  const messages = () => calls.filter(({ path }) => path.endsWith("/messages"));
+  const input = screen.getByRole("textbox", { name: "메시지 입력" });
+  const runtime = await screen.findByRole("button", { name: /qwen3:8b/ });
+  await user.type(input, "초안");
+  await user.click(runtime);
+  const picker = within(await screen.findByRole("dialog", { name: "모델 설정" }));
+  const team = picker.getByRole("switch", { name: "팀 모드" });
+  await waitFor(() => expect(team).toBeEnabled());
+  expect(team).not.toBeChecked();
+  await user.click(picker.getByRole("switch", { name: "Goal" }));
+  expect(input).toHaveValue("/goal 초안");
+  await user.click(team);
+  await user.keyboard("{Escape}");
+  await user.click(screen.getByRole("button", { name: "목표 접두어 제거" }));
+  expect(input).toHaveValue("초안");
+  await user.clear(input);
+  await user.click(screen.getByRole("button", { name: "팀 모드 끄기" }));
+  expect(screen.queryByRole("button", { name: "팀 모드 끄기" })).toBeNull();
+  await user.click(runtime);
+  await user.click(await screen.findByRole("switch", { name: "팀 모드" }));
+  await user.keyboard("{Escape}");
+  await user.type(input, "로그 분석{Enter}");
+  await waitFor(() => expect(messages()[0]?.body).toHaveProperty("client_context.agent_team", true));
+  expect(screen.queryByRole("button", { name: "팀 모드 끄기" })).toBeNull();
+  act(() => {
+    first.send({ type: "run_started", run_id: "r1", session_id: "live" });
+    first.send({ type: "run_completed", run_id: "r1" });
+  });
+  await user.type(input, "@team 다음 요청{Enter}");
+  await waitFor(() => expect(messages()).toHaveLength(2));
+  expect(messages()[1]?.body).not.toHaveProperty("client_context.agent_team");
   act(() => {
     second.send({ type: "run_started", run_id: "r2", session_id: "live" });
     second.send({ type: "run_completed", run_id: "r2" });
@@ -103,7 +211,7 @@ function pastReloadDelay(): Promise<void> {
  * A Local LLM catalog whose model has the reasoning switch, off by default (YAML
  * `reasoning: {selectable: true, enabled: false}`, as in agent-loom's example).
  */
-function reasoningCatalog() {
+function reasoningCatalog(supportsGoal = true) {
   return {
     provider: "local",
     label: "Local LLM",
@@ -119,6 +227,7 @@ function reasoningCatalog() {
         detail: null,
         efforts: [],
         supports_fast: false,
+        supports_goal: supportsGoal,
         context_window: 4096,
         thinking: false,
       },

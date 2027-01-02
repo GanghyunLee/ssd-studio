@@ -1,0 +1,1 @@
+Review requests and code commits require fresh independent review. Resolve Critical and Major findings and get a fresh review of fixes. If review is unavailable, report it and do not commit. Docs/config/comment-only commits may skip review unless requested.

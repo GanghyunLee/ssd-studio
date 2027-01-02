@@ -349,7 +349,9 @@ async def test_parallel_delegation_blocks_target_groups_and_duplicate_work(
     profile = tool_profile(config, world.scope, codex_delegation_available=True)
     tool = next(t for t in profile.tools.list() if t.name == "delegate_parallel")
     delegate = AsyncMock()
-    ctx = tool_ctx.model_copy(update={"delegate": delegate})
+    ctx = tool_ctx.model_copy(
+        update={"delegate": delegate, "run_client_context": {"agent_team": True}}
+    )
     with pytest.raises(ToolError, match="distinct"):
         await tool.run(tool.input_model(tasks=["task", " task "]), ctx)
     group = ctx.model_copy(update={"run_client_context": {"target_group": {}}})
@@ -363,9 +365,9 @@ async def test_parallel_delegation_blocks_target_groups_and_duplicate_work(
     ]
     for flag in (None, False, "true", 1):
         ordinary = ctx.model_copy(update={"run_client_context": {"agent_team": flag}})
-        with pytest.raises(ToolError, match="explicit team"):
+        with pytest.raises(ToolError, match="unavailable"):
             await tool.run(tool.input_model(tasks=steps), ordinary)
-        with pytest.raises(ToolError, match="explicit team"):
+        with pytest.raises(ToolError, match="unavailable"):
             await chain.run(chain.input_model(chain=steps), ordinary)
     with pytest.raises(ToolError, match="unavailable"):
         await chain.run(chain.input_model(chain=steps), group)

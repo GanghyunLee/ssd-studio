@@ -107,24 +107,36 @@ TEAM_INSTRUCTIONS = {
         "studio-worker for implementation outside plan mode."
     ),
     "local": (
-        "Use ToolSearch select:delegate_chain for 1-8 sequential steps with {previous}, "
-        "select:delegate_parallel for independent tasks. Use {agent, task} with scout, planner "
-        "or reviewer. For a single review use one reviewer step in delegate_chain. "
-        "Children only read files. Implement and verify yourself. Check each run_status."
+        "ToolSearch select:delegate_parallel for independent tasks or select:delegate_chain "
+        "for sequential steps using {previous}. Use {agent, task} with scout, planner or reviewer. "
+        "Children only read files. Implement and verify yourself."
     ),
 }
 
 
+def local_team_delegation(*, dev: bool, local_targets: Mapping[str, str]) -> str:
+    instructions = (
+        " Use delegate_task for one fresh read-only review or fixture check. Send goals and paths. "
+        "Ask for severity, file and line, trigger, impact and fix. Omit workspace here."
+    )
+    if not dev:
+        instructions += " Use an absolute workspace path for another checkout."
+    if local_targets:
+        lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
+        if len(lines) > 1200:
+            lines = lines[:1200].rpartition("\n")[0] + "\n(list truncated)"
+        instructions += (
+            "\nName a target only by user request and with approval."
+            f" Registered Local LLMs:\n{lines}"
+        )
+    return instructions
+
+
 def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bool) -> str:
-    if kind == "openai" or (kind == "codex" and not codex_available):
+    if kind in ("openai", "local") or (kind == "codex" and not codex_available):
         return ""
     if not enabled:
         return "Delegate only on explicit request or for mandatory reviews."
-    if kind == "local":
-        return (
-            "Proactively delegate independent work. ToolSearch select:delegate_parallel "
-            "for 2-8 read-only tasks as strings. Skip simple tasks, groups and opt-outs."
-        )
     if kind == "claude":
         method = (
             "Launch native subagents together via multiple Agent calls when the limit permits. "
@@ -165,17 +177,7 @@ def system_prompt(
             "review. This option is unavailable for target groups. "
             "Never copy chat history, logs, or tool output."
         )
-    if kind == "local":
-        delegation = (
-            "`delegate_task` without `target` uses this model for read-only investigation, "
-            "review, or fixture QA. "
-        )
-        delegation += (
-            "Omit `workspace` for this checkout."
-            if dev
-            else "Elsewhere set `workspace` to its absolute root."
-        )
-    if kind in ("claude", "codex", "local") and local_targets:
+    if kind in ("claude", "codex") and local_targets:
         tool = "mcp__host__delegate_task" if kind == "claude" else "delegate_task"
         lines = "\n".join(f"- {id_}: {label!r}" for id_, label in local_targets.items())
         budget = 700 if kind == "claude" else 1200
@@ -187,11 +189,6 @@ def system_prompt(
             "through tool approval."
             f"\nRegistered Local LLMs:\n{lines}"
         )
-        if kind == "local":
-            cross_provider = (
-                "Named targets need explicit user permission and approval, once each in order:\n"
-                + lines
-            )
         if kind == "codex":
             cross_provider = (
                 "Use a named target only if the current runtime context confirms that the "
@@ -201,7 +198,7 @@ def system_prompt(
             if not codex_delegation_available:
                 cross_provider = "Delegation requires a named Local LLM target.\n" + cross_provider
         delegation = "\n\n".join(filter(None, (delegation, cross_provider)))
-    if delegation and kind != "local":
+    if delegation:
         delegation += (
             "\nReview one workspace per call. For another registered project or worktree, "
             "set `workspace` to its absolute root."
@@ -229,7 +226,9 @@ def system_prompt(
         _DEV_TOOLS[kind] if dev else load_prompt("loop" if kind == "openai" else kind),
         studio_tools,
         MEMORY_INSTRUCTIONS if kind == "local" else "",
-        load_prompt("workflow"),
+        load_prompt("workflow").format(
+            review=load_prompt("review_local" if kind == "local" else "review")
+        ),
     )
     if kind in ("codex", "claude"):
         return compose_system_prompt(*sections, base=None)

@@ -57,17 +57,15 @@ def test_auto_delegation_is_default_and_can_be_disabled(
             auto_delegate=enabled,
         )
         names = {tool.name for tool in profile.tools.list()}
-        assert ("Proactively delegate independent work" in prompt) == enabled
+        assert ("Proactively delegate independent work" in prompt) == (enabled and config != LOCAL)
         assert ("Launch native subagents together" in prompt) == (enabled and config == CLAUDE)
-        assert (
-            ("delegate_parallel" in prompt)
-            == ("delegate_parallel" in names)
-            == (enabled and config == LOCAL)
-        )
+        assert "delegate_parallel" not in prompt
+        assert ("delegate_parallel" in names) == (enabled and config == LOCAL)
         assert ("delegate_chain" in names) == (enabled and config == LOCAL)
         assert "delegate_chain" not in prompt and "studio-scout" not in prompt
-        assert "Always delegate code and pre-commit reviews" in prompt
-        assert ("only on explicit request" in prompt) != enabled
+        assert ("Always delegate code and pre-commit reviews" in prompt) == (config != LOCAL)
+        assert "do not commit" in prompt
+        assert ("only on explicit request" in prompt) == (not enabled and config != LOCAL)
 
 
 def test_long_target_list_keeps_complete_provider_labels() -> None:
@@ -99,10 +97,16 @@ def test_dev_profile_preserves_workflow_without_specialized_features(
     for tool in profile.tools.list():
         if tool.name.startswith("terminal_") or tool.name == "exec_command":
             assert not re.search(r"\b(?:WSL2?|SSH)\b", tool.spec().model_dump_json(), re.I)
-    assert ("Proactively delegate independent work" in prompt) == (config.kind != "openai")
-    assert load_prompt("system") in prompt and prompt.endswith(load_prompt("workflow"))
+    assert ("Proactively delegate independent work" in prompt) == (
+        config.kind in {"codex", "claude"}
+    )
+    assert load_prompt("system") in prompt
+    if config.kind == "local":
+        assert "Review requests and code commits require fresh independent review" in prompt
+    else:
+        assert prompt.endswith(load_prompt("workflow").format(review=load_prompt("review")))
     assert ("mcp__host__preview_open" in prompt) == (config.kind == "claude")
-    assert ("delegate_task" in prompt) == (config.kind in {"codex", "local"})
+    assert ("delegate_task" in prompt) == (config.kind == "codex")
     if config.kind == "claude":
         assert "Prefer native Claude subagents" in prompt
     for child in (profile.delegated, profile.delegated_codex):
@@ -185,7 +189,7 @@ def test_claude_appends_domain_instructions_to_its_own_harness() -> None:
     assert "explicitly requests or permits Local LLM delegation" in named
     assert "through tool approval" in named
     assert "set `workspace` to its absolute root" in named
-    assert "set `workspace` to its absolute root" in system_prompt("local")
+    assert "delegate_task" not in system_prompt("local")
 
 
 def test_codex_appends_studio_instructions_to_its_own_harness() -> None:
@@ -232,18 +236,17 @@ def test_studio_instruction_order(kind: ProviderKind) -> None:
     system = studio.split("## System\n", 1)[1].split("## Doing tasks\n", 1)[0]
     assert capabilities_section() in system
     assert load_prompt("loop" if kind == "openai" else kind) in system
-    assert ("delegate_task" in system) == (kind in ("claude", "codex", "local"))
+    assert ("delegate_task" in system) == (kind in ("claude", "codex"))
     assert ("ToolSearch" in system) == (kind == "local")
     assert (load_prompt("local") in system) == (kind == "local")
     if kind == "local":
         assert "select:terminal_list,terminal_open" in system
-        assert "`delegate_task` without `target` uses this model" in system
-        assert "investigation, review, or fixture QA" in system
         assert "Default to <10 agents" not in system
     doing_tasks = studio.split("## Doing tasks\n", 1)[1].split("## Proactiveness\n", 1)[0]
     assert doing_tasks.count("### Context management") == 1
     assert "Request concise evidence" in doing_tasks
-    assert studio.endswith(load_prompt("workflow"))
+    if kind != "local":
+        assert studio.endswith(load_prompt("workflow").format(review=load_prompt("review")))
 
 
 @pytest.mark.parametrize("dev", [False, True])
@@ -261,6 +264,12 @@ def test_internal_language_is_separate_from_user_messages(kind: ProviderKind, de
 def test_code_reviews_require_an_independent_subagent(kind: ProviderKind, dev: bool) -> None:
     prompt = system_prompt(kind, dev=dev)
     review = prompt.split("### Code review\n", 1)[1].split("## Proactiveness", 1)[0]
+    if kind == "local":
+        assert "Review requests and code commits require fresh independent review" in review
+        assert "Resolve Critical and Major findings and get a fresh review of fixes" in review
+        assert "do not commit" in review
+        assert "Docs/config/comment-only commits may skip review unless requested" in review
+        return
     assert "Always delegate code and pre-commit reviews" in review
     assert "an allowed subagent in a fresh context" in review
     assert "Self-review cannot substitute" in review
@@ -373,6 +382,6 @@ def test_prompts_only_name_tools_that_exist(
         )
     )
     assert mentioned and mentioned <= names
-    assert ("delegate_task" in mentioned) == ("delegate_task" in names)
+    assert ("delegate_task" in mentioned) == ("delegate_task" in names and config.kind != "local")
     for prefix in set(re.findall(r"`((?:terminal|artifact|fs)_)\*`", prompt)):
         assert any(name.startswith(prefix) for name in names)

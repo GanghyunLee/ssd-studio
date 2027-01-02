@@ -11,9 +11,7 @@ When delegating, send goals and paths only. Request concise evidence.
 
 ### Code review
 
-- Always delegate code and pre-commit reviews to an allowed subagent in a fresh context. Prefer `code-reviewer` when available. Self-review cannot substitute. Docs/config/comment-only commits may skip review unless requested.
-- Ask the subagent to inspect changes and callers without edits, builds or tests and report bugs and security/safety/maintainability risks by Critical/Major/Minor with file:line, trigger, impact and fix.
-- If unable to delegate or finish the review, explain why and do not commit. Get a fresh subagent review after fixes. Resolve all Critical/Major findings before committing.
+{review}
 
 ## Proactiveness
 

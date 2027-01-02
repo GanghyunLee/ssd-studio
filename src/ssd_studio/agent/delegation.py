@@ -103,13 +103,12 @@ class _LocalTeamTool[Args: ParallelTasks | ChainTasks](Tool[Args]):
     def __init__(self, root: WorkspaceRoot) -> None:
         self._root = root
 
+    def enabled_for_run(self, client_context: Mapping[str, object]) -> bool:
+        return team_requested(client_context)
+
     async def run(self, args: Args, ctx: ToolContext) -> str:
-        if ctx.delegate is None or "target_group" in ctx.run_client_context:
+        if ctx.delegate is None or not self.enabled_for_run(ctx.run_client_context):
             raise ToolError("Team delegation is unavailable for this run.")
-        if not team_requested(ctx.run_client_context) and (
-            isinstance(args, ChainTasks) or any(isinstance(t, TeamTask) for t in args.tasks)
-        ):
-            raise ToolError("Roles and chains require an explicit team request.")
         if isinstance(args, ChainTasks):
             steps = [item.instruction() for item in args.chain]
             review = ChainReview
@@ -314,6 +313,16 @@ class WorkspaceDelegateTaskTool(DelegateTaskTool):
             return root
         except (StudioError, OSError, ValueError, RuntimeError) as exc:
             raise ToolError("The selected Studio workspace is unavailable.") from exc
+
+
+class LocalDelegateTaskTool(WorkspaceDelegateTaskTool):
+    def enabled_for_run(self, client_context: Mapping[str, object]) -> bool:
+        return team_requested(client_context)
+
+    async def run(self, args: DelegationRequest, ctx: ToolContext) -> str:
+        if not self.enabled_for_run(ctx.run_client_context):
+            raise ToolError("Team delegation is unavailable for this run.")
+        return await super().run(args, ctx)
 
 
 class CodexDelegateTaskTool(WorkspaceDelegateTaskTool):

@@ -2,6 +2,7 @@ import {
   ChatChip,
   ChatPanel,
   createHttpAgentClient,
+  GoalDraftToggle,
   isSubagentActive,
   type AgentEvent,
   type ClientContext,
@@ -254,6 +255,7 @@ export function AgentChat({
     getHeaders: () => ({ "X-Studio-Parent-Session": child.parentId ?? "" }),
   }), [baseUrl, child, transcriptFetch]);
   const [allowLocalDelegation, setAllowLocalDelegation] = useState(false);
+  const [localTeam, setLocalTeam] = useState(false);
   const [targetGroup, setTargetGroup] = useState<TargetGroup | null>(null);
   const [composerReady, setComposerReady] = useState(false);
   const [lastFinishedRun, setLastFinishedRun] = useState<string | null>(null);
@@ -355,8 +357,17 @@ export function AgentChat({
   const pcTargets = dev || isolated ? null : selectionTargets.pcTargets;
   const pcBlocked = pcTargets !== null && (!pcTargets.length || selectionTargets.stale);
   const subagents = useSubagentLimit(dev, sessionId, draftLimit, onDraftLimitChange);
+  const model = useMemo(
+    () => runtime.catalog?.models.find((item) => item.id === runtime.options.model),
+    [runtime.catalog, runtime.options.model],
+  );
   const showLimit = autoDelegate && !isolated && !pcTargets && !targetGroup &&
-    (isCodex || workspaceClaude || provider.kind === "local");
+    (isCodex || workspaceClaude || (provider.kind === "local" && model?.supports_goal !== false));
+  const localTools = provider.kind === "local" && model?.supports_goal === true;
+  const showLocalTeam = showLimit && localTools;
+  const isTeamEnabled = useCallback((content: string) =>
+    provider.kind === "local" ? showLocalTeam && localTeam : showLimit && isTeamRequest(content),
+  [provider.kind, showLimit, showLocalTeam, localTeam]);
   const showLocalDelegation = !isolated && !pcTargets && !targetGroup && isCodex && localDelegationAvailable;
   const getClientContext = useCallback((content: string): ClientContext => {
     if (db) return {
@@ -373,18 +384,22 @@ export function AgentChat({
     if (!pcTargets && targetGroup) requireSavedGroup(workspace.id, targetGroup);
     const group = pcTargets ? { name: "선택한 PC", environments: pcTargets, consoles: [] } : targetGroup;
     setAllowLocalDelegation(false);
+    setLocalTeam(false);
     return {
       active_workspace_id: workspace.id,
       ...(showLimit && { max_subagents: subagents.value }),
-      ...(showLimit && isTeamRequest(content) && { agent_team: true }),
+      ...(isTeamEnabled(content) && { agent_team: true }),
       active_terminal_id: group ? null : activeTerminal?.id ?? null,
       ...(group && { target_group: group }),
       ...(showLocalDelegation && allowLocalDelegation && { allow_local_delegation: true }),
     };
-  }, [db, excel, pcBlocked, pcTargets, showLimit, subagents.value, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id, activeTerminal?.id]);
+  }, [db, excel, pcBlocked, pcTargets, showLimit, isTeamEnabled, subagents.value, showLocalDelegation, allowLocalDelegation, targetGroup, workspace.id, activeTerminal?.id]);
   useEffect(() => {
     setAllowLocalDelegation(false);
   }, [showLocalDelegation, sessionId]);
+  useEffect(() => {
+    setLocalTeam(false);
+  }, [showLocalTeam, provider.id, sessionId]);
 
   // Terminal and artifact lists already follow the events socket (`terminals_changed`, ...).
   // Git state has no event, and a shell command or `terminal_run` may have switched the branch or
@@ -604,6 +619,27 @@ export function AgentChat({
     [isCodex, workspaceClaude, setOptions],
   );
 
+  const goalMode = isolated ? undefined
+    : provider.kind === "local" ? (localTools ? "local" : false)
+    : isCodex || (workspaceClaude && !pcTargets && !targetGroup) ? "native" : undefined;
+  const localModeControls = goalMode === "local" && (
+    <>
+      <GoalDraftToggle />
+      {showLocalTeam && (
+        <div className="alc-runtime-toggle">
+          <div className="alc-runtime-toggle-text">
+            <span className="alc-runtime-toggle-title">팀 모드</span>
+            <span className="alc-runtime-option-detail">다음 요청에서 팀 위임 도구를 사용합니다.</span>
+          </div>
+          <button type="button" role="switch" aria-label="팀 모드" aria-checked={localTeam}
+            className="alc-runtime-switch" disabled={!composerReady}
+            onClick={() => setLocalTeam((enabled) => !enabled)}>
+            <span className="alc-runtime-switch-thumb" aria-hidden="true" />
+          </button>
+        </div>
+      )}
+    </>
+  );
   const composerActions = useRuntimeActions(
     {
       ...runtime,
@@ -613,11 +649,8 @@ export function AgentChat({
     providerSwitch
       ? { providers: providerSwitch, open: pickerOpen, focus: pickerFocus, onOpenChange: onPickerOpenChange }
       : null,
-    showLimit ? subagents.control : undefined,
-  );
-  const model = useMemo(
-    () => runtime.catalog?.models.find((item) => item.id === runtime.options.model),
-    [runtime.catalog, runtime.options.model],
+    goalMode === "local" ? <>{localModeControls}{showLimit && subagents.control}</>
+      : showLimit ? subagents.control : undefined,
   );
   const resolveImageUrl = useCallback((path: string) => workspaceImageUrl(workspace, path), [workspace]);
 
@@ -626,13 +659,14 @@ export function AgentChat({
       data-conversation={JSON.stringify([workspace.id, provider.id, sessionId])}>
       <ChatPanel
         client={client}
+        goalMode={goalMode}
         reconnect={isCodex}
         requestPopups
         showTodos={false}
         queueMessages={!pcBlocked && !transferring}
         queueBlocked={db ? !db.canSend() : !!excel?.updating || !!excel?.historyBlocked || pcBlocked || transferring}
         steering={isDb || pcBlocked || transferring ? undefined : runtime.steering}
-        canSteerMessage={(text) => !showLimit || !isTeamRequest(text)}
+        canSteerMessage={(text) => !isTeamEnabled(text)}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
         allowImagePaste
@@ -704,6 +738,8 @@ export function AgentChat({
                 {activeTerminal.title}
               </ChatChip>
             )}
+            {showLocalTeam && localTeam && <ChatChip title="팀 모드 끄기" aria-label="팀 모드 끄기"
+              disabled={!composerReady} onClick={() => setLocalTeam(false)}>팀 모드</ChatChip>}
             {!isolated && showLocalDelegation && (
               <label className="ss-agent-local-delegation" title="사용할 Local LLM의 ID 또는 이름을 메시지에 적으세요. 실행 전 승인 카드가 표시됩니다.">
                 <input

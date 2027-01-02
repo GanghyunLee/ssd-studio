@@ -73,9 +73,9 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 
 ### 에이전트 팀
 
-팀은 사용자가 명시한 한 요청에만 적용한다. 메시지를 `@team`으로 시작하거나 `팀을 구성해서`, `팀을 만들어서`(앞에 `에이전트` 추가 가능), `Form an agent team to`, `Create a team of agents to` 뒤에 작업 내용을 적는다. 지원되는 일반 대화에서 해당 형태로 요청하면 `client_context.agent_team: true`를 보낸다. 예약 메시지도 실제 본문별로 판정하며 팀 요청은 기존 Run에 끼어들지 않고 새 Run으로 전송한다. 일반 예약 메시지를 **끼어들기**로 보내면 현재 Run의 팀 설정을 유지한다.
+팀은 사용자가 명시한 한 요청에만 적용한다. Local은 모델 설정의 **팀 모드**를 켜면 작성창에 칩이 나타난다. 칩을 눌러 모드를 끌 수 있으며, 다음에 전송하는 Run에 `client_context.agent_team: true`를 보내고 토글을 끈다. Codex와 Claude는 메시지를 `@team`으로 시작하거나 `팀을 구성해서`, `팀을 만들어서`(앞에 `에이전트` 추가 가능), `Form an agent team to`, `Create a team of agents to` 뒤에 작업 내용을 적는다. 예약 메시지는 팀 모드가 적용되면 새 Run으로 전송한다. 일반 예약 메시지를 **끼어들기**로 보내면 현재 Run의 팀 설정을 유지한다.
 
-이 값은 작업 방식만 선택하며 권한·모델·대상에는 영향을 주지 않는다. 과거 대화, 서브에이전트 상한이나 자동 위임 설정으로 팀을 시작하지 않는다. 일반 요청에서는 독립 작업의 자동 위임, 병렬 조사와 필수 리뷰를 유지한다. Claude의 추가 역할과 Local의 역할 지정·순차 실행은 팀 요청으로 제한한다. 진행 표시의 묶음은 실행 방식에 영향을 주지 않는다. 팀 요청인 경우에만 서버가 현재 Provider의 고정된 역할·전달 지침을 `InstructionContextItem`으로 추가한다. 요청 본문이나 클라이언트가 보낸 문자열은 지침으로 삽입하지 않는다.
+이 값은 작업 방식을 선택하며 기존 실행 승인 요건과 모델·대상은 유지한다. 과거 대화, 서브에이전트 상한이나 자동 위임 설정으로 팀을 시작하지 않는다. Codex와 Claude의 일반 요청에서는 기존 자동 위임을 유지한다. Claude의 추가 역할은 팀 요청으로 제한한다. Local은 팀 모드를 켠 Run에만 위임 도구와 지침을 제공한다. 진행 표시의 묶음은 실행 방식에 영향을 주지 않는다. 팀 요청인 경우에만 서버가 현재 Provider의 고정된 역할·전달 지침을 `InstructionContextItem`으로 추가한다. 요청 본문이나 클라이언트가 보낸 문자열은 지침으로 삽입하지 않는다.
 
 팀 작업은 자동 위임이 켜진 Codex·Claude·Local 일반 대화에서 지원한다. 원하는 역할과 작업 순서를 메시지에 적는다. 계획 모드에서는 읽기 전용으로 실행한다. 리더가 현재 요청에 맞게 하네스 도구를 호출하며 앞 단계가 실패하면 중단하고 보고한다.
 
@@ -94,7 +94,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 - 네이티브 위임의 동시 실행 상한은 Claude Code의 `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`와 Codex 스레드의 `agents.max_concurrent_threads_per_session`으로 지정한다. Local 병렬 작업의 초과분은 대기한다.
 - Codex는 로컬 전체 권한의 주 대화에서 MultiAgent V2의 `multi_agent_mode_hint_text`를 설정해 리더가 `spawn_agent`로 병렬 작업을 시작하고 `wait_agent`로 결과를 기다리도록 한다. 사용자 추론 강도는 유지한다. 기본 자식 모델은 Sol로 지정하고 모델 선택 인자와 동적 호스트 도구 상속은 끈다. 네이티브 자식의 실행과 권한은 CLI가 관리한다. 자식의 실제 모델과 도구를 Studio가 첫 추론 전에 독립적으로 확인할 수는 없다. 격리 실행·대상 그룹·압축에는 적용하지 않는다.
 - Claude는 한 응답에서 여러 `Agent` 호출로 독립 작업을 병렬 실행한다. 플랜에서는 모든 역할에 파일 조회만 허용한다. 그룹과 격리 실행에는 작업자를 등록하지 않는다. 셸 정책과 백그라운드 대기는 기존 경로를 사용한다.
-- `delegate_parallel`은 자동 위임을 켠 Local 주 대화에만 등록한다. `tasks`는 현재 Workspace의 독립적인 읽기 전용 목표로 2~8개다. 다른 Provider나 Workspace를 지정할 수 없고 Local은 파일 조회만 허용한다. 한 번에 한 묶음을 실행하고 입력 순서대로 자식별 결과를 JSON 배열로 반환한다. 개별 실패도 기록한다.
+- `delegate_parallel`은 자동 위임이 활성화된 Local 주 대화에서 팀 모드를 켠 Run에만 노출한다. `tasks`는 현재 Workspace의 독립적인 읽기 전용 목표로 2~8개다. 다른 Provider나 Workspace를 지정할 수 없고 Local은 파일 조회만 허용한다. 한 번에 한 묶음을 실행하고 입력 순서대로 자식별 결과를 JSON 배열로 반환한다. 개별 실패도 기록한다.
 - Local 병렬 실행은 [Pi의 작업 수와 동시성 제한, 순서 보존](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/examples/extensions/subagent/index.ts#L768-L851)을 Python의 세마포어와 자식 세션으로 옮겼다. [OpenCode의 부모 관계와 자식 권한](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts#L136-L173) 및 [취소 전파](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts#L310-L346)를 따라 대기 중인 자식까지 취소한다. 한 도구 호출에서도 각 세션 ID로 대기·실행·종료를 구분한다.
 - `delegate_task`는 새 세션에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)만 전달한다. 한 번에 한 건을 실행하며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 모든 자식 Run과 도구를 종료하고 정리를 기다린다.
 - Codex·Claude·Local의 Studio 위임 도구는 등록된 다른 프로젝트나 Worktree의 절대 루트 경로를 `workspace`로 받을 수 있다. 생략하면 현재 Workspace를 쓰되, 외부 절대 참조만 전달하면 해당 경로를 포함하는 등록 Workspace를 찾는다. 여러 Workspace의 변경은 각각 따로 검토한다. 위임 시 등록 상태와 실제 참조 경로를 검증하고, 선택한 루트를 Local 자식의 읽기 전용 파일 도구와 Codex 자식의 셸 작업 디렉터리에 적용한다. 외부 Workspace의 Local 자식에는 파일 조회 도구만 제공한다. 이름 지정 위임은 승인 카드에 명시한 Workspace나 절대 참조 경로를 함께 표시한다. 부모의 작업 디렉터리와 대화 저장 위치는 유지한다. Claude 자체 서브에이전트에는 대상 루트와 절대 경로를 전달하고 허용된 로컬 셸에서 `git -C`로 검토한다.
@@ -160,7 +160,7 @@ Studio의 인증 주체는 단일 `ssd-studio/local`이다. 데스크톱 프로�
 
 ## 6.8 Local LLM 도구 검색
 
-- `kind: local` 주 채팅은 agent-loom의 읽기 전용 `ToolSearch`를 쓴다. 파일 도구, `exec_command`, `delegate_task`는 처음부터 제공하고, `delegate_parallel`, `delegate_chain`, `terminal_*`, `artifact_*`, 스킬·메모리 도구는 검색 뒤에 스키마를 제공한다. 위임 자식의 제한된 도구 목록은 그대로다. Claude Code와 Codex의 검색은 각 하네스에 맡기며 `kind: openai`의 노출 방식도 유지한다.
+- `kind: local` 주 채팅은 agent-loom의 읽기 전용 `ToolSearch`를 쓴다. 파일 도구와 `exec_command`는 처음부터 제공한다. 팀 모드를 켠 Run에서는 `delegate_task`도 처음부터 제공하고 `delegate_parallel`, `delegate_chain`은 검색 뒤에 스키마를 제공한다. `terminal_*`, `artifact_*`, 스킬·메모리 도구는 검색 뒤에 스키마를 제공한다. 위임 자식의 제한된 도구 목록은 그대로다. Claude Code와 Codex의 검색은 각 하네스에 맡기며 `kind: openai`의 노출 방식도 유지한다.
 - 입력은 `query`와 선택 사항인 `max_results`(1~5, 기본 5)다. `select:terminal_list,terminal_read`는 정확한 이름을 순서대로 선택한다. 일반 검색은 이름·설명·입력 필드를 비교하며 `+terminal output`처럼 `+`를 붙인 단어는 이름에 있어야 한다.
 - 검색은 현재 정책과 계획 모드에서 허용한 도구만 대상으로 한다. 결과에는 이름만 담고 **다음 모델 요청**부터 예산 안에서 스키마를 싣는다. 같은 응답에서 미리 호출할 수 없다. 로딩 상태는 대화별로 저장하며 권한과 스키마를 다시 확인한다. 실제 실행은 6.1의 승인·명령 정책을 그대로 거친다. 검색 완료만으로 Workspace를 다시 읽지 않는다.
 - 모델의 컨텍스트가 작으면 기본 도구도 빠질 수 있다. Local LLM 주 채팅에서는 검색으로 다시 불러올 수 없는 비대화형 실행·파일 전송 도구 `exec_command`에 `prioritize_context`를 지정해 우선 유지한다. 검색 직후에는 방금 고른 도구를 우선 담는다. 선택한 도구가 모두 들어가지 않으면 모델에 전달하는 검색 결과의 `unavailable_tools`에 빠진 이름을 적는다. 필요한 도구 하나만 다시 선택할 수 있다.
