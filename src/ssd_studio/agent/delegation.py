@@ -3,7 +3,7 @@
 import asyncio
 from collections.abc import Mapping
 from pathlib import Path
-from typing import Annotated, ClassVar
+from typing import Annotated, ClassVar, Literal
 
 from agent_core import Tool, ToolApprovalRequest, ToolContext, ToolError
 from agent_core.delegation import MAX_PARALLEL_TASKS, DelegationBatch, DelegationRequest
@@ -16,6 +16,11 @@ from ssd_studio.models import Project, Workspace
 from ssd_studio.services.projects import ProjectService, workspace_id_for
 
 ALLOW_LOCAL_DELEGATION = "allow_local_delegation"
+
+
+def team_requested(context: Mapping[str, object]) -> bool:
+    return context.get("agent_team") is True and "target_group" not in context
+
 
 CODEX_REVIEW_PROMPT = (
     "Perform the assigned read-only investigation, implementation proposal or review in {studio}. "
@@ -54,39 +59,88 @@ class ParallelReview(WorkspaceReview):
     tool_name: ClassVar[str] = "delegate_parallel"
 
 
+class ChainReview(WorkspaceReview):
+    tool_name: ClassVar[str] = "delegate_chain"
+
+
+# Pi's read-only roles, shared with the Claude SDK definitions.
+TeamRole = Literal["scout", "planner", "reviewer"]
+TEAM_ROLES: dict[TeamRole, str] = {
+    "scout": "Trace relevant files, symbols and callers. Return paths, lines and dependencies.",
+    "planner": "Check the findings against the files. Plan concrete changes, tests and risks.",
+    "reviewer": "Inspect files and callers independently. Report severity, path:line, trigger, "
+    "impact and fix. Identify any gaps in the available evidence.",
+}
 Objective = Annotated[str, Field(min_length=1, max_length=1200)]
+
+
+class TeamTask(BaseModel):
+    model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
+    agent: TeamRole
+    task: Objective
+
+    def instruction(self) -> str:
+        return f"{self.agent} · {self.task}\n\n{TEAM_ROLES[self.agent]}"
 
 
 class ParallelTasks(BaseModel):
     model_config = ConfigDict(extra="forbid", str_strip_whitespace=True)
-    tasks: list[Objective] = Field(min_length=2, max_length=MAX_PARALLEL_TASKS)
+    tasks: list[Objective | TeamTask] = Field(min_length=2, max_length=MAX_PARALLEL_TASKS)
 
 
-class ParallelDelegateTool(Tool[ParallelTasks]):
-    name = ParallelReview.tool_name
-    description = "Queue 2-8 read-only tasks here. Include paths. Results in order."
-    input_model = ParallelTasks
+class ChainTasks(BaseModel):
+    model_config = ConfigDict(extra="forbid")
+    chain: list[TeamTask] = Field(min_length=1, max_length=MAX_PARALLEL_TASKS)
+
+
+class _LocalTeamTool[Args: ParallelTasks | ChainTasks](Tool[Args]):
     capabilities = DelegateTaskTool.capabilities
     timeout = DelegateTaskTool.timeout
     prioritize_context = True
     retain_result = True
-    read_only = True
+    defer_loading = True
 
     def __init__(self, root: WorkspaceRoot) -> None:
         self._root = root
 
-    async def run(self, args: ParallelTasks, ctx: ToolContext) -> str:
+    async def run(self, args: Args, ctx: ToolContext) -> str:
         if ctx.delegate is None or "target_group" in ctx.run_client_context:
-            raise ToolError("Parallel delegation is unavailable for this run.")
-        if len(set(args.tasks)) != len(args.tasks):
-            raise ToolError("Provide distinct objectives.")
-        requests = tuple(ParallelReview(instruction=task, root=self._root) for task in args.tasks)
-        return await ctx.delegate(ctx.call_id, DelegationBatch(requests))
+            raise ToolError("Team delegation is unavailable for this run.")
+        if not team_requested(ctx.run_client_context) and (
+            isinstance(args, ChainTasks) or any(isinstance(t, TeamTask) for t in args.tasks)
+        ):
+            raise ToolError("Roles and chains require an explicit team request.")
+        if isinstance(args, ChainTasks):
+            steps = [item.instruction() for item in args.chain]
+            review = ChainReview
+        else:
+            steps = [item if isinstance(item, str) else item.instruction() for item in args.tasks]
+            if len(set(steps)) != len(steps):
+                raise ToolError("Provide distinct objectives.")
+            review = ParallelReview
+        requests = tuple(review(instruction=step, root=self._root) for step in steps)
+        return await ctx.delegate(
+            ctx.call_id, DelegationBatch(requests, chain=isinstance(args, ChainTasks))
+        )
 
 
-class LocalParallelDelegateTool(ParallelDelegateTool):
-    # Keep the schema out of unrelated turns on small-context models.
-    defer_loading = True
+class LocalParallelDelegateTool(_LocalTeamTool[ParallelTasks]):
+    name = ParallelReview.tool_name
+    description = (
+        "Run 2-8 independent read-only tasks as strings. Include paths. Results in order. "
+        "Use role objects only for explicit team requests."
+    )
+    input_model = ParallelTasks
+    read_only = True
+
+
+class LocalChainDelegateTool(_LocalTeamTool[ChainTasks]):
+    name = ChainReview.tool_name
+    description = (
+        "Explicit teams only. Run 1-8 read-only steps. Use {previous} for the prior summary. "
+        "Stops at first failure. Returns results of started steps in order."
+    )
+    input_model = ChainTasks
     read_only = True
 
 

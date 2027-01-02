@@ -666,6 +666,7 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
         assert params["config"]["agents.max_concurrent_threads_per_session"] == 3
         assert "spawn_agent" in params["developerInstructions"]
         assert "proactively use spawn_agent" in codex.teams[thread]["multi_agent_mode_hint_text"]
+        assert "Agent team for this request only" not in str(codex.turns[0][1])
         assert codex.turns[0][2]["effort"] == "high"
         updates = [e["subagent"] for e in stream.events if e["type"] == "subagent_updated"]
         assert [u["status"] for u in updates] == [
@@ -700,40 +701,38 @@ async def test_codex_concurrency_is_applied_per_thread_on_shared_client(
             assert codex.threads[-1][1]["config"][key] == limit
 
 
-async def test_parallel_codex_tasks_use_isolated_sol_sessions_and_reload_setting(
+async def test_codex_teams_use_only_native_parallelism_and_reload_setting(
     world: World, codex: FakeCodex
 ) -> None:
-    tasks = ["Investigate history", "Propose timeout changes", "Inspect file drop"]
-    codex.parent_calls = [("delegate_parallel", {"tasks": tasks})]
+    codex.native_tasks = ["Investigate history", "Propose timeout changes", "Inspect file drop"]
     async with running_studio(world, CODEX) as studio, studio.client() as client:
         base = f"/agent/{world.workspace_id}/codex"
         parent = await new_session(client, base)
         path = f"{base}/api/sessions/{parent}"
-        stream = studio.stream(path + "/messages", _message())
+        body = _message(content="@team Inspect files", client_context={"agent_team": True})
+        stream = studio.stream(path + "/messages", body)
         await asyncio.wait_for(stream.start(), 15)
         assert stream.events[-1]["type"] == "run_completed", stream.text
-        (result,) = [e for e in stream.events if e["type"] == "tool_call_completed"]
-        assert not result["is_error"], result
-        children = json.loads(result["content"])
-        assert len({c["child_session_id"] for c in children}) == len(tasks)
-        for task, child in zip(tasks, children, strict=True):
-            assert child["model_summary"] == REPORT
-            session = (await client.get(f"{base}/api/sessions/{child['child_session_id']}")).json()
-            assert session["messages"][0]["content"] == task
-            assert session["delegation"]["parent_call_id"] == result["call_id"]
-        assert len(codex.threads) == 4
-        for _, params in codex.threads[1:]:
-            assert "agents.max_concurrent_threads_per_session" not in params.get("config", {})
-            assert params["ephemeral"] and params["sandbox"] == "read-only"
-            assert params["model"] == SOL and params["dynamicTools"] == []
-        assert "delegate_parallel" in codex.threads[0][1]["developerInstructions"]
+        ((thread, params),) = codex.threads
+        hint = codex.teams[thread]["multi_agent_mode_hint_text"]
+        typed = str(codex.turns[0][1])
+        assert "Agent team for this request only" in typed
+        assert all(role in typed for role in ("scout", "planner", "worker", "reviewer"))
+        assert "wait_agent" in hint and "fork_turns=none" in hint
+        assert "delegate_parallel" not in params["developerInstructions"]
+        assert {"delegate_parallel", "delegate_chain"}.isdisjoint(
+            tool["name"] for tool in params["dynamicTools"]
+        )
+        codex.native_tasks = []
+        codex.parent_calls = [("terminal_list", {})]
         (world.data_dir / "providers.yaml").write_text(
             "auto_delegate: false\n" + CODEX, encoding="utf-8"
         )
         next_parent = await new_session(client, base)
         stream = studio.stream(f"{base}/api/sessions/{next_parent}/messages", _message())
         await asyncio.wait_for(stream.start(), 10)
-        assert len(codex.threads) == 5
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert len(codex.threads) == 2
         params = codex.threads[-1][1]
         assert codex.teams[codex.threads[-1][0]] is False
         assert "delegate_parallel" not in params["developerInstructions"]

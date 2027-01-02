@@ -62,8 +62,10 @@ def test_auto_delegation_is_default_and_can_be_disabled(
         assert (
             ("delegate_parallel" in prompt)
             == ("delegate_parallel" in names)
-            == (enabled and config != CLAUDE)
+            == (enabled and config == LOCAL)
         )
+        assert ("delegate_chain" in names) == (enabled and config == LOCAL)
+        assert "delegate_chain" not in prompt and "studio-scout" not in prompt
         assert "Always delegate code and pre-commit reviews" in prompt
         assert ("only on explicit request" in prompt) != enabled
 

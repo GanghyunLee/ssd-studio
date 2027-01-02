@@ -9,10 +9,57 @@ import { MODEL_CHANGE_KEY } from "../../state/providerModels";
 import { usePcTargets } from "../../state/selection";
 import { environmentFixture, jsonResponse, projectFixture, renderStudio, runtimeFixture, terminalFixture, workspaceFixture } from "../../test/harness";
 import { AgentChat, runOptionsStorageKey, WORKSPACE_RELOAD_DELAY_MS } from "./AgentChat";
+import { ReviewTargetProvider } from "./reviewTarget";
 
 const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude", available: true };
 const localProvider: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
+
+it("opts in only for the message with @team, including queued messages", async () => {
+  const user = userEvent.setup();
+  const first = eventStream(), second = eventStream();
+  const streams = [first, second];
+  const { calls } = renderStudio(
+    <ReviewTargetProvider onReveal={() => {}}>
+      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="live"
+        onSessionChange={() => {}} activeTerminal={null} />
+    </ReviewTargetProvider>,
+    { routes: {
+      "GET /api/studio/agent/models/local": { catalog: null, steering: true },
+      "GET /agent/w1/local/api/sessions/live": { id: "live", messages: [] },
+      "POST /agent/w1/local/api/sessions/live/messages": () => streams.shift()!.response(),
+    } },
+  );
+  const messages = () => calls.filter(({ path }) => path.endsWith("/messages"));
+  const input = screen.getByRole("textbox", { name: "메시지 입력" });
+  await waitFor(() => expect(input).toBeEnabled());
+  await user.type(input, "로그 분석");
+  await user.click(screen.getByRole("button", { name: "팀" }));
+  await user.click(screen.getByRole("button", { name: "조사 → 계획" }));
+  expect(messages()).toHaveLength(0);
+  await user.click(input);
+  await user.keyboard("{Enter}");
+  await waitFor(() => expect(messages()[0]?.body).toMatchObject({
+    content: expect.stringMatching(/^@team .*계획까지만.*\n\n로그 분석$/),
+    client_context: { agent_team: true, max_subagents: 3 },
+  }));
+  act(() => first.send({ type: "run_started", run_id: "r1", session_id: "live" }));
+  await user.type(input, "@team 새 요청{Enter}");
+  const cancel = await screen.findByRole("button", { name: "1번 예약 취소" });
+  expect(screen.queryByRole("button", { name: "끼어들기" })).toBeNull();
+  await user.click(cancel);
+  await user.type(input, "일반 요청에서 @team 언급{Enter}");
+  await screen.findByRole("button", { name: "1번 예약 취소" });
+  expect(screen.getByRole("button", { name: "끼어들기" })).toBeEnabled();
+  act(() => first.send({ type: "run_completed", run_id: "r1" }));
+  await waitFor(() => expect(messages()).toHaveLength(2));
+  expect(messages()[1]?.body).not.toHaveProperty("client_context.agent_team");
+  expect(messages()[1]?.body).toHaveProperty("client_context.max_subagents", 3);
+  act(() => {
+    second.send({ type: "run_started", run_id: "r2", session_id: "live" });
+    second.send({ type: "run_completed", run_id: "r2" });
+  });
+});
 
 it("blocks the previous Codex selection after another tab triggers a failed login check", async () => {
   const codex: AgentProvider = { id: "codex", label: "Codex", kind: "codex", available: true };
@@ -609,7 +656,7 @@ describe("AgentChat", () => {
     expect(screen.getByRole("time")).toHaveAttribute("datetime", new Date(created_at).toISOString());
   });
 
-  it("hides failed and stopped subagents in live updates and saved sessions", async () => {
+  it("groups same-turn subagents and retains failed and stopped workers", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/claude/api";
     const stream = eventStream();
@@ -655,7 +702,12 @@ describe("AgentChat", () => {
             { role: "assistant", id: "a2", content: "결과 정리", tool_calls: [] },
             { role: "user", id: "u2", content: "다른 작업을 해 줘" },
           ],
-          subagents: [failed, stopped, { ...local, model: "local-qa", instruction: "경계값을 검증해 줘" }, legacy],
+          subagents: [
+            { ...stopped, turn_id: "u1", start_order: 2 },
+            { ...failed, turn_id: "u1", start_order: 1 },
+            { ...local, model: "local-qa", instruction: "경계값을 검증해 줘" },
+            legacy,
+          ],
         },
         [`GET ${base}/sessions/child`]: {
           id: "child", created_at,
@@ -673,11 +725,19 @@ describe("AgentChat", () => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
         ...native, model: "claude-haiku-5-5", instruction: "  문서를 읽고\n누락된 항목을 정리해 줘\n",
       } });
+    });
+    // The next child can arrive before the browser dispatches the details toggle event.
+    fireEvent.click(await screen.findByText("맡기기"));
+    expect(screen.getByText("claude-haiku-5-5")).toBeVisible();
+    act(() => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: paused });
     });
-    const rows = await screen.findAllByText("맡기기");
+    const groupTitle = await screen.findByText("맡기기 2개");
+    const group = within(groupTitle.closest("details")!);
+    expect(group.getByRole("img", { name: "진행 중" })).toBeVisible();
+    expect(groupTitle.closest("details")).toHaveAttribute("open");
+    const rows = group.getAllByText("맡기기");
     expect(rows).toHaveLength(2);
-    expect(screen.queryByText(/맡기기 \d+개/)).toBeNull();
     expect(rows[0]?.closest("summary")).toHaveTextContent("문서 검토");
     expect(rows[1]?.closest("summary")).toHaveTextContent("별도 검토");
     expect(rows[0]?.closest(".alc-turn")).toHaveTextContent("문서를 확인해 줘");
@@ -687,7 +747,6 @@ describe("AgentChat", () => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: { ...native, label: null } });
     });
     const report = await screen.findByText("검토 중간 보고");
-    await user.click(rows[0]!);
     const worker = within(rows[0]!.closest("details")!);
     expect(worker.getByText("claude-haiku-5-5")).toBeVisible();
     expect(worker.getByText(/누락된 항목/).textContent).toBe("  문서를 읽고\n누락된 항목을 정리해 줘\n");
@@ -708,13 +767,15 @@ describe("AgentChat", () => {
     act(() => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: { ...failed, label: null } });
     });
-    await waitFor(() => expect(screen.getAllByText("맡기기")).toHaveLength(1));
-    expect(screen.queryByText("문서 검토")).not.toBeInTheDocument();
+    await waitFor(() => expect(rows[0]?.closest("summary")).toHaveTextContent("실패"));
+    expect(groupTitle.closest("summary")).toHaveTextContent("실패 1");
     expect(screen.getByText(/별도 검토/, { selector: ".alc-tools-names" })).toBeVisible();
     act(() => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: stopped });
     });
-    await waitFor(() => expect(screen.queryByText(/맡기기/)).not.toBeInTheDocument());
+    await waitFor(() => expect(rows[1]?.closest("summary")).toHaveTextContent("중단됨"));
+    expect(groupTitle.closest("summary")).toHaveTextContent("중단 1");
+    expect(group.queryByRole("img", { name: "진행 중" })).toBeNull();
     act(() => {
       const codex = { source: "codex", id: "unreported", status: "running" };
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
@@ -726,7 +787,8 @@ describe("AgentChat", () => {
       stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
     });
     expect(await screen.findByText("상태 미확인")).toBeVisible();
-    const codexRow = screen.getByText("맡기기").closest("details")!;
+    expect(groupTitle).toHaveTextContent("맡기기 3개");
+    const codexRow = screen.getByText(/\/root\/ui/, { selector: ".alc-tools-names" }).closest("details")!;
     expect(codexRow.querySelector("summary")).toHaveTextContent("/root/ui");
     await user.click(within(codexRow).getByText("맡기기"));
     expect(within(codexRow).getByText("gpt-6.2-sol")).toBeVisible();
@@ -739,9 +801,8 @@ describe("AgentChat", () => {
     const log = within(screen.getByRole("log", { name: "대화 내용" }));
     const originalTurn = (await log.findByText("검증을 맡겨 줘")).closest<HTMLElement>(".alc-turn")!;
     expect(screen.getByText("다른 작업을 해 줘").closest(".alc-turn")).not.toHaveTextContent("맡기기");
-    const savedSummary = within(originalTurn).getByText("맡기기").closest("summary")!;
-    expect(savedSummary).toHaveTextContent(/^맡기기 · 검증 모델$/);
-    expect(within(savedSummary).getByRole("img", { name: "완료" })).toHaveClass("alc-status--success");
+    const savedSummary = within(originalTurn).getByText("맡기기 3개").closest("summary")!;
+    expect(savedSummary).toHaveTextContent("완료 1 · 실패 1 · 중단 1");
     const tools = within(originalTurn).getAllByRole("button", { name: /도구 .*tool/ });
     expect(tools).toHaveLength(2);
     expect(tools[0]).toHaveTextContent("first_tool");
@@ -751,6 +812,13 @@ describe("AgentChat", () => {
     expect(savedSummary.closest("details")).not.toHaveAttribute("open");
     expect(savedSummary.closest(".alc-footer")).toBeNull();
     await user.click(savedSummary);
+    const savedMembers = within(savedSummary.closest("details")!).getAllByText("맡기기");
+    expect(savedMembers.map((member) => member.closest("summary")?.textContent)).toEqual([
+      "맡기기 · 검증 모델", "맡기기 · 문서 검토실패", "맡기기 · 별도 검토중단됨",
+    ]);
+    const savedWorker = savedMembers[0]!.closest("summary")!;
+    expect(within(savedWorker).getByRole("img", { name: "완료" })).toHaveClass("alc-status--success");
+    await user.click(savedWorker);
     expect(screen.getByText("local-qa")).toBeVisible();
     expect(screen.getByText("경계값을 검증해 줘")).toBeVisible();
     const legacyGroup = screen.getByText("이전 검토").closest("details")!;
@@ -759,8 +827,6 @@ describe("AgentChat", () => {
     expect(legacyGroup.querySelector(".ss-subagents__instruction")).toBeNull();
     expect(legacyGroup.closest(".alc-turn")).toBeNull();
     expect(legacyGroup.closest(".alc-messages")).not.toBeNull();
-    expect(screen.queryByText("문서 검토")).not.toBeInTheDocument();
-    expect(screen.queryByText("별도 검토")).not.toBeInTheDocument();
     await user.click(screen.getByRole("button", { name: "검증 모델 실행 기록 열기" }));
     const dialog = screen.getByRole("dialog", { name: "자식 실행 기록 · 검증 모델 · 완료" });
     expect(await within(dialog).findByText("검증 완료")).toBeInTheDocument();

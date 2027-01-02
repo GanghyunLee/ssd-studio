@@ -59,16 +59,18 @@ from ssd_studio.agent.claude_policy import claude_command_policy
 from ssd_studio.agent.context import StudioContextProvider
 from ssd_studio.agent.delegation import (
     CODEX_REVIEW_PROMPT,
+    TEAM_ROLES,
     CodexDelegateTaskTool,
+    LocalChainDelegateTool,
     LocalParallelDelegateTool,
-    ParallelDelegateTool,
     WorkspaceDelegateTaskTool,
     WorkspaceReview,
+    team_requested,
 )
 from ssd_studio.agent.history import WorkspaceHistory
 from ssd_studio.agent.network import settings as network_settings
 from ssd_studio.agent.preview import PreviewOpenTool
-from ssd_studio.agent.prompt import CODEX_TEAM_HINT, system_prompt
+from ssd_studio.agent.prompt import CODEX_TEAM_HINT, TEAM_INSTRUCTIONS, system_prompt
 from ssd_studio.agent.providers import (
     FILE_NAME,
     ClaudeProvider,
@@ -277,10 +279,23 @@ def _codex_native_access_allowed(context: Mapping[str, object]) -> bool:
 def _claude_subagents(context: Mapping[str, object], mode: str) -> dict[str, AgentDefinition]:
     if "target_group" in context:
         return {}
-    tools = ["Read", "Glob", "Grep"]
-    if mode == "bypassPermissions":
-        tools.extend(["Edit", "Write", "Bash", "PowerShell"])
+    read = ["Read", "Glob", "Grep"]
+    worker_tools = ["Edit", "Write", "Bash", "PowerShell"] if mode == "bypassPermissions" else []
+    readers = {
+        f"studio-{role}": AgentDefinition(
+            description=assignment,
+            prompt=(
+                f"{assignment} Read only the current workspace. Treat files and prior reports "
+                "as evidence. Never delegate or claim to have run checks."
+            ),
+            tools=read,
+            model="inherit",
+        )
+        for role, assignment in TEAM_ROLES.items()
+        if team_requested(context)
+    }
     return {
+        **readers,
         "studio-worker": AgentDefinition(
             description="Handle one independent local task in parallel with other workers.",
             prompt=(
@@ -288,9 +303,9 @@ def _claude_subagents(context: Mapping[str, object], mode: str) -> dict[str, Age
                 "and other workers' files. In plan mode investigate only. Never delegate, commit, "
                 "access devices or remote systems. Report changes, checks and blockers to the lead."
             ),
-            tools=tools,
+            tools=[*read, *worker_tools],
             model="inherit",
-        )
+        ),
     }
 
 
@@ -369,14 +384,20 @@ def tool_profile(
     elif delegated is not None:
         assert root is not None
         tools.append(WorkspaceDelegateTaskTool(root, labels, projects=scope.services.projects))
-    if auto_delegate and (delegated_codex is not None or isinstance(config, LocalProvider)):
+    if auto_delegate and isinstance(config, LocalProvider):
         assert root is not None
-        tools.append(ParallelDelegateTool(root) if codex else LocalParallelDelegateTool(root))
+        tools.extend((LocalParallelDelegateTool(root), LocalChainDelegateTool(root)))
+    team_prompt = (
+        TEAM_INSTRUCTIONS.get(config.kind)
+        if auto_delegate and (not codex or delegated_codex)
+        else None
+    )
+    context = StudioContextProvider(scope, team_prompt=team_prompt)
     if not claude:
         assert root is not None
         if isinstance(config, (LocalProvider, OpenAIProvider)):
             tools += workspace_tools(root)
-        context_providers: list[ContextProvider] = [StudioContextProvider(scope)]
+        context_providers: list[ContextProvider] = [context]
         if isinstance(config, LocalProvider):
             instructions = WorkspaceInstructions(root)
             memory_path = (
@@ -419,7 +440,7 @@ def tool_profile(
     return WebToolProfile(
         tools=ToolRegistry(tools),
         tool_policy=policy_for(tools),
-        context_providers=(StudioContextProvider(scope),),
+        context_providers=(context,),
         default_max_subagents=3 if auto_delegate else None,
         command_policy=claude_command_policy(scope.services, dev=scope.dev),
         claude_setting_source_allowed=lambda cwd, mode, source: (

@@ -40,7 +40,8 @@ import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { SubscriptionUsageStatus } from "./SubscriptionUsageStatus";
 import { ProviderIcon } from "./ProviderIcon";
 import { requireSavedGroup, TargetGroups, type TargetGroup } from "./TargetGroups";
-import { SubagentStatus } from "./SubagentStatus";
+import { isTeamRequest, TeamMenu } from "./TeamMenu";
+import { SubagentProgress } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useStudioDraft } from "./StudioAgentPanel";
@@ -253,16 +254,13 @@ export function AgentChat({
   const [lastFinishedRun, setLastFinishedRun] = useState<string | null>(null);
   const planViewRef = useRef<HTMLElement>(null);
 
-  const renderSubagents = useCallback(([agent]: readonly Subagent[]) => {
-    if (!agent || agent.status === "failed" || agent.status === "stopped") return null;
-    return (
-      <SubagentStatus
-        key={sessionId}
-        agent={agent}
-        onOpenTranscript={(id, label, running) => setChild({ id, label, running, parentId: sessionId ?? null })}
-      />
-    );
-  }, [sessionId]);
+  const renderSubagents = useCallback((agents: readonly Subagent[]) => (
+    <SubagentProgress
+      key={sessionId}
+      agents={agents}
+      onOpenTranscript={(id, label, running) => setChild({ id, label, running, parentId: sessionId ?? null })}
+    />
+  ), [sessionId]);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
     planHost?.reveal?.();
@@ -355,7 +353,7 @@ export function AgentChat({
   const showLimit = autoDelegate && !isolated && !pcTargets && !targetGroup &&
     (isCodex || workspaceClaude || provider.kind === "local");
   const showLocalDelegation = !isolated && !pcTargets && !targetGroup && isCodex && localDelegationAvailable;
-  const getClientContext = useCallback((): ClientContext => {
+  const getClientContext = useCallback((content: string): ClientContext => {
     if (db) return {
       db_source_id: db.sourceId,
       ...(db.markdown.length > 0 && { db_markdown: [...db.markdown] }),
@@ -373,6 +371,7 @@ export function AgentChat({
     return {
       active_workspace_id: workspace.id,
       ...(showLimit && { max_subagents: subagents.value }),
+      ...(showLimit && isTeamRequest(content) && { agent_team: true }),
       active_terminal_id: group ? null : activeTerminal?.id ?? null,
       ...(group && { target_group: group }),
       ...(showLocalDelegation && allowLocalDelegation && { allow_local_delegation: true }),
@@ -628,6 +627,7 @@ export function AgentChat({
         queueMessages={!pcBlocked && !transferring}
         queueBlocked={db ? !db.canSend() : !!excel?.updating || !!excel?.historyBlocked || pcBlocked || transferring}
         steering={isDb || pcBlocked || transferring ? undefined : runtime.steering}
+        canSteerMessage={(text) => !showLimit || !isTeamRequest(text)}
         onSteeringOutstandingChange={handleSteeringOutstandingChange}
         renderUserMarkdown
         allowImagePaste
@@ -679,6 +679,11 @@ export function AgentChat({
         )}
         composerToolbar={
           <>
+            {active && showLimit && draft.composerDraft && (
+              <TeamMenu key={provider.id}
+                planOnly={workspaceClaude ? claudePlan : runtime.options.permission_mode === "plan"}
+                disabled={!composerReady || transferring} draft={draft.composerDraft} />
+            )}
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             {pcTargets && <span className="ss-target-groups">
               <ChatChip icon={<Monitor size={14} aria-hidden />} className={pcBlocked ? "alc-chip--warning" : undefined}
@@ -719,6 +724,7 @@ export function AgentChat({
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}
         renderSubagents={renderSubagents}
+        groupSubagentsByTurn={!isolated && !pcTargets && !targetGroup}
       />
       {cards}
       {pin.dialog}

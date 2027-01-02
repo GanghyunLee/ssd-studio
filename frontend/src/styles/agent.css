@@ -388,6 +388,12 @@
   transform: rotate(90deg);
 }
 
+.ss-subagents__members {
+  display: grid;
+  gap: 2px;
+  padding: 4px;
+}
+
 .ss-subagents__row {
   display: flex;
   align-items: center;

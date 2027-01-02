@@ -274,6 +274,66 @@ async def test_local_parallel_tasks_use_the_selected_model_and_read_only_files(
         assert all(s["model"] == "selected-model" for s in saved)
 
 
+@pytest.mark.parametrize("mode", ["parallel", "chain", "chain_failure", "review"])
+async def test_local_team_role_handoffs_and_transcripts(world: World, mode: str) -> None:
+    sequential = mode != "parallel"
+    name = "delegate_chain" if sequential else "delegate_parallel"
+    steps = [
+        {"agent": "scout", "task": "Find parser"},
+        {"agent": "planner", "task": "Plan tests" + (" from {previous}" if sequential else "")},
+        {"agent": "reviewer", "task": "Check risks" + (" in {previous}" if sequential else "")},
+    ]
+
+    if mode == "review":
+        steps = [{"agent": "reviewer", "task": "Review changes"}]
+
+    def reply(model: str, messages: list[dict[str, Any]]) -> Response:
+        last = messages[-1]
+        if last["content"] == "@team Team request":
+            return _call(model, "ToolSearch", {"query": f"select:{name}"})
+        if last.get("tool_call_id") == "ToolSearch-call":
+            return _call(model, name, {"chain" if sequential else "tasks": steps})
+        if last["role"] == "user":
+            role = last["content"].split()[0]
+            if role == "planner" and mode == "chain_failure":
+                return Response(status_code=500)
+            return _completion(model, {"content": f"{role} report"})
+        return _completion(model, {"content": "Done"})
+
+    async with (
+        _model_server(world, reply=reply, context_window=65536) as requests,
+        running_studio(world, PROVIDERS) as studio,
+        studio.client() as client,
+    ):
+        base = f"/dev-agent/{world.workspace_id}/local"
+        path = f"{base}/api/sessions/{await new_session(client, base)}"
+        body = _user_message("local")
+        body["content"] = "@team Team request"
+        body["client_context"] = {"agent_team": True}
+        stream = studio.stream(path + "/messages", body)
+        await asyncio.wait_for(stream.start(), 15)
+        assert stream.events[-1]["type"] == "run_completed", stream.text
+        assert name in _wire_tools(requests[1])
+        assert "Agent team for this request only" in requests[0]["messages"][0]["content"]
+        results = json.loads(requests[-1]["messages"][-1]["content"])
+        expected = steps[:2] if mode == "chain_failure" else steps
+        assert len(results) == len(requests) - 3 == len(expected)
+        for child in requests[2:-1]:
+            assert child["model"] == "selected-model"
+            assert set(_wire_tools(child)) == {"fs_read", "fs_list", "fs_glob", "fs_grep"}
+        saved = {a["id"]: a for a in (await client.get(path)).json()["subagents"]}
+        for i, result in enumerate(results):
+            agent = saved[result["child_session_id"]]
+            role = steps[i]["agent"]
+            previous = steps[i - 1]["agent"] + " report" if i else ""
+            task = steps[i]["task"].replace("{previous}", previous)
+            assert agent["instruction"].startswith(f"{role} · {task}\n")
+            if mode == "chain_failure" and i == 1:
+                assert agent["status"] == result["run_status"] == "failed"
+            else:
+                assert result["model_summary"] == f"{role} report"
+
+
 async def test_local_model_change_keeps_session_and_replays_previous_turn(world: World) -> None:
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         return _completion(model, {"content": f"Reply from {model}"})

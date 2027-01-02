@@ -32,7 +32,7 @@ from ssd_studio.agent import command_policy as command_policy_module
 from ssd_studio.agent import tools as tools_module
 from ssd_studio.agent.capabilities import policy_for
 from ssd_studio.agent.context import StudioContextProvider
-from ssd_studio.agent.delegation import ParallelTasks
+from ssd_studio.agent.delegation import ChainTasks, ParallelTasks
 from ssd_studio.agent.hub import tool_profile
 from ssd_studio.agent.mount import STUDIO_PRINCIPAL
 from ssd_studio.agent.providers import ClaudeProvider, CodexProvider, LocalProvider, OpenAIProvider
@@ -322,7 +322,7 @@ async def test_workspace_edit_binds_preview_to_original(world: Any, tool_ctx: To
 
 def test_parallel_delegation_accepts_only_bounded_current_workspace_tasks() -> None:
     tasks = [str(i) for i in range(8)]
-    assert ParallelTasks(tasks=tasks).tasks == tasks
+    assert ParallelTasks.model_validate({"tasks": tasks}).tasks == tasks
     for args in (
         {"tasks": ["one"]},
         {"tasks": ["one", "  "]},
@@ -334,15 +334,18 @@ def test_parallel_delegation_accepts_only_bounded_current_workspace_tasks() -> N
             ParallelTasks.model_validate(args)
 
 
-@pytest.mark.parametrize("local", [True, False])
+def test_local_team_steps_reject_custom_roles_and_target_overrides() -> None:
+    step = {"agent": "scout", "task": "Inspect callers"}
+    for invalid in ({"agent": "worker"}, {"target": "remote"}, {"workspace": ".."}, {"task": " "}):
+        for schema, key in ((ParallelTasks, "tasks"), (ChainTasks, "chain")):
+            with pytest.raises(ValidationError):
+                schema.model_validate({key: [step, {**step, **invalid}]})
+
+
 async def test_parallel_delegation_blocks_target_groups_and_duplicate_work(
-    world: Any, tool_ctx: ToolContext, local: bool
+    world: Any, tool_ctx: ToolContext
 ) -> None:
-    config = (
-        LocalProvider(id="l", kind="local", config=Path("model.yaml"))
-        if local
-        else CodexProvider(id="c", kind="codex")
-    )
+    config = LocalProvider(id="l", kind="local", config=Path("model.yaml"))
     profile = tool_profile(config, world.scope, codex_delegation_available=True)
     tool = next(t for t in profile.tools.list() if t.name == "delegate_parallel")
     delegate = AsyncMock()
@@ -352,6 +355,20 @@ async def test_parallel_delegation_blocks_target_groups_and_duplicate_work(
     group = ctx.model_copy(update={"run_client_context": {"target_group": {}}})
     with pytest.raises(ToolError, match="unavailable"):
         await tool.run(tool.input_model(tasks=["task", "second"]), group)
+    chain = next(t for t in profile.tools.list() if t.name == "delegate_chain")
+    assert chain.is_read_only and tool.is_read_only
+    steps = [
+        {"agent": "scout", "task": "Find tests"},
+        {"agent": "planner", "task": "Plan {previous}"},
+    ]
+    for flag in (None, False, "true", 1):
+        ordinary = ctx.model_copy(update={"run_client_context": {"agent_team": flag}})
+        with pytest.raises(ToolError, match="explicit team"):
+            await tool.run(tool.input_model(tasks=steps), ordinary)
+        with pytest.raises(ToolError, match="explicit team"):
+            await chain.run(chain.input_model(chain=steps), ordinary)
+    with pytest.raises(ToolError, match="unavailable"):
+        await chain.run(chain.input_model(chain=steps), group)
     delegate.assert_not_awaited()
 
 
@@ -370,7 +387,7 @@ def test_codex_gets_studio_tools_and_distinct_delegation_profiles(world: Any) ->
         codex_delegation_available=True,
     )
     assert {tool.name for tool in codex.tools.list()} == (
-        {tool.name for tool in studio_tools(world.scope)} | {"delegate_task", "delegate_parallel"}
+        {tool.name for tool in studio_tools(world.scope)} | {"delegate_task"}
     )
     assert not any(tool.defer_loading for tool in codex.tools.list())
     assert [type(provider) for provider in codex.context_providers] == [StudioContextProvider]

@@ -89,12 +89,29 @@ _DEV_TOOLS: dict[ProviderKind, str] = {
 
 
 CODEX_TEAM_HINT = (
-    "As the lead agent, proactively use spawn_agent for independent work at task start. "
-    "Launch independent tasks together with fork_turns=none, a clear goal and disjoint "
-    "file ownership. Keep dependent work local. Use wait_agent to gather all results, "
-    "integrate and verify them before finishing. Respect user opt-outs and permissions. "
+    "As lead, proactively use spawn_agent for independent work. Use fork_turns=none. "
+    "Launch independent tasks together with clear goals and disjoint file ownership. "
+    "Use wait_agent, integrate and verify. Respect user opt-outs. "
     "As a subagent, stay within the assigned scope and do not delegate further."
 )
+
+
+TEAM_INSTRUCTIONS = {
+    "codex": (
+        "Use native spawn_agent with fork_turns=none and wait_agent. Assign roles: scout maps "
+        "code, planner proposes changes, worker edits, reviewer inspects independently."
+    ),
+    "claude": (
+        "Use native Agent. Use studio-scout, studio-planner and studio-reviewer for reading, "
+        "studio-worker for implementation outside plan mode."
+    ),
+    "local": (
+        "Use ToolSearch select:delegate_chain for 1-8 sequential steps with {previous}, "
+        "select:delegate_parallel for independent tasks. Use {agent, task} with scout, planner "
+        "or reviewer. For a single review use one reviewer step in delegate_chain. "
+        "Children only read files. Implement and verify yourself. Check each run_status."
+    ),
+}
 
 
 def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bool) -> str:
@@ -104,26 +121,24 @@ def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bo
         return "Delegate only on explicit request or for mandatory reviews."
     if kind == "local":
         return (
-            "Proactively delegate independent work first. ToolSearch select:delegate_parallel "
-            "for 2-8 parallel read-only tasks. Skip groups and opt-outs."
+            "Proactively delegate independent work. ToolSearch select:delegate_parallel "
+            "for 2-8 read-only tasks as strings. Skip simple tasks, groups and opt-outs."
         )
     if kind == "claude":
         method = (
             "Launch native subagents together via multiple Agent calls when the limit permits. "
-            "Use studio-worker for independent implementation tasks with disjoint files. "
-            "Plan mode is read-only. Collect results and verify the combined changes."
+            "Use studio-worker for disjoint tasks. Plan mode is read-only."
         )
     else:
         method = (
-            "As lead, prefer native spawn_agent for independent implementation tasks. "
-            "Assign disjoint files, wait for results and verify the combined changes. "
-            "Use `delegate_parallel` for 2-8 read-only investigations in this workspace. "
-            "Subagents must not delegate further."
+            "Use native spawn_agent for investigation and implementation, wait_agent for results. "
+            "Use a fresh read-only reviewer. Subagents must not delegate further."
         )
     return (
         "Proactively delegate independent work within the session concurrency limit. "
-        "Wait for native workers before host delegation. "
-        f"{method} Skip for simple or dependent work, target groups or user opt-out."
+        "Wait for native workers before host delegation. Verify the combined changes. "
+        f"{method} Skip automatic delegation for simple or dependent work, target groups "
+        "or user opt-out. Never carry a team workflow over from a previous request."
     )
 
 

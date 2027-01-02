@@ -3148,7 +3148,7 @@ async def test_mounted_claude_plan_and_retired_modes(
             path,
             {
                 "content": "plan only",
-                "client_context": {"max_subagents": 1},
+                "client_context": {"max_subagents": 1, "agent_team": True},
                 "options": {"model": "claude-haiku-5-5", "permission_mode": "plan"},
             },
         )
@@ -3161,14 +3161,22 @@ async def test_mounted_claude_plan_and_retired_modes(
         assert [launch.permission_mode for launch in launches] == ["plan"]
         assert launches[0].setting_sources == []
         assert launches[0].env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "1"
-        assert transport.agents["studio-worker"]["tools"] == ["Read", "Glob", "Grep"]
+        assert set(transport.agents) == {
+            "studio-worker",
+            "studio-scout",
+            "studio-planner",
+            "studio-reviewer",
+        }
+        assert all(a["tools"] == ["Read", "Glob", "Grep"] for a in transport.agents.values())
 
 
+@pytest.mark.parametrize("team", [False, True])
 @pytest.mark.parametrize("mount", ["dev-agent", "agent"])
 async def test_claude_review_survives_intermediate_result_and_is_saved(
     world: World,
     mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
     mount: str,
+    team: bool,
 ) -> None:
     transport, launches = mock_claude_sdk
     providers = "providers:\n  - {id: claude, kind: claude, auth: subscription}\n"
@@ -3177,7 +3185,11 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
         session = f"{base}/api/sessions/{await new_session(client, base)}"
         call = studio.stream(
             f"{session}/messages",
-            {"content": "Review the changes", "options": {"model": "claude-haiku-5-5"}},
+            {
+                "content": "Review the changes",
+                "options": {"model": "claude-haiku-5-5"},
+                "client_context": {"agent_team": True} if team else {},
+            },
         )
         state = {"type": "system", "subtype": "session_state_changed", "sdk_host_only": True}
         tasks = [
@@ -3222,6 +3234,13 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
         assert transport.controls == ["initialize"]
         assert launches[0].env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "3"
         worker = transport.agents["studio-worker"]
+        for role in ("studio-scout", "studio-planner", "studio-reviewer"):
+            assert (role in transport.agents) == team
+            if not team:
+                continue
+            assert role in str(launches[0].system_prompt)
+            assert transport.agents[role]["model"] == "inherit"
+            assert transport.agents[role]["tools"] == ["Read", "Glob", "Grep"]
         assert worker["model"] == "inherit"
         assert {"Read", "Edit", "Write", "Bash"} <= set(worker["tools"])
         assert "Agent" not in worker["tools"]

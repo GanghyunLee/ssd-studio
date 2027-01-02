@@ -3,6 +3,7 @@
 매 턴 현재 프로젝트, Workspace, 실행 환경, 터미널, 산출물을 모델에 알려 준다. agent-loom이 이 내용을
 "지시가 아닌 참고 데이터" 블록으로 감싸므로 여기에는 사실만 적는다. Claude Runtime은 시스템
 프롬프트와 이 블록을 합쳐 길이를 제한하므로 항목 수와 전체 길이를 묶어 둔다.
+명시적인 팀 요청의 고정 역할 지침은 런타임 참고 데이터와 분리한다.
 """
 
 from __future__ import annotations
@@ -11,9 +12,9 @@ import logging
 import platform
 from collections.abc import Callable, Sequence
 
-from agent_core import ContextItem, ContextRequest, ToolError
+from agent_core import ContextItem, ContextRequest, InstructionContextItem, ToolError
 
-from ssd_studio.agent.delegation import ALLOW_LOCAL_DELEGATION
+from ssd_studio.agent.delegation import ALLOW_LOCAL_DELEGATION, team_requested
 from ssd_studio.agent.groups import TargetGroup, selected_group
 from ssd_studio.agent.scope import WorkspaceScope, artifact_target, dev_path, one_line
 from ssd_studio.errors import NotFoundError, StudioError
@@ -28,8 +29,9 @@ _TRUNCATED = "\n… (truncated)"
 
 
 class StudioContextProvider:
-    def __init__(self, scope: WorkspaceScope) -> None:
+    def __init__(self, scope: WorkspaceScope, *, team_prompt: str | None = None) -> None:
         self._scope = scope
+        self._team_prompt = team_prompt
         self.name = "dev_studio" if scope.dev else SOURCE
         self._studio = "Dev Studio" if scope.dev else "SSD Studio"
 
@@ -87,9 +89,22 @@ class StudioContextProvider:
         content = "\n".join(lines)
         if len(content) > MAX_CONTEXT_CHARS:
             content = content[: MAX_CONTEXT_CHARS - len(_TRUNCATED)] + _TRUNCATED
-        return [
-            ContextItem(source=self.name, title=f"{self._studio} runtime context", content=content)
-        ]
+        runtime = ContextItem(
+            source=self.name, title=f"{self._studio} runtime context", content=content
+        )
+        if self._team_prompt and team_requested(request.client_context):
+            return [
+                InstructionContextItem(
+                    source=self.name,
+                    title="Agent team for this request only",
+                    content=(
+                        f"{self._team_prompt} Wait for each prerequisite and hand off findings "
+                        "and paths. Stop on failure or missing results. Report gaps to the user."
+                    ),
+                ),
+                runtime,
+            ]
+        return [runtime]
 
     async def _workspace_lines(self) -> list[str]:
         scope = self._scope
