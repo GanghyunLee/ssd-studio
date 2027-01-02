@@ -92,6 +92,7 @@ CODEX_TEAM_HINT = (
     "As lead, proactively use spawn_agent for independent work. Use fork_turns=none. "
     "Launch independent tasks together with clear goals and disjoint file ownership. "
     "Use wait_agent, integrate and verify. Respect user opt-outs. "
+    "Use a team workflow only when this request includes Studio's team instructions. "
     "As a subagent, stay within the assigned scope and do not delegate further."
 )
 
@@ -138,7 +139,8 @@ def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bo
         "Proactively delegate independent work within the session concurrency limit. "
         "Wait for native workers before host delegation. Verify the combined changes. "
         f"{method} Skip automatic delegation for simple or dependent work, target groups "
-        "or user opt-out. Never carry a team workflow over from a previous request."
+        "or user opt-out. Use a team workflow only when this request includes Studio's team "
+        "instructions. Never carry a team workflow over from a previous request."
     )
 
 

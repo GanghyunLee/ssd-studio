@@ -665,7 +665,9 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
         ((thread, params),) = codex.threads
         assert params["config"]["agents.max_concurrent_threads_per_session"] == 3
         assert "spawn_agent" in params["developerInstructions"]
-        assert "proactively use spawn_agent" in codex.teams[thread]["multi_agent_mode_hint_text"]
+        hint = codex.teams[thread]["multi_agent_mode_hint_text"]
+        assert "proactively use spawn_agent" in hint
+        assert "only when this request includes Studio's team instructions" in hint
         assert "Agent team for this request only" not in str(codex.turns[0][1])
         assert codex.turns[0][2]["effort"] == "high"
         updates = [e["subagent"] for e in stream.events if e["type"] == "subagent_updated"]

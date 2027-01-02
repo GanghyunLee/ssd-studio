@@ -40,7 +40,6 @@ import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { SubscriptionUsageStatus } from "./SubscriptionUsageStatus";
 import { ProviderIcon } from "./ProviderIcon";
 import { requireSavedGroup, TargetGroups, type TargetGroup } from "./TargetGroups";
-import { isTeamRequest, TeamMenu } from "./TeamMenu";
 import { SubagentProgress } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
@@ -53,6 +52,12 @@ import { useSubagentLimit } from "./SubagentLimit";
 import { runOptionsStorageKey, useAgentRuntime, useRuntimeActions } from "./useAgentRuntime";
 
 export { runOptionsStorageKey };
+
+function isTeamRequest(content: string) {
+  const request = content.trimStart();
+  return /^@team(?:\s|$)/.test(request) ||
+    /^(?:(?:에이전트 )?팀을 (?:구성해서|만들어서)|form an agent team to|create a team of agents to)\s+\S/i.test(request);
+}
 
 /** Tools that cannot change the repository. */
 const READ_ONLY_TOOL =
@@ -679,11 +684,6 @@ export function AgentChat({
         )}
         composerToolbar={
           <>
-            {active && showLimit && draft.composerDraft && (
-              <TeamMenu key={provider.id}
-                planOnly={workspaceClaude ? claudePlan : runtime.options.permission_mode === "plan"}
-                disabled={!composerReady || transferring} draft={draft.composerDraft} />
-            )}
             {active && provider.kind === "claude" && provider.available && <GatewayBudgetStatus />}
             {pcTargets && <span className="ss-target-groups">
               <ChatChip icon={<Monitor size={14} aria-hidden />} className={pcBlocked ? "alc-chip--warning" : undefined}

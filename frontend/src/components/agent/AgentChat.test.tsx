@@ -15,7 +15,12 @@ const provider: AgentProvider = { id: "claude", label: "Claude", kind: "claude",
 const localProvider: AgentProvider = { id: "local", label: "Local LLM", kind: "local", available: true };
 const png = "iVBORw0KGgoAAAANSUhEUgAAAAEAAAABCAQAAAC1HAwCAAAAC0lEQVR42mNk+A8AAQUBAScY42YAAAAASUVORK5CYII=";
 
-it("opts in only for the message with @team, including queued messages", async () => {
+it.each([
+  ["@team 로그 분석", "팀을 구성해서 새 요청 조사", "일반 요청에서 @team 언급"],
+  ["에이전트 팀을 구성해서 로그 분석", "팀을 만들어서 새 요청 조사", "팀을 구성하지 말고 혼자 분석해 줘"],
+  ["에이전트 팀을 만들어서 로그 분석", "Form an agent team to investigate", "\"팀을 구성해서 로그 분석\"을 번역해 주세요"],
+  ["Create a team of agents to inspect logs", "@team 새 요청", "Do not form an agent team to investigate"],
+])("applies team mode only to explicit requests, including queued messages (%s)", async (request, queued, ordinary) => {
   const user = userEvent.setup();
   const first = eventStream(), second = eventStream();
   const streams = [first, second];
@@ -33,25 +38,22 @@ it("opts in only for the message with @team, including queued messages", async (
   const messages = () => calls.filter(({ path }) => path.endsWith("/messages"));
   const input = screen.getByRole("textbox", { name: "메시지 입력" });
   await waitFor(() => expect(input).toBeEnabled());
-  await user.type(input, "로그 분석");
-  await user.click(screen.getByRole("button", { name: "팀" }));
-  await user.click(screen.getByRole("button", { name: "조사 → 계획" }));
-  expect(messages()).toHaveLength(0);
-  await user.click(input);
+  expect(screen.queryByRole("button", { name: "팀" })).toBeNull();
+  await user.type(input, request);
   fireEvent.keyDown(input, { key: "Enter", isComposing: true, keyCode: 229 });
   expect(messages()).toHaveLength(0);
-  expect((input as HTMLTextAreaElement).value).toContain("로그 분석");
+  expect((input as HTMLTextAreaElement).value).toBe(request);
   await user.keyboard("{Enter}");
   await waitFor(() => expect(messages()[0]?.body).toMatchObject({
-    content: expect.stringMatching(/^@team .*계획까지만.*\n\n로그 분석$/),
+    content: request,
     client_context: { agent_team: true, max_subagents: 3 },
   }));
   act(() => first.send({ type: "run_started", run_id: "r1", session_id: "live" }));
-  await user.type(input, "@team 새 요청{Enter}");
+  await user.type(input, `${queued}{Enter}`);
   const cancel = await screen.findByRole("button", { name: "1번 예약 취소" });
   expect(screen.queryByRole("button", { name: "끼어들기" })).toBeNull();
   await user.click(cancel);
-  await user.type(input, "일반 요청에서 @team 언급{Enter}");
+  await user.type(input, `${ordinary}{Enter}`);
   await screen.findByRole("button", { name: "1번 예약 취소" });
   expect(screen.getByRole("button", { name: "끼어들기" })).toBeEnabled();
   act(() => first.send({ type: "run_completed", run_id: "r1" }));
