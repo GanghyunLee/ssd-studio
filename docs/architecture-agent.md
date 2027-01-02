@@ -69,7 +69,9 @@
   - Local에서 도구 호출을 담은 응답이 출력 한도에 세 번 연속 잘리면 잘린 호출을 실행하지 않고 중단한다. 호출이 없는 출력 한도 종료는 재시도하지 않는다.
   - Runtime Context: `ContextProvider`가 매 턴 현재 호스트, 프로젝트, Workspace, 실행 환경, 터미널 목록(사용자가 보고 있는 터미널 표시), 산출물을 제공. 3,600자 이내로 자른다(Claude는 시스템 프롬프트와 Context를 합쳐 12,000자까지만 받는다)
 - 구현되지 않은 기능(VM 전원·그래픽 에이전트 제어, 장치 식별 기반 보호)은 프롬프트에서 사용 가능하다고 안내하지 않는다. `/bootstrap`의 `features`에 에이전트 전용 제한을 더해 "이 빌드에 없는 기능" 절을 만든다. 동결건조는 사용자 전용이다.
-- 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다. 압축은 도구를 실행하지 않고, 요약문은 세션 DB에 체크포인트로 저장된다. Codex도 같은 명령을 쓰며, 압축에 성공하면 다음 메시지부터 새 SDK 스레드에 요약을 전달한다.
+- 슬래시 명령: chat-ui 기본 명령 `/clear`(새 대화)·`/compact`(대화 요약, agent-loom `docs/architecture.md` 16장)를 그대로 쓴다. 입력창 안내에 `/ 명령`을 넣고, `AgentChat`은 `compact` 스트림도 메시지 스트림처럼 `trackStream`으로 감싸 패널 활동에 넣는다.
+  - Claude Code는 기존 세션의 `/compact`, Codex는 기존 스레드의 `thread/compact/start`를 사용한다. 재개할 수 없으면 별도 요약 요청을 보내지 않는다. 자동 압축 시점도 각 제공자가 결정한다.
+  - Local LLM은 OpenCode와 Pi의 방식에 따라 수동·자동 압축 모두 최근 이력을 보존하고 그 앞부분을 도구 없이 한 번 요약한다. SQLite에는 요약과 경계를 기록하며 화면의 원문은 유지한다.
 
 ### 병렬 작업과 전환
 

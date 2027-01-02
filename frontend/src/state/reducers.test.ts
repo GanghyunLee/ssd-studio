@@ -119,11 +119,12 @@ describe("selectionReducer", () => {
 
 describe("parsePreferences", () => {
   it("keeps valid values and defaults the rest", () => {
-    const valid = { theme: "light", terminalFontSize: 15, mouseGestures: false };
+    const valid = { theme: "light", terminalFontSize: 15, mouseGestures: false, completionNotifications: false };
     expect(parsePreferences(valid)).toEqual(valid);
-    expect(parsePreferences({ theme: "light", terminalFontSize: 15 })).toEqual({ ...valid, mouseGestures: true });
+    expect(parsePreferences({ theme: "light", terminalFontSize: 15 }))
+      .toEqual({ ...valid, mouseGestures: true, completionNotifications: true });
     expect(parsePreferences({ theme: "neon", terminalFontSize: 200, mouseGestures: "true" }))
-      .toEqual({ theme: "dark", terminalFontSize: 13, mouseGestures: true });
+      .toEqual({ theme: "dark", terminalFontSize: 13, mouseGestures: true, completionNotifications: true });
     expect(parsePreferences("x")).toBeNull();
   });
 });

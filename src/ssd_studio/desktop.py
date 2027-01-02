@@ -20,6 +20,7 @@ from urllib.parse import urlsplit
 from ssd_studio import __version__, taskbar
 from ssd_studio.display_recovery import DisplayRecovery
 from ssd_studio.services.paths import make_private_dir
+from ssd_studio.task_notification import TaskNotifications, parse_completions
 
 _LOG = logging.getLogger(__name__)
 _TITLE = f"SSD Studio v{__version__}"
@@ -198,6 +199,8 @@ class _DesktopWindow:
         self.controller: Any = None
         self.creation: Any = None
         self.recovery: DisplayRecovery | None = None
+        self.task_notifications: TaskNotifications | None = None
+        self.notification_revision = 0
         self.profile: Path
         self.rebuilding = False
         self.offer_rebuild = False
@@ -369,6 +372,7 @@ class _DesktopWindow:
         settings.IsWebMessageEnabled = True
         settings.AreHostObjectsAllowed = False
         core.WebMessageReceived += self.on_file_drop
+        core.WebMessageReceived += self.on_completions
         if self.controller is not None:
             settings.UserAgent = f"{settings.UserAgent} SSDStudioDesktop"
             self.recovery = DisplayRecovery(self, core)
@@ -389,6 +393,7 @@ class _DesktopWindow:
         core.Navigate(self.url)
 
     def dispose_view(self) -> None:
+        self.dispose_task_notifications()
         if self.recovery:
             # The budget and the user's preferences belong to the window.
             self.auto_recovery = self.recovery.enabled
@@ -468,8 +473,86 @@ class _DesktopWindow:
 
     def on_navigation(self, _sender: Any, args: Any) -> None:
         args.Cancel = not self.is_studio_origin(str(args.Uri))
+        if not args.Cancel:
+            self.dispose_task_notifications()
         if not args.Cancel and self.recovery:
             self.recovery.navigating()
+
+    def on_completions(self, core: Any, args: Any) -> None:
+        try:
+            if (
+                self.is_stopping()
+                or not self.is_studio_origin(str(args.Source))
+                or not self.is_studio_origin(str(core.Source))
+            ):
+                return
+            payload = parse_completions(args.TryGetWebMessageAsString())
+            if payload is None:
+                return
+            self.notification_revision, items = payload
+        except Exception:
+            return
+        try:
+            if items and self.task_notifications is None:
+                self.task_notifications = TaskNotifications(
+                    self.completion_action, self.completion_failed
+                )
+            if self.task_notifications is not None:
+                self.task_notifications.show(
+                    items, self.form.Handle.ToInt64(), getattr(self.form, "DeviceDpi", 96)
+                )
+        except Exception as exc:
+            _LOG.debug("Windows task notification unavailable (%s)", _error_details(exc))
+            shown = False
+        else:
+            shown = bool(items)
+        self.completion_status(core, shown)
+
+    def completion_failed(self) -> None:
+        if self.controller is not None and not self.is_stopping():
+            self.completion_status(self.controller.CoreWebView2, False)
+
+    def completion_status(self, core: Any, shown: bool) -> None:
+        try:
+            core.PostWebMessageAsJson(
+                json.dumps(
+                    {
+                        "type": "studio-completions-status",
+                        "revision": self.notification_revision,
+                        "shown": shown,
+                    }
+                )
+            )
+        except Exception as exc:
+            _LOG.debug("Windows task notification status failed (%s)", _error_details(exc))
+
+    def completion_action(self, action: str, item_id: int) -> None:
+        try:
+            if self.controller is None or self.is_stopping():
+                return
+            core = self.controller.CoreWebView2
+            if not self.is_studio_origin(str(core.Source)):
+                return
+            core.PostWebMessageAsJson(
+                json.dumps({"type": "studio-completion", "action": action, "id": item_id})
+            )
+            if action == "open":
+                if self.form.WindowState == self.forms.FormWindowState.Minimized:
+                    import win32con  # pyright: ignore[reportMissingImports]
+                    import win32gui  # pyright: ignore[reportMissingImports]
+
+                    win32gui.ShowWindow(self.form.Handle.ToInt64(), win32con.SW_RESTORE)
+                self.form.Activate()
+        except Exception as exc:
+            _LOG.debug("Windows task notification action failed (%s)", _error_details(exc))
+
+    def dispose_task_notifications(self) -> None:
+        popup, self.task_notifications = self.task_notifications, None
+        if popup is not None:
+            try:
+                popup.dispose()
+            except Exception as exc:
+                _LOG.debug("Windows notification cleanup failed (%s)", _error_details(exc))
 
     def on_file_drop(self, core: Any, args: Any) -> None:
         try:

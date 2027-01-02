@@ -204,7 +204,7 @@ ExecResult  { exit_code, stdout, stderr, duration_ms, timed_out, truncated }
 - 브라우저 열기:
   - Windows: URL을 그대로 `webbrowser.open`(ShellExecute)에 넘긴다. URL은 브라우저 명령줄에 남지만 다른 사용자의 프로세스 명령줄은 관리자만 읽을 수 있다.
   - POSIX: ps나 `/proc/<pid>/cmdline`으로 다른 사용자가 볼 수 없게 URL을 인수로 넘기지 않는다. 0700 임시 디렉터리에 0600 HTML 파일을 만들어 그 `file://` 경로만 넘기고, 그 파일이 부트스트랩 주소로 이동시킨다. 파일은 120초 뒤나 종료 시 지운다.
-- Windows 내장 창은 데이터 디렉터리의 전용 WebView2 프로필(`webview2/`)에서 같은 부트스트랩을 수행한다. 레이아웃과 선택 등 로컬 UI 설정은 이 프로필에 저장한다. 내장 창에 전달하는 부트스트랩 토큰은 첫 사용 즉시 무효화하고 주소를 콘솔·접속 로그·오류에 표시하지 않는다. 브라우저 대체 경로는 별도의 기존 브라우저 부트스트랩 주소를 사용한다. 최상위 탐색은 Studio origin으로 제한하고, Python 브리지와 WebView2의 호스트 객체를 비활성화한다. 웹 메시지는 [파일 드롭](architecture-distribution.md#파일-드롭)의 경로 확인에만 사용한다.
+- Windows 내장 창은 데이터 디렉터리의 전용 WebView2 프로필(`webview2/`)에서 같은 부트스트랩을 수행한다. 레이아웃과 선택 등 로컬 UI 설정은 이 프로필에 저장한다. 내장 창에 전달하는 부트스트랩 토큰은 첫 사용 즉시 무효화하고 주소를 콘솔·접속 로그·오류에 표시하지 않는다. 브라우저 대체 경로는 별도의 기존 브라우저 부트스트랩 주소를 사용한다. 최상위 탐색은 Studio origin으로 제한하고, Python 브리지와 WebView2의 호스트 객체를 비활성화한다. 웹 메시지는 [파일 드롭](architecture-distribution.md#파일-드롭)의 경로 확인과 작업 완료 알림에만 사용한다.
 - `/api/**`, `/agent/**`, `/excel-agent/**`와 모든 WebSocket은 쿠키, `Host`, `Origin`을 검증한다. 개발 서버도 같은 경로를 프록시한다. 다른 웹사이트가 로컬 터미널에 접속하는 것을 막기 위함이다.
 - 개발 모드(`--dev`)에서는 Vite(5173) origin을 추가로 허용한다.
 - `sds`는 실행 중인 서버의 `127.0.0.1:<port>` REST API에 별도 `Authorization: Bearer <token>`을 보낸다. 브라우저 사용자가 설정에서 발급하거나 폐기한다. 서버 메모리에 조회 토큰 하나를 두고 재발급·폐기·재시작 시 이전 토큰을 무효화한다. 발급 응답에서만 토큰과 실제 API 포트를 돌려준다. CLI에는 `SDS_TOKEN` 환경 변수 또는 숨김 입력으로 전달한다. Studio가 만드는 터미널·실행 프로세스의 환경에서 `SDS_TOKEN`을 제거한다.
@@ -292,9 +292,15 @@ DB와 Excel은 작업 대상을 선택하면 SSD와 같은 우선순위로 사�
 사용자가 고른 Provider를 우선하고, 처음에는 Codex를 우선한 뒤 목록 순서를 따른다.
 직접 조회는 중앙 작업 화면에서 수행한다.
 
-네 Studio에서 에이전트 요청이 성공하면 현재 창에 Studio 이름과 요청 제목을 담은 완료 알림을 표시한다.
-실행 상태가 완료된 시점에만 추가하고 기록 조회, 실패, 취소에는 추가하지 않는다. 알림은 창을 새로 고치거나
-닫기 전까지 개별 닫기 버튼으로 지운다. 시간 경과, 새 알림, 대화 이동으로 지우지 않으며 OS 알림은 사용하지 않는다.
+네 Studio에서 에이전트 요청이 성공하면 Studio 이름과 요청 제목을 담은 완료 알림을 표시한다.
+Windows 내장 창은 다른 앱 사용 중에도 화면 작업 영역 오른쪽 아래에 포커스를 가져오지 않는 최상위 창으로 표시한다.
+일반 브라우저에서는 브라우저 창 오른쪽 아래에 표시한다. 기록 조회, 실패, 취소에는 추가하지 않는다.
+X는 하나만 닫고 왼쪽의 알림 끄기는 모두 닫는다. 설정 → 일반의 작업 완료 알림과 같은
+`ssd-studio.preferences`의 `completionNotifications`(기본 켜짐)를 사용하며 꺼진 동안의 알림은 쌓지 않는다.
+시간 경과, 새 알림, 대화 이동으로 지우지 않으며 새로 고침과 창 종료 시 비운다.
+Studio origin에서만 WebView2에 `studio-completions:` 뒤에 `{revision,items}`를 JSON으로 보내 목록을 동기화한다. items는 최신순 `{id,heading,title}` 배열이다.
+내장 창은 `{type:"studio-completion",action:"open"|"dismiss"|"disable",id}`를 돌려주며 열기에서만 Studio를 활성화한다.
+목록 처리 결과는 `{type:"studio-completions-status",revision,shown:boolean}`으로 알린다. 최신 목록에 응답이 없거나 표시가 실패하면 창 안에 표시한다. 내장 알림이 떠 있어도 키보드로 창 안의 알림에 접근할 수 있다.
 알림 본문을 누르면 해당 Studio의 대화 패널을 펼친다. Dev·SSD는 프로젝트·Workspace·Provider·세션으로
 대화를 찾아 열며 워크트리로 복사가 끝나면 새 세션을 가리킨다. DB·Excel은 현재 대화가 바뀌었으면
 작업 대상과 권한을 바꾸지 않고 해당 Studio에서 완료된 세션을 읽기 전용으로 연다. DB·Excel은

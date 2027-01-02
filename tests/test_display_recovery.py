@@ -218,6 +218,7 @@ def test_failed_access_and_no_exception_body_in_log(view, caplog):
 def test_exit_requires_user_choice(view, kind):
     r, restart, step = view
     r.failed(None, event(kind))
+    r.shell.dispose_task_notifications.assert_called_once()
     step()
     r.show_dialog.assert_called_once()
     r.core.Reload.assert_not_called()

@@ -14,8 +14,105 @@ import uvicorn
 
 from ssd_studio import __main__ as entry
 from ssd_studio import desktop, taskbar, update_launcher
+from ssd_studio.task_notification import Completion, TaskNotifications
 
 BOOTSTRAP = "http://127.0.0.1:8765/_studio/bootstrap/desktop-test"
+
+
+def test_task_completions_require_both_studio_origins_and_valid_payload(monkeypatch) -> None:
+    shell = desktop._DesktopWindow(BOOTSTRAP, lambda: None, lambda: False, lambda: None)
+    shell.form = SimpleNamespace(Handle=SimpleNamespace(ToInt64=lambda: 42))
+    native = Mock()
+    create = Mock(return_value=native)
+    monkeypatch.setattr(desktop, "TaskNotifications", create)
+    core = SimpleNamespace(Source=BOOTSTRAP, PostWebMessageAsJson=Mock())
+    args = SimpleNamespace(
+        Source="https://example.com/",
+        TryGetWebMessageAsString=Mock(
+            return_value='studio-completions:{"revision":1,"items":'
+            '[{"id":1,"heading":"Done","title":"Chat"}]}'
+        ),
+    )
+    shell.on_completions(core, args)
+    args.Source = BOOTSTRAP
+    shell.on_completions(SimpleNamespace(Source="https://example.com/"), args)
+    create.assert_not_called()
+
+    shell.on_completions(core, args)
+    native.show.assert_called_once_with([Completion(1, "Done", "Chat")], 42, 96)
+    assert json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"] is True
+    args.TryGetWebMessageAsString.return_value = (
+        'studio-completions:{"revision":2,"items":[{"id":true}]}'
+    )
+    shell.on_completions(core, args)
+    native.show.assert_called_once()
+    args.TryGetWebMessageAsString.return_value = 'studio-completions:{"revision":3,"items":[]}'
+    shell.on_completions(core, args)
+    native.show.assert_called_with([], 42, 96)
+    native.show.side_effect = OSError("Could not create notification window")
+    args.TryGetWebMessageAsString.return_value = (
+        'studio-completions:{"revision":4,"items":[{"id":2,"heading":"Done","title":"Chat"}]}'
+    )
+    shell.on_completions(core, args)
+    assert json.loads(core.PostWebMessageAsJson.call_args.args[0]) == {
+        "type": "studio-completions-status",
+        "revision": 4,
+        "shown": False,
+    }
+
+    shell.controller = SimpleNamespace(CoreWebView2=core)
+    shell.completion_action("disable", 1)
+    assert json.loads(core.PostWebMessageAsJson.call_args.args[0]) == {
+        "type": "studio-completion",
+        "action": "disable",
+        "id": 1,
+    }
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows notification window")
+def test_native_completion_stack_scrolls_and_reports_actions(monkeypatch) -> None:
+    import win32api  # pyright: ignore[reportMissingImports]
+    import win32con  # pyright: ignore[reportMissingImports]
+    import win32gui  # pyright: ignore[reportMissingImports]
+
+    # Create real Win32 controls while keeping the popup hidden during tests.
+    position = Mock()
+    monkeypatch.setattr(win32gui, "SetWindowPos", position)
+    action = Mock()
+    failed = Mock()
+    native = TaskNotifications(action, failed)
+    items = [Completion(index, "Done", "Chat") for index in range(200, 0, -1)]
+    try:
+        native.show(items, win32gui.GetDesktopWindow(), 96)
+        assert position.call_args.args[1] == win32con.HWND_TOPMOST
+        assert position.call_args.args[-1] & win32con.SWP_NOACTIVATE
+        assert native.offset == 0
+        monitor = win32api.MonitorFromWindow(native.window, win32con.MONITOR_DEFAULTTONEAREST)
+        left, top, right, bottom = win32api.GetMonitorInfo(monitor)["Work"]
+        x, y, edge, base = win32gui.GetWindowRect(native.window)
+        assert left <= x < edge == right - native.scaled(12)
+        assert top <= y < base == bottom - native.scaled(12)
+        assert win32gui.GetWindowLong(native.window, win32con.GWL_EXSTYLE) & (
+            win32con.WS_EX_NOACTIVATE
+        )
+        native.scroll(win32con.SB_LINEDOWN)
+        assert native.offset == 1
+        for handle, value in native.controls.items():
+            if value[1] == 199:
+                native.window_proc(native.window, win32con.WM_COMMAND, 0, handle)
+        assert [call.args for call in action.call_args_list] == [
+            ("open", 199),
+            ("disable", 199),
+            ("dismiss", 199),
+        ]
+        with monkeypatch.context() as patch:
+            patch.setattr(native, "scroll", Mock(side_effect=OSError("failed to render")))
+            patch.setattr(win32gui, "DestroyWindow", Mock(side_effect=OSError("busy")))
+            native.window_proc(native.window, win32con.WM_VSCROLL, 0, 0)
+            failed.assert_called_once()
+            assert native.window and not win32gui.IsWindowVisible(native.window)
+    finally:
+        native.dispose()
 
 
 @pytest.mark.skipif(sys.platform != "win32", reason="Windows taskbar")
@@ -239,6 +336,17 @@ def test_file_drop_only_returns_native_paths_to_studio(tmp_path: Path) -> None:
     args.TryGetWebMessageAsString.return_value = paths[0]
     shell.on_file_drop(core, args)
     core.PostWebMessageAsJson.assert_not_called()
+
+
+def test_popup_cleanup_failure_cannot_prevent_webview_disposal() -> None:
+    shell = desktop._DesktopWindow(BOOTSTRAP, lambda: None, lambda: False, lambda: None)
+    popup = Mock()
+    popup.dispose.side_effect = OSError("window already gone")
+    shell.task_notifications = popup
+    shell.controller = controller = MagicMock()
+    shell.dispose_view()
+    controller.Close.assert_called_once()
+    assert shell.task_notifications is None
 
 
 def test_webview_initialization_error_preserves_only_safe_diagnostics() -> None:

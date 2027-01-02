@@ -43,6 +43,11 @@ export function GeneralSettings() {
       <section className="ss-settings-group">
         <h4 className="ss-settings-group__title">에이전트</h4>
         <label className="ss-check">
+          <input type="checkbox" checked={preferences.completionNotifications}
+            onChange={(event) => preferences.update({ completionNotifications: event.currentTarget.checked })} />
+          작업 완료 알림
+        </label>
+        <label className="ss-check">
           <input type="checkbox" checked={preferences.mouseGestures} aria-describedby={gestureHintId}
             onChange={(event) => preferences.update({ mouseGestures: event.currentTarget.checked })} />
           마우스 제스처

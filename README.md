@@ -137,7 +137,7 @@ uv run --group build python packaging/build_exe.py
 - Claude와 Codex는 소스 실행과 Windows 배포본 모두 실행 PC에 설치된 CLI를 쓴다. Windows 배포본에는 Python SDK만 들어 있다.
 - Claude는 `providers.yaml`의 `cli_path`, PATH의 `claude.exe`, `~\.local\bin\claude.exe` 순으로 찾는다. Windows에서는 네이티브 `claude.exe`가 필요하다. Studio를 실행한 사용자 환경에서 `claude auth status`로 로그인 상태를 확인할 수 있다.
 - [Opus 5.6과 Sonnet 5.6](https://code.claude.com/docs/en/model-config)을 사용하려면 Claude Code 2.1.354 이상과 해당 모델을 지원하는 계정이 필요하다. `claude --version`으로 버전을 확인하고, 업그레이드한 뒤 **설정 → 모델**에서 Claude 목록을 새로고침한다. 조직 설정이나 게이트웨이에 따라 선택할 수 있는 모델이 다르다.
-- Codex는 PATH의 `codex.exe` 또는 공식 npm 설치의 `codex.cmd`와 함께 설치된 `codex.exe`를 쓴다. 로그인 상태는 `codex login status`로 확인한다. `/compact`를 쓰려면 도구가 격리된 요약 스레드를 지원하는 CLI가 필요하다. Codex CLI 0.179.0은 이 프로토콜을 지원한다.
+- Codex는 PATH의 `codex.exe` 또는 공식 npm 설치의 `codex.cmd`와 함께 설치된 `codex.exe`를 쓴다. 로그인 상태는 `codex login status`로 확인한다. `/compact`는 Codex App Server의 `thread/compact/start`를 사용한다. Claude와 Codex는 현재 제공자로 재개할 수 있는 대화에서만 수동 압축을 실행한다.
 - WSL, Git Bash, OpenSSH 클라이언트는 exe에 들어 있지 않다. 실행 PC에 설치된 것을 탐지해 쓴다.
 - 서명하지 않은 실행 파일이므로 SmartScreen이나 백신이 처음 실행을 막을 수 있다.
 - 탐색기에서 콘솔 실행 파일을 열면 콘솔 창의 빠른 편집(QuickEdit)을 끈다. 주소가 표시되는 모드에서는 콘솔 메뉴의 편집 → 표시로 접속 주소를 복사할 수 있다.
@@ -183,6 +183,10 @@ providers:
 Local LLM은 설정 화면의 Provider 탭에서 "Local LLM 추가"로도 만든다(이름, 서버 종류 Ollama·llama.cpp·OpenAI 호환, 주소, 모델, 컨텍스트 길이, API 키 환경 변수 이름). `providers.yaml`은 그대로 두고 `<데이터 디렉터리>\local-llms\<id>.yaml`에 agent-loom Local LLM YAML이 하나씩 만들어지며, 같은 화면에서 YAML을 편집하거나 삭제한다(삭제해도 대화 기록은 남는다). `providers.yaml`의 `kind: local` 항목은 화면에 "providers.yaml에서 관리"로 보이고 화면에서는 고치지 않는다.
 
 Claude 채팅에서 일반과 모두 허용 사이의 변경은 실행 중인 대화에도 적용된다. 모두 허용으로 바꾸면 일반 명령 승인 대기가 해제된다. 시스템 디스크 등 강제 승인 대상은 계속 확인한다. 일반·모두 허용 모드에서 "로컬 모델 ‘실험실 Ollama’에게 이 파일 검토를 맡겨 줘"처럼 등록 이름이나 ID를 지정할 수 있다. "여러 로컬 모델에 같은 검토를 맡겨 비교해 줘"라고 요청하면 모델별로 위임할 수 있다. 승인 카드에서 대상과 전달 내용을 확인하면 지시와 참조가 자식 세션으로 넘어간다. 상세 기록은 부모 채팅의 **자식 실행 기록**에서 연다. Local 채팅에서는 같은 모델로 자식 작업을 분리할 수 있고, 다른 모델을 지목하는 Studio 위임은 등록된 Local LLM만 대상으로 한다.
+
+**작업 완료 알림**은 Windows 내장 창에서 다른 앱을 사용하는 동안에도 작업 표시줄 위 오른쪽에 나타난다. 본문을 누르면 해당 대화를 열고, X는 한 건만 닫는다. **알림 끄기**를 누르면 전체 알림이 꺼진다. **설정 → 일반 → 작업 완료 알림**에서 다시 켤 수 있다. 브라우저에서는 창 안에 표시한다.
+
+**대화 압축**은 입력창에서 `/compact`로 실행한다. Claude와 Codex의 자동 압축은 각 CLI가 관리한다. Codex에서 모델을 바꾸거나 이전 버전의 대화를 열었다면 현재 모델로 한 턴 진행한 뒤 압축한다. Local LLM은 설정한 컨텍스트 한도에 가까워지면 최근 대화를 남기고 앞부분을 요약한다. 원래 대화는 화면에 그대로 남는다.
 
 **독립 작업 자동 위임**은 SSD·Dev의 모든 프로젝트에서 기본으로 켜져 있다. Codex와 Claude의 리더가 서로 독립된 작업을 찾아 각 CLI의 서브에이전트에 동시에 맡기고, 결과를 모아 검증한다. 파일이 겹치지 않으면 구현도 분담한다. Codex는 네이티브 작업자에게 로컬 전체 권한을 허용하므로 신뢰하는 작업공간에서 사용한다. 별도의 읽기 전용 Sol 조사·리뷰도 지원한다. Local LLM은 선택한 모델로 한 번에 최대 8개까지 조사를 맡기며, 동시 실행 한도를 넘은 작업은 순서대로 대기한다. Local의 파일 편집과 검증은 리더가 담당한다. 실제 분담 여부는 모델의 판단과 도구 지원에 따라 달라지며 추가 호출 비용이 발생할 수 있다.
 

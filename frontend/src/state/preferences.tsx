@@ -17,9 +17,12 @@ export interface Preferences {
   theme: ThemePreference;
   terminalFontSize: number;
   mouseGestures: boolean;
+  completionNotifications: boolean;
 }
 
-export const DEFAULT_PREFERENCES: Preferences = { theme: "dark", terminalFontSize: 13, mouseGestures: true };
+export const DEFAULT_PREFERENCES: Preferences = {
+  theme: "dark", terminalFontSize: 13, mouseGestures: true, completionNotifications: true,
+};
 
 export function parsePreferences(value: unknown): Preferences | null {
   if (!isRecord(value)) return null;
@@ -31,7 +34,9 @@ export function parsePreferences(value: unknown): Preferences | null {
   const terminalFontSize =
     typeof size === "number" && size >= 9 && size <= 32 ? Math.round(size) : DEFAULT_PREFERENCES.terminalFontSize;
   const mouseGestures = typeof value.mouseGestures === "boolean" ? value.mouseGestures : DEFAULT_PREFERENCES.mouseGestures;
-  return { theme, terminalFontSize, mouseGestures };
+  const completionNotifications = typeof value.completionNotifications === "boolean"
+    ? value.completionNotifications : DEFAULT_PREFERENCES.completionNotifications;
+  return { theme, terminalFontSize, mouseGestures, completionNotifications };
 }
 
 interface PreferencesContextValue extends Preferences {

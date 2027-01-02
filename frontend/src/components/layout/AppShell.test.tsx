@@ -321,6 +321,53 @@ describe("AppShell", () => {
     expect(within(screen.getByRole("log")).getByText("계획 세워 줘")).toBeVisible();
   });
 
+  it("synchronizes desktop notifications and handles actions without a duplicate browser notice", async () => {
+    const user = userEvent.setup();
+    const webview = Object.assign(new EventTarget(), { postMessage: vi.fn() });
+    vi.spyOn(navigator, "userAgent", "get").mockReturnValue("Edge SSDStudioDesktop");
+    vi.stubGlobal("chrome", { webview });
+    const { startRun, send } = renderPlanRun();
+    await startRun(user);
+    await user.click(screen.getByRole("tab", { name: "SSD Studio" }));
+    act(() => send({ type: "run_completed", run_id: "r1" }));
+    const expected = [{ id: 1, heading: "Dev Studio · Claude 작업 완료", title: "계획 세워 줘" }];
+    const lastSnapshot = () => JSON.parse(webview.postMessage.mock.lastCall![0].slice("studio-completions:".length));
+    await waitFor(() => expect(lastSnapshot().items).toEqual(expected));
+    const status = (shown: boolean, revision = lastSnapshot().revision) => act(() => {
+      webview.dispatchEvent(new MessageEvent("message", { data: { type: "studio-completions-status", revision, shown } }));
+    });
+    const region = screen.getByRole("region", { name: "작업 완료 알림" });
+    status(true, lastSnapshot().revision - 1);
+    expect(region).not.toHaveAttribute("data-native");
+    status(false);
+    expect(screen.getByRole("button", { name: /Dev Studio · Claude 작업 완료/ })).toBeVisible();
+    status(true);
+    expect(region).toHaveAttribute("data-native");
+    const action = (name: string) => act(() => {
+      webview.dispatchEvent(new MessageEvent("message", { data: { type: "studio-completion", action: name, id: 1 } }));
+    });
+    action("open");
+    expect(screen.getByRole("tab", { name: "Dev Studio", selected: true })).toBeVisible();
+    action("disable");
+    expect(lastSnapshot().items).toEqual([]);
+    await user.click(screen.getByRole("button", { name: "설정" }));
+    const toggle = screen.getByRole("checkbox", { name: "작업 완료 알림" });
+    expect(toggle).not.toBeChecked();
+    await user.click(toggle);
+    expect(JSON.parse(localStorage.getItem("ssd-studio.preferences")!)).toMatchObject({ completionNotifications: true });
+    expect(lastSnapshot().items).toEqual([]);
+  });
+
+  it("removes browser notices and saves the notification preference", async () => {
+    const user = userEvent.setup();
+    const { startRun, send } = renderPlanRun();
+    await startRun(user);
+    act(() => send({ type: "run_completed", run_id: "r1" }));
+    await user.click(await screen.findByRole("button", { name: "작업 완료 알림 끄기" }));
+    expect(screen.getByRole("region", { name: "작업 완료 알림" })).toBeEmptyDOMElement();
+    expect(JSON.parse(localStorage.getItem("ssd-studio.preferences")!)).toMatchObject({ completionNotifications: false });
+  });
+
   it.each(["run_failed", "run_cancelled"])("skips completion notices on %s", async (type) => {
     const user = userEvent.setup();
     const { startRun, send } = renderPlanRun();

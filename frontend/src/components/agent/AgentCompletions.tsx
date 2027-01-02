@@ -1,6 +1,6 @@
 import { ChatPanel, createHttpAgentClient } from "@agent-loom/chat-ui";
-import { CircleCheck, X } from "lucide-react";
-import { createContext, useContext, useMemo, useRef, useState, type ReactNode } from "react";
+import { BellOff, CircleCheck, X } from "lucide-react";
+import { createContext, useContext, useEffect, useEffectEvent, useLayoutEffect, useMemo, useRef, useState, type ReactNode } from "react";
 import { usePreferences } from "../../state/preferences";
 import { useAgentFetch } from "./useAgentChatClient";
 import { IconButton } from "../ui/Button";
@@ -9,6 +9,15 @@ import { useNotify } from "../ui/Toasts";
 import "./AgentCompletions.css";
 
 const names = { dev: "Dev", ssd: "SSD", db: "DB", excel: "Excel" };
+
+interface DesktopView extends EventTarget {
+  postMessage(message: string): void;
+}
+
+function desktopView() {
+  const view = (window as Window & { chrome?: { webview?: DesktopView } }).chrome?.webview;
+  return navigator.userAgent.endsWith(" SSDStudioDesktop") && view?.postMessage ? view : undefined;
+}
 
 interface Conversation {
   studio: keyof typeof names;
@@ -21,6 +30,10 @@ interface Conversation {
 interface Completion extends Conversation {
   title: string;
   provider: string;
+}
+
+function heading(item: Completion) {
+  return `${names[item.studio]} Studio · ${item.provider} 작업 완료`;
 }
 
 interface Completions {
@@ -46,9 +59,20 @@ export function AgentCompletions({ children, reveal }: {
   const [record, setRecord] = useState<Completion | null>(null);
   const nextId = useRef(0);
   const notify = useNotify();
+  const { completionNotifications, update } = usePreferences();
+  const enabled = useRef(completionNotifications);
+  const [view, setView] = useState(desktopView);
+  const [nativeShown, setNativeShown] = useState(false);
+  const revision = useRef(0);
+  // Running streams hold the same API even when settings change.
+  useLayoutEffect(() => {
+    enabled.current = completionNotifications;
+    if (!completionNotifications) setItems([]);
+  }, [completionNotifications]);
   const api = useMemo<Completions>(() => ({
     openers: new Map(),
     add(item) {
+      if (!enabled.current) return;
       const id = ++nextId.current;
       setItems(previous => [{ ...item, id }, ...previous]);
     },
@@ -67,19 +91,66 @@ export function AgentCompletions({ children, reveal }: {
     }
   }
 
+  function dismiss(id: number) {
+    setItems(previous => previous.filter(entry => entry.id !== id));
+  }
+  function disable() {
+    update({ completionNotifications: false });
+  }
+  const onDesktopAction = useEffectEvent((event: Event) => {
+    const data = (event as MessageEvent).data;
+    if (data?.type === "studio-completions-status") {
+      if (data.revision === revision.current) setNativeShown(data.shown === true);
+      return;
+    }
+    if (data?.type !== "studio-completion") return;
+    const item = items.find(entry => entry.id === data.id);
+    if (!item) return;
+    if (data.action === "open") open(item);
+    if (data.action === "dismiss") dismiss(item.id);
+    if (data.action === "disable") disable();
+  });
+  useEffect(() => {
+    if (!view) return;
+    view.addEventListener("message", onDesktopAction);
+    return () => {
+      view.removeEventListener("message", onDesktopAction);
+      // Clear a previous native popup when a new payload fails or the shell unmounts.
+      try {
+        view.postMessage("studio-completions:" + JSON.stringify({ revision: ++revision.current, items: [] }));
+      } catch {
+        // A disconnected host clears the popup when it disposes the WebView.
+      }
+    };
+  }, [view]);
+  useEffect(() => {
+    if (!view) return;
+    const payload = {
+      revision: ++revision.current,
+      items: items.map(item => ({ id: item.id, heading: heading(item), title: item.title })),
+    };
+    setNativeShown(false);
+    try {
+      view.postMessage("studio-completions:" + JSON.stringify(payload));
+    } catch {
+      setView(undefined);
+    }
+  }, [view, items]);
+
   return (
     <Context.Provider value={api}>
       {children}
-      <div className="ss-completions" role="region" aria-label="작업 완료 알림" aria-live="polite">
+      <div className="ss-completions" data-native={nativeShown || undefined}
+        role="region" aria-label="작업 완료 알림" aria-live="polite">
         {items.map(item => (
           <div className="ss-completion" key={item.id}>
             <button type="button" className="ss-completion__open" onClick={() => open(item)} title={item.title}>
               <CircleCheck size={16} aria-hidden />
-              <strong>{names[item.studio]} Studio · {item.provider} 작업 완료</strong>
+              <strong>{heading(item)}</strong>
               <span>{item.title}</span>
             </button>
-            <IconButton size="sm" label="완료 알림 닫기" icon={<X size={14} aria-hidden />}
-              onClick={() => setItems(previous => previous.filter(entry => entry.id !== item.id))} />
+            <IconButton size="sm" label="작업 완료 알림 끄기" icon={<BellOff size={14} aria-hidden />} onClick={disable} />
+            <IconButton size="sm" label="완료 알림 닫기" icon={<X size={14} aria-hidden />} onClick={() => dismiss(item.id)} />
           </div>
         ))}
       </div>

@@ -171,6 +171,8 @@ class DisplayRecovery:
                 self.phase = "gpu"
                 self.started = now
         elif kind in ("BrowserProcessExited", "RenderProcessExited"):
+            # The page that handles popup actions can no longer receive them.
+            self.shell.dispose_task_notifications()
             self.reset()
             if self.exited != "BrowserProcessExited":
                 self.exited = kind
