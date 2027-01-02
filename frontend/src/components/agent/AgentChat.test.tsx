@@ -800,7 +800,87 @@ describe("AgentChat", () => {
     expect(screen.getByRole("time")).toHaveAttribute("datetime", new Date(created_at).toISOString());
   });
 
-  it("groups same-turn subagents and retains failed and stopped workers", async () => {
+  it("keeps five assignments before steering and two new ones after it, live and restored", async () => {
+    const user = userEvent.setup();
+    const codex: AgentProvider = { id: "codex", label: "Codex", kind: "codex", available: true };
+    const base = "/agent/w1/codex/api";
+    const stream = eventStream();
+    const created_at = "2026-12-21T00:00:00Z";
+    const followUp = { role: "user", id: "u2", content: "Claude와 Codex도 확인해 줘", steered: true, created_at };
+    const workers = Array.from({ length: 7 }, (_, i) => ({
+      source: "codex", id: `worker-${i}`, label: `작업 ${i + 1}`, status: "running",
+    }));
+    const update = (i: number, status = "running") => stream.send({
+      type: "subagent_updated", run_id: "r1", subagent: { ...workers[i], status },
+    });
+    function ChatSwitcher() {
+      const [sessionId, setSessionId] = useState("live");
+      return (
+        <>
+          <button onClick={() => setSessionId("saved")}>다시 열기</button>
+          <AgentChat workspace={workspaceFixture()} provider={codex} active sessionId={sessionId}
+            onSessionChange={() => {}} activeTerminal={null} />
+        </>
+      );
+    }
+    renderStudio(<ChatSwitcher />, {
+      routes: {
+        "GET /api/studio/agent/models/codex": { ...runtimeFixture("codex", "gpt-6.2-sol"), steering: true },
+        [`GET ${base}/runtime/subscription-usage`]: { weekly_used_percent: 0 },
+        [`GET ${base}/sessions/live`]: { id: "live", created_at, messages: [] },
+        [`POST ${base}/sessions/live/messages`]: () => stream.response(),
+        [`GET ${base}/sessions/saved`]: {
+          id: "saved", created_at,
+          messages: [{ role: "user", id: "u1", content: "안정성 확인" }, followUp],
+          subagents: workers.map((worker, i) => ({
+            ...worker, status: "completed", turn_id: "u1", start_order: i,
+            after_id: i < 5 ? null : "message:u2",
+          })).reverse(),
+        },
+      },
+    });
+    const composer = await screen.findByRole("textbox", { name: "메시지 입력" });
+    await waitFor(() => expect(composer).toBeEnabled());
+    await user.type(composer, "안정성 확인{Enter}");
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "live" });
+      for (let i = 0; i < 5; i++) update(i);
+      for (let i = 0; i < 4; i++) update(i, "completed");
+    });
+    await waitFor(() => expect(screen.getAllByText("맡기기")).toHaveLength(5));
+    expect(screen.getAllByRole("img", { name: "완료" })).toHaveLength(4);
+    const fifth = screen.getAllByText("맡기기")[4]!.closest("details")!;
+    expect(within(fifth).getByRole("img", { name: "실행 중" })).toBeVisible();
+    act(() => {
+      stream.send({ type: "run_steered", run_id: "r1", session_id: "live",
+        message: followUp, client_request_id: "steer-1" });
+      update(5);
+      update(6);
+    });
+    function checkOrder() {
+      const input = screen.getByText(followUp.content);
+      const rows = screen.getAllByText("맡기기");
+      expect(rows).toHaveLength(7);
+      expect(screen.queryByText(/맡기기 \d+개/)).toBeNull();
+      rows.forEach((row, i) => {
+        expect(row.closest("summary")).toHaveTextContent(workers[i]!.label);
+        expect(row).toBeVisible();
+        expect(Boolean(row.compareDocumentPosition(input) & Node.DOCUMENT_POSITION_FOLLOWING)).toBe(i < 5);
+      });
+    }
+    await waitFor(checkOrder);
+    act(() => {
+      for (const i of [6, 5, 4]) update(i, "completed");
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    expect(await within(fifth).findByRole("img", { name: "완료" })).toBeVisible();
+    checkOrder();
+    await user.click(screen.getByRole("button", { name: "다시 열기" }));
+    await waitFor(() => expect(fifth).not.toBeInTheDocument());
+    await waitFor(checkOrder);
+  });
+
+  it("shows individual same-turn subagents and retains failed and stopped workers", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/claude/api";
     const stream = eventStream();
@@ -847,8 +927,8 @@ describe("AgentChat", () => {
             { role: "user", id: "u2", content: "다른 작업을 해 줘" },
           ],
           subagents: [
-            { ...stopped, turn_id: "u1", start_order: 2 },
-            { ...failed, turn_id: "u1", start_order: 1 },
+            { ...stopped, turn_id: "u1", start_order: 2, after_id: "message:a2" },
+            { ...failed, turn_id: "u1", start_order: 1, after_id: "call:1:c2" },
             { ...local, model: "local-qa", instruction: "경계값을 검증해 줘" },
             legacy,
           ],
@@ -876,13 +956,10 @@ describe("AgentChat", () => {
     act(() => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: paused });
     });
-    const groupTitle = await screen.findByText("맡기기 2개");
-    const group = within(groupTitle.closest("details")!);
-    expect(group.getByRole("img", { name: "진행 중 2개" })).toBeVisible();
-    expect(groupTitle.closest("summary")).not.toHaveTextContent("진행 중");
-    expect(groupTitle.closest("details")).toHaveAttribute("open");
-    const rows = group.getAllByText("맡기기");
-    expect(rows).toHaveLength(2);
+    await waitFor(() => expect(screen.getAllByText("맡기기")).toHaveLength(2));
+    const rows = screen.getAllByText("맡기기");
+    expect(rows[0]?.closest("details")).toHaveAttribute("open");
+    expect(rows[1]?.closest("details")).not.toHaveAttribute("open");
     expect(rows[0]?.closest("summary")).toHaveTextContent("문서 검토");
     expect(rows[1]?.closest("summary")).toHaveTextContent("별도 검토");
     expect(rows[0]?.closest(".alc-turn")).toHaveTextContent("문서를 확인해 줘");
@@ -913,14 +990,11 @@ describe("AgentChat", () => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: { ...failed, label: null } });
     });
     await waitFor(() => expect(rows[0]?.closest("summary")).toHaveTextContent("실패"));
-    expect(groupTitle.closest("summary")).toHaveTextContent("실패 1");
     expect(screen.getByText(/별도 검토/, { selector: ".alc-tools-names" })).toBeVisible();
     act(() => {
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: stopped });
     });
     await waitFor(() => expect(rows[1]?.closest("summary")).toHaveTextContent("중단됨"));
-    expect(groupTitle.closest("summary")).toHaveTextContent("중단 1");
-    expect(group.queryByRole("img", { name: /^진행 중/ })).toBeNull();
     act(() => {
       const codex = { source: "codex", id: "unreported", status: "running" };
       stream.send({ type: "subagent_updated", run_id: "r1", subagent: {
@@ -932,9 +1006,10 @@ describe("AgentChat", () => {
       stream.send({ type: "run_completed", run_id: "r1", usage: { input_tokens: 0, output_tokens: 0 } });
     });
     expect(await screen.findByText("상태 미확인")).toBeVisible();
-    expect(groupTitle).toHaveTextContent("맡기기 3개");
+    expect(screen.getAllByText("맡기기")).toHaveLength(3);
     const codexRow = screen.getByText(/\/root\/ui/, { selector: ".alc-tools-names" }).closest("details")!;
     expect(codexRow.querySelector("summary")).toHaveTextContent("/root/ui");
+    expect(report.compareDocumentPosition(codexRow) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     await user.click(within(codexRow).getByText("맡기기"));
     expect(within(codexRow).getByText("gpt-6.2-sol")).toBeVisible();
     expect(within(codexRow).getByText(/추가 검토 <main>/)).toBeVisible();
@@ -946,18 +1021,19 @@ describe("AgentChat", () => {
     const log = within(screen.getByRole("log", { name: "대화 내용" }));
     const originalTurn = (await log.findByText("검증을 맡겨 줘")).closest<HTMLElement>(".alc-turn")!;
     expect(screen.getByText("다른 작업을 해 줘").closest(".alc-turn")).not.toHaveTextContent("맡기기");
-    const savedSummary = within(originalTurn).getByText("맡기기 3개").closest("summary")!;
-    expect(savedSummary).toHaveTextContent("완료 1 · 실패 1 · 중단 1");
+    const savedMembers = within(originalTurn).getAllByText("맡기기");
+    const savedSummary = savedMembers[0]!.closest("summary")!;
     const tools = within(originalTurn).getAllByRole("button", { name: /도구 .*tool/ });
-    expect(tools).toHaveLength(2);
+    expect(tools).toHaveLength(3);
     expect(tools[0]).toHaveTextContent("first_tool");
     expect(tools[1]).toHaveTextContent("second_tool");
+    expect(tools[2]).toHaveTextContent("third_tool");
     expect(tools[0]!.compareDocumentPosition(savedSummary) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(savedSummary.compareDocumentPosition(tools[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(savedSummary.closest("details")).not.toHaveAttribute("open");
     expect(savedSummary.closest(".alc-footer")).toBeNull();
-    await user.click(savedSummary);
-    const savedMembers = within(savedSummary.closest("details")!).getAllByText("맡기기");
+    expect(tools[1]!.compareDocumentPosition(savedMembers[1]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
+    expect(savedMembers[1]!.compareDocumentPosition(tools[2]!) & Node.DOCUMENT_POSITION_FOLLOWING).toBeTruthy();
     expect(savedMembers.map((member) => member.closest("summary")?.textContent)).toEqual([
       "맡기기 · 검증 모델", "맡기기 · 문서 검토실패", "맡기기 · 별도 검토중단됨",
     ]);

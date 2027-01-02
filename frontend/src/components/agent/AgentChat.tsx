@@ -41,7 +41,7 @@ import { GatewayBudgetStatus } from "./GatewayBudgetStatus";
 import { SubscriptionUsageStatus } from "./SubscriptionUsageStatus";
 import { ProviderIcon } from "./ProviderIcon";
 import { requireSavedGroup, TargetGroups, type TargetGroup } from "./TargetGroups";
-import { SubagentProgress } from "./SubagentStatus";
+import { SubagentStatus } from "./SubagentStatus";
 import { useArtifactProposal } from "./useArtifactProposal";
 import { usePinCommand } from "./usePinCommand";
 import { useStudioDraft } from "./StudioAgentPanel";
@@ -261,13 +261,13 @@ export function AgentChat({
   const [lastFinishedRun, setLastFinishedRun] = useState<string | null>(null);
   const planViewRef = useRef<HTMLElement>(null);
 
-  const renderSubagents = useCallback((agents: readonly Subagent[]) => (
-    <SubagentProgress
+  const renderSubagents = useCallback(([agent]: readonly Subagent[]) => agent ? (
+    <SubagentStatus
       key={sessionId}
-      agents={agents}
+      agent={agent}
       onOpenTranscript={(id, label, running) => setChild({ id, label, running, parentId: sessionId ?? null })}
     />
-  ), [sessionId]);
+  ) : null, [sessionId]);
 
   const openPlan = useCallback<PlanOpenHandler>((target, opener) => {
     planHost?.reveal?.();
@@ -760,7 +760,7 @@ export function AgentChat({
         onPlanRequestChange={planHost ? handlePlanRequestChange : undefined}
         onPermissionModeChange={handlePermissionModeChange}
         renderSubagents={renderSubagents}
-        groupSubagentsByTurn={!isolated && !pcTargets && !targetGroup}
+        groupSubagentsByTurn={false}
       />
       {cards}
       {pin.dialog}
