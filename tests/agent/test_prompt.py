@@ -57,6 +57,19 @@ def test_auto_delegation_is_default_and_can_be_disabled(
             auto_delegate=enabled,
         )
         names = {tool.name for tool in profile.tools.list()}
+        assert profile.codex_subagent_model_overrides == (enabled and config == CODEX)
+        hint = profile.codex_multi_agent_hint or ""
+        if config == CLAUDE or (config == CODEX and enabled):
+            rules = prompt if config == CLAUDE else hint
+            assert "unless the user explicitly requests or permits one in this message" in rules
+            assert "Apply it only to that task" in rules
+            assert "Report unavailability without substitution" in rules
+        if config == CLAUDE:
+            assert "Never fork for overrides" in prompt
+        if config == CODEX:
+            assert ("model=gpt-6.3-astra" in hint) == enabled
+            assert ("Never reuse an overridden worker for a different task" in hint) == enabled
+            assert "review with Sol only" in prompt
         assert ("Proactively delegate independent work" in prompt) == (enabled and config != LOCAL)
         assert ("Launch native subagents together" in prompt) == (enabled and config == CLAUDE)
         assert "delegate_parallel" not in prompt

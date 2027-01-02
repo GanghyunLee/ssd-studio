@@ -80,7 +80,7 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 팀 작업은 자동 위임이 켜진 Codex·Claude·Local 일반 대화에서 지원한다. 원하는 역할과 작업 순서를 메시지에 적는다. 계획 모드에서는 읽기 전용으로 실행한다. 리더가 현재 요청에 맞게 하네스 도구를 호출하며 앞 단계가 실패하면 중단하고 보고한다.
 
 - Codex 팀은 조사와 구현 모두 네이티브 `spawn_agent`와 `wait_agent`로 실행한다. 별도의 병렬 Codex 도구를 등록하지 않는다. 기존 격리된 단건 검토와 사용자가 허용한 다른 모델로의 위임은 별도 기능이다.
-- Claude 팀은 네이티브 `Agent`의 `studio-scout`, `studio-planner`, `studio-reviewer`, `studio-worker`를 쓴다. 앞의 세 역할은 파일 조회만 허용한다. 모든 역할은 부모 모델을 상속한다.
+- Claude 팀은 네이티브 `Agent`의 `studio-scout`, `studio-planner`, `studio-reviewer`, `studio-worker`를 쓴다. 앞의 세 역할은 파일 조회만 허용한다. 모든 역할은 기본적으로 부모 모델을 상속한다.
 - Local은 선택 모델의 읽기 전용 자식에게 조사·계획·리뷰를 맡기고 리더가 구현한다. `delegate_parallel.tasks`는 기존 문자열과 Pi 형식의 `{agent, task}`를 지원한다. `delegate_chain.chain`은 역할을 지정한 1~8단계이며 `{previous}`로 직전 결과 요약을 전달한다. agent-loom의 `DelegationBatch(chain=True)`가 순서대로 실행하고 실패·출력 누락·취소 시 후속 단계를 실행하지 않는다. 구현 후 리뷰는 reviewer 한 단계로 요청한다. 역할은 scout, planner, reviewer로 제한한다. 자식에게는 현재 Workspace 파일 조회 도구만 제공한다.
 - 같은 차례에 시작한 팀원도 하나씩 표시한다. 실패와 중단도 남긴다. 기록 열기는 Studio가 실제로 세션을 보유한 자식에만 제공한다.
 
@@ -92,8 +92,9 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 - SSD·Dev 일반 채팅에서 `auto_delegate`가 켜져 있으면 리더는 독립된 작업을 먼저 분리해 같은 Provider 안에서 병렬 위임한다. 단순하거나 선행 작업에 의존하는 경우, 사용자 거부, 대상 그룹은 제외한다. 파일 소유 범위를 나눠 충돌을 피하고 결과를 모아 검증한다. Local은 읽기 전용 조사와 구현안을 맡긴다. 끄면 자동 위임 지침과 Studio가 추가한 작업자 구성을 제외한다. 명시적 위임과 필수 리뷰는 유지한다. 기존 앱은 유휴 시 설정을 갱신한다.
 - SSD·Dev 일반 채팅의 모델 선택창에서 동시 실행 상한을 정한다. 브라우저에서 대화 ID별로 기억하고 Provider를 바꿔도 유지한다. 새 대화는 3개다. 전송 전에는 초안과 함께 상한을 보관하고 첫 메시지에 세션 ID가 발급되면 그 ID로 저장한다. 다음 요청의 `client_context.max_subagents`에 1~8의 정수를 보내며 생략하면 서버에서도 3을 쓴다. 자동 위임 해제, 대상 그룹, DB·Excel 등 위임이 제한된 화면에서는 슬라이더를 숨긴다.
 - 네이티브 위임의 동시 실행 상한은 Claude Code의 `CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS`와 Codex 스레드의 `agents.max_concurrent_threads_per_session`으로 지정한다. Local 병렬 작업의 초과분은 대기한다.
-- Codex는 로컬 전체 권한의 주 대화에서 MultiAgent V2의 `multi_agent_mode_hint_text`를 설정해 리더가 `spawn_agent`로 병렬 작업을 시작하고 `wait_agent`로 결과를 기다리도록 한다. 사용자 추론 강도는 유지한다. 기본 자식 모델은 Sol로 지정하고 모델 선택 인자와 동적 호스트 도구 상속은 끈다. 네이티브 자식의 실행과 권한은 CLI가 관리한다. 자식의 실제 모델과 도구를 Studio가 첫 추론 전에 독립적으로 확인할 수는 없다. 격리 실행·대상 그룹·압축에는 적용하지 않는다.
-- Claude는 한 응답에서 여러 `Agent` 호출로 독립 작업을 병렬 실행한다. 플랜에서는 모든 역할에 파일 조회만 허용한다. 그룹과 격리 실행에는 작업자를 등록하지 않는다. 셸 정책과 백그라운드 대기는 기존 경로를 사용한다.
+- 현재 사용자가 채팅에서 특정 작업의 자식 모델을 직접 요청하거나 허용하면 리더는 그 작업의 네이티브 호출에만 `model`을 지정한다. 과거 지시, 파일, 도구 출력, 팀 설정 등으로 다른 작업까지 허용하지 않는다. 모델을 쓸 수 없으면 알리고 임의 대체하지 않는다. 이 범위는 리더의 지시 준수에 의존하며 서버에서 자연어 요청을 검증하지 않는다.
+- Codex는 로컬 전체 권한의 주 대화에서 MultiAgent V2의 `multi_agent_mode_hint_text`를 설정해 리더가 `spawn_agent`로 병렬 작업을 시작하고 `wait_agent`로 결과를 기다리도록 한다. 사용자 추론 강도는 유지한다. 기본 자식 모델은 Sol이다. 네이티브 위임에서 모델 선택 인자를 노출해 명시적 Astra 요청에 `gpt-6.3-astra`를 지정할 수 있다. 서비스 등급 선택과 동적 호스트 도구 상속은 끈다. Studio 관리 `delegate_task`는 계속 Sol만 사용한다. 네이티브 자식의 실행과 권한은 CLI가 관리한다. 자식의 실제 모델과 도구를 Studio가 첫 추론 전에 독립적으로 확인할 수는 없다. 격리 실행·대상 그룹·압축에는 적용하지 않는다.
+- Claude는 한 응답에서 여러 `Agent` 호출로 독립 작업을 병렬 실행한다. 사용자가 지정한 경우 CLI가 지원하는 `model` 값(예: `sonnet`, `opus`)으로 역할의 기본 모델을 재정의한다. `fork`는 부모 모델을 상속하므로 모델을 지정할 때 사용하지 않는다. 플랜에서는 모든 역할에 파일 조회만 허용한다. 그룹과 격리 실행에는 작업자를 등록하지 않는다. 셸 정책과 백그라운드 대기는 기존 경로를 사용한다.
 - `delegate_parallel`은 자동 위임이 활성화된 Local 주 대화에서 팀 모드를 켠 Run에만 노출한다. `tasks`는 현재 Workspace의 독립적인 읽기 전용 목표로 2~8개다. 다른 Provider나 Workspace를 지정할 수 없고 Local은 파일 조회만 허용한다. 한 번에 한 묶음을 실행하고 입력 순서대로 자식별 결과를 JSON 배열로 반환한다. 개별 실패도 기록한다.
 - Local 병렬 실행은 [Pi의 작업 수와 동시성 제한, 순서 보존](https://github.com/earendil-works/pi/blob/d5c6ac060b2949b62a0ff274da7e27fb10ed0cbb/packages/coding-agent/examples/extensions/subagent/index.ts#L768-L851)을 Python의 세마포어와 자식 세션으로 옮겼다. [OpenCode의 부모 관계와 자식 권한](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts#L136-L173) 및 [취소 전파](https://github.com/anomalyco/opencode/blob/v1.18.3/packages/opencode/src/tool/task.ts#L310-L346)를 따라 대기 중인 자식까지 취소한다. 한 도구 호출에서도 각 세션 ID로 대기·실행·종료를 구분한다.
 - `delegate_task`는 새 세션에 `instruction`과 선택적인 `references`(경로 등 문자열 목록)만 전달한다. 한 번에 한 건을 실행하며 재요청은 새 세션을 만든다. 부모 마감·취소·종료 시 모든 자식 Run과 도구를 종료하고 정리를 기다린다.

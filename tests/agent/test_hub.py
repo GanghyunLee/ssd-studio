@@ -3172,7 +3172,7 @@ async def test_mounted_claude_plan_and_retired_modes(
 
 @pytest.mark.parametrize("team", [False, True])
 @pytest.mark.parametrize("mount", ["dev-agent", "agent"])
-async def test_claude_review_survives_intermediate_result_and_is_saved(
+async def test_claude_review_survives_intermediate_result_and_saves_reported_models(
     world: World,
     mock_claude_sdk: tuple[ClaudeSteeringTransport, list[ClaudeAgentOptions]],
     mount: str,
@@ -3186,7 +3186,7 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
         call = studio.stream(
             f"{session}/messages",
             {
-                "content": "Review the changes",
+                "content": "Use Opus only for review. Also inspect the changes.",
                 "options": {"model": "claude-haiku-5-5"},
                 "client_context": {"agent_team": True} if team else {},
             },
@@ -3208,6 +3208,7 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
                         "uuid": "start-" + task["task_id"],
                         "task_type": "local_agent",
                         "description": task["task_id"],
+                        "model": "opus" if task["task_id"] == "review" else "claude-haiku-5-5",
                     }
                 )
             transport.result([first["uuid"]])
@@ -3230,6 +3231,11 @@ async def test_claude_review_survives_intermediate_result_and_is_saved(
         ]
         saved = (await client.get(session)).raise_for_status().json()
         assert len(saved["subagents"]) == 2
+        assert {s["id"]: s["model"] for s in saved["subagents"]} == {
+            "review": "opus",
+            "inspect": "claude-haiku-5-5",
+        }
+        assert "only to that task" in str(launches[0].system_prompt)
         assert all(s["status"] == "completed" for s in saved["subagents"])
         assert transport.controls == ["initialize"]
         assert launches[0].env["CLAUDE_CODE_MAX_CONCURRENT_SUBAGENTS"] == "3"

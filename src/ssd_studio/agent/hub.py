@@ -399,11 +399,9 @@ def tool_profile(
                 LocalChainDelegateTool(root),
             )
         )
-    team_prompt = (
-        TEAM_INSTRUCTIONS.get(config.kind)
-        if auto_delegate and (not codex or delegated_codex)
-        else None
-    )
+    team_enabled = auto_delegate and (not codex or delegated_codex is not None)
+    native_codex = codex and team_enabled
+    team_prompt = TEAM_INSTRUCTIONS.get(config.kind) if team_enabled else None
     if isinstance(config, LocalProvider) and team_prompt:
         team_prompt += local_team_delegation(dev=scope.dev, local_targets=labels)
     context = StudioContextProvider(scope, team_prompt=team_prompt)
@@ -437,9 +435,8 @@ def tool_profile(
             delegated_codex=delegated_codex,
             codex_native_access_only=codex,
             codex_native_access_allowed=_codex_native_access_allowed if codex else None,
-            codex_multi_agent_hint=(
-                CODEX_TEAM_HINT if auto_delegate and delegated_codex is not None else None
-            ),
+            codex_multi_agent_hint=CODEX_TEAM_HINT if native_codex else None,
+            codex_subagent_model_overrides=native_codex,
             codex_max_native_calls="unlimited" if codex else None,
             codex_unlimited_tools=frozenset(tool.name for tool in tools) if codex else frozenset(),
         )

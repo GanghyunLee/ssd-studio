@@ -61,6 +61,7 @@ class FakeCodex:
         self.threads: list[tuple[str, dict[str, Any]]] = []
         self.teams: dict[str, Any] = {}
         self.native_tasks: list[str] = []
+        self.first_native_model = SOL
         self.turns: list[tuple[str, str, dict[str, Any]]] = []
         self.replies: dict[tuple[str, str], dict[str, Any]] = {}
         self.args: dict[str, Any] = {"instruction": OBJECTIVE, "references": ["review.log"]}
@@ -132,10 +133,9 @@ class FakeCodex:
             if team:
                 assert overrides["agents"]["default_subagent_model"] == SOL
                 assert team["enabled"] and team["wait_agent_enabled"]
-                assert (
-                    not team["disable_native_tools"]
-                    and not team["expose_spawn_agent_model_overrides"]
-                )
+                assert not team["disable_native_tools"]
+                assert team["expose_spawn_agent_model_overrides"]
+                assert not team["expose_spawn_agent_service_tier"]
             return SimpleNamespace(
                 thread=SimpleNamespace(id=thread, ephemeral=child and self.ephemeral),
                 approval_policy=AskForApproval.model_validate("never"),
@@ -186,7 +186,7 @@ class FakeCodex:
                                         "kind": "started",
                                         "agentThreadId": ids[0],
                                         "agentPath": "/root/ui",
-                                        "model": SOL,
+                                        "model": self.first_native_model,
                                     },
                                 }
                             ),
@@ -652,14 +652,19 @@ async def test_review_rejects_mixed_unregistered_and_escaping_paths(
 
 
 @pytest.mark.parametrize("mount", ["agent", "dev-agent"])
-async def test_codex_leader_can_spawn_and_wait_for_native_workers(
-    world: World, codex: FakeCodex, mount: str
+@pytest.mark.parametrize("worker_model", [SOL, ASTRA])
+async def test_codex_native_worker_config_and_reported_models(
+    world: World, codex: FakeCodex, mount: str, worker_model: str
 ) -> None:
     codex.native_tasks = ["Update history UI", "Adjust run timeout"]
+    codex.first_native_model = worker_model
     async with running_studio(world, CODEX) as studio, studio.client() as client:
         base = f"/{mount}/{world.workspace_id}/codex"
         path = f"{base}/api/sessions/{await new_session(client, base)}"
-        stream = studio.stream(path + "/messages", _message())
+        body = _message()
+        if worker_model == ASTRA:
+            body["content"] = "Use Astra only for the history UI. Also adjust the run timeout."
+        stream = studio.stream(path + "/messages", body)
         await asyncio.wait_for(stream.start(), 10)
         assert stream.events[-1]["type"] == "run_completed", stream.text
         ((thread, params),) = codex.threads
@@ -667,6 +672,8 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
         assert "spawn_agent" in params["developerInstructions"]
         hint = codex.teams[thread]["multi_agent_mode_hint_text"]
         assert "proactively use spawn_agent" in hint
+        assert "model=gpt-6.3-astra" in hint
+        assert codex.turns[0][2]["model"] == SOL
         assert "only when this request includes Studio's team instructions" in hint
         assert "Agent team for this request only" not in str(codex.turns[0][1])
         assert codex.turns[0][2]["effort"] == "high"
@@ -683,7 +690,10 @@ async def test_codex_leader_can_spawn_and_wait_for_native_workers(
             "/root/ui": "Update history UI",
             "Adjust run timeout": "Adjust run timeout",
         }
-        assert all(u["model"] == SOL for u in saved)
+        assert {u["label"]: u["model"] for u in saved} == {
+            "/root/ui": worker_model,
+            "Adjust run timeout": SOL,
+        }
         assert all(u["source"] == "codex" and u["status"] == "completed" for u in saved)
 
 

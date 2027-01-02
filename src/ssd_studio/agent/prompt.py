@@ -88,8 +88,16 @@ _DEV_TOOLS: dict[ProviderKind, str] = {
 }
 
 
+_SUBAGENT_MODEL_RULE = (
+    "Omit the subagent model unless the user explicitly requests or permits one in this message. "
+    "Apply it only to that task. Report unavailability without substitution."
+)
+
 CODEX_TEAM_HINT = (
     "As lead, proactively use spawn_agent for independent work. Use fork_turns=none. "
+    f"{_SUBAGENT_MODEL_RULE} "
+    "Sol is the default. For explicit Astra requests use spawn_agent with model=gpt-6.3-astra. "
+    "Never reuse an overridden worker for a different task. "
     "Launch independent tasks together with clear goals and disjoint file ownership. "
     "Use wait_agent, integrate and verify. Respect user opt-outs. "
     "Use a team workflow only when this request includes Studio's team instructions. "
@@ -139,7 +147,7 @@ def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bo
         return "Delegate only on explicit request or for mandatory reviews."
     if kind == "claude":
         method = (
-            "Launch native subagents together via multiple Agent calls when the limit permits. "
+            "Launch native subagents together via multiple Agent calls. "
             "Use studio-worker for disjoint tasks. Plan mode is read-only."
         )
     else:
@@ -148,11 +156,10 @@ def _automatic_delegation(kind: ProviderKind, enabled: bool, codex_available: bo
             "Use a fresh read-only reviewer. Subagents must not delegate further."
         )
     return (
-        "Proactively delegate independent work within the session concurrency limit. "
-        "Wait for native workers before host delegation. Verify the combined changes. "
-        f"{method} Skip automatic delegation for simple or dependent work, target groups "
-        "or user opt-out. Use a team workflow only when this request includes Studio's team "
-        "instructions. Never carry a team workflow over from a previous request."
+        "Proactively delegate independent work within the concurrency limit. "
+        "Wait for native workers before host delegation. Verify results. "
+        f"{method} Skip auto-delegation for simple or dependent work, target groups or opt-outs. "
+        "Teams require Studio's team instructions in this request."
     )
 
 
@@ -174,7 +181,7 @@ def system_prompt(
     if kind == "codex" and codex_delegation_available:
         delegation = (
             "Use `delegate_task` without `target` for read-only Studio Codex investigation or "
-            "review. This option is unavailable for target groups. "
+            "review with Sol only. This option is unavailable for target groups. "
             "Never copy chat history, logs, or tool output."
         )
     if kind in ("claude", "codex") and local_targets:
@@ -204,6 +211,11 @@ def system_prompt(
             "set `workspace` to its absolute root."
         )
     automatic = _automatic_delegation(kind, auto_delegate, codex_delegation_available)
+    if kind == "claude":
+        automatic += (
+            f" {_SUBAGENT_MODEL_RULE} "
+            "Use Agent model aliases (e.g. opus). Never fork for overrides."
+        )
     delegation = "\n\n".join(filter(None, (automatic, delegation)))
     host = "mcp__host__" if kind == "claude" else ""
     if dev:
