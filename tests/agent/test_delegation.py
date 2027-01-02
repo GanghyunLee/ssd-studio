@@ -278,8 +278,8 @@ async def test_local_model_change_keeps_session_and_replays_previous_turn(world:
     def reply(model: str, messages: list[dict[str, Any]]) -> Response:
         return _completion(model, {"content": f"Reply from {model}"})
 
-    # Leave room for the full turn history so this test exercises model switching.
-    context_window = 32768
+    # Keep the Studio prompt, tools and previous turn below the early compaction threshold.
+    context_window = 65536
     async with (
         _model_server(
             world, model_id="default-model", context_window=context_window, reply=reply
