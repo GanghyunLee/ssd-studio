@@ -2,7 +2,7 @@
 
 .ss-terminals {
   --ss-agent-banner-height: 36px;
-  --ss-pc-width: clamp(152px, 23%, 200px);
+  --ss-pc-width: clamp(152px, 20%, 200px);
 
   position: relative;
   container-type: inline-size;
@@ -199,7 +199,7 @@
   flex: none;
   width: 14px;
   height: 14px;
-  margin: 0 6px;
+  margin: 0 4px;
   accent-color: var(--ss-accent);
   color: var(--ss-text-muted);
 }
@@ -208,7 +208,7 @@
   display: grid;
   grid-template-columns: minmax(0, 1fr) auto;
   align-items: center;
-  gap: 2px 6px;
+  gap: 2px 4px;
   flex: 1;
   min-width: 0;
   border: 0;
@@ -230,9 +230,14 @@
   color: var(--ss-accent);
 }
 
+.ss-pcs__row button > .ss-truncate {
+  white-space: normal;
+  overflow-wrap: anywhere;
+}
+
 .ss-pcs__count {
-  min-width: 20px;
-  padding: 0 5px;
+  min-width: 14px;
+  padding: 0 2px;
   color: var(--ss-text-muted);
   text-align: center;
   font-variant-numeric: tabular-nums;
@@ -274,6 +279,60 @@
 
 .ss-pcs__selection > [role="alert"] {
   color: var(--ss-warning);
+}
+
+/* At high zoom, put the PC list above the output instead of squeezing the PTY. */
+@container (width < 620px) {
+  .ss-terminals[data-pc] > :is(.ss-tabs, .ss-terminal-stack, .ss-terminal-dock) {
+    margin-left: 0;
+  }
+
+  .ss-pcs {
+    position: static;
+    flex: none;
+    width: auto;
+    max-height: min(42%, 210px);
+    display: grid;
+    grid-template-columns: 1fr auto auto;
+    grid-template-rows: auto minmax(54px, 1fr) auto;
+    border-right: 0;
+    border-bottom: 1px solid var(--ss-border);
+  }
+
+  .ss-pcs__header {
+    border: 0;
+  }
+
+  .ss-pcs__dashboard {
+    align-self: center;
+    margin: 0;
+  }
+
+  .ss-pcs__list {
+    display: grid;
+    grid-template-columns: repeat(auto-fit, minmax(158px, 1fr));
+    align-content: start;
+    min-height: 0;
+  }
+
+  .ss-pcs__list,
+  .ss-pcs__selection {
+    grid-column: 1 / -1;
+  }
+
+  .ss-pcs__selection {
+    flex-flow: row wrap;
+    align-items: center;
+    padding-block: 3px;
+  }
+
+  .ss-pcs__selection > span {
+    flex: 1 1 160px;
+  }
+
+  .ss-pcs__row button {
+    padding-block: 3px;
+  }
 }
 
 .ss-terminals[data-pc] .ss-empty__description {
@@ -509,6 +568,8 @@
   position: relative;
   flex: 1;
   min-height: 0;
+  /* xterm keeps its last measured size while the dock is maximized. */
+  overflow: clip;
   background: var(--ss-terminal-bg);
 }
 
@@ -881,7 +942,7 @@
   display: inline-flex;
   align-items: center;
   gap: 5px;
-  padding: 7px 6px;
+  padding: 5px 6px;
   border: 0;
   background: transparent;
   color: var(--ss-text-muted);
@@ -919,6 +980,20 @@
 
 .ss-terminal-dock__body > .ss-test-devices > .ss-test-devices {
   padding: 0;
+}
+
+.ss-terminal-disk-target {
+  display: flex;
+  flex-wrap: wrap;
+  align-items: baseline;
+  gap: 4px 8px;
+  padding-bottom: 6px;
+  border-bottom: 1px solid var(--ss-border);
+  overflow-wrap: anywhere;
+}
+
+.ss-terminal-disk-target code {
+  color: var(--ss-text-muted);
 }
 
 .ss-vm-dock__header {
@@ -982,6 +1057,11 @@
 
 .ss-vm-dock__row {
   align-items: center;
+}
+
+.ss-vm-dock__power {
+  padding-top: 6px;
+  border-top: 1px solid var(--ss-border);
 }
 
 .ss-vm-dock__target {

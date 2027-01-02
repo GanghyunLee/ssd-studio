@@ -101,8 +101,8 @@
 }
 
 .ss-icon-button--sm {
-  width: 22px;
-  height: 22px;
+  width: var(--ss-control-h-sm);
+  height: var(--ss-control-h-sm);
   border-radius: var(--ss-radius-sm);
 }
 
@@ -215,7 +215,8 @@
 
 .ss-field__hint,
 .ss-field__error {
-  font-size: var(--ss-text-xs);
+  overflow-wrap: anywhere;
+  font-size: var(--ss-text-sm);
   line-height: 1.4;
 }
 
@@ -268,8 +269,8 @@
   gap: 3px;
   height: 18px;
   padding: 0 6px;
-  border-radius: 9px;
-  font-size: var(--ss-text-2xs);
+  border-radius: var(--ss-radius-sm);
+  font-size: var(--ss-text-xs);
   font-weight: 600;
   letter-spacing: 0.02em;
   line-height: 1;
@@ -384,7 +385,13 @@
 }
 
 .ss-empty--compact {
+  gap: var(--ss-space-1);
   padding: var(--ss-space-3);
+}
+
+.ss-empty--compact .ss-empty__title {
+  font-size: var(--ss-text-md);
+  font-weight: 500;
 }
 
 .ss-empty__icon {
@@ -523,10 +530,12 @@
 .ss-menu {
   position: fixed;
   z-index: 120;
+  width: max-content;
   min-width: min(220px, 100vw - 16px);
   max-width: min(360px, 100vw - 16px);
   overflow-wrap: anywhere;
   max-height: min(480px, 80vh);
+  overscroll-behavior: contain;
   padding: 4px;
   overflow: auto;
   border: 1px solid var(--ss-border-strong);
@@ -664,8 +673,9 @@
 .ss-toast__close {
   display: inline-grid;
   place-items: center;
-  width: 20px;
-  height: 20px;
+  width: var(--ss-control-h-sm);
+  height: var(--ss-control-h-sm);
+  padding: 0;
   border: 0;
   border-radius: var(--ss-radius-sm);
   background: transparent;

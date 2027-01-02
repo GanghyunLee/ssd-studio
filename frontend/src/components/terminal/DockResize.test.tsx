@@ -2,10 +2,11 @@ import { cleanup, fireEvent, render, screen } from "@testing-library/react";
 import { afterEach, beforeEach, describe, expect, it, vi } from "vitest";
 import { useDockResize } from "./DockResize";
 
-function Dock() {
+function Dock({ pcList = false }: { pcList?: boolean }) {
   const { style, handle, buttons, collapsed, expand } = useDockResize();
   return <div>
     <div className="ss-tabs"><button onClick={expand}>디스크</button></div>
+    {pcList && <nav className="ss-pcs" style={{ position: "static" }} />}
     <section aria-label="하단 패널" style={style}>
       {handle}
       <header>{buttons}</header>
@@ -50,6 +51,12 @@ describe("useDockResize", () => {
     expect(dock.style.flexBasis).toBe("170px");
     fireEvent.keyDown(separator, { key: "End" });
     expect(dock.style.flexBasis).toBe("380px");
+  });
+
+  it("reserves space for the PC list above the terminal at high zoom", () => {
+    render(<Dock pcList />);
+    fireEvent.click(screen.getByRole("button", { name: "하단 패널 최대화" }));
+    expect(screen.getByRole("region", { name: "하단 패널" }).style.flexBasis).toBe("350px");
   });
 
   it("keeps the terminal visible during pointer resizing and clears capture", () => {

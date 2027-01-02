@@ -120,7 +120,7 @@ export const ExcelTable = memo(function ExcelTable({ result, loadPage }: { resul
       {clipboard.cancel && <button type="button" className="excel-result-insert" onClick={clipboard.cancel}>복사 취소</button>}
       <span role={clipboard.error ? "alert" : "status"}>{clipboard.message || (selected ?
         `${count.format(selected.bottom - selected.top + 1)}행 × ${count.format(selected.right - selected.left + 1)}열 선택`
-        : "셀을 드래그한 뒤 Ctrl+C")}</span>
+        : total > 0 ? "셀을 드래그해 선택 · Ctrl+C로 복사" : "")}</span>
     </div>
     {showControls && (
       <div className="excel-pages" role="group" aria-label="표 보기 설정">
@@ -165,7 +165,7 @@ export const ExcelTable = memo(function ExcelTable({ result, loadPage }: { resul
         </>}
       </div>
     )}
-    {!pageable && total < result.total && (
+    {total < result.total && (
       <p className="excel-result-note">전체 {count.format(result.total)}행 중 처음 {count.format(total)}행 표시</p>
     )}
     {total === 0 && <p className="excel-result-note">표시할 행이 없습니다.</p>}

@@ -63,7 +63,7 @@ describe("ArtifactEditor", () => {
     expect(dialog).toHaveTextContent(
       "등록한 항목은 터미널의 + 메뉴에서 실행합니다.",
     );
-    expect(dialog).toHaveTextContent("비워 두면 실행할 때 선택된 Workspace 폴더(SSH는 원격 로그인 폴더)입니다.");
+    expect(dialog).toHaveTextContent("비워 두면 실행할 때 선택한 Workspace 폴더에서 실행합니다.");
     expect(within(dialog).getByRole("radio", { name: "실행 파일 경로" })).toBeChecked();
     expect(within(dialog).queryByRole("textbox", { name: "명령 줄" })).not.toBeInTheDocument();
 
@@ -100,7 +100,7 @@ describe("ArtifactEditor", () => {
     expect(within(dialog).queryByLabelText("경로")).not.toBeInTheDocument();
     const command = within(dialog).getByRole("textbox", { name: "명령 줄" });
     expect(command.tagName).toBe("TEXTAREA");
-    expect(dialog).toHaveTextContent("이 실행 환경의 셸 문법 그대로 실행합니다. 경로를 바꾸지 않습니다.");
+    expect(dialog).toHaveTextContent("선택한 환경의 셸에 명령을 그대로 전달합니다.");
     await user.type(command, "cd build{Enter}make test | tee log.txt");
     await user.click(within(dialog).getByRole("button", { name: "등록" }));
 

@@ -89,6 +89,20 @@ describe("test SSD designation", () => {
     ]);
   });
 
+  it("distinguishes saved device paths from an active restriction before re-enabling it", async () => {
+    const user = userEvent.setup();
+    const { calls } = renderStudio(<TerminalWorkspace />, { routes: routes({
+      "GET /api/studio/terminals": [{ ...testShell, disk_allowlist_enabled: false }],
+    }) });
+    await user.click(await screen.findByRole("button", { name: "허용 디스크" }));
+    expect(screen.getByRole("switch", { name: "허용 디스크 사용" })).not.toBeChecked();
+    expect(screen.getByText(/다시 켜면 적용/)).toHaveTextContent("/dev/nvme1n1");
+    const warning = screen.getByText(/시스템 디스크로 확인된 장치에만/);
+    expect(warning).toBeVisible();
+    expect(warning).toHaveTextContent("미확인 장치 작업은 승인 없이 실행될 수 있습니다.");
+    expect(calls.some(({ method }) => method === "PUT")).toBe(false);
+  });
+
   it("keeps the inventory switch and direct entry tied to the active shell", async () => {
     const user = userEvent.setup();
     const puts: unknown[] = [];
@@ -100,7 +114,8 @@ describe("test SSD designation", () => {
       },
     }) });
     const dock = within(await screen.findByRole("region", { name: "터미널 도크" }));
-    expect(dock.getByText("PowerShell")).toBeVisible();
+    expect(dock.getByRole("group", { name: "대상 터미널" })).toHaveTextContent("PowerShell");
+    expect(dock.getByRole("group", { name: "대상 터미널" })).toHaveTextContent("devbox");
     const toggle = await dock.findByRole("switch", { name: "디스크 목록 확인" });
     expect(toggle).toBeChecked();
     expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
@@ -109,7 +124,7 @@ describe("test SSD designation", () => {
     expect(puts).toEqual([{ devices: [], version: 0, require_disk_inventory: false }]);
 
     await user.click(screen.getByRole("tab", { name: /rig/ }));
-    expect(dock.getByText("rig")).toBeVisible();
+    expect(dock.getByRole("group", { name: "대상 터미널" })).toHaveTextContent("rig");
     expect(dock.getByRole("switch", { name: "디스크 목록 확인" })).toBeChecked();
     expect(dock.queryByRole("textbox", { name: "허용 디스크 경로" })).not.toBeInTheDocument();
   });

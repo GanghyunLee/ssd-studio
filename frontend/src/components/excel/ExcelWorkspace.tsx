@@ -120,18 +120,17 @@ export function ExcelWorkspace({
           <div className="ss-excel__notice">
             <ShieldCheck size={16} aria-hidden />
             <p>
-              에이전트에게 열려 있는 Excel 문서의 데이터 조회, 필터 적용, 차트 삽입을 요청하세요.
-              {" "}질문과 시트 이름, 열 이름이 모델에 전달될 수 있으니 보안에 유의하세요.
+              질문과 시트명, 열 이름이 모델에 전송될 수 있습니다.
+              데이터 행을 헤더로 인식하거나 지정하면 셀 값이 열 이름으로 전송될 수 있습니다.
               <br />
-              헤더가 없으면 데이터가 열 이름으로 전달될 수 있습니다.
-              {" "}탐색기에서 시트 선택 → ‘헤더 없음’ → ‘헤더 확인’ → 필요한 열 다시 선택 → ‘범위 적용’ 순으로 진행하세요.
+              헤더 없는 시트는 ‘헤더 없음’ → ‘헤더 확인’ → 열 다시 선택 → ‘범위 적용’
             </p>
           </div>
           <StudioAgentPanel host={agentHost} bodyRef={setAgentBody} provider={provider} label={book?.name}
             empty={scope !== null ? null : chatWorkspace ? "조회 범위 미지정" : "Workspace를 선택하세요"} />
           {!book && <EmptyState icon={<FileSpreadsheet size={22} aria-hidden />}
             title="조회 범위 선택"
-            description="Excel에서 문서를 연 뒤 탐색기에서 시트나 열을 선택하고 ‘범위 적용’을 누르세요." />}
+            description="Excel에서 문서 열기 → 열린 문서 찾기 → 시트 또는 열 선택 → 범위 적용" />}
           {pinned && (pinned.workspace.id !== workspace?.id || pinned.workspace.project_id !== workspace?.project_id) && (
             <p role="status">이전 Workspace의 Excel 작업이 진행 중입니다.</p>
           )}

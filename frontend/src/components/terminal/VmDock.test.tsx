@@ -88,7 +88,10 @@ it.each([
   }]);
   expect(screen.getByText(/연결된 실제 디스크/)).toHaveTextContent(disk.path);
   expect(onOpenConsole).not.toHaveBeenCalled();
-  const console = screen.getByRole("button", { name: "시리얼 콘솔 열기" });
+  const consoleGroup = screen.getByRole("group", { name: `${machine.name} 콘솔` });
+  const powerGroup = screen.getByRole("group", { name: `${machine.name} 전원` });
+  expect(within(powerGroup).getByRole("button", { name: "강제 종료" })).toBeVisible();
+  const console = within(consoleGroup).getByRole("button", { name: "시리얼 콘솔 열기" });
   await waitFor(() => expect(console).toBeEnabled());
   await user.click(console);
   expect(onOpenConsole).toHaveBeenCalledWith(target.id, "with-disk", target.target_version);

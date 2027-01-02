@@ -16,7 +16,7 @@ export function ModelsSettings({ openProviders }: { openProviders: () => void })
   const list = providers.data?.providers.filter((item) => item.available) ?? [];
   const provider = list.find((item) => item.id === selected) ?? list[0];
   return <>
-    <SettingsHeader title="모델" description="실행할 때 한 번 불러옵니다. 로그인이나 서버 설정이 바뀌면 목록을 새로고침하세요." />
+    <SettingsHeader title="모델" description="로그인이나 서버 설정 변경 후 목록을 새로고침하세요." />
     {providers.status === "loading" ? <LoadingBlock>Provider를 불러오는 중…</LoadingBlock>
       : provider ? <>
         <Field label="Provider">
@@ -94,7 +94,7 @@ function ProviderModels({ provider }: { provider: AgentProvider }) {
             value={draft.label} onChange={(e) => edit({ ...draft, label: e.target.value })} />
         </Field>
       </div>
-      <p className="ss-settings-llm-form__note">{!draft.added ? "제공자가 지정한 모델 ID는 변경할 수 없습니다." :
+      <p className="ss-settings-llm-form__note">{!draft.added ? "Provider가 지정한 모델 ID는 읽기 전용입니다." :
         provider.kind === "codex" ? "계정에서 확인된 모델만 선택할 수 있습니다." :
         "서버가 지원하는 정확한 ID를 입력하세요. 저장할 때 모델을 실행하지 않습니다."}</p>
       <div className="ss-settings-llm-form__actions">
@@ -136,7 +136,7 @@ const ModelRows = memo(function ModelRows({ data, models, disabled, edit }: {
             </div>
             {label !== key && <div className="ss-settings-row__meta ss-mono">{key}</div>}
             {(!row || row.available === false) &&
-              <div className="ss-settings-row__reason">{row?.detail || "제공자 목록에서 확인되지 않았습니다."}</div>}
+              <div className="ss-settings-row__reason">{row?.detail || "Provider 목록에 없음"}</div>}
           </div>
           <Button size="sm" variant="ghost" icon={<Pencil size={13} />} disabled={disabled}
             aria-label={label + " 수정"} onClick={() => data && edit({

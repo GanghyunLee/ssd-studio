@@ -6,6 +6,6 @@ export const SEPARATOR_WIDTHS = 2; // Two 1px separators.
 export function defaultColumnWidths(viewport: number) {
   return {
     left: Math.max(LEFT_MIN_WIDTH, Math.min(290, Math.round(viewport * 0.16))),
-    right: Math.max(RIGHT_MIN_WIDTH, Math.min(535, Math.round(viewport * 0.29))),
+    right: Math.max(RIGHT_MIN_WIDTH, Math.min(480, Math.round(viewport * 0.27))),
   };
 }

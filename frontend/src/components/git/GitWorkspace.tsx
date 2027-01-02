@@ -230,9 +230,16 @@ function GitSession({ active, workspace, host, isGit, sidebarCollapsed, revealSi
         <Button size="sm" icon={<ArrowUp size={14} />} disabled={busy || !state.branch || !state.head} onClick={() => ask("push")}>Push</Button>
       </> : <Button size="sm" disabled={busy} onClick={() => ask("add-remote", "origin")}>원격 추가</Button>}
     </div>}
-    {(busy || notice) && <div className="gs-notice" role={notice?.error ? "alert" : "status"}>
-      <span>{running ? running + " 중…" : notice?.text || "저장소 읽는 중…"}</span>
-      {notice && <IconButton label="알림 닫기" icon={<X size={14} />} onClick={() => setNotice(undefined)} />}
+    {busy && <div className="gs-notice" role="status">
+      <span>{running ? running + " 중…" : "저장소 읽는 중…"}</span>
+    </div>}
+    {notice && <div className="gs-notice" role={notice.error ? "alert" : "status"}>
+      <span className="gs-grow">{notice.text}</span>
+      {notice.error && !state && isGit && <Button size="sm" disabled={busy} onClick={() => {
+        setNotice(undefined);
+        reload();
+      }}>다시 시도</Button>}
+      <IconButton label="알림 닫기" icon={<X size={14} />} onClick={() => setNotice(undefined)} />
     </div>}
     {!isGit && <div className="gs-empty">Git 저장소 없음 · 복제에는 빈 폴더가 필요합니다.
       <div className="gs-row"><Button disabled={busy} onClick={() => ask("init")}>저장소 초기화</Button>

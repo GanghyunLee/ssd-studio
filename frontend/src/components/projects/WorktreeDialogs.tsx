@@ -30,6 +30,7 @@ export function CreateWorktreeDialog({ project, onCreated, onClose }: CreateWork
 
   async function submit(event: FormEvent) {
     event.preventDefault();
+    if (busy) return;
     const name = branch.trim();
     if (!name) {
       setBranchError("브랜치 이름을 입력하세요.");

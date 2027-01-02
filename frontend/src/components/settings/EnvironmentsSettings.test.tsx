@@ -23,3 +23,11 @@ it("lists local, WSL and SSH environments without role settings", async () => {
   expect(screen.getByText("ssh:lab")).toBeInTheDocument();
   expect(screen.queryByRole("combobox")).not.toBeInTheDocument();
 });
+
+it("shows unavailable environment diagnostics in the list", async () => {
+  renderStudio(<EnvironmentsSettings />, {
+    routes: { "GET /api/studio/environments": [{ ...ssh, available: false, detail: "호스트 키 확인 필요" }] },
+  });
+  expect(await screen.findByText("사용 불가")).toBeVisible();
+  expect(screen.getByText("호스트 키 확인 필요")).toBeVisible();
+});

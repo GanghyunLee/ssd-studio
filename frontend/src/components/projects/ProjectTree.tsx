@@ -190,6 +190,14 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
   const { dispatch } = useSelection();
   const { reloadWorkspaces } = useProjects();
   const [renaming, setRenaming] = useState(false);
+  const toggleRef = useRef<HTMLButtonElement>(null);
+  const returnFocus = useRef(false);
+  useEffect(() => {
+    if (!renaming && returnFocus.current) {
+      returnFocus.current = false;
+      toggleRef.current?.focus();
+    }
+  }, [renaming]);
   const rowRef = useRef<HTMLDivElement>(null);
   const getPathSections = usePathMenuSections({ projectId: project.id, root: project.path, available: project.exists });
   const groupId = `ss-project-${project.id}`;
@@ -205,11 +213,26 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
     <li className="ss-tree__project" data-missing={!project.exists || undefined}>
       <div ref={rowRef} className="ss-tree__row ss-tree__row--project">
         {renaming ? (
-          <RenameInput project={project} onDone={() => setRenaming(false)} />
+          <RenameInput project={project} onDone={(refocus) => {
+            returnFocus.current = refocus;
+            setRenaming(false);
+          }} />
         ) : (
           <button
             type="button"
             className="ss-tree__toggle"
+            ref={toggleRef}
+            onKeyDown={(event) => {
+              if (event.ctrlKey || event.altKey || event.metaKey || event.shiftKey ||
+                  event.nativeEvent.isComposing || event.keyCode === 229) return;
+              if (event.key === "F2") {
+                event.preventDefault();
+                setRenaming(true);
+              } else if (event.key === (expanded ? "ArrowLeft" : "ArrowRight")) {
+                event.preventDefault();
+                dispatch({ type: "toggleProject", projectId: project.id });
+              }
+            }}
             aria-expanded={expanded}
             aria-controls={groupId}
             onClick={() => dispatch({ type: "toggleProject", projectId: project.id })}
@@ -217,7 +240,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
           >
             <ChevronRight size={14} aria-hidden className="ss-tree__chevron" />
             <ProjectIcon size={15} aria-hidden className="ss-tree__icon" />
-            <span className="ss-tree__name">{project.name}</span>{" "}
+            <span className="ss-tree__name" title={project.name}>{project.name}</span>{" "}
             {!project.exists && (
               <span className="ss-tree__flag ss-tree__flag--danger" title={`경로를 찾을 수 없습니다: ${project.path}`}>
                 <CircleExclamationPoint size={12} aria-hidden />
@@ -267,6 +290,7 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
                     {
                       id: "rename",
                       label: "이름 변경",
+                      meta: <kbd className="ss-kbd">F2</kbd>,
                       icon: <Pencil size={14} aria-hidden />,
                       onSelect: () => setRenaming(true),
                     },
@@ -302,9 +326,10 @@ function ProjectNode({ project, workspaces, expanded, activeWorkspaceId, activit
           )}
           {workspaces?.status === "error" && (
             <li className="ss-tree__status ss-tree__status--error">
-              <span className="ss-truncate" title={errorMessage(workspaces.error)}>
-                {project.exists ? "Workspace를 불러오지 못했습니다" : "폴더가 없어 Workspace를 확인할 수 없습니다"}
-              </span>
+              <details>
+                <summary>{project.exists ? "Workspace를 불러오지 못했습니다" : "폴더가 없어 Workspace를 확인할 수 없습니다"}</summary>
+                <span>{errorMessage(workspaces.error)}</span>
+              </details>
               <button type="button" className="ss-link-button" onClick={() => reloadWorkspaces(project.id)}>
                 다시 시도
               </button>
@@ -407,7 +432,7 @@ function WorkspaceRow({ project, workspace, active, activity, markers, onDialog 
         title={workspace.path}
       >
         <Icon size={13} aria-hidden className="ss-tree__icon" />
-        <span className="ss-tree__name">{label}</span>{" "}
+        <span className="ss-tree__name" title={label}>{label}</span>{" "}
         {workspace.kind === "worktree" && <span className="ss-tree__tag">worktree</span>}{" "}
         {workspace.locked && (
           <span className="ss-tree__flag" title="잠긴 Worktree입니다 (git worktree lock)">
@@ -462,7 +487,7 @@ function WorkspaceRow({ project, workspace, active, activity, markers, onDialog 
   );
 }
 
-function RenameInput({ project, onDone }: { project: Project; onDone: () => void }) {
+function RenameInput({ project, onDone }: { project: Project; onDone: (refocus: boolean) => void }) {
   const { renameProject } = useProjects();
   const notify = useNotify();
   const [value, setValue] = useState(project.name);
@@ -471,22 +496,23 @@ function RenameInput({ project, onDone }: { project: Project; onDone: () => void
   const finished = useRef(false);
 
   useEffect(() => {
+    inputRef.current?.focus();
     inputRef.current?.select();
   }, []);
 
-  async function commit() {
+  async function commit(fromKeyboard = false) {
     if (finished.current) return;
     const name = value.trim();
     if (!name || name === project.name) {
       finished.current = true;
-      onDone();
+      onDone(fromKeyboard);
       return;
     }
     finished.current = true;
     setBusy(true);
     try {
       await renameProject(project.id, name);
-      onDone();
+      onDone(fromKeyboard && document.activeElement === inputRef.current);
     } catch (error) {
       finished.current = false;
       notify.error("이름을 바꾸지 못했습니다", error);
@@ -499,11 +525,11 @@ function RenameInput({ project, onDone }: { project: Project; onDone: () => void
     if (busy || event.nativeEvent.isComposing || event.keyCode === 229) return;
     if (event.key === "Enter") {
       event.preventDefault();
-      void commit();
+      void commit(true);
     } else if (event.key === "Escape") {
       event.preventDefault();
       finished.current = true;
-      onDone();
+      onDone(true);
     }
   }
 

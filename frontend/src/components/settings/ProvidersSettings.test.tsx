@@ -198,7 +198,7 @@ describe("ProvidersSettings", () => {
     // Client-side checks first: nothing is sent.
     await user.click(within(form).getByRole("button", { name: "추가" }));
     expect(within(form).getByText("이름을 입력하세요.")).toBeInTheDocument();
-    expect(within(form).getByText("모델 id를 한 줄에 하나씩 입력하세요.")).toBeInTheDocument();
+    expect(within(form).getByText("모델 ID를 한 줄에 하나씩 입력하세요.")).toBeInTheDocument();
     await user.type(within(form).getByLabelText(/API 키 환경 변수/), "sk-123");
     expect(within(form).getByText(/키 값은 적지 않습니다/)).toBeInTheDocument();
     expect(calls.some((call) => call.method === "POST")).toBe(false);
@@ -206,10 +206,10 @@ describe("ProvidersSettings", () => {
     await user.clear(within(form).getByLabelText(/API 키 환경 변수/));
     await user.type(within(form).getByLabelText("이름"), "중복");
     await user.type(within(form).getByLabelText("모델"), "m1");
-    await user.type(within(form).getByLabelText(/^id/), "claude");
+    await user.type(within(form).getByLabelText(/^Provider ID/), "claude");
     await user.click(within(form).getByRole("button", { name: "추가" }));
     // 409: shown on the id field, which takes the focus (the busy 추가 button had it).
-    const idField = within(form).getByLabelText(/^id/);
+    const idField = within(form).getByLabelText(/^Provider ID/);
     await waitFor(() => expect(idField).toHaveAttribute("aria-invalid", "true"));
     expect(within(form).getByText("이미 다른 Provider가 쓰는 id다: claude")).toBeInTheDocument();
     expect(idField).toHaveFocus();

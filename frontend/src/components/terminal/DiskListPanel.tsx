@@ -135,6 +135,7 @@ export function DiskListPanel({ list, index, devices, locked, requireInventory, 
     >
       <div className="ss-test-devices__row">
         <strong>디스크 목록</strong>
+        {!failure && inventory && <span className="ss-test-devices__meta">총 {inventory.disks.length}개</span>}
         {inventory?.fetched_at && (
           <span className="ss-test-devices__meta" title={new Date(inventory.fetched_at).toLocaleString()}>
             조회: {formatTime(inventory.fetched_at)}

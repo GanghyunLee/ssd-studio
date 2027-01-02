@@ -59,7 +59,7 @@ export function WorkspaceFileEditor({ tabs, visible, onSelect, onClose, onReturn
 
   useLayoutEffect(() => {
     if (visible) activeTab.current?.focus();
-  }, [tabs, visible]);
+  }, [activePath, visible]);
 
   const reportStatus = useCallback((path: string, dirty: boolean, saving: boolean) => {
     setStatuses((previous) => new Map(previous).set(path, { dirty, saving }));
@@ -220,7 +220,7 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
       <header className="ss-file-editor__bar">
         <p className="ss-truncate" title={path}>{path}</p>
         <span className="ss-file-editor__status" role="status">
-          {saving ? "저장 중…" : dirty ? "편집됨" : justSaved ? "저장됨" : saved ? "UTF-8" : ""}
+          {saving ? "저장 중…" : dirty ? "저장하지 않은 변경 사항" : justSaved ? "저장됨" : saved ? "UTF-8" : ""}
         </span>
         {saved && isMarkdown && (
           <div className="ss-file-editor__modes" role="group" aria-label="Markdown 표시 모드">
@@ -238,7 +238,7 @@ function FileDocument({ path, projectId, workspaceId, selected, visible, id, lab
       </header>
       {load.error != null && <InlineError title="파일을 읽지 못했습니다" error={load.error} onRetry={saving ? undefined : requestReload} />}
       {saveError != null && <InlineError title={conflict ? "디스크의 파일이 변경되었습니다" : "파일을 저장하지 못했습니다"}
-        error={saveError} />}
+        error={saveError} onRetry={!conflict && canSave ? () => void save() : undefined} />}
       {saved ? (
         <>
           <WorkspaceCodeInput path={path} value={draft} onChange={setDraft} readOnly={loading}

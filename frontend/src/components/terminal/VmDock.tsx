@@ -241,7 +241,7 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
         {run.message && (tab || run.message !== status?.message) && <span>{run.message}</span>}
       </div>
       {run.legacy && <p>이전 버전 VM을 먼저 종료해야 다른 VM을 시작할 수 있습니다.</p>}
-      <div className="ss-vm-dock__row">
+      <div className="ss-vm-dock__row" role="group" aria-label={`${activeName} 콘솔`}>
         <Button size="sm" busy={operation === `console:${vmId}`} disabled={!available || !run.serial} onClick={() => {
           void perform(`console:${vmId}`, "시리얼 콘솔을 열지 못했습니다", () => onOpenConsole(targetId, vmId, target.target_version));
         }}>시리얼 콘솔 열기</Button>
@@ -250,6 +250,13 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
             type: "graphics", vmId, name: activeName, guest: activeMachine?.guest ?? "linux",
           })}>그래픽 콘솔 열기</Button>
         )}
+        {run.iso && (
+          <Button size="sm" busy={operation === `eject:${vmId}`} disabled={!available} onClick={() => {
+            void perform(`eject:${vmId}`, "ISO를 분리하지 못했습니다", () => api.powerVm(target, vmId, { action: "eject" }), "instance");
+          }}>ISO 분리</Button>
+        )}
+      </div>
+      <div className="ss-vm-dock__row ss-vm-dock__power" role="group" aria-label={`${activeName} 전원`}>
         <Button size="sm" busy={operation === `shutdown:${vmId}`} disabled={!available} onClick={() => {
           void perform(`shutdown:${vmId}`, "종료 신호를 보내지 못했습니다", async () => {
             const updated = await api.powerVm(target, vmId, { action: "shutdown" });
@@ -264,11 +271,6 @@ function VmTargetDock({ target, mode, busy, selectedImage, onImageChange, onMode
           <Button size="sm" variant="danger" disabled={!available} onClick={() => askPower("force")}>강제 종료</Button>
         ) : (
           <Button size="sm" variant="danger" disabled={!available} onClick={() => askPower("stop")}>VM 전원 끄기</Button>
-        )}
-        {run.iso && (
-          <Button size="sm" busy={operation === `eject:${vmId}`} disabled={!available} onClick={() => {
-            void perform(`eject:${vmId}`, "ISO를 분리하지 못했습니다", () => api.powerVm(target, vmId, { action: "eject" }), "instance");
-          }}>ISO 분리</Button>
         )}
       </div>
       <VmStorage run={run} />

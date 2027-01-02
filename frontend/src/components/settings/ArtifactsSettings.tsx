@@ -50,8 +50,7 @@ export function ArtifactsSettings() {
         <EmptyState
           compact
           icon={<FolderOpen size={18} aria-hidden />}
-          title="선택된 프로젝트가 없습니다"
-          description="프로젝트별로 실행 파일을 등록합니다."
+          title="프로젝트 미선택"
         />
       </>
     );
@@ -64,7 +63,7 @@ export function ArtifactsSettings() {
     <>
       <SettingsHeader
         title="실행 파일"
-        description={<strong>{activeProject.name}</strong>}
+        description={<>프로젝트 <strong>{activeProject.name}</strong> · 터미널 + 메뉴에서 실행</>}
         actions={
           <Button
             ref={addButton}
@@ -88,7 +87,6 @@ export function ArtifactsSettings() {
           compact
           icon={<Package size={18} aria-hidden />}
           title="등록된 실행 파일이 없습니다"
-          description="등록한 명령은 SSD Studio의 터미널 + 메뉴에서 실행합니다."
         />
       )}
       {list.length > 0 && (
@@ -128,7 +126,7 @@ export function ArtifactsSettings() {
 
       {deleting && (
         <ConfirmDialog
-          title="실행 파일 삭제"
+          title="실행 파일 등록 삭제"
           tone="danger"
           confirmLabel="삭제"
           message={

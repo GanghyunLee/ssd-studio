@@ -65,11 +65,11 @@ describe("Excel Studio", () => {
     expect(calls.some(({ path }) => path === `${base}/books`)).toBe(false);
     const explorer = within(screen.getByRole("complementary", { name: "Excel 탐색기" }));
     expect(explorer.getByText("자동화와 반출이 허용된 문서만 열어 두세요.")).toBeVisible();
-    const notice = screen.getByText(/에이전트에게 열려 있는 Excel 문서의 데이터 조회, 필터 적용, 차트 삽입을 요청하세요/);
+    const notice = screen.getByText(/질문과 시트명/);
     expect(notice).toBeVisible();
-    expect(notice).toHaveTextContent("질문과 시트 이름, 열 이름이 모델에 전달될 수 있으니 보안에 유의하세요.");
-    expect(notice).toHaveTextContent("헤더가 없으면 데이터가 열 이름으로 전달될 수 있습니다.");
-    expect(notice).toHaveTextContent("탐색기에서 시트 선택 → ‘헤더 없음’ → ‘헤더 확인’ → 필요한 열 다시 선택 → ‘범위 적용’ 순으로 진행하세요.");
+    expect(notice).toHaveTextContent("질문과 시트명, 열 이름이 모델에 전송될 수 있습니다.");
+    expect(notice).toHaveTextContent("데이터 행을 헤더로 인식하거나 지정하면 셀 값이 열 이름으로 전송될 수 있습니다.");
+    expect(notice).toHaveTextContent("헤더 없는 시트는 ‘헤더 없음’ → ‘헤더 확인’ → 열 다시 선택 → ‘범위 적용’");
   });
 
   it("shows the policy error when finding open workbooks is disabled", async () => {

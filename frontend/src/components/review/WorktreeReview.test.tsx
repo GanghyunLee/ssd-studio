@@ -80,6 +80,25 @@ function ReviewWithDraft({ onReveal }: { onReveal: () => void }) {
 }
 
 describe("Worktree review", () => {
+  it("filters changed paths and restores the selected file when the filter is cleared", async () => {
+    const user = userEvent.setup();
+    renderStudio(review(), { routes: {
+      ["GET " + changesPath]: snapshot([sourceFile, { ...sourceFile, path: "docs/notes.md" }]),
+    } });
+    const files = within(await screen.findByRole("navigation", { name: "변경 파일" }));
+    await user.click(files.getByText("docs/notes.md"));
+    const search = screen.getByRole("searchbox", { name: "변경 파일 경로 검색" });
+    await user.type(search, "SRC/");
+    expect(screen.getByRole("heading", { name: "src/io.c" })).toBeInTheDocument();
+    expect(files.queryByText("docs/notes.md")).toBeNull();
+    await user.clear(search);
+    await user.type(search, "missing");
+    expect(screen.getByText("검색과 일치하는 파일이 없습니다")).toBeInTheDocument();
+    await user.keyboard("{Escape}");
+    expect(search).toHaveValue("");
+    expect(screen.getByRole("heading", { name: "docs/notes.md" })).toBeInTheDocument();
+  });
+
   it("saves a line comment on Ctrl+Enter only after IME composition", async () => {
     const { calls } = renderStudio(review(), { routes: {
       ["GET " + changesPath]: snapshot(),

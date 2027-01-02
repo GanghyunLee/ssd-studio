@@ -24,10 +24,24 @@
   flex: none;
   flex-direction: column;
   gap: var(--ss-space-2);
+  max-height: 100%;
+  overflow: auto;
   margin-bottom: var(--ss-space-1);
   padding: var(--ss-space-2) var(--ss-space-3);
   border-bottom: 1px solid var(--ss-border);
   background: var(--ss-bg-raised);
+}
+
+.ss-add-project .ss-field__row {
+  flex-wrap: wrap;
+}
+
+.ss-add-project .ss-field__row input {
+  flex-basis: 16ch;
+}
+
+.ss-add-project .ss-field__row button {
+  margin-left: auto;
 }
 
 .ss-add-project__actions {
@@ -69,7 +83,7 @@
   align-items: center;
   gap: 6px;
   height: var(--ss-row-h);
-  padding: 0 6px 0 4px;
+  padding: 0 2px;
   border: 0;
   border-radius: var(--ss-radius);
   background: transparent;
@@ -79,11 +93,12 @@
 }
 
 .ss-tree__toggle {
+  gap: 3px;
   font-weight: 600;
 }
 
 .ss-tree__select {
-  padding-left: 26px;
+  padding-left: 20px;
   color: var(--ss-text-muted);
 }
 
@@ -151,7 +166,7 @@
   height: 16px;
   padding: 0 5px;
   border: 1px solid var(--ss-border-strong);
-  border-radius: 8px;
+  border-radius: var(--ss-radius-sm);
   color: var(--ss-text-subtle);
   font-size: var(--ss-text-2xs);
   font-weight: 500;
@@ -321,7 +336,20 @@
 }
 
 .ss-tree__status--error {
+  flex-wrap: wrap;
+  padding: 4px 8px 6px 20px;
   color: var(--ss-danger);
+  font-size: var(--ss-text-sm);
+  overflow-wrap: anywhere;
+}
+
+.ss-tree__status--error summary {
+  cursor: pointer;
+}
+
+.ss-tree__status--error details span {
+  color: var(--ss-text-muted);
+  white-space: pre-wrap;
 }
 
 /* ---- User footer ------------------------------------------------------------------------ */
@@ -331,7 +359,7 @@
   flex: none;
   align-items: center;
   gap: var(--ss-space-2);
-  height: 52px;
+  height: 46px;
   padding: 0 var(--ss-space-2) 0 var(--ss-space-3);
   border-top: 1px solid var(--ss-border);
 }
@@ -340,11 +368,11 @@
   display: grid;
   flex: none;
   place-items: center;
-  width: 30px;
-  height: 30px;
+  width: 28px;
+  height: 28px;
   border-radius: 50%;
-  background: linear-gradient(140deg, var(--ss-accent), color-mix(in srgb, var(--ss-accent) 40%, var(--ss-loc-local)));
-  color: var(--ss-accent-text);
+  background: var(--ss-accent-soft);
+  color: var(--ss-accent-strong);
   font-size: var(--ss-text-sm);
   font-weight: 700;
   letter-spacing: 0.02em;

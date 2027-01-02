@@ -262,7 +262,8 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
         {!busy && draft && <SsdVendorEditor rules={draft} onChange={updateVendor} />}
         {editorText === null ?
           <Button size="sm" disabled={busy} onClick={() => setShowLarge(true)}>전체 JSON 편집 · {draft?.length}개 규칙</Button> :
-        <Field label="응답 규칙 (JSON 배열)" hint="1~16,384개 · 명령당 1 MiB, 총 64 MiB 이내. 새 규칙과 수정한 규칙은 직접 정의로 저장됩니다.">
+        <Field label="응답 규칙 (JSON 배열)"
+          hint={`${draft ? `현재 ${draft.length.toLocaleString("ko-KR")}개 · ` : ""}1~16,384개 · 명령당 1 MiB, 총 64 MiB 이내. 새 규칙과 수정한 규칙은 직접 정의로 저장됩니다.`}>
           <textarea className="ss-textarea ss-input--mono" spellCheck={false} rows={11} disabled={busy}
             placeholder="규칙을 입력하거나 위에서 예시 또는 외부 기록을 추가하세요."
             value={editorText} onChange={(e) => { setRules(e.target.value); setSummary({ ...summary, added: 0, preserved: 0 }); setShowLarge(true); }} />

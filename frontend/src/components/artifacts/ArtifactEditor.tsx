@@ -62,8 +62,7 @@ export const ARTIFACT_KIND_LABELS: Record<ArtifactKind, string> = {
   command: "명령 줄",
 };
 
-const CWD_HINT = "비워 두면 실행할 때 선택된 Workspace 폴더(SSH는 원격 로그인 폴더)입니다.";
-const COMMAND_HINT = "이 실행 환경의 셸 문법 그대로 실행합니다. 경로를 바꾸지 않습니다.";
+const COMMAND_HINT = "선택한 환경의 셸에 명령을 그대로 전달합니다.";
 export const CONTROL_CHAR_ERROR = "탭이나 줄바꿈 같은 제어 문자는 쓸 수 없습니다.";
 export const COMMAND_CONTROL_CHAR_ERROR = "명령 줄에는 줄바꿈 말고 탭 같은 제어 문자를 쓸 수 없습니다.";
 const COMMAND_MIN_ROWS = 3;
@@ -132,6 +131,8 @@ export function ArtifactEditor({
 
   // An SSH host's shell decides whether a multi-line command can run there.
   const isSsh = sshHostId(environmentId) !== null;
+  const cwdHint = isSsh ? "비워 두면 SSH 로그인 디렉터리에서 실행합니다."
+    : "비워 두면 실행할 때 선택한 Workspace 폴더에서 실행합니다.";
   const sshHosts = useResource(isSsh ? "artifact-editor-ssh-hosts" : null, (signal) => api.listSshHosts(signal));
   const command = normalizeNewlines(form.command).trim();
   const cmdShell = isCmdEnvironment(environmentId, environments.data, isSsh ? sshHosts.data : undefined);
@@ -323,7 +324,7 @@ export function ArtifactEditor({
           optional
           className="ss-field--wide"
           error={errorOf("cwd")}
-          hint={prefill?.cwdHint ? `${CWD_HINT} ${prefill.cwdHint}` : CWD_HINT} mono
+          hint={prefill?.cwdHint ? `${cwdHint} ${prefill.cwdHint}` : cwdHint} mono
           value={form.cwd} onValueChange={(value) => update({ cwd: value })} />
         <Field label="설명" optional className="ss-field--wide">
           <textarea

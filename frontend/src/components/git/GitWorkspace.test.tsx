@@ -322,7 +322,7 @@ describe("Git Studio", () => {
     finish(status);
     await user.click(await panel.findByLabelText("notes 스테이징"));
     expect(await screen.findByRole("alert")).toHaveTextContent("저장소가 변경되었습니다.");
-    await panel.findByText("미반영 변경 없음");
+    await panel.findByText("스테이징하지 않은 변경 사항이 없습니다");
     expect(reads).toBe(2);
     expect(calls.filter((c) => c.path.endsWith("/repositories"))).toHaveLength(2);
   });

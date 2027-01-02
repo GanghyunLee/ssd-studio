@@ -135,10 +135,11 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
   if (result.sheet && (result.document_title || result.page_size || result.chart || result.column_addresses?.length)) {
     tabs.push("document");
   }
+  const activeView = tabs.includes(view) ? view : "table";
 
   function moveTab(event: KeyboardEvent<HTMLButtonElement>) {
     if (tabs.length < 2) return;
-    const next = tabDestination(event, tabs, tabs.indexOf(view));
+    const next = tabDestination(event, tabs, tabs.indexOf(activeView));
     if (!next) return;
     setTab(next);
     event.currentTarget.parentElement?.querySelector<HTMLButtonElement>(`[data-view="${next}"]`)?.focus();
@@ -164,22 +165,22 @@ function ResultView({ result, loadPage, onInsert, inserting, inserted, undone, d
       <div className="excel-result-tabs" role="tablist" aria-label="결과 보기">
         {tabs.map((name) => (
           <TabButton key={name} id={`${id}-${name}-tab`} data-view={name}
-            aria-controls={`${id}-${name}`} selected={view === name}
+            aria-controls={`${id}-${name}`} selected={activeView === name}
             onKeyDown={moveTab} onClick={() => setTab(name)}>
             {viewLabels[name]}
           </TabButton>
         ))}
       </div>
-      <div id={`${id}-table`} role="tabpanel" aria-labelledby={`${id}-table-tab`} hidden={view !== "table"}>
+      <div id={`${id}-table`} role="tabpanel" aria-labelledby={`${id}-table-tab`} hidden={activeView !== "table"}>
         <ExcelTable result={result} loadPage={loadPage} />
       </div>
       {tabs.includes("document") && (
-        <div id={`${id}-document`} role="tabpanel" aria-labelledby={`${id}-document-tab`} hidden={view !== "document"}>
-          {view === "document" && <ExcelDocument result={result} loadPage={loadPage} />}
+        <div id={`${id}-document`} role="tabpanel" aria-labelledby={`${id}-document-tab`} hidden={activeView !== "document"}>
+          {activeView === "document" && <ExcelDocument result={result} loadPage={loadPage} />}
         </div>
       )}
       {result.chart && points && (
-        <div id={`${id}-chart`} role="tabpanel" aria-labelledby={`${id}-chart-tab`} hidden={view !== "chart"}>
+        <div id={`${id}-chart`} role="tabpanel" aria-labelledby={`${id}-chart-tab`} hidden={activeView !== "chart"}>
           <Chart kind={result.chart} columns={chartLabels} points={points} />
         </div>
       )}

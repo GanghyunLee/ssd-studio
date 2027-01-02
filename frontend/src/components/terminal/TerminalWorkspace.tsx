@@ -479,7 +479,7 @@ function QuickStart({
     <EmptyState
       icon={<SquareTerminal size={20} aria-hidden />}
       title="열린 터미널이 없습니다"
-      description={!hasWorkspace && "Workspace를 선택하지 않으면 프로젝트와 별개로 열립니다."}
+      description={!hasWorkspace && "프로젝트에 연결하지 않고 엽니다."}
     >
       {environments.status === "loading" && !environments.data && <LoadingBlock>실행 환경을 확인하는 중…</LoadingBlock>}
       {environments.status === "error" && !environments.data && (

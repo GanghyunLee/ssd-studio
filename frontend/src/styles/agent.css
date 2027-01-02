@@ -171,6 +171,12 @@
   animation: ss-tree-agent-pulse 1.6s var(--ss-ease) infinite;
 }
 
+@media (prefers-reduced-motion: reduce) {
+  .ss-agent__background-dot {
+    animation: none;
+  }
+}
+
 .ss-agent__background--approval {
   border-color: color-mix(in srgb, var(--ss-warning) 45%, transparent);
   background: var(--ss-warning-soft);
@@ -252,6 +258,23 @@
   --alc-color-warning: var(--ss-warning);
   --alc-color-danger: var(--ss-danger);
   --alc-color-danger-bg: var(--ss-danger-bg);
+}
+
+/* Keep the model name readable beside the queue and stop buttons. */
+@container alc-panel (max-width: 510px) {
+  .ss-chat .alc-composer-bar:has(.ss-target-groups) {
+    display: grid;
+    grid-template-columns: minmax(0, 1fr) auto auto;
+    gap: 4px 6px;
+  }
+
+  .ss-chat .alc-composer-bar:has(.ss-target-groups) .alc-composer-toolbar {
+    grid-column: 1 / -1;
+  }
+
+  .ss-chat .alc-composer-bar:has(.ss-target-groups) .alc-composer-actions {
+    justify-content: flex-start;
+  }
 }
 
 .ss-chat .ss-subagent-limit .alc-runtime-heading {
@@ -388,6 +411,10 @@
   transform: rotate(90deg);
 }
 
+.ss-subagents:has(> .ss-subagents__members) > summary .alc-tools-text {
+  white-space: normal;
+}
+
 .ss-subagents__members {
   display: grid;
   gap: 2px;
@@ -427,6 +454,14 @@
   color: var(--ss-text-muted);
 }
 
+.ss-subagents__status[data-status="failed"] {
+  color: var(--ss-danger);
+}
+
+.ss-subagents__status[data-status="running"] {
+  color: var(--ss-accent);
+}
+
 .ss-subagents__icon,
 .ss-subagents__status,
 .ss-subagents__row > .alc-tool-action {
@@ -444,6 +479,7 @@
 .ss-plan-view__header {
   display: flex;
   align-items: center;
+  flex-wrap: wrap;
   gap: var(--ss-space-3);
   padding: var(--ss-space-2) var(--ss-space-4);
   border-bottom: 1px solid var(--ss-border);
@@ -451,6 +487,8 @@
 }
 
 .ss-plan-view__header h2 {
+  min-width: 0;
+  overflow-wrap: anywhere;
   margin: 0;
   font-size: var(--ss-text-xl);
 }

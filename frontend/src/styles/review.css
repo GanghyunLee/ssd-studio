@@ -123,9 +123,24 @@
 }
 
 .ss-review-files {
+  display: flex;
+  flex-direction: column;
   min-height: 0;
-  overflow: auto;
   border-inline-end: 1px solid var(--ss-border);
+}
+
+.ss-review-files__filter {
+  flex: none;
+  padding: var(--ss-space-2);
+  border-bottom: 1px solid var(--ss-border);
+}
+
+.ss-review-files__filter input {
+  width: 100%;
+}
+
+.ss-review-files ul {
+  overflow: auto;
 }
 
 .ss-review-files li > button {
@@ -382,7 +397,7 @@
   }
 
   .ss-review-files {
-    max-height: min(96px, 22vh);
+    max-height: min(144px, 30vh);
     border-inline-end: 0;
     border-bottom: 1px solid var(--ss-border);
   }
@@ -397,7 +412,6 @@
 }
 
 @media (max-width: 600px) {
-  .ss-topbar:has(.ss-review-toggle) .ss-target__label,
   .ss-topbar:has(.ss-review-toggle) .ss-breadcrumb__kind {
     display: none;
   }

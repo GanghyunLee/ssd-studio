@@ -3,15 +3,13 @@ import { useId, useState } from "react";
 import type { Environment } from "../../api";
 import { useEnvironments, useRefreshEnvironments } from "../../state/catalog";
 import {
-  EnvironmentBadge,
   groupEnvironments,
   LOCATION_META,
-  unavailableReason,
   type EnvironmentGroup,
 } from "../terminal/environment";
 import { Button } from "../ui/Button";
 import { Badge, EmptyState, InlineError } from "../ui/Feedback";
-import { SettingsHeader, SettingsListStatus, SettingsNotice, SettingsRow, useDevStudio } from "./settingsCommon";
+import { SettingsHeader, SettingsListStatus, SettingsNotice, useDevStudio } from "./settingsCommon";
 
 export function EnvironmentsSettings() {
   const dev = useDevStudio();
@@ -64,6 +62,7 @@ export function EnvironmentsSettings() {
           compact
           icon={<Server size={18} aria-hidden />}
           title="탐지된 실행 환경이 없습니다"
+          description="환경을 설치하거나 SSH 호스트를 등록한 뒤 다시 탐지하세요."
         />
       )}
       {groups.map((group) => (
@@ -82,11 +81,11 @@ function EnvironmentGroupView({ group }: { group: EnvironmentGroup }) {
       <h4 id={headingId} className="ss-settings-group__title" data-location={group.location}>
         <Icon size={12} aria-hidden className="ss-settings-group__location-icon" />
         {group.label}
-        <span className="ss-settings-group__count">
+        {group.environments.length > 1 && <span className="ss-settings-group__count">
           {available}/{group.environments.length} 사용 가능
-        </span>
+        </span>}
       </h4>
-      <ul className="ss-settings-card ss-settings-list">
+      <ul className="ss-settings-list">
         {group.environments.map((environment) => (
           <EnvironmentRow key={environment.id} environment={environment} />
         ))}
@@ -96,13 +95,15 @@ function EnvironmentGroupView({ group }: { group: EnvironmentGroup }) {
 }
 
 function EnvironmentRow({ environment }: { environment: Environment }) {
-  return <SettingsRow title={<EnvironmentBadge environment={environment} />}
-    unavailable={!environment.available}
-    actions={environment.available ? <Badge tone="success">사용 가능</Badge>
-      : <Badge tone="danger" title={unavailableReason(environment)}>사용 불가</Badge>}>
-    <div className="ss-settings-row__meta ss-truncate">
-      <span className="ss-mono">{environment.id}</span>
-      {environment.detail && environment.location !== "remote" && <> · {environment.detail}</>}
-    </div>
-  </SettingsRow>;
+  const { id, available, location, label, detail } = environment;
+  return (
+    <li className="ss-environment-row">
+      <span>{available && location === "remote" && detail ? `${label} · ${detail}` : label}</span>
+      <code className="ss-muted">{id}</code>
+      {available ? <span className="ss-muted">사용 가능</span> : <Badge tone="danger">사용 불가</Badge>}
+      {detail && (!available || location !== "remote") && (
+        <div className={available ? "ss-muted" : "ss-settings-row__reason"}>{detail}</div>
+      )}
+    </li>
+  );
 }

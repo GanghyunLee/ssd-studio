@@ -191,6 +191,23 @@ describe("ExcelResults", () => {
     expect(screen.getByRole("cell", { name: "0" })).toBeVisible();
   });
 
+  it("identifies a partial snapshot even when the local rows span multiple pages", () => {
+    const rows = Array.from({ length: 501 }, (_, index) => [index + 1, index]);
+    render(<ExcelResults result={{ ...result, chart: null, rows, total: 1_000 }}
+      onInsert={vi.fn()} inserting={false} inserted={false} />);
+    expect(screen.getByText("전체 1,000행 중 처음 501행 표시")).toBeVisible();
+    expect(screen.getByRole("button", { name: "전체 표 복사" })).toBeDisabled();
+    fireEvent.click(screen.getByRole("button", { name: "다음" }));
+    expect(screen.getByRole("cell", { name: "501" })).toBeVisible();
+  });
+
+  it("shows the table when document metadata has no associated sheet", () => {
+    render(<ExcelResults result={{ ...result, chart: null, sheet: null, document_title: "매출 요약" }}
+      onInsert={vi.fn()} inserting={false} inserted={false} />);
+    expect(screen.getByRole("tab", { name: "표" })).toHaveAttribute("aria-selected", "true");
+    expect(screen.getByRole("table")).toBeVisible();
+  });
+
   it("reports the number of chart points shown", () => {
     const rows = Array.from({ length: 101 }, (_, index) => [`항목 ${index}`, index]);
     render(<ExcelResults result={{ ...result, rows, total: rows.length }}

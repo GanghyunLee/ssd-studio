@@ -219,8 +219,7 @@ function DeleteLocalLLM({
       message={
         <>
           <strong>{provider.label}</strong> ({fileId}) 설정 파일을 삭제합니다.
-          <br />이 Provider로 나눈 대화 기록은 지우지 않습니다. 나중에 같은 id를 직접 적어 다시 추가하면 그 대화를
-          이어 가며, 이전 대화 내용이 그때 설정한 서버로 보내집니다.
+          <br />대화 기록은 지우지 않습니다. 같은 ID로 다시 등록해 대화를 이어 가면 이전 내용이 새로 지정한 서버로 전송됩니다.
         </>
       }
       onConfirm={async () => {
@@ -311,7 +310,7 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
         <TextField
           label="컨텍스트 길이"
           optional
-          hint="모든 모델에 적용합니다. 서버에서 조회하지 못할 때 쓰는 한도입니다."
+          hint="서버에서 한도를 조회하지 못할 때 모든 모델에 적용"
           error={errors.context_window} mono placeholder="8192" inputMode="numeric"
           value={values.context_window} onValueChange={(value) => change("context_window", value)} />
         <TextField
@@ -321,16 +320,15 @@ function LocalLLMForm({ onCancel, onSubmit }: LocalLLMFormProps) {
           error={errors.api_key_env} mono placeholder="MY_LLM_KEY"
           value={values.api_key_env} onValueChange={(value) => change("api_key_env", value)} />
         <TextField
-          label="id"
+          label="Provider ID"
           optional
           className="ss-settings-llm-form__wide"
-          hint="비워 두면 이름에서 만듭니다(지운 Local LLM의 대화 기록이 남은 id는 피합니다). 대화 기록은 id별로 저장됩니다."
+          hint="대화는 ID별로 저장됩니다. 비워 두면 기존 기록과 겹치지 않도록 이름에서 ID를 만듭니다."
           error={errors.id} mono ref={idRef} placeholder="lab-ollama"
           value={values.id} onValueChange={(value) => change("id", value)} />
       </div>
       <p className="ss-settings-llm-form__note">
-        추가하면 {EXAMPLE_HINT}과 같은 형식의 YAML 파일이 만들어집니다. 추론 모델 설정처럼 더 자세한 값은 추가한 뒤
-        편집에서 고칩니다.
+        추론 모델 등 고급 설정은 추가 후 YAML 편집에서 변경하세요.
       </p>
       <SettingsFormActions busy={busy} error={submitError} onCancel={onCancel} label="추가" submitRef={submitRef} />
     </form>

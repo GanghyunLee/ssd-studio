@@ -142,8 +142,8 @@
   font-size: var(--ss-text-2xs);
 }
 
-@media (max-width: 1100px) {
-  .ss-studio-tabs__suffix, .ss-target__label {
+@media (max-width: 1440px) {
+  .ss-studio-tabs__suffix {
     display: none;
   }
 }
@@ -181,6 +181,7 @@
 .ss-target {
   display: flex;
   min-width: 0;
+  flex-shrink: 0;
   max-width: 38vw;
   align-items: center;
   gap: 6px;
@@ -188,16 +189,28 @@
   border-right: 1px solid var(--ss-border);
 }
 
-.ss-target__label {
-  flex: none;
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-xs);
-}
+/* Keep the target and reconnect action readable at high zoom. */
+@media (max-width: 1050px) {
+  .ss-topbar:has(.ss-topbar__offline) .ss-breadcrumb {
+    max-width: 14vw;
+  }
 
-.ss-target__none {
-  white-space: nowrap;
-  color: var(--ss-text-subtle);
-  font-size: var(--ss-text-sm);
+  .ss-topbar {
+    flex-wrap: wrap;
+    height: auto;
+    min-height: var(--ss-topbar-h);
+    row-gap: 2px;
+    padding-block: 4px;
+  }
+
+  .ss-breadcrumb {
+    max-width: 24vw;
+  }
+
+  .ss-target {
+    max-width: 100%;
+    margin-left: auto;
+  }
 }
 
 .ss-target__agent {
@@ -400,14 +413,13 @@
   display: block;
   margin-top: var(--ss-space-2);
   padding: 4px 8px;
-  overflow: hidden;
+  overflow-wrap: anywhere;
   border-radius: var(--ss-radius-sm);
   background: var(--ss-surface);
   color: var(--ss-text-muted);
   font-family: var(--ss-font-mono);
-  font-size: var(--ss-text-xs);
-  text-overflow: ellipsis;
-  white-space: nowrap;
+  font-size: var(--ss-text-sm);
+  white-space: pre-wrap;
 }
 
 .ss-confirm__message p + p {
@@ -456,9 +468,9 @@
   place-items: center;
   height: 100%;
   padding: var(--ss-space-6);
-  background:
-    radial-gradient(circle at 50% 0%, var(--ss-accent-soft), transparent 55%),
-    var(--ss-bg);
+  overflow: auto;
+  overflow-wrap: anywhere;
+  background: var(--ss-bg);
 }
 
 .ss-fullpage__card {
@@ -470,7 +482,6 @@
   border: 1px solid var(--ss-border-strong);
   border-radius: var(--ss-radius-lg);
   background: var(--ss-bg-raised);
-  box-shadow: var(--ss-shadow-pop);
 }
 
 .ss-fullpage__brand {

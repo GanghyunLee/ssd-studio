@@ -54,13 +54,16 @@ export function usePathMenuSections({ projectId, workspaceId, root, path = "", a
     const sections: MenuSection[] = [{
       id: "paths",
       items: [
-        { id: "copy-path", label: "경로 복사", icon: <Copy size={14} aria-hidden />, onSelect: () => copy(path || ".") },
+        {
+          id: "copy-path", label: "경로 복사", icon: <Copy size={14} aria-hidden />,
+          meta: !path && <code aria-hidden>.</code>, onSelect: () => copy(path || "."),
+        },
         { id: "copy-full-path", label: "전체 경로 복사", icon: <Copy size={14} aria-hidden />, onSelect: () => copy(fullPath) },
       ],
     }];
     if (windows) sections.push({
       id: "open-in",
-      label: "다음에서 열기",
+      label: "열기",
       items: [
         openItem("explorer", "파일 탐색기", <FolderOpen size={14} aria-hidden />),
         openItem("vscode", "VS Code", <CodeXml size={14} aria-hidden />),

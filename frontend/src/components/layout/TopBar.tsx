@@ -94,29 +94,22 @@ export function TopBar({
           type="button"
           className="ss-topbar__offline"
           onClick={events.retryNow}
-          title="서버와의 실시간 연결이 끊겼습니다. 클릭하면 바로 다시 연결합니다."
+          title="지금 다시 연결"
         >
           <Unplug size={13} aria-hidden />
           서버 연결 끊김 · 재연결 중
         </button>
       )}
-      {studio === "ssd" && <div className="ss-target" aria-label="활성 터미널의 실행 대상">
-        <span className="ss-target__label">터미널 환경</span>
-        {activeTerminal ? (
-          <>
-            {activeTerminal.vm_id != null ? (
-              <Badge title={activeTerminal.environment.label}>VM 시리얼 콘솔</Badge>
-            ) : <EnvironmentBadge environment={activeTerminal.environment} />}
-            {activeTerminal.controller === "agent" && (
-              <span className="ss-target__agent" title="에이전트가 이 터미널에서 명령을 실행 중입니다">
-                에이전트 실행 중
-              </span>
-            )}
-          </>
-        ) : (
-          <span className="ss-target__none">활성 터미널 없음</span>
-        )}
-      </div>}
+      {studio === "ssd" && activeTerminal && (
+        <div className="ss-target" aria-label="활성 터미널의 실행 대상">
+          {activeTerminal.vm_id != null ? (
+            <Badge title={activeTerminal.environment.label}>VM 시리얼 콘솔</Badge>
+          ) : <EnvironmentBadge environment={activeTerminal.environment} />}
+          {activeTerminal.controller === "agent" && (
+            <span className="ss-target__agent">에이전트 실행 중</span>
+          )}
+        </div>
+      )}
       <IconButton
         label={`${rightPanelLabel} 패널 ${rightCollapsed ? "열기" : "닫기"}`}
         ref={agentToggleRef}

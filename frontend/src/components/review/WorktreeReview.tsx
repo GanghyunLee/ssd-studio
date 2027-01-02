@@ -38,6 +38,7 @@ export function WorktreeReview({ project, workspace, onClose }: {
   const [revision, setRevision] = useState(0);
   const [view, setView] = useState<ReviewView>("files");
   const [path, setPath] = useState<string | null>(null);
+  const [filter, setFilter] = useState("");
   const [editor, setEditor] = useState<CommentEditor | null>(null);
   const [deleting, setDeleting] = useState<ReviewComment | null>(null);
   const [selected, setSelected] = useState<ReadonlySet<string>>(() => new Set());
@@ -49,7 +50,6 @@ export function WorktreeReview({ project, workspace, onClose }: {
 
   const comments = changes?.comments ?? [];
   const selectedComments = comments.filter((comment) => selected.has(comment.id));
-  const file = changes?.files.find((entry) => entry.path === path) ?? changes?.files[0];
   const targetChanged = preview !== null && target?.key !== preview.key;
   if (targetChanged && !preview.invalid) setPreview({ ...preview, invalid: true });
 
@@ -136,6 +136,12 @@ export function WorktreeReview({ project, workspace, onClose }: {
       aria-labelledby="ss-worktree-review-title"
       onKeyDown={(event) => {
         if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
+        if (filter && event.target instanceof HTMLInputElement && event.target.type === "search") {
+          event.preventDefault();
+          event.stopPropagation();
+          setFilter("");
+          return;
+        }
         event.preventDefault();
         event.stopPropagation();
         onClose();
@@ -171,8 +177,8 @@ export function WorktreeReview({ project, workspace, onClose }: {
       <div className="ss-review__body" aria-busy={loading}>
         {changes
           ? view === "files"
-            ? <ReviewDiff files={changes.files} file={file} comments={comments} loading={loading}
-                onSelectFile={setPath} onAddComment={(anchor) => setEditor({ kind: "new", anchor })} />
+            ? <ReviewDiff files={changes.files} path={path} filter={filter} comments={comments} loading={loading}
+                onFilter={setFilter} onSelectFile={setPath} onAddComment={(anchor) => setEditor({ kind: "new", anchor })} />
             : <ReviewComments comments={comments} selected={selected} loading={loading} onToggle={toggleComment}
                 onEdit={(anchor) => setEditor({ kind: "edit", anchor })} onDelete={setDeleting} />
           : loading && <LoadingBlock>변경분을 불러오는 중…</LoadingBlock>}

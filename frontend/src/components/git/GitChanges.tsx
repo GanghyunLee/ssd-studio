@@ -66,7 +66,8 @@ export function GitChanges(props: Props) {
         <Button size="sm" disabled={busy || conflict} onClick={() => ask("continue")}>계속</Button>
       </>}
     </div>}
-    <input className="gs-filter" type="search" placeholder="파일 필터" aria-label="파일 필터" value={filter} onChange={(e) => setFilter(e.target.value)} />
+    <input className="gs-filter" type="search" placeholder="파일 경로 검색" aria-label="변경 파일 경로 검색"
+      value={filter} onChange={(e) => setFilter(e.target.value)} />
     <div className="gs-scroll">
       {(["working", "staged"] as const).map((kind) => {
         const work = kind === "working";
@@ -79,7 +80,7 @@ export function GitChanges(props: Props) {
               title={filter ? "전체 적용 전 파일 필터를 지우세요." : undefined}
               onClick={() => run(work ? "stage-all" : "unstage-all")}>{work ? "모두 스테이징" : "모두 해제"}</Button>
           </div>
-          {visible.length === 0 && <div className="gs-empty">{filter ? "일치하는 파일 없음" : work ? "미반영 변경 없음" : "스테이징한 파일 없음"}</div>}
+          {visible.length === 0 && <div className="gs-empty">{filter ? "검색과 일치하는 파일이 없습니다" : work ? "스테이징하지 않은 변경 사항이 없습니다" : "스테이징한 파일이 없습니다"}</div>}
           {visible.map((file) => {
             const module = changes.modules.get(file.path);
             const internalOnly = work && module?.dirty && module.index === module.head;

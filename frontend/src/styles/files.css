@@ -119,7 +119,8 @@
   background: var(--ss-surface-hover);
 }
 
-.ss-file-tree__row[aria-current="true"] {
+.ss-file-tree__row[aria-current="true"],
+.ss-file-tree__row[data-contains-current="true"] {
   background: var(--ss-accent-soft);
   color: var(--ss-accent-strong);
 }

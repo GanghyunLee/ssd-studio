@@ -314,6 +314,28 @@ describe("ProjectSidebar", () => {
     expect(screen.getByLabelText("프로젝트 추가")).toHaveFocus();
   });
 
+  it("supports keyboard project actions and returns focus after cancelling a rename", async () => {
+    const user = userEvent.setup();
+    renderStudio(<ProjectSidebar hidden={false} />, { routes: baseRoutes() });
+    const project = await screen.findByRole("button", { name: "firmware" });
+    project.focus();
+    await user.keyboard("{ArrowLeft}");
+    expect(project).toHaveAttribute("aria-expanded", "false");
+    await user.keyboard("{ArrowRight}{F2}");
+    expect(project.isConnected).toBe(false);
+    expect(screen.getByLabelText("프로젝트 이름")).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(screen.getByRole("button", { name: "firmware", expanded: true })).toHaveFocus();
+    const actions = screen.getByRole("button", { name: "firmware 작업" });
+    actions.focus();
+    await user.keyboard("{ArrowUp}");
+    expect(screen.getByRole("menuitem", { name: /등록 해제/ })).toHaveFocus();
+    await user.keyboard("{Escape}");
+    expect(actions).toHaveFocus();
+    await user.keyboard("{ArrowDown}");
+    expect(screen.getByRole("menuitem", { name: /새 Worktree/ })).toHaveFocus();
+  });
+
   it("waits for IME completion and submits a rename only once on Enter followed by blur", async () => {
     const user = userEvent.setup();
     const { calls } = renderStudio(<ProjectSidebar hidden={false} />, { routes: {

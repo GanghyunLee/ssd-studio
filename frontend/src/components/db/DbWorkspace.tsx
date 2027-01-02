@@ -259,7 +259,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
               <div className="ss-db__toolbar-actions">
                 <DbLibrary sourceId={source.id} active={active} locked={locked} sql={sql} history={history}
                   onClearHistory={() => onHistory(null)} onOpen={(input) => { if (!locked) model.open(input); }} />
-                <span className="ss-db__readonly"><ShieldCheck size={14} aria-hidden /> 읽기 전용</span>
+                <span className="ss-db__readonly"><ShieldCheck size={14} aria-hidden /> DB 읽기 전용</span>
               </div>
             </header>
             <DbTabs model={model} locked={locked} active={active} />
@@ -277,7 +277,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
                 <input type="checkbox" checked={enabled} disabled={locked}
                   onChange={(e) => remember(source, snapshot, e.target.checked)} /> 재시작 후 탭 복원
               </label>
-              <span>SQL 원문 평문 저장 · 입력 파라미터 및 결과 제외</span>
+              <span>복원 시 SQL 원문만 평문 저장 · 파라미터 값과 조회 결과 제외</span>
               {entry?.status === "pending" && <span>저장 중…</span>}
               {entry?.status === "saved" && <span>저장됨</span>}
               {entry?.status === "conflict" && <span role="alert">저장본과 달라 자동 저장이 중지되었습니다.
@@ -291,7 +291,7 @@ function DbSourcePane({ recovery, workspace, source, label, provider, active, ag
               <span className="ss-db__hint" role="status">
                 {operation?.kind === "execute" ? <QueryProgress start={operation.start} onCancel={() => api.cancelDbQuery(source.id, operation.id)} /> : operation?.kind === "draft" ? "에이전트 초안 불러오는 중…"
                   : operation?.kind === "preview" ? "미리보기 SQL 검증 중…"
-                  : operation?.kind === "review" ? "SQL 검증 중…" : draft ? "검증된 SQL 초안"
+                  : operation?.kind === "review" ? "SQL 검증 중…" : draft ? "SQL 검증 완료 · 실행 검토에서 승인"
                   : "자동 완성 Ctrl+Space · 실행 검토 Ctrl+Enter"}
               </span>
               <div className="ss-db__toolbar-actions">

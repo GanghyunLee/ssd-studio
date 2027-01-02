@@ -171,6 +171,7 @@ const TreeEntry = memo(function TreeEntry({ entry, ...props }: DirectoryProps & 
         data-git-status={gitStatus} aria-description={badge?.label}
         aria-expanded={directory ? !!expanded : undefined} aria-controls={expanded !== null ? childrenId : undefined}
         aria-current={!directory && props.selectedPath === entry.path ? "true" : undefined}
+        data-contains-current={directory && !expanded && !!props.selectedPath || undefined}
         aria-disabled={unsupported || undefined}
         title={unsupported ? `${label} · 열 수 없는 항목` : label} onClick={activate}>
         {directory ? (

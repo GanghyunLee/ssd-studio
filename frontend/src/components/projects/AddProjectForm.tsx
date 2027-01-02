@@ -75,6 +75,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
           ref={pathRef}
           className="ss-input ss-input--mono"
           value={path}
+          title={cleaned || undefined}
           onChange={(event) => {
             setPath(event.target.value);
             if (error) setError(null);
@@ -92,7 +93,7 @@ export function AddProjectForm({ onDone }: AddProjectFormProps) {
           value={name}
           readOnly={busy}
           onChange={(event) => setName(event.target.value)}
-          placeholder={cleaned ? basename(cleaned) : "폴더 이름을 사용"}
+          placeholder={cleaned ? basename(cleaned) : "폴더 이름"}
           autoComplete="off"
         />
       </Field>

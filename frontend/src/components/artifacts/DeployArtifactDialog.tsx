@@ -67,6 +67,9 @@ export function DeployArtifactDialog({
     environment.available && (environment.kind === "wsl" || sshHosts.data?.has(environment.id)),
   );
   const target = targets.find((item) => item.id === selected?.id && item.connection_version === selected.connection_version);
+  const targetHint = selected && !target
+    ? "선택한 환경의 연결 상태 또는 설정이 바뀌었습니다. 대상을 다시 선택하세요."
+    : target?.detail || (sshHosts.status === "loading" ? "SSH 호스트 목록을 불러오는 중…" : undefined);
 
   async function deploy() {
     if (pending || !artifact || !target || !path) return;
@@ -92,7 +95,7 @@ export function DeployArtifactDialog({
   return (
     <Dialog
       title="복사 후 실행"
-      description="전송과 체크섬 확인이 끝나면 대상 경로의 파일을 교체하고 실행합니다."
+      description="체크섬 검증을 마치면 복사한 파일을 실행합니다. 대상 경로에 파일이 있으면 덮어씁니다."
       onClose={onClose}
       closeDisabled={pending}
       footer={
@@ -113,15 +116,19 @@ export function DeployArtifactDialog({
         <Field label="소스 Workspace">
           <input className="ss-input ss-input--mono" value={workspace.path} title={workspace.path} readOnly />
         </Field>
-        <Field label="대상 실행 환경" hint={target?.detail || undefined}>
+        <Field label="대상 실행 환경" hint={targetHint}>
           <select className="ss-select" value={target?.id ?? ""} disabled={pending}
             onChange={(event) => setSelected(targets.find((item) => item.id === event.target.value))}>
             <option value="">SSH 호스트 또는 WSL 배포판 선택</option>
             {targets.map((item) => <option key={item.id} value={item.id}>{item.label} · {item.kind === "ssh" ? "SSH" : "WSL"}</option>)}
           </select>
         </Field>
-        {sshHosts.status === "error" && <InlineError title="SSH 호스트 목록을 읽지 못했습니다" error={sshHosts.error} onRetry={sshHosts.reload} />}
-        {targets.length === 0 && sshHosts.status === "ready" && <p>사용 가능한 POSIX SSH 호스트 또는 WSL 배포판이 없습니다.</p>}
+        {sshHosts.status === "error" && <div className="ss-field--wide">
+          <InlineError title="SSH 호스트 목록을 불러오지 못했습니다" error={sshHosts.error} onRetry={sshHosts.reload} />
+        </div>}
+        {targets.length === 0 && sshHosts.status === "ready" && (
+          <p className="ss-field__hint ss-field--wide">사용 가능한 POSIX SSH 호스트 또는 WSL 배포판이 없습니다.</p>
+        )}
         <Field label="대상 파일 경로" hint={target?.kind === "wsl"
           ? "상위 폴더가 있어야 합니다. Windows 드라이브 경로도 사용할 수 있습니다."
           : "상위 폴더가 있어야 합니다."}>
@@ -129,10 +136,13 @@ export function DeployArtifactDialog({
             placeholder="/opt/test/run.sh 또는 ~/run.sh" onChange={(event) => setPath(event.target.value)} />
         </Field>
         {target?.kind === "ssh" && (
-          <p className="ss-field--wide">비밀번호를 쓰면 공유 SSH 터미널에서 먼저 로그인하고 탭을 열어 두세요.
-            OpenSSH 전용 연결은 호스트 키 확인 후 키 파일이나 SSH 에이전트로 <code>ssh -o BatchMode=yes</code> 접속이 필요합니다.</p>
+          <p className="ss-field__hint ss-field--wide">비밀번호 인증은 공유 SSH 터미널에서 먼저 로그인한 뒤 탭을 열어 두세요.
+            OpenSSH 전용 연결은 호스트 키를 확인하고 키 파일 또는 SSH 에이전트로 <code>ssh -o BatchMode=yes</code> 접속이 가능한지 확인하세요.</p>
         )}
-        {error != null && <div className="ss-field--wide"><InlineError title="배포 응답을 확인하지 못했습니다" error={error} /></div>}
+        {error != null && <div className="ss-field--wide">
+          <InlineError title="배포 응답을 확인하지 못했습니다" error={error} />
+          <p className="ss-field__hint">다시 실행하기 전에 대상의 파일과 프로세스 상태를 확인하세요.</p>
+        </div>}
         {result && <div className="ss-field--wide" role="status"><DeploymentSummary deployment={result} /><DeploymentDetails deployment={result} /></div>}
       </form>
     </Dialog>

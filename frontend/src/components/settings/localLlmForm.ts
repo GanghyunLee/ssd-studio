@@ -74,8 +74,8 @@ export function validateLocalLLMForm(values: LocalLLMFormValues): LocalLLMFormEr
   if (!url) errors.base_url = "서버 주소를 입력하세요.";
   else if (!/^https?:\/\/\S+$/i.test(url)) errors.base_url = "http:// 또는 https://로 시작하는 주소를 입력하세요.";
   const models = modelLines(values.models);
-  if (models.length === 0) errors.models = "모델 id를 한 줄에 하나씩 입력하세요.";
-  else if (new Set(models).size !== models.length) errors.models = "같은 모델이 두 번 있습니다.";
+  if (models.length === 0) errors.models = "모델 ID를 한 줄에 하나씩 입력하세요.";
+  else if (new Set(models).size !== models.length) errors.models = "모델 ID가 중복됩니다.";
   const context = values.context_window.trim();
   if (context && (!/^\d+$/.test(context) || Number(context) < 2)) errors.context_window = "2 이상의 정수";
   const env = values.api_key_env.trim();

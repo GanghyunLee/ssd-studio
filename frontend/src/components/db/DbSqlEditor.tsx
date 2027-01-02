@@ -16,7 +16,7 @@ export function useDbNames() {
 }
 
 interface Option { label: string; value: string; kind: string }
-interface Suggestions { start: number; end: number; options: Option[]; index: number }
+interface Suggestions { sql: string; start: number; end: number; options: Option[]; index: number }
 
 export function DbSqlEditor({ editor, sql, hidden, locked, engine, scoped, names, onEdit, onReview }: {
   editor: Ref<HTMLTextAreaElement>;
@@ -32,7 +32,8 @@ export function DbSqlEditor({ editor, sql, hidden, locked, engine, scoped, names
   const id = useId();
   const area = useRef<HTMLTextAreaElement | null>(null);
   const [menu, setMenu] = useState<Suggestions | null>(null);
-  const open = !hidden && !locked && menu;
+  const open = !hidden && !locked && menu?.sql === sql ? menu : null;
+  if (menu && !open) setMenu(null);
 
   function suggest(target: HTMLTextAreaElement, explicit = false) {
     setMenu(null);
@@ -68,7 +69,7 @@ export function DbSqlEditor({ editor, sql, hidden, locked, engine, scoped, names
       add(names.current.columns, "열");
     }
     area.current = target;
-    if (options.length) setMenu({ start, end, options, index: 0 });
+    if (options.length) setMenu({ sql: target.value, start, end, options, index: 0 });
   }
 
   function insert(option: Option) {
@@ -83,6 +84,7 @@ export function DbSqlEditor({ editor, sql, hidden, locked, engine, scoped, names
   return <div hidden={hidden} className="ss-db-sql">
     <textarea ref={editor} hidden={hidden} aria-label="SQL" className="ss-textarea ss-db__sql" spellCheck={false}
       maxLength={16000} value={sql} readOnly={locked || hidden} autoComplete="off"
+      aria-keyshortcuts="Control+Space Control+Enter Meta+Enter"
       aria-autocomplete="list" aria-controls={open ? id : undefined}
       aria-activedescendant={open ? id + open.index : undefined}
       placeholder="SELECT … WHERE serial = :serial" title="자동 완성 Ctrl+Space · 파라미터 :name"
@@ -105,7 +107,8 @@ export function DbSqlEditor({ editor, sql, hidden, locked, engine, scoped, names
           event.preventDefault();
           const n = open.options.length;
           setMenu({ ...open, index: (open.index + (event.key === "ArrowDown" ? 1 : -1) + n) % n });
-        } else if (open && !event.shiftKey && (event.key === "Tab" || event.key === "Enter")) {
+        } else if (open && !event.shiftKey && !event.altKey && !event.ctrlKey && !event.metaKey &&
+          (event.key === "Tab" || event.key === "Enter")) {
           event.preventDefault();
           insert(open.options[open.index]!);
         } else if (open) setMenu(null);

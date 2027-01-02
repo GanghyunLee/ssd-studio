@@ -136,7 +136,7 @@ describe("ArtifactsSettings", () => {
     await waitFor(() => expect(requests[1]).toEqual({ method: "PUT", body: expect.objectContaining({ name: "smart", kind: "program" }) }));
 
     await user.click(screen.getByRole("button", { name: "build 삭제" }));
-    dialog = screen.getByRole("dialog", { name: "실행 파일 삭제" });
+    dialog = screen.getByRole("dialog", { name: "실행 파일 등록 삭제" });
     expect(dialog).toHaveTextContent("build 등록을 삭제합니다. 디스크의 실행 파일은 삭제되지 않습니다.");
     await user.click(within(dialog).getByRole("button", { name: "삭제" }));
     await waitFor(() => expect(requests[2]).toEqual({ method: "DELETE", body: undefined }));
@@ -145,7 +145,7 @@ describe("ArtifactsSettings", () => {
   it("only explains itself without an active project", () => {
     window.localStorage.removeItem("ssd-studio.selection");
     const { calls } = renderStudio(<ArtifactsSettings />, { routes: routes() });
-    expect(screen.getByText("선택된 프로젝트가 없습니다")).toBeInTheDocument();
+    expect(screen.getByText("프로젝트 미선택")).toBeInTheDocument();
     expect(screen.queryByRole("button", { name: "실행 파일 추가" })).not.toBeInTheDocument();
     expect(calls.some((call) => call.path.endsWith("/artifacts"))).toBe(false);
   });

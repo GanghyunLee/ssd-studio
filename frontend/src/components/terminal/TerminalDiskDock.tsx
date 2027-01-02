@@ -1,6 +1,8 @@
 import { useState } from "react";
 import type { Terminal, TestDevicesInput } from "../../api";
 import { isDisksChanged, useDiskLists } from "../../state/disks";
+import { useBootstrap } from "../../state/catalog";
+import { LOCATION_META } from "./environment";
 import { useStudioEvents } from "../../state/events";
 import { isEnvironmentChanged, isTestDevicesChanged, useTerminals } from "../../state/terminals";
 import { Button } from "../ui/Button";
@@ -20,6 +22,7 @@ export function useTerminalDiskDock({ dev, activeTerminal, onOpen }: {
   onOpen: (environment: Terminal["environment"]) => void;
 }) {
   const terminals = useTerminals();
+  const { host } = useBootstrap();
   const notify = useNotify();
   const [changingAllowlist, setChangingAllowlist] = useState(false);
   const diskTerminal = !dev && activeTerminal && canManageDisks(activeTerminal) ? activeTerminal : null;
@@ -106,18 +109,19 @@ export function useTerminalDiskDock({ dev, activeTerminal, onOpen }: {
       )}
     </div>
   );
+  const { environment } = diskTerminal;
+  const target = environment.location === "local" ? host.hostname
+    : environment.detail || environment.label;
   const body = (
     <div className="ss-test-devices">
-      {hostChanged ? (
-        <div className="ss-test-devices__row">
-          <p role="status">{ENVIRONMENT_CHANGED_MESSAGE}</p>
-          <Button size="sm" variant="secondary" onClick={() => void onOpen(diskTerminal.environment)}>
-            새 SSH 터미널 열기
-          </Button>
-        </div>
-      ) : (
-        <>
-          <label className="ss-dock__switch" title="끄면 ‘모두 허용’에서 시스템 디스크로 확인된 장치 작업만 묻습니다.">
+      <div className="ss-terminal-disk-target" role="group" aria-label="대상 터미널">
+        <span className="ss-muted">{LOCATION_META[environment.location].short}</span>
+        <strong>{diskTerminal.title}</strong>
+        {target !== diskTerminal.title && <code>{target}</code>}
+        {!hostChanged && (
+          <label className="ss-dock__switch" title={enabled
+            ? "끄면 ‘모두 허용’에서 시스템 디스크로 확인된 장치 작업만 묻습니다."
+            : "이 셸에서만 적용됩니다. 새 셸은 꺼진 상태로 시작합니다."}>
             <input
               type="checkbox"
               role="switch"
@@ -127,17 +131,33 @@ export function useTerminalDiskDock({ dev, activeTerminal, onOpen }: {
             />
             허용 디스크 사용
           </label>
-          {enabled && <AllowedDisks
-            key={diskTerminal.id}
-            terminal={diskTerminal}
-            disks={diskList}
-            onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
-            onReloadDisks={() => disks.reload(diskTerminal.environment.id, true)}
-            onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, {
-              devices, disks_version: disksVersion, require_disk_inventory: requireInventory,
-            })}
-          />}
-        </>
+        )}
+      </div>
+      {hostChanged ? (
+        <div className="ss-test-devices__row">
+          <p role="status">{ENVIRONMENT_CHANGED_MESSAGE}</p>
+          <Button size="sm" variant="secondary" onClick={() => void onOpen(diskTerminal.environment)}>
+            새 SSH 터미널 열기
+          </Button>
+        </div>
+      ) : !enabled ? (
+        <div className="ss-test-devices__notice">
+          <p>‘모두 허용’에서는 시스템 디스크로 확인된 장치에만 추가 승인을 요청합니다. 미확인 장치 작업은 승인 없이 실행될 수 있습니다.</p>
+          {!!diskTerminal.test_devices?.length && (
+            <p>이 셸에 남은 지정은 다시 켜면 적용됩니다. <code>{diskTerminal.test_devices.join(", ")}</code></p>
+          )}
+        </div>
+      ) : (
+        <AllowedDisks
+          key={diskTerminal.id}
+          terminal={diskTerminal}
+          disks={diskList}
+          onRefreshDisks={() => disks.refresh(diskTerminal.environment.id)}
+          onReloadDisks={() => disks.reload(diskTerminal.environment.id, true)}
+          onChange={(devices, disksVersion, requireInventory) => setTestDevices(diskTerminal, {
+            devices, disks_version: disksVersion, require_disk_inventory: requireInventory,
+          })}
+        />
       )}
     </div>
   );

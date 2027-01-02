@@ -68,7 +68,7 @@ export function AgentPlanView({ ref, preview, hidden, theme, onClose }: {
       hidden={hidden}
       tabIndex={-1}
       onKeyDown={(event) => {
-        if (event.key !== "Escape" || event.defaultPrevented) return;
+        if (event.key !== "Escape" || event.defaultPrevented || event.nativeEvent.isComposing || event.keyCode === 229) return;
         event.preventDefault();
         event.stopPropagation();
         onClose();

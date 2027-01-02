@@ -31,14 +31,14 @@
   --ss-space-8: 32px;
 
   --ss-radius-sm: 4px;
-  --ss-radius: 6px;
-  --ss-radius-lg: 10px;
+  --ss-radius: 5px;
+  --ss-radius-lg: 8px;
 
   --ss-topbar-h: 40px;
   --ss-control-h: 28px;
   --ss-control-h-sm: 24px;
   --ss-row-h: 28px;
-  --ss-tabbar-h: 36px;
+  --ss-tabbar-h: 34px;
   --ss-section-h: 32px;
 
   --ss-duration: 120ms;

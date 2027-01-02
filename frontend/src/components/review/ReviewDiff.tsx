@@ -28,21 +28,26 @@ const FILE_REASON: Readonly<Partial<Record<string, string>>> = {
 
 type Anchor = Omit<CreateReviewCommentInput, "body">;
 
-export function ReviewDiff({ files, file, comments, loading, onSelectFile, onAddComment }: {
+export function ReviewDiff({ files, path, filter, comments, loading, onFilter, onSelectFile, onAddComment }: {
   files: ChangeFile[];
-  file: ChangeFile | undefined;
+  path: string | null;
+  filter: string;
   comments: ReviewComment[];
   loading: boolean;
+  onFilter: (filter: string) => void;
   onSelectFile: (path: string) => void;
   onAddComment: (anchor: Anchor) => void;
 }) {
-  if (!file) {
+  if (files.length === 0) {
     return <EmptyState icon={<FileDiff size={20} aria-hidden />} title="변경된 파일이 없습니다" />;
   }
 
+  const query = filter.trim().toLowerCase();
+  const visible = query ? files.filter((entry) => entry.path.toLowerCase().includes(query)) : files;
+  const file = visible.find((entry) => entry.path === path) ?? visible[0];
   const counts = new Map<string, number>();
   for (const comment of comments) {
-    if (comment.path !== file.path || comment.stale) continue;
+    if (comment.path !== file?.path || comment.stale) continue;
     const key = `${comment.side}:${comment.line}`;
     counts.set(key, (counts.get(key) ?? 0) + 1);
   }
@@ -50,13 +55,17 @@ export function ReviewDiff({ files, file, comments, loading, onSelectFile, onAdd
   return (
     <div className="ss-review-diff">
       <nav className="ss-review-files" aria-label="변경 파일">
+        <div className="ss-review-files__filter">
+          <input type="search" className="ss-input" aria-label="변경 파일 경로 검색"
+            placeholder="파일 경로 검색" value={filter} onChange={(event) => onFilter(event.target.value)} />
+        </div>
         <ul>
-          {files.map(({ path, status }) => (
+          {visible.map(({ path, status }) => (
             <li key={path}>
               <button
                 type="button"
                 title={path}
-                aria-current={path === file.path || undefined}
+                aria-current={path === file?.path || undefined}
                 onClick={() => onSelectFile(path)}
               >
                 <Badge tone={FILE_STATUS[status].tone} title={FILE_STATUS[status].label}>
@@ -69,7 +78,7 @@ export function ReviewDiff({ files, file, comments, loading, onSelectFile, onAdd
           ))}
         </ul>
       </nav>
-      <div className="ss-review-file">
+      {!file ? <EmptyState compact title="검색과 일치하는 파일이 없습니다" /> : <div className="ss-review-file">
         <header className="ss-review-file__header">
           <Badge tone={FILE_STATUS[file.status].tone}>{FILE_STATUS[file.status].label}</Badge>
           <h3 title={file.path} className="ss-truncate">{file.path}</h3>
@@ -123,7 +132,7 @@ export function ReviewDiff({ files, file, comments, loading, onSelectFile, onAdd
             </table>
           </div>
         )}
-      </div>
+      </div>}
     </div>
   );
 }

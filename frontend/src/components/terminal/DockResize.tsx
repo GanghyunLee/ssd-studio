@@ -18,15 +18,19 @@ export function useDockResize(initiallyOpen = false) {
     const parent = separator?.parentElement?.parentElement;
     if (!parent) return;
     const tabs = parent.querySelector(":scope > .ss-tabs");
+    const pcs = parent.querySelector(":scope > .ss-pcs");
     const measure = () => {
       if (parent.clientHeight === 0 && parent.getClientRects().length === 0) return;
-      setAvailable(Math.max(0, parent.clientHeight - Math.ceil(tabs?.getBoundingClientRect().height ?? 0)));
+      const tabsHeight = tabs?.getBoundingClientRect().height ?? 0;
+      const pcHeight = pcs && getComputedStyle(pcs).position !== "absolute" ? pcs.getBoundingClientRect().height : 0;
+      setAvailable(Math.max(0, parent.clientHeight - Math.ceil(tabsHeight + pcHeight)));
     };
     measure();
     if (typeof ResizeObserver === "undefined") return;
     const observer = new ResizeObserver(measure);
     observer.observe(parent);
     if (tabs) observer.observe(tabs);
+    if (pcs) observer.observe(pcs);
     return () => observer.disconnect();
   }, [separator]);
 
