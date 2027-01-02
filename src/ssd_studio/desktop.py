@@ -489,7 +489,7 @@ class _DesktopWindow:
             payload = parse_completions(args.TryGetWebMessageAsString())
             if payload is None:
                 return
-            self.notification_revision, items = payload
+            self.notification_revision, items, theme = payload
         except Exception:
             return
         try:
@@ -499,13 +499,15 @@ class _DesktopWindow:
                 )
             if self.task_notifications is not None:
                 self.task_notifications.show(
-                    items, self.form.Handle.ToInt64(), getattr(self.form, "DeviceDpi", 96)
+                    items, self.form.Handle.ToInt64(), getattr(self.form, "DeviceDpi", 96), theme
                 )
         except Exception as exc:
             _LOG.debug("Windows task notification unavailable (%s)", _error_details(exc))
             shown = False
         else:
-            shown = bool(items)
+            # SetWindowPos can synchronously paint and clear a failed popup before show returns.
+            popup = self.task_notifications
+            shown = bool(items and popup and popup.window and popup.items)
         self.completion_status(core, shown)
 
     def completion_failed(self) -> None:

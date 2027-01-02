@@ -59,7 +59,7 @@ export function AgentCompletions({ children, reveal }: {
   const [record, setRecord] = useState<Completion | null>(null);
   const nextId = useRef(0);
   const notify = useNotify();
-  const { completionNotifications, update } = usePreferences();
+  const { completionNotifications, resolvedTheme, update } = usePreferences();
   const enabled = useRef(completionNotifications);
   const [view, setView] = useState(desktopView);
   const [nativeShown, setNativeShown] = useState(false);
@@ -128,6 +128,7 @@ export function AgentCompletions({ children, reveal }: {
     const payload = {
       revision: ++revision.current,
       items: items.map(item => ({ id: item.id, heading: heading(item), title: item.title })),
+      theme: resolvedTheme,
     };
     setNativeShown(false);
     try {
@@ -135,7 +136,7 @@ export function AgentCompletions({ children, reveal }: {
     } catch {
       setView(undefined);
     }
-  }, [view, items]);
+  }, [view, items, resolvedTheme]);
 
   return (
     <Context.Provider value={api}>

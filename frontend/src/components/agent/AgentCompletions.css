@@ -3,7 +3,7 @@
   bottom: var(--ss-space-3);
   right: var(--ss-space-3);
   z-index: 90;
-  width: min(380px, 94vw);
+  width: min(340px, 94vw);
   max-height: 35vh;
   overflow-y: auto;
   overscroll-behavior: contain;

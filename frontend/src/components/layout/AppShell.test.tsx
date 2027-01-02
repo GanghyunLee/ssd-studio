@@ -332,7 +332,7 @@ describe("AppShell", () => {
     act(() => send({ type: "run_completed", run_id: "r1" }));
     const expected = [{ id: 1, heading: "Dev Studio · Claude 작업 완료", title: "계획 세워 줘" }];
     const lastSnapshot = () => JSON.parse(webview.postMessage.mock.lastCall![0].slice("studio-completions:".length));
-    await waitFor(() => expect(lastSnapshot().items).toEqual(expected));
+    await waitFor(() => expect(lastSnapshot()).toMatchObject({ items: expected, theme: "dark" }));
     const status = (shown: boolean, revision = lastSnapshot().revision) => act(() => {
       webview.dispatchEvent(new MessageEvent("message", { data: { type: "studio-completions-status", revision, shown } }));
     });
@@ -343,6 +343,16 @@ describe("AppShell", () => {
     expect(screen.getByRole("button", { name: /Dev Studio · Claude 작업 완료/ })).toBeVisible();
     status(true);
     expect(region).toHaveAttribute("data-native");
+    const darkRevision = lastSnapshot().revision;
+    await user.click(screen.getByRole("button", { name: "설정" }));
+    await user.click(screen.getByRole("radio", { name: "라이트" }));
+    expect(lastSnapshot()).toMatchObject({ items: expected, theme: "light" });
+    expect(lastSnapshot().revision).toBeGreaterThan(darkRevision);
+    status(true, darkRevision);
+    expect(region).not.toHaveAttribute("data-native");
+    status(true);
+    expect(region).toHaveAttribute("data-native");
+    await user.keyboard("{Escape}");
     const action = (name: string) => act(() => {
       webview.dispatchEvent(new MessageEvent("message", { data: { type: "studio-completion", action: name, id: 1 } }));
     });

@@ -9,7 +9,15 @@ from contextlib import suppress
 from dataclasses import dataclass
 from typing import Any
 
-_DEFAULT_GUI_FONT = 17
+
+class _DrawItem(ctypes.Structure):
+    # DRAWITEMSTRUCT through hDC. The button's DC is already clipped to its bounds.
+    _fields_ = [
+        ("info", ctypes.c_uint * 4),
+        ("state", ctypes.c_uint),
+        ("child", ctypes.c_void_p),
+        ("dc", ctypes.c_ssize_t),
+    ]
 
 
 @dataclass(frozen=True)
@@ -19,13 +27,16 @@ class Completion:
     title: str
 
 
-def parse_completions(message: str) -> tuple[int, list[Completion]] | None:
+def parse_completions(message: str) -> tuple[int, list[Completion], str] | None:
     prefix = "studio-completions:"
     if not message.startswith(prefix):
         return None
     payload = json.loads(message[len(prefix) :])
     if not isinstance(payload, dict) or type(payload.get("revision")) is not int:
         raise ValueError("Expected completion revision")
+    theme = payload.get("theme", "dark")
+    if theme not in ("dark", "light"):
+        raise ValueError("Invalid completion theme")
     value = payload.get("items")
     if not isinstance(value, list):
         raise ValueError("Expected completion list")
@@ -45,7 +56,7 @@ def parse_completions(message: str) -> tuple[int, list[Completion]] | None:
             raise ValueError("Invalid completion")
         ids.add(number)
         items.append(Completion(number, heading, title))
-    return payload["revision"], items
+    return payload["revision"], items, theme
 
 
 class TaskNotifications:
@@ -54,6 +65,10 @@ class TaskNotifications:
         import win32con  # pyright: ignore[reportMissingImports]
         import win32gui  # pyright: ignore[reportMissingImports]
 
+        from ssd_studio import notification_card
+
+        self.layout = notification_card
+        self.hot = 0
         self.api = win32api
         self.con = win32con
         self.gui = win32gui
@@ -62,6 +77,8 @@ class TaskNotifications:
         self.window = 0
         self.items: list[Completion] = []
         self.controls: dict[int, tuple[str, int]] = {}
+        self.cards: dict[int, Any] = {}
+        self.theme = "dark"
         self.offset = 0
         self.visible_rows = 0
         self.dpi = 96
@@ -69,21 +86,28 @@ class TaskNotifications:
         window_class.hInstance = self.instance = win32api.GetModuleHandle(None)
         window_class.lpszClassName = f"SSDStudioTaskNotification{id(self)}"
         window_class.lpfnWndProc = self.window_proc
-        window_class.hbrBackground = win32con.COLOR_WINDOW + 1
         window_class.hCursor = win32gui.LoadCursor(None, win32con.IDC_ARROW)
         self.atom = win32gui.RegisterClass(window_class)
 
     def scaled(self, value: int) -> int:
         return round(value * self.dpi / 96)
 
-    def show(self, items: list[Completion], owner: int, dpi: int) -> None:
+    def show(self, items: list[Completion], owner: int, dpi: int, theme: str = "dark") -> None:
         if items == self.items:
+            if items and theme != self.theme:
+                self.theme = theme
+                try:
+                    self.render()
+                except Exception:
+                    self.clear()
+                    raise
             return
         previous_first = self.items[0] if self.items else None
         offset = self.offset if items and items[0] == previous_first else 0
         self.clear()
         if not items:
             return
+        self.theme = theme
         gui, con = self.gui, self.con
         target = gui.GetForegroundWindow() or owner
         monitor = self.api.MonitorFromWindow(target, con.MONITOR_DEFAULTTONEAREST)
@@ -97,16 +121,17 @@ class TaskNotifications:
         self.visible_rows = min(len(items), max(1, (bottom - top) // self.scaled(160)))
         self.offset = min(offset, len(items) - self.visible_rows)
         scroll = len(items) > self.visible_rows
-        width = self.scaled(394)
+        width = self.scaled(self.layout.WIDTH)
         if scroll:
             metrics = getattr(ctypes.windll.user32, "GetSystemMetricsForDpi", None)
             width += metrics(con.SM_CXVSCROLL, self.dpi) if metrics else self.scaled(17)
-        height = self.scaled(80) * self.visible_rows + self.scaled(8)
+        self.pitch = self.scaled(self.layout.HEIGHT) + self.scaled(self.layout.GAP)
+        height = self.pitch * self.visible_rows - self.scaled(self.layout.GAP)
         self.window = gui.CreateWindowEx(
             con.WS_EX_TOOLWINDOW | con.WS_EX_NOACTIVATE,
             self.atom,
             "SSD Studio",
-            con.WS_POPUP | con.WS_BORDER | (con.WS_VSCROLL if scroll else 0),
+            con.WS_POPUP | (con.WS_VSCROLL if scroll else 0),
             max(left, right - width - self.scaled(12)),
             max(top, bottom - height - self.scaled(12)),
             width,
@@ -118,6 +143,7 @@ class TaskNotifications:
         )
         try:
             self.items = items
+            self.shape(width, height)
             self.render()
             gui.SetWindowPos(
                 self.window,
@@ -132,17 +158,47 @@ class TaskNotifications:
             self.clear()
             raise
 
+    def shape(self, width: int, height: int) -> None:
+        # Leave the desktop (and clicks) visible between cards.
+        gui = self.gui
+        edge = self.scaled(self.layout.WIDTH)
+        bounds = (edge, 0, width, height)
+        region = gui.CreateRectRgnIndirect(bounds)  # pyright: ignore[reportArgumentType]
+        diameter = self.scaled(20)
+        for y in range(0, height, self.pitch):
+            row = gui.CreateRoundRectRgn(
+                0, y, edge + 1, y + self.scaled(self.layout.HEIGHT) + 1, diameter, diameter
+            )
+            gui.CombineRgn(region, region, row, self.con.RGN_OR)
+        gui.SetWindowRgn(self.window, region, True)
+        region.Detach()  # Windows owns the region after SetWindowRgn.
+
+    def release_cards(self) -> None:
+        if self.hot:
+            ctypes.windll.user32.KillTimer(ctypes.c_void_p(self.window), 1)
+            self.hot = 0
+        for bitmap in self.cards.values():
+            bitmap.Dispose()
+        self.cards.clear()
+
     def render(self) -> None:
         gui, con = self.gui, self.con
         for child in self.controls:
             gui.DestroyWindow(child)
         self.controls.clear()
+        self.release_cards()
         for row, item in enumerate(self.items[self.offset : self.offset + self.visible_rows]):
-            y = row * 80 + 6
-            caption = item.heading.replace("&", "&&") + "\r\n" + item.title.replace("&", "&&")
-            self.button(caption, (6, y, 258, 73), ("open", item.id), con.BS_MULTILINE)
-            self.button("알림 끄기", (268, y, 86, 32), ("disable", item.id))
-            self.button("X", (358, y, 29, 32), ("dismiss", item.id))
+            self.cards[item.id] = self.layout.card(
+                self.scaled(self.layout.WIDTH),
+                self.scaled(self.layout.HEIGHT),
+                self.theme,
+                item.heading,
+                item.title,
+            )
+            self.button(f"{item.heading} {item.title}", row, ("open", item.id))
+            self.button("작업 완료 알림 끄기", row, ("disable", item.id))
+            self.button("완료 알림 닫기", row, ("dismiss", item.id))
+        gui.InvalidateRect(self.window, None, False)
         if len(self.items) > self.visible_rows:
             gui.SetScrollInfo(
                 self.window,
@@ -158,27 +214,66 @@ class TaskNotifications:
                 True,
             )
 
-    def button(
-        self, text: str, bounds: tuple[int, int, int, int], action: tuple[str, int], style: int = 0
-    ) -> None:
+    def button(self, text: str, row: int, action: tuple[str, int]) -> None:
         gui, con = self.gui, self.con
-        x, y, width, height = map(self.scaled, bounds)
+        x, y, width, height = self.layout.BUTTONS[action[0]]
+        left, top = self.scaled(x), self.scaled(y)
         child = gui.CreateWindowEx(
             0,
             "BUTTON",
-            text,
-            con.WS_CHILD | con.WS_VISIBLE | style,
-            x,
-            y,
-            width,
-            height,
+            text.replace("&", "&&"),
+            con.WS_CHILD | con.WS_VISIBLE | con.BS_OWNERDRAW,
+            left,
+            top + row * self.pitch,
+            self.scaled(x + width) - left,
+            self.scaled(y + height) - top,
             self.window,
             0,
             self.instance,
             None,
         )
         self.controls[child] = action
-        gui.SendMessage(child, con.WM_SETFONT, gui.GetStockObject(_DEFAULT_GUI_FONT), 1)
+
+    def hover(self, child: int) -> None:
+        # Buttons forward WM_SETCURSOR to the parent, but not WM_MOUSELEAVE.
+        # Check for exit only while a button is highlighted.
+        if child == self.hot:
+            return
+        for button in (self.hot, child):
+            if button:
+                self.gui.InvalidateRect(button, None, False)  # pyright: ignore[reportArgumentType]
+        self.hot = child
+        if child:
+            ctypes.windll.user32.SetTimer(ctypes.c_void_p(self.window), 1, 80, None)
+        else:
+            ctypes.windll.user32.KillTimer(ctypes.c_void_p(self.window), 1)
+
+    def draw(self, window: int, message: int, wparam: int, lparam: int) -> None:
+        if message == self.con.WM_DRAWITEM:
+            item = _DrawItem.from_address(lparam)
+            action = self.controls.get(item.child)
+            if action:
+                name, key = action
+                x, y, _, _ = map(self.scaled, self.layout.BUTTONS[name])
+                bitmap = self.cards[key]
+                if item.child == self.hot or item.state & self.con.ODS_SELECTED:
+                    entry = self.items[self.offset + list(self.cards).index(key)]
+                    with self.layout.card(
+                        bitmap.Width, bitmap.Height, self.theme, entry.heading, entry.title, name
+                    ) as pressed:
+                        self.layout.paint(item.dc, pressed, -x, -y)
+                else:
+                    self.layout.paint(item.dc, bitmap, -x, -y)
+            return
+        dc, ps = wparam, None
+        if message == self.con.WM_PAINT:
+            dc, ps = self.gui.BeginPaint(window)  # pyright: ignore[reportCallIssue]
+        try:
+            for row, bitmap in enumerate(self.cards.values()):
+                self.layout.paint(dc, bitmap, 0, row * self.pitch)
+        finally:
+            if ps is not None:
+                self.gui.EndPaint(window, ps)
 
     def scroll(self, wparam: int) -> None:
         con = self.con
@@ -205,15 +300,31 @@ class TaskNotifications:
     def window_proc(self, window: int, message: int, wparam: int, lparam: int) -> int:
         if message == self.con.WM_MOUSEACTIVATE:
             return self.con.MA_NOACTIVATE
-        if message == self.con.WM_VSCROLL:
+        if message == self.con.WM_SETCURSOR and wparam in self.controls:
+            self.hover(wparam)
+            self.gui.SetCursor(self.gui.LoadCursor(None, self.con.IDC_HAND))
+            return 1
+        if message == self.con.WM_TIMER and wparam == 1:
+            if self.hot and self.gui.WindowFromPoint(self.gui.GetCursorPos()) != self.hot:
+                self.hover(0)
+            return 0
+        if message in (
+            self.con.WM_VSCROLL,
+            self.con.WM_PAINT,
+            self.con.WM_PRINTCLIENT,
+            self.con.WM_DRAWITEM,
+        ):
             try:
-                self.scroll(wparam)
+                if message == self.con.WM_VSCROLL:
+                    self.scroll(wparam)
+                else:
+                    self.draw(window, message, wparam, lparam)
             except Exception:
                 with suppress(Exception):
                     self.clear()
                 with suppress(Exception):
                     self.failed()
-            return 0
+            return int(message == self.con.WM_DRAWITEM)
         if message == self.con.WM_COMMAND and self.api.HIWORD(wparam) == self.con.BN_CLICKED:
             action = self.controls.get(lparam)
             if action:
@@ -225,6 +336,7 @@ class TaskNotifications:
     def clear(self) -> None:
         self.items = []
         self.controls.clear()
+        self.release_cards()
         if self.window:
             if self.gui.IsWindow(self.window):
                 # Do not leave a topmost popup in view if destruction fails.

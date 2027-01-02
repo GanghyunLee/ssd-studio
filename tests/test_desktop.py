@@ -39,20 +39,31 @@ def test_task_completions_require_both_studio_origins_and_valid_payload(monkeypa
     create.assert_not_called()
 
     shell.on_completions(core, args)
-    native.show.assert_called_once_with([Completion(1, "Done", "Chat")], 42, 96)
+    native.show.assert_called_once_with([Completion(1, "Done", "Chat")], 42, 96, "dark")
     assert json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"] is True
     args.TryGetWebMessageAsString.return_value = (
         'studio-completions:{"revision":2,"items":[{"id":true}]}'
     )
     shell.on_completions(core, args)
     native.show.assert_called_once()
-    args.TryGetWebMessageAsString.return_value = 'studio-completions:{"revision":3,"items":[]}'
+    args.TryGetWebMessageAsString.return_value = (
+        'studio-completions:{"revision":2,"theme":"invalid","items":[]}'
+    )
     shell.on_completions(core, args)
-    native.show.assert_called_with([], 42, 96)
-    native.show.side_effect = OSError("Could not create notification window")
+    native.show.assert_called_once()
+    args.TryGetWebMessageAsString.return_value = (
+        'studio-completions:{"revision":3,"items":[],"theme":"light"}'
+    )
+    shell.on_completions(core, args)
+    native.show.assert_called_with([], 42, 96, "light")
     args.TryGetWebMessageAsString.return_value = (
         'studio-completions:{"revision":4,"items":[{"id":2,"heading":"Done","title":"Chat"}]}'
     )
+    # A synchronous paint failure may clear the popup without raising from show().
+    native.window = 0
+    shell.on_completions(core, args)
+    assert json.loads(core.PostWebMessageAsJson.call_args.args[0])["shown"] is False
+    native.show.side_effect = OSError("Could not create notification window")
     shell.on_completions(core, args)
     assert json.loads(core.PostWebMessageAsJson.call_args.args[0]) == {
         "type": "studio-completions-status",
@@ -97,7 +108,21 @@ def test_native_completion_stack_scrolls_and_reports_actions(monkeypatch) -> Non
         )
         native.scroll(win32con.SB_LINEDOWN)
         assert native.offset == 1
+        window = native.window
+        assert native.cards[199].GetPixel(native.scaled(8), native.scaled(25)).Name == "ff131619"
+        native.show(items, win32gui.GetDesktopWindow(), 96, "light")
+        assert native.window == window and native.offset == 1
+        assert native.cards[199].GetPixel(native.scaled(8), native.scaled(25)).Name == "fffbfbfc"
+        assert native.cards[199].Width == native.scaled(340)
+        assert native.cards[199].Height == native.scaled(52)
+        region = win32gui.CreateRoundRectRgn(0, 0, 0, 0, 0, 0)
+        win32gui.GetWindowRgn(window, region)
+        assert not win32gui.PtInRegion(region, 0, 0)
+        assert win32gui.PtInRegion(region, native.scaled(20), native.scaled(20))
+        assert not win32gui.PtInRegion(region, native.scaled(20), native.scaled(56))
         for handle, value in native.controls.items():
+            style = win32gui.GetWindowLong(handle, win32con.GWL_STYLE)
+            assert style & 0xF == win32con.BS_OWNERDRAW
             if value[1] == 199:
                 native.window_proc(native.window, win32con.WM_COMMAND, 0, handle)
         assert [call.args for call in action.call_args_list] == [
@@ -111,6 +136,46 @@ def test_native_completion_stack_scrolls_and_reports_actions(monkeypatch) -> Non
             native.window_proc(native.window, win32con.WM_VSCROLL, 0, 0)
             failed.assert_called_once()
             assert native.window and not win32gui.IsWindowVisible(native.window)
+    finally:
+        native.dispose()
+
+
+@pytest.mark.skipif(sys.platform != "win32", reason="Windows notification painting")
+def test_native_completion_paints_studio_card_and_buttons(monkeypatch) -> None:
+    import win32con  # pyright: ignore[reportMissingImports]
+    import win32gui  # pyright: ignore[reportMissingImports]
+
+    monkeypatch.setattr(win32gui, "SetWindowPos", Mock())
+    failed = Mock()
+    native = TaskNotifications(Mock(), failed)
+    from System.Drawing import Bitmap, Graphics  # pyright: ignore[reportMissingImports]
+
+    try:
+        item = Completion(1, "Dev Studio · Codex 작업 완료", "한글 & 긴 대화 제목 " * 15)
+        native.show([item], win32gui.GetDesktopWindow(), 96)
+        button = next(handle for handle, action in native.controls.items() if action[0] == "open")
+        native.hover(button)
+        card = native.cards[1]
+        # WM_PRINT exercises the native owner-drawn controls even on a hidden popup.
+        with Bitmap(card.Width, card.Height) as output:
+            with Graphics.FromImage(output) as graphics:
+                dc = graphics.GetHdc()
+                try:
+                    win32gui.SendMessage(
+                        native.window,
+                        win32con.WM_PRINT,
+                        dc.ToInt64(),
+                        win32con.PRF_CLIENT | win32con.PRF_CHILDREN,
+                    )
+                finally:
+                    graphics.ReleaseHdc(dc)
+            failed.assert_not_called()
+            assert output.GetPixel(native.scaled(12), native.scaled(26)).Name == "ff21262b"
+            for x, y in [(1, 1), (295, 26), (319, 26)]:
+                point = (native.scaled(x), native.scaled(y))
+                assert output.GetPixel(*point).Name == card.GetPixel(*point).Name
+            native.window_proc(native.window, win32con.WM_TIMER, 1, 0)
+            assert native.hot == 0
     finally:
         native.dispose()
 

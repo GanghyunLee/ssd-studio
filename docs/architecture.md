@@ -298,7 +298,9 @@ Windows 내장 창은 다른 앱 사용 중에도 화면 작업 영역 오른쪽
 X는 하나만 닫고 왼쪽의 알림 끄기는 모두 닫는다. 설정 → 일반의 작업 완료 알림과 같은
 `ssd-studio.preferences`의 `completionNotifications`(기본 켜짐)를 사용하며 꺼진 동안의 알림은 쌓지 않는다.
 시간 경과, 새 알림, 대화 이동으로 지우지 않으며 새로 고침과 창 종료 시 비운다.
-Studio origin에서만 WebView2에 `studio-completions:` 뒤에 `{revision,items}`를 JSON으로 보내 목록을 동기화한다. items는 최신순 `{id,heading,title}` 배열이다.
+Studio origin에서만 WebView2에 `studio-completions:` 뒤에 `{revision,items,theme}`를 JSON으로 보내 목록을 동기화한다. items는 최신순 `{id,heading,title}` 배열이다.
+theme은 현재 적용된 `dark` 또는 `light`이며 생략하면 `dark`로 표시한다. 테마가 바뀌면 기존 알림도 다시 그린다.
+내장 창과 브라우저는 폭 340px의 둥근 카드에 완료 아이콘, 두 줄의 텍스트, 알림 끄기와 닫기 아이콘을 표시한다.
 내장 창은 `{type:"studio-completion",action:"open"|"dismiss"|"disable",id}`를 돌려주며 열기에서만 Studio를 활성화한다.
 목록 처리 결과는 `{type:"studio-completions-status",revision,shown:boolean}`으로 알린다. 최신 목록에 응답이 없거나 표시가 실패하면 창 안에 표시한다. 내장 알림이 떠 있어도 키보드로 창 안의 알림에 접근할 수 있다.
 알림 본문을 누르면 해당 Studio의 대화 패널을 펼친다. Dev·SSD는 프로젝트·Workspace·Provider·세션으로
