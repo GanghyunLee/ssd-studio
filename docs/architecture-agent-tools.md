@@ -102,12 +102,14 @@ Codex의 기본 셸 이름과 겹치는 Studio `exec_command`는 SDK에만 `host
 부모와 자식을 별도로 저장하던 버전에서 강제 종료됐다면 Studio 데이터 디렉터리의 `sessions/<workspace_id>/`(Dev는 `sessions/dev-<workspace_id>/`) 아래 관련 `*.sqlite3` 파일을 SQLite 백업 API로 각각 보존한다. Provider 전환 전후에 부모와 자식이 다른 파일에 저장됐을 수 있다. 같은 Studio·Workspace에서 쓰기를 멈춘 동안 만든 Provider별 사본을 Agent Loom 저장소에서 함께 검사한다. 원본이나 시점이 다른 사본을 섞지 않는다.
 
 ```sh
-uv run --package agent-loom-core python -I scripts/check_delegated_history.py a.sqlite3 b.sqlite3 --all
+uv run --package agent-loom-core python -I scripts/check_delegated_history.py a.sqlite3 b.sqlite3 --all --conservative
 ```
 
-`child_db`와 `parent_db`는 사본의 입력 순번(1부터)이다. `linked`는 같은 소유자의 부모에 연결 근거가 있는 정상 기록이다. `suspected_orphan`은 부모 삭제나 일부 사본 누락으로도 생긴다. `unknown`이면 ID 중복이나 소유자 불일치 등 `reason`부터 확인한다. `--all`을 생략하면 정상 기록은 출력하지 않는다.
+명령에 지정한 파일을 백업 목록과 대조한다. 결과 행의 `db_count`는 지정한 파일 수다. 결과가 0건이면 이 값도 출력되지 않는다. `child_db`와 `parent_db`는 사본의 입력 순번(1부터)이다. `linked`는 같은 소유자의 부모에 연결 근거가 있는 정상 기록이다. `--all`을 생략하면 정상 기록은 출력하지 않는다.
 
-위임을 실행한 Provider가 남아 있으면 인증된 세션 상세 조회로 자식 기록을 확인한다. 원래 Provider가 제거되면 다른 Provider의 조회가 404를 반환할 수 있다. 소유자를 확인한 관리자는 위 명령에 `--export-child <자식 세션 ID> --output <새 파일.json>`을 추가해 고아 의심 한 건을 추출할 수 있다. 대화와 도구 결과를 포함한 스냅샷이므로 접근을 제한한 별도 경로에 보관한다. 부모 복원이 필요하면 별도 경로에서 백업을 검증한다. 후보를 삭제하거나 강제로 재연결하거나 일반 대화로 바꾸지 않는다. 판정 기준과 종료 코드는 Agent Loom `docs/architecture-service.md`의 ‘이전 버전의 위임 이력 확인과 복구’를 따른다.
+`--conservative`를 쓰면 부모가 없는 경우(`missing_parent`)와 연결 확인 없이 호출 ID만 일치하는 경우(`partial_call`)를 `unknown`으로 분류한다. 전자는 부모 삭제와 사본 누락을 구분할 수 없다. 후자는 `parent_evidence`의 요청·응답·중단 여부를 확인한다. 소유자를 검증한 부모에 연결과 호출 흔적이 모두 없을 때만 `suspected_orphan`이 된다. 이 옵션을 생략하는 기존 명령은 부모 누락과 일부 호출 흔적도 고아 의심에 포함하므로 결과를 비교할 때 판정 옵션을 맞춘다.
+
+위임을 실행한 Provider가 남아 있으면 인증된 세션 상세 조회로 자식 기록을 확인한다. 원래 Provider가 제거되면 다른 Provider의 조회가 404를 반환할 수 있다. 소유자를 확인한 관리자는 위 명령에 `--export-child <자식 세션 ID> --output <새 파일.json>`을 추가해 고아 의심 한 건을 추출할 수 있다. 대화와 도구 결과를 포함한 스냅샷이므로 접근을 제한한 별도 경로에 보관한다. 부모 복원이 필요하면 별도 경로에서 백업을 검증한다. 자식 기록만으로 저장되지 않은 부모의 요청과 응답을 재구성할 수 없다. 후보를 삭제하거나 강제로 재연결하거나 일반 대화로 바꾸지 않는다. 판정 기준과 종료 코드는 Agent Loom `docs/architecture-service.md`의 ‘이전 버전의 위임 이력 확인과 복구’를 따른다.
 
 ## 6.5 지침과 스킬
 

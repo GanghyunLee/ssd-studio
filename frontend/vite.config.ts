@@ -49,6 +49,16 @@ export default defineConfig({
     outDir: "dist",
     emptyOutDir: true,
     chunkSizeWarningLimit: 900,
+    rolldownOptions: {
+      output: {
+        codeSplitting: {
+          groups: [
+            { name: "react-runtime", test: /[/\\]node_modules[/\\](?:react|react-dom|scheduler)[/\\]/ },
+            { name: "xterm", test: /[/\\]node_modules[/\\]@xterm[/\\]/ },
+          ],
+        },
+      },
+    },
   },
   test: {
     environment: "jsdom",

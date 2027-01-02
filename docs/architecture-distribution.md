@@ -25,6 +25,8 @@
 
 Windows Studio 서버의 Proactor 이벤트 루프는 파이프로 출력을 받는 `claude.exe` 자식 프로세스를 콘솔 창 없이 시작한다. CLI 버전 및 계정 조회와 SDK 모델 목록 조회에 같은 규칙을 적용한다. 동기 방식인 Codex Python SDK의 `codex app-server`와 스키마 조회에도 `CREATE_NO_WINDOW`를 적용한다. 서버가 실행되는 동안 해당 SDK 모듈에서만 프로세스 생성 옵션을 변경한다. 사용자가 터미널에서 실행하는 명령은 ConPTY를 사용한다.
 
+프런트엔드 프로덕션 빌드는 React 런타임과 xterm을 각각 별도 청크로 생성한다. 진입 HTML은 두 청크를 모두 미리 불러온다. Vite는 압축 전 최소화된 JavaScript 청크가 900 kB를 넘으면 경고한다.
+
 빌드 확인에는 콘솔 실행 파일의 `--version`, WebView2 번들 파일과 Windows SSH 인증 초기화에 필요한 `win32timezone` 모듈 검사가 포함된다. 배포 검증에서는 ZIP을 풀어 내장 창 시작, 터미널 열기, 창 닫기, 같은 포트 재실행과 브라우저 대체를 확인한다. 저장한 직접 연결 SSH 호스트에 비밀번호로 한 번 로그인한 뒤 같은 연결에서 허용 디스크와 VM을 조회한다. 서명, 설치 프로그램, Linux 번들은 없다.
 
 #### Windows 내장 창의 화면 복구
