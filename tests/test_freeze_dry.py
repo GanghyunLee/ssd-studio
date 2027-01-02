@@ -3,18 +3,100 @@
 from __future__ import annotations
 
 import struct
-from unittest.mock import Mock
+from unittest.mock import AsyncMock, Mock
 
 import pytest
 from pydantic import ValidationError
 
-from ssd_studio.services import nvme_capture
-from ssd_studio.services.freeze_dry import ProfileDraft, ProfileService, Rule
+from ssd_studio.services import freeze_dry, nvme_capture
+from ssd_studio.services.freeze_dry import ProfileDraft, ProfileService, ProfileUpdate, Rule
+from ssd_studio.services.nvme_ssh import SshCapture
 
 API = "/api/studio/ssd-profiles"
 LOG = dict(opcode=2, nsid=0xFFFFFFFF, cdw=[2, 0, 0, 0, 0, 0], offset=0, length=4, payload="")
 RULE = dict(**LOG, status=0, data="ABCD00ff")
 SEND = dict(opcode=129, nsid=0, cdw=[0x1000000, 0, 0, 0, 0, 0], offset=0, length=2, payload="1122")
+
+
+@pytest.mark.parametrize("remote", [False, True])
+def test_capture_into_profile_preserves_unrelated_rules(make_studio, monkeypatch, remote):
+    studio = make_studio()
+    service = studio.services.profiles
+    smart = Rule.model_validate(RULE)
+    previous = smart.model_copy(update={"offset": 4})
+    send = Rule.model_validate(dict(SEND, status=2, data=""))
+    original = service.create(
+        ProfileDraft(name="SSD", serial="LAB", rules=[smart, previous]), captured=True
+    )
+    original = service.update(
+        original.id,
+        ProfileUpdate(
+            revision=original.revision, name="SSD", serial="LAB", rules=[*original.rules, send]
+        ),
+    )
+    fresh = smart.model_copy(update={"data": "01020304"})
+    extra = fresh.model_copy(update={"offset": 8})
+    body = {"device_id": "a" * 64, "confirmed": True, "revision": original.revision}
+    local = Mock(return_value=[fresh, extra])
+    ssh = AsyncMock(return_value=[fresh, extra])
+    monkeypatch.setattr(nvme_capture, "capture", local)
+    monkeypatch.setattr(SshCapture, "capture", ssh)
+    if remote:
+        body.update(environment_id="ssh:test", connection_version="version")
+
+    url = f"{API}/{original.id}/capture"
+    assert studio.client.post(url, json=dict(body, confirmed=False)).status_code == 422
+    stale = studio.client.post(url, json=dict(body, revision="0" * 64))
+    assert stale.status_code == 409
+    assert stale.json()["error"]["code"] == "profile_revision_conflict"
+    local.assert_not_called()
+    ssh.assert_not_called()
+
+    response = studio.client.post(url, json=body)
+    assert response.status_code == 200, response.text
+    saved = service.get(original.id)
+    assert saved.model_dump() == response.json()
+    assert (saved.name, saved.serial) == (original.name, original.serial)
+    assert saved.revision != original.revision
+    assert saved.rules == [
+        fresh.model_copy(update={"source": "captured"}),
+        original.rules[1],
+        send,
+        extra.model_copy(update={"source": "captured"}),
+    ]
+    if remote:
+        ssh.assert_awaited_once_with(body["device_id"])
+        local.assert_not_called()
+    else:
+        local.assert_called_once_with(body["device_id"])
+        ssh.assert_not_called()
+
+
+def test_capture_into_profile_rechecks_revision_and_limits(make_studio, monkeypatch):
+    studio = make_studio()
+    service = studio.services.profiles
+    rule = Rule.model_validate(RULE)
+    original = service.create(ProfileDraft(name="SSD", rules=[rule]))
+    url = f"{API}/{original.id}/capture"
+    body = {"device_id": "a" * 64, "confirmed": True, "revision": original.revision}
+    extra = rule.model_copy(update={"offset": 4})
+
+    def capture_during_update(_device_id):
+        service.update(
+            original.id, ProfileUpdate(name="Renamed", revision=original.revision, rules=[rule])
+        )
+        return [extra]
+
+    monkeypatch.setattr(nvme_capture, "capture", capture_during_update)
+    assert studio.client.post(url, json=body).status_code == 409
+    renamed = service.get(original.id)
+    assert renamed.name == "Renamed"
+    assert renamed.rules == original.rules
+
+    monkeypatch.setattr(freeze_dry, "MAX_PROFILE_BYTES", 4)
+    monkeypatch.setattr(nvme_capture, "capture", Mock(return_value=[extra]))
+    assert studio.client.post(url, json=dict(body, revision=renamed.revision)).status_code == 422
+    assert service.get(original.id) == renamed
 
 
 def test_lifecycle_and_replay(make_studio) -> None:
@@ -83,7 +165,10 @@ def test_lifecycle_and_replay(make_studio) -> None:
     assert client.delete(url, params={"revision": saved["revision"]}).status_code == 409
     assert client.delete(url, params={"revision": changed["revision"]}).status_code == 204
     assert client.get(url).status_code == 404
-    assert client.get(API).json() == {"profiles": []}
+    assert client.get(API).json() == {
+        "profiles": [],
+        "storage_path": str(studio.services.data_dir / "ssd-profiles.sqlite3"),
+    }
 
 
 def test_command_effects_preview(tmp_path):
@@ -148,7 +233,7 @@ def test_trace_conversion_is_a_preview(make_studio) -> None:
             )
         ],
     }
-    assert client.get(API).json() == {"profiles": []}
+    assert client.get(API).json()["profiles"] == []
 
 
 def test_capture_and_provenance(make_studio, monkeypatch: pytest.MonkeyPatch) -> None:

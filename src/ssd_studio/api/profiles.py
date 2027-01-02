@@ -20,6 +20,7 @@ from ssd_studio.services.freeze_dry import (
     ProfileUpdate,
     Replay,
     Revision,
+    Rule,
 )
 from ssd_studio.services.nvme_ssh import (
     CollectorPreview,
@@ -31,9 +32,8 @@ from ssd_studio.services.nvme_trace import TraceRequest, TraceRules
 from ssd_studio.services.vm_models import PhysicalDiskId
 
 
-class ProfileCapture(StudioRequest):
+class DeviceCapture(StudioRequest):
     device_id: PhysicalDiskId
-    name: ProfileName
     confirmed: bool = Field(strict=True)
     environment_id: str | None = None
     connection_version: str | None = None
@@ -43,6 +43,14 @@ class ProfileCapture(StudioRequest):
         if not self.confirmed:
             raise ValueError("SSD 응답 수집을 확인하세요.")
         return self
+
+
+class ProfileCapture(DeviceCapture):
+    name: ProfileName
+
+
+class ProfileCaptureUpdate(DeviceCapture):
+    revision: Revision
 
 
 def profile_router(services: StudioServices) -> APIRouter:
@@ -64,15 +72,25 @@ def profile_router(services: StudioServices) -> APIRouter:
         remote = capture(environment_id, connection_version)
         return await remote.list_devices()
 
+    async def capture_rules(body: DeviceCapture) -> list[Rule]:
+        if body.environment_id is None and body.connection_version is None:
+            return await asyncio.to_thread(nvme_capture.capture, body.device_id)
+        remote = capture(body.environment_id, body.connection_version)
+        return await remote.capture(body.device_id)
+
     @router.post("/ssd-profiles/capture")
     async def capture_profile(body: ProfileCapture) -> Profile:
-        if body.environment_id is None and body.connection_version is None:
-            rules = await asyncio.to_thread(nvme_capture.capture, body.device_id)
-        else:
-            remote = capture(body.environment_id, body.connection_version)
-            rules = await remote.capture(body.device_id)
+        rules = await capture_rules(body)
         draft = ProfileDraft(name=body.name, rules=rules)
         return await asyncio.to_thread(services.profiles.create, draft, captured=True)
+
+    @router.post("/ssd-profiles/{profile_id}/capture")
+    async def capture_into_profile(profile_id: ProfileId, body: ProfileCaptureUpdate) -> Profile:
+        await asyncio.to_thread(services.profiles.get, profile_id, body.revision)
+        rules = await capture_rules(body)
+        return await asyncio.to_thread(
+            services.profiles.merge_capture, profile_id, body.revision, rules
+        )
 
     @router.get("/ssd-profiles/collector")
     async def collector_session(environment_id: str, connection_version: str) -> CollectorStatus:

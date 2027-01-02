@@ -50,7 +50,7 @@ const ROADMAP: {
   {
     stage: 4,
     title: "SSD Freeze-Dry",
-    summary: "로컬 NVMe 응답 수집, 프로파일 관리와 재생 검사, 전용 QEMU에서 정적 응답 재현",
+    summary: "실제 SSD의 NVMe 응답을 캡처해 전용 QEMU에서 가상 SSD로 재현",
     remaining: "Security Send/Receive 자동 수집, 실제 장치와 게스트 검증",
     status: "partial",
   },

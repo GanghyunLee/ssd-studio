@@ -88,7 +88,29 @@
 
 #### 5.5.6 SSD 동결건조
 
-- 사용자 전용 `/api/studio/ssd-profiles`에서 로컬 Studio 데이터 디렉터리의 공용 NVMe 프로파일을 관리한다. CLI·에이전트에는 노출하지 않는다. GET은 `{profiles:[{id,name,revision,rule_count,captured_count}]}`, GET /{id}는 `{id,revision,name,rules}`, POST는 `{name,rules}`, PUT /{id}는 `{revision,name,rules}`로 저장한 상세를 반환한다. DELETE /{id}?revision=… 는 204다. id는 32자리 소문자 hex, revision은 내용의 SHA-256 hex다. 이름 1~64자, 규칙 1~16384개, 전체 데이터 64 MiB 이하. 충돌은 409다. 직접 입력·가져오기는 defined로 저장하며 같은 프로파일에서 변경하지 않은 수집 규칙만 captured로 유지한다.
+터미널 하단의 **SSD 동결건조**에서 실제 SSD의 NVMe 응답을 프로파일로 저장하고 VM에서 가상 SSD로 재현한다.
+로컬·SSH의 **응답 캡처**는 장치를 확인한 뒤 읽기 전용 조회를 한 번 실행하고 자동으로 저장한다.
+**명령 녹화 세션**에서는 관리자가 Linux 호스트에서 시작한 수집기의 상태를 조회하고, 확인 후 정지·가져온 결과를 검토해 따로 저장한다.
+두 경로 모두 PCIe 원본 패킷이나 디스크 내용을 복제하지 않는다. 상세 목록은 재생 규칙 단위로 표시한다.
+
+기존 프로파일의 **녹화 추가**에서 로컬·SSH 응답 캡처, SSH 녹화 세션, 외부 기록을 선택할 수 있다.
+세션·외부 기록은 기존 규칙을 기준으로 병합해 편집기에서 검토하고 저장한다.
+일회성 캡처는 `POST /ssd-profiles/{id}/capture`에 기존 /capture의 name 대신 revision을 보낸다.
+장치를 읽기 전과 저장 직전에 버전을 확인하고 달라졌으면 409로 거부한다. 장치 확인 후 캡처를 시작하면
+같은 요청 키의 기존 규칙을 최신 응답으로 교체하고 새 규칙을 끝에 추가해 원자적으로 저장한다.
+이름·일련번호 설정·그 밖의 규칙과 출처는 유지하고 새로 읽은 응답만 captured로 기록한다.
+수집이나 한도 검증이 실패하면 기존 프로파일을 유지한다. 성공 시 변경한 프로파일 상세를 반환한다.
+프로파일 버전 충돌은 409 `profile_revision_conflict`로 장치 변경과 구분한다. 편집·녹화 병합 중 충돌하면
+초안을 새 프로파일로 저장하거나 초안을 버리고 최신 버전에서 다시 시작할 수 있다. 원본이 삭제된 경우에도 초안을 새 프로파일로 저장할 수 있다.
+
+**보관과 공유**. 목록 GET 응답의 `storage_path`는 Studio 서버에서 사용하는 SQLite 파일의 절대 경로다.
+화면에 자동 저장 위치를 표시한다. 사용자는 별도로 각 SSD를 `*.ssd.json` 파일로 저장할 수 있다.
+파일은 UTF-8 JSON `{format:"ssd-studio-profile",version:1,name,serial,rules}`로, 프로파일 ID와 revision은 제외한다.
+브라우저에서 저장 경로를 고르며 파일 선택 API가 없는 환경은 다운로드 설정을 따른다.
+가져오기는 파일 크기(160 MiB 이하)와 형식·버전을 검사하고 사용자가 확인하면 기존 POST로 새 항목을 만든다.
+서버의 이름·일련번호·규칙 검증과 직접 정의 출처 처리를 그대로 적용한다. 파일에는 장치 식별 정보와 민감한 입력·응답도 포함될 수 있다.
+
+- 사용자 전용 `/api/studio/ssd-profiles`에서 로컬 Studio 데이터 디렉터리의 공용 NVMe 프로파일을 관리한다. CLI·에이전트에는 노출하지 않는다. GET은 `{storage_path,profiles:[{id,name,revision,rule_count,captured_count}]}`, GET /{id}는 `{id,revision,name,rules}`, POST는 `{name,rules}`, PUT /{id}는 `{revision,name,rules}`로 저장한 상세를 반환한다. DELETE /{id}?revision=… 는 204다. id는 32자리 소문자 hex, revision은 내용의 SHA-256 hex다. 이름 1~64자, 규칙 1~16384개, 전체 데이터 64 MiB 이하. 충돌은 409다. 직접 입력·가져오기는 defined로 저장하며 같은 프로파일에서 변경하지 않은 수집 규칙만 captured로 유지한다.
 - GET /devices는 Studio 서버 로컬의 `{devices:[{id,path,model,serial}],message:string|null}`이다. POST /capture에 `{device_id,name,confirmed:true}`를 보내면 다시 식별한 로컬 NVMe에서 고정된 읽기 전용 Identify Controller와 SMART/Health Get Log Page, 지원 시 Firmware Slot 로그를 수집해 새 상세를 반환한다. 비동기 알림을 유지하도록 RAE=1로 읽고 RAE=1 원본과 같은 내용을 RAE=0으로도 재생하도록 두 규칙을 저장한다. 장치 경로나 임의 명령, 권한 상승은 받지 않는다. Security Send는 장치를 변경할 수 있어 자동 발행하지 않는다.
 - 외부에서 기록한 관리 명령은 POST /trace에 `{entries:[{sqe,cqe,buffer}]}`를 보내 저장 전 `{rules:[...]}`로 변환한다. sqe는 64바이트 명령, cqe는 같은 CID의 16바이트 완료 항목(SQID 0), buffer는 Send 입력이나 성공한 읽기 결과다. 모두 원시 바이트의 hex 문자열이며 전송이 없으면 빈 문자열이다. 완료 상태는 phase를 제외한다. 지원 명령·크기·중복 검사는 저장과 같다. 보안 프로토콜 데이터가 포함될 수 있다. 장치에 명령을 보내지 않으며 검증할 수 없는 외부 출처이므로 직접 정의로 취급한다. 사용자가 저장 전 검토·수정할 수 있다.
 - 규칙은 `{opcode,nsid,cdw,offset,length,payload,status,data,source}`다. 명령은 앞의 여섯 필드다. opcode는 Identify(6), Get Log Page(2, SMART LID 2), Security Send(129), Receive(130)이며 nsid와 cdw[6]은 uint32(CDW10~15)다. 로그는 NUMD와 CDW12~13, 보안은 CDW11을 0으로 정규화하고 offset(로그의 4바이트 정렬 byte 위치, JS 안전 정수)과 length(0~1048576 바이트, Identify 4096, 로그 양수 4의 배수)로 따로 표현한다. 그 외 offset은 0이다. payload는 Send 입력, data는 성공한 읽기 응답이며 해당하지 않는 값은 빈 문자열이다. 길이를 일치시킨 hex를 쓴다. status는 phase 제외 NVMe 상태 0~32767, source는 captured 또는 defined다.

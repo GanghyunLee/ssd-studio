@@ -1,22 +1,25 @@
+import { Activity, Circle, FileInput, Play, RefreshCw, Save } from "lucide-react";
 import { useCallback, useMemo, useState } from "react";
 import { ApiError } from "../../api";
 import type { SsdCollection, SsdCommand, SsdProfile, SsdProfileSummary, SsdReplay, SsdRule } from "../../api";
 import { useBootstrap, useEnvironments, usePosixSshHosts } from "../../state/catalog";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
 import { ConfirmDialog, Dialog } from "../ui/Dialog";
-import { Badge, InlineError } from "../ui/Feedback";
+import { InlineError } from "../ui/Feedback";
 import { Field } from "../ui/Field";
-import { LoadingBlock } from "../ui/Spinner";
+import { LoadingBlock, Spinner } from "../ui/Spinner";
 
 import { Observations, SsdCollector } from "./SsdCollector";
+import { SsdCaptureControls, type CaptureSource } from "./SsdCaptureControls";
 import { SsdPager } from "./SsdPager";
+import { SsdProfileFileDialog } from "./SsdProfileFileDialog";
+import { SsdRuleList } from "./SsdRuleList";
 import { originalSerial, parseJson, ruleDraft, ruleText } from "./ssdProfileJson";
 import { SsdTraceDialog, type TraceImport } from "./SsdTraceDialog";
 import { SsdVendorEditor } from "./SsdVendorEditor";
 
-const RULE_PAGE = 32;
 const HEX_PAGE_BYTES = 4096;
 
 const EXAMPLE: SsdRule = {
@@ -24,23 +27,21 @@ const EXAMPLE: SsdRule = {
   payload: "", status: 0, data: "002c0100",
 };
 
-const OPERATIONS: Record<number, string> = {
-  2: "Get Log Page", 6: "Identify", 129: "Security Send", 130: "Security Receive",
-};
-
 const SOURCES = { captured: "장치 수집", defined: "직접 정의" };
 const ACTIONS = { respond: "규칙 응답", emulate: "QEMU 기본 처리", abort: "명령 중단 (Abort)" };
 
 export type SsdProfileAction =
-  | { page: "capture" | "remote" }
-  | { page: "open"; id: string }
+  | { page: CaptureSource; profile?: SsdProfile }
+  | { page: "open"; id: string; intent?: "append" | "export" }
+  | { page: "import" }
   | { page: "delete"; profile: SsdProfileSummary }
   | { page: "edit" };
 
 type View =
   | Exclude<SsdProfileAction, { page: "edit" }>
+  | { page: "export"; profile: SsdProfile }
   | { page: "edit"; profile?: SsdProfile }
-  | { page: "detail"; profile: SsdProfile };
+  | { page: "detail"; profile: SsdProfile; captured?: boolean };
 
 function commandText({ opcode, nsid, cdw, offset, length, payload }: SsdRule, state = 0) {
   const input = payload.length > 2 * HEX_PAGE_BYTES ? undefined : payload;
@@ -58,22 +59,55 @@ export function SsdProfilesDialog({ action, onClose }: { action: SsdProfileActio
     setView({ page: "detail", profile });
   }
 
+  if (view.page === "import") return <SsdProfileFileDialog onClose={onClose} onImported={inspect} />;
+  if (view.page === "export") return <SsdProfileFileDialog profile={view.profile} onClose={() => inspect(view.profile)} />;
+
   if (view.page === "delete") {
     const { id, name, revision } = view.profile;
     return <ConfirmDialog title="SSD 프로파일 삭제" tone="danger" confirmLabel="프로파일 삭제" onClose={onClose}
       message={<p><strong>{name}</strong> ({id.slice(0, 8)})의 모든 응답 규칙을 삭제합니다. 실행 중인 VM에는 변경이 적용되지 않습니다.</p>}
       onConfirm={() => api.deleteSsdProfile(id, revision)} />;
   }
-  if (view.page === "remote") return <RemoteCapture onCancel={onClose} onSaved={inspect} />;
-  if (view.page === "capture") return <ProfileEditor capture onCancel={onClose} onSaved={inspect} />;
+  function captured(profile: SsdProfile) {
+    setView({ page: "detail", profile, captured: true });
+  }
+  if (view.page === "remote" || view.page === "capture") {
+    const { profile } = view;
+    const props = {
+      profile, onCancel: onClose, onSaved: captured,
+      reloadProfile: profile ? () => setView({ page: "open", id: profile.id, intent: "append" }) : undefined,
+    };
+    return view.page === "remote" ? <RemoteCapture {...props} /> : <ProfileEditor capture {...props} />;
+  }
+  if (view.page === "collector" || view.page === "trace") {
+    const { profile } = view;
+    return <ProfileEditor profile={profile} initialImport={view.page} onCancel={onClose} onSaved={inspect}
+      reloadProfile={profile ? () => setView({ page: "open", id: profile.id, intent: "append" }) : undefined} />;
+  }
   if (view.page === "edit") {
     const { profile } = view;
-    return <ProfileEditor profile={profile} onCancel={() => profile ? inspect(profile) : onClose()} onSaved={inspect} />;
+    return <ProfileEditor profile={profile} onCancel={() => profile ? inspect(profile) : onClose()} onSaved={inspect}
+      reloadProfile={profile ? () => setView({ page: "open", id: profile.id }) : undefined} />;
   }
   const profile = view.page === "detail" ? view.profile : detail.data;
+  if (profile && view.page === "open" && view.intent === "export") {
+    return <SsdProfileFileDialog profile={profile} onClose={onClose} />;
+  }
+  if (profile && view.page === "open" && view.intent === "append") {
+    return <Dialog title="녹화 추가" onClose={onClose}>
+      <p><strong>{profile.name}</strong> · {profile.rules.length}개 규칙</p>
+      <p>새 명령은 추가하고 같은 명령의 응답은 최신 기록으로 교체합니다.</p>
+      <div className="ss-ssd-profile-panel__row">
+        <SsdCaptureControls onSelect={page => setView({ page, profile })} />
+      </div>
+      <p className="ss-muted">응답 캡처는 장치를 확인한 뒤 한 번 읽고 바로 저장합니다.
+        Linux 녹화 세션과 외부 기록은 병합 결과를 검토한 뒤 저장합니다.</p>
+    </Dialog>;
+  }
   if (profile) {
-    return <ProfileDetail key={profile.revision} profile={profile} onBack={onClose}
+    return <ProfileDetail key={profile.revision} profile={profile} onBack={onClose} captured={view.page === "detail" && view.captured}
       onEdit={() => setView({ page: "edit", profile })}
+      onExport={() => setView({ page: "export", profile })}
       onReload={() => {
         setAttempt((n) => n + 1);
         setView({ page: "open", id: profile.id });
@@ -90,13 +124,15 @@ export function SsdProfilesDialog({ action, onClose }: { action: SsdProfileActio
 
 interface EditorProps {
   capture?: boolean;
+  reloadProfile?: () => void;
+  initialImport?: "collector" | "trace";
   remote?: { id: string; version: string; label: string };
   profile?: SsdProfile;
   onCancel: () => void;
   onSaved: (profile: SsdProfile) => void;
 }
 
-function RemoteCapture({ onCancel, onSaved, collector }: EditorProps & {
+function RemoteCapture({ onCancel, onSaved, profile, reloadProfile, collector }: EditorProps & {
   collector?: { base: SsdRule[]; onImported: (result: SsdCollection) => void };
 }) {
   const environments = useEnvironments();
@@ -109,11 +145,14 @@ function RemoteCapture({ onCancel, onSaved, collector }: EditorProps & {
   if (selected && collector) return <SsdCollector key={choice} base={collector.base}
     onImported={collector.onImported} onCancel={() => setChoice("")}
     remote={{ id: selected.id, version: selected.connection_version!, label: selected.label }} />;
-  if (selected) return <ProfileEditor capture key={choice}
+  if (selected) return <ProfileEditor capture key={choice} profile={profile} reloadProfile={reloadProfile}
     remote={{ id: selected.id, version: selected.connection_version!, label: selected.label }}
-    onSaved={onSaved} onCancel={() => setChoice("")} />;
-  return <Dialog title="SSH Linux 수집" onClose={onCancel}
-    description="Python 3와 NVMe 읽기 권한이 있는 Linux 호스트를 선택하세요. 공유 로그인이 필요하면 먼저 SSH 터미널을 여세요.">
+    onSaved={onSaved} onCancel={profile ? onCancel : () => setChoice("")} />;
+  return <Dialog title={collector ? "명령 녹화 세션" : "SSH 응답 캡처"} onClose={onCancel}
+    description={collector
+      ? "관리자가 Linux 6.12에서 ssd_capture를 실행하면 녹화가 시작됩니다. 녹화 상태를 확인할 SSH 호스트를 선택하세요."
+      : "Python 3와 NVMe 읽기 권한이 있는 Linux 호스트를 선택하세요. 공유 로그인이 필요하면 먼저 SSH 터미널을 여세요."}>
+    {collector && <p>Linux 드라이버에서 NVMe 관리 명령과 응답을 기록합니다. PCIe 원본 패킷은 수집하지 않습니다.</p>}
     {hosts.error != null && <InlineError error={hosts.error} onRetry={hosts.reload} />}
     {environments.error != null && <InlineError error={environments.error} onRetry={environments.reload} />}
     {hosts.status === "loading" || environments.status === "loading" ?
@@ -127,7 +166,7 @@ function RemoteCapture({ onCancel, onSaved, collector }: EditorProps & {
   </Dialog>;
 }
 
-function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorProps) {
+function ProfileEditor({ capture, initialImport, remote, profile, reloadProfile, onCancel, onSaved }: EditorProps) {
   const api = useApi();
   const { host } = useBootstrap();
   const target = remote ? { environment_id: remote.id, connection_version: remote.version } : undefined;
@@ -139,8 +178,10 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
   const [serial, setSerial] = useState(profile?.serial ?? "");
   const serialError = serial && (!/^[ -~]{1,20}$/.test(serial) || !serial.trim())
     ? "일련번호는 공백만으로 구성할 수 없습니다. 출력 가능한 ASCII 문자 1~20자를 입력하세요." : null;
-  const [rules, setRules] = useState<SsdRule[] | string>(() => profile?.rules ?? "");
-  const [importing, setImporting] = useState<"ssh" | "trace" | null>(null);
+  const [rules, setRules] = useState<SsdRule[] | string>(() => capture ? "" : profile?.rules ?? "");
+  const [importing, setImporting] = useState<"initial" | "collector" | "trace" | null>(initialImport ? "initial" : null);
+  const source = importing === "initial" ? initialImport : importing;
+  const cancelImport = importing === "initial" ? onCancel : () => setImporting(null);
   const [summary, setSummary] = useState({
     added: 0, preserved: 0, observations: [] as SsdCollection["observations"], counts: "",
   });
@@ -155,6 +196,7 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
   }, []);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
+  const [conflict, setConflict] = useState<"changed" | "deleted" | null>(null);
   const selected = inventory.data?.devices.find((d) => d.id === deviceId);
   const ready = name.trim() && (capture ? selected && confirmed : hasRules && !serialError);
 
@@ -171,14 +213,19 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
     setError(null);
     try {
       if (capture) {
-        onSaved(await api.captureSsdProfile(deviceId, name.trim(), target));
+        onSaved(profile ? await api.appendSsdCapture(profile.id, profile.revision, deviceId, target)
+          : await api.captureSsdProfile(deviceId, name.trim(), target));
       } else {
         if (!draft) throw new Error("규칙의 JSON 형식과 배열을 확인하세요.");
         const input = { name: name.trim(), rules: draft, serial: serial || undefined };
-        onSaved(profile ? await api.updateSsdProfile(profile.id, { ...input, revision: profile.revision })
+        onSaved(profile && !conflict ? await api.updateSsdProfile(profile.id, { ...input, revision: profile.revision })
           : await api.createSsdProfile(input));
       }
     } catch (caught) {
+      if (profile && !capture && !conflict && caught instanceof ApiError) {
+        if (caught.status === 409) setConflict("changed");
+        if (caught.status === 404) setConflict("deleted");
+      }
       setConfirmed(false);
       setError(caught);
       setBusy(false);
@@ -198,37 +245,61 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
     setImporting(null);
   }
 
-  if (importing === "ssh" && draft) {
-    return <RemoteCapture onCancel={() => setImporting(null)} onSaved={onSaved}
+  if (capture && profile && error instanceof ApiError && error.status === 404) {
+    return <Dialog title="녹화 추가" onClose={onCancel} footer={<Button onClick={onCancel}>목록으로</Button>}>
+      <InlineError error={error} />
+      <p>녹화를 추가할 대상을 찾을 수 없습니다. 목록에서 다시 선택하세요.</p>
+    </Dialog>;
+  }
+  if (capture && reloadProfile && error instanceof ApiError && error.code === "profile_revision_conflict") {
+    return <Dialog title="녹화 추가" onClose={onCancel} footer={<>
+      <Button variant="ghost" onClick={onCancel}>취소</Button>
+      <Button icon={<RefreshCw size={15} />} onClick={reloadProfile}>프로파일 다시 조회</Button>
+    </>}>
+      <InlineError error={error} />
+      <p>프로파일을 다시 불러온 뒤 캡처할 장치를 확인하세요.</p>
+    </Dialog>;
+  }
+  if (source === "collector" && draft) {
+    return <RemoteCapture onCancel={cancelImport} onSaved={onSaved}
       collector={{ base: draft, onImported: (result) => imported({
         ...result,
         counts: `읽기 ${result.reads}회 · 쓰기 ${result.writes}회 · 기타 I/O ${result.other_io}회 · 응답 수집 ${result.captured}건 · 제외 ${result.skipped}건`,
       }) }} />;
   }
-  if (importing === "trace") {
-    return <SsdTraceDialog draft={draft} onCancel={() => setImporting(null)} onImported={imported} />;
+  if (source === "trace") {
+    return <SsdTraceDialog draft={draft} onCancel={cancelImport} onImported={imported} />;
   }
 
   return (
-    <Dialog size={capture ? "md" : "lg"} title={capture ? `${location} NVMe 수집` : profile ? "SSD 프로파일 편집" : "SSD 프로파일 만들기"}
+    <Dialog size={capture ? "md" : "lg"} title={capture ? `${location} 응답 캡처` : profile ? "SSD 프로파일 편집" : "SSD 프로파일 만들기"}
       description="프로파일에는 일련번호와 보안 데이터가 포함될 수 있습니다. Studio의 로컬 데이터 폴더에 저장됩니다."
       onClose={onCancel}
       closeDisabled={busy}
       footer={<>
+        {conflict === "changed" && <Button disabled={busy} onClick={reloadProfile}>초안 버리고 다시 조회</Button>}
         <Button variant="ghost" disabled={busy} onClick={onCancel}>취소</Button>
-        <Button variant="primary" disabled={!ready} busy={busy} onClick={() => void save()}>{capture ? "수집하고 저장" : "저장"}</Button>
+        {capture ? <IconButton label={busy ? "캡처 중…" : "캡처 시작"} className="ss-ssd-transport"
+          disabled={!ready || busy} aria-busy={busy} onClick={() => void save()}
+          icon={busy ? <Spinner size={16} /> : <Circle className="ss-ssd-record" size={16} fill="currentColor" />} />
+          : <Button variant="primary" disabled={!ready} busy={busy} onClick={() => void save()}>
+            {conflict ? "새 프로파일로 저장" : "저장"}</Button>}
       </>}>
-      <Field label="프로파일 이름">
+      {conflict && <p role="status">{conflict === "deleted" ? "원본이 삭제되었습니다." : "원본이 변경되었습니다."}
+        {" "}현재 초안을 별도 프로파일로 저장하면 규칙은 직접 정의로 표시됩니다.
+        {conflict === "changed" && " 최신 원본에 추가하려면 다시 조회한 뒤 기록을 가져오세요."}</p>}
+      {capture && profile ? <p>녹화 추가 · <strong>{profile.name}</strong> ({profile.id.slice(0, 8)})</p> : <Field label="프로파일 이름">
         <input className="ss-input" maxLength={64} disabled={busy} value={name} onChange={(e) => setName(e.target.value)} />
-      </Field>
+      </Field>}
       {capture ? <>
-        <p>{remote ? "SSH 호스트" : "Studio 서버"} <strong>{remote?.label ?? host.hostname}</strong>에서 Identify Controller, SMART/Health 로그와 지원되는 경우 Firmware Slot 로그를 읽습니다.</p>
-        <p className="ss-muted">각 로그는 비동기 알림을 유지하며 읽고, 같은 응답을 RAE=0과 RAE=1 규칙으로 각각 저장합니다.</p>
+        <p>{remote ? "SSH 호스트" : "Studio 서버"} <strong>{remote?.label ?? host.hostname}</strong>의 SSD에서
+          장치 정보(Identify Controller), 상태(SMART/Health), 펌웨어 슬롯(지원 시)을 한 번 읽고 프로파일로 자동 저장합니다.</p>
+        <p className="ss-muted">로그는 비동기 알림을 유지하며 읽고, 같은 응답을 RAE=0과 RAE=1 규칙으로 각각 저장합니다.</p>
         {inventory.status === "loading" && <LoadingBlock>{location} NVMe를 찾는 중…</LoadingBlock>}
         {inventory.error != null && <InlineError error={inventory.error} onRetry={refresh} />}
         {inventory.data && <>
           {inventory.data.message && <p role="status">{inventory.data.message}</p>}
-          <Field label={`${location} NVMe 장치`} action={<Button disabled={busy} onClick={refresh}>장치 새로고침</Button>}>
+          <Field label={`${location} NVMe 장치`} action={<IconButton label="장치 새로고침" icon={<RefreshCw size={15} />} disabled={busy} onClick={refresh} />}>
             <select className="ss-select" disabled={busy || !inventory.data.devices.length} value={deviceId}
               onChange={(e) => { setDeviceId(e.target.value); setConfirmed(false); setError(null); }}>
               <option value="">{inventory.data.devices.length ? "장치 선택" : "수집 가능한 장치 없음"}</option>
@@ -238,7 +309,7 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
           {selected && <p className="ss-vm-disk-summary">{selected.path} · {selected.model} · S/N {selected.serial}</p>}
           <label className="ss-vm-disk-confirm">
             <input type="checkbox" disabled={busy || !selected} checked={confirmed} onChange={(e) => setConfirmed(e.target.checked)} />
-            선택한 장치에서 응답을 읽고 저장합니다
+            {profile ? "기존 프로파일에 추가하고 같은 명령의 응답을 교체합니다" : "선택한 장치에서 응답을 읽고 저장합니다"}
           </label>
         </>}
       </> : <>
@@ -248,8 +319,10 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
             placeholder={placeholder} onChange={(e) => setSerial(e.target.value)} />
         </Field>
         <div className="ss-vm-dock__row">
-          <Button size="sm" disabled={busy || !draft} onClick={() => { setError(null); setImporting("ssh"); }}>SSH 수집 기록 가져오기</Button>
-          <Button size="sm" disabled={busy} onClick={() => { setError(null); setImporting("trace"); }}>외부 명령 기록 추가</Button>
+          <IconButton label="SSH 수집 기록 가져오기" icon={<Activity size={17} />} disabled={busy || !draft}
+            onClick={() => { setError(null); setImporting("collector"); }} />
+          <IconButton label="외부 명령 기록 추가" icon={<FileInput size={17} />} disabled={busy}
+            onClick={() => { setError(null); setImporting("trace"); }} />
           {!hasRules && <Button size="sm" variant="ghost" disabled={busy}
             onClick={() => setRules(JSON.stringify([EXAMPLE], null, 2))}>SMART 예시 넣기</Button>}
           {added > 0 && <span role="status">병합 후 규칙 {added}개입니다. 한 번에 저장할 수 있습니다.</span>}
@@ -275,7 +348,7 @@ function ProfileEditor({ capture, remote, profile, onCancel, onSaved }: EditorPr
           <p>result는 CQE DW0(기본 0)입니다. status는 phase를 제외한 상태(0~32767)입니다. Send 입력은 payload, 성공한 읽기 응답은 data에 길이와 일치하는 16진수를 입력하고 나머지는 빈 문자열로 두세요. 실제 장치에 입력한 규칙을 전송하지 않습니다.</p>
         </details>
       </>}
-      {error != null && <InlineError error={error} title={capture ? "수집하지 못했습니다" : "저장하지 못했습니다"} />}
+      {error != null && <InlineError error={error} title={capture ? "캡처하지 못했습니다" : "저장하지 못했습니다"} />}
     </Dialog>
   );
 }
@@ -291,15 +364,15 @@ function HexPreview({ data, label }: { data: string; label: string }) {
   </>;
 }
 
-function ProfileDetail({ profile, onBack, onEdit, onReload }: {
-  profile: SsdProfile; onBack: () => void; onEdit: () => void; onReload: () => void;
+function ProfileDetail({ profile, captured, onBack, onEdit, onExport, onReload }: {
+  profile: SsdProfile; captured?: boolean; onBack: () => void; onEdit: () => void; onExport: () => void; onReload: () => void;
 }) {
   const api = useApi();
+  const vmEnabled = useBootstrap().features.vm;
   const [selected, setSelected] = useState(0);
   const [vendorState, setVendorState] = useState(0);
   const [stale, setStale] = useState(false);
   const rule = profile.rules[selected]!;
-  const start = Math.floor(selected / RULE_PAGE) * RULE_PAGE;
   const externalPayload = rule.payload.length > 2 * HEX_PAGE_BYTES;
   const [command, setCommand] = useState(() => commandText(rule));
   const [result, setResult] = useState<SsdReplay | null>(null);
@@ -351,27 +424,17 @@ function ProfileDetail({ profile, onBack, onEdit, onReload }: {
     <Dialog title="SSD 응답 규칙" size="lg" onClose={onBack}
       footer={<>
         <Button variant="ghost" onClick={onBack}>목록으로</Button>
+        <IconButton label="프로파일을 파일로 저장" icon={<Save size={17} />} disabled={busy || stale} onClick={onExport} />
         <Button variant="primary" disabled={busy || stale} onClick={onEdit}>프로파일 편집</Button>
       </>}>
       <div className="ss-vm-dock__row">
         <strong>{profile.name}</strong><code className="ss-muted" title={profile.revision}>버전 {profile.revision.slice(0, 12)}</code>
         <span>Identify S/N <code>{serial}</code></span>
       </div>
-      <SsdPager label="규칙" count={profile.rules.length} start={start} size={RULE_PAGE} disabled={busy} onChange={selectRule} />
-      <Field label="저장된 규칙">
-        <select className="ss-select" disabled={busy} value={selected} onChange={(e) => selectRule(Number(e.target.value))}>
-          {profile.rules.slice(start, start + RULE_PAGE).map((item, offset) => {
-            const i = start + offset;
-            return (
-            <option key={i} value={i}>{i + 1}. {OPERATIONS[item.opcode] ?? `Vendor 0x${item.opcode.toString(16)}`}
-              {item.opcode === 2 && ` · LID ${item.cdw[0] & 255} · RAE=${(item.cdw[0] >> 15) & 1}`}
-              {" · "}NSID {item.nsid} · {item.offset} B부터 {item.length} B · {SOURCES[item.source ?? "defined"]}</option>
-            );
-          })}
-        </select>
-      </Field>
+      {captured && <p role="status">캡처 완료 · 응답 규칙 {profile.rules.length}개를 저장했습니다.
+        {vmEnabled && " 동결건조를 지원하는 Linux 호스트의 정지된 VM(Windows 11 제외)에서 ‘SSD 프로파일 연결 후 시작’을 선택하세요."}</p>}
+      <SsdRuleList rules={profile.rules} selected={selected} disabled={busy} onSelect={selectRule} />
       <div className="ss-vm-dock__row">
-        <Badge tone={rule.source === "captured" ? "success" : "subtle"}>{SOURCES[rule.source ?? "defined"]}</Badge>
         <span>저장된 상태 {rule.status} · DW0 {rule.result ?? 0} · 응답 {rule.data.length / 2} B</span>
         <Button size="sm" variant="ghost" disabled={busy} onClick={() => changeCommand(commandText(rule, vendorState))}>명령 복원</Button>
       </div>
@@ -387,7 +450,8 @@ function ProfileDetail({ profile, onBack, onEdit, onReload }: {
           value={command} onChange={(e) => changeCommand(e.target.value)} />
       </Field>
       <div className="ss-vm-dock__row">
-        <Button busy={busy} disabled={stale || !command.trim()} onClick={() => void replay()}>재생 검사</Button>
+        <IconButton label="재생 검사" className="ss-ssd-transport" icon={busy ? <Spinner size={14} /> : <Play size={16} fill="currentColor" />}
+          aria-busy={busy} disabled={busy || stale || !command.trim()} onClick={() => void replay()} />
         {result && <span role="status">{ACTIONS[result.action]}{result.status !== null && ` · 상태 ${result.status}`}
           {result.result ? ` · DW0 ${result.result}` : ""}{result.source && ` · ${SOURCES[result.source]}`}</span>}
       </div>

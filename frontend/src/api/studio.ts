@@ -244,7 +244,7 @@ export function createStudioApi(http: HttpClient) {
 
     // Studio-local NVMe profiles
     listSsdProfiles: (signal?: AbortSignal) =>
-      http.get<{ profiles: SsdProfileSummary[] }>("/ssd-profiles", { signal }),
+      http.get<{ storage_path: string; profiles: SsdProfileSummary[] }>("/ssd-profiles", { signal }),
     getSsdProfile: (id: string, signal?: AbortSignal) => http.get<SsdProfile>(profilePath(id), { signal }),
     createSsdProfile: (input: Pick<SsdProfile, "name" | "serial" | "rules">) => http.post<SsdProfile>("/ssd-profiles", input),
     updateSsdProfile: (id: string, input: Omit<SsdProfile, "id">) => http.put<SsdProfile>(profilePath(id), input),
@@ -253,6 +253,8 @@ export function createStudioApi(http: HttpClient) {
       http.get<{ devices: SsdDevice[]; message: string | null }>(`/ssd-profiles/devices${target ? `?${new URLSearchParams({ ...target })}` : ""}`, { signal }),
     captureSsdProfile: (deviceId: string, name: string, target?: SsdCaptureTarget) =>
       http.post<SsdProfile>("/ssd-profiles/capture", { device_id: deviceId, name, confirmed: true, ...target }),
+    appendSsdCapture: (id: string, revision: string, deviceId: string, target?: SsdCaptureTarget) =>
+      http.post<SsdProfile>(`${profilePath(id)}/capture`, { device_id: deviceId, revision, confirmed: true, ...target }),
     ssdCollectionSession: (target: SsdCaptureTarget, signal?: AbortSignal) =>
       http.get<SsdCollectorSession>(`/ssd-profiles/collector?${new URLSearchParams({ ...target })}`, { signal }),
     collectSsdTrace: ({ environment_id, connection_version, bdf, session_id, stopped, include_vendor, base }:

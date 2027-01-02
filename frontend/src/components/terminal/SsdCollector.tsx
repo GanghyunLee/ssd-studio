@@ -1,8 +1,10 @@
+import { Circle, Download, RefreshCw, Square } from "lucide-react";
 import { useState } from "react";
 import type { SsdCollection, SsdObservation, SsdRule } from "../../api";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
-import { Button } from "../ui/Button";
+import { Button, IconButton } from "../ui/Button";
+import { Spinner } from "../ui/Spinner";
 import { Dialog } from "../ui/Dialog";
 import { InlineError } from "../ui/Feedback";
 import { SsdPager } from "./SsdPager";
@@ -39,12 +41,12 @@ export function SsdCollector({ remote, base, onCancel, onImported }: {
 }) {
   const api = useApi();
   const target = { environment_id: remote.id, connection_version: remote.version };
-  const session = useResource(remote.id + remote.version, (signal) => api.ssdCollectionSession(target, signal));
+  const session = useResource(remote.id + remote.version, (signal) => api.ssdCollectionSession(target, signal), { reloadMode: "clear" });
   const current = session.data;
   const [confirmed, setConfirmed] = useState(false);
   const [busy, setBusy] = useState(false);
   const [error, setError] = useState<unknown>(null);
-  const valid = current && session.status !== "loading" && !session.error && !current.oversize_count;
+  const valid = current && !error && !current.oversize_count;
   async function collect() {
     if (busy || !valid || !current || !confirmed) return;
     setBusy(true);
@@ -57,28 +59,39 @@ export function SsdCollector({ remote, base, onCancel, onImported }: {
       setConfirmed(false);
     }
   }
-  return <Dialog title="호스트 수집 종료 및 가져오기" onClose={onCancel} closeDisabled={busy}
+  const recording = current && !current.stopped && !busy && !error;
+  return <Dialog title="명령 녹화 세션" onClose={onCancel} closeDisabled={busy}
     footer={<>
       <Button variant="ghost" disabled={busy} onClick={onCancel}>취소</Button>
-      <Button variant="primary" busy={busy} disabled={!confirmed || !valid}
-        onClick={() => void collect()}>수집 종료 및 가져오기</Button>
+      <IconButton className="ss-ssd-transport" aria-busy={busy} disabled={busy || !confirmed || !valid}
+        label={recording ? "녹화 정지 및 가져오기" : "기록 가져오기"}
+        icon={busy ? <Spinner size={16} /> : recording ? <Square size={15} fill="currentColor" /> : <Download size={17} />}
+        onClick={() => void collect()} />
     </>}>
-    <p><strong>{remote.label}</strong>에서 관리자가 미리 시작한 Linux 6.12 수집기(ssd_capture)의 결과를 읽습니다. 최초 읽기 시 수집이 종료됩니다. 모듈은 관리자가 별도로 제거해야 합니다.</p>
+    <p><strong>{remote.label}</strong>에서 관리자가 시작한 수집기(ssd_capture)의 결과를 가져옵니다.
+      처음 가져오면 녹화가 정지됩니다. 모듈은 관리자가 별도로 제거해야 합니다.</p>
     {session.status === "loading" && <p>수집 세션 조회 중…</p>}
     {session.error != null && <InlineError error={session.error} />}
-    {current && <p>PCI {current.bdf} · 세션 {current.session_id.slice(0, 8)} · {current.stopped ? "종료됨" : "수집 중"}
-      <br />{current.include_vendor ? "Vendor 및 Telemetry 포함 · Vendor Send 입력 원문에 민감한 정보가 포함될 수 있습니다" : "Vendor 수집 제외"}</p>}
+    {current && <div className="ss-vm-dock__row" role="status">
+      {recording && <Circle className="ss-ssd-record" size={12} fill="currentColor" aria-hidden />}
+      <strong>{busy ? "가져오는 중…" : error ? "상태 확인 필요" : current.stopped ? "녹화 종료" : "녹화 중"}</strong>
+      <code>PCI {current.bdf} · 세션 {current.session_id.slice(0, 8)}</code>
+    </div>}
+    {recording && <p>테스트 프로그램의 명령이 모두 끝난 뒤 녹화를 정지하세요. 쓰기·포맷·삭제는 실제 SSD에 적용됩니다.</p>}
+    {current && <p>
+      {current.include_vendor ? "Vendor 및 Telemetry 포함 · Vendor Send 입력 원문에 민감한 정보가 포함될 수 있습니다" : "Vendor 수집 제외"}</p>}
     {current?.max_payload_bytes != null && <p>관측한 최대 요청 크기 {current.max_payload_bytes}바이트</p>}
     {!!current?.oversize_count && <p role="alert" className="ss-field__error">
       <strong>수집 기록이 불완전합니다.</strong> 전송 한도를 초과한 요청 {current.oversize_count}건이 누락되었습니다.
       이 화면에서는 수집을 종료하거나 가져올 수 없습니다. 일부 기록을 사용하려면 호스트에서
       <code> convert.py --allow-incomplete </code>로 변환한 JSON 파일을 ‘외부 명령 기록 추가’에서 불러오세요.
     </p>}
-    <Button size="sm" disabled={busy} onClick={() => { setConfirmed(false); setError(null); session.reload(); }}>세션 새로고침</Button>
+    <IconButton label="세션 새로고침" icon={<RefreshCw size={15} />} disabled={busy || session.status === "loading"}
+      onClick={() => { setConfirmed(false); setError(null); session.reload(); }} />
     <label className="ss-vm-disk-confirm">
       <input type="checkbox" checked={confirmed} disabled={busy || !valid} onChange={(e) => setConfirmed(e.target.checked)} />
       {current?.stopped ? "종료된 기록을 가져오고" : "이 호스트의 수집을 종료하고"} 같은 명령은 마지막 응답으로 교체합니다
     </label>
-    {error != null && <InlineError error={error} title="수집 결과를 가져오지 못했습니다" />}
+    {error != null && <InlineError error={error} title="기록을 가져오지 못했습니다. 세션을 새로고침해 녹화 상태를 확인하세요." />}
   </Dialog>;
 }

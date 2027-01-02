@@ -59,6 +59,43 @@ it("keeps keyboard focus inside the dialog while loading rules", async () => {
   expect(await button("규칙 보기")).toHaveFocus();
 });
 
+it("shows the automatic storage location and opens the file picker only on request", async () => {
+  const picker = vi.fn().mockRejectedValue(new DOMException("Cancelled", "AbortError"));
+  vi.stubGlobal("showSaveFilePicker", picker);
+  try {
+    const path = "D:/Studio/ssd-profiles.sqlite3";
+    const { user, calls } = setup({ [`GET ${base}`]: { profiles: [summary], storage_path: path } });
+    expect(await screen.findByText(path)).toBeVisible();
+    await user.click(await button("프로파일을 파일로 저장"));
+    const save = await button("저장 위치 선택");
+    expect(screen.getByText(/원본 일련번호와 보안 데이터/)).toBeVisible();
+    expect(picker).not.toHaveBeenCalled();
+    await user.click(save);
+    expect(picker).toHaveBeenCalledOnce();
+    expect(screen.queryByRole("alert")).toBeNull();
+    expect(save).toBeEnabled();
+    expect(calls.every(call => call.method === "GET")).toBe(true);
+  } finally {
+    vi.unstubAllGlobals();
+  }
+});
+
+it("opens a shared SSD file as a new profile only after confirmation", async () => {
+  const { user, calls } = setup({ [`POST ${base}`]: { ...profile, id: "f".repeat(32) } });
+  const contents = JSON.stringify({ format: "ssd-studio-profile", version: 1, ...profile });
+  const file = new File([contents], "lab.ssd.json", { type: "application/json" });
+  Object.defineProperty(file, "text", { value: async () => contents });
+  await user.click(await button("프로파일 파일 열기"));
+  await user.upload(screen.getByLabelText("SSD 프로파일 파일 (.ssd.json)"), file);
+  expect(calls.every(call => call.method === "GET")).toBe(true);
+  await user.click(await button("새 프로파일로 가져오기"));
+  expect(await screen.findByRole("dialog", { name: "SSD 응답 규칙" })).toBeVisible();
+  expect(calls.filter(call => call.method !== "GET")).toMatchObject([{
+    method: "POST", path: base, body: { name: ref.name, serial: null, rules: profile.rules },
+  }]);
+  expect(calls.find(call => call.method === "POST")?.body).not.toHaveProperty("id");
+});
+
 it("browses saved rules, checks commands independently and protects edits and deletes with revisions", async () => {
   const { user, calls } = setup({
     [`POST ${base}/${ref.id}/replay`]: () => calls.filter((c) => c.method === "POST").length === 1
@@ -290,14 +327,17 @@ it("keeps the current draft after a trace rejection and appends a successful ret
 
 it("captures only after explicit local device confirmation and clears selection when refreshed", async () => {
   const device = { id: "c".repeat(64), path: "/dev/nvme0", model: "NVMe", serial: "SN1" };
+  let finish!: (result: SsdProfile) => void;
+  const capture = new Promise<SsdProfile>((resolve) => { finish = resolve; });
   const { user, calls } = setup({
     [`GET ${base}/devices`]: { devices: [device], message: null },
-    [`POST ${base}/capture`]: profile,
+    [`POST ${base}/capture`]: () => capture,
   });
-  await user.click(await button("로컬 NVMe 수집"));
+  expect(await screen.findByText(/실제 SSD의 NVMe 응답을 캡처해 가상 SSD/)).toBeVisible();
+  await user.click(await button("로컬 응답 캡처"));
   expect(screen.getByText(/RAE=0과 RAE=1/)).toBeVisible();
   await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
-  const submit = await button("수집하고 저장");
+  const submit = await button("캡처 시작");
   await user.selectOptions(await screen.findByLabelText("로컬 NVMe 장치"), device.id);
   expect(submit).toBeDisabled();
   await user.click(screen.getByRole("checkbox"));
@@ -308,6 +348,10 @@ it("captures only after explicit local device confirmation and clears selection 
   await user.selectOptions(screen.getByLabelText("로컬 NVMe 장치"), device.id);
   await user.click(screen.getByRole("checkbox"));
   await user.click(submit);
+  expect(await button("캡처 중…")).toBeDisabled();
+  finish(profile);
+  expect(await screen.findByText(/캡처 완료 · 응답 규칙 1개/)).toBeVisible();
+  expect(screen.getByRole("radio", { name: /SMART\/Health.*위치 0바이트 · 길이 4바이트 · 상태 0/ })).toBeChecked();
   expect(await screen.findByText("장치 수집")).toBeVisible();
   expect(calls.filter((c) => c.method === "POST").map((c) => c.body)).toEqual([{
     name: ref.name, device_id: device.id, confirmed: true,
@@ -324,17 +368,121 @@ it("binds a remote read to the selected POSIX SSH host and connection version", 
     [`GET ${base}/devices`]: { devices: [device], message: null },
     [`POST ${base}/capture`]: profile,
   });
-  await user.click(await button("SSH Linux 수집"));
+  await user.click(await button("SSH 응답 캡처"));
   await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
   await user.selectOptions(await screen.findByLabelText("SSH NVMe 장치"), device.id);
   expect(calls.find((c) => c.path.endsWith("/devices"))?.search)
     .toBe("?environment_id=ssh%3Alab&connection_version=v1");
   await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
   await user.click(screen.getByRole("checkbox"));
-  await user.click(await button("수집하고 저장"));
+  await user.click(await button("캡처 시작"));
   expect(calls.find((c) => c.method === "POST")?.body).toEqual({
     name: ref.name, device_id: device.id, confirmed: true, environment_id: target.id, connection_version: "v1",
   });
+});
+
+it.each(["로컬", "SSH"])("adds a confirmed %s capture to an existing profile by ID and revision", async (location) => {
+  const device = { id: "c".repeat(64), path: "/dev/nvme0", model: "NVMe", serial: "SN1" };
+  const { user, calls } = setup({
+    "GET /api/studio/environments": [
+      { id: target.id, kind: "ssh", available: true, connection_version: "v1", label: "Lab" },
+    ],
+    "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+    [`GET ${base}/devices`]: { devices: [device], message: null },
+    [`POST ${base}/${ref.id}/capture`]: { ...profile, revision: "d".repeat(64) },
+  });
+  const add = await button("녹화 추가");
+  expect(add).toHaveAttribute("title", "녹화 추가");
+  await user.click(add);
+  const chooser = within(await screen.findByRole("dialog", { name: "녹화 추가" }));
+  await user.click(chooser.getByRole("button", { name: location + " 응답 캡처" }));
+  if (location === "SSH") await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  await user.selectOptions(await screen.findByLabelText(location + " NVMe 장치"), device.id);
+  expect(screen.queryByLabelText("프로파일 이름")).toBeNull();
+  expect(await button("캡처 시작")).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /같은 명령의 응답을 교체/ }));
+  await user.click(await button("캡처 시작"));
+  expect(await screen.findByText(/버전 d{12}/)).toBeVisible();
+  const posts = calls.filter(c => c.method === "POST");
+  expect(posts).toHaveLength(1);
+  expect(posts[0]?.path).toBe(`${base}/${ref.id}/capture`);
+  expect(posts[0]?.body).toEqual({
+    revision: ref.revision, device_id: device.id, confirmed: true,
+    ...(location === "SSH" ? { environment_id: target.id, connection_version: "v1" } : {}),
+  });
+});
+
+it.each([409, 404])("requires a fresh target after an append capture fails with %i", async (status) => {
+  const device = { id: "c".repeat(64), path: "/dev/nvme0", model: "NVMe", serial: "SN1" };
+  let latest = profile;
+  const { user, calls } = setup({
+    [`GET ${base}/${ref.id}`]: () => latest,
+    [`GET ${base}/devices`]: { devices: [device], message: null },
+    [`POST ${base}/${ref.id}/capture`]: () => jsonResponse({
+      error: { code: status === 404 ? "not_found" : "profile_revision_conflict", message: "변경됨" },
+    }, status),
+  });
+  async function chooseLocal() {
+    const chooser = within(await screen.findByRole("dialog", { name: "녹화 추가" }));
+    await user.click(chooser.getByRole("button", { name: "로컬 응답 캡처" }));
+    await user.selectOptions(await screen.findByLabelText("로컬 NVMe 장치"), device.id);
+  }
+  await user.click(await button("녹화 추가"));
+  await chooseLocal();
+  await user.click(screen.getByRole("checkbox"));
+  latest = { ...profile, revision: "e".repeat(64), name: "수정된 SSD" };
+  await user.click(await button("캡처 시작"));
+  if (status === 404) {
+    await user.click(await button("목록으로"));
+    expect(screen.queryByRole("dialog")).toBeNull();
+    return;
+  }
+  await user.click(await button("프로파일 다시 조회"));
+  expect(await screen.findByText("수정된 SSD")).toBeVisible();
+  await chooseLocal();
+  expect(await button("캡처 시작")).toBeDisabled();
+  expect(calls.filter(c => c.method === "POST")).toHaveLength(1);
+});
+
+it.each([200, 409, 404])("retains an SSH recording until explicit save (update status %i)", async (status) => {
+  const added = { ...profile.rules[0]!, offset: 4, source: "defined" };
+  const rules = [...profile.rules, added];
+  const { user, calls } = setup({
+    "GET /api/studio/environments": [
+      { id: target.id, kind: "ssh", available: true, connection_version: "v1", label: "Lab" },
+    ],
+    "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+    [`GET ${base}/${ref.id}`]: { ...profile, serial: "SN1" },
+    [`GET ${base}/collector`]: { session_id: "a".repeat(32), stopped: true, bdf: "0000:01:00.0", include_vendor: false },
+    [`POST ${base}/collector`]: { rules, captured: 1, reads: 2, writes: 0, other_io: 0, skipped: 0, preserved: 0, observations: [] },
+    [`PUT ${base}/${ref.id}`]: () => status !== 200
+      ? jsonResponse({ error: { code: status === 404 ? "not_found" : "profile_revision_conflict", message: "변경됨" } }, status)
+      : { ...profile, serial: "SN1", rules },
+    [`POST ${base}`]: { ...profile, id: "d".repeat(32), serial: "SN1", rules },
+  });
+  await user.click(await button("녹화 추가"));
+  const chooser = within(await screen.findByRole("dialog", { name: "녹화 추가" }));
+  await user.click(chooser.getByRole("button", { name: "명령 녹화 세션" }));
+  await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  await user.click(await screen.findByRole("checkbox", { name: /종료된 기록/ }));
+  await user.click(await button("기록 가져오기"));
+  expect(await screen.findByText(/병합 후 규칙 2개/)).toBeVisible();
+  expect(calls.find(c => c.method === "POST")?.body).toMatchObject({ base: profile.rules });
+  expect(calls.some(c => c.method === "PUT")).toBe(false);
+  await user.click(await button("저장"));
+  expect(calls.find(c => c.method === "PUT")).toMatchObject({
+    path: `${base}/${ref.id}`, body: { name: ref.name, revision: ref.revision, serial: "SN1", rules },
+  });
+  if (status !== 200) {
+    if (status === 409) expect(await button("초안 버리고 다시 조회")).toBeEnabled();
+    else {
+      expect(await screen.findByText(/원본이 삭제되었습니다/)).toBeVisible();
+      expect(screen.queryByRole("button", { name: "초안 버리고 다시 조회" })).toBeNull();
+    }
+    await user.click(await button("새 프로파일로 저장"));
+    expect(calls.find(c => c.method === "POST" && c.path === base)?.body).toEqual({ name: ref.name, serial: "SN1", rules });
+    expect(calls.filter(c => c.method === "PUT")).toHaveLength(1);
+  }
 });
 
 it("imports an entire SSH vendor session without per-command prompts and keeps observations separate", async () => {
@@ -352,22 +500,50 @@ it("imports an entire SSH vendor session without per-command prompts and keeps o
       preserved: 0, observations: [{ opcode: 128, nsid: 1, cdw: [4, 0, 0, 0, 0, 0], result: 0, status: 0, count: 1 }] },
     [`POST ${base}`]: { ...ref, rules },
   });
-  await user.click(await button("규칙으로 만들기"));
-  await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
-  await user.click(await button("SSH 수집 기록 가져오기"));
+  await user.click(await button("명령 녹화 세션"));
+  expect(screen.getByText(/PCIe 원본 패킷은 수집하지 않습니다/)).toBeVisible();
   await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  expect(await screen.findByText("녹화 중")).toBeVisible();
   expect(await screen.findByText(/Vendor 및 Telemetry 포함/)).toHaveTextContent("Vendor Send 입력 원문");
   expect(await screen.findByText(/최대 요청 크기 1048576바이트/)).toBeVisible();
-  const submit = await button("수집 종료 및 가져오기");
+  const submit = await button("녹화 정지 및 가져오기");
   expect(submit).toBeDisabled();
   await user.click(screen.getByRole("checkbox", { name: /이 호스트의 수집을 종료/ }));
   await user.click(submit);
   expect(await screen.findByText(/Format NVM/)).toBeVisible();
+  await user.type(screen.getByLabelText("프로파일 이름"), ref.name);
   expect(calls.find((c) => c.method === "POST")?.body).toEqual({
     ...session, base: [], confirmed: true, environment_id: target.id, connection_version: "v1",
   });
   await user.click(await button("저장"));
   expect(calls.find((c) => c.method === "POST" && c.path === base)?.body).toEqual({ name: ref.name, rules });
+});
+
+it("requires a fresh session check and confirmation after a failed recording stop", async () => {
+  let stopped = false;
+  const { user, calls } = setup({
+    "GET /api/studio/environments": [
+      { id: target.id, kind: "ssh", available: true, connection_version: "v1", label: "Lab" },
+    ],
+    "GET /api/studio/ssh-hosts": [{ id: "lab", remote_shell: "posix" }],
+    [`GET ${base}/collector`]: () => ({
+      bdf: "0000:01:00.0", session_id: "a".repeat(32), stopped, include_vendor: false,
+    }),
+    [`POST ${base}/collector`]: () => jsonResponse({ error: { code: "unavailable", message: "SSH 오류" } }, 503),
+  });
+  await user.click(await button("명령 녹화 세션"));
+  await user.selectOptions(await screen.findByLabelText("수집 호스트"), "ssh:lab/v1");
+  await user.click(await screen.findByRole("checkbox", { name: /이 호스트의 수집을 종료/ }));
+  await user.click(await button("녹화 정지 및 가져오기"));
+  expect(await screen.findByText("상태 확인 필요")).toBeVisible();
+  expect(screen.getByRole("checkbox")).toBeDisabled();
+  stopped = true;
+  await user.click(await button("세션 새로고침"));
+  expect(await screen.findByText("녹화 종료")).toBeVisible();
+  expect(await button("기록 가져오기")).toBeDisabled();
+  await user.click(screen.getByRole("checkbox", { name: /종료된 기록/ }));
+  expect(await button("기록 가져오기")).toBeEnabled();
+  expect(calls.filter((c) => c.method === "POST")).toHaveLength(1);
 });
 
 it("warns about an incomplete collector session before requesting the snapshot", async () => {
@@ -387,7 +563,8 @@ it("warns about an incomplete collector session before requesting the snapshot",
   expect(await screen.findByRole("alert")).toHaveTextContent(/불완전.*3건/);
   expect(screen.getByRole("alert")).toHaveTextContent("--allow-incomplete");
   expect(screen.getByRole("checkbox", { name: /종료된 기록/ })).toBeDisabled();
-  expect(await button("수집 종료 및 가져오기")).toBeDisabled();
+  expect(screen.getByText("녹화 종료")).toBeVisible();
+  expect(await button("기록 가져오기")).toBeDisabled();
   expect(screen.getByText(/최대 요청 크기 1048577바이트/)).toBeVisible();
   expect(calls.some((c) => c.method === "POST")).toBe(false);
 });
@@ -402,15 +579,15 @@ it("pages a 16,384-rule profile and large hex fields while replaying the entire 
     [`POST ${base}/${ref.id}/replay`]: { action: "respond", source: "defined", status: 0, data: "" },
   });
   await user.click(await button("규칙 보기"));
-  const select = await screen.findByLabelText<HTMLSelectElement>("저장된 규칙");
-  expect(select.options).toHaveLength(32);
+  const list = await screen.findByRole("radiogroup", { name: "저장된 규칙" });
+  expect(within(list).getAllByRole("radio")).toHaveLength(32);
   expect(screen.getByLabelText("저장된 응답 (hex)")).toHaveValue("aa".repeat(4096));
   await user.click(await button("다음 저장된 응답 (hex) 바이트"));
   expect(screen.getByLabelText("저장된 응답 (hex)")).toHaveValue("bb".repeat(4096));
   const page = screen.getByLabelText("규칙 페이지");
   fireEvent.change(page, { target: { value: "512" } });
   fireEvent.blur(page);
-  await user.selectOptions(select, "16383");
+  await user.click(screen.getByRole("radio", { name: /16384.*Vendor 0xc1/ }));
   expect(screen.getByLabelText("저장된 입력 (hex)")).toHaveValue("cc".repeat(4096));
   expect(screen.getByLabelText<HTMLTextAreaElement>("검사할 명령 (JSON)").value.length).toBeLessThan(500);
   await user.click(await button("재생 검사"));

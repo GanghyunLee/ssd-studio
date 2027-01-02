@@ -13,7 +13,7 @@ from typing import Annotated, Literal, Self
 
 from pydantic import BaseModel, ConfigDict, Field, StringConstraints, model_validator
 
-from ssd_studio.errors import ConflictError, NotFoundError, UnavailableError
+from ssd_studio.errors import ConflictError, InvalidRequestError, NotFoundError, UnavailableError
 from ssd_studio.services.nvme_snapshot import MAX_COMMAND_BYTES
 
 ProfileId = Annotated[str, Field(pattern="^[0-9a-f]{32}$")]
@@ -168,6 +168,7 @@ class ProfileSummary(ProfileRef):
 
 
 class ProfileList(BaseModel):
+    storage_path: str
     profiles: list[ProfileSummary]
 
 
@@ -286,7 +287,10 @@ class ProfileService:
             rows = db.execute(
                 "SELECT id,name,revision,rule_count,captured_count FROM profiles ORDER BY name,id"
             )
-            return ProfileList(profiles=[ProfileSummary(**dict(row)) for row in rows])
+            return ProfileList(
+                storage_path=str(self._path.absolute()),
+                profiles=[ProfileSummary(**dict(row)) for row in rows],
+            )
 
     @staticmethod
     def _read(db: sqlite3.Connection, profile_id: str, revision: str | None) -> Profile:
@@ -296,7 +300,9 @@ class ProfileService:
         if hashlib.sha256(row["body"].encode()).hexdigest() != row["revision"]:
             raise UnavailableError("SSD 프로파일 내용이 손상되었습니다.")
         if revision is not None and revision != row["revision"]:
-            raise ConflictError("SSD 프로파일이 변경되었습니다. 다시 조회하세요.")
+            raise ConflictError(
+                "SSD 프로파일이 변경되었습니다. 다시 조회하세요.", code="profile_revision_conflict"
+            )
         draft = ProfileDraft.model_validate_json(row["body"])
         return Profile(
             id=profile_id,
@@ -351,6 +357,21 @@ class ProfileService:
                 else:
                     rules.append(rule.model_copy(update={"source": "defined"}))
             return self._write(db, profile_id, change, rules)
+
+    def merge_capture(self, profile_id: str, revision: str, captured: list[Rule]) -> Profile:
+        with self._database() as db:
+            db.execute("BEGIN IMMEDIATE")
+            old = self._read(db, profile_id, revision)
+            merged = {rule.key(): rule for rule in old.rules}
+            for rule in captured:
+                merged[rule.key()] = rule.model_copy(update={"source": "captured"})
+            try:
+                draft = ProfileDraft(name=old.name, serial=old.serial, rules=list(merged.values()))
+            except ValueError as exc:
+                raise InvalidRequestError(
+                    "수집 결과를 합치면 SSD 프로파일의 규칙 또는 용량 제한을 초과합니다."
+                ) from exc
+            return self._write(db, profile_id, draft, draft.rules)
 
     def delete(self, profile_id: str, revision: str) -> None:
         with self._database() as db:

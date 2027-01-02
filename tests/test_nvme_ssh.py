@@ -123,7 +123,7 @@ def test_ssh_device_scope_and_identity(remote):
     assert studio.client.post(f"{API}/capture", json=body).status_code == 409
     run.return_value = reply({**DATA, "buffers": ["00" * 4096, "00" * 512]})
     assert studio.client.post(f"{API}/capture", json=body).status_code == 409
-    assert studio.client.get(API).json() == {"profiles": []}
+    assert studio.client.get(API).json()["profiles"] == []
 
 
 def test_ssh_capture_revalidates_target_after_io(remote):
@@ -140,7 +140,7 @@ def test_ssh_capture_revalidates_target_after_io(remote):
     run.side_effect = change_host
     response = studio.client.post(f"{API}/capture", json=body)
     assert response.status_code == 409 and response.json()["error"]["code"] == "environment_changed"
-    assert studio.client.get(API).json() == {"profiles": []}
+    assert studio.client.get(API).json()["profiles"] == []
 
 
 def test_ssh_capture_invalid_replies_never_create_profiles(remote):
@@ -159,7 +159,7 @@ def test_ssh_capture_invalid_replies_never_create_profiles(remote):
         failed = studio.client.post(f"{API}/capture", json=body)
         assert failed.status_code == 503
         assert "sensitive" not in failed.text and IDENTIFY.hex() not in failed.text
-    assert studio.client.get(API).json() == {"profiles": []}
+    assert studio.client.get(API).json()["profiles"] == []
 
 
 def snapshot(*records: bytes, dropped=0, magic=b"SSDTRC03"):
@@ -218,7 +218,7 @@ def test_ssh_collector_binary_and_latest_preview(collector):
     pipe.write.assert_awaited_once_with(_READ_SNAPSHOT)
     pipe.finish_input.assert_called_once()
     launch.assert_called_once()
-    assert client.get(API).json() == {"profiles": []}
+    assert client.get(API).json()["profiles"] == []
 
 
 def test_ssh_rejects_another_session_even_at_same_bdf(collector):
@@ -327,7 +327,7 @@ def test_ssh_collector_rejects_incomplete_or_unapproved_snapshots(collector):
     pipe.read.side_effect = TimeoutError
     assert client.post(f"{API}/collector", json=body).status_code == 503
     assert launch.call_count == 7
-    assert client.get(API).json() == {"profiles": []}
+    assert client.get(API).json()["profiles"] == []
 
 
 def test_remote_snapshot_reader_checks_settings_before_first_read(tmp_path):

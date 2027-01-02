@@ -1,11 +1,12 @@
-import { Snowflake } from "lucide-react";
+import { CirclePlus, FilePlus2, FolderOpen, List, RefreshCw, Save, Snowflake, Trash2 } from "lucide-react";
 import { useId, useState } from "react";
 import { useBootstrap } from "../../state/catalog";
 import { useApi } from "../../state/StudioContext";
 import { useResource } from "../../state/useResource";
-import { Button } from "../ui/Button";
+import { IconButton } from "../ui/Button";
 import { Badge, InlineError } from "../ui/Feedback";
 import { LoadingBlock } from "../ui/Spinner";
+import { SsdCaptureControls } from "./SsdCaptureControls";
 import { SsdProfilesDialog, type SsdProfileAction } from "./SsdProfilesDialog";
 import "./SsdProfilePanel.css";
 
@@ -29,14 +30,18 @@ export function SsdProfilePanel() {
           SSD 동결건조
         </h2>
         {enabled ? <>
-          <Button size="sm" variant="primary" onClick={() => setAction({ page: "capture" })}>로컬 NVMe 수집</Button>
-          <Button size="sm" onClick={() => setAction({ page: "remote" })}>SSH Linux 수집</Button>
-          <Button size="sm" onClick={() => setAction({ page: "edit" })}>규칙으로 만들기</Button>
-          <Button size="sm" variant="ghost" onClick={profiles.reload}>새로고침</Button>
+          <SsdCaptureControls onSelect={page => setAction({ page })} />
+          <IconButton label="프로파일 파일 열기" icon={<FolderOpen size={17} />} onClick={() => setAction({ page: "import" })} />
+          <IconButton label="규칙으로 만들기" icon={<FilePlus2 size={16} />} onClick={() => setAction({ page: "edit" })} />
+          <IconButton label="프로파일 새로고침" icon={<RefreshCw size={15} />} onClick={profiles.reload} />
         </> : <Badge tone="subtle">예정</Badge>}
       </header>
       {enabled ? <>
-        <p>NVMe 응답을 수집하거나 규칙을 직접 만들어 재생을 검사합니다. VM 연결에는 동결건조 확장을 지원하는 Linux 호스트의 QEMU가 필요합니다.</p>
+        <p><strong>실제 SSD의 NVMe 응답을 캡처해 가상 SSD를 만듭니다.</strong>{" "}
+          저장한 프로파일을 VM에 연결하면 실제 장치 없이도 같은 명령에 대한 응답을 재현할 수 있습니다.
+          디스크의 파일은 복사하지 않습니다.</p>
+        <p>VM 연결에는 Linux 호스트와 동결건조 지원 QEMU가 필요합니다.</p>
+        {profiles.data?.storage_path && <p>자동 저장 위치 <code>{profiles.data.storage_path}</code></p>}
         {profiles.status === "loading" && <LoadingBlock>프로파일 목록을 읽는 중…</LoadingBlock>}
         {profiles.error != null && <InlineError error={profiles.error} onRetry={profiles.reload} />}
         {profiles.data && (profiles.data.profiles.length === 0 ? <p>저장한 SSD 프로파일이 없습니다.</p> :
@@ -49,9 +54,13 @@ export function SsdProfilePanel() {
                   </div>
                   <span className="ss-muted">장치 수집 {profile.captured_count}개 · 직접 정의 {profile.rule_count - profile.captured_count}개</span>
                 </div>
-                <div className="ss-ssd-profile-panel__row">
-                  <Button size="sm" onClick={() => setAction({ page: "open", id: profile.id })}>규칙 보기</Button>
-                  <Button size="sm" variant="ghost" onClick={() => setAction({ page: "delete", profile })}>삭제</Button>
+                <div className="ss-ssd-controls" role="group" aria-label={profile.name}>
+                  <IconButton label="녹화 추가" icon={<CirclePlus size={17} />}
+                    onClick={() => setAction({ page: "open", id: profile.id, intent: "append" })} />
+                  <IconButton label="규칙 보기" icon={<List size={17} />} onClick={() => setAction({ page: "open", id: profile.id })} />
+                  <IconButton label="프로파일을 파일로 저장" icon={<Save size={16} />}
+                    onClick={() => setAction({ page: "open", id: profile.id, intent: "export" })} />
+                  <IconButton label="삭제" tone="danger" icon={<Trash2 size={16} />} onClick={() => setAction({ page: "delete", profile })} />
                 </div>
               </li>
             ))}
