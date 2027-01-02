@@ -250,6 +250,8 @@ ISO 업로드는 본문을 모두 읽은 뒤에만 별도로 연결 종료를 �
 
 agent-loom API를 `/agent/{workspace_id}/{provider_id}` 아래에 마운트한다. chat-ui는 `createHttpAgentClient({ baseUrl: "/agent/<ws>/<provider>" })`로 접속한다. 앱의 생성과 정리는 [AgentHub](architecture-agent.md#6-agent-연동)가 맡는다.
 
+Local LLM의 컨텍스트 미터는 agent-loom의 주 모델 `usage.input_chars`가 있으면 마지막 요청의 입력 구성을 마우스 오버와 키보드 포커스로 보여 준다. 시스템 프롬프트·도구 정의·사용자·어시스턴트·도구 결과의 토큰 추정치는 서버의 전체 사용량 및 입력 예산과 구분한다. Studio에서 요청을 다시 구성하거나 모델을 추가 호출하지 않는다.
+
 다음 자식 세션 조회 규칙은 SSD·Dev의 SQLite 대화에 적용한다.
 
 - 대화 기록과 이전·다음 대화 제스처가 사용하는 세션 목록은 개수 제한 전에 `delegation`이 있는 모든 자식 세션을 제외한다. 기존 기록도 같은 기준을 적용한다.

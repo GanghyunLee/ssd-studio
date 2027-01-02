@@ -1540,6 +1540,54 @@ describe("AgentChat", () => {
     await waitFor(() => expect(activities.at(-1)).toBe("completed"));
   });
 
+  it("shows local input estimates on hover without changing the reported meter", async () => {
+    const user = userEvent.setup();
+    const stream = eventStream();
+    const path = "/agent/w1/local/api/sessions/s1";
+    const { calls } = renderStudio(
+      <AgentChat workspace={workspaceFixture()} provider={localProvider} active sessionId="s1"
+        activeTerminal={null} onSessionChange={() => {}} />,
+      { routes: {
+        "GET /api/studio/agent/models/local": { catalog: reasoningCatalog() },
+        [`GET ${path}`]: { id: "s1", messages: [] },
+        [`GET ${path}/run`]: { run: null },
+        [`POST ${path}/messages`]: () => stream.response(),
+      } },
+    );
+    await user.type(await screen.findByRole("textbox", { name: "메시지 입력" }), "안녕{Enter}");
+    await waitFor(() => expect(calls.some(call => call.path === path + "/messages")).toBe(true));
+    act(() => {
+      stream.send({ type: "run_started", run_id: "r1", session_id: "s1" });
+      const budget = {
+        model: "qwen3:8b", context_window: 4096, input_budget: 3000, reserved_output_tokens: 1096,
+        history: null, tool_results_shortened: false, tools_excluded: 0,
+      };
+      const request = { type: "context_budget", run_id: "r1", request_index: 1 };
+      stream.send({ ...request, budget: { ...budget, source: "local_estimate", input_tokens: 2400 } });
+      stream.send({ ...request, budget: { ...budget, source: "reported_usage", input_tokens: 1500 } });
+      stream.send({
+        type: "usage", run_id: "r1", usage: { input_tokens: 1500, output_tokens: 90 },
+        input_chars: { system: 1201, tools: 800, user: 2, assistant: 0, tool_result: 0, images: 0 },
+      });
+      stream.send({ type: "run_completed", run_id: "r1" });
+    });
+    const meter = await waitFor(() => {
+      const current = screen.getByRole("meter", { name: "컨텍스트 사용량" });
+      expect(current).toHaveAttribute("aria-valuenow", "50");
+      expect(current).toHaveAttribute("aria-describedby");
+      return current;
+    });
+    expect(meter).not.toHaveAttribute("title");
+    await user.hover(meter);
+    const tooltip = screen.getByRole("tooltip");
+    expect(tooltip).toHaveTextContent("입력 1,500 / 3,000 토큰");
+    expect(tooltip).toHaveTextContent("시스템 프롬프트301 토큰");
+    expect(tooltip).toHaveTextContent("도구 정의200 토큰");
+    expect(tooltip).toHaveTextContent("추정치");
+    await user.unhover(meter);
+    expect(screen.queryByRole("tooltip")).toBeNull();
+  });
+
   it("mentions / commands and tracks a /compact stream like a message stream", async () => {
     const user = userEvent.setup();
     const base = "/agent/w1/local/api";
